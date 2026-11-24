@@ -364,6 +364,15 @@ document names.
 | `LEONIDA_TRACE_XGAMESAVE` | unset | *Diagnostic.* `1` logs one `[rt] xgamesave:` line to stderr per `XGameSave*` and `XGameSaveFiles*` call (`shims/xgameruntime_gamesave.cpp`): the call, its handles, container and blob names, sizes and HRESULT, after `t=<ms since the process started>ms tid=<thread>`. An async call also logs when its job is scheduled, when its work runs (with how long it waited on the queue), when it completes and when the title collects it with the `...Result` call. Blob contents are never logged. Read once per process; unset, a call costs one load. |
 | `LEONIDA_STACKS` | unset | Comma-separated whole seconds after the title's entry point is called (e.g. `90,180`). At each time `--run` suspends every other thread in turn just long enough to copy its context and stack, then unwinds the copy (title frames through the unwind tables the loader registers) and prints to stderr `[rt] stacks t=<s> thread <tid> (<thread description, or start address>):` and up to 40 `#i module+0xRVA` frames, innermost first; a chain identical to an earlier thread's prints `same as thread <tid>`. |
 
+### Win32 localization overrides (`shims/win32_env.cpp`)
+
+Read once per process by `shims/win32_env.cpp`; unset or invalid values fall back to the host (`US` / `en-US` if the host call fails).
+
+| variable | default | what it changes |
+|---|---|---|
+| `LEONIDA_GEO` | unset | Overrides `GetUserDefaultGeoName`: accepts 2 ASCII letters (uppercased, e.g. `jp` -> `JP`) or 3 ASCII digits (`001`..`999`). |
+| `LEONIDA_LOCALE` | unset | Overrides `GetUserDefaultLocaleName` and `LocaleNameToLCID(nullptr, ...)`: accepts an ASCII tag up to `LOCALE_NAME_MAX_LENGTH - 1` characters (`A-Z`, `a-z`, `0-9`, `-`, `_`, e.g. `en-GB`). |
+
 ### Switches of the D3D12 layer for a retail boot
 
 Read once per process, by the Vulkan D3D12 layer (`shims/d3d12_vulkan_device.cpp`) unless the row names another file.
