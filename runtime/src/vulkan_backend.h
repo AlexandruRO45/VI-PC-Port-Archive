@@ -2190,6 +2190,16 @@ public:
         bindless_prepare_ = std::move(prepare);
     }
 
+    // Upload into fresh, host-coherent console-addressable storage. The returned owner releases the range; each
+    // queue retains it until the submission completes. No range is shared by concurrent dispatches or queues.
+    using RootArgumentUpload =
+        std::function<std::shared_ptr<void>(std::span<const std::uint32_t>, std::uint64_t&)>;
+    void set_root_argument_upload(RootArgumentUpload upload) {
+        std::unique_lock lock(resource_mutex_);
+        root_argument_upload_ = std::move(upload);
+        bump_replay_version();
+    }
+
     // D24_UNORM_S8_UINT stored as D32: copies of its depth plane run a compute pass (vulkan_depth24.h). `allocate`
     // gives the scratch buffers device-local memory. Without this such a copy is refused as unsupported.
     void enable_depth24(PFN_vkGetDeviceProcAddr get, Depth24Converter::Allocate allocate,
@@ -2745,6 +2755,7 @@ private:
     std::uint64_t prelude_version_ = 0;
     std::unique_ptr<Depth24Converter> depth24_;
     std::unique_ptr<ScratchBuffers> scratch_;  // copies staged through a buffer (depth <-> colour)
+    RootArgumentUpload root_argument_upload_;
     std::function<void(bool)> bindless_commit_;
     std::unordered_map<QueryHeapId, QueryPool> query_pools_;  // element pointers stay valid across inserts
     double timestamp_period_ = 0;
@@ -3884,6 +3895,15 @@ private:
             };
         }
         cached_replay_.graphics_family = family_ == context_.graphics_family_;
+        if (context_.root_argument_upload_) {
+            cached_replay_.prepare_root_arguments = [this](std::span<const std::uint32_t> words,
+                                                           std::uint64_t& va) {
+                auto owner = context_.root_argument_upload_(words, va);
+                if (!owner) return false;
+                root_argument_uploads_.push_back(std::move(owner));
+                return true;
+            };
+        }
         cached_replay_.queue_stages = kind_ == QueueKind::copy      ? detail::queue_stages_copy
                                       : kind_ == QueueKind::compute ? detail::queue_stages_compute
                                                                     : 0;
@@ -4256,6 +4276,8 @@ private:
         unsigned mesh_draws = 0;
         auto& geometry = geometry_uploads_;
         geometry.clear();
+        auto& root_arguments = root_argument_uploads_;
+        root_arguments.clear();
         std::unique_ptr<PredicateReducer::Batch> batch;
         std::unique_ptr<PredicatedBufferCopier::Batch> copy_batch;
         std::unique_ptr<IndirectDispatchCounter::Batch> counted_batch;
@@ -4268,6 +4290,7 @@ private:
             VulkanQueue* q;
             ~ExecReplayStateGuard() {
                 q->exec_replay_state_ = {};
+                q->root_argument_uploads_.clear();
                 q->cached_replay_.compiles = nullptr;
                 q->cached_replay_.mesh_draw_count = nullptr;
                 q->cached_replay_.bindless_set = VK_NULL_HANDLE;
@@ -4382,6 +4405,7 @@ private:
                 recycle_khr_stages(khr_guard.stages);
                 recycle_khr_as_queries(khr_guard.as_queries);
                 geometry.clear();
+                root_arguments.clear();
 
                 std::shared_ptr<void> demand;
                 if (context_.large_compile_demand_ && compiles.any_large()) demand = context_.large_compile_demand_();
@@ -4771,6 +4795,8 @@ private:
             slot->predicated_copy = std::move(copy_batch);
             slot->counted_dispatch = std::move(counted_batch);
             slot->indirect_clamp = std::move(clamp_batch);
+            slot->root_arguments.clear();
+            slot->root_arguments.swap(root_arguments);
             queries.commit();
             slot->segments = std::move(queries.retained);
             if (!geometry.empty()) {
@@ -5719,6 +5745,7 @@ private:
         std::vector<KhrInstanceStage> khr_instances;  // KHR ARRAY_OF_POINTERS staging, same lifetime
         std::vector<KhrAsQueryPool> khr_as_queries;   // KHR postbuild COMPACTED_SIZE query pools, same lifetime
         std::vector<VulkanContext::GeometryUpload> geometry;
+        std::vector<std::shared_ptr<void>> root_arguments;  // immutable compute argument blocks, same lifetime
     };
 
     struct PendingBindings {
@@ -5888,6 +5915,7 @@ private:
             if (slot.ticket > done) continue;
             slot.segments.clear();
             slot.geometry.clear();
+            slot.root_arguments.clear();
             recycle_khr_stages(slot.khr_instances);
             recycle_khr_as_queries(slot.khr_as_queries);
             for (VkEvent event : slot.events)
@@ -7015,6 +7043,7 @@ private:
     std::vector<std::size_t> exec_batch_breaks_;
     std::vector<PendingSignal> exec_pending_signals_;
     std::vector<VulkanContext::GeometryUpload> geometry_uploads_;
+    std::vector<std::shared_ptr<void>> root_argument_uploads_;
     std::vector<ResourceId> storage_images_scratch_;
     std::vector<VulkanContext::PendingZero> zero_buffers_scratch_;
     std::vector<VkSemaphore> sparse_waits_;

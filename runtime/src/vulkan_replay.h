@@ -1408,12 +1408,23 @@ struct ReplayFunctions {
     // copies go through it, image to buffer to image. Without it such a copy is unsupported. The expanded indices of
     // an indexed quad list are written there too (prepare_quad_indices).
     std::function<bool(VkDeviceSize bytes, VkBuffer&, VkDeviceSize&)> copy_scratch;
+    // Preparation uploads an immutable copy into host-coherent console-addressable memory. The caller owns and
+    // retains it until this submission completes, and returns its console VA (loads add heap_base). No transfer
+    // commands: Vulkan's host-write -> queue-submit dependency makes these pre-submit writes visible to shaders.
+    std::function<bool(std::span<const std::uint32_t>, std::uint64_t&)> prepare_root_arguments;
     // Returns the query heap with that ID, or nullptr; it stays valid while the lists that use it run.
     std::function<QueryPool*(QueryHeapId)> query_pool;
     bool separate_depth_stencil_layouts = false;  // must match the LayoutTracker, if one is used
 };
 
 namespace detail {
+
+inline bool prepare_root_arguments(std::span<const std::uint32_t> words, const ReplayFunctions& vk,
+                                   std::uint64_t& va) {
+    return words.empty() ||
+           (words.size() <= 64 && vk.prepare_root_arguments && vk.prepare_root_arguments(words, va) &&
+            va % 4 == 0 && va <= (1ull << 40) - words.size_bytes() - 64);
+}
 
 struct QueryResolveRun {
     VkQueryPool pool = VK_NULL_HANDLE;    // null: zero fill for queries that were never ended
@@ -1516,6 +1527,7 @@ struct Prepared {
     QueryPool* queries = nullptr;  // query commands: the heap
     ComputePipeline pipeline;  // dispatches
     PipelineCompiles::Ticket compile = 0;  // dispatches: where the pipeline comes from when it was not built yet
+    std::uint64_t root_argument_va = 0;  // this execution's immutable argument block
     std::uint32_t draw = 0;    // draws: its PreparedDraw in PreparedList::draws
     std::uint32_t depth_uav_copy = UINT32_MAX;
     bool order_depth_uav = false;
@@ -4823,6 +4835,7 @@ ReplayResult prepare(const CommandList& list, Resolve&& resolve, const ReplayFun
                     return ReplayResult::invalid_indirect_arguments;
                 p.source = *cnt;
             }
+            if (ind->kind != IndirectKind::dispatch && !ind->root_arguments.empty()) return unsupported_at(__LINE__);
             if (ind->kind != IndirectKind::dispatch && !vk.external_graphics_scope) continue;
             // A DISPATCH's pipeline first: one that is dropped (skipped, or still building) leaves the command here,
             // before its clamp is prepared. A clamp prepared for it would be emitted with no dispatch after it, and
@@ -4890,6 +4903,11 @@ ReplayResult prepare(const CommandList& list, Resolve&& resolve, const ReplayFun
             if (ind->max_count &&
                 (ind->kind != IndirectKind::dispatch || !ind->pipeline || p.pipeline.writes_buffer))
                 out.wrote_buffer = true;
+            if (!ind->root_arguments.empty()) {
+                if (ind->kind != IndirectKind::dispatch || !ind->pipeline ||
+                    !detail::prepare_root_arguments(ind->root_arguments, vk, p.root_argument_va))
+                    return unsupported_at(__LINE__);
+            }
         } else if (const auto* build = std::get_if<BuildAccelerationStructure>(&command)) {
             p.khr_instances = 0;
             if (vk.xdxr_check) {
@@ -5015,6 +5033,8 @@ ReplayResult prepare(const CommandList& list, Resolve&& resolve, const ReplayFun
             }
             if (pipeline->bindless_set && !vk.bind_descriptor_sets) return unsupported_at(__LINE__);
             if (p.pipeline.writes_buffer) out.wrote_buffer = true;
+            if (!detail::prepare_root_arguments(dispatch->root_arguments, vk, p.root_argument_va))
+                return unsupported_at(__LINE__);
         } else if (const auto draw = draw_command(command); draw.state) {
             if (out.draw_count == out.draws.size()) out.draws.emplace_back();
             auto& prepared_draw = out.draws[out.draw_count];
@@ -6196,8 +6216,13 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                 const VkDescriptorSet set0 = vk.bindless_set ? vk.bindless_set : p.pipeline.bindless_set;
                 cache.bind_compute_set0(command_buffer, vk, p.pipeline.layout, set0);
             }
+            auto user_data = dispatch->user_data;
+            if (!dispatch->root_arguments.empty()) {
+                user_data[0] = std::uint32_t(p.root_argument_va);
+                user_data[1] = std::uint32_t(p.root_argument_va >> 32);
+            }
             cache.push_user_data(command_buffer, vk, p.pipeline.layout, VK_SHADER_STAGE_COMPUTE_BIT,
-                                 dispatch->user_data, vk.heap_base, p.pipeline.code_base);
+                                 user_data, vk.heap_base, p.pipeline.code_base);
             if (p.pipeline.reads_glc_buffer && vk.pipeline_barrier) {
                 detail::memory_barrier(vk, command_buffer, VK_ACCESS_SHADER_WRITE_BIT, shader_stages,
                                        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
@@ -6949,8 +6974,13 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                     const VkDescriptorSet set0 = vk.bindless_set ? vk.bindless_set : p.pipeline.bindless_set;
                     cache.bind_compute_set0(command_buffer, vk, p.pipeline.layout, set0);
                 }
+                auto user_data = ind->user_data;
+                if (!ind->root_arguments.empty()) {
+                    user_data[0] = std::uint32_t(p.root_argument_va);
+                    user_data[1] = std::uint32_t(p.root_argument_va >> 32);
+                }
                 cache.push_user_data(command_buffer, vk, p.pipeline.layout, VK_SHADER_STAGE_COMPUTE_BIT,
-                                     ind->user_data, vk.heap_base, p.pipeline.code_base);
+                                     user_data, vk.heap_base, p.pipeline.code_base);
             }
             if (records && (!ind->pipeline || p.pipeline.writes_buffer) && vk.on_buffer_write)
                 vk.on_buffer_write(vk.on_buffer_write_context);
