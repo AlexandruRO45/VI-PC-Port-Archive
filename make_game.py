@@ -1416,7 +1416,14 @@ def shaders(game: str, work: str, jobs: int, emulate: bool = False, keep_emulate
         log(f"shaders: the fallback flags are now {want_flags or 'none'} (the shaders were translated with "
             f"{had_flags or 'none'}): translating again")
         drop(translated)
-    if os.path.isfile(translated):
+    if shader_list is not None:
+        # Subset translation: write to a separate directory, never touch the full index.
+        subset_spirv = os.path.join(spirv, "subset")
+        os.makedirs(subset_spirv, exist_ok=True)
+        log(f"shaders: translating listed shaders to {subset_spirv}")
+        translate(disasm, subset_spirv, jobs, emulate=emulate, fallbacks=fallbacks,
+                  shader_list=shader_list)
+    elif os.path.isfile(translated):
         try:
             empty = not read_translation_index(translated)
         except ValueError as error:
@@ -1446,13 +1453,7 @@ def shaders(game: str, work: str, jobs: int, emulate: bool = False, keep_emulate
             f.write(want_flags + "\n")
         with open(sources_file, "w", encoding="utf-8", newline="\n") as f:
             f.write(sources + "\n")
-        if shader_list is not None:
-            # A subset translation never reuses a previous full index: drop it so only the listed shaders
-            # are translated and the merged index names just them.
-            drop(translated)
-        translate(disasm, spirv, jobs, emulate=emulate, fallbacks=fallbacks,
-                  shader_list=shader_list)
-    if shader_list is None:
+        translate(disasm, spirv, jobs, emulate=emulate, fallbacks=fallbacks)
         verify_translation_completeness(dxbc, spirv)
     native_pso_hashes(dxbc, spirv)
     fspx_shaders(game, work, signature, emulate=emulate, fallbacks=fallbacks)
