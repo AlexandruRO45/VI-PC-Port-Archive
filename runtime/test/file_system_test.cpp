@@ -58,6 +58,8 @@ using CopyFileExWFn = BOOL(WINAPI*)(LPCWSTR, LPCWSTR, LPPROGRESS_ROUTINE, LPVOID
 using CopyFile2Fn = HRESULT(WINAPI*)(PCWSTR, PCWSTR, COPYFILE2_EXTENDED_PARAMETERS*);
 using SetFileAttributesWFn = BOOL(WINAPI*)(LPCWSTR, DWORD);
 using SetFileAttributesAFn = BOOL(WINAPI*)(LPCSTR, DWORD);
+using GetDriveTypeWFn = UINT(WINAPI*)(LPCWSTR);
+using GetDriveTypeAFn = UINT(WINAPI*)(LPCSTR);
 
 int g_checks = 0;
 int g_failures = 0;
@@ -1990,6 +1992,77 @@ void run_checks(const std::filesystem::path& root) {
         std::error_code cleanup_error;
         std::filesystem::remove_all(extended(fixture), cleanup_error);
         check(!cleanup_error, "the synthetic long paths are removed after the test");
+    }
+
+    // Drive-type queries for GAME:, G:, and T: match host semantics without creating folders.
+    {
+        const auto drive_w = resolve<GetDriveTypeWFn>("api-ms-win-core-file-l1-1-0.dll", "GetDriveTypeW");
+        const auto drive_a = resolve<GetDriveTypeAFn>("kernel32.dll", "GetDriveTypeA");
+        check(drive_w && drive_a, "GetDriveTypeW/A resolve through the shim registry");
+
+        if (drive_w && drive_a) {
+            write_path(package / "disk_pkg" / "file.dat", "pkg");
+            check(mkdir_w(L"GAME:\\disk_ov", nullptr) != FALSE, "overlay subdir created for drive queries");
+            write_path(package / "disk_del" / "inner.txt", "pkg");
+            check(delete_w(L"GAME:\\disk_del\\inner.txt") != FALSE && rmdir_w(L"GAME:\\disk_del") != FALSE,
+                  "deleted package dir prepared for drive queries");
+            check(mkdir_w(L"T:\\disk_scratch", nullptr) != FALSE, "T:\\ subdir created for drive queries");
+            {
+                const HANDLE hf = create_w(L"T:\\disk_scratch\\s.bin", GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0,
+                                           nullptr);
+                check(hf != INVALID_HANDLE_VALUE, "T:\\ file created for drive queries");
+                if (hf != INVALID_HANDLE_VALUE) ::CloseHandle(hf);
+            }
+
+            wchar_t host_vol_root[MAX_PATH] = {};
+            const bool have_vol = ::GetVolumePathNameW(package.c_str(), host_vol_root, MAX_PATH) != FALSE;
+            const UINT host_drive = have_vol ? ::GetDriveTypeW(host_vol_root) : DRIVE_UNKNOWN;
+
+            // Missing overlay / .gta6rt-temp: read-only queries on T: succeed via existing ancestor and create nothing.
+            const std::filesystem::path fresh_overlay = root / "disk_fresh_overlay";
+            rt::fs::configure(package, fresh_overlay);
+            check(!have_vol || drive_w(L"T:\\") == host_drive, "GetDriveTypeW(T:\\) matches backing drive type");
+            check(!std::filesystem::exists(fresh_overlay),
+                  "read-only drive queries on T:\\ do not create the overlay or .gta6rt-temp");
+            rt::fs::configure(package, overlay);
+
+            for (const wchar_t* bad : {L"GAME:\\..\\escape", L"GAME:\\.gta6rt-deleted", L"GAME:\\bad:stream"}) {
+                check(drive_w(bad) == DRIVE_NO_ROOT_DIR,
+                      "GetDriveTypeW returns DRIVE_NO_ROOT_DIR on refused path");
+            }
+
+            // GetDriveTypeW/A: console roots report backing drive type; subdirs/files/missing report DRIVE_NO_ROOT_DIR.
+            if (have_vol) {
+                for (const wchar_t* rt : {L"GAME:", L"GAME:\\", L"game:/", L"GAME:\\.", L"G:", L"G:\\", L"T:",
+                                          L"T:\\", L"T:\\."}) {
+                    check(drive_w(rt) == host_drive, "GetDriveTypeW answers backing drive type for console root");
+                }
+                for (const char* rt_a : {"GAME:", "GAME:\\", "G:\\", "T:\\"}) {
+                    check(drive_a(rt_a) == host_drive, "GetDriveTypeA answers backing drive type for console root");
+                }
+            }
+            for (const wchar_t* non_root : {L"GAME:\\disk_pkg", L"GAME:\\disk_ov", L"GAME:\\disk_pkg\\file.dat",
+                                            L"GAME:\\disk_missing", L"GAME:\\disk_del", L"T:\\disk_scratch",
+                                            L"T:\\disk_scratch\\s.bin", L"T:\\disk_missing", L""}) {
+                check(drive_w(non_root) == DRIVE_NO_ROOT_DIR,
+                      "GetDriveTypeW returns DRIVE_NO_ROOT_DIR for non-root/missing path");
+            }
+            check(drive_a("GAME:\\disk_pkg") == DRIVE_NO_ROOT_DIR,
+                  "GetDriveTypeA returns DRIVE_NO_ROOT_DIR for non-root path");
+
+            // Host paths and nullptr (current directory) pass through matching ::GetDriveType* directly.
+            check(drive_w(nullptr) == ::GetDriveTypeW(nullptr) && drive_a(nullptr) == ::GetDriveTypeW(nullptr),
+                  "GetDriveTypeW/A(nullptr) matches host");
+            check(!have_vol || drive_w(host_vol_root) == host_drive, "GetDriveTypeW forwards host path directly");
+
+            // Unconfigured roots: GAME: and empty-overlay T: report DRIVE_NO_ROOT_DIR.
+            rt::fs::configure({}, {});
+            check(drive_w(L"GAME:\\") == DRIVE_NO_ROOT_DIR, "unconfigured GAME:\\ reports DRIVE_NO_ROOT_DIR");
+            rt::fs::configure(package, {});
+            check(!have_vol || drive_w(L"GAME:\\") == host_drive, "GAME:\\ succeeds even with empty overlay");
+            check(drive_w(L"T:\\") == DRIVE_NO_ROOT_DIR, "T:\\ with empty overlay reports DRIVE_NO_ROOT_DIR");
+            rt::fs::configure(package, overlay);
+        }
     }
 }
 
