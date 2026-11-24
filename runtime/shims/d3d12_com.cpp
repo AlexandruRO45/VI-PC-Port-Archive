@@ -247,6 +247,7 @@ public:
     }
     UINT front_stencil_ref() const { return front_stencil_ref_; }
     UINT back_stencil_ref() const { return back_stencil_ref_; }
+    const std::array<float, 2>& depth_bounds() const { return depth_bounds_; }
     D3D12_GPU_VIRTUAL_ADDRESS cbv_srv_uav_base() const { return cbv_srv_uav_base_; }
     D3D12_GPU_VIRTUAL_ADDRESS sampler_base() const { return sampler_base_; }
 
@@ -557,6 +558,7 @@ public:
     // ID3D12GraphicsCommandList1: the depth-bounds test's range for the draws after it, read by pipelines that enable
     // the test (DEPTH_STENCIL1/2). D3D12's default is [0, 1].
     void STDMETHODCALLTYPE OMSetDepthBounds(FLOAT min, FLOAT max) override {
+        d3d12_trace::record("ID3D12GraphicsCommandList1::OMSetDepthBounds");
         if (list_->closed()) return;
         const std::array<float, 2> value{min, max};
         if (defer([=](GraphicsCommandList& l) { l.depth_bounds_ = value; })) return;
@@ -3540,6 +3542,15 @@ bool hold_until_reset(ID3D12GraphicsCommandList* list, IUnknown* object) {
     GraphicsCommandList* l = GraphicsCommandList::from(list);
     if (!l || !object) return false;
     l->hold_for_recording(object);
+    return true;
+}
+
+bool depth_bounds(ID3D12GraphicsCommandList1* list, float& min_depth, float& max_depth) {
+    const GraphicsCommandList* l = GraphicsCommandList::from(list);
+    if (!l) return false;
+    const auto& bounds = l->depth_bounds();
+    min_depth = bounds[0];
+    max_depth = bounds[1];
     return true;
 }
 

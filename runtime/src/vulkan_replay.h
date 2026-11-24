@@ -6098,9 +6098,13 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
             cache.set_stencil_reference(command_buffer, vk, draw->stencil_front, draw->stencil_back);
             cache.set_blend_constants(command_buffer, vk, draw->blend_factor);
             if (graphics.depth_bounds) {
-                // Vulkan takes bounds in [0, 1] only (without VK_EXT_depth_range_unrestricted), as D3D12 does.
-                const float lo = std::clamp(draw->depth_bounds[0], 0.0f, 1.0f);
-                const float hi = std::clamp(draw->depth_bounds[1], 0.0f, 1.0f);
+                // D3D12 accepts these values while recording. Vulkan takes bounds in [0, 1] only (without
+                // VK_EXT_depth_range_unrestricted); an inverted, disjoint or NaN range is empty.
+                const float mn = draw->depth_bounds[0];
+                const float mx = draw->depth_bounds[1];
+                const bool empty = (mn != mn) || (mx != mx) || mn > mx || mn > 1.0f || mx < 0.0f;
+                const float lo = empty ? 1.0f : std::max(mn, 0.0f);
+                const float hi = empty ? 0.0f : std::min(mx, 1.0f);
                 cache.set_depth_bounds(command_buffer, vk, lo, hi);
             }
             for (std::uint32_t slot = 0; slot < d.vertex_buffers.size(); ++slot) {
