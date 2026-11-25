@@ -77,6 +77,9 @@ struct BundledModuleOps {
     void* (*compat_module)(void* ctx, const std::wstring& basename, const std::wstring& name, bool load,
                            uint32_t flags, bool& handled);
     bool (*owns_compat_handle)(void* ctx, void* module);
+    // Optional path and primary-executable queries for GetModuleFileName* and GetModuleHandle(nullptr). Either may be null.
+    bool (*module_path)(void* ctx, void* module, std::wstring& path);
+    void* (*main_module)(void* ctx);
 };
 void add_bundled_loader(void* ctx, const BundledModuleOps* ops);
 void remove_bundled_loader(void* ctx);
@@ -90,6 +93,8 @@ bool owns_bundled_module_handle(void* module);
 void* compat_module(const std::wstring& basename, const std::wstring& name, bool load, uint32_t flags,
                     bool& handled);
 bool owns_compat_module_handle(void* module);
+bool bundled_module_path(void* module, std::wstring& path);
+void* main_bundled_module();
 
 // Title-exported __XMemAllocationHooks__ (GDK XMEM_ALLOCATION_HOOKS): the console runtime routes internal
 // allocations (including D3D12 descriptor heaps) through these callbacks when the mapped image exports the struct.

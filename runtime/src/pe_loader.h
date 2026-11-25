@@ -30,10 +30,12 @@ struct Module {
     std::string name;        // UTF-8 basename for diagnostics and traces, not a lookup key
     std::string narrow_key;  // legacy lower-case narrow basename; empty when it cannot round-trip
     std::filesystem::path path;
+    std::filesystem::path full_path;  // absolute path captured at map time, for GetModuleFileName*
     uint8_t* base = nullptr;
     uint64_t preferred_base = 0;
     uint32_t size = 0;
     uint32_t entry_rva = 0;
+    bool is_exe = false;
     bool relocated = false;
     bool initialised = false;
 
@@ -145,6 +147,8 @@ public:
     void* runtime_compat_module(const std::wstring& basename, const std::wstring& name, bool load, uint32_t flags,
                                 bool& handled);
     bool owns_compat_handle(void* module);
+    bool module_path(void* module_handle, std::wstring& out_path) const;
+    void* main_module_handle() const;
 
 private:
     void initialise(Module& m);
