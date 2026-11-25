@@ -13770,7 +13770,7 @@ private:
         VkPipeline pipeline = VK_NULL_HANDLE;
         const auto cache = device_.pipeline_cache();
         const char* program = "-", *fragment = "-";
-        if (leonida::pipeline_profile::enabled()) {
+        if (leonida::pipeline_profile::enabled() || device_.compile_status.enabled()) {
             for (const auto& source : sources_) {
                 if (!source.entry) continue;
                 if (source.slot == 0) program = source.entry->name.c_str();
@@ -13782,7 +13782,7 @@ private:
         const leonida::dev_status::Build dev_build(r.mesh ? "mesh pipeline" : "graphics pipeline");
         const leonida::pipeline_profile::DriverCall profile(r.mesh ? "ms" : "vs", lazy_ ? "lazy" : "eager",
                                                          program, fragment, unbound);
-        const auto result = device_.compile_status.track([&] {
+        const auto result = device_.compile_status.track(program, [&] {
             // Through the compile gate as a graphics create (a mesh pipeline is one): on NVIDIA 621.40 a vkQueueSubmit
             // sat in the driver for as long as a mesh create was in it (54 s) and lost the device. Not with the classic
             // gate (the default), which keeps graphics creates out of it as before.
