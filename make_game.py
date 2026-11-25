@@ -1436,24 +1436,25 @@ def shaders(game: str, work: str, jobs: int, emulate: bool = False, keep_emulate
             # reuse them.
             log("shaders: the saved translated index names no shaders: translating again")
             drop(translated, shard_plan)
-    if not os.path.isfile(translated):
-        need("spirv-as", "Install the Vulkan SDK (it includes spirv-as and spirv-val) and reopen the terminal.")
-        need("spirv-val", "Install the Vulkan SDK and reopen the terminal.")
-        if "--compact-spirv" in fallbacks:
-            need("spirv-opt", "Install SPIRV-Tools with spirv-opt to use --compact-spirv.")
-        log(f"shaders: translating RDNA2 to SPIR-V on {jobs} processes (the longest step)")
-        # The mode and the translator's digest go down before the translation starts, while there is no index.json:
-        # a stop at any point then leaves either no index (translated again) or an index with the right mode and
-        # digest, never a guessed one. rdna2spirv.py --merge writes index.json last, after the stubs.
-        os.makedirs(spirv, exist_ok=True)
-        with open(mode_file, "w", encoding="utf-8", newline="\n") as f:
-            f.write(want + "\n")
-        with open(flags_file, "w", encoding="utf-8", newline="\n") as f:
-            f.write(want_flags + "\n")
-        with open(sources_file, "w", encoding="utf-8", newline="\n") as f:
-            f.write(sources + "\n")
-        translate(disasm, spirv, jobs, emulate=emulate, fallbacks=fallbacks)
-        verify_translation_completeness(dxbc, spirv)
+        if not os.path.isfile(translated):
+            need("spirv-as", "Install the Vulkan SDK (it includes spirv-as and spirv-val) and reopen the terminal.")
+            need("spirv-val", "Install the Vulkan SDK and reopen the terminal.")
+            if "--compact-spirv" in fallbacks:
+                need("spirv-opt", "Install SPIRV-Tools with spirv-opt to use --compact-spirv.")
+            log(f"shaders: translating RDNA2 to SPIR-V on {jobs} processes (the longest step)")
+            # The mode and the translator's digest go down before the translation starts, while there is no
+            # index.json: a stop at any point then leaves either no index (translated again) or an index with the
+            # right mode and digest, never a guessed one. rdna2spirv.py --merge writes index.json last, after the
+            # stubs.
+            os.makedirs(spirv, exist_ok=True)
+            with open(mode_file, "w", encoding="utf-8", newline="\n") as f:
+                f.write(want + "\n")
+            with open(flags_file, "w", encoding="utf-8", newline="\n") as f:
+                f.write(want_flags + "\n")
+            with open(sources_file, "w", encoding="utf-8", newline="\n") as f:
+                f.write(sources + "\n")
+            translate(disasm, spirv, jobs, emulate=emulate, fallbacks=fallbacks)
+            verify_translation_completeness(dxbc, spirv)
     native_pso_hashes(dxbc, spirv)
     fspx_shaders(game, work, signature, emulate=emulate, fallbacks=fallbacks)
     bvh_shaders(game, work, signature, jobs, emulate=emulate, fallbacks=fallbacks)
