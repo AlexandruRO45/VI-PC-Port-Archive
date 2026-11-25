@@ -148,6 +148,11 @@ def run_programs(texts, words=4, wave=32, build=None, work_parent=None, retries=
         emulate = wave == 64 and os.environ.get("LEONIDA_W64_EMULATE") == "1"
         if emulate:
             cmd.append("--wave64-emulate")
+        # LEONIDA_PC_TAIL_UBO=1 (the convention the other fuzzers' --pc-tail-ubo flag sets): translate with
+        # rdna2spirv.py --pc-tail-ubo so the modules fit a device's 128-byte push-constant range; vk_compute_test
+        # reads the same variable for its own range.
+        if (os.environ.get("LEONIDA_PC_TAIL_UBO") or "").strip().lower() in ("1", "true", "yes", "on"):
+            cmd.append("--pc-tail-ubo")
         translation = subprocess.run(cmd, capture_output=True, text=True)
         index = {}
         index_path = os.path.join(spirv, "index.json")
@@ -176,6 +181,13 @@ def run_programs(texts, words=4, wave=32, build=None, work_parent=None, retries=
                 if r.returncode in (0, 77):
                     break
             msg = (r.stdout + r.stderr).strip()
+            # VK_FUZZ_SKIP_CRASH=1: a vk_compute_test that dies (the AMD Windows shader compiler's access
+            # violation, exit 3221225477, or any other crash code) is recorded as a skip instead of aborting the
+            # whole batch — the crash is a driver/harness finding, not a result for this program.
+            skip_crash = (os.environ.get("VK_FUZZ_SKIP_CRASH") or "").strip().lower() in ("1", "true", "yes", "on")
+            if r.returncode not in (0, 77) and skip_crash and r.returncode not in (1, 2):
+                results[i] = f"vk_compute_test: crashed (exit {r.returncode})"
+                continue
             if r.returncode not in (0, 77):
                 detail = f": {msg[-400:]}" if msg else ""
                 raise RuntimeError(f"{name}: vk_compute_test exit {r.returncode}{detail}")
