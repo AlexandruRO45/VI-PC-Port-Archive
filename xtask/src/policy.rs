@@ -12,6 +12,9 @@ use anyhow::{Context, Result, bail};
 
 // (The translator's one file is 570 KiB of source.)
 const MAX_FILE_SIZE: usize = 640 * 1024;
+/// Rust source files (`.rs`) can grow beyond [`MAX_FILE_SIZE`]; magic-byte,
+/// NUL-byte, and encoded-run checks still guard against embedded data.
+const MAX_SOURCE_FILE_SIZE: usize = 2 * 1024 * 1024;
 const MAX_ENCODED_RUN: usize = 512;
 
 const ALLOWED_EXTENSIONS: &[&str] = &[
@@ -155,9 +158,14 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     if !allowed {
         problems.push("file type not on the allowlist".to_owned());
     }
-    if content.len() > MAX_FILE_SIZE {
+    let max_size = if ext.as_deref() == Some("rs") {
+        MAX_SOURCE_FILE_SIZE
+    } else {
+        MAX_FILE_SIZE
+    };
+    if content.len() > max_size {
         problems.push(format!(
-            "{} bytes exceeds the {MAX_FILE_SIZE}-byte limit",
+            "{} bytes exceeds the {max_size}-byte limit",
             content.len()
         ));
     }
@@ -231,6 +239,24 @@ mod tests {
         super::run(&crate::workspace_root(), false).unwrap();
     }
 
+    /// Rust source files have a higher size ceiling than general assets,
+    /// while still subject to magic-byte, NUL-byte, and encoded-run rules.
+    #[test]
+    fn source_files_have_their_own_size_limit() {
+        let valid_700k = b"fn f() {}\n".repeat(70 * 1024);
+        assert!(valid_700k.len() > super::MAX_FILE_SIZE);
+        assert!(check("crates/x/src/host.rs", &valid_700k).is_empty());
+
+        let over_rs_limit = vec![b' '; super::MAX_SOURCE_FILE_SIZE + 1];
+        assert!(!check("crates/x/src/host.rs", &over_rs_limit).is_empty());
+
+        let non_rs_700k = vec![b' '; 700 * 1024];
+        assert!(!check("notes.txt", &non_rs_700k).is_empty());
+
+        let mut nul_700k = valid_700k.clone();
+        nul_700k[1024] = 0;
+        assert!(!check("crates/x/src/host.rs", &nul_700k).is_empty());
+    }
     #[test]
     fn accepts_source() {
         assert!(check("crates/x/src/lib.rs", b"fn main() {}\n").is_empty());
@@ -250,8 +276,12 @@ mod tests {
             "extension not allowed"
         );
         assert!(
-            !check("a.rs", &vec![b'a'; 600 * 1024]).is_empty(),
+            !check("notes.txt", &vec![b' '; super::MAX_FILE_SIZE + 1]).is_empty(),
             "too big"
+        );
+        assert!(
+            !check("a.rs", &vec![b' '; super::MAX_SOURCE_FILE_SIZE + 1]).is_empty(),
+            "source too big"
         );
     }
 
