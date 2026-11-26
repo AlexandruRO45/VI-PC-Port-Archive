@@ -5472,6 +5472,7 @@ impl<'a> Lower<'a> {
                 let ha = self.handle(site, a, sampler, props)?;
                 let hb = self.handle(site, b, sampler, props)?;
                 let join = self.block[*block].ok_or("a descriptor chosen by control flow")?;
+                let cond = self.s.m.phi(join, self.s.t.i1);
                 let mut incoming = Vec::new();
                 for (j, &q) in self.x.p.blocks[*block].preds.iter().enumerate() {
                     if self.block[q].is_none() {
@@ -5481,9 +5482,11 @@ impl<'a> Lower<'a> {
                     let at = self.edges.get(&(q, *block)).copied().unwrap_or(tail);
                     incoming.push((self.s.m.bool(j == 0), at));
                 }
-                let phi = self.s.m.phi(join, self.s.t.i1);
-                self.s.m.set_phi(phi, incoming);
-                self.s.sampler_choices.push((ha, hb, phi));
+                if incoming.len() != args.len() {
+                    return Err("a descriptor chosen by control flow");
+                }
+                self.s.m.set_phi(cond, incoming);
+                self.s.sampler_choices.push((ha, hb, cond));
                 Ok(ha)
             }
             Source::Phi { block, .. } => {
@@ -10920,10 +10923,14 @@ impl<'a> Lower<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lowered, Numeric, Parts, buffer_format, code_table_start, half_shift, lower, packed_half};
+    use super::{
+        Lower, Lowered, Numeric, Parts, buffer_format, code_table_start, half_shift, lower,
+        packed_half,
+    };
     use crate::native::{
         ComputeIo, HwStage, NativeProgram, ResourceType, RootParam, RootType, StageIo, UsedResource,
     };
+    use crate::resource::Source;
     use crate::{io, ir, resource, structure};
 
     const S_ENDPGM: u32 = 0xBF81_0000;
@@ -12207,5 +12214,65 @@ mod tests {
             lowers(&words, 0),
             Err(crate::ShaderError::Unsupported { what: "GDS", .. })
         ));
+    }
+
+    /// A sampler chosen by control flow runs the sampling with both static
+    /// samplers and selects the result, rather than indexing static samplers
+    /// through the sampler heap (which D3D12 does not allow).
+    #[test]
+    fn branch_phi_of_static_samplers_duplicates_the_operation() {
+        let code: Vec<u8> = [S_ENDPGM].iter().flat_map(|w| w.to_le_bytes()).collect();
+        let native = NativeProgram {
+            stage: HwStage::Cs,
+            wave64: false,
+            vgprs: 256,
+            layout: vec![],
+            used: vec![],
+            io: StageIo::Cs(ComputeIo {
+                rsrc2: 1 << 15 | 2 << 1,
+                threads: [1, 1, 1],
+            }),
+            code,
+        };
+        let mut p = ir::build(&native.code, false, 256).unwrap();
+        p.blocks[0].preds = vec![0, 0];
+        let st = structure::structure(&p).unwrap();
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
+        let io = io::raise(&p, &native).unwrap();
+        let parts = Parts {
+            native: &native,
+            p: &p,
+            st: &st,
+            io: &io,
+            res: &res,
+            inputs: vec![],
+            outputs: vec![],
+            prims: vec![],
+            mesh_stride: 0,
+            view_marks: false,
+        };
+        let bad = std::collections::HashMap::new();
+        let mut l = Lower::new(&parts, &bad);
+        let entry = l.s.entry;
+        l.block[0] = Some(entry);
+        l.tail[0] = Some(entry);
+        let src = Source::Phi {
+            block: 0,
+            args: vec![
+                Source::Constant(vec![1, 0, 0, 0]),
+                Source::Constant(vec![2, 0, 0, 0]),
+            ],
+        };
+        let _ = l.handle((0, 0), &src, true, (14 | 0x8000, 0)).unwrap();
+        assert_eq!(l.samplers.len(), 2);
+        assert_eq!(l.s.cmp_samplers, 0b11);
+        assert_eq!(l.s.sampler_choices.len(), 1);
+        let bindings = l.s.m.call_args("dx.op.createHandleFromBinding");
+        assert_eq!(bindings.len(), 2);
+        for call in bindings {
+            let b = l.s.m.aggregate_fields(call[1]).unwrap();
+            assert_eq!(l.s.m.int_value(b[0]), l.s.m.int_value(b[1]));
+        }
+        assert!(l.s.m.call_args("dx.op.createHandleFromHeap").is_empty());
     }
 }
