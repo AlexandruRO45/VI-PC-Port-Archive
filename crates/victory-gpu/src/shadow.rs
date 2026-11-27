@@ -17,6 +17,7 @@
 //! (`crate::bindless`).
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
@@ -399,18 +400,25 @@ impl Shadow {
     /// putting back the copy's older bytes there broke the title's own
     /// records (a fence list read as -1, title+0x4e9b54a). Returns the bytes
     /// written.
+    #[cfg(test)]
     pub(crate) fn copy_back(&self, address: usize, len: usize) -> usize {
-        self.copy_back_or_not(address, len, true)
+        self.copy_back_or_not(address, len, true, None)
+    }
+
+    /// [`Shadow::copy_back`] of a range [`scan_ranges`] already compared:
+    /// `scanned` says which of its pieces differ from the snapshot.
+    pub(crate) fn copy_back_scanned(&self, address: usize, len: usize, scanned: Option<&[AtomicBool]>) -> usize {
+        self.copy_back_or_not(address, len, true, scanned)
     }
 
     /// After the submission ran: what its shaders wrote in the range stays
     /// in the copy and does not go into title memory (they computed it
     /// from memory with no copy, `crate::memory`).
     pub(crate) fn keep_writes(&self, address: usize, len: usize) {
-        self.copy_back_or_not(address, len, false);
+        self.copy_back_or_not(address, len, false, None);
     }
 
-    fn copy_back_or_not(&self, address: usize, len: usize, back: bool) -> usize {
+    fn copy_back_or_not(&self, address: usize, len: usize, back: bool, scanned: Option<&[AtomicBool]>) -> usize {
         let mut snapshot = self.before.lock().unwrap_or_else(|e| e.into_inner());
         let (segments, compared) = &mut *snapshot;
         let mut written = 0;
@@ -426,16 +434,25 @@ impl Shadow {
             // By 64 KiB piece: the copy compared with its bytes before the
             // submission, title memory read only where the GPU wrote.
             const PIECE: usize = 64 << 10;
-            let mut title = vec![0u8; PIECE];
+            // Only a piece that differs reads title memory: no buffer
+            // (a zeroed 64 KiB) for a range the GPU did not write.
+            let mut title = Vec::new();
             let mut synced = Vec::new();
             let mut at = from;
+            let mut piece_no = 0;
             while at < to {
                 let n = (PIECE - (start + at) % PIECE).min(to - at);
+                // What `scan_ranges` found for this piece, if it ran, before
+                // any range of the submission was merged. A merge changes
+                // only pieces that differ, and another range that holds
+                // such a piece finds it differing too (or skips it as
+                // compared): the answers are those of comparing here.
+                let found = scanned.and_then(|s| s.get(piece_no)).map(|d| d.load(Ordering::Relaxed));
+                piece_no += 1;
                 // SAFETY: inside the mapping; only the submitting thread
                 // writes it.
                 let host = unsafe { std::slice::from_raw_parts_mut(self.data.add(at), n) };
                 let old = &before[at - from..at - from + n];
-                let title = &mut title[..n];
                 // A whole piece is compared once per submission, whichever
                 // declared ranges overlap it: then what the GPU wrote there
                 // went back.
@@ -445,15 +462,22 @@ impl Shadow {
                 }
                 #[cfg(feature = "diagnostics")]
                 crate::copystat::add(crate::copystat::C::CompareBytes, n as u64);
-                if host != old && crate::host::read_into((start + at) as *const u8, title) {
-                    // Title memory with the GPU's bytes put in; the copy
-                    // takes the title's bytes in turn.
-                    if merge_writeback(title, host, old) {
-                        let _writing = crate::watch::writing(start + at, n);
-                        crate::host::write_mapped((start + at) as *mut u8, title.as_ptr(), n);
-                        written += n;
+                let differs = found.unwrap_or_else(|| host != old);
+                if differs {
+                    if title.len() < PIECE {
+                        title.resize(PIECE, 0);
                     }
-                    synced.push((start + at) / PAGE);
+                    let title = &mut title[..n];
+                    if crate::host::read_into((start + at) as *const u8, title) {
+                        // Title memory with the GPU's bytes put in; the copy
+                        // takes the title's bytes in turn.
+                        if merge_writeback(title, host, old) {
+                            let _writing = crate::watch::writing(start + at, n);
+                            crate::host::write_mapped((start + at) as *mut u8, title.as_ptr(), n);
+                            written += n;
+                        }
+                        synced.push((start + at) / PAGE);
+                    }
                 }
                 at += n;
             }
@@ -1020,6 +1044,125 @@ pub(crate) fn copy_back_marks(withheld: &[(Arc<Shadow>, usize, usize)], memory_w
     }
 }
 
+/// Test override of [`parallel_scan`]: 0 the switch decides, 1 off, 2 on.
+#[cfg(test)]
+static SCAN_FORCED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Whether a submission's copy-back compares run on the copy pool
+/// ([`scan_ranges`]): `VICTORY_PARALLEL_COPY_BACK=1`. The answer is the same
+/// either way, but threads cost when cores are busy, so it is not on by
+/// default until measured.
+fn parallel_scan() -> bool {
+    #[cfg(test)]
+    match SCAN_FORCED.load(Ordering::Relaxed) {
+        0 => {}
+        n => return n == 2,
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_PARALLEL_COPY_BACK"))
+}
+
+/// The pieces found different by [`scan_ranges`], by range.
+#[derive(Default)]
+pub(crate) struct Scans(std::collections::HashMap<(usize, usize, usize), Vec<AtomicBool>>);
+
+impl Scans {
+    /// What was found for the range `[address, address + len)` of `shadow`,
+    /// for [`Shadow::copy_back_scanned`] (none if it was not scanned).
+    pub(crate) fn get(&self, shadow: &Arc<Shadow>, address: usize, len: usize) -> Option<&[AtomicBool]> {
+        self.0.get(&(Arc::as_ptr(shadow) as usize, address, len)).map(Vec::as_slice)
+    }
+}
+
+/// A range's compare, cut for the pool: where its two byte runs are.
+struct ScanTask {
+    host: usize,
+    old: usize,
+    len: usize,
+    phase: usize,
+    out: Vec<AtomicBool>,
+}
+
+/// Pieces compared by one pool task (1 MiB).
+const SCAN_SPAN: usize = 16;
+
+/// For the declared ranges `(copy, address, len)` a submission copies back
+/// (the first thing that does, before any of them goes), compares each with
+/// the snapshot kept for it, all together on the copy pool's threads
+/// ([`crate::copy_pool::parallel`]) where `VICTORY_PARALLEL_COPY_BACK` is on:
+/// a world frame has hundreds of ranges of 1 MiB, each too small to be worth
+/// waking threads for alone, 16 MB or more in all. Which 64 KiB pieces
+/// differ is what [`Shadow::copy_back_scanned`] then takes for each range,
+/// in place of comparing as it merges. Ranges with no snapshot are left out.
+pub(crate) fn scan_ranges<'a>(ranges: impl IntoIterator<Item = (&'a Arc<Shadow>, usize, usize)>) -> Scans {
+    const PIECE: usize = 64 << 10;
+    if !parallel_scan() {
+        return Scans::default();
+    }
+    #[cfg(feature = "diagnostics")]
+    let _timed = crate::watch::Timed(std::time::Instant::now(), crate::copystat::C::CompareUs);
+    // Each copy's snapshot is locked once, for the whole scan: nothing else
+    // reads or changes it meanwhile (one submission runs at a time), and the
+    // bytes the tasks read stay where they are.
+    let mut locked: Vec<(*const Shadow, std::sync::MutexGuard<'a, Snapshot>)> = Vec::new();
+    let mut tasks: Vec<((usize, usize, usize), ScanTask)> = Vec::new();
+    for (shadow, address, len) in ranges {
+        let slot = match locked.iter().position(|(p, _)| *p == Arc::as_ptr(shadow)) {
+            Some(i) => i,
+            None => {
+                locked.push((Arc::as_ptr(shadow), shadow.before.lock().unwrap_or_else(|e| e.into_inner())));
+                locked.len() - 1
+            }
+        };
+        let (from, to) = shadow.inside(address, len);
+        let segments = &locked[slot].1.0;
+        let Some((taken, before)) = segments.iter().find(|(at, bytes)| *at <= from && to <= at + bytes.len()) else {
+            continue;
+        };
+        if from >= to {
+            continue;
+        }
+        let phase = (shadow.start as usize + from) % PIECE;
+        let pieces = crate::diffscan::pieces(to - from, phase, PIECE);
+        tasks.push((
+            (Arc::as_ptr(shadow) as usize, address, len),
+            ScanTask {
+                // SAFETY: inside the mapping.
+                host: unsafe { shadow.data.add(from) } as usize,
+                old: before[from - taken..].as_ptr() as usize,
+                len: to - from,
+                phase,
+                out: (0..pieces).map(|_| AtomicBool::new(false)).collect(),
+            },
+        ));
+    }
+    let spans: Vec<(usize, usize, usize)> = tasks
+        .iter()
+        .enumerate()
+        .flat_map(|(t, (_, task))| {
+            let n = task.out.len();
+            (0..n).step_by(SCAN_SPAN).map(move |a| (t, a, (a + SCAN_SPAN).min(n)))
+        })
+        .collect();
+    let bytes: usize = tasks.iter().map(|(_, t)| t.len).sum();
+    crate::copy_pool::parallel(spans.len(), bytes, &|i| {
+        let (t, a, b) = spans[i];
+        let task = &tasks[t].1;
+        // SAFETY: the copy's mapping and the snapshot's bytes, `len` of
+        // each: read only here, and nothing writes either until `locked` is
+        // released and the merges begin, after `parallel` returned.
+        let (host, old) = unsafe {
+            (
+                std::slice::from_raw_parts(task.host as *const u8, task.len),
+                std::slice::from_raw_parts(task.old as *const u8, task.len),
+            )
+        };
+        crate::diffscan::scan(host, old, task.phase, PIECE, a..b, &task.out);
+    });
+    drop(locked);
+    Scans(tasks.into_iter().map(|(key, task)| (key, task.out)).collect())
+}
+
 struct Entry {
     end: u64,
     shadow: Option<Arc<Shadow>>,
@@ -1405,6 +1548,79 @@ pub(crate) mod tests {
             assert_eq!(title(PAGE + 20).read_volatile(), 0x66, "the title's later write stays");
         }
         unregister(p, p as u64);
+    }
+
+    /// A submission's copy-backs leave the same bytes in title memory and in
+    /// the copy, and write the same amounts, whether each range compares as
+    /// it merges or [`scan_ranges`] compared them all first on the copy pool
+    /// (`VICTORY_PARALLEL_COPY_BACK`): the GPU's bytes reach title memory,
+    /// the title's writes made meanwhile stay, and ranges that overlap share
+    /// their pieces.
+    #[test]
+    fn scanned_copy_backs_are_the_serial_ones() {
+        const PAGES: usize = 160;
+        let run = |scan: bool| -> Option<(Vec<usize>, Vec<u8>, Vec<u32>)> {
+            let p = crate::watch::tests::pool(PAGES);
+            let len = PAGES * PAGE;
+            register(p, p as u64, len as u64);
+            let Some(copy) = find(p as u64, len as u64) else {
+                unregister(p, p as u64);
+                crate::watch::tests::free(p);
+                return None; // no host GPU here
+            };
+            copy.update(p, len);
+            // Nine ranges of 16 pages, one over two of them, a small one.
+            let mut back: Vec<(usize, usize)> = (0..9).map(|k| (p + k * 16 * PAGE, 16 * PAGE)).collect();
+            back.push((p + 8 * PAGE, 16 * PAGE));
+            back.push((p + 150 * PAGE, 2 * PAGE));
+            for &(at, n) in &back {
+                copy.writing(at, n, false);
+            }
+            // The GPU writes in pages on and off the ranges' edges; the title,
+            // meanwhile, in one of them (elsewhere in the page) and in two
+            // where the GPU wrote nothing.
+            let gpu = [1usize, 5, 16, 17, 20, 40, 77, 100, 143, 150];
+            for &g in &gpu {
+                copy.write_host((p + g * PAGE + 100) as u64, &[0x80 | g as u8 & 0x7f]);
+            }
+            // SAFETY: (all title reads and writes below) bytes of our pool.
+            unsafe {
+                ((p + 5 * PAGE + 200) as *mut u8).write_volatile(0xc5);
+                ((p + 60 * PAGE + 7) as *mut u8).write_volatile(0xc6);
+                ((p + 100 * PAGE + 300) as *mut u8).write_volatile(0xc7);
+            }
+            let written: Vec<usize> = if scan {
+                SCAN_FORCED.store(2, Ordering::Relaxed);
+                let scans = scan_ranges(back.iter().map(|&(at, n)| (&copy, at, n)));
+                SCAN_FORCED.store(0, Ordering::Relaxed);
+                back.iter()
+                    .map(|&(at, n)| {
+                        let found = scans.get(&copy, at, n);
+                        assert!(found.is_some(), "{at:#x}+{n:#x} was scanned");
+                        copy.copy_back_scanned(at, n, found)
+                    })
+                    .collect()
+            } else {
+                back.iter().map(|&(at, n)| copy.copy_back(at, n)).collect()
+            };
+            // SAFETY: our pool.
+            let title = unsafe { std::slice::from_raw_parts(p as *const u8, len) }.to_vec();
+            for &g in &gpu {
+                assert_eq!(title[g * PAGE + 100], 0x80 | g as u8 & 0x7f, "scan {scan}: the GPU's byte in page {g}");
+            }
+            assert_eq!([title[5 * PAGE + 200], title[60 * PAGE + 7], title[100 * PAGE + 300]], [0xc5, 0xc6, 0xc7]);
+            let host = copy.read_host(p as u64, len / 4);
+            unregister(p, p as u64);
+            drop(copy);
+            crate::watch::tests::free(p);
+            Some((written, title, host))
+        };
+        let Some(serial) = run(false) else { return };
+        let scanned = run(true).expect("as above");
+        assert!(serial.0.iter().sum::<usize>() > 0, "the GPU's pieces were written back");
+        assert_eq!(scanned.0, serial.0, "the same bytes written, range by range");
+        assert!(scanned.1 == serial.1, "title memory");
+        assert!(scanned.2 == serial.2, "the copy");
     }
 
     /// A title buffer over a pool and, after it, a plain allocation (memory

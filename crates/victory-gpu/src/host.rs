@@ -1399,10 +1399,12 @@ impl Host {
         if !read.is_empty() {
             crate::descriptor::make_read(&read);
         }
+        // The compares of all the ranges that go back, together.
+        let scans = crate::shadow::scan_ranges(back.iter().filter(|b| b.3).map(|(s, a, n, _)| (s, *a, *n)));
         for (shadow, address, len, goes_back) in &back {
             let (address, len) = (*address, *len);
             if *goes_back {
-                let written = shadow.copy_back(address, len);
+                let written = shadow.copy_back_scanned(address, len, scans.get(shadow, address, len));
                 COPY_BACK[1].fetch_add(written as u64, Ordering::Relaxed);
             } else {
                 shadow.keep_writes(address, len);
