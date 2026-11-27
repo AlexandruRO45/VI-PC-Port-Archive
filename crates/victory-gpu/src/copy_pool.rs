@@ -1,4 +1,5 @@
-//! A submission's refreshes, copied on several threads.
+//! Memory-bound work of a submission, done on several threads: its refreshes' copies
+//! and the compares of its copy-backs.
 //!
 //! Bringing host copies of title memory up to date is a memory copy, and
 //! one thread copies far below what the memory can move: on an RTX 5070 Ti
@@ -9,7 +10,7 @@
 //! thread; it returns once all are done, so what follows sees them all.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 /// A copy of title memory into host memory: destination, source, bytes.
@@ -79,13 +80,12 @@ fn caller_helps() -> bool {
 /// many bytes; returns once all are made.
 pub(crate) fn run(pieces: Vec<Piece>) {
     let total: usize = pieces.iter().map(|p| p.2).sum();
-    let pool = (total >= PARALLEL_FROM && !serial()).then(pool).flatten();
-    let Some(pool) = pool else {
+    if total < PARALLEL_FROM || serial() {
         for (dst, src, len) in pieces {
             crate::host::copy_mapped(dst as *mut u8, src as *const u8, len, false);
         }
         return;
-    };
+    }
     let mut cut = Vec::with_capacity(pieces.len() + total / PIECE);
     for (dst, src, len) in pieces {
         let mut at = 0;
@@ -95,26 +95,64 @@ pub(crate) fn run(pieces: Vec<Piece>) {
             at += n;
         }
     }
-    pool.run(cut);
+    parallel(cut.len(), total, &|i| {
+        let (dst, src, len) = cut[i];
+        crate::host::copy_mapped(dst as *mut u8, src as *const u8, len, false);
+    });
 }
 
-/// One [`run`]'s pieces, taken by index by whichever thread is free.
+/// Runs `task(0)` to `task(n - 1)`, each once, on the workers and the
+/// calling thread when the job moves or reads `bytes` of memory in all (at
+/// least [`PARALLEL_FROM`]: waking the workers costs tens of microseconds),
+/// else on the calling thread; returns once every index has run. The
+/// indices are taken in no particular order, by whichever thread is free,
+/// so `task` must do for each what it may do beside the others. The
+/// refresh copies ([`run`]) and the copy-back's compares
+/// (`crate::shadow::scan_ranges`) share these threads. A panic in `task` is
+/// raised again here.
+pub(crate) fn parallel(n: usize, bytes: usize, task: &(dyn Fn(usize) + Sync)) {
+    let pool = (n > 1 && bytes >= PARALLEL_FROM && !serial())
+        .then(pool)
+        .flatten();
+    match pool {
+        Some(pool) => pool.run(n, task),
+        None => (0..n).for_each(task),
+    }
+}
+
+/// One [`parallel`] job: the indices of `task`, taken by whichever thread
+/// is free.
 struct Job {
-    pieces: Vec<Piece>,
+    /// `task` of [`parallel`], its lifetime erased: [`Pool::run`] returns
+    /// only when every index has run, and a thread takes no index (so
+    /// calls nothing) after the last, so it is never used after `parallel`
+    /// returns.
+    task: *const (dyn Fn(usize) + Sync + 'static),
+    n: usize,
     next: AtomicUsize,
     done: AtomicUsize,
+    panicked: AtomicBool,
 }
 
+// SAFETY: `task` is `Sync` and outlives every use (see its field).
+unsafe impl Send for Job {}
+// SAFETY: as above.
+unsafe impl Sync for Job {}
+
 impl Job {
-    /// Copies pieces until none are left to take (`worker`: on a worker).
+    /// Runs indices until none are left to take (`worker`: on a worker).
     #[cfg_attr(not(test), allow(unused_variables))]
     fn work(&self, worker: bool) {
         loop {
             let i = self.next.fetch_add(1, Ordering::Relaxed);
-            let Some(&(dst, src, len)) = self.pieces.get(i) else {
+            if i >= self.n {
                 return;
-            };
-            crate::host::copy_mapped(dst as *mut u8, src as *const u8, len, false);
+            }
+            // SAFETY: see `task`: `i < n`, so the job is not over.
+            let task = unsafe { &*self.task };
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task(i))).is_err() {
+                self.panicked.store(true, Ordering::Relaxed);
+            }
             #[cfg(test)]
             if worker {
                 WORKER_PIECES.fetch_add(1, Ordering::Relaxed);
@@ -135,13 +173,16 @@ struct Pool {
 }
 
 impl Pool {
-    fn run(&self, pieces: Vec<Piece>) {
+    fn run(&self, n: usize, task: &(dyn Fn(usize) + Sync)) {
         let _one = self.running.lock().unwrap_or_else(|e| e.into_inner());
-        let n = pieces.len();
+        // SAFETY: only the lifetime changes; `Job::task` says why that holds.
+        let task: *const (dyn Fn(usize) + Sync + 'static) = unsafe { std::mem::transmute(task) };
         let job = Arc::new(Job {
-            pieces,
+            task,
+            n,
             next: AtomicUsize::new(0),
             done: AtomicUsize::new(0),
+            panicked: AtomicBool::new(false),
         });
         {
             let mut slot = self.job.lock().unwrap_or_else(|e| e.into_inner());
@@ -157,6 +198,11 @@ impl Pool {
             slot = self.finished.wait(slot).unwrap_or_else(|e| e.into_inner());
         }
         slot.1 = None;
+        drop(slot);
+        assert!(
+            !job.panicked.load(Ordering::Relaxed),
+            "a task of the copy pool panicked"
+        );
     }
 
     fn worker(&self) {
@@ -278,5 +324,33 @@ mod tests {
         dst[1 << 20..7 << 20].fill(0);
         run(pieces);
         assert!(dst[1 << 20..7 << 20] == src[1 << 20..7 << 20]);
+    }
+
+    /// `parallel` runs each index once, on the workers past the threshold
+    /// and on the calling thread below it, and raises a task's panic.
+    #[test]
+    fn parallel_runs_each_index_once() {
+        let hits: Vec<AtomicUsize> = (0..1000).map(|_| AtomicUsize::new(0)).collect();
+        parallel(hits.len(), PARALLEL_FROM, &|i| {
+            hits[i].fetch_add(1, Ordering::Relaxed);
+        });
+        assert!(
+            hits.iter().all(|h| h.load(Ordering::Relaxed) == 1),
+            "each index once"
+        );
+        let me = std::thread::current().id();
+        parallel(8, PARALLEL_FROM - 1, &|_| {
+            assert_eq!(std::thread::current().id(), me)
+        });
+        let panicked = std::panic::catch_unwind(|| {
+            parallel(64, PARALLEL_FROM, &|i| assert!(i != 33, "task 33"));
+        });
+        assert!(panicked.is_err(), "the panic reaches the caller");
+        // The pool is still there for the next job.
+        let sum = AtomicUsize::new(0);
+        parallel(100, PARALLEL_FROM, &|i| {
+            sum.fetch_add(i, Ordering::Relaxed);
+        });
+        assert_eq!(sum.load(Ordering::Relaxed), 4950);
     }
 }
