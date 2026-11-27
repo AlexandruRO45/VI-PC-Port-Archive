@@ -30,6 +30,13 @@
 //! DirectStorage writing pages through views of the runtime's own reports
 //! the addresses showing them as written.
 //!
+//! With `VICTORY_WATCH_ADAPTIVE=1` a page that takes keep finding written
+//! alone is guarded in 4 KiB blocks instead of whole (see [`Adaptive`]):
+//! scattered writers then cost a fault and a copy per block written, not
+//! per 64 KiB page, and a page written in four blocks or more goes whole
+//! again. Off by default; the unit tracked and the interfaces stay 64 KiB
+//! pages, and a tracker's changed page lists the blocks written.
+//!
 //! shortcut: a system call writing into a guarded block fails; the known
 //! ones (file reads, DirectStorage) open their blocks first. Memory freed
 //! and allocated again while a tracker holds it is not seen.
@@ -43,10 +50,140 @@ use std::sync::{Arc, Mutex};
 /// they saved.
 pub(crate) const PAGE: usize = 64 << 10;
 
+/// How a page's guard is kept (`VICTORY_WATCH_ADAPTIVE`, see [`adaptive`]).
+///
+/// A page is guarded whole (64 KiB: one fault per page written, and the copy
+/// of all of it) or, once its writes proved sparse, in [`SUBS`] blocks of
+/// [`SUB`] bytes (a fault per block written, and the copy of those blocks):
+/// 4 KiB guards faulted more often but copied a quarter of the bytes under
+/// scattered writes, 64 KiB the reverse under sequential ones, and neither
+/// won everywhere (`tests/watch_page_bench.rs`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Adaptive {
+    /// Whole pages always.
+    Off,
+    /// Per page, from what it was written like.
+    On,
+    /// Blocks always (`VICTORY_WATCH_ADAPTIVE=fine`, for the benchmark's
+    /// fixed 4 KiB baseline).
+    Fine,
+}
+
+fn adaptive() -> Adaptive {
+    static MODE: std::sync::OnceLock<Adaptive> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("VICTORY_WATCH_ADAPTIVE").as_deref().map(str::trim) {
+        Ok("fine") => Adaptive::Fine,
+        Ok("") | Ok("0") | Err(_) => Adaptive::Off,
+        Ok(_) => Adaptive::On,
+    })
+}
+
+/// The unit of a finely guarded page: the system's.
+const SUB: usize = 4096;
+/// Blocks in a page.
+const SUBS: usize = PAGE / SUB;
+/// A page with every block marked.
+const FULL: u16 = u16::MAX;
+/// Pages in a row changed at one take that make a bulk or sequential writer
+/// (a streamed buffer, a file read): they stay whole without a try at blocks.
+/// Scattered writers touch most pages of a big buffer too, but rarely 16 in
+/// a row.
+const LONG_RUN: usize = 16;
+/// Takes (by any tracker of the page) that found a page changed before it is
+/// guarded in blocks to see how much of it a writer changes: a page written
+/// once is not known yet.
+const SPLIT_AFTER: u8 = 2;
+/// Blocks written in one interval at which a finely guarded page goes back
+/// to whole: a fault costs ~4 us and copying the rest of the page ~8 us, so
+/// from the fourth block on one fault and one copy cost less.
+const COARSEN_AT: u32 = 4;
+/// Intervals in a row that wrote [`COARSEN_AT`] blocks before a page goes
+/// whole: a sparse writer's page now and then gets that many by chance.
+const COARSEN_STREAK: u8 = 2;
+/// Takes that found a page written before it may be tried in blocks again
+/// after it went back to whole; doubled at each time it did (up to
+/// `COOLDOWN << MAX_LEVEL`), so a dense writer pays for few tries.
+const COOLDOWN: u16 = 8;
+const MAX_LEVEL: u8 = 5;
+/// Pages the adaptive state names at most (bounded memory: ~1 GiB of title
+/// memory); beyond it pages stay whole.
+const MAX_ADAPT: usize = 1 << 14;
+
+/// What the adaptive guard knows of a page (`Guards::adapt`).
+#[derive(Clone, Copy, Default)]
+struct Adapt {
+    /// Guarded in blocks.
+    fine: bool,
+    /// While fine and guarded: the blocks that are open (written since the
+    /// page was guarded last), a bit each.
+    open: u16,
+    /// Whole: takes that found it changed since it was last tried in blocks.
+    strikes: u8,
+    /// Whole: takes that found it changed before it may be tried in blocks.
+    cool: u16,
+    /// Times in a row a try in blocks found it dense (the backoff).
+    level: u8,
+    /// Fine: intervals in a row that wrote [`COARSEN_AT`] blocks or more.
+    hot: u8,
+}
+
+/// The pages a tracker has not taken since they changed: whole, or in the
+/// blocks `partial` lists (only finely guarded pages are partial).
+#[derive(Default)]
+struct Pages {
+    set: BTreeSet<usize>,
+    /// For pages of `set` changed in some blocks only: the blocks, a bit each.
+    partial: BTreeMap<usize, u16>,
+}
+
+impl Pages {
+    fn whole(pages: impl IntoIterator<Item = usize>) -> Pages {
+        Pages { set: pages.into_iter().collect(), partial: BTreeMap::new() }
+    }
+
+    /// Blocks `mask` of `page` changed; true if the page was not changed yet.
+    fn mark(&mut self, page: usize, mask: u16) -> bool {
+        if self.set.insert(page) {
+            if mask != FULL {
+                self.partial.insert(page, mask);
+            }
+            return true;
+        }
+        if mask == FULL {
+            self.partial.remove(&page);
+        } else if let Some(m) = self.partial.get_mut(&page) {
+            *m |= mask;
+        }
+        false
+    }
+
+    fn remove(&mut self, page: &usize) -> bool {
+        self.partial.remove(page);
+        self.set.remove(page)
+    }
+
+    fn contains(&self, page: &usize) -> bool {
+        self.set.contains(page)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.set.is_empty()
+    }
+
+    fn range(&self, pages: std::ops::Range<usize>) -> impl Iterator<Item = usize> + '_ {
+        self.set.range(pages).copied()
+    }
+
+    /// The blocks of `page` that changed (all if it is not partial).
+    fn mask(&self, page: usize) -> u16 {
+        if self.partial.is_empty() { FULL } else { self.partial.get(&page).copied().unwrap_or(FULL) }
+    }
+}
+
 /// The pages a tracker has not taken since they changed, what it saves of
 /// pages it armed, its bit in [`DIRTY`] (none: always taken as dirty), and
 /// whether it is a host buffer copy's (the only trackers [`retake`] marks).
-struct Changed(Mutex<BTreeSet<usize>>, Mutex<Saved>, Option<u32>, bool);
+struct Changed(Mutex<Pages>, Mutex<Saved>, Option<u32>, bool);
 
 /// A bit per tracker, set while it holds changed pages: set and cleared
 /// under the tracker's lock, read without one ([`Tracked::clean`]). Dense,
@@ -197,6 +334,10 @@ struct Guards {
     /// with no question to the runtime (whose lock its page mappings hold
     /// for long).
     alias_of: BTreeMap<usize, Vec<usize>>,
+    /// What the adaptive guard knows of pages (empty with it off, and so the
+    /// fault handler's check for a finely guarded page is one comparison).
+    /// A page showing memory elsewhere is never in blocks.
+    adapt: BTreeMap<usize, Adapt>,
     /// Tracked pages written this frame and the frame before (diagnostics).
     #[cfg(feature = "diagnostics")]
     written: BTreeSet<usize>,
@@ -204,16 +345,28 @@ struct Guards {
     written_before: BTreeSet<usize>,
 }
 
-static GUARDS: Mutex<Guards> = Mutex::new(Guards {
-    protected: BTreeSet::new(),
-    holders: BTreeMap::new(),
-    busy: Vec::new(),
-    alias_of: BTreeMap::new(),
-    #[cfg(feature = "diagnostics")]
-    written: BTreeSet::new(),
-    #[cfg(feature = "diagnostics")]
-    written_before: BTreeSet::new(),
-});
+impl Guards {
+    const fn new() -> Guards {
+        Guards {
+            protected: BTreeSet::new(),
+            holders: BTreeMap::new(),
+            busy: Vec::new(),
+            alias_of: BTreeMap::new(),
+            adapt: BTreeMap::new(),
+            #[cfg(feature = "diagnostics")]
+            written: BTreeSet::new(),
+            #[cfg(feature = "diagnostics")]
+            written_before: BTreeSet::new(),
+        }
+    }
+
+    /// Whether every block of page `page` is read-only now.
+    fn guarded(&self, page: usize) -> bool {
+        self.protected.contains(&page) && self.adapt.get(&page).is_none_or(|a| !a.fine || a.open == 0)
+    }
+}
+
+static GUARDS: Mutex<Guards> = Mutex::new(Guards::new());
 
 #[cfg(not(feature = "diagnostics"))]
 fn guards() -> std::sync::MutexGuard<'static, Guards> {
@@ -351,7 +504,7 @@ fn track_as(start: usize, len: usize, views: bool, copy: bool) -> Option<Tracked
     // A tracker with untracked parts is never clean: no bit.
     let bit = if untracked.is_empty() { dirty_bit() } else { None };
     set_dirty(bit, true);
-    let changed = Arc::new(Changed(Mutex::new(pages.iter().copied().collect()), Mutex::default(), bit, copy));
+    let changed = Arc::new(Changed(Mutex::new(Pages::whole(pages.iter().copied())), Mutex::default(), bit, copy));
     let mut g = guards();
     for &page in &pages {
         g.holders.entry(page).or_default().push(changed.clone());
@@ -435,6 +588,7 @@ impl Drop for Tracked {
             if !watched_elsewhere {
                 open(&mut g, page);
             }
+            g.adapt.remove(&page);
         }
     }
 }
@@ -486,7 +640,7 @@ impl Tracked {
             let changed = self.changed.0.lock().unwrap_or_else(|e| e.into_inner());
             #[cfg(feature = "diagnostics")]
             drop(waited);
-            changed.range(from / PAGE..to.div_ceil(PAGE)).copied().collect()
+            changed.range(from / PAGE..to.div_ceil(PAGE)).collect()
         };
         if pages.is_empty() {
             return (Vec::new(), Vec::new());
@@ -504,6 +658,11 @@ impl Tracked {
         let mut changed = self.changed.0.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(feature = "diagnostics")]
         drop(waited);
+        // The blocks written, read with the guards held and before any block
+        // is guarded again: one written after is found by the next take (its
+        // write faults), one written before is in the mask, and the copy
+        // below, made after the guard, has the bytes of both.
+        let masks: Vec<u16> = pages.iter().map(|&p| changed.mask(p)).collect();
         #[cfg(feature = "diagnostics")]
         let asked = Timed(std::time::Instant::now(), crate::copystat::C::AliasUs);
         let others = aliases(&g, &whole);
@@ -512,7 +671,12 @@ impl Tracked {
         drop(asked);
         whole.retain(|p| !unguarded.contains(p));
         let mut unmapped = Vec::new();
-        for page in protect_noting(&mut g, &whole, &mut unmapped) {
+        let taken = protect_noting(&mut g, &whole, &mut unmapped);
+        let mode = adaptive();
+        if mode != Adaptive::Off {
+            adapt_taken(&mut g, &pages, &masks, &taken, &unmapped, mode);
+        }
+        for page in taken {
             changed.remove(&page);
             self.changed.taken(page);
         }
@@ -520,12 +684,11 @@ impl Tracked {
         drop(changed);
         drop(g);
         let (mut copy, mut zero): (Runs, Runs) = (Vec::new(), Vec::new());
-        for p in pages {
-            let (a, b) = ((p * PAGE).max(from), ((p + 1) * PAGE).min(to));
-            let runs = if unmapped.contains(&p) { &mut zero } else { &mut copy };
-            match runs.last_mut() {
-                Some((_, end)) if *end == a => *end = b,
-                _ => runs.push((a, b)),
+        for (&p, &mask) in pages.iter().zip(&masks) {
+            if unmapped.contains(&p) {
+                push_blocks(&mut zero, p, FULL, from, to);
+            } else {
+                push_blocks(&mut copy, p, mask, from, to);
             }
         }
         (copy, zero)
@@ -675,14 +838,14 @@ fn protect_noting(g: &mut Guards, pages: &[usize], unmapped_pages: &mut Vec<usiz
     let pages: Vec<usize> = pages.iter().copied().filter(|&p| !busy(p)).collect();
     let mut i = 0;
     while i < pages.len() {
-        if g.protected.contains(&pages[i]) {
+        if g.guarded(pages[i]) {
             taken.push(pages[i]);
             i += 1;
             continue;
         }
         // A run of consecutive pages not guarded yet.
         let first = i;
-        while i + 1 < pages.len() && pages[i + 1] == pages[i] + 1 && !g.protected.contains(&pages[i + 1]) {
+        while i + 1 < pages.len() && pages[i + 1] == pages[i] + 1 && !g.guarded(pages[i + 1]) {
             i += 1;
         }
         let run = &pages[first..=i];
@@ -691,12 +854,14 @@ fn protect_noting(g: &mut Guards, pages: &[usize], unmapped_pages: &mut Vec<usiz
         counted(1, run.len() as u64);
         if set(run[0], run[run.len() - 1] + 1) {
             g.protected.extend(run);
+            close_blocks(g, run);
             taken.extend(run);
             continue;
         }
         for &page in run {
             if set(page, page + 1) {
                 g.protected.insert(page);
+                close_blocks(g, &[page]);
                 taken.push(page);
             } else if unmapped(page) {
                 taken.push(page);
@@ -722,9 +887,9 @@ fn changed(g: &mut Guards, first: usize, last: usize, save: bool) -> bool {
     // Every page's bytes are saved before any is opened: once a page is
     // open, a write by another thread lands without a fault, and a save
     // after it would keep that write as the page's old bytes.
-    mark_changed(g, first, last, save);
+    mark_changed(g, first, last, save, FULL);
     for &page in &others {
-        mark_changed(g, page, page + 1, save);
+        mark_changed(g, page, page + 1, save, FULL);
     }
     open_guarded(g, first, last);
     for page in others {
@@ -744,13 +909,13 @@ fn open_guarded(g: &mut Guards, first: usize, last: usize) {
 /// Marks `[first, last)` changed in the trackers holding its pages. With
 /// `save`, before the write lands: trackers armed for a page they had taken
 /// keep its bytes.
-fn mark_changed(g: &mut Guards, first: usize, last: usize, save: bool) {
+fn mark_changed(g: &mut Guards, first: usize, last: usize, save: bool, mask: u16) {
     for (&page, holders) in g.holders.range(first..last) {
         for c in holders {
             let first_write = {
                 let mut set = c.0.lock().unwrap_or_else(|e| e.into_inner());
                 set_dirty(c.2, true);
-                set.insert(page)
+                set.mark(page, mask)
             };
             if first_write && save {
                 c.save(page);
@@ -854,7 +1019,7 @@ fn mark(g: &Guards, first: usize, last: usize) {
         for c in holders.iter().filter(|c| c.3) {
             let mut set = c.0.lock().unwrap_or_else(|e| e.into_inner());
             set_dirty(c.2, true);
-            set.insert(page);
+            set.mark(page, FULL);
         }
     }
 }
@@ -866,6 +1031,11 @@ fn mark(g: &Guards, first: usize, last: usize) {
 pub fn title_memory_aliased(at: usize, others: &[usize]) {
     let mut g = guards();
     let page = at / PAGE;
+    // A page showing memory elsewhere is guarded whole: a write at one
+    // mapping opens the others entirely.
+    for p in std::iter::once(page).chain(others.iter().map(|&o| o / PAGE)) {
+        to_whole(&mut g, p);
+    }
     for &other in others {
         for (x, y) in [(other / PAGE, page), (page, other / PAGE)] {
             let links = g.alias_of.entry(x).or_default();
@@ -909,7 +1079,20 @@ fn install() {
         // since this one faulted, and a copy may have guarded it again since
         // (then it is ours again, not read-only for some other reason).
         let mut g = guards();
+        match block_fault(&mut g, at) {
+            Fault::Opened => {
+                FAULTS.fetch_add(1, Ordering::Relaxed);
+                #[cfg(feature = "diagnostics")]
+                crate::copystat::add(crate::copystat::C::GuardFaults, 1);
+                return EXCEPTION_CONTINUE_EXECUTION;
+            }
+            Fault::Stale => {
+                return if writable(at) { EXCEPTION_CONTINUE_EXECUTION } else { EXCEPTION_CONTINUE_SEARCH };
+            }
+            Fault::Whole => {}
+        }
         if changed(&mut g, at / PAGE, at / PAGE + 1, true) {
+            FAULTS.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
             crate::copystat::add(crate::copystat::C::GuardFaults, 1);
             return EXCEPTION_CONTINUE_EXECUTION;
@@ -937,6 +1120,216 @@ fn writable(at: usize) -> bool {
     // SAFETY: a valid out pointer of the right size.
     let n = unsafe { VirtualQuery(at as *const _, &mut info, size_of_val(&info)) };
     n != 0 && info.State == MEM_COMMIT && info.Protect == PAGE_READWRITE
+}
+
+/// Writes into guarded blocks or pages the handler took, over the process's
+/// life (the benchmark's fault count).
+static FAULTS: AtomicU64 = AtomicU64::new(0);
+
+/// What a write to a guarded address was, to the page's guard.
+enum Fault {
+    /// A block of a finely guarded page: marked in the trackers and opened
+    /// alone.
+    Opened,
+    /// A block of a finely guarded page that is open already (another thread
+    /// took the fault first).
+    Stale,
+    /// Not in a finely guarded page: the page is guarded whole.
+    Whole,
+}
+
+/// The fault handler's part for a finely guarded page: no allocation (the
+/// state is looked up and bits set in place; a tracker's saved bytes aside,
+/// as for a whole page), and the other blocks of the page stay guarded.
+fn block_fault(g: &mut Guards, at: usize) -> Fault {
+    use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
+    if g.adapt.is_empty() {
+        return Fault::Whole;
+    }
+    let page = at / PAGE;
+    let Some(a) = g.adapt.get(&page).copied() else {
+        return Fault::Whole;
+    };
+    if !a.fine || !g.protected.contains(&page) {
+        return Fault::Whole;
+    }
+    let bit = 1u16 << ((at % PAGE) / SUB);
+    if a.open & bit != 0 {
+        return Fault::Stale;
+    }
+    // Saved before the block opens, as `changed` does.
+    mark_changed(g, page, page + 1, true, bit);
+    let mut old = 0;
+    // SAFETY: a block of a page we made read-only (failing harmlessly if gone).
+    unsafe { VirtualProtect((at & !(SUB - 1)) as *const _, SUB, PAGE_READWRITE, &mut old) };
+    if let Some(a) = g.adapt.get_mut(&page) {
+        a.open |= bit;
+    }
+    Fault::Opened
+}
+
+/// Pages `pages` were just guarded whole: no block of a finely guarded one is
+/// open.
+fn close_blocks(g: &mut Guards, pages: &[usize]) {
+    if g.adapt.is_empty() {
+        return;
+    }
+    for page in pages {
+        if let Some(a) = g.adapt.get_mut(page) {
+            a.open = 0;
+        }
+    }
+}
+
+/// Page `page` is guarded whole from now on: if some of its blocks are open
+/// they are guarded again (the writes that opened them are marked already).
+fn to_whole(g: &mut Guards, page: usize) {
+    use windows_sys::Win32::System::Memory::{PAGE_READONLY, VirtualProtect};
+    let Some(a) = g.adapt.remove(&page) else {
+        return;
+    };
+    if a.fine && a.open != 0 && g.protected.contains(&page) {
+        let mut old = 0;
+        // SAFETY: a page we guarded; only its protection changes.
+        if unsafe { VirtualProtect((page * PAGE) as *const _, PAGE, PAGE_READONLY, &mut old) } == 0 {
+            // Cannot be guarded now: changed, and no longer guarded.
+            changed(g, page, page + 1, false);
+        }
+    }
+}
+
+/// Pushes the byte runs of the blocks `mask` of `page`, cut to `[from, to)`,
+/// onto `runs` (in order, joined where they meet).
+fn push_blocks(runs: &mut Runs, page: usize, mask: u16, from: usize, to: usize) {
+    let mut push = |a: usize, b: usize| {
+        let (a, b) = (a.max(from), b.min(to));
+        if a >= b {
+            return;
+        }
+        match runs.last_mut() {
+            Some((_, end)) if *end == a => *end = b,
+            _ => runs.push((a, b)),
+        }
+    };
+    if mask == FULL {
+        push(page * PAGE, (page + 1) * PAGE);
+        return;
+    }
+    let mut block = 0;
+    while block < SUBS {
+        if mask >> block & 1 == 0 {
+            block += 1;
+            continue;
+        }
+        let first = block;
+        while block < SUBS && mask >> block & 1 == 1 {
+            block += 1;
+        }
+        push(page * PAGE + first * SUB, page * PAGE + block * SUB);
+    }
+}
+
+/// Pages `taken` (of the sorted `pages` a take found changed, with the
+/// blocks `masks` of each written) are guarded again: decides how each is
+/// guarded from now on.
+///
+/// A page that takes keep finding changed ([`SPLIT_AFTER`] of them, and not
+/// in a run of [`LONG_RUN`] pages) is guarded in blocks for one interval,
+/// which shows exactly how many blocks the writer changes: [`COARSEN_AT`] or
+/// more in [`COARSEN_STREAK`] intervals in a row and the page goes whole again
+/// (not to be tried for [`COOLDOWN`] takes, doubling at each time); fewer and
+/// it stays in blocks. The state is
+/// bounded ([`MAX_ADAPT`] pages).
+fn adapt_taken(g: &mut Guards, pages: &[usize], masks: &[u16], taken: &[usize], unmapped: &[usize], mode: Adaptive) {
+    // Whether each page is in a run long enough to be a bulk writer's.
+    let mut bulk = vec![false; pages.len()];
+    let mut i = 0;
+    while i < pages.len() {
+        let first = i;
+        while i + 1 < pages.len() && pages[i + 1] == pages[i] + 1 {
+            i += 1;
+        }
+        i += 1;
+        bulk[first..i].fill(i - first >= LONG_RUN);
+    }
+    for &page in taken {
+        if !g.protected.contains(&page) || unmapped.contains(&page) {
+            continue;
+        }
+        let Ok(k) = pages.binary_search(&page) else {
+            continue;
+        };
+        if g.alias_of.contains_key(&page) {
+            g.adapt.remove(&page);
+            continue;
+        }
+        let known = g.adapt.get(&page).copied();
+        let mut a = known.unwrap_or_default();
+        if mode == Adaptive::Fine {
+            a.fine = true;
+        } else if a.fine {
+            if masks[k].count_ones() < COARSEN_AT {
+                (a.hot, a.level) = (0, 0);
+            } else if a.hot + 1 < COARSEN_STREAK {
+                a.hot += 1;
+            } else {
+                let level = a.level.saturating_add(1).min(MAX_LEVEL);
+                a = Adapt { cool: COOLDOWN << (level - 1), level, ..Adapt::default() };
+            }
+        } else if a.cool > 0 {
+            a.cool -= 1;
+        } else if bulk[k] {
+            a.strikes = 0;
+        } else {
+            a.strikes += 1;
+            if a.strikes >= SPLIT_AFTER {
+                a = Adapt { fine: true, level: a.level, ..Adapt::default() };
+            }
+        }
+        let keep = a.fine || a.strikes > 0 || a.cool > 0 || a.level > 0;
+        if keep && known.is_none() && g.adapt.len() >= MAX_ADAPT {
+            // Pages only on their way to being tried give way first.
+            g.adapt.retain(|_, a| a.fine || a.cool > 0 || a.level > 0);
+            if g.adapt.len() >= MAX_ADAPT {
+                continue;
+            }
+        }
+        if keep {
+            g.adapt.insert(page, a);
+        } else {
+            g.adapt.remove(&page);
+        }
+    }
+}
+
+/// Guarded-unit writes taken so far (the benchmark's fault count).
+pub(crate) fn faults() -> u64 {
+    FAULTS.load(Ordering::Relaxed)
+}
+
+/// What `tests/watch_page_bench.rs` needs of the tracker (not a runtime
+/// interface).
+#[doc(hidden)]
+pub mod probe {
+    /// Guarded writes the fault handler has taken in this process.
+    pub fn faults() -> u64 {
+        super::faults()
+    }
+
+    /// A tracker over `[start, start + len)` of write-watched memory.
+    pub struct Probe(super::Tracked);
+
+    impl Probe {
+        /// Tracks the range; `None` if it is not the runtime's memory.
+        pub fn new(start: usize, len: usize) -> Option<Probe> {
+            super::track(start, len, true).map(Probe)
+        }
+
+        /// Takes the changed parts of `[from, to)`: the byte runs to copy.
+        pub fn take(&self, from: usize, to: usize) -> Vec<(usize, usize)> {
+            self.0.take(from, to)
+        }
+    }
 }
 
 /// Adds the time since it was made to a counter when dropped (diagnostics).
@@ -1000,15 +1393,21 @@ pub(crate) mod tests {
             ((p + PAGE + 9) as *mut u8).write_volatile(2);
         }
         assert!(!a.clean() && !b.clean(), "a write is seen by every tracker");
-        assert_eq!(a.take(p, p + 4 * PAGE), [(p + PAGE, p + 2 * PAGE)]);
+        // The page, or the blocks of it written (a page the adaptive guard
+        // found sparse is guarded in blocks): the guard decides.
+        let in_page = |runs: Vec<(usize, usize)>, written: &[usize]| {
+            assert!(runs.iter().all(|&(a, b)| p + PAGE <= a && a < b && b <= p + 2 * PAGE), "{runs:x?}");
+            assert!(written.iter().all(|&w| runs.iter().any(|&(a, b)| a <= w && w < b)), "{runs:x?}");
+        };
+        in_page(a.take(p, p + 4 * PAGE), &[p + PAGE + 8, p + PAGE + 9]);
         assert!(a.clean());
         // `a` guarded it again; `b` still has it changed.
         assert!(b.changed(p / PAGE + 1));
-        assert_eq!(b.take(p, p + 4 * PAGE), [(p + PAGE, p + 2 * PAGE)]);
+        in_page(b.take(p, p + 4 * PAGE), &[p + PAGE + 8, p + PAGE + 9]);
         // SAFETY: as above: a fault again, for both.
         unsafe { ((p + PAGE + 10) as *mut u8).write_volatile(3) };
         assert!(a.changed(p / PAGE + 1) && b.changed(p / PAGE + 1));
-        assert_eq!(a.take(p, p + 4 * PAGE), [(p + PAGE, p + 2 * PAGE)]);
+        in_page(a.take(p, p + 4 * PAGE), &[p + PAGE + 10]);
         drop(writing(p + 3 * PAGE + 5, 1));
         assert_eq!(a.take(p, p + 4 * PAGE), [(p + 3 * PAGE, p + 4 * PAGE)]);
         title_memory_remapped(p, PAGE);
@@ -1445,5 +1844,297 @@ pub(crate) mod tests {
         let top = usize::MAX - 16;
         drop(writing(top, PAGE));
         title_memory_remapped(top, usize::MAX);
+    }
+
+    fn protection(p: usize) -> u32 {
+        use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
+        // SAFETY: plain data filled in by the query.
+        let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: a valid out pointer of the right size.
+        unsafe { VirtualQuery(p as *const _, &mut info, size_of_val(&info)) };
+        info.Protect
+    }
+
+    /// Guards the pages of `[p, p + pages * PAGE)` in blocks, as the adaptive
+    /// guard does once it has seen sparse writes (the pages are guarded
+    /// already: all blocks read-only).
+    fn split(p: usize, pages: usize) {
+        let mut g = guards();
+        for k in 0..pages {
+            assert!(g.protected.contains(&(p / PAGE + k)), "guard the pages first");
+            g.adapt.insert(p / PAGE + k, Adapt { fine: true, ..Adapt::default() });
+        }
+    }
+
+    /// A finely guarded page opens the block written alone, the take copies
+    /// the blocks written and guards the page again, and every tracker of the
+    /// page sees the same blocks.
+    #[test]
+    fn a_finely_guarded_page_opens_and_copies_one_block_at_a_time() {
+        use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE};
+        let p = pool(2);
+        let a = track(p, 2 * PAGE, true).expect("tracked");
+        let b = track(p, PAGE, true).expect("tracked");
+        assert_eq!(a.take(p, p + 2 * PAGE), [(p, p + 2 * PAGE)]);
+        assert_eq!(b.take(p, p + PAGE), [(p, p + PAGE)]);
+        split(p, 2);
+        // SAFETY: committed pages of ours, read-only: the handler opens one block.
+        unsafe { ((p + 5 * SUB + 7) as *mut u8).write_volatile(1) };
+        assert_eq!((protection(p + 5 * SUB), protection(p + 4 * SUB), protection(p + 6 * SUB)), (PAGE_READWRITE, PAGE_READONLY, PAGE_READONLY));
+        // SAFETY: as above; a second block, in the same page.
+        unsafe { ((p + 9 * SUB) as *mut u8).write_volatile(2) };
+        assert!(a.changed(p / PAGE) && b.changed(p / PAGE) && !a.changed(p / PAGE + 1));
+        let blocks = [(p + 5 * SUB, p + 6 * SUB), (p + 9 * SUB, p + 10 * SUB)];
+        assert_eq!(b.take(p, p + PAGE), blocks);
+        // `b` guarded the page again, whole; `a` still has the blocks.
+        assert!((0..SUBS).all(|k| protection(p + k * SUB) == PAGE_READONLY));
+        assert_eq!(a.take(p, p + 2 * PAGE), blocks);
+        assert!(a.clean() && b.clean());
+        // The page is still in blocks, and the second page is untouched.
+        // SAFETY: as above.
+        unsafe { ((p + 5 * SUB) as *mut u8).write_volatile(3) };
+        assert_eq!(a.take(p, p + 2 * PAGE), [(p + 5 * SUB, p + 6 * SUB)]);
+        assert!(guards().adapt.get(&(p / PAGE)).is_some_and(|x| x.fine && x.open == 0));
+        // A write the guards do not see opens the whole page and marks all of it.
+        drop(writing(p + 3, 1));
+        assert_eq!(a.take(p, p + 2 * PAGE), [(p, p + PAGE)]);
+        // A range cut inside a page copies the blocks written there, and the
+        // page stays changed for the rest. (A whole-page change makes a page
+        // whole again under the adaptive policy: in blocks again.)
+        split(p, 1);
+        // SAFETY: as above.
+        unsafe {
+            ((p + 2 * SUB) as *mut u8).write_volatile(4);
+            ((p + 12 * SUB) as *mut u8).write_volatile(5);
+        }
+        assert_eq!(a.take(p, p + 8 * SUB), [(p + 2 * SUB, p + 3 * SUB)]);
+        assert!(a.changed(p / PAGE));
+        assert_eq!(a.take(p + 8 * SUB, p + 2 * PAGE), [(p + 12 * SUB, p + 13 * SUB)]);
+        drop((a, b));
+        assert!(!guards().adapt.contains_key(&(p / PAGE)), "a page nobody holds is forgotten");
+        free(p);
+    }
+
+    /// Whichever way pages are guarded, a copy that takes what changed holds
+    /// what title memory holds: random writes (and writes the guards do not
+    /// see), partial takes, and two trackers over overlapping memory.
+    #[test]
+    fn copies_stay_equal_to_memory_through_blocks_and_partial_takes() {
+        const PAGES: usize = 8;
+        let p = pool(PAGES);
+        let memory = |from: usize, to: usize| {
+            // SAFETY: committed memory of ours (reads are allowed when guarded).
+            unsafe { std::slice::from_raw_parts(from as *const u8, to - from) }
+        };
+        let trackers = [(0, PAGES), (2, 4)].map(|(first, n)| {
+            (p + first * PAGE, p + (first + n) * PAGE, track(p + first * PAGE, n * PAGE, true).expect("tracked"))
+        });
+        let mut copies: Vec<Vec<u8>> = trackers.iter().map(|&(a, b, _)| vec![0u8; b - a]).collect();
+        let take = |k: usize, copies: &mut Vec<Vec<u8>>, from: usize, to: usize| {
+            let (start, _, t) = &trackers[k];
+            for (a, b) in t.take(from, to) {
+                copies[k][a - start..b - start].copy_from_slice(memory(a, b));
+            }
+            let (from, to) = (from.max(*start), to.min(trackers[k].1));
+            if from < to {
+                assert!(memory(from, to) == &copies[k][from - start..to - start], "tracker {k} lost a write in {from:#x}..{to:#x}");
+            }
+        };
+        for k in 0..2 {
+            take(k, &mut copies, p, p + PAGES * PAGE);
+        }
+        // Every page in blocks from here, whatever the adaptive state says.
+        split(p, PAGES);
+        let mut rng = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        for round in 0..400 {
+            for _ in 0..1 + next() % 6 {
+                let at = p + next() as usize % (PAGES * PAGE);
+                if next() % 16 == 0 {
+                    let n = 1 + next() as usize % (2 * PAGE);
+                    let n = n.min(p + PAGES * PAGE - at);
+                    let _writing = writing(at, n);
+                    // SAFETY: the pages are open while it lives.
+                    unsafe { std::ptr::write_bytes(at as *mut u8, round as u8 | 1, n) };
+                } else {
+                    // SAFETY: committed pages of ours; the handler opens the block.
+                    unsafe { (at as *mut u8).write_volatile(round as u8 | 1) };
+                }
+            }
+            let (x, y) = (next() as usize % (PAGES * PAGE), next() as usize % (PAGES * PAGE));
+            let k = (next() % 2) as usize;
+            take(k, &mut copies, p + x.min(y), p + x.max(y) + 1);
+        }
+        for (k, (_, _, tracker)) in trackers.iter().enumerate() {
+            take(k, &mut copies, p, p + PAGES * PAGE);
+            assert!(tracker.clean(), "tracker {k} holds nothing changed after a full take");
+        }
+        drop(trackers);
+        free(p);
+    }
+
+    /// The runs of the blocks of a page, cut to the range taken.
+    #[test]
+    fn blocks_are_listed_as_runs_cut_to_the_range() {
+        let page = 3;
+        let at = |k: usize| page * PAGE + k * SUB;
+        let runs = |mask: u16, from: usize, to: usize| {
+            let mut runs = Vec::new();
+            push_blocks(&mut runs, page, mask, from, to);
+            runs
+        };
+        assert_eq!(runs(FULL, 0, usize::MAX), [(at(0), at(SUBS))]);
+        assert_eq!(runs(0b0000_0000_0010_0101, 0, usize::MAX), [(at(0), at(1)), (at(2), at(3)), (at(5), at(6))]);
+        assert_eq!(runs(0b0001_1100_0000_0001, 0, usize::MAX), [(at(0), at(1)), (at(10), at(13))]);
+        assert_eq!(runs(0b1000_0000_0000_0001, 0, usize::MAX), [(at(0), at(1)), (at(15), at(16))]);
+        // Cut inside the blocks, and past them.
+        assert_eq!(runs(0b0110, at(1) + 100, at(2) + 100), [(at(1) + 100, at(2) + 100)]);
+        assert_eq!(runs(0b0110, at(3), at(8)), []);
+        assert_eq!(runs(FULL, at(2), at(4)), [(at(2), at(4))]);
+        // Joined with what precedes.
+        let mut joined = vec![(at(0) - SUB, at(0))];
+        push_blocks(&mut joined, page, 0b11, 0, usize::MAX);
+        assert_eq!(joined, [(at(0) - SUB, at(2))]);
+    }
+
+    /// A tracker's pages are whole until blocks are marked; a whole mark
+    /// covers earlier blocks, blocks add up, and taking forgets them.
+    #[test]
+    fn a_trackers_pages_keep_which_blocks_changed() {
+        let mut pages = Pages::whole([1, 2]);
+        assert_eq!((pages.mask(1), pages.mask(7)), (FULL, FULL));
+        assert!(pages.mark(5, 0b100), "a first mark says so");
+        assert!(!pages.mark(5, 0b001));
+        assert_eq!(pages.mask(5), 0b101);
+        assert!(!pages.mark(1, 0b10), "a whole page stays whole");
+        assert_eq!(pages.mask(1), FULL);
+        assert!(!pages.mark(5, FULL));
+        assert_eq!(pages.mask(5), FULL);
+        assert!(pages.mark(6, 0b1));
+        assert!(pages.remove(&6) && !pages.contains(&6) && pages.mask(6) == FULL, "a taken page's blocks are forgotten");
+        assert!(pages.mark(6, 0b10) && pages.mask(6) == 0b10);
+        assert_eq!(pages.range(0..6).collect::<Vec<_>>(), [1, 2, 5]);
+    }
+
+    /// The adaptive policy: pages found changed twice and not in a long run
+    /// are tried in blocks, go whole when a try finds four blocks written
+    /// (and are left alone for longer each time), and stay in blocks when it
+    /// finds fewer. Pages showing memory elsewhere are never in blocks.
+    #[test]
+    fn the_adaptive_policy_tries_blocks_and_backs_off() {
+        let mut g = Guards::new();
+        let take = |g: &mut Guards, pages: &[usize], masks: &[u16]| {
+            g.protected.extend(pages);
+            adapt_taken(g, pages, masks, pages, &[], Adaptive::On);
+        };
+        let fine = |g: &Guards, page: usize| g.adapt.get(&page).is_some_and(|a| a.fine);
+        // One take is not enough; the second tries blocks.
+        take(&mut g, &[10], &[FULL]);
+        assert!(!fine(&g, 10));
+        take(&mut g, &[10], &[FULL]);
+        assert!(fine(&g, 10));
+        // Three blocks: sparse enough to stay; four: dense, whole for 8 takes.
+        take(&mut g, &[10], &[0b111]);
+        assert!(fine(&g, 10));
+        take(&mut g, &[10], &[0b1111]);
+        assert!(fine(&g, 10), "once by chance");
+        take(&mut g, &[10], &[0b1]);
+        take(&mut g, &[10], &[0b1111]);
+        assert!(fine(&g, 10), "not in a row");
+        take(&mut g, &[10], &[0b1111]);
+        assert!(!fine(&g, 10) && g.adapt[&10].cool == COOLDOWN && g.adapt[&10].level == 1);
+        for _ in 0..COOLDOWN {
+            take(&mut g, &[10], &[FULL]);
+            assert!(!fine(&g, 10));
+        }
+        assert_eq!(g.adapt[&10].cool, 0);
+        take(&mut g, &[10], &[FULL]);
+        take(&mut g, &[10], &[FULL]);
+        assert!(fine(&g, 10), "tried again");
+        take(&mut g, &[10], &[FULL]);
+        take(&mut g, &[10], &[FULL]);
+        assert!(g.adapt[&10].cool == 2 * COOLDOWN && g.adapt[&10].level == 2, "twice the wait");
+        // A sparse try resets the backoff.
+        for _ in 0..2 * COOLDOWN + 2 {
+            take(&mut g, &[10], &[FULL]);
+        }
+        assert!(fine(&g, 10));
+        take(&mut g, &[10], &[0b1]);
+        assert!(fine(&g, 10) && g.adapt[&10].level == 0);
+        // A long run of changed pages is a bulk writer's: never tried.
+        let run: Vec<usize> = (100..100 + LONG_RUN).collect();
+        for _ in 0..4 {
+            take(&mut g, &run, &vec![FULL; run.len()]);
+        }
+        assert!(run.iter().all(|p| !g.adapt.contains_key(p)));
+        let short: Vec<usize> = (200..200 + LONG_RUN - 1).collect();
+        for _ in 0..2 {
+            take(&mut g, &short, &vec![FULL; short.len()]);
+        }
+        assert!(short.iter().all(|&p| fine(&g, p)));
+        // Aliased pages stay whole.
+        g.alias_of.insert(300, vec![400]);
+        for _ in 0..4 {
+            take(&mut g, &[300], &[FULL]);
+        }
+        assert!(!g.adapt.contains_key(&300));
+        // Pages with nothing mapped are not tried.
+        g.protected.insert(500);
+        for _ in 0..4 {
+            adapt_taken(&mut g, &[500], &[FULL], &[500], &[500], Adaptive::On);
+        }
+        assert!(!g.adapt.contains_key(&500));
+        // `fine` is blocks always, with no policy.
+        let mut g = Guards::new();
+        g.protected.insert(1);
+        adapt_taken(&mut g, &[1], &[FULL], &[1], &[], Adaptive::Fine);
+        assert!(g.adapt[&1].fine);
+        adapt_taken(&mut g, &[1], &[FULL], &[1], &[], Adaptive::Fine);
+        assert!(g.adapt[&1].fine);
+    }
+
+    /// The adaptive state is bounded: pages on their way to a try give way,
+    /// and pages in blocks keep their place.
+    #[test]
+    fn the_adaptive_state_is_bounded() {
+        let mut g = Guards::new();
+        let pages: Vec<usize> = (0..MAX_ADAPT + 10).map(|k| 2 * k).collect();
+        g.protected.extend(&pages);
+        let masks = vec![FULL; pages.len()];
+        for _ in 0..3 {
+            adapt_taken(&mut g, &pages, &masks, &pages, &[], Adaptive::On);
+            assert!(g.adapt.len() <= MAX_ADAPT);
+        }
+        let mut g = Guards::new();
+        g.protected.extend(&pages);
+        adapt_taken(&mut g, &pages, &masks, &pages, &[], Adaptive::Fine);
+        assert_eq!(g.adapt.len(), MAX_ADAPT);
+        assert!(g.adapt.values().all(|a| a.fine));
+        assert!(!g.adapt.contains_key(&(2 * (MAX_ADAPT + 5))), "no room: whole");
+    }
+
+    /// A page in blocks goes whole when the runtime maps it elsewhere: its
+    /// open blocks are guarded again, and the mapping is guarded with it.
+    #[test]
+    fn a_page_shown_elsewhere_is_guarded_whole() {
+        use windows_sys::Win32::System::Memory::PAGE_READONLY;
+        let p = pool(2);
+        let t = track(p, 2 * PAGE, true).expect("tracked");
+        assert_eq!(t.take(p, p + 2 * PAGE), [(p, p + 2 * PAGE)]);
+        split(p, 1);
+        // SAFETY: committed pages of ours, read-only: the handler opens one block.
+        unsafe { ((p + 3 * SUB) as *mut u8).write_volatile(1) };
+        title_memory_aliased(p, &[p + PAGE]);
+        assert!(!guards().adapt.contains_key(&(p / PAGE)));
+        assert!((0..SUBS).all(|k| protection(p + k * SUB) == PAGE_READONLY));
+        assert!(t.changed(p / PAGE));
+        drop(t);
+        title_memory_remapped(p, 2 * PAGE);
+        free(p);
     }
 }

@@ -72,6 +72,9 @@ pub use copystat::CountingAlloc;
 #[cfg(windows)]
 pub use host::on_failure;
 #[cfg(windows)]
+#[doc(hidden)]
+pub use watch::probe as watch_probe;
+#[cfg(windows)]
 pub use watch::{
     Writing as KernelWrite, title_memory_aliased, title_memory_remapped,
     writing as kernel_will_write,
