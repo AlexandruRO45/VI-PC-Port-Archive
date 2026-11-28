@@ -2000,3 +2000,40 @@ reports counted 71,957 shader-used Budget buffer nulls and 874 valid
 missing texture views. The dominant drop family remained root views
 outside mapped title buffers. The run did not verify a playable picture
 or 30 fps.
+
+### 2026-11-28: loose-copy trim and DRED follow-up
+
+The guarded trim-only run `rx5700-offline-20261128-230406Z` kept the same
+720p, 9,000 MB, 85% local, and 512-pixel texture settings as the prior
+world run, adding only `RootPressureTrimMB=768`. It reached the world but
+the GPU was removed after about 58 seconds there. The trim released some
+loose copies; once cached loose copies reached roughly 772 MiB, a safe
+submission-boundary pass found 2,171 old quiescent copies and all 2,171
+had external references. The last descriptor census attributed about
+415 MB of old loose-copy pins to current title slots and about 335 MB to
+other owners at the snapshot. It is not safe to discard those resources
+solely because they are old. The run recorded 186,372 shader-used Budget
+buffer nulls and 541 valid missing texture views in 11 complete world
+reports. Different world intervals prevent a direct count comparison with
+the no-trim run. The trim remains opt-in.
+
+The subsequent guarded DRED-only run
+`rx5700-offline-20261128-231033Z` used the no-trim settings and completed
+the 90-second world window without device removal. It translated all
+1,977 bound shader paths; 14 complete world reports still counted 93,270
+shader-used Budget buffer nulls, 2,095 valid missing texture views, and
+66 unexpected drop reasons. Its sampled median was 1.2 fps, with DRED
+instrumentation active. The previous resets therefore have no DRED fault
+record from this run; they may depend on timing or scene workload. Neither
+run observed a TCP or UDP endpoint after the WFP preflight.
+
+The DRED run's last host report counted about 3,026 MB of host textures.
+Its mapped title-texture census classified about 2,552 MB as GPU-written
+and 276 MB as from title memory; that census does not cover every host
+texture in the broader total. About 1,239 MB of the GPU-written group was reached only through
+heap slots, not named directly by command lists. This explains why
+eviction of title-fed sampled textures has little leverage over the total
+allocation. Those GPU-written surfaces cannot be discarded without a
+verified way to recreate their contents. The next safe focus is to trace
+the secondary 4K display state to its producer and account for the live
+GPU-written surface classes before changing their size or lifetime.
