@@ -1962,3 +1962,41 @@ assignment sets the object's alternate pair and flag. A focused write
 watchpoint on those three object fields, before the callback, is the next
 safe diagnostic step. The debugger quit before gameplay; the WFP preflight
 passed, and the run is not an FPS or visual-quality test.
+
+### 2026-11-28: closed-cap world memory and eviction eligibility
+
+Three guarded 720p runs used the 9,000 MB combined streaming guard, 85%
+local-memory limit, and 512-pixel streamed texture edge. The launcher
+preflight verified inbound and outbound WFP blocks; the connection monitor
+reported zero TCP and UDP endpoints. All three reached the world, but the
+GPU was removed before the required 90-second world window completed.
+Their sampled world medians were 3.0, 3.0, and 1.9 fps respectively;
+different world intervals make those figures unsuitable as an A/B speed
+comparison. The strict shader and descriptor gates failed.
+
+The middle run (`rx5700-offline-20261128-221354Z`) tried a limited
+eviction pass during remake quiet periods after combined usage exceeded
+the guard's high-water mark by 512 MB. It still lost the GPU. At 1,082 MB
+of reported eviction pressure,
+that pass selected less than 1 MB. The change was reverted rather than
+kept as an unverified memory fix.
+
+The final run (`rx5700-offline-20261128-222949Z`) added a five-second
+eligibility census without changing eviction policy. Near world entry,
+the eviction path saw 371 MB of candidate host textures: 27 MB held by
+lists, 337 MB used within the last ten frames, and 7 MB eligible. Later,
+at 1,584 MB of reported eviction pressure, only 1.6 MB was eligible out of 305 MB of
+candidates. The last five-second host report counted 2,961 MB of host
+textures, 1,891 MB of used write-back heaps, and 660 MB of used texture
+heaps; DXGI reported 5,224 MB local plus 5,117 MB nonlocal. These are
+different accounting views and must not be summed together. The GPU was
+removed at 22:35:13Z. The new census establishes that a more aggressive
+policy over the current candidates cannot repay the combined overage;
+the remaining allocations and their lifetimes need direct investigation.
+
+In that final run, 1,956 of 1,956 bound shader paths translated, while
+68 unexpected drop reasons remained. The complete world descriptor
+reports counted 71,957 shader-used Budget buffer nulls and 874 valid
+missing texture views. The dominant drop family remained root views
+outside mapped title buffers. The run did not verify a playable picture
+or 30 fps.

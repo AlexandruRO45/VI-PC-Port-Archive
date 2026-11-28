@@ -3300,6 +3300,45 @@ pub(crate) fn evict_among(
         .map(|(t, owners)| std::sync::Arc::strong_count(t) > owners.len().saturating_add(1))
         .collect();
     let chosen = choose(&uses, &held, frame, now, over, step);
+    #[cfg(feature = "diagnostics")]
+    {
+        static LAST_CENSUS_MS: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
+        let last = LAST_CENSUS_MS.load(Relaxed);
+        if last == 0 || now.saturating_sub(last) >= 5_000 {
+            LAST_CENSUS_MS.store(now, Relaxed);
+            let mut held_bytes = 0u64;
+            let mut recent_bytes = 0u64;
+            let mut eligible_bytes = 0u64;
+            let mut idle_bytes = 0u64;
+            for (i, &(used_frame, used_ms, bytes)) in uses.iter().enumerate() {
+                if held[i] {
+                    held_bytes += bytes;
+                } else if frame.saturating_sub(used_frame) <= SOON_FRAMES {
+                    recent_bytes += bytes;
+                } else {
+                    eligible_bytes += bytes;
+                    if frame.saturating_sub(used_frame) >= IDLE_FRAMES
+                        && now.saturating_sub(used_ms) >= IDLE_MS
+                    {
+                        idle_bytes += bytes;
+                    }
+                }
+            }
+            let selected_bytes: u64 = chosen.iter().map(|&i| uses[i].2).sum();
+            tracing::info!(
+                candidates = uses.len(),
+                candidate_mb = uses.iter().map(|use_| use_.2).sum::<u64>() as f64 / 1e6,
+                held_mb = held_bytes as f64 / 1e6,
+                recent_mb = recent_bytes as f64 / 1e6,
+                eligible_mb = eligible_bytes as f64 / 1e6,
+                idle_mb = idle_bytes as f64 / 1e6,
+                selected_mb = selected_bytes as f64 / 1e6,
+                selection_over_mb = over as f64 / 1e6,
+                "texture eviction eligibility"
+            );
+        }
+    }
     let gone: Vec<Owned> = chosen.into_iter().map(|i| candidates[i].clone()).collect();
     give_up(&gone, frame)
 }
