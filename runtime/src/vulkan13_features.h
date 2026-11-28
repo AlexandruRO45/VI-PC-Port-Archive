@@ -47,6 +47,9 @@ public:
     // dot products unless --integer-dot-fallback (docs/design.md, "Signed-byte dot products"). Required by Vulkan
     // 1.3; a 1.2 device goes without, and make_game.py translates for it with the fallback.
     bool integer_dot_product = false;
+    // VK_ATTACHMENT_STORE_OP_NONE: core in Vulkan 1.3; on a 1.2 device requires VK_KHR_load_store_op_none or
+    // VK_EXT_load_store_op_none (not part of VK_KHR_dynamic_rendering).
+    bool store_op_none = false;
 
     bool usable() const { return dynamic_rendering && synchronization2; }
 
@@ -57,6 +60,8 @@ public:
         pipeline_cache_control=false;enable_pipeline_cache_control=false;
         dynamic_rendering = synchronization2 = subgroup_size_control = compute_full_subgroups = false;
         extended_dynamic_state = pipeline_creation_cache_control = integer_dot_product = false;
+        store_op_none = false;
+        store_op_none_ext_ = nullptr;
         if (!features2) return;
         if (core) {
             VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
@@ -70,6 +75,7 @@ public:
             pipeline_creation_cache_control = f13.pipelineCreationCacheControl == VK_TRUE;
             integer_dot_product = f13.shaderIntegerDotProduct == VK_TRUE;
             extended_dynamic_state = true;  // core in 1.3, no feature bit
+            store_op_none = true;           // VK_ATTACHMENT_STORE_OP_NONE is core in 1.3
             return;
         }
         if (api_version < VK_API_VERSION_1_2 || !enumerate_extensions) return;
@@ -79,12 +85,15 @@ public:
         enumerate_extensions(physical, nullptr, &count, extensions.data());
         bool has_dynamic_rendering = false, has_synchronization2 = false, has_eds = false, has_eds2 = false;
         bool has_subgroup_control = false;
+        bool has_khr_store_op_none = false, has_ext_store_op_none = false;
         for (const auto& e : extensions) {
             has_dynamic_rendering |= std::strcmp(e.extensionName, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME) == 0;
             has_synchronization2 |= std::strcmp(e.extensionName, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME) == 0;
             has_eds |= std::strcmp(e.extensionName, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME) == 0;
             has_eds2 |= std::strcmp(e.extensionName, VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME) == 0;
             has_subgroup_control |= std::strcmp(e.extensionName, VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME) == 0;
+            has_khr_store_op_none |= std::strcmp(e.extensionName, "VK_KHR_load_store_op_none") == 0;
+            has_ext_store_op_none |= std::strcmp(e.extensionName, "VK_EXT_load_store_op_none") == 0;
         }
         if (!has_dynamic_rendering || !has_synchronization2) return;
         VkPhysicalDeviceExtendedDynamicState2FeaturesEXT eds2{
@@ -106,6 +115,13 @@ public:
         compute_full_subgroups = subgroup_size_control && sg.computeFullSubgroups == VK_TRUE;
         extended_dynamic_state = has_eds && has_eds2 && eds.extendedDynamicState == VK_TRUE &&
                                  eds2.extendedDynamicState2 == VK_TRUE;
+        if (has_khr_store_op_none) {
+            store_op_none = true;
+            store_op_none_ext_ = "VK_KHR_load_store_op_none";
+        } else if (has_ext_store_op_none) {
+            store_op_none = true;
+            store_op_none_ext_ = "VK_EXT_load_store_op_none";
+        }
     }
 
     // Copies the flags of the device query() chose (a later query() for another candidate overwrites them).
@@ -119,6 +135,8 @@ public:
         extended_dynamic_state = from.extended_dynamic_state;
         pipeline_creation_cache_control = from.pipeline_creation_cache_control;
         integer_dot_product = from.integer_dot_product;
+        store_op_none = from.store_op_none;
+        store_op_none_ext_ = from.store_op_none_ext_;
     }
 
     // The structs that enable both features, ahead of `chain`; returns their head for VkPhysicalDeviceVulkan12Features'
@@ -168,12 +186,14 @@ public:
         extensions.push_back(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
         extensions.push_back(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
         if (subgroup_size_control) extensions.push_back(VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME);
+        if (store_op_none && store_op_none_ext_) extensions.push_back(store_op_none_ext_);
         if (!extended_dynamic_state) return;
         extensions.push_back(VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
         extensions.push_back(VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME);
     }
 
 private:
+    const char* store_op_none_ext_ = nullptr;
     VkPhysicalDeviceVulkan13Features enable13_{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceDynamicRenderingFeaturesKHR rendering_{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR};
     VkPhysicalDeviceSynchronization2FeaturesKHR sync2_{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR};

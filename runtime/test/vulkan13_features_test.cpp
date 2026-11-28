@@ -446,6 +446,43 @@ int main() {
         std::vector<const char*> exts;
         chosen.add_extensions(exts);
         EXPECT(exts.empty());
+        EXPECT(chosen.store_op_none);
+    }
+
+    // VK_ATTACHMENT_STORE_OP_NONE on Vulkan 1.2: enabled via VK_KHR_load_store_op_none (preferred) or
+    // VK_EXT_load_store_op_none, and false when neither is advertised.
+    {
+        FakeDevice dev;
+        dev.dynamic_rendering = VK_TRUE;
+        dev.synchronization2 = VK_TRUE;
+        g_device = &dev;
+
+        dev.extensions = {VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME};
+        Vulkan13Features none;
+        none.query(VK_NULL_HANDLE, VK_API_VERSION_1_2, fake_get_features2, fake_enumerate_extensions);
+        EXPECT(none.usable() && !none.store_op_none);
+        std::vector<const char*> exts;
+        none.add_extensions(exts);
+        EXPECT(exts.size() == 2);
+
+        dev.extensions.push_back("VK_EXT_load_store_op_none");
+        Vulkan13Features ext_only;
+        ext_only.query(VK_NULL_HANDLE, VK_API_VERSION_1_2, fake_get_features2, fake_enumerate_extensions);
+        EXPECT(ext_only.usable() && ext_only.store_op_none);
+        Vulkan13Features chosen;
+        chosen.choose(ext_only);
+        exts.clear();
+        chosen.add_extensions(exts);
+        EXPECT(exts.size() == 3 && std::strcmp(exts[2], "VK_EXT_load_store_op_none") == 0);
+
+        dev.extensions.push_back("VK_KHR_load_store_op_none");
+        Vulkan13Features both;
+        both.query(VK_NULL_HANDLE, VK_API_VERSION_1_2, fake_get_features2, fake_enumerate_extensions);
+        EXPECT(both.usable() && both.store_op_none);
+        chosen.choose(both);
+        exts.clear();
+        chosen.add_extensions(exts);
+        EXPECT(exts.size() == 3 && std::strcmp(exts[2], "VK_KHR_load_store_op_none") == 0);
     }
 
     // device_proc_or_khr resolves core first, then KHR, then EXT, else null.

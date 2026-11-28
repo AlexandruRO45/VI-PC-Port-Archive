@@ -252,6 +252,11 @@ inline bool decode(const ImageWords& words, Image& out) {
     image.first_layer = get(words[4], 16, 13);
     if (image.type == ImageType::image_3d) {
         image.depth = last + 1;
+    } else if (image.type == ImageType::image_1d || image.type == ImageType::image_2d ||
+               image.type == ImageType::image_2d_msaa) {
+        // Non-array 1D/2D/2D_MSAA T#s carry linear PITCH-1 (when SW_MODE==0) or ignored depth in WORD4[12:0],
+        // never >1 array layer. Keep first_layer for single-slice views of array textures.
+        image.layer_count = 1;
     } else {
         if (last < image.first_layer) return false;
         image.layer_count = last - image.first_layer + 1;
@@ -322,6 +327,7 @@ inline constexpr FormatRow format_table[] = {
     {6, VK_FORMAT_R8_SINT, channels_r},                           // GFX10_FORMAT_8_SINT
     {7, VK_FORMAT_R16_UNORM, channels_r},                         // GFX10_FORMAT_16_UNORM
     {7, VK_FORMAT_D16_UNORM, channels_r},                         // GFX10_FORMAT_16_UNORM
+    {7, VK_FORMAT_D16_UNORM_S8_UINT, channels_r},                 // GFX10_FORMAT_16_UNORM (depth plane; stencil is separate 8_UINT)
     {8, VK_FORMAT_R16_SNORM, channels_r},                         // GFX10_FORMAT_16_SNORM
     {9, VK_FORMAT_R16_USCALED, channels_r},                       // GFX10_FORMAT_16_USCALED
     {10, VK_FORMAT_R16_SSCALED, channels_r},                      // GFX10_FORMAT_16_SSCALED
@@ -346,6 +352,8 @@ inline constexpr FormatRow format_table[] = {
     {28, VK_FORMAT_R16G16_SINT, channels_rg},                     // GFX10_FORMAT_16_16_SINT
     {29, VK_FORMAT_R16G16_SFLOAT, channels_rg},                   // GFX10_FORMAT_16_16_FLOAT
     {36, VK_FORMAT_B10G11R11_UFLOAT_PACK32, channels_rgb},        // GFX10_FORMAT_10_11_11_FLOAT
+    // GFX10_FORMAT_10_10_10_2_* (codes 44..49) place the 2-bit X channel in bits [1:0]; Vulkan has no matching
+    // packed format (A2B10G10R10/A2R10G10B10 place the 2-bit channel in bits [31:30], which is 2_10_10_10 below).
     {50, VK_FORMAT_A2B10G10R10_UNORM_PACK32, channels_rgba},      // GFX10_FORMAT_2_10_10_10_UNORM
     {50, VK_FORMAT_A2R10G10B10_UNORM_PACK32, channels_bgra},      // GFX10_FORMAT_2_10_10_10_UNORM
     {51, VK_FORMAT_A2B10G10R10_SNORM_PACK32, channels_rgba},      // GFX10_FORMAT_2_10_10_10_SNORM

@@ -126,6 +126,8 @@
 #include <unordered_set>
 #include <shared_mutex>
 #include <string>
+#include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <cwchar>
 #include <intrin.h>
@@ -13335,6 +13337,9 @@ struct DeviceState {
     // before its image goes.
     TitleGpuPlacements<Resource> gpu_placements;  // descriptor_mutex
     std::map<std::uint64_t, const void*> images_by_address;  // a Resource
+    using TsharpRefusalKey = std::tuple<std::string_view, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
+                                        std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t>;
+    std::set<TsharpRefusalKey> logged_tsharp_refusals;  // descriptor_mutex, capped at 16
     void note_image_address(std::uint64_t address, const void* resource) {
         std::lock_guard lock(descriptor_mutex);
         images_by_address[address] = resource;
@@ -20348,6 +20353,7 @@ bool bind_title_image_to(DeviceState& device, const leonida::gfx10::ImageWords& 
     const UINT layers = volume ? 1 : d.DepthOrArraySize;
     const bool type_fits = image.type == g::ImageType::image_3d ? volume
                            : image.type == g::ImageType::image_1d ? line && image.layer_count == 1
+                           : image.type == g::ImageType::image_1d_array ? line
                            : g::multisampled(image.type)
                                ? msaa && !volume && !line && image.samples == d.SampleDesc.Count
                                : !volume && !line && !msaa;
@@ -20449,13 +20455,34 @@ TitleImage bind_title_image(DeviceState& device, const leonida::gfx10::ImageWord
             explicit TitleHeapBindGuard(bool& f) : flag(f), prev(f) { flag = true; }
             ~TitleHeapBindGuard() { flag = prev; }
         } title_guard(device.binding_from_title_heap);
+        const auto log_refusal_locked = [&](const char* why_str, const Resource& target) {
+            const D3D12_RESOURCE_DESC& od = target.desc();
+            const std::uint32_t sw_mode = g::detail::get(words[3], 20, 5);
+            const DeviceState::TsharpRefusalKey key{
+                why_str ? std::string_view(why_str) : std::string_view{}, std::uint32_t(image.type), sw_mode,
+                image.first_layer, image.layer_count, std::uint32_t(od.Dimension),
+                std::uint32_t(od.DepthOrArraySize), std::uint32_t(od.MipLevels), std::uint32_t(od.Format)};
+            if (device.logged_tsharp_refusals.size() < 16 && device.logged_tsharp_refusals.insert(key).second) {
+                std::fprintf(stderr,
+                             "[rt] tsharp-refuse: reason=\"%s\" type=%u sw_mode=%u fmt=%u layers=%u+%u mips=%u+%u "
+                             "owner_dim=%u owner_layers=%u owner_mips=%u owner_fmt=%u\n",
+                             why_str ? why_str : "", unsigned(image.type), unsigned(sw_mode), unsigned(image.format),
+                             unsigned(image.first_layer), unsigned(image.layer_count), unsigned(image.first_mip),
+                             unsigned(image.mip_count), unsigned(od.Dimension), unsigned(od.DepthOrArraySize),
+                             unsigned(od.MipLevels), unsigned(od.Format));
+            }
+        };
         const char* reason = nullptr;
         if (bind_title_image_to(device, words, image, *owner, reason, sparse)) {
             if (owner == gpu && plain) ++device.over_gpu_target[DeviceState::kOverTargetResolved];
         } else if (owner == gpu && plain) {
             ++device.over_gpu_target[DeviceState::kOverTargetFormat];
-            if (!bind_title_image_to(device, words, image, *plain, reason, sparse)) return refuse(reason);
+            if (!bind_title_image_to(device, words, image, *plain, reason, sparse)) {
+                log_refusal_locked(reason, *plain);
+                return refuse(reason);
+            }
         } else {
+            log_refusal_locked(reason, *owner);
             return refuse(reason);
         }
         if (out_index_word) *out_index_word = device.tsharp_index_word_locked(words);
@@ -21493,6 +21520,7 @@ public:
         }
 #endif
         state_.context->set_depth_range_unrestricted(info.depth_range_unrestricted);
+        state_.context->set_store_op_none(info.store_op_none);
         // The console's value writes (list slots 71 and 72) at an arena offset land in the arena
         // (src/value_write_sink.h): the list values' pump and the GPU-label path ask this device before any host store.
         leonida::value_sink::set_arena(
@@ -26062,6 +26090,10 @@ public:
                 view = {};
             }
             if (r->desc().Format == DXGI_FORMAT_A8_UNORM || (desc && desc->Format == DXGI_FORMAT_A8_UNORM)) view = {};
+            if (desc && view.resource) {
+                view.read_only_depth = (desc->Flags & D3D12_DSV_FLAG_READ_ONLY_DEPTH) != 0;
+                view.read_only_stencil = (desc->Flags & D3D12_DSV_FLAG_READ_ONLY_STENCIL) != 0;
+            }
         } else if (resource) {
             stub("ID3D12Device::CreateDepthStencilView(resource from another device)");
         }
@@ -30613,6 +30645,7 @@ HRESULT create_vulkan_device_standalone(REFIID riid, void** out, QueueTestSettin
                            [&](const auto& e) { return std::strcmp(e.extensionName, name) == 0; });
     };
     info.depth_range_unrestricted = has_device_extension(VK_EXT_DEPTH_RANGE_UNRESTRICTED_EXTENSION_NAME);
+    info.store_op_none = v13.store_op_none;
     const char* sliced_name = VK_EXT_IMAGE_SLICED_VIEW_OF_3D_EXTENSION_NAME;
     VkPhysicalDeviceImageSlicedViewOf3DFeaturesEXT sliced{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_SLICED_VIEW_OF_3D_FEATURES_EXT};

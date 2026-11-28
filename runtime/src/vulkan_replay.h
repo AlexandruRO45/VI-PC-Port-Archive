@@ -428,12 +428,18 @@ inline VkImageLayout vulkan_layout(std::uint32_t layout, bool presentable) {
 }
 
 // The layout an image actually uses: simultaneous-access images live in GENERAL, and so do images in a
-// shader-resource state when set 0 names them (sampled_in_general).
+// shader-resource or read-only depth/stencil state when set 0 names them (sampled_in_general).
 inline VkImageLayout image_layout(const ResourceBinding& resource, VkImageLayout layout) {
     if (resource.simultaneous_access && layout != VK_IMAGE_LAYOUT_UNDEFINED &&
         layout != VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
         return VK_IMAGE_LAYOUT_GENERAL;
-    if (resource.sampled_in_general && layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+    if (resource.sampled_in_general &&
+        (layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL ||
+         layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL ||
+         layout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL ||
+         layout == VK_IMAGE_LAYOUT_STENCIL_READ_ONLY_OPTIMAL ||
+         layout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL ||
+         layout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL))
         return VK_IMAGE_LAYOUT_GENERAL;
     return layout;
 }
@@ -1183,6 +1189,7 @@ struct ReplayFunctions {
     PFN_vkCmdClearColorImage clear_color_image = nullptr;
     PFN_vkCmdClearDepthStencilImage clear_depth_stencil_image = nullptr;
     bool depth_range_unrestricted = false;  // Allows out-of-range float depth clear values.
+    bool store_op_none = true;              // VK_ATTACHMENT_STORE_OP_NONE (1.3 core or load_store_op_none).
     // Optional; a list that needs a missing one is rejected with ReplayResult::unsupported.
     PFN_vkCmdPipelineBarrier2 pipeline_barrier2 = nullptr;  // enhanced barriers
     VkPipelineStageFlags2 queue_stages = 0;
@@ -1583,6 +1590,8 @@ struct PreparedDraw {
         ResourceId id = 0;
         VkImageSubresourceRange range{};
         VkImageView view = VK_NULL_HANDLE;
+        bool read_only_depth = false;
+        bool read_only_stencil = false;
     };
     // The context's pipeline: alive while the list is prepared and emitted (VulkanQueue::execute holds the resource
     // lock across both), so it is not copied.
@@ -2953,6 +2962,8 @@ ReplayResult prepare_draw(const Draw& draw, const IndirectDrawArgs* arguments, R
         auto& a = p.depth;
         a.binding = *binding;
         a.id = draw.depth.resource;
+        a.read_only_depth = draw.depth.read_only_depth;
+        a.read_only_stencil = draw.depth.read_only_stencil;
         if (!a.binding.image || !(a.binding.aspects & depth_stencil_aspects)) return ReplayResult::invalid_clear;
         if (a.binding.samples != pipeline->samples) return ReplayResult::invalid_subresource;
         if (!view_range(a.binding, draw.depth, a.binding.aspects, a.range)) return ReplayResult::invalid_subresource;
@@ -3149,39 +3160,110 @@ inline VkPrimitiveTopology vulkan_topology(std::uint32_t topology) {
 }
 
 // Moves an attachment's tracked pieces to `layout` before rendering (first use zero-fills, as everywhere).
-// Pieces already in `layout` accumulate into pending_{access,stages} so a multi-attachment scope open emits at most
-// one combined memory barrier across all attachments instead of one per attachment.
+// Pieces already in `layout` accumulate into pending_{src,dst}_{access,stages} so a multi-attachment scope open
+// emits at most one combined memory barrier across all attachments instead of one per attachment.
 inline void to_attachment(const ReplayFunctions& vk, VkCommandBuffer command_buffer, const PreparedDraw::Attachment& a,
-                          VkImageLayout layout, VkAccessFlags access, VkPipelineStageFlags stages,
-                          LayoutTracker* tracker, bool separate, VkAccessFlags& pending_access,
-                          VkPipelineStageFlags& pending_stages) {
-    const VkImageSubresourceRange range = planes_for_layout(a.binding, a.range, separate);
+                          VkImageSubresourceRange subrange, VkImageLayout layout, VkAccessFlags access,
+                          VkPipelineStageFlags src_stages, VkPipelineStageFlags dst_stages, LayoutTracker* tracker,
+                          bool separate, VkAccessFlags& pending_src_access, VkAccessFlags& pending_dst_access,
+                          VkPipelineStageFlags& pending_src_stages, VkPipelineStageFlags& pending_dst_stages) {
+    const VkImageSubresourceRange range = planes_for_layout(a.binding, subrange, separate);
     auto pieces = current(tracker, a.id, range, layout);
     initialize(vk, command_buffer, a.binding, a.id, pieces, layout, tracker);
     for (const auto& piece : pieces) {
         if (piece.layout == layout) {
             // Attachment writes of an earlier rendering scope are not ordered with this one without a barrier.
-            pending_access |= access;
-            pending_stages |= stages;
+            // Keep srcAccessMask scoped to attachment accesses valid for `src_stages` (never SHADER_READ_BIT).
+            const VkAccessFlags src_mask =
+                (src_stages & VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
+                    ? (VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT)
+                    : (VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+            pending_src_access |= src_mask;
+            pending_dst_access |= access;
+            pending_src_stages |= src_stages;
+            pending_dst_stages |= dst_stages;
             continue;
         }
         image_barrier(vk, command_buffer, a.binding, piece.range, piece.layout, layout,
-                      VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, access, stages);
+                      VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, access, dst_stages);
     }
     if (tracker) tracker->set(a.id, range, layout);
 }
 
 inline void to_attachment(const ReplayFunctions& vk, VkCommandBuffer command_buffer, const PreparedDraw::Attachment& a,
+                          VkImageLayout layout, VkAccessFlags access, VkPipelineStageFlags src_stages,
+                          VkPipelineStageFlags dst_stages, LayoutTracker* tracker, bool separate,
+                          VkAccessFlags& pending_src_access, VkAccessFlags& pending_dst_access,
+                          VkPipelineStageFlags& pending_src_stages, VkPipelineStageFlags& pending_dst_stages) {
+    to_attachment(vk, command_buffer, a, a.range, layout, access, src_stages, dst_stages, tracker, separate,
+                  pending_src_access, pending_dst_access, pending_src_stages, pending_dst_stages);
+}
+
+inline void to_attachment(const ReplayFunctions& vk, VkCommandBuffer command_buffer, const PreparedDraw::Attachment& a,
                           VkImageLayout layout, VkAccessFlags access, VkPipelineStageFlags stages,
                           LayoutTracker* tracker, bool separate) {
-    VkAccessFlags pending_access = 0;
-    VkPipelineStageFlags pending_stages = 0;
-    to_attachment(vk, command_buffer, a, layout, access, stages, tracker, separate, pending_access, pending_stages);
-    if (pending_stages) memory_barrier(vk, command_buffer, pending_access, pending_stages, pending_access, pending_stages);
+    VkAccessFlags pending_src_access = 0;
+    VkAccessFlags pending_dst_access = 0;
+    VkPipelineStageFlags pending_src_stages = 0;
+    VkPipelineStageFlags pending_dst_stages = 0;
+    to_attachment(vk, command_buffer, a, layout, access, stages, stages, tracker, separate, pending_src_access,
+                  pending_dst_access, pending_src_stages, pending_dst_stages);
+    if (pending_dst_stages)
+        memory_barrier(vk, command_buffer, pending_src_access, pending_src_stages, pending_dst_access,
+                       pending_dst_stages);
+}
+
+// Per-aspect dynamic-rendering layouts and read-only state for a draw's depth/stencil attachment.
+// Preserves read-only DSV flags (D3D12_DSV_FLAG_READ_ONLY_DEPTH / READ_ONLY_STENCIL) so read-only planes stay in
+// GENERAL (with bindless set 0) or a read-only depth/stencil layout and use STORE_OP_NONE instead of transitioning
+// back into DEPTH_STENCIL_ATTACHMENT_OPTIMAL (which would desync bindless SRVs and RADV HTILE).
+struct DepthAttachmentState {
+    VkImageAspectFlags aspects = 0;
+    VkImageLayout depth_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageLayout stencil_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    bool read_only_depth = false;
+    bool read_only_stencil = false;
+};
+
+inline DepthAttachmentState depth_attachment_state(const PreparedDraw::Attachment& d, const GraphicsPipeline& graphics,
+                                                   bool separate) {
+    DepthAttachmentState s{};
+    if (!d.id) return s;
+    s.aspects = graphics.depth_aspects & depth_stencil_aspects;
+    if (!s.aspects) return s;
+    s.read_only_depth = d.read_only_depth;
+    s.read_only_stencil = d.read_only_stencil;
+    if (separate || !two_planes(d.binding)) {
+        if (s.aspects & VK_IMAGE_ASPECT_DEPTH_BIT)
+            s.depth_layout = image_layout(d.binding, s.read_only_depth
+                                                         ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                                         : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        if (s.aspects & VK_IMAGE_ASPECT_STENCIL_BIT)
+            s.stencil_layout = image_layout(d.binding, s.read_only_stencil
+                                                           ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                                           : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        return s;
+    }
+    const bool has_d = (s.aspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0;
+    const bool has_s = (s.aspects & VK_IMAGE_ASPECT_STENCIL_BIT) != 0;
+    const bool d_ro = has_d && s.read_only_depth;
+    const bool s_ro = has_s && s.read_only_stencil;
+    VkImageLayout wanted = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    if ((d_ro && (!has_s || s_ro)) || (s_ro && !has_d))
+        wanted = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    else if (d_ro)
+        wanted = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL;
+    else if (s_ro)
+        wanted = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL;
+    const VkImageLayout combined = image_layout(d.binding, wanted);
+    if (has_d) s.depth_layout = combined;
+    if (has_s) s.stencil_layout = combined;
+    return s;
 }
 
 // Tracks the currently open vkCmdBeginRendering..vkCmdEndRendering scope in emit_commands() so consecutive draws
-// sharing identical attachments, layouts, depth/stencil aspects, renderArea, and layerCount merge into one scope.
+// sharing identical attachments, layouts, depth/stencil aspects, read-only flags, renderArea, and layerCount merge
+// into one scope.
 struct RenderingScope {
     struct AttachmentKey {
         ResourceId id = 0;
@@ -3204,21 +3286,25 @@ struct RenderingScope {
     std::array<AttachmentKey, max_render_targets> colors{};
     AttachmentKey depth{};
     VkImageAspectFlags depth_aspects = 0;
+    VkImageLayout stencil_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    bool read_only_depth = false;
+    bool read_only_stencil = false;
     VkExtent2D area{};
     std::uint32_t layers = 0;
 
-    bool matches(const PreparedDraw& d, const GraphicsPipeline& graphics,
-                 const std::array<VkImageLayout, max_render_targets>& color_layouts,
-                 VkImageLayout depth_layout) const {
+    bool matches(const PreparedDraw& d, const std::array<VkImageLayout, max_render_targets>& color_layouts,
+                 const DepthAttachmentState& ds) const {
         if (!active) return false;
         if (color_count != d.colors.size() || area.width != d.area.width || area.height != d.area.height ||
             layers != d.layers)
             return false;
-        const VkImageAspectFlags d_aspects =
-            d.depth.id ? (graphics.depth_aspects & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) : 0;
-        if (depth_aspects != d_aspects || depth.id != d.depth.id) return false;
-        if (d.depth.id && !(depth == AttachmentKey{d.depth.id, d.depth.view, d.depth.range, depth_layout}))
-            return false;
+        if (depth_aspects != ds.aspects) return false;
+        if (ds.aspects) {
+            if (depth.id != d.depth.id || stencil_layout != ds.stencil_layout ||
+                read_only_depth != ds.read_only_depth || read_only_stencil != ds.read_only_stencil ||
+                !(depth == AttachmentKey{d.depth.id, d.depth.view, d.depth.range, ds.depth_layout}))
+                return false;
+        }
         for (std::size_t slot = 0; slot < color_count; ++slot) {
             const auto& a = d.colors[slot];
             if (colors[slot].id != a.id) return false;
@@ -5285,7 +5371,7 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
         const auto raster = draw_command(command);
         bool reuse_scope = false;
         std::array<VkImageLayout, detail::max_render_targets> color_layouts{};
-        VkImageLayout depth_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        detail::DepthAttachmentState depth_state{};
         if (raster.state) {
             const detail::PreparedDraw& d = prepared.draws[p.draw];
             const bool has_stats_split = p.statistics_end != detail::PreparedQuery::no_segment ||
@@ -5298,7 +5384,7 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                         color_layouts[slot] =
                             image_layout(d.colors[slot].binding, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
                 if (d.depth.id)
-                    depth_layout = image_layout(d.depth.binding, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+                    depth_state = detail::depth_attachment_state(d.depth, *d.graphics, separate);
                 const bool has_indirect_clamp = p.indirect_clamp.buffer != VK_NULL_HANDLE;
                 const bool has_glc_barrier = d.pipeline && d.graphics->reads_glc_buffer && vk.pipeline_barrier;
                 const bool profile_split =
@@ -5308,7 +5394,7 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                      raster.state->pipeline != scope_profile_id);
                 if (scope.active && !has_stats_split && !has_quad_expand && !has_indirect_clamp &&
                     !has_glc_barrier && !profile_split &&
-                    scope.matches(d, *d.graphics, color_layouts, depth_layout)) {
+                    scope.matches(d, color_layouts, depth_state)) {
                     reuse_scope = true;
                 } else {
                     end_scope();
@@ -5417,12 +5503,20 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
             if (!reuse_scope) {
                 constexpr VkAccessFlags color_access =
                     VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-                constexpr VkAccessFlags depth_access =
+                constexpr VkAccessFlags depth_rw_access =
                     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                // A read-only DSV plane may also be sampled concurrently through bindless set 0 in graphics shaders.
+                constexpr VkAccessFlags depth_ro_access =
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
                 constexpr VkPipelineStageFlags depth_stages =
                     VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-                VkAccessFlags pending_access = 0;
-                VkPipelineStageFlags pending_stages = 0;
+                constexpr VkPipelineStageFlags depth_ro_stages = depth_stages | VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT;
+                const VkAttachmentStoreOp ro_store =
+                    vk.store_op_none ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE;
+                VkAccessFlags pending_src_access = 0;
+                VkAccessFlags pending_dst_access = 0;
+                VkPipelineStageFlags pending_src_stages = 0;
+                VkPipelineStageFlags pending_dst_stages = 0;
                 std::array<VkRenderingAttachmentInfo, detail::max_render_targets> colors;
                 for (std::size_t slot = 0; slot < d.colors.size(); ++slot) {
                     colors[slot] = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -5430,26 +5524,81 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                     if (!a.id) continue;  // an unbound slot: no image view, writes are dropped
                     const VkImageLayout layout = color_layouts[slot];
                     detail::to_attachment(vk, command_buffer, a, layout, color_access,
+                                          VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, tracker, separate,
-                                          pending_access, pending_stages);
+                                          pending_src_access, pending_dst_access, pending_src_stages,
+                                          pending_dst_stages);
                     colors[slot].imageView = a.view;
                     colors[slot].imageLayout = layout;
                     colors[slot].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
                     colors[slot].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
                 }
-                VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-                if (d.depth.id) {
-                    const VkImageLayout layout = depth_layout;
-                    detail::to_attachment(vk, command_buffer, d.depth, layout, depth_access, depth_stages, tracker,
-                                          separate, pending_access, pending_stages);
-                    depth.imageView = d.depth.view;
-                    depth.imageLayout = layout;
-                    depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-                    depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+                VkRenderingAttachmentInfo depth_att{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+                VkRenderingAttachmentInfo stencil_att{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+                if (depth_state.aspects) {
+                    const bool has_d = (depth_state.aspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0;
+                    const bool has_s = (depth_state.aspects & VK_IMAGE_ASPECT_STENCIL_BIT) != 0;
+                    if (!separate && two_planes(d.depth.binding)) {
+                        const VkImageLayout layout = has_d ? depth_state.depth_layout : depth_state.stencil_layout;
+                        const bool any_rw =
+                            (has_d && !depth_state.read_only_depth) || (has_s && !depth_state.read_only_stencil);
+                        const bool any_ro =
+                            (has_d && depth_state.read_only_depth) || (has_s && depth_state.read_only_stencil);
+                        const VkAccessFlags access =
+                            (any_rw ? depth_rw_access : VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT) |
+                            (any_ro ? VK_ACCESS_SHADER_READ_BIT : 0u);
+                        detail::to_attachment(vk, command_buffer, d.depth, d.depth.range, layout, access, depth_stages,
+                                              any_ro ? depth_ro_stages : depth_stages, tracker, false,
+                                              pending_src_access, pending_dst_access, pending_src_stages,
+                                              pending_dst_stages);
+                    } else if (has_d && has_s && depth_state.depth_layout == depth_state.stencil_layout &&
+                               depth_state.read_only_depth == depth_state.read_only_stencil) {
+                        detail::to_attachment(vk, command_buffer, d.depth, d.depth.range, depth_state.depth_layout,
+                                              depth_state.read_only_depth ? depth_ro_access : depth_rw_access,
+                                              depth_stages,
+                                              depth_state.read_only_depth ? depth_ro_stages : depth_stages, tracker,
+                                              separate, pending_src_access, pending_dst_access, pending_src_stages,
+                                              pending_dst_stages);
+                    } else {
+                        if (has_d) {
+                            VkImageSubresourceRange r = d.depth.range;
+                            r.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+                            detail::to_attachment(vk, command_buffer, d.depth, r, depth_state.depth_layout,
+                                                  depth_state.read_only_depth ? depth_ro_access : depth_rw_access,
+                                                  depth_stages,
+                                                  depth_state.read_only_depth ? depth_ro_stages : depth_stages, tracker,
+                                                  separate, pending_src_access, pending_dst_access, pending_src_stages,
+                                                  pending_dst_stages);
+                        }
+                        if (has_s) {
+                            VkImageSubresourceRange r = d.depth.range;
+                            r.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
+                            detail::to_attachment(vk, command_buffer, d.depth, r, depth_state.stencil_layout,
+                                                  depth_state.read_only_stencil ? depth_ro_access : depth_rw_access,
+                                                  depth_stages,
+                                                  depth_state.read_only_stencil ? depth_ro_stages : depth_stages,
+                                                  tracker, separate, pending_src_access, pending_dst_access,
+                                                  pending_src_stages, pending_dst_stages);
+                        }
+                    }
+                    if (has_d) {
+                        depth_att.imageView = d.depth.view;
+                        depth_att.imageLayout = depth_state.depth_layout;
+                        depth_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+                        depth_att.storeOp =
+                            depth_state.read_only_depth ? ro_store : VK_ATTACHMENT_STORE_OP_STORE;
+                    }
+                    if (has_s) {
+                        stencil_att.imageView = d.depth.view;
+                        stencil_att.imageLayout = depth_state.stencil_layout;
+                        stencil_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+                        stencil_att.storeOp =
+                            depth_state.read_only_stencil ? ro_store : VK_ATTACHMENT_STORE_OP_STORE;
+                    }
                 }
-                if (pending_stages) {
-                    detail::memory_barrier(vk, command_buffer, pending_access, pending_stages, pending_access,
-                                           pending_stages);
+                if (pending_dst_stages) {
+                    detail::memory_barrier(vk, command_buffer, pending_src_access, pending_src_stages,
+                                           pending_dst_access, pending_dst_stages);
                 }
                 VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
                 rendering.renderArea = {{0, 0}, d.area};
@@ -5461,11 +5610,8 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                                            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
                                            VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT);
                 }
-                const VkImageAspectFlags d_aspects =
-                    d.depth.id ? (graphics.depth_aspects & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))
-                               : 0;
-                if (d_aspects & VK_IMAGE_ASPECT_DEPTH_BIT) rendering.pDepthAttachment = &depth;
-                if (d_aspects & VK_IMAGE_ASPECT_STENCIL_BIT) rendering.pStencilAttachment = &depth;
+                if (depth_state.aspects & VK_IMAGE_ASPECT_DEPTH_BIT) rendering.pDepthAttachment = &depth_att;
+                if (depth_state.aspects & VK_IMAGE_ASPECT_STENCIL_BIT) rendering.pStencilAttachment = &stencil_att;
                 vk.begin_rendering(command_buffer, &rendering);
 
                 scope.active = true;
@@ -5477,10 +5623,14 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                              : detail::RenderingScope::AttachmentKey{};
                 }
                 scope.depth =
-                    d.depth.id ? detail::RenderingScope::AttachmentKey{d.depth.id, d.depth.view, d.depth.range,
-                                                                       depth_layout}
-                               : detail::RenderingScope::AttachmentKey{};
-                scope.depth_aspects = d_aspects;
+                    depth_state.aspects
+                        ? detail::RenderingScope::AttachmentKey{d.depth.id, d.depth.view, d.depth.range,
+                                                                depth_state.depth_layout}
+                        : detail::RenderingScope::AttachmentKey{};
+                scope.depth_aspects = depth_state.aspects;
+                scope.stencil_layout = depth_state.stencil_layout;
+                scope.read_only_depth = depth_state.read_only_depth;
+                scope.read_only_stencil = depth_state.read_only_stencil;
                 scope.area = d.area;
                 scope.layers = d.layers;
                 if (vk.gpu_profile) {
@@ -6176,7 +6326,8 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                         info.resolveImageView = p.resolve_view;
                         info.resolveImageLayout = dest_attachment;
                         info.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-                        info.storeOp = VK_ATTACHMENT_STORE_OP_NONE;  // the source is only read
+                        info.storeOp =
+                            vk.store_op_none ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE;  // the source is only read
                         VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
                         rendering.renderArea = {{p.resolve.srcOffset.x, p.resolve.srcOffset.y},
                                                 {p.resolve.extent.width, p.resolve.extent.height}};

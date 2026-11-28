@@ -6574,9 +6574,16 @@ std::uint64_t WINAPI proxy_slot(DeviceProxy* self, std::uint64_t a1, std::uint64
             if (riid && self->native_graphics)
                 hr = proxy_create_native_graphics(self, reinterpret_cast<const void*>(a1), *riid,
                                                   reinterpret_cast<void**>(a3));
-            if (hr == E_NOTIMPL)
+            if (hr == E_NOTIMPL) {
+                static std::atomic<bool> logged_slot57_fallback{false};
+                if (!logged_slot57_fallback.exchange(true, std::memory_order_relaxed))
+                    std::fprintf(stderr,
+                                 "[rt] d3d12_xs: slot 57 native graphics PSO fell back to "
+                                 "proxy_create_graphics_pipeline_from_native_code (native_graphics=%d)\n",
+                                 self->native_graphics ? 1 : 0);
                 hr = proxy_create_graphics_pipeline_from_native_code(
                     self, reinterpret_cast<const void*>(a1), riid, reinterpret_cast<void**>(a3));
+            }
             return hr_to_u64(d3d12_trace::result("XboxID3D12Device::CreateNativeGraphicsPipelineState", hr));
         }
         note_slot(57);

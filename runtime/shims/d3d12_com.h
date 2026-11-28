@@ -121,6 +121,7 @@ struct VulkanDeviceInfo {
     bool device_markers = false;  // VK_AMD_buffer_marker enabled for LEONIDA_DEVICE_MARKERS=1
     bool separate_depth_stencil_layouts = true;
     bool depth_range_unrestricted = false;  // VK_EXT_depth_range_unrestricted enabled on this device.
+    bool store_op_none = true;              // VK_ATTACHMENT_STORE_OP_NONE supported (1.3 core or load_store_op_none).
     std::uint32_t max_push_constants_size = 0;
     bool push_constants_need_fallback = false;
     // Top location for relocated f16 halves (0: read from device limits; non-zero: override for testing low-limit devices).

@@ -1645,6 +1645,12 @@ public:
         bump_replay_version();
     }
 
+    void set_store_op_none(bool enabled) {
+        std::unique_lock lock(resource_mutex_);
+        replay_.store_op_none = enabled;
+        bump_replay_version();
+    }
+
     struct GeometryUpload {
         std::uint64_t source{}, size{};
         VkBuffer buffer{};

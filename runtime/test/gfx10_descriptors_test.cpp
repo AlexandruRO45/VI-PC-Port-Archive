@@ -153,6 +153,34 @@ int main() {
     const auto array_range = vulkan_subresource_range(images[2], VK_IMAGE_ASPECT_COLOR_BIT);
     CHECK(array_range.baseArrayLayer == 3 && array_range.layerCount == 7);
 
+    // Non-array 1D/2D/2D_MSAA T#s carry linear PITCH-1 (SW_MODE==0) or ignored depth in WORD4[12:0], never >1 layer.
+    {
+        // (a) Linear SW_MODE=0 image_2d with WORD4=511 (pitch 512) -> layer_count == 1.
+        ImageWords linear2d = encode(Image{.format = 56, .type = ImageType::image_2d, .width = 512, .height = 64});
+        linear2d[3] &= ~(0x1Fu << 20);  // SW_MODE = 0 (linear)
+        linear2d[4] = 511u;             // PITCH - 1 = 511
+        Image out{};
+        CHECK(decode(linear2d, out) && out.type == ImageType::image_2d && out.first_layer == 0 && out.layer_count == 1);
+
+        // (b) Tiled image_2d with BASE_ARRAY=3, DEPTH=0 -> first_layer == 3, layer_count == 1 (does not fail last < first).
+        ImageWords slice2d = encode(Image{.format = 56, .type = ImageType::image_2d, .width = 128, .height = 128});
+        slice2d[3] |= 9u << 20;  // tiled SW_MODE
+        slice2d[4] = 3u << 16;   // BASE_ARRAY = 3, DEPTH = 0
+        out = {};
+        CHECK(decode(slice2d, out) && out.type == ImageType::image_2d && out.first_layer == 3 && out.layer_count == 1);
+
+        // Same for non-array image_1d and image_2d_msaa.
+        ImageWords non_arr_1d = encode(Image{.format = 13, .type = ImageType::image_1d, .width = 256});
+        non_arr_1d[4] = (2u << 16) | 255u;
+        out = {};
+        CHECK(decode(non_arr_1d, out) && out.first_layer == 2 && out.layer_count == 1);
+
+        ImageWords non_arr_ms = encode(Image{.format = 56, .type = ImageType::image_2d_msaa, .width = 64, .height = 64, .samples = 4});
+        non_arr_ms[4] = (4u << 16) | 0u;
+        out = {};
+        CHECK(decode(non_arr_ms, out) && out.first_layer == 4 && out.layer_count == 1);
+    }
+
     // Bits this header does not encode are ignored: SW_MODE and BC_SWIZZLE (word 3), PITCH_MSB (word 4), PERF_MOD
     // and the rest of word 5, the compression and metadata fields of words 6 and 7, RESOURCE_LEVEL (word 2 bit 31).
     ImageWords busy = encode(images[3]);
@@ -237,10 +265,13 @@ int main() {
     CHECK(vulkan_format(56) == VK_FORMAT_R8G8B8A8_UNORM && vulkan_format(130) == VK_FORMAT_R8G8B8A8_SRGB);
     CHECK(vulkan_format(22) == VK_FORMAT_R32_SFLOAT && format_from_vulkan(VK_FORMAT_D32_SFLOAT) == 22);
     CHECK(vulkan_format(7) == VK_FORMAT_R16_UNORM && format_from_vulkan(VK_FORMAT_D16_UNORM) == 7);
+    CHECK(format_from_vulkan(VK_FORMAT_D16_UNORM_S8_UINT) == 7);
+    CHECK(format_swizzle(VK_FORMAT_D16_UNORM_S8_UINT) == channels_r);
     CHECK(vulkan_format(141) == VK_FORMAT_D24_UNORM_S8_UINT && vulkan_format(146) == VK_FORMAT_D32_SFLOAT_S8_UINT);
     CHECK(vulkan_format(169) == VK_FORMAT_BC1_RGBA_UNORM_BLOCK && vulkan_format(182) == VK_FORMAT_BC7_SRGB_BLOCK);
     CHECK(vulkan_format(0) == VK_FORMAT_UNDEFINED && vulkan_format(511) == VK_FORMAT_UNDEFINED);
     CHECK(vulkan_format(30) == VK_FORMAT_UNDEFINED);  // 10_11_11_UNORM: no Vulkan format
+    CHECK(vulkan_format(44) == VK_FORMAT_UNDEFINED);  // 10_10_10_2_UNORM (2-bit X in [1:0]): no Vulkan format
     CHECK(format_from_vulkan(VK_FORMAT_UNDEFINED) == 0 && format_from_vulkan(VK_FORMAT_R64_SFLOAT) == 0);
     // Channel order is DST_SEL's, not the format's: BGRA8 is 8_8_8_8 read as Z, Y, X, W.
     CHECK(format_from_vulkan(VK_FORMAT_B8G8R8A8_UNORM) == 56 && format_from_vulkan(VK_FORMAT_B8G8R8A8_SRGB) == 130);
@@ -278,8 +309,11 @@ int main() {
         CHECK(!is_depth_stencil_format(colour));
     for (const bool cast : {false, true}) {
         CHECK(vulkan_view_format(VK_FORMAT_D16_UNORM, 7, cast) == VK_FORMAT_D16_UNORM);
-        for (const std::uint32_t bad_d16 : {8u, 11u, 12u, 13u, 1u, 20u, 22u, 56u, 141u, 146u})
+        CHECK(vulkan_view_format(VK_FORMAT_D16_UNORM_S8_UINT, 7, cast) == VK_FORMAT_D16_UNORM_S8_UINT);
+        for (const std::uint32_t bad_d16 : {8u, 11u, 12u, 13u, 1u, 5u, 20u, 22u, 56u, 141u, 146u}) {
             CHECK(vulkan_view_format(VK_FORMAT_D16_UNORM, bad_d16, cast) == VK_FORMAT_UNDEFINED);
+            CHECK(vulkan_view_format(VK_FORMAT_D16_UNORM_S8_UINT, bad_d16, cast) == VK_FORMAT_UNDEFINED);
+        }
         CHECK(vulkan_view_format(VK_FORMAT_D32_SFLOAT, 22, cast) == VK_FORMAT_D32_SFLOAT);
         for (const std::uint32_t bad_d32 : {20u, 21u, 7u, 13u, 56u, 141u, 146u})
             CHECK(vulkan_view_format(VK_FORMAT_D32_SFLOAT, bad_d32, cast) == VK_FORMAT_UNDEFINED);
