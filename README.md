@@ -181,6 +181,17 @@ Windows SDK's `bin/<version>/x64/dxil.dll`, then falls back to the DLL search
 path when no SDK copy is found. This is a test/offline-validation dependency;
 the translated shaders do not require it at runtime.
 
+The shader tests also run translated programs on the GPU. A driver that
+faults on one of them ends the test process with an access violation; on an
+RTX 3080 Ti (driver 32.0.16.1692) `emit::memory_tests::heap_direct_texture_reads_mark_their_heap_index`
+faults in `nvwgf2umx.dll`. `VICTORY_WARP=1` runs them on the software adapter
+instead (slow, but every test passes):
+
+```powershell
+$env:VICTORY_WARP = '1'
+cargo test --workspace --locked
+```
+
 ## Debugging
 
 A release build has no debugging aids. Build them in with
