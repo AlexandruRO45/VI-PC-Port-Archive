@@ -4044,8 +4044,11 @@ mod withholding {
 mod present_plane_tests {
     use super::*;
 
+    static PRESENTER_TEST: Mutex<()> = Mutex::new(());
+
     #[test]
     fn compositor_failure_presents_primary_in_the_same_frame() {
+        let _test = PRESENTER_TEST.lock().unwrap();
         let Some(host) = host() else {
             eprintln!("skipping PresentX recovery: no D3D12 device");
             return;
@@ -4153,31 +4156,44 @@ mod present_plane_tests {
         assert_eq!(composite, Some((64, 64, [127, 0, 128, 255])));
     }
 
-    /// A single plane in a sampleable format DXGI cannot scan out
-    /// (R11G11B10_FLOAT, R9G9B9E5_SHAREDEXP) is still shown, beside an
-    /// RGBA8 control. Every plane is 32x32, the size the test above checks
-    /// for, so the two can share the one presenter.
+    /// A sampleable packed RGB plane is drawn into the FP16 swap chain.
+    /// Check every channel and quadrant, including values above one.
     #[test]
     fn packed_float_single_planes_are_presented() {
+        let _test = PRESENTER_TEST.lock().unwrap();
         let Some(host) = host() else {
             eprintln!("skipping packed-float present: no D3D12 device");
             return;
         };
-        // SAFETY: plain adapter queries.
-        let on_warp = unsafe {
-            let luid = host.device.GetAdapterLuid();
-            CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
-                .and_then(|f| f.EnumWarpAdapter::<IDXGIAdapter1>())
-                .and_then(|a| a.GetDesc1())
-                .is_ok_and(|d| (d.AdapterLuid.LowPart, d.AdapterLuid.HighPart) == (luid.LowPart, luid.HighPart))
-        };
-        eprintln!("host device on {}", if on_warp { "WARP" } else { "a hardware adapter" });
         const SIDE: u32 = 32;
+        const BLACK: u32 = 0;
+        const RGB9E5_EXPONENT: u32 = 18 << 27;
+        // Four quadrants: (0.5, 2, 4), (4, 0.5, 2), (2, 4, 0.5), and black.
+        // R11G11B10 has a five-bit exponent biased by 15. The 11-bit
+        // channels have six fraction bits and the 10-bit channel has five.
+        let r11 = |r: u32, g: u32, b: u32| (r << 6) | (g << 17) | (b << 27);
+        let rgb9e5 = |r: u32, g: u32, b: u32| r | (g << 9) | (b << 18) | RGB9E5_EXPONENT;
+        let expected = [
+            [0x3800, 0x4000, 0x4400, 0x3c00],
+            [0x4400, 0x3800, 0x4000, 0x3c00],
+            [0x4000, 0x4400, 0x3800, 0x3c00],
+            [0x0000, 0x0000, 0x0000, 0x3c00],
+        ];
+        let quadrant = |x, y| usize::from(x >= SIDE / 2) + 2 * usize::from(y >= SIDE / 2);
         let list = host.new_list().unwrap();
-        let make = |format: DXGI_FORMAT, render_target: bool| {
+        let upload = |format, quadrants: [u32; 4]| {
             let mut texture: Option<ID3D12Resource> = None;
-            // SAFETY: live device and a valid texture description.
+            let pitch = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
+            let (upload, data) = host.upload_buffer(u64::from(pitch * SIDE)).unwrap();
+            // SAFETY: valid single-mip texture; mapped upload and footprint cover every row.
             unsafe {
+                for y in 0..SIDE {
+                    for x in 0..SIDE {
+                        data.add((y * pitch + x * 4) as usize)
+                            .cast::<u32>()
+                            .write_unaligned(quadrants[quadrant(x, y)]);
+                    }
+                }
                 host.device
                     .CreateCommittedResource(
                         &D3D12_HEAP_PROPERTIES {
@@ -4196,139 +4212,119 @@ mod present_plane_tests {
                                 Count: 1,
                                 Quality: 0,
                             },
-                            // Shader-resource use is allowed by default (no DENY flag).
-                            Flags: if render_target {
-                                D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET
-                            } else {
-                                D3D12_RESOURCE_FLAG_NONE
-                            },
                             ..Default::default()
                         },
-                        if render_target {
-                            D3D12_RESOURCE_STATE_RENDER_TARGET
-                        } else {
-                            D3D12_RESOURCE_STATE_COPY_DEST
-                        },
+                        D3D12_RESOURCE_STATE_COPY_DEST,
                         None,
                         &mut texture,
                     )
                     .unwrap();
-            }
-            texture.unwrap()
-        };
-        let red = [1.0, 0.0, 0.0, 1.0];
-        let rgba8 = make(DXGI_FORMAT_R8G8B8A8_UNORM, true);
-        let r11g11b10 = make(DXGI_FORMAT_R11G11B10_FLOAT, true);
-        // R9G9B9E5 cannot be a render target: fill it from an upload buffer.
-        let rgb9e5 = make(DXGI_FORMAT_R9G9B9E5_SHAREDEXP, false);
-        // Red 1.0: mantissa 256 at exponent 16 (bias 15, 9 mantissa bits).
-        const RGB9E5_RED: u32 = 256 | (16 << 27);
-        let pitch = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT; // >= 32 * 4 bytes
-        let (upload, data) = host.upload_buffer(u64::from(pitch * SIDE)).unwrap();
-        // SAFETY: a mapped buffer of pitch * SIDE bytes; open list; live resources.
-        unsafe {
-            for row in 0..SIDE {
-                for x in 0..SIDE {
-                    data.add((row * pitch + x * 4) as usize)
-                        .cast::<u32>()
-                        .write_unaligned(RGB9E5_RED);
-                }
-            }
-            list.list.ClearRenderTargetView(host.rtv(&rgba8, None), &red, None);
-            list.list.ClearRenderTargetView(host.rtv(&r11g11b10, None), &red, None);
-            list.list.CopyTextureRegion(
-                &D3D12_TEXTURE_COPY_LOCATION {
-                    pResource: std::mem::transmute_copy(&rgb9e5),
-                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
-                },
-                0,
-                0,
-                0,
-                &D3D12_TEXTURE_COPY_LOCATION {
-                    pResource: std::mem::transmute_copy(&upload),
-                    Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                        PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
-                            Offset: 0,
-                            Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
-                                Format: DXGI_FORMAT_R9G9B9E5_SHAREDEXP,
-                                Width: SIDE,
-                                Height: SIDE,
-                                Depth: 1,
-                                RowPitch: pitch,
+                let texture = texture.unwrap();
+                list.list.CopyTextureRegion(
+                    &D3D12_TEXTURE_COPY_LOCATION {
+                        pResource: std::mem::transmute_copy(&texture),
+                        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                            SubresourceIndex: 0,
+                        },
+                    },
+                    0,
+                    0,
+                    0,
+                    &D3D12_TEXTURE_COPY_LOCATION {
+                        pResource: std::mem::transmute_copy(&upload),
+                        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                            PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                                Offset: 0,
+                                Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                                    Format: format,
+                                    Width: SIDE,
+                                    Height: SIDE,
+                                    Depth: 1,
+                                    RowPitch: pitch,
+                                },
                             },
                         },
                     },
-                },
-                None,
-            );
-        }
+                    None,
+                );
+                (texture, upload)
+            }
+        };
+        let (rgba8, rgba8_upload) = upload(DXGI_FORMAT_R8G8B8A8_UNORM, [0xff0000ff; 4]);
+        let (r11g11b10, r11_upload) = upload(
+            DXGI_FORMAT_R11G11B10_FLOAT,
+            [r11(14, 16, 17), r11(17, 14, 16), r11(16, 17, 14), BLACK],
+        );
+        let (rgb9e5, rgb9e5_upload) = upload(
+            DXGI_FORMAT_R9G9B9E5_SHAREDEXP,
+            [
+                rgb9e5(32, 128, 256),
+                rgb9e5(256, 32, 128),
+                rgb9e5(128, 256, 32),
+                BLACK,
+            ],
+        );
         list.close();
         host.execute(&[&list]);
+        drop((rgba8_upload, r11_upload, rgb9e5_upload));
 
-        // What reached the swap chain: its format and the first pixel's
-        // channels as floats (RGBA8 / 255, or RGBA16F).
-        let first_pixel =
-            |buffer: &ID3D12Resource, footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT| {
-                let mut mapped = std::ptr::null_mut();
-                let format = footprint.Footprint.Format;
-                // SAFETY: the present copy has completed; the footprint names
-                // a live pixel inside the readback buffer.
-                let channels = unsafe {
-                    buffer.Map(0, None, Some(&mut mapped)).unwrap();
-                    let at = mapped.cast::<u8>().add(footprint.Offset as usize);
-                    let channels = if format == DXGI_FORMAT_R16G16B16A16_FLOAT {
-                        at.cast::<[u16; 4]>().read_unaligned().map(half_to_f32)
-                    } else {
-                        at.cast::<[u8; 4]>().read().map(|c| f32::from(c) / 255.0)
-                    };
-                    buffer.Unmap(0, None);
-                    channels
-                };
-                (format.0, channels)
-            };
-        let mut outcomes = Vec::new();
-        for (frame, (name, texture, state)) in [
-            ("R8G8B8A8_UNORM", &rgba8, D3D12_RESOURCE_STATE_RENDER_TARGET),
-            ("R11G11B10_FLOAT", &r11g11b10, D3D12_RESOURCE_STATE_RENDER_TARGET),
-            ("R9G9B9E5_SHAREDEXP", &rgb9e5, D3D12_RESOURCE_STATE_COPY_DEST),
+        let state = D3D12_RESOURCE_STATE_COPY_DEST.0 as u32;
+        for (frame, (texture, output_format)) in [
+            (&rgba8, DXGI_FORMAT_R8G8B8A8_UNORM),
+            (&r11g11b10, DXGI_FORMAT_R16G16B16A16_FLOAT),
+            (&rgb9e5, DXGI_FORMAT_R16G16B16A16_FLOAT),
+            (&rgba8, DXGI_FORMAT_R8G8B8A8_UNORM),
+            (&rgb9e5, DXGI_FORMAT_R16G16B16A16_FLOAT),
         ]
         .into_iter()
         .enumerate()
         {
-            let mut seen = None;
+            let mut pixels = Vec::new();
             let shown = host.present_with_compositor(
-                &[(texture, state.0 as u32)],
+                &[(texture, state)],
                 100 + frame as u64,
                 Compositor::new,
-                |buffer, footprint| seen = Some(first_pixel(buffer, footprint)),
+                |buffer, footprint| {
+                    let layout = footprint.Footprint;
+                    assert_eq!(
+                        (layout.Width, layout.Height, layout.Format),
+                        (SIDE, SIDE, output_format),
+                    );
+                    let mut mapped = std::ptr::null_mut();
+                    // SAFETY: the copy completed, and the footprint gives the row pitch
+                    // and offset of the live RGBA8 or RGBA16F image in the readback buffer.
+                    unsafe {
+                        buffer.Map(0, None, Some(&mut mapped)).unwrap();
+                        let start = mapped.cast::<u8>().add(footprint.Offset as usize);
+                        for y in 0..SIDE {
+                            let row = start.add((y * layout.RowPitch) as usize);
+                            for x in 0..SIDE as usize {
+                                pixels.push(if output_format == DXGI_FORMAT_R16G16B16A16_FLOAT {
+                                    row.cast::<[u16; 4]>().add(x).read_unaligned()
+                                } else {
+                                    row.cast::<[u8; 4]>().add(x).read().map(u16::from)
+                                });
+                            }
+                        }
+                        buffer.Unmap(0, None);
+                    }
+                },
             );
-            eprintln!("present {name}: {shown:?}, swap chain (format, first pixel) {seen:?}");
-            outcomes.push((name, shown, seen));
+            assert!(shown.is_some(), "frame {frame} was not presented");
+            assert_eq!(pixels.len(), (SIDE * SIDE) as usize);
+            for (i, pixel) in pixels.into_iter().enumerate() {
+                let x = i as u32 % SIDE;
+                let y = i as u32 / SIDE;
+                let reference = if output_format == DXGI_FORMAT_R16G16B16A16_FLOAT {
+                    expected[quadrant(x, y)]
+                } else {
+                    [255, 0, 0, 255]
+                };
+                assert_eq!(pixel, reference, "frame {frame} at ({x}, {y})");
+            }
         }
-        drop(upload);
-        for (name, shown, seen) in outcomes {
-            assert!(shown.is_some(), "{name}: the frame was not presented");
-            let (_, [r, g, b, a]) =
-                seen.unwrap_or_else(|| panic!("{name}: nothing reached the swap chain"));
-            assert!(
-                (r - 1.0).abs() < 0.01 && g.abs() < 0.01 && b.abs() < 0.01 && (a - 1.0).abs() < 0.01,
-                "{name}: the swap chain shows {:?}, not opaque red",
-                [r, g, b, a]
-            );
-        }
-    }
-
-    /// An IEEE half as f32 (normal numbers and zero are enough here).
-    fn half_to_f32(h: u16) -> f32 {
-        let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
-        let exp = i32::from((h >> 10) & 0x1f);
-        let mantissa = f32::from(h & 0x3ff);
-        if exp == 0 {
-            sign * mantissa * 2f32.powi(-24)
-        } else {
-            sign * (1.0 + mantissa / 1024.0) * 2f32.powi(exp - 15)
-        }
+        eprintln!("checked 5120 RGBA8 or FP16 pixels across five swap-chain frames");
     }
 }
