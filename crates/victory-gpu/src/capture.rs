@@ -83,6 +83,7 @@ fn save_as(name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows: 
             }
         }
     }
+    filter_png_rows(&mut raw, w as usize, h as usize);
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
     let mut header = Vec::new();
     header.extend(w.to_be_bytes());
@@ -99,6 +100,46 @@ fn save_as(name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows: 
     match std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&path, png)) {
         Ok(()) => tracing::info!(path = %path.display(), "frame saved"),
         Err(e) => tracing::warn!(error = %e, path = %path.display(), "frame not saved"),
+    }
+}
+
+/// Use the PNG Up filter when sampled rows are similar and vary across columns.
+fn filter_png_rows(rows: &mut [u8], width: usize, height: usize) {
+    const SAMPLE_COLUMNS: usize = 32;
+    const SAMPLE_ROWS: usize = 24;
+    if width < SAMPLE_COLUMNS || height < SAMPLE_ROWS {
+        return;
+    }
+
+    let stride = width * 3 + 1;
+    let score = |byte: u8| usize::from((byte as i8).unsigned_abs());
+    let (mut raw, mut up) = (0, 0);
+    let mut horizontal_variation = false;
+    for y in (1..height).step_by(height.div_ceil(SAMPLE_ROWS)) {
+        let first = y * stride + 1;
+        for x in (1..width).step_by(width.div_ceil(SAMPLE_COLUMNS)) {
+            let offset = first + 3 * x;
+            horizontal_variation |= rows[offset..offset + 3] != rows[first..first + 3];
+            for channel in offset..offset + 3 {
+                let byte = rows[channel];
+                raw += score(byte);
+                up += score(byte.wrapping_sub(rows[channel - stride]));
+            }
+        }
+    }
+    if !horizontal_variation || up * 4 >= raw * 3 {
+        return;
+    }
+
+    // Work backwards so the previous scanline still contains its RGB bytes.
+    for y in (1..height).rev() {
+        let (previous, current) = rows.split_at_mut(y * stride);
+        let upper = &previous[previous.len() - stride + 1..];
+        let row = &mut current[..stride];
+        for (byte, &above) in row[1..].iter_mut().zip(upper) {
+            *byte = byte.wrapping_sub(above);
+        }
+        row[0] = 2;
     }
 }
 
@@ -947,6 +988,39 @@ mod tests {
                 "format {format}"
             );
         }
+    }
+
+    #[test]
+    fn coherent_png_rows_use_the_up_filter() {
+        let (width, height) = (32usize, 24usize);
+        let stride = 3 * width + 1;
+        let mut rows = Vec::with_capacity(height * stride);
+        for y in 0..height as u8 {
+            rows.push(0);
+            for x in 0..width as u8 {
+                rows.extend([20 + x + y, 50 + 2 * x + y, 80 + 3 * x + y]);
+            }
+        }
+        let first = rows[..stride].to_vec();
+        super::filter_png_rows(&mut rows, width, height);
+        assert_eq!(&rows[..stride], first);
+        for row in rows[stride..].chunks_exact(stride) {
+            assert_eq!(row[0], 2);
+            assert!(row[1..].iter().all(|&x| x == 1));
+        }
+    }
+
+    #[test]
+    fn constant_scanlines_keep_the_none_filter() {
+        let (width, height) = (32usize, 24usize);
+        let mut rows = Vec::new();
+        for y in 0..height as u8 {
+            rows.push(0);
+            rows.extend([24 + y, 64 + y, 96 + y].repeat(width));
+        }
+        let expected = rows.clone();
+        super::filter_png_rows(&mut rows, width, height);
+        assert_eq!(rows, expected);
     }
 
     #[test]
