@@ -78,33 +78,56 @@ fn create_device(warp: bool) -> Result<ID3D12Device, String> {
     // SAFETY: plain D3D12/DXGI calls with valid out pointers.
     unsafe {
         let mut device: Option<ID3D12Device> = None;
-        let factory: IDXGIFactory4 =
-            CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).map_err(err)?;
+        let mode = if warp { "WARP" } else { "hardware" };
+        let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))
+            .map_err(|error| format!("creating the DXGI factory failed: {}", err(error)))?;
         let adapter: IDXGIAdapter1 = if warp {
-            factory.EnumWarpAdapter().map_err(err)?
+            factory.EnumWarpAdapter()
         } else {
-            hardware_adapter(&factory).map_err(err)?
-        };
-        D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device).map_err(err)?;
-        let device = device.ok_or("no device")?;
+            hardware_adapter(&factory)
+        }
+        .map_err(|error| format!("selecting the {mode} adapter failed: {}", err(error)))?;
+        D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device).map_err(|error| {
+            format!(
+                "creating a D3D12 feature level 12.0 device on the {mode} adapter failed: {}",
+                err(error)
+            )
+        })?;
+        let device = device.ok_or("D3D12 device creation returned no device")?;
         let mut sm = D3D12_FEATURE_DATA_SHADER_MODEL {
             HighestShaderModel: D3D_SHADER_MODEL_6_6,
         };
-        device
-            .CheckFeatureSupport(
-                D3D12_FEATURE_SHADER_MODEL,
-                (&raw mut sm).cast(),
-                size_of_val(&sm) as u32,
-            )
-            .map_err(err)?;
-        if sm.HighestShaderModel.0 < D3D_SHADER_MODEL_6_6.0 {
-            return Err(format!(
-                "the device supports SM {:#x} only",
-                sm.HighestShaderModel.0
-            ));
-        }
+        let query = device.CheckFeatureSupport(
+            D3D12_FEATURE_SHADER_MODEL,
+            (&raw mut sm).cast(),
+            size_of_val(&sm) as u32,
+        );
+        require_shader_model(query, sm.HighestShaderModel)?;
         Ok(device)
     }
+}
+
+fn require_shader_model(
+    queried: windows::core::Result<()>,
+    supported: D3D_SHADER_MODEL,
+) -> Result<(), String> {
+    if let Err(error) = queried {
+        let message = if error.code() == windows::Win32::Foundation::E_INVALIDARG {
+            "the current D3D12 runtime rejected the Shader Model 6.6 query"
+        } else {
+            "querying Shader Model 6.6 support failed"
+        };
+        return Err(format!("{message}: {}", err(error)));
+    }
+    let version = supported.0;
+    if version < D3D_SHADER_MODEL_6_6.0 {
+        return Err(format!(
+            "the adapter supports Shader Model {}.{}. This check requires 6.6.",
+            version >> 4,
+            version & 15
+        ));
+    }
+    Ok(())
 }
 
 /// Whether `device` runs on a software adapter (WARP); `true` when that
@@ -2027,6 +2050,28 @@ mod tests {
     use std::sync::Barrier;
 
     use super::*;
+
+    #[test]
+    fn shader_model_errors_distinguish_the_runtime_from_the_adapter() {
+        require_shader_model(Ok(()), D3D_SHADER_MODEL_6_6).unwrap();
+
+        let old = require_shader_model(Ok(()), D3D_SHADER_MODEL_6_5).unwrap_err();
+        assert_eq!(old, "the adapter supports Shader Model 6.5. This check requires 6.6.");
+
+        let invalid = require_shader_model(
+            Err(windows::Win32::Foundation::E_INVALIDARG.into()),
+            D3D_SHADER_MODEL_6_6,
+        )
+        .unwrap_err();
+        assert!(invalid.starts_with("the current D3D12 runtime rejected the Shader Model 6.6 query:"));
+
+        let other = require_shader_model(
+            Err(windows::Win32::Foundation::E_FAIL.into()),
+            D3D_SHADER_MODEL_6_6,
+        )
+        .unwrap_err();
+        assert!(other.starts_with("querying Shader Model 6.6 support failed:"));
+    }
 
     /// Regression test for concurrent WARP device creation, pipeline
     /// compilation, and draws across threads (issue #181).
