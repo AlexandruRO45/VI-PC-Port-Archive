@@ -31,12 +31,18 @@ const THUNK_SIZE: usize = 32;
 /// `base` is the image `info` describes, mapped and not yet running.
 pub(crate) unsafe fn redirect(base: usize, info: &ImageInfo) -> Result<usize> {
     let Some(tls) = &info.tls else { return Ok(0) };
-    // SAFETY: the TLS directory and the index it points to are in the image;
-    // the OS relocated the pointer and wrote the index.
-    let index_at = unsafe {
+    // SAFETY: `parse_tls` checked that `directory_rva` lies in a section, so
+    // this read of the directory's `AddressOfIndex` field stays in the image.
+    let raw = unsafe {
         ((base + tls.directory_rva as usize + TLS64_ADDRESS_OF_INDEX) as *const usize).read()
-    } as *mut u32;
-    // SAFETY: as above.
+    };
+    let Some(index_at) = crate::tls_index::index_slot(raw) else {
+        bail!("the TLS directory has a null AddressOfIndex");
+    };
+    let index_at = index_at as *mut u32;
+    // SAFETY: the pointer is non-null (checked above); that it lies in the
+    // image and is writable remains the caller/OS contract, which the loader
+    // met by writing the index during load.
     let index = unsafe { index_at.read() };
     if index == 0 {
         return Ok(0);
@@ -67,7 +73,8 @@ pub(crate) unsafe fn redirect(base: usize, info: &ImageInfo) -> Result<usize> {
             FlushInstructionCache(GetCurrentProcess(), start as _, len);
         }
     }
-    // SAFETY: see `index_at`; `.data` is writable.
+    // SAFETY: `index_at` was checked non-null and points at the index slot
+    // the OS wrote; `.data` is writable.
     unsafe { index_at.write(0) };
     tracing::info!(index, patched, "static TLS redirected");
     Ok(patched)

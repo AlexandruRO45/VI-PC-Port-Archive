@@ -52,6 +52,10 @@ mod threads;
 mod thunks;
 #[cfg(windows)]
 mod tls;
+// Portable null check for the TLS directory's `AddressOfIndex` field,
+// unit-tested on every host; only the Windows TLS redirect consults it.
+#[cfg(any(windows, test))]
+mod tls_index;
 #[cfg(windows)]
 mod windows;
 
