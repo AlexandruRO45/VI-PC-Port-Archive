@@ -81,7 +81,9 @@ pub(crate) fn compile(source: &str, entry: &str, target: &str) -> windows::core:
 /// Whether the container holds the root signature the shader asked for: both
 /// compilers store it as the chunk `RTS0`.
 fn carries_root_signature(bytes: &[u8]) -> bool {
-    bytes.windows(4).any(|chunk| chunk == b"RTS0")
+    use victory_shader::dxbc::{Container, FourCC};
+
+    Container::parse(bytes).is_ok_and(|container| container.part(FourCC::RTS0).is_some())
 }
 
 /// Whether the declaration of `entry` asks for a root signature. A source can
@@ -406,6 +408,15 @@ void main() { b.Store(8, b.Load(0) + b.Load(4)); }
                 .expect("the shader must make a compute pipeline");
         }
         println!("D3D12 took the root signature and made the pipeline");
+    }
+
+    #[test]
+    fn shader_bytes_are_not_a_root_signature_part() {
+        // The shader's literal is the same four bytes as the root signature tag.
+        const SOURCE: &str = "uint main() : SV_Target { return 0x30535452u; }";
+        let bytes = system(SOURCE, "main", "ps_5_1").expect("compile pixel shader");
+        assert!(bytes.windows(4).any(|word| word == b"RTS0"));
+        assert!(!carries_root_signature(&bytes));
     }
 
     /// A source can hold several entries: only the entry carrying the
