@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-28T23:58:27Z",
+  "generated_at": "2026-11-28T23:59:11Z",
   "counts": {
-    "total_open_scanned": 401,
-    "gate_passing_candidates": 135,
-    "needing_tests": 69,
+    "total_open_scanned": 400,
+    "gate_passing_candidates": 79,
+    "needing_tests": 61,
     "ready_to_merge": 9,
-    "llm_cached": 69,
-    "llm_calls_this_run": 8
+    "llm_cached": 61,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -77,37 +77,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 825,
-      "title": "D3D12.X: free buffer mirrors no draw used for 10 seconds",
-      "url": "https://github.com/xcl-dev/xcl/pull/825",
-      "author": "Cattn",
-      "base": "main",
-      "head_sha": "b12bf42d76951c08f35c4b34d11f3aa13a53504e",
-      "updated_at": "2026-11-25T10:38:43Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm mirrors unused for 10 s are freed and their memory drops from the MB counter, and that rebinding a freed range makes a new mirror with correct contents. Run a 60 s smoke test with ring-buffer rebinding.",
-      "red_flags": [
-        "No fence or GPU-completion check before freeing a mirror; a draw still reading it after the 10 s idle window could hit freed memory.",
-        "The unit test covers find_mirror and take_idle_mirrors but not free_mirrors, sweep_due, or the MIRROR_BYTES accounting.",
-        "Sweeping only runs when mirror_of creates a new mirror, so idle mirrors persist if no new range is bound."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2436,
       "title": "D3D12.X: recycle released reserved sampled textures by description and state",
       "url": "https://github.com/xcl-dev/xcl/pull/2436",
@@ -136,40 +105,6 @@
         "The vram.rs diff is truncated, so the pool bounds, fence gating, and recycle_ready semantics cannot be fully reviewed.",
         "hold() now also waits while vram::pending_recycles() is non-empty, which could stall or spin if a recycle fence never completes.",
         "Recycling reuses a pointer after release, so stale RESERVED or title-texture state for reused addresses is a risk; note_reserved re-registra"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2547,
-      "title": "D3D12.X: with XCL_PSO_WAIT_MS set, a put-off dispatch waits for its pipeline at the submit instead of being dropped",
-      "url": "https://github.com/xcl-dev/xcl/pull/2547",
-      "author": "grahamster2",
-      "base": "main",
-      "head_sha": "60349e51011d8fd4295c00776b2617b229b32d27",
-      "updated_at": "2026-11-28T02:10:15Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": true,
-      "testing_hint": "With XCL_PSO_WAIT_MS set, confirm a put-off dispatch whose pipeline builds late is recorded at submit and its UAV output and following Write64 label are written. Also check the submit wait ends via its fallback and does ",
-      "red_flags": [
-        "Description says the title still stops presenting at about 72 s in the one world run, so the stated goal is not met",
-        "Submit now waits on the pipeline for a long bound with a fallback; a stalled build could hold ExecuteCommandLists",
-        "Test adds set_args_for_test and alloc_pool::forget hooks, and the diff is truncated, so full test coverage can't be verified"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -790,39 +725,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 450,
-      "title": "D3D12.X: XCL_OVERLAY draws fps / stats into the shown frame",
-      "url": "https://github.com/xcl-dev/xcl/pull/450",
-      "author": "ryosen0",
-      "base": "main",
-      "head_sha": "093f6002a78f85742532eea7b9ec27b4971e1a18",
-      "updated_at": "2026-11-25T14:15:47Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_OVERLAY=1 on an 8-bit back buffer, confirm the stats panel appears at (8,8) in the presented frame and in screenshots, and that it updates once per second. Confirm nothing is drawn when the variable is unset or ",
-      "red_flags": [
-        "Per-frame Map and write to the upload buffer has no fence wait, so it can race with the GPU still reading the previous frame's copy.",
-        "transmute_copy borrows COM pointers without AddRef; lifetime depends on bb and tex outliving the command list execution.",
-        "Diff is truncated mid-sentence in the summary and the overlay.rs body, so the remaining lines and VRAM query cannot be reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2171,
       "title": "DXIL: lower v_bfe_u32 and v_bfe_i32 to Ubfe and Ibfe",
       "url": "https://github.com/xcl-dev/xcl/pull/2171",
@@ -946,37 +848,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1075,
-      "title": "D3D12.X: the present copy is XCL's own work and does not look again",
-      "url": "https://github.com/xcl-dev/xcl/pull/1075",
-      "author": "iggyvilla",
-      "base": "main",
-      "head_sha": "0f77bf18498dae6497b539db2b5ded8ed96a744d",
-      "updated_at": "2026-11-25T14:30:58Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify presented frames stay correct when the title writes memory between submits, including CPU writes to title textures before the next title submit. Check that present-path frame time drops and that sparse-tile writes",
-      "red_flags": [
-        "Present copy now skips sparse::before_execute and recheck_gpu_view_sources; the description is cut off before stating the full reasoning for",
-        "The else branch relies on the claim that non-title-tracked presented resources are never affected by CPU writes; this needs confirmation for",
-        "Test change asserts that own_work refresh does not upload a pending CPU write, locking in deferred-upload behavior that could mask a regress"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 936,
       "title": "D3D12.X: register x64 .pdata unwind info for stub and guard thunks",
       "url": "https://github.com/xcl-dev/xcl/pull/936",
@@ -1001,34 +872,6 @@
       "red_flags": [
         "Test decide_check is an extern \"system\" callback that uses assert!; a panic there unwinds across FFI and aborts the test process instead of ",
         "Diff is truncated before the end of make_stub_info, so the stub's unwind codes and RUNTIME_FUNCTION end are not fully verifiable from the sh"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 462,
-      "title": "Netoff: block ConnectEx when network is disabled",
-      "url": "https://github.com/xcl-dev/xcl/pull/462",
-      "author": "SandimL",
-      "base": "main",
-      "head_sha": "17172b593ae1324591d43ace8192458934cca70e",
-      "updated_at": "2026-11-25T14:15:37Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER) for WSAID_CONNECTEX returns the detour, that a non-loopback ConnectEx call fails with WSAENETUNREACH, and that a loopback target still reaches the original functio",
-      "red_flags": [
-        "Refusal path returns 0 without touching the overlapped or bytes_sent outputs, which may not match the ConnectEx contract for callers that in",
-        "If O_CONNECT_EX is 0 on the loopback path, the detour fails with WSAENETUNREACH instead of falling back to a real ConnectEx, so loopback bre",
-        "The regression test creates a real socket and calls WSAStartup/socket outside the hook scope, so its result depends on the host network stac"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1199,34 +1042,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2696,
-      "title": "Opus: reuse multistream scratch buffers, validate sub-packets atomically, and bulk-append PCM16",
-      "url": "https://github.com/xcl-dev/xcl/pull/2696",
-      "author": "Decodere",
-      "base": "main",
-      "head_sha": "70ce54a41198899bfebc9feda607ad6e6a1fc346",
-      "updated_at": "2026-11-26T07:05:47Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify multistream decode output is unchanged versus the old path, and that malformed multistream packets fail without advancing any stream decoder. Also check PCM16 and float32 append on odd-length buffers.",
-      "red_flags": [
-        "Unsafe pointer copy in append_pcm16_le relies on capacity from reserve and on the little-endian assert; needs review and Miri or equivalent ",
-        "Description is truncated mid-sentence, so interleave_streams behavior and full scope are not fully documented",
-        "Relies on slice::as_chunks, which requires a recent Rust toolchain; confirm MSRV compatibility"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2634,
       "title": "xcl run: report log write failures once",
       "url": "https://github.com/xcl-dev/xcl/pull/2634",
@@ -1252,33 +1067,6 @@
         "The once-only guard is a static, so the real stderr path cannot be isolated per test; tests cover only the injected-writer helpers.",
         "write_log_entry_with wraps report in a redundant closure, which is harmless but adds noise."
       ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2475,
-      "title": "Recompiler: count split shader pieces in the cache budget",
-      "url": "https://github.com/xcl-dev/xcl/pull/2475",
-      "author": "Creaa",
-      "base": "main",
-      "head_sha": "398cefbcd74ab303442a2df2ca1dae13f884fab7",
-      "updated_at": "2026-11-26T18:34:10Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the shader cache unit tests and confirm byte accounting is equal on insert and eviction when split compute pieces are present. Confirm entries exceeding the limit are rejected.",
-      "red_flags": [],
       "triaged_by": "claude-haiku-5-5"
     },
     {
@@ -1823,32 +1611,6 @@
       "disagrees": false,
       "testing_hint": "Confirm that logs/report.prev.json is ignored by git status after a rotation, and that tracked files and the existing report.json ignore rule are unaffected.",
       "red_flags": [],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2687,
-      "title": "Document shared cache history for used-only precompile",
-      "url": "https://github.com/xcl-dev/xcl/pull/2687",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "df0b92ae87ff8f8d298bcc56e50cafc973b95cd9",
-      "updated_at": "2026-11-26T06:17:40Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the README wording matches runtime behavior: run with the same DXIL cache, then check that --used-only selects only recorded compute pipelines and selects zero when used-pipelines.txt is missing or empty.",
-      "red_flags": [
-        "Doc states titles sharing a cache share the list; verify this is accurate against the runtime recorder and precompiler code paths"
-      ],
       "triaged_by": "claude-haiku-5-5"
     },
     {

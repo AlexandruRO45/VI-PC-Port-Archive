@@ -21,20 +21,6 @@
       "test_tier": 1,
       "testing_hint": "On Windows, run the new move_path and atomic_write_commits_past_max_path tests, then extract a record into a deep output folder past 260 characters. Confirm the record lands with no temp file left behind."
     },
-    "1075:0f77bf18498dae6497b539db2b5ded8ed96a744d": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Present copy now skips sparse::before_execute and recheck_gpu_view_sources; the description is cut off before stating the full reasoning for",
-        "The else branch relies on the claim that non-title-tracked presented resources are never affected by CPU writes; this needs confirmation for",
-        "Test change asserts that own_work refresh does not upload a pending CPU write, locking in deferred-upload behavior that could mask a regress"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify presented frames stay correct when the title writes memory between submits, including CPU writes to title textures before the next title submit. Check that present-path frame time drops and that sparse-tile writes"
-    },
     "1083:39ea43e9d95d706aaa6ec679c7544d63c822a566": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -312,16 +298,6 @@
       "test_tier": 3,
       "testing_hint": "Verify that graphics shaders emit the expected SFI0 and shader flag bits (64UAVs, ShadingRate, InnerCoverage, mesh derivatives) only when the feature is live, and that dxil validation still passes. Check a >8-UAV VS/PS/M"
     },
-    "2475:398cefbcd74ab303442a2df2ca1dae13f884fab7": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [],
-      "test_tier": 1,
-      "testing_hint": "Run the shader cache unit tests and confirm byte accounting is equal on insert and eviction when split compute pieces are present. Confirm entries exceeding the limit are rejected."
-    },
     "247:227a60a977b9ab43b1bb77875ec547a5403d3972": {
       "gpu_targets": [
         "nvidia",
@@ -349,20 +325,6 @@
       ],
       "test_tier": 2,
       "testing_hint": "Verify null UAV fallbacks for 1D/2D/3D array and MSAA image UAVs and MSAA/typeless companion SRVs create without debug-layer errors or device removal (0x887A0001) on both vendors' drivers."
-    },
-    "2547:60349e51011d8fd4295c00776b2617b229b32d27": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Description says the title still stops presenting at about 72 s in the one world run, so the stated goal is not met",
-        "Submit now waits on the pipeline for a long bound with a fallback; a stalled build could hold ExecuteCommandLists",
-        "Test adds set_args_for_test and alloc_pool::forget hooks, and the diff is truncated, so full test coverage can't be verified"
-      ],
-      "test_tier": 3,
-      "testing_hint": "With XCL_PSO_WAIT_MS set, confirm a put-off dispatch whose pipeline builds late is recorded at submit and its UAV output and following Write64 label are written. Also check the submit wait ends via its fallback and does "
     },
     "2634:e897ce3032fa482c0f7bd903db0f17cf71e957dd": {
       "gpu_targets": [],
@@ -564,15 +526,6 @@
       "test_tier": 0,
       "testing_hint": "Confirm that logs/report.prev.json is ignored by git status after a rotation, and that tracked files and the existing report.json ignore rule are unaffected."
     },
-    "2687:df0b92ae87ff8f8d298bcc56e50cafc973b95cd9": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Doc states titles sharing a cache share the list; verify this is accurate against the runtime recorder and precompiler code paths"
-      ],
-      "test_tier": 0,
-      "testing_hint": "Confirm the README wording matches runtime behavior: run with the same DXIL cache, then check that --used-only selects only recorded compute pipelines and selects zero when used-pipelines.txt is missing or empty."
-    },
     "2694:c4d013199b705fcc6dcff070e2dd687834af0ada": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -582,17 +535,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the vfs unit tests, including the new maximum_allowed_open_uses_an_overlay_copy test and the existing redirected-write tests. Confirm a MAXIMUM_ALLOWED open resolves to the overlay path and the original file bytes ar"
-    },
-    "2696:70ce54a41198899bfebc9feda607ad6e6a1fc346": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Unsafe pointer copy in append_pcm16_le relies on capacity from reserve and on the little-endian assert; needs review and Miri or equivalent ",
-        "Description is truncated mid-sentence, so interleave_streams behavior and full scope are not fully documented",
-        "Relies on slice::as_chunks, which requires a recent Rust toolchain; confirm MSRV compatibility"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Verify multistream decode output is unchanged versus the old path, and that malformed multistream packets fail without advancing any stream decoder. Also check PCM16 and float32 append on odd-length buffers."
     },
     "3193:4070c4efb91cb985ca83419ad1a19bb6792ca708": {
       "gpu_targets": [],
@@ -642,31 +584,6 @@
       "test_tier": 2,
       "testing_hint": "Run `cargo test -p xcl --lib` repeatedly with several test threads and confirm no 0xC0000005. Check that a thread started before install sees the image template in its TLS block, and that the carrier's template bytes mat"
     },
-    "450:093f6002a78f85742532eea7b9ec27b4971e1a18": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Per-frame Map and write to the upload buffer has no fence wait, so it can race with the GPU still reading the previous frame's copy.",
-        "transmute_copy borrows COM pointers without AddRef; lifetime depends on bb and tex outliving the command list execution.",
-        "Diff is truncated mid-sentence in the summary and the overlay.rs body, so the remaining lines and VRAM query cannot be reviewed."
-      ],
-      "test_tier": 3,
-      "testing_hint": "With XCL_OVERLAY=1 on an 8-bit back buffer, confirm the stats panel appears at (8,8) in the presented frame and in screenshots, and that it updates once per second. Confirm nothing is drawn when the variable is unset or "
-    },
-    "462:17172b593ae1324591d43ace8192458934cca70e": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Refusal path returns 0 without touching the overlapped or bytes_sent outputs, which may not match the ConnectEx contract for callers that in",
-        "If O_CONNECT_EX is 0 on the loopback path, the detour fails with WSAENETUNREACH instead of falling back to a real ConnectEx, so loopback bre",
-        "The regression test creates a real socket and calls WSAStartup/socket outside the hook scope, so its result depends on the host network stac"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Verify that WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER) for WSAID_CONNECTEX returns the detour, that a non-loopback ConnectEx call fails with WSAENETUNREACH, and that a loopback target still reaches the original functio"
-    },
     "571:ff37edccb1dabb9e39985b51ecf33a5e352c699a": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -715,20 +632,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run gpu_ldexp_f16_zero_inf_and_large_exponents in both wave32 and wave64. Confirm \u00b10 and \u00b1inf with large |n| return their input value, not NaN, and that the RDNA2 result matches the reporter's run."
-    },
-    "825:b12bf42d76951c08f35c4b34d11f3aa13a53504e": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "No fence or GPU-completion check before freeing a mirror; a draw still reading it after the 10 s idle window could hit freed memory.",
-        "The unit test covers find_mirror and take_idle_mirrors but not free_mirrors, sweep_due, or the MIRROR_BYTES accounting.",
-        "Sweeping only runs when mirror_of creates a new mirror, so idle mirrors persist if no new range is bound."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Confirm mirrors unused for 10 s are freed and their memory drops from the MB counter, and that rebinding a freed range makes a new mirror with correct contents. Run a 60 s smoke test with ring-buffer rebinding."
     },
     "842:feaeb7b0b437abfddcb6612f9d4bd1c853ebfb6a": {
       "gpu_targets": [
