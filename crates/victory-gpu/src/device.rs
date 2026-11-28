@@ -312,6 +312,14 @@ extern "system" fn check_feature_support(
         FORMAT_SUPPORT => {
             // SAFETY: checked size and non-null.
             let q = unsafe { &mut *data.cast::<[u32; 3]>() };
+            // DXGI_FORMAT_UNKNOWN describes unformatted buffers.
+            if q[0] == 0 {
+                const BUFFER: u32 = 1;
+                const TILED: u32 = 1 << 9;
+                q[1] = BUFFER;
+                q[2] = TILED;
+                return S_OK;
+            }
             // shortcut: every use of every format; answer from the host
             // device once there is one.
             q[1] = 0x7fff_ffff;
@@ -568,6 +576,22 @@ mod tests {
         assert_eq!(query(&levels, 0x18), (S_OK, 0xc100));
         assert_eq!(query(&levels, 0x10).0, E_INVALIDARG);
         assert_eq!(query(&levels[4..], 0x18).0, UNSUPPORTED);
+    }
+
+    #[test]
+    fn unknown_format_reports_buffer_and_tiled_support() {
+        type Check = extern "system" fn(This, u32, *mut c_void, u32) -> HRESULT;
+        let device = device();
+        let check = slot::<Check>(device, 0x68);
+        let mut unknown = [0u32, u32::MAX, u32::MAX];
+        assert_eq!(check(device, 3, unknown.as_mut_ptr().cast(), 12), S_OK);
+        assert_eq!(unknown, [0, 1, 1 << 9]);
+
+        let mut color = [28u32, 0, 0]; // DXGI_FORMAT_R8G8B8A8_UNORM
+        assert_eq!(check(device, 3, color.as_mut_ptr().cast(), 12), S_OK);
+        assert_eq!(color[0], 28);
+        const RENDER_TARGET: u32 = 0x4000;
+        assert_ne!(color[1] & RENDER_TARGET, 0);
     }
 
     /// The queries the AMD upscaler's capability check makes.
