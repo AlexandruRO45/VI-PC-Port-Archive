@@ -54,6 +54,36 @@ pub struct Run {
     pub unparsed: BTreeMap<&'static str, usize>,
     /// Matched lines by pattern.
     pub matched: BTreeMap<&'static str, usize>,
+    /// Title buffer copies of 16 MiB or more: where each went.
+    pub large_copies: Vec<LargeCopy>,
+}
+
+/// Where a title buffer copy of 16 MiB or more went (`LARGE_COPY`), in
+/// the order the runtime chose.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LargeCopy {
+    pub line: usize,
+    /// Its number among the large copies of the run.
+    pub n: f64,
+    pub mib: f64,
+    /// "on the card", or "kept in the PC's memory (why)".
+    pub decision: String,
+    /// The card's memory at the choice, in MB: in use, budget, the use's
+    /// share, the line's share and the line.
+    pub used_mb: f64,
+    pub budget_mb: f64,
+    pub used_pct: f64,
+    pub room_pct: f64,
+    pub line_mb: f64,
+    /// Card copies' bytes then, in MB.
+    pub alive_mb: f64,
+    pub frame: f64,
+}
+
+impl LargeCopy {
+    pub fn on_card(&self) -> bool {
+        self.decision == "on the card"
+    }
 }
 
 impl Run {
@@ -230,6 +260,17 @@ pub fn parse(path: &str, text: &str) -> Run {
             run.header.push((key, value));
             continue;
         }
+        if let Some(copy) = large_copy(&line, number) {
+            run.large_copies.push(copy);
+            continue;
+        }
+        if let Some(pct) = card_room(&line) {
+            let setting = ("VICTORY_CARD_ROOM_PCT".to_owned(), format!("{pct}"));
+            if !run.header.contains(&setting) {
+                run.header.push(setting);
+            }
+            continue;
+        }
         if line.contains("victory_gpu::frame") && line.contains(" present") {
             if let Some(t) = t {
                 run.presents.push((number, t));
@@ -314,6 +355,50 @@ pub fn parse(path: &str, text: &str) -> Run {
     }
     derive(&mut run);
     run
+}
+
+/// A `LARGE_COPY` line.
+fn large_copy(line: &str, number: usize) -> Option<LargeCopy> {
+    static T: std::sync::OnceLock<Template> = std::sync::OnceLock::new();
+    let t = T.get_or_init(|| Template::compile(super::catalog::LARGE_COPY));
+    if !line.contains(t.anchor()) {
+        return None;
+    }
+    let caps = t.matches(line)?;
+    let num = |name: &str| {
+        caps.nums
+            .iter()
+            .find(|(n, _)| n == name)
+            .map_or(0.0, |(_, v)| *v)
+    };
+    let decision = caps.texts.iter().find(|(n, _)| n == "decision")?.1.clone();
+    Some(LargeCopy {
+        line: number,
+        n: num("n"),
+        mib: num("mib"),
+        decision,
+        used_mb: num("used"),
+        budget_mb: num("budget"),
+        used_pct: num("used_pct"),
+        room_pct: num("room"),
+        line_mb: num("line_mb"),
+        alive_mb: num("alive"),
+        frame: num("frame"),
+    })
+}
+
+/// The share of a `CARD_ROOM` line.
+fn card_room(line: &str) -> Option<f64> {
+    static T: std::sync::OnceLock<Template> = std::sync::OnceLock::new();
+    let t = T.get_or_init(|| Template::compile(super::catalog::CARD_ROOM));
+    if !line.contains(t.anchor()) {
+        return None;
+    }
+    t.matches(line)?
+        .nums
+        .iter()
+        .find(|(n, _)| n == "pct")
+        .map(|(_, v)| *v)
 }
 
 /// Adds the derived metrics to each sample.

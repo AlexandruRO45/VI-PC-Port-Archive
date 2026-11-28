@@ -81,6 +81,10 @@ fn synthetic(spec: &Spec) -> String {
     let mut header =
         String::from("Runtime C:\\Users\\someone\\runtime.exe\nGame D:\\games\\title.exe\n");
     header.push_str("Ray tracing requested: off\nExpected scene rendering 1920x1080, output 2560x1440\nTexture copy queue requested: off\n");
+    // The world loads: the card room share, then large copies' choices.
+    line(BASE + 5.0, "victory_gpu::shadow", "copies of title buffers in the card's memory: from 1 MiB, at most 1024 MB in all, while the card's use stays under 90 % of its budget (VICTORY_CARD_ROOM_PCT=90)".into());
+    line(BASE + 5.1, "victory_gpu::shadow", "large title buffer copy 1: 174.00 MiB, on the card; the card's memory at the choice: 54 MB in use of a 11475 MB budget (0.5 %), line at 90 % = 10327 MB; card copies 0 MB of at most 1024 MB; frame 2".into());
+    line(BASE + 5.2, "victory_gpu::shadow", "large title buffer copy 2: 90.00 MiB, kept in the PC's memory (the card's use would pass the line); the card's memory at the choice: 9950 MB in use of a 11001 MB budget (90.4 %), line at 90 % = 9900 MB; card copies 188 MB of at most 1024 MB; frame 1171".into());
     let mut window_frames = 0.0;
     for i in 0..spec.ticks {
         let t = BASE + 10.0 + i as f64;
@@ -948,6 +952,45 @@ fn preparation_steps_are_read() {
         md.contains("`prep.snapshots_ms` | ms | submit-path |"),
         "{md}"
     );
+}
+
+/// The card room share and where large copies went are read per run and
+/// listed with the settings (not window figures).
+#[test]
+fn large_copies_and_the_card_room_share_are_read() {
+    let run = parse("synthetic.log", &synthetic(&Spec::default()));
+    assert!(run.unparsed.is_empty(), "{:?}", run.unparsed);
+    assert!(
+        run.header
+            .contains(&("VICTORY_CARD_ROOM_PCT".into(), "90".into()))
+    );
+    assert_eq!(run.large_copies.len(), 2);
+    let (a, b) = (&run.large_copies[0], &run.large_copies[1]);
+    assert!(a.on_card() && !b.on_card());
+    assert_eq!((a.n, a.mib, a.budget_mb), (1.0, 174.0, 11475.0));
+    assert_eq!(
+        b.decision,
+        "kept in the PC's memory (the card's use would pass the line)"
+    );
+    assert_eq!(
+        (
+            b.used_mb, b.used_pct, b.room_pct, b.line_mb, b.alive_mb, b.frame
+        ),
+        (9950.0, 90.4, 90.0, 9900.0, 188.0, 1171.0)
+    );
+    let s = summary_of(&synthetic(&Spec::default()), &Selection::default());
+    let md = s.markdown(false, 8);
+    assert!(
+        md.contains("1 on the card (174 MiB), 1 kept in the PC's memory (90 MiB)"),
+        "{md}"
+    );
+    assert!(
+        md.contains(
+            "| 2 | 90.00 | kept in the PC's memory (the card's use would pass the line) | 9950 | 11001 | 90.4% | 90% | 9900 | 188 | 1171 |"
+        ),
+        "{md}"
+    );
+    assert!(s.json().to_string().contains("\"large_copies\""));
 }
 
 fn bursty() -> Spec {

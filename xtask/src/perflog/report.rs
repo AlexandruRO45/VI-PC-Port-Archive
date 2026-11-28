@@ -23,6 +23,8 @@ pub struct RunInfo {
     pub relay: bool,
     pub late: bool,
     pub header: Vec<(String, String)>,
+    /// Title buffer copies of 16 MiB or more: where each went.
+    pub large_copies: Vec<super::parse::LargeCopy>,
     pub unparsed: Vec<(String, usize)>,
     /// The median of each metric in this run alone.
     pub medians: BTreeMap<String, f64>,
@@ -231,6 +233,7 @@ impl Summary {
                 relay: run.relay(),
                 late: run.late(),
                 header: run.header.clone(),
+                large_copies: run.large_copies.clone(),
                 unparsed: run
                     .unparsed
                     .iter()
@@ -326,6 +329,44 @@ fn runs_table(out: &mut String, runs: &[RunInfo]) {
         out.push_str("\nSettings seen in the logs:\n\n");
         for s in settings {
             let _ = writeln!(out, "- {s}");
+        }
+    }
+    large_copies_table(out, runs);
+}
+
+/// Per run, where each title buffer copy of 16 MiB or more went, in the
+/// order the runtime chose (addresses differ from run to run: the order,
+/// the size and the card's memory at the choice set two runs side by side).
+fn large_copies_table(out: &mut String, runs: &[RunInfo]) {
+    for r in runs.iter().filter(|r| !r.large_copies.is_empty()) {
+        let (card, pc): (Vec<_>, Vec<_>) = r.large_copies.iter().partition(|c| c.on_card());
+        let mib = |v: &[&super::parse::LargeCopy]| v.iter().map(|c| c.mib).sum::<f64>();
+        let _ = writeln!(
+            out,
+            "\nTitle buffer copies of 16 MiB or more in {}: {} on the card ({:.0} MiB), {} kept in the PC's memory ({:.0} MiB).\n",
+            file_name(&r.path),
+            card.len(),
+            mib(&card),
+            pc.len(),
+            mib(&pc),
+        );
+        out.push_str("| # | MiB | where | card's memory in use (MB) | budget (MB) | in use | line | line (MB) | card copies (MB) | frame |\n");
+        out.push_str("|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|\n");
+        for c in &r.large_copies {
+            let _ = writeln!(
+                out,
+                "| {:.0} | {:.2} | {} | {:.0} | {:.0} | {:.1}% | {:.0}% | {:.0} | {:.0} | {:.0} |",
+                c.n,
+                c.mib,
+                c.decision,
+                c.used_mb,
+                c.budget_mb,
+                c.used_pct,
+                c.room_pct,
+                c.line_mb,
+                c.alive_mb,
+                c.frame,
+            );
         }
     }
 }
@@ -873,6 +914,29 @@ impl Summary {
                             r.header
                                 .iter()
                                 .map(|(k, v)| (k.clone(), Json::str(v.clone())))
+                                .collect(),
+                        ),
+                    ),
+                    (
+                        "large_copies",
+                        Json::Arr(
+                            r.large_copies
+                                .iter()
+                                .map(|c| {
+                                    Json::Obj(vec![
+                                        ("n".into(), Json::num(c.n)),
+                                        ("mib".into(), Json::num(c.mib)),
+                                        ("decision".into(), Json::str(c.decision.clone())),
+                                        ("on_card".into(), Json::Bool(c.on_card())),
+                                        ("used_mb".into(), Json::num(c.used_mb)),
+                                        ("budget_mb".into(), Json::num(c.budget_mb)),
+                                        ("used_pct".into(), Json::num(c.used_pct)),
+                                        ("room_pct".into(), Json::num(c.room_pct)),
+                                        ("line_mb".into(), Json::num(c.line_mb)),
+                                        ("card_copies_mb".into(), Json::num(c.alive_mb)),
+                                        ("frame".into(), Json::num(c.frame)),
+                                    ])
+                                })
                                 .collect(),
                         ),
                     ),

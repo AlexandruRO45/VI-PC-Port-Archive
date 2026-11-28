@@ -251,6 +251,22 @@ Parts timed inside a step are part of its time, never added again:
 
 **Cost and switch.** Two clock readings per step (one per deferred step of a timed kind, none for refresh steps), thread-local until the submission ends, then atomic adds. No allocation, sort or log while a submission is prepared. `VICTORY_PREP_STATS=0` turns it off.
 
+## Title buffer copies in the card's memory (`VICTORY_CARD_ROOM_PCT`)
+
+A title buffer copy of 1 MiB or more gets a side in the card's memory (no CPU snapshot, compare on the card) when it is made, if the card has room. The rule: with the copy on it, the card's use must stay under `VICTORY_CARD_ROOM_PCT` percent of its budget. The default is 80, the rule as it always was (a fifth of the budget free). Values from 50 to 95 are taken; anything else is 80, with a warning. The size floor (`VICTORY_CARD_BUFFERS_MIN_MB`) and the total (`VICTORY_CARD_BUFFERS_MB`) are separate and unchanged. The choice is made once per copy, when it is made: the setting needs a fresh start.
+
+The runtime logs, once, the rule in force:
+
+`copies of title buffers in the card's memory: from 1 MiB, at most 1024 MB in all, while the card's use stays under 80 % of its budget (VICTORY_CARD_ROOM_PCT=80)`
+
+and, for every copy of 16 MiB or more, where it went and what the choice was made on:
+
+`large title buffer copy 3: 90.00 MiB, kept in the PC's memory (the card's use would pass the line); the card's memory at the choice: 8712 MB in use of a 11001 MB budget (79.2 %), line at 80 % = 8800 MB; card copies 188 MB of at most 1024 MB; frame 1171`
+
+The reasons are: `on the card`, or kept in the PC's memory because `card copies off`, `size outside the limits`, `no host for card copies`, `the card's use would pass the line`, `card copies' total would pass its most`, or `the card buffer could not be made`. The copies are numbered in the order they were made, so two runs can be set side by side by number and size when the addresses differ.
+
+perf-log lists these per run under the settings, in `summary`, `compare` and `regimes` (and in the JSON as `large_copies`), and shows `VICTORY_CARD_ROOM_PCT` among the settings.
+
 ## Steady periods and bursts (`cargo xtask perf-log regimes`)
 
 `cargo xtask perf-log regimes <logs> [--burst-key KEY] [--burst-min X]` splits the selected copystat windows in two:

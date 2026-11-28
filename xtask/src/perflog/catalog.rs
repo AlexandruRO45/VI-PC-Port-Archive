@@ -1740,12 +1740,7 @@ pub const META: &[Meta] = &[
         Volume,
         Lower,
     ),
-    m(
-        "prep.submissions",
-        "Submissions prepared",
-        Volume,
-        Lower,
-    ),
+    m("prep.submissions", "Submissions prepared", Volume, Lower),
     m(
         "prep.total_ms",
         "Preparation timed by step (same time as frame.cpu_ms)",
@@ -1794,12 +1789,7 @@ pub const META: &[Meta] = &[
         SubmitPath,
         Lower,
     ),
-    m(
-        "prep.step_texture_ms",
-        "of it: textures",
-        SubmitPath,
-        Lower,
-    ),
+    m("prep.step_texture_ms", "of it: textures", SubmitPath, Lower),
     m(
         "prep.step_rest_ms",
         "of it: refresh steps noted and the loop",
@@ -1896,24 +1886,14 @@ pub const META: &[Meta] = &[
         SubmitPath,
         Lower,
     ),
-    m(
-        "prep.snap_other_ms",
-        "of it: other",
-        SubmitPath,
-        Lower,
-    ),
+    m("prep.snap_other_ms", "of it: other", SubmitPath, Lower),
     m(
         "prep.snap_mb",
         "Snapshot bytes taken in the step",
         Volume,
         Lower,
     ),
-    m(
-        "prep.snap_jobs",
-        "Snapshot jobs",
-        Volume,
-        Lower,
-    ),
+    m("prep.snap_jobs", "Snapshot jobs", Volume, Lower),
     m(
         "prep.card_before_ms",
         "Step: copies in the card's memory (before the lists)",
@@ -1932,12 +1912,7 @@ pub const META: &[Meta] = &[
         Volume,
         Lower,
     ),
-    m(
-        "prep.over_ms",
-        "Their overrun",
-        Volume,
-        Lower,
-    ),
+    m("prep.over_ms", "Their overrun", Volume, Lower),
     m(
         "prep.sweep_ms",
         "Before the timed time: the sweep (not in frame.cpu_ms)",
@@ -2339,6 +2314,18 @@ pub const COSTS: &[(&str, Option<&str>)] = &[
 ];
 
 /// The metrics of the headline tables, in order, by section.
+/// The card room share in force (`VICTORY_CARD_ROOM_PCT`), logged once
+/// when the first title buffer copy is made (`shadow::card_room_pct`).
+pub const CARD_ROOM: &str = "copies of title buffers in the card's memory: from {least} MiB, at most {most} MB in all, while \
+                             the card's use stays under {pct} % of its budget (VICTORY_CARD_ROOM_PCT={_})";
+
+/// Where each title buffer copy of 16 MiB or more went, and what the
+/// choice was made on (`shadow::CardDecision::log`): events, not window
+/// figures; listed per run with the settings.
+pub const LARGE_COPY: &str = "large title buffer copy {n}: {mib} MiB, {$decision}; the card's memory at the choice: {used} \
+                              MB in use of a {budget} MB budget ({used_pct} %), line at {room} % = {line_mb} MB; card \
+                              copies {alive} MB of at most {most} MB; frame {frame}";
+
 pub const SECTIONS: &[(&str, &[&str])] = &[
     (
         "Frame time and where it goes",
@@ -2640,7 +2627,7 @@ pub const SECTIONS: &[(&str, &[&str])] = &[
 
 #[cfg(test)]
 mod tests {
-    use super::{COSTS, ENTRIES, META, SECTIONS};
+    use super::{CARD_ROOM, COSTS, ENTRIES, LARGE_COPY, META, SECTIONS};
     use crate::perflog::template::{Template, normalize};
 
     /// The engine's sources with Rust's line continuations joined and
@@ -2677,14 +2664,16 @@ mod tests {
     fn patterns_match_the_engine_messages() {
         let text = engine_text();
         let mut missing = Vec::new();
-        for entry in ENTRIES {
-            let t = Template::compile(entry.pattern);
+        let events = [("card_room", CARD_ROOM), ("large_copy", LARGE_COPY)];
+        let all = ENTRIES.iter().map(|e| (e.id, e.pattern)).chain(events);
+        for (id, pattern) in all {
+            let t = Template::compile(pattern);
             for lit in t.literals() {
                 // The engine prints addresses with `{:#x}`: the `0x` is
                 // part of the value there, a literal here.
                 let lit = lit.strip_suffix("0x").unwrap_or(lit);
                 if lit.trim().len() >= 3 && !text.contains(lit) {
-                    missing.push(format!("{}: {lit:?}", entry.id));
+                    missing.push(format!("{id}: {lit:?}"));
                 }
             }
         }

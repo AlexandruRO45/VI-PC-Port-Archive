@@ -189,42 +189,161 @@ pub(crate) fn card_hash_bytes(size: u64) -> u64 {
     (size / PIECE as u64 + 2) * 64 * 16
 }
 
+/// The share of the card's budget, in percent, that the card's use may
+/// reach with a new copy on it (`VICTORY_CARD_ROOM_PCT`, 80 unless set;
+/// 50 to 95 taken, anything else is 80). At 80 the rule is the one it
+/// always was: a fifth of the budget stays free. Read once, when the first
+/// copy is made; the line saying which share is in force is logged then.
+fn card_room_pct() -> u64 {
+    static PCT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *PCT.get_or_init(|| {
+        let set = std::env::var("VICTORY_CARD_ROOM_PCT").ok();
+        let pct = room_pct(set.as_deref());
+        if set.is_some_and(|v| v.trim().parse::<u64>().ok() != Some(pct)) {
+            tracing::warn!("VICTORY_CARD_ROOM_PCT is not a whole number from 50 to 95: 80 is used");
+        }
+        let (least, most) = card_limits();
+        tracing::info!(
+            "copies of title buffers in the card's memory: from {} MiB, at most {} MB in all, while the card's use \
+             stays under {pct} % of its budget (VICTORY_CARD_ROOM_PCT={pct})",
+            least >> 20,
+            most >> 20
+        );
+        pct
+    })
+}
+
+/// [`card_room_pct`] from the variable's text, if set.
+fn room_pct(set: Option<&str>) -> u64 {
+    set.and_then(|v| v.trim().parse::<u64>().ok()).filter(|p| (50..=95).contains(p)).unwrap_or(80)
+}
+
+/// The card's use, in bytes, that a new copy must not take it past: `pct`
+/// percent of `budget`. In tenths when it can be (80: `budget / 10 * 8`,
+/// the rule's own arithmetic before it could be set).
+fn room_line(budget: u64, pct: u64) -> u64 {
+    if pct.is_multiple_of(10) { budget / 10 * (pct / 10) } else { budget / 100 * pct }
+}
+
+/// Why a title buffer's copy has, or has not, a side in the card's memory
+/// ([`card_for`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CardChoice {
+    /// It has.
+    OnCard,
+    /// `VICTORY_CARD_BUFFERS=0`.
+    Off,
+    /// Smaller than [`card_limits`]' least, or 1 GiB or more.
+    Size,
+    /// No host yet, or the host cannot make card sides (`Host::card_ready`).
+    NoHost,
+    /// The card's use would pass [`room_line`].
+    Room,
+    /// The copies' bytes would pass [`card_limits`]' most.
+    Total,
+    /// The buffer could not be made.
+    NotMade,
+}
+
+impl CardChoice {
+    fn says(self) -> &'static str {
+        match self {
+            Self::OnCard => "on the card",
+            Self::Off => "kept in the PC's memory (card copies off)",
+            Self::Size => "kept in the PC's memory (size outside the limits)",
+            Self::NoHost => "kept in the PC's memory (no host for card copies)",
+            Self::Room => "kept in the PC's memory (the card's use would pass the line)",
+            Self::Total => "kept in the PC's memory (card copies' total would pass its most)",
+            Self::NotMade => "kept in the PC's memory (the card buffer could not be made)",
+        }
+    }
+}
+
+/// A [`card_for`] choice and what it was made on: the card's memory then
+/// (budget and use, 0 if unknown), the line, and the copies' bytes.
+struct CardDecision {
+    choice: CardChoice,
+    budget: u64,
+    used: u64,
+    line: u64,
+    alive: u64,
+}
+
+/// Copies of 16 MiB or more decided so far (their number in the log).
+static LARGE_DECIDED: AtomicU64 = AtomicU64::new(0);
+
+impl CardDecision {
+    /// Logs the choice for a copy of `len` bytes, if it is 16 MiB or more:
+    /// numbered in order, so that two runs can be set side by side when
+    /// the addresses differ.
+    fn log(&self, len: u64) {
+        if len < 16 << 20 {
+            return;
+        }
+        let n = LARGE_DECIDED.fetch_add(1, Ordering::Relaxed) + 1;
+        let mb = |b: u64| b >> 20;
+        let pct = if self.budget > 0 { 100.0 * self.used as f64 / self.budget as f64 } else { 0.0 };
+        tracing::info!(
+            "large title buffer copy {n}: {:.2} MiB, {}; the card's memory at the choice: {} MB in use of a {} MB \
+             budget ({pct:.1} %), line at {} % = {} MB; card copies {} MB of at most {} MB; frame {}",
+            len as f64 / (1u64 << 20) as f64,
+            self.choice.says(),
+            mb(self.used),
+            mb(self.budget),
+            card_room_pct(),
+            mb(self.line),
+            mb(self.alive),
+            mb(card_limits().1),
+            crate::frame::current(),
+        );
+    }
+}
+
 /// A buffer of `size` bytes in the card's memory for a title buffer's
 /// copy, if the copy is to be there: [`cards`] is on, the size is within
 /// [`card_limits`] and below 1 GiB (the compare counts in 32 bits), and the
-/// host has what it takes (`Host::card_ready`).
-fn card_for(size: u64) -> Option<ID3D12Resource> {
+/// host has what it takes (`Host::card_ready`). With why, and what the
+/// choice was made on.
+fn card_for(size: u64) -> (Option<ID3D12Resource>, CardDecision) {
+    let mut d = CardDecision { choice: CardChoice::OnCard, budget: 0, used: 0, line: 0, alive: CARD_BYTES[0].load(Ordering::Relaxed) };
+    let no = |mut d: CardDecision, why| {
+        d.choice = why;
+        (None, d)
+    };
     if !cards() {
-        return None;
+        return no(d, CardChoice::Off);
     }
     let (least, most) = card_limits();
     if size < least || size >= 1 << 30 {
-        return None;
+        return no(d, CardChoice::Size);
     }
-    let host = host()?;
+    let Some(host) = host() else { return no(d, CardChoice::NoHost) };
     if !host.card_ready() {
-        return None;
+        return no(d, CardChoice::NoHost);
     }
-    // Only while the card has room: with this copy on it, a fifth of the
-    // budget the system gives us must still be free. Copies are made when
+    // Only while the card has room: with this copy on it, the card's use
+    // must stay under `card_room_pct` of the budget the system gives us (by
+    // default 80: a fifth of it still free). Copies are made when
     // the world loads, before the textures fill the card; the texture
     // queue's own rule (`resource::room`: nine tenths of the budget) counts
     // them, so the card's use stays where it was and the textures' share
     // shrinks by the copies' bytes, at most `card_limits`' second number.
-    if let Some([budget, used, ..]) = host.video_memory()
-        && used + size > budget / 10 * 8
-    {
-        return None;
+    if let Some([budget, used, ..]) = host.video_memory() {
+        (d.budget, d.used, d.line) = (budget, used, room_line(budget, card_room_pct()));
+        if used + size > d.line {
+            return no(d, CardChoice::Room);
+        }
     }
     if CARD_BYTES[0].fetch_add(size, Ordering::Relaxed) + size > most {
         CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
-        return None;
+        return no(d, CardChoice::Total);
     }
     let buffer = host.uav_buffer(size);
     if buffer.is_none() {
         CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
+        return no(d, CardChoice::NotMade);
     }
-    buffer
+    (buffer, d)
 }
 
 /// The most bytes of windows outside buffers whose copies go to the card's
@@ -403,6 +522,61 @@ fn card_span_of(start: usize, from: usize, to: usize) -> CardSpan {
         first: pieces.start as u32,
         pieces: pieces.len() as u32,
         skew: (start % PIECE) as u32,
+    }
+}
+
+#[cfg(test)]
+mod card_room_tests {
+    use super::{CardChoice, room_line, room_pct};
+
+    /// Unset or not a whole number from 50 to 95: 80, the rule as it was.
+    #[test]
+    fn the_room_share_is_80_unless_set_within_bounds() {
+        assert_eq!(room_pct(None), 80);
+        assert_eq!(room_pct(Some("90")), 90);
+        assert_eq!(room_pct(Some(" 85 ")), 85);
+        assert_eq!(room_pct(Some("50")), 50);
+        assert_eq!(room_pct(Some("95")), 95);
+        for bad in ["", "abc", "49", "96", "100", "-90", "90.5"] {
+            assert_eq!(room_pct(Some(bad)), 80, "{bad:?}");
+        }
+    }
+
+    /// At 80 the line is the old one to the byte (`budget / 10 * 8`); other
+    /// shares are that share of the budget.
+    #[test]
+    fn the_line_at_80_is_the_old_rule_to_the_byte() {
+        for budget in [0u64, 1, 9, 10, 11_475 << 20, 11_001 << 20, 11_025 * 1_000_003, u64::MAX / 100] {
+            assert_eq!(room_line(budget, 80), budget / 10 * 8, "{budget}");
+            assert_eq!(room_line(budget, 90), budget / 10 * 9, "{budget}");
+        }
+        assert_eq!(room_line(10_000, 85), 8_500);
+        // A copy fits when the use with it stays at or under the line.
+        let (budget, used) = (11_001u64 << 20, 8_750u64 << 20);
+        let size = 94_371_840;
+        assert!(used + size > room_line(budget, 80), "kept in the PC's memory at 80 %");
+        assert!(used + size <= room_line(budget, 90), "on the card at 90 %");
+    }
+
+    /// Every choice says where the copy went, and the log can tell them
+    /// apart.
+    #[test]
+    fn choices_are_told_apart() {
+        let all = [
+            CardChoice::OnCard,
+            CardChoice::Off,
+            CardChoice::Size,
+            CardChoice::NoHost,
+            CardChoice::Room,
+            CardChoice::Total,
+            CardChoice::NotMade,
+        ];
+        let mut said: Vec<&str> = all.iter().map(|c| c.says()).collect();
+        assert!(said[0] == "on the card");
+        assert!(said[1..].iter().all(|s| s.starts_with("kept in the PC's memory (")));
+        said.sort_unstable();
+        said.dedup();
+        assert_eq!(said.len(), all.len());
     }
 }
 
@@ -3064,7 +3238,9 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
         crate::host::name(&buffer, || format!("title buffer {:#x}+{len:#x}", key.0));
         // A big one, with `cards`: shaders get a buffer in the card's own
         // memory, and the one just made is the CPU's side.
-        let (buffer, card) = match card_for(size) {
+        let (on_card, decision) = card_for(size);
+        decision.log(len);
+        let (buffer, card) = match on_card {
             Some(on_card) => {
                 crate::host::name(&on_card, || format!("title buffer {:#x}+{len:#x} on the card", key.0));
                 tracing::info!(
