@@ -723,41 +723,42 @@ fn to_rgba(format: u32, w: usize, h: usize, pitch: usize, rows: &[u8]) -> Option
 }
 
 fn r32_integer_to_rgba(format: u32, words: impl Iterator<Item = u32>) -> Vec<u8> {
-    let signed = format == 43;
-    let mut values: Vec<i64> = words
-        .map(|word| if signed { i64::from(word as i32) } else { i64::from(word) })
-        .collect();
-    let first = values.first().copied().unwrap_or(0);
+    // Flipping the sign bit keeps signed samples in numeric order in a u32.
+    let zero = if format == 43 { 1 << 31 } else { 0 };
+    let mut values: Vec<u32> = words.map(|word| word ^ zero).collect();
+    let first = values.first().copied().unwrap_or(zero);
     let (low, high) = values.iter().copied().fold((first, first), |(low, high), value| {
         (low.min(value), high.max(value))
     });
-    // The full 32-bit span scaled by 255 fits in i64, without float rounding.
-    let range = (high - low).max(1);
-    let flat_nonzero = high == low && low != 0;
+    // Widen before scaling so the full 32-bit span retains exact contrast.
+    let range = u64::from((high - low).max(1));
+    let flat_nonzero = high == low && low != zero;
     let mut out = Vec::with_capacity(values.len() * 4);
     for &value in &values {
         let grey = if flat_nonzero {
             255
         } else {
-            ((value - low) * 255 / range) as u8
+            (u64::from(value - low) * 255 / range) as u8
         };
         out.extend([grey, grey, grey, 255]);
     }
 
     let total = values.len();
-    values.retain(|&value| value != 0);
+    values.retain(|&value| value != zero);
     let nonzero = values.len() as f64 / total.max(1) as f64;
     for value in &mut values {
-        *value = value.abs();
+        *value = value.abs_diff(zero);
     }
     let mut at = |q: f64| -> i64 {
         if values.is_empty() {
             return 0;
         }
         let k = ((values.len() - 1) as f64 * q).round() as usize;
-        *values.select_nth_unstable(k).1
+        i64::from(*values.select_nth_unstable(k).1)
     };
     let (p50, p99) = (at(0.5), at(0.99));
+    let low = i64::from(low) - i64::from(zero);
+    let high = i64::from(high) - i64::from(zero);
     tracing::info!(format, low, high, p50, p99, nonzero, not_finite = 0, "target values");
     out
 }
