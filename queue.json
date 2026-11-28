@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-28T23:25:47Z",
+  "generated_at": "2026-11-28T23:28:07Z",
   "counts": {
-    "total_open_scanned": 404,
+    "total_open_scanned": 405,
     "gate_passing_candidates": 82,
     "needing_tests": 62,
     "ready_to_merge": 11,
-    "llm_cached": 40,
+    "llm_cached": 59,
     "llm_calls_this_run": 20
   },
   "items": [
@@ -448,6 +448,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1119,
+      "title": "PE loader: thread callbacks wait for a DLL to be initialised",
+      "url": "https://github.com/xcl-dev/xcl/pull/1119",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "df3676101e0a3f03f5ae35575bdbffc39c40d1ce",
+      "updated_at": "2026-11-28T15:17:08Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the xcl loader unit tests, including thread_callbacks_wait_for_a_dll_to_be_initialised. Confirm that a DLL-thread-event callback is not run before initialisation, and that the executable still receives callbacks.",
+      "red_flags": [
+        "Test shares a static CALLS counter that is never reset; ordering or parallel runs of other tests could affect the count",
+        "No test covers the real LoadLibrary race where a thread event overlaps a DLL being mapped",
+        "Test modules use base 0 and entry_rva 0, so DllMain gating is not exercised with a real entry point"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1350,
       "title": "Recompiler: a VS's layer and viewport index reach the rasteriser",
       "url": "https://github.com/xcl-dev/xcl/pull/1350",
@@ -629,38 +659,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2451,
-      "title": "dxil: emit InnerCoverage, ShadingRate, MeshDerivatives, and 64UAVs flags in graphics shaders",
-      "url": "https://github.com/xcl-dev/xcl/pull/2451",
-      "author": "Decodere",
-      "base": "main",
-      "head_sha": "2e6e6ab8d6d8e453947020d777ca335630d85940",
-      "updated_at": "2026-11-27T18:00:48Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that graphics shaders emit the expected SFI0 and shader flag bits (64UAVs, ShadingRate, InnerCoverage, mesh derivatives) only when the feature is live, and that dxil validation still passes. Check a >8-UAV VS/PS/M",
-      "red_flags": [
-        "UAV count uses all ResClass::Uav bindings, which may include heap-indexed UAVs despite the comment saying they are excluded",
-        "Metadata flag assertions are silently skipped when the DXC location is unavailable, so flag bits may go untested in CI",
-        "DXIL op numbers (83..=86, 60, 61, 64, 81, 92) and flag bit positions are not verified against dxil.dll or DXC in the diff"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2042,
       "title": "Recompiler: D16 image loads of 32-bit integer texels saturate to 16 bits",
       "url": "https://github.com/xcl-dev/xcl/pull/2042",
@@ -725,13 +723,13 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1351,
-      "title": "Recompiler: PS sample index and fixed-point position VGPRs get values",
-      "url": "https://github.com/xcl-dev/xcl/pull/1351",
-      "author": "emirduran707",
+      "number": 2451,
+      "title": "dxil: emit InnerCoverage, ShadingRate, MeshDerivatives, and 64UAVs flags in graphics shaders",
+      "url": "https://github.com/xcl-dev/xcl/pull/2451",
+      "author": "Decodere",
       "base": "main",
-      "head_sha": "00e3c4a56a4dace9892180267e832cb57d62f505",
-      "updated_at": "2026-11-28T08:00:04Z",
+      "head_sha": "2e6e6ab8d6d8e453947020d777ca335630d85940",
+      "updated_at": "2026-11-28T23:26:18Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -748,11 +746,11 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Verify a pixel shader reading SV_SampleIndex gets a distinct sample ID per sample (per-sample shading or MSAA resolve), and that POS_FIXED_PT packs integer x/y correctly. Confirm shaders without SV_SampleIndex render unc",
+      "testing_hint": "Verify that graphics shaders emit the expected SFI0 and shader flag bits (64UAVs, ShadingRate, InnerCoverage, mesh derivatives) only when the feature is live, and that dxil validation still passes. Check a >8-UAV VS/PS/M",
       "red_flags": [
-        "Pixel shaders declaring SV_SampleIndex now run per sample, which may change output and cost for existing titles' PSO paths",
-        "The DXC ps_6_6 compile check is skipped when DXC is unavailable, so the new HLSL is only validated on machines with DXC",
-        "SV_RenderTargetArrayIndex bits [28:16] are still forced to 0, so any PS depending on that field remains incorrect"
+        "UAV count uses all ResClass::Uav bindings, which may include heap-indexed UAVs despite the comment saying they are excluded",
+        "Metadata flag assertions are silently skipped when the DXC location is unavailable, so flag bits may go untested in CI",
+        "DXIL op numbers (83..=86, 60, 61, 64, 81, 92) and flag bit positions are not verified against dxil.dll or DXC in the diff"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -791,7 +789,7 @@
       "author": "ChalanaGimhanaX",
       "base": "main",
       "head_sha": "ba93ea4418e3b8440fc563ad3b270e4f328cd166",
-      "updated_at": "2026-11-28T23:18:15Z",
+      "updated_at": "2026-11-28T23:26:24Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -883,9 +881,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Verify that LoadLibrary then FreeLibrary of a System32 DLL leaves it loaded and its imports still callable, and that a path-based LoadLibrary loads that file and a failed path load does not break a later bare-name load.",
+      "red_flags": [
+        "Return value of GetModuleHandleExW is not checked; if it fails, the title's reference is silently not taken.",
+        "system_module now calls LoadLibraryW on every path-based call, changing behavior for all callers of system_module, not just the title's Load",
+        "Tests copy a system DLL into a temp directory and depend on Wine special-casing, making results environment-sensitive."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 1219,
@@ -907,9 +909,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Confirm that a LoopCount 300 buffer and a 65th queued buffer are refused with XAUDIO2_E_INVALID_CALL, and that the resubmitted buffer decodes to the same PCM as a fresh decoder. Run where an audio device is present, sinc",
+      "red_flags": [
+        "Test returns early without asserting when no audio device exists, so CI without audio may pass with no coverage.",
+        "Test relies on hard-coded vtable slot indices (12, 19) and a 3-second wall-clock wait for buffer completion, which may be fragile.",
+        "The GetState HRESULT is ignored in submit_decoded_buffer; a failed query leaves buffers_queued at 0 and the queue check silently passes."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 1237,
@@ -931,9 +937,12 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Verify each register call fires exactly one initial callback on the queue's completion port, with port 3074 and network_initialized true, and that a null callback returns E_INVALIDARG. Run the unit test and the suite.",
+      "red_flags": [
+        "Test covers only an immediate queue; the non-immediate path and the refused-queue path (free plus warning) are not exercised.",
+        "Callback pointer is stored as usize and transmuted without validation; a non-function value would be UB when delivered."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 1240,
@@ -955,9 +964,12 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the new convert_i16_to_f32_avx2_matches_scalar_bit_for_bit test on an AVX2 and a non-AVX2 path. Confirm decoded XAudio2 Opus output sample values and non-zero counts are unchanged.",
+      "red_flags": [
+        "PR description benchmark table is truncated and no benchmark code is included, so the speedup claims are not verifiable from the diff",
+        "New unsafe AVX2 path with raw pointer loads/stores; the bounds reasoning (len = min of both slices) should be checked in review"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 1242,
@@ -979,9 +991,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Confirm mount_with_ui_async returns E_INVALIDARG for a null block and E_ABORT for a terminated queue without changing LIVE_MOUNTS, and that a normal mount still returns a usable handle that closes cleanly.",
+      "red_flags": [
+        "Null or invalid id now silently passes a null pointer to XPackageMount instead of the caller's pointer, so the error path changes",
+        "XPackageMount now runs on the async worker thread, so its timing and error propagation differ from before",
+        "LIVE_MOUNTS is a process-global counter; tests that mount packages without ASYNC_TEST_LOCK could make the leak assertions flaky"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2634,
@@ -1207,9 +1223,11 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run scripts/test_pr_check.py and confirm a title containing 'xcl-smoke v1' no longer ends the block, while two reports in one fence still parse as separate blocks.",
+      "red_flags": [
+        "New test asserts only that no problems are reported; it does not check that the block's fields were parsed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2645,
@@ -1232,9 +1250,12 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the coverage gate tests and confirm that a failed baseline replacement leaves the previous file intact and cleans up temp files, and that a retry succeeds. On POSIX, confirm the existing baseline's mode is kept.",
+      "red_flags": [
+        "A new baseline with no existing file inherits NamedTemporaryFile's 0600 mode instead of the umask default, a silent permission change",
+        "The new test calls a run() helper that is not in the visible diff; confirm it is defined in the test module"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2650,
@@ -1257,9 +1278,11 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Confirm the coverage gate decodes XCL output as UTF-8 under a non-UTF-8 locale, and that the new regression fails on the old text=True path and passes with encoding=\"utf-8\".",
+      "red_flags": [
+        "subprocess.run has no errors= handler, so malformed UTF-8 output from XCL would still raise UnicodeDecodeError"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2654,
@@ -1282,9 +1305,12 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run scripts/test-smoke-dirty.tests.ps1 under both powershell.exe and pwsh. Confirm the smoke commit line stays clean for ignored and out-of-scope files, and gains the uncommitted marker for an untracked crate .rs file.",
+      "red_flags": [
+        "Test runs the full smoke.ps1 block with a stub xcl and 1-second timeout, so it depends on the log-parsing format and may be brittle",
+        "Untracked-files=normal also lists untracked directories in the crates scope; confirm this does not over-report on large trees"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2653,
@@ -1307,9 +1333,11 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run scripts/test_coverage_gate.py and confirm the new U+0085, U+2028, and U+2029 subtests pass. Also confirm CRLF-terminated JSON output still parses and the last record is selected.",
+      "red_flags": [
+        "Splitting on LF only assumes xcl never separates records with bare CR; no test covers that case."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2655,
@@ -1332,9 +1360,12 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run scripts/test_bvhb_shaders.py under a cp1252 stdout and confirm an unbounded SRV range prints as 'SRVxunbounded@7' while bounded ranges and register class and start register are unchanged.",
+      "red_flags": [
+        "Synthetic RTS0 fixture offsets and sizes are hand-packed and not checked against the parser's version 1/2 layout.",
+        "Only the descriptor-table range print path changed; other non-ASCII output in the script was not audited for CP1252 safety."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2658,
@@ -1357,9 +1388,11 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run scripts/test_gen_gdk_table.py. Confirm slot 255 generates the table, slot 256 exits nonzero with 'Example: slot 256' on stderr, and the previously generated gdk_table.rs bytes are unchanged.",
+      "red_flags": [
+        "The diff does not show whether gen_gdk_table.py imports sys; the new sys.exit call depends on it."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2659,
@@ -1382,9 +1415,12 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the record-writer test and confirm UTF-8, UTF-8 with BOM, and UTF-16 listings each report the same record-write sites, with the same register, length, header, and vtable slot.",
+      "red_flags": [
+        "UTF-16 listings without a BOM are still read as UTF-8 and will silently yield zero sites",
+        "Test diff does not show the assertion body, so it is unclear whether the zero-site case is checked explicitly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2661,
@@ -1395,9 +1431,11 @@
       "head_sha": "d002e93325456cd74aff9d07efc30757bf4325da",
       "updated_at": "2026-11-26T05:30:33Z",
       "goal": false,
-      "gpu_targets": [],
+      "gpu_targets": [
+        "amd"
+      ],
       "needs_nvidia": false,
-      "needs_amd": false,
+      "needs_amd": true,
       "test_tier": 0,
       "areas": [
         "area:docs-ci",
@@ -1407,9 +1445,11 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run scripts/test_gen_tiling.py and confirm octal 010 and 0X10 in a swizzle table generate 0x8 and 0x10, and that X0 ^ 010 yields 0x9. Regeneration should succeed without ValueError.",
+      "red_flags": [
+        "Test asserts only one generated row substring, so other rows and the rest of the generated file are unchecked."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2667,
@@ -1432,9 +1472,11 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run scripts/test-smoke-empty-log.tests.ps1 on Windows and confirm it prints 'smoke-empty-log: ok'. Also confirm an empty or whitespace-only XCL log stops smoke.ps1 with the 'XCL log is empty' message before any parsing.",
+      "red_flags": [
+        "Test relies on a cmd.exe fixture and a Windows temp path, so it cannot run on non-Windows hosts"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2672,
@@ -1457,9 +1499,12 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the new relative-path regression script from the repo root and confirm smoke.ps1 with `-Xcl .\\xcl.cmd` after Push-Location launches the fixture launcher and reports the expected frame and PresentX counts.",
+      "red_flags": [
+        "The regression asserts an exact smoke output string, so it will break if the smoke summary format changes.",
+        "The test is Windows-only (.cmd launcher, powershell.exe/pwsh.exe) and may not run in non-Windows CI."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2675,
@@ -1481,9 +1526,11 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Confirm the README's XCL_REQUIRE_GPU rules match runner::skip_test: wave64 allows only 'no mesh shaders' skips, mesh allows only 'no wave64', and wave64,mesh fails all. Check the wording is accurate.",
+      "red_flags": [
+        "Documents skip-exemption behavior that is defined in code not changed by this PR; the stated rules are unverified against the implementation"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2677,
@@ -1505,9 +1552,9 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci; any GPU]",
+      "testing_hint": "Confirm the README wording for XCL_SKIP_BINK matches the parser's actual behavior for empty, whitespace-padded, and mixed-case values. Docs-only change; no runtime retest needed.",
       "red_flags": [],
-      "triaged_by": "deterministic"
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2679,
@@ -1529,9 +1576,11 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Confirm the README example string parses as documented: a '-' prefixed kernelx.dll!VirtualAlloc exclusion alongside the gameinput inclusion, and that the described prefix-match behavior matches the implementation.",
+      "red_flags": [
+        "Docs-only change; verify the described prefix-match semantics against the actual XCL_TRACE_IMPORTS parser before merging"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2680,
@@ -1553,9 +1602,11 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Confirm the README Memory row renders correctly and that the XCL_HEAP_WINDOWS and XCL_UMA_WINDOWS names and defaults match the current source.",
+      "red_flags": [
+        "Documents environment variable names and window counts that are not verified by this diff alone"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2686,

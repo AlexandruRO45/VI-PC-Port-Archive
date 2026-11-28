@@ -63,6 +63,59 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl vfs unit tests and the pls_quota test. Confirm `G:\\..\\data\\hello.txt` and `S:\\..\\` resolve inside their mount roots, and that `T:\\..\\..\\escape.bin` stays under the title's temp folder."
     },
+    "1218:8200da864e6576b8a63d6b33effc2ec441666ff7": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Return value of GetModuleHandleExW is not checked; if it fails, the title's reference is silently not taken.",
+        "system_module now calls LoadLibraryW on every path-based call, changing behavior for all callers of system_module, not just the title's Load",
+        "Tests copy a system DLL into a temp directory and depend on Wine special-casing, making results environment-sensitive."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Verify that LoadLibrary then FreeLibrary of a System32 DLL leaves it loaded and its imports still callable, and that a path-based LoadLibrary loads that file and a failed path load does not break a later bare-name load."
+    },
+    "1219:4a01d21172b965e323d98e4e2bf12342a8bea836": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test returns early without asserting when no audio device exists, so CI without audio may pass with no coverage.",
+        "Test relies on hard-coded vtable slot indices (12, 19) and a 3-second wall-clock wait for buffer completion, which may be fragile.",
+        "The GetState HRESULT is ignored in submit_decoded_buffer; a failed query leaves buffers_queued at 0 and the queue check silently passes."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Confirm that a LoopCount 300 buffer and a 65th queued buffer are refused with XAUDIO2_E_INVALID_CALL, and that the resubmitted buffer decodes to the same PCM as a fresh decoder. Run where an audio device is present, sinc"
+    },
+    "1237:e2a4b1d3190260b7a8799b916b5de5f7a5b69ab1": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test covers only an immediate queue; the non-immediate path and the refused-queue path (free plus warning) are not exercised.",
+        "Callback pointer is stored as usize and transmuted without validation; a non-function value would be UB when delivered."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Verify each register call fires exactly one initial callback on the queue's completion port, with port 3074 and network_initialized true, and that a null callback returns E_INVALIDARG. Run the unit test and the suite."
+    },
+    "1240:ae27c9e101166065a2e72279123a4c240608d00b": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "PR description benchmark table is truncated and no benchmark code is included, so the speedup claims are not verifiable from the diff",
+        "New unsafe AVX2 path with raw pointer loads/stores; the bounds reasoning (len = min of both slices) should be checked in review"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the new convert_i16_to_f32_avx2_matches_scalar_bit_for_bit test on an AVX2 and a non-AVX2 path. Confirm decoded XAudio2 Opus output sample values and non-zero counts are unchanged."
+    },
+    "1242:7124d1efab59ad2cadbecee8c95a356dfa6188b4": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Null or invalid id now silently passes a null pointer to XPackageMount instead of the caller's pointer, so the error path changes",
+        "XPackageMount now runs on the async worker thread, so its timing and error propagation differ from before",
+        "LIVE_MOUNTS is a process-global counter; tests that mount packages without ASYNC_TEST_LOCK could make the leak assertions flaky"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Confirm mount_with_ui_async returns E_INVALIDARG for a null block and E_ABORT for a terminated queue without changing LIVE_MOUNTS, and that a normal mount still returns a usable handle that closes cleanly."
+    },
     "1264:3755c18e492f3f1e4bf473a6e1cfcddf3480d46d": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -106,20 +159,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Verify that a VS with SV_RenderTargetArrayIndex or SV_ViewportArrayIndex routes primitives to the expected slice and viewport in an instanced pass, and that a VS without these outputs produces unchanged HLSL."
-    },
-    "1351:00e3c4a56a4dace9892180267e832cb57d62f505": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Pixel shaders declaring SV_SampleIndex now run per sample, which may change output and cost for existing titles' PSO paths",
-        "The DXC ps_6_6 compile check is skipped when DXC is unavailable, so the new HLSL is only validated on machines with DXC",
-        "SV_RenderTargetArrayIndex bits [28:16] are still forced to 0, so any PS depending on that field remains incorrect"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify a pixel shader reading SV_SampleIndex gets a distinct sample ID per sample (per-sample shading or MSAA resolve), and that POS_FIXED_PT packs integer x/y correctly. Confirm shaders without SV_SampleIndex render unc"
     },
     "1728:b4484bc80226370d4aa0efb075150861374315f4": {
       "gpu_targets": [],
@@ -259,6 +298,93 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl log.rs unit tests and confirm a failing write or flush is reported once on stderr while later log calls still attempt the flush. Check that normal logging output is unchanged."
     },
+    "2644:61920f94b93ff6cdcf4a1620999a4b6c79757eb2": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "New test asserts only that no problems are reported; it does not check that the block's fields were parsed."
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run scripts/test_pr_check.py and confirm a title containing 'xcl-smoke v1' no longer ends the block, while two reports in one fence still parse as separate blocks."
+    },
+    "2645:5310ccce9ff14d9e0faabb4b2af2b770c27b42ff": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "A new baseline with no existing file inherits NamedTemporaryFile's 0600 mode instead of the umask default, a silent permission change",
+        "The new test calls a run() helper that is not in the visible diff; confirm it is defined in the test module"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run the coverage gate tests and confirm that a failed baseline replacement leaves the previous file intact and cleans up temp files, and that a retry succeeds. On POSIX, confirm the existing baseline's mode is kept."
+    },
+    "2650:cfc5192219307be520587eedb65888e261b6a480": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "subprocess.run has no errors= handler, so malformed UTF-8 output from XCL would still raise UnicodeDecodeError"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Confirm the coverage gate decodes XCL output as UTF-8 under a non-UTF-8 locale, and that the new regression fails on the old text=True path and passes with encoding=\"utf-8\"."
+    },
+    "2653:fe5fe6c75a279dad918e3005c04e72a862eb92f7": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Splitting on LF only assumes xcl never separates records with bare CR; no test covers that case."
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run scripts/test_coverage_gate.py and confirm the new U+0085, U+2028, and U+2029 subtests pass. Also confirm CRLF-terminated JSON output still parses and the last record is selected."
+    },
+    "2654:cb360dcd7444d23c379116d128bbf9d47300be01": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test runs the full smoke.ps1 block with a stub xcl and 1-second timeout, so it depends on the log-parsing format and may be brittle",
+        "Untracked-files=normal also lists untracked directories in the crates scope; confirm this does not over-report on large trees"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run scripts/test-smoke-dirty.tests.ps1 under both powershell.exe and pwsh. Confirm the smoke commit line stays clean for ignored and out-of-scope files, and gains the uncommitted marker for an untracked crate .rs file."
+    },
+    "2655:9d4d960e409e127dc8f2ccda8ebfd69172b73311": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Synthetic RTS0 fixture offsets and sizes are hand-packed and not checked against the parser's version 1/2 layout.",
+        "Only the descriptor-table range print path changed; other non-ASCII output in the script was not audited for CP1252 safety."
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run scripts/test_bvhb_shaders.py under a cp1252 stdout and confirm an unbounded SRV range prints as 'SRVxunbounded@7' while bounded ranges and register class and start register are unchanged."
+    },
+    "2658:d489d6fbf200a46ac4f4d629e7bf9a70d1ceea1a": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The diff does not show whether gen_gdk_table.py imports sys; the new sys.exit call depends on it."
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run scripts/test_gen_gdk_table.py. Confirm slot 255 generates the table, slot 256 exits nonzero with 'Example: slot 256' on stderr, and the previously generated gdk_table.rs bytes are unchanged."
+    },
+    "2659:c3bf8a7fd23a66424037018c535f73ea79f40bc5": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "UTF-16 listings without a BOM are still read as UTF-8 and will silently yield zero sites",
+        "Test diff does not show the assertion body, so it is unclear whether the zero-site case is checked explicitly"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run the record-writer test and confirm UTF-8, UTF-8 with BOM, and UTF-16 listings each report the same record-write sites, with the same register, length, header, and vtable slot."
+    },
+    "2661:d002e93325456cd74aff9d07efc30757bf4325da": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test asserts only one generated row substring, so other rows and the rest of the generated file are unchecked."
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run scripts/test_gen_tiling.py and confirm octal 010 and 0X10 in a swizzle table generate 0x8 and 0x10, and that X0 ^ 010 yields 0x9. Regeneration should succeed without ValueError."
+    },
     "2665:d3d959a18c97d88fa9446fb49102daf79544059e": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -268,6 +394,15 @@
       ],
       "test_tier": 0,
       "testing_hint": "Run the new unittest for gen_bcpack_victory_tables.py. Confirm a consistent synthetic table is accepted, and that mismatched repeated widths are rejected with the prior output file left unchanged."
+    },
+    "2667:6bacea44095c7fb9f362178bb5e391f2128c0ea0": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test relies on a cmd.exe fixture and a Windows temp path, so it cannot run on non-Windows hosts"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run scripts/test-smoke-empty-log.tests.ps1 on Windows and confirm it prints 'smoke-empty-log: ok'. Also confirm an empty or whitespace-only XCL log stops smoke.ps1 with the 'XCL log is empty' message before any parsing."
     },
     "2668:e9f200797c1484e03586c1dc01181a18585c2cb5": {
       "gpu_targets": [],
@@ -280,6 +415,25 @@
       "test_tier": 0,
       "testing_hint": "Run scripts/test_check_layout_pair.py and confirm the unrelated s13 mask is skipped and the s5 pair yields one on-boundary and one off-boundary load. Also confirm check_layout.py still reports 'no table pointer pattern' "
     },
+    "2672:da683503aab15e09aef38dc6183b8709e843b3ca": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The regression asserts an exact smoke output string, so it will break if the smoke summary format changes.",
+        "The test is Windows-only (.cmd launcher, powershell.exe/pwsh.exe) and may not run in non-Windows CI."
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run the new relative-path regression script from the repo root and confirm smoke.ps1 with `-Xcl .\\xcl.cmd` after Push-Location launches the fixture launcher and reports the expected frame and PresentX counts."
+    },
+    "2675:f2644f0a7ca3c2341e76a3ef34cfd17143d930e6": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Documents skip-exemption behavior that is defined in code not changed by this PR; the stated rules are unverified against the implementation"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Confirm the README's XCL_REQUIRE_GPU rules match runner::skip_test: wave64 allows only 'no mesh shaders' skips, mesh allows only 'no wave64', and wave64,mesh fails all. Check the wording is accurate."
+    },
     "2676:23c12a4200bfef126cda93c97fd190d9c21df74a": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -290,6 +444,31 @@
       ],
       "test_tier": 0,
       "testing_hint": "Run scripts/test-test-threads.tests.ps1 under both powershell.exe and pwsh, then confirm an explicit --test-threads in test.ps1 overrides the four-thread default and RUST_TEST_THREADS is restored afterward."
+    },
+    "2677:4255b2f0f17813f5233a33c31f63bea4511a5651": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [],
+      "test_tier": 0,
+      "testing_hint": "Confirm the README wording for XCL_SKIP_BINK matches the parser's actual behavior for empty, whitespace-padded, and mixed-case values. Docs-only change; no runtime retest needed."
+    },
+    "2679:5d994c1aad53e6997bd1f77256471f0b871b6db5": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Docs-only change; verify the described prefix-match semantics against the actual XCL_TRACE_IMPORTS parser before merging"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Confirm the README example string parses as documented: a '-' prefixed kernelx.dll!VirtualAlloc exclusion alongside the gameinput inclusion, and that the described prefix-match behavior matches the implementation."
+    },
+    "2680:4ed94c966a21a3ac0c5bb932a4f9e49362006338": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Documents environment variable names and window counts that are not verified by this diff alone"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Confirm the README Memory row renders correctly and that the XCL_HEAP_WINDOWS and XCL_UMA_WINDOWS names and defaults match the current source."
     },
     "2684:a9d11d6c6f85367c10c77e3b5275987405b50904": {
       "gpu_targets": [],
