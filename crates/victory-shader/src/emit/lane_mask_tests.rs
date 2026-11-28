@@ -138,6 +138,45 @@ fn wave_sum_program(_wave64: bool) -> Vec<u32> {
     w
 }
 
+/// 1.0 in the low half and `x + 16y + 1` in the high half of each lane,
+/// summed in f16 over the console wave as the compiler expands a 16-bit wave
+/// sum (`v_add_f16` steps; `v_readlane` of lane 31 takes that lane's high
+/// half along). Exports (the f16 sum, lane 31's key, the lane's key) as
+/// floats.
+fn half_sum_program(_wave64: bool) -> Vec<u32> {
+    let mut w = vec![
+        vop1(0x07, 2, v(0)),        // v_cvt_u32_f32 v2, v0 (x)
+        vop1(0x07, 3, v(1)),        // v_cvt_u32_f32 v3, v1 (y)
+        vop2(0x0B, 5, 128 + 16, 3), // v_mul_u32_u24 v5, 16, v3
+        vop2(0x25, 4, v(2), 5),     // v_add_nc_u32 v4, v2, v5
+        vop2(0x25, 4, 128 + 1, 4),  // v_add_nc_u32 v4, 1, v4
+        vop2(0x1A, 6, 128 + 16, 4), // v_lshlrev_b32 v6, 16, v4
+        vop2(0x1C, 6, 255, 6),      // v_or_b32 v6, 0x3c00, v6 (f16 1.0)
+        0x0000_3C00,
+        sop1(0x3D, 0, 193), // s_or_saveexec_b32 s0, -1
+    ];
+    w.extend(vop3(0x101, 1, 128, v(6), 0)); // v_cndmask_b32 v1, 0, v6, s0
+    for ctrl in [0x0B1, 0x04E, 0x164, 0x168] {
+        w.push(vop2(0x32, 1, 0xFA, 1)); // v_add_f16_dpp v1, v1, v1
+        w.push(dpp16(1, ctrl));
+    }
+    w.extend(vop3(0x378, 2, v(1), 128, 128)); // v_permlanex16_b32 v2, v1, 0, 0
+    w.push(vop2(0x32, 1, v(2), 1)); // v_add_f16 v1, v2, v1
+    w.extend(vop3(0x360, 1, v(1), 128 + 31, 0)); // v_readlane_b32 s1, v1, 31
+    w.extend([
+        sop1(0x03, EXEC_LO, 0),     // s_mov_b32 exec_lo, s0
+        vop1(0x01, 5, 1),           // v_mov_b32 v5, s1
+        vop1(0x0B, 7, v(5)),        // v_cvt_f32_f16 v7, v5
+        vop2(0x16, 8, 128 + 16, 5), // v_lshrrev_b32 v8, 16, v5
+        vop1(0x06, 8, v(8)),        // v_cvt_f32_u32 v8, v8
+        vop1(0x06, 4, v(4)),        // v_cvt_f32_u32 v4, v4
+        0xF800_180F,                // exp mrt0 v7, v8, v4, v4 done vm
+        0x0404_0807,
+        S_ENDPGM,
+    ]);
+    w
+}
+
 fn sig(name: &str, kind: u8, interp: u8) -> SigElement {
     SigElement {
         name: name.into(),
@@ -372,6 +411,48 @@ fn wave32_wave_sums_stay_in_the_console_wave_on_a_64_lane_host_wave() {
             failures.push(format!(
                 "{label}: largest count {largest}, {bad} inconsistent"
             ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("; "));
+}
+
+/// A 16-bit wave sum in a pixel program: each console wave sums its own
+/// lanes (at most a console wave of 1.0s) and takes its own lane 31's high
+/// half, the key of a pixel among those reading it. A host wave narrower
+/// than the console's (WARP's 4 lanes) holds no lane 31: there the high
+/// half is the identity's, 0, as in compute. Was refused ("a 16-bit wave
+/// reduction outside compute").
+#[test]
+fn wave32_half_wave_sums_stay_in_the_console_wave_on_a_64_lane_host_wave() {
+    let mut failures = Vec::new();
+    for (label, wave, pixels) in draws(half_sum_program, &[false]) {
+        let mut groups = std::collections::BTreeMap::<(u32, u32), Vec<u32>>::new();
+        for (i, px) in pixels.iter().enumerate() {
+            let (x, y) = (i as u32 % 16, i as u32 / 16);
+            let own = x + 16 * y + 1;
+            assert_eq!(px[2], own as f32, "{label}: ({x}, {y}) not drawn");
+            groups
+                .entry((px[0] as u32, px[1] as u32))
+                .or_default()
+                .push(own);
+        }
+        let mut bad = 0;
+        for (&(count, last), keys) in &groups {
+            if count == 0
+                || count as usize > wave
+                || keys.len() % count as usize != 0
+                || !(keys.contains(&last) || (last == 0 && (count as usize) < wave))
+            {
+                bad += 1;
+            }
+        }
+        let largest = groups.keys().map(|&(n, _)| n).max().unwrap_or(0);
+        eprintln!(
+            "{label}: {} f16 sums read, largest {largest}, {bad} inconsistent",
+            groups.len()
+        );
+        if bad > 0 {
+            failures.push(format!("{label}: largest {largest}, {bad} inconsistent"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("; "));

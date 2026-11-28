@@ -140,4 +140,47 @@ impl Lower<'_> {
             }
         })
     }
+
+    /// [`Lower::wave_reduce`] of `arg`; with masks split by halves (two
+    /// console waves in one host wave), once per half, the other half's
+    /// lanes giving `ident` (a float's bits when `float`), each lane taking
+    /// its own half's result.
+    pub(super) fn wave_reduce_halves(
+        &mut self,
+        op: Op,
+        prefix: Option<bool>,
+        arg: V,
+        float: bool,
+        ident: u32,
+    ) -> Result<V, Why> {
+        let Some(upper) = self.host_half() else {
+            return self.wave_reduce(op, prefix, arg, float);
+        };
+        let c = self.cur;
+        let id = self.s.m.i32(ident);
+        let id = if float { self.as_float(id) } else { id };
+        let lo = self.s.m.select(c, upper, id, arg);
+        let hi = self.s.m.select(c, upper, arg, id);
+        let lo = self.wave_reduce(op, prefix, lo, float)?;
+        let hi = self.wave_reduce(op, prefix, hi, float)?;
+        Ok(self.s.m.select(c, upper, hi, lo))
+    }
+
+    /// Console lane `lane` of this lane's console wave: the dword of a
+    /// ballot holding its bit (bit `lane % 32`), and its host lane.
+    pub(super) fn console_lane(&mut self, ballot: V, lane: u32) -> (V, V) {
+        let c = self.cur;
+        match self.host_half() {
+            Some(upper) => {
+                let (x, y) = (
+                    self.s.m.extract(c, ballot, 0),
+                    self.s.m.extract(c, ballot, 1),
+                );
+                let word = self.s.m.select(c, upper, y, x);
+                let k = self.s.m.i32(lane % 32);
+                (word, self.host_lane(k))
+            }
+            None => (self.s.m.extract(c, ballot, lane / 32), self.s.m.i32(lane)),
+        }
+    }
 }

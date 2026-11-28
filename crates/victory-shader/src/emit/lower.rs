@@ -1163,9 +1163,9 @@ impl<'a> Lower<'a> {
                 (op, src, mask, ident, Some(inclusive))
             }
             Shape::Half(_, src, mask, ident, hi) => {
-                // The high half is a console lane's: compute only.
-                if self.mask_data != MaskData::Console {
-                    return Err("a 16-bit wave reduction outside compute");
+                // The high half is a console lane's: not in mesh programs.
+                if self.mask_data == MaskData::None {
+                    return Err("a 16-bit wave reduction in a mesh shader");
                 }
                 let c = self.cur;
                 let &m = self
@@ -1186,15 +1186,7 @@ impl<'a> Lower<'a> {
                 let f = self
                     .s
                     .op(c, "legacyF16ToF32", Attr::ReadNone, self.s.t.f32, 131, &[h]);
-                let (sum, signed) = (self.s.m.i8(0), self.s.m.i8(0));
-                let r = self.s.op(
-                    c,
-                    "waveActiveOp.f32",
-                    Attr::NoUnwind,
-                    self.s.t.f32,
-                    119,
-                    &[f, sum, signed],
-                );
+                let r = self.wave_reduce_halves(Op::AddF, None, f, true, 0x8000_0000)?;
                 let r = self
                     .s
                     .op(c, "legacyF32ToF16", Attr::ReadNone, self.s.t.i32, 130, &[r]);
@@ -1206,12 +1198,11 @@ impl<'a> Lower<'a> {
                 let b = self
                     .s
                     .op(c, "waveActiveBallot", Attr::NoUnwind, four, 116, &[on]);
-                let word = self.s.m.extract(c, b, hi / 32);
+                let (word, lane) = self.console_lane(b, hi);
                 let (sh, one, z) = (self.s.m.i32(hi % 32), self.s.m.i32(1), self.s.m.i32(0));
                 let bit = self.s.m.bin(c, Bin::LShr, word, sh);
                 let bit = self.s.m.bin(c, Bin::And, bit, one);
                 let there = self.s.m.cmp(c, pred::NE, bit, z);
-                let lane = self.s.m.i32(hi);
                 let at = self.read_lane(x, lane);
                 let top = self.s.m.select(c, there, at, id);
                 let high = self.s.m.i32(0xFFFF_0000);
@@ -1245,19 +1236,7 @@ impl<'a> Lower<'a> {
         self.s.flags |= flags::WAVE_OPS;
         let float = matches!(op, Op::AddF | Op::MinF | Op::MaxF);
         let arg = if float { self.as_float(x) } else { x };
-        let r = match self.host_half() {
-            // Two console waves in one host wave: each half reduces its own.
-            Some(upper) => {
-                let id = self.s.m.i32(ident);
-                let id = if float { self.as_float(id) } else { id };
-                let lo = self.s.m.select(c, upper, id, arg);
-                let hi = self.s.m.select(c, upper, arg, id);
-                let lo = self.wave_reduce(op, prefix, lo, float)?;
-                let hi = self.wave_reduce(op, prefix, hi, float)?;
-                self.s.m.select(c, upper, hi, lo)
-            }
-            None => self.wave_reduce(op, prefix, arg, float)?,
-        };
+        let r = self.wave_reduce_halves(op, prefix, arg, float, ident)?;
         Ok(if float { self.as_int(r) } else { r })
     }
 
