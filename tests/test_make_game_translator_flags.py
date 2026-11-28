@@ -191,7 +191,7 @@ class MainWiringTest(unittest.TestCase):
     """main() parses the fallback flags and hands the same tuple to preflight() and shaders()."""
 
     def run_main(self, *extra_argv, per_vertex=None, barycentric_fallback=None, max_push_constants=None,
-                 mesh_crash=False, integer_dot=True):
+                 mesh_crash=False, integer_dot=True, denorm_ftz_f32=True):
         # An empty --out: main() reads the flags an existing translation was made with, and the default folder
         # is the user's own.
         out = tempfile.TemporaryDirectory()
@@ -207,6 +207,7 @@ class MainWiringTest(unittest.TestCase):
                 mock.patch("make_game.runtime_gpu_max_push_constants", return_value=max_push_constants), \
                 mock.patch("make_game.runtime_gpu_mesh_draws_crash", return_value=mesh_crash), \
                 mock.patch("make_game.runtime_gpu_integer_dot_product", return_value=integer_dot), \
+                mock.patch("make_game.runtime_gpu_denorm_ftz_f32", return_value=denorm_ftz_f32), \
                 mock.patch("make_game.preflight") as preflight, \
                 mock.patch("make_game.shaders") as shaders, \
                 mock.patch("make_game.log"):
@@ -279,6 +280,21 @@ class MainWiringTest(unittest.TestCase):
                           ({}, None), ({"integer_dot_product": 1}, None)):
             with self.subTest(raw=raw), mock.patch("make_game.runtime_gpu_info", return_value=raw):
                 self.assertIs(make_game.runtime_gpu_integer_dot_product(), want)
+
+    def test_no_ftz32_follows_the_device(self):
+        """On by itself where the GPU reports shaderDenormFlushToZeroFloat32 == False (e.g. NVIDIA Vulkan), not where
+        it is True, unknown, or already suppressed by --no-float-controls."""
+        self.assertEqual(self.run_main(denorm_ftz_f32=False), (("--no-ftz32",),) * 2)
+        self.assertEqual(self.run_main(denorm_ftz_f32=True), ((), ()))
+        self.assertEqual(self.run_main(denorm_ftz_f32=None), ((), ()))
+        self.assertEqual(self.run_main("--no-ftz32", denorm_ftz_f32=True), (("--no-ftz32",),) * 2)
+        self.assertEqual(self.run_main("--no-float-controls", denorm_ftz_f32=False), (("--no-float-controls",),) * 2)
+
+    def test_runtime_gpu_denorm_ftz_f32_requires_a_boolean_probe_result(self):
+        for raw, want in (({"denorm_flush_to_zero_f32": True}, True), ({"denorm_flush_to_zero_f32": False}, False),
+                          ({}, None), ({"denorm_flush_to_zero_f32": 1}, None)):
+            with self.subTest(raw=raw), mock.patch("make_game.runtime_gpu_info", return_value=raw):
+                self.assertIs(make_game.runtime_gpu_denorm_ftz_f32(), want)
 
     def test_pc_tail_ubo_follows_the_device(self):
         """On by itself where maxPushConstantsSize is below what the shaders need (144, or 152 with

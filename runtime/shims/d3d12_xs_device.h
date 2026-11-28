@@ -546,4 +546,19 @@ bool parse_xbox_pipeline_blob_input_layout(const void* blob, std::size_t blob_si
 // configured shader library (`LEONIDA_SHADERS`, including `fspx_gfx/index.json`). Returns an empty string on miss.
 std::string lookup_xbox_fspx_program_stage(const void* program_bytes, std::size_t program_size);
 
+// Scopes internal D3D12 child creations owned by DeviceProxy (e.g. list-value Timestamps, UploadArena chunks) so the
+// inner Vulkan device attaches itself rather than the outer DeviceProxy, avoiding a DeviceProxy -> child -> DeviceProxy
+// COM refcount cycle while still keeping the inner device alive for the child's lifetime. Trivially destructible TLS
+// scalar (no C++ TLS destructor callback in gta6rt.exe).
+inline thread_local int t_internal_device_child_depth = 0;
+
+inline bool in_internal_device_child() noexcept { return t_internal_device_child_depth > 0; }
+
+struct InternalDeviceChildGuard {
+    InternalDeviceChildGuard() noexcept { ++t_internal_device_child_depth; }
+    ~InternalDeviceChildGuard() noexcept { --t_internal_device_child_depth; }
+    InternalDeviceChildGuard(const InternalDeviceChildGuard&) = delete;
+    InternalDeviceChildGuard& operator=(const InternalDeviceChildGuard&) = delete;
+};
+
 }  // namespace rt::d3d12_xs

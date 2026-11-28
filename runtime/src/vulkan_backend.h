@@ -3267,6 +3267,8 @@ private:
 
 public:
     ReplayResult execute(std::span<const CommandList* const> lists, const PinFn& pin = {}) {
+        for (const CommandList* list : lists)
+            if (list && !list->closed()) return ReplayResult::list_open;
         const bool skip_before = skip_before_execute_.load(std::memory_order_acquire);
         if (!skip_before) pipeline_wait::note_submission();  // big compute warm-ups are left to their first use while the title submits
         const std::uint64_t vis_seq = skip_before ? 0 : context_.next_visibility_seq();
@@ -3291,6 +3293,8 @@ public:
     // Zero-copy ExecuteCommandLists for immutable closed CommandList snapshots (used by the COM layer so Reset()
     // allocates fresh storage only while a submitted snapshot is still in flight, avoiding deep copies on submission).
     ReplayResult execute(std::span<const std::shared_ptr<const CommandList>> lists, const PinFn& pin = {}) {
+        for (const auto& list : lists)
+            if (list && !list->closed()) return ReplayResult::list_open;
         const bool skip_before = skip_before_execute_.load(std::memory_order_acquire);
         if (!skip_before) pipeline_wait::note_submission();
         const std::uint64_t vis_seq = skip_before ? 0 : context_.next_visibility_seq();
@@ -3514,6 +3518,10 @@ public:
             std::unique_lock state(state_mutex_);
             exec_cv_.wait(state, [this] { return !executing_; });
         }
+        // Wait for any already-satisfied after_held() barrier callbacks (e.g. deferred Presents released by a
+        // Signal on this or another queue) before waiting for the Vulkan queue to drain. Never waits on
+        // unsatisfied barriers.
+        context_.holds().wait_barriers_drained(UINT64_MAX);
         std::lock_guard lock(context_.submit_mutex());
         const SubmitMutex::SubmitTurn turn(context_.submit_mutex(), false);  // a queue operation: the compile gate
         return context_.observe_result(context_.vk.vkQueueWaitIdle(queue_), "vkQueueWaitIdle") == VK_SUCCESS;
@@ -4013,22 +4021,12 @@ private:
         bool has_rt_ds_clear = false;
         for (const auto* list : lists) {
             if (!list) continue;
+            if (!list->closed()) return ReplayResult::list_open;
             const auto& cmds = list->commands();
             total_commands += cmds.size();
-            if (list->closed()) {
-                captures += list->predication_captures();
-                runs_shaders = runs_shaders || list->runs_shaders();
-                has_rt_ds_clear = has_rt_ds_clear || list->has_rt_ds_clear();
-            } else {
-                for (const auto& command : cmds) {
-                    if (std::holds_alternative<ClearRenderTarget>(command) ||
-                        std::holds_alternative<ClearDepthStencil>(command))
-                        has_rt_ds_clear = true;
-                    if (const auto* p = std::get_if<Predication>(&command); p && p->buffer) ++captures;
-                    runs_shaders |= std::holds_alternative<Dispatch>(command) || draw_command(command).state ||
-                                    std::holds_alternative<ExecuteIndirect>(command);
-                }
-            }
+            captures += list->predication_captures();
+            runs_shaders = runs_shaders || list->runs_shaders();
+            has_rt_ds_clear = has_rt_ds_clear || list->has_rt_ds_clear();
         }
         if (!skip_before && context_.before_execute_) {
             std::uint64_t req_seq = visibility_seq ? visibility_seq : context_.current_visibility_seq();

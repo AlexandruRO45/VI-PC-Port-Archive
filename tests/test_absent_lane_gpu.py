@@ -25,11 +25,29 @@ if SEMANTIC not in sys.path:
 
 import check_absent_lane_ub as checker  # noqa: E402
 import support  # noqa: E402
+import vk_subgroup_info  # noqa: E402
 
 SPIRV_AS = shutil.which("spirv-as")
 SPIRV_VAL = shutil.which("spirv-val")
-VK_COMPUTE = os.path.join(ROOT, "runtime", "build", "vk_compute_test")
-VK_PS_SWEEP = os.path.join(ROOT, "runtime", "build", "vk_ps_sweep")
+_EXE = ".exe" if os.name == "nt" else ""
+VK_COMPUTE = os.path.join(ROOT, "runtime", "build", "vk_compute_test" + _EXE)
+VK_PS_SWEEP = os.path.join(ROOT, "runtime", "build", "vk_ps_sweep" + _EXE)
+
+
+def _gpu_supports_ftz32() -> bool:
+    try:
+        return bool(vk_subgroup_info.query().get("denorm_flush_to_zero_f32", True))
+    except Exception:
+        return True
+
+
+def _translate_for_gpu(name, lines, **kwargs):
+    prev_ftz32 = support.rdna2spirv.FTZ32
+    support.rdna2spirv.FTZ32 = _gpu_supports_ftz32()
+    try:
+        return support.translate_lines(name, lines, **kwargs)
+    finally:
+        support.rdna2spirv.FTZ32 = prev_ftz32
 
 FULLSCREEN_VS_SPVASM = """OpCapability Shader
 OpMemoryModel Logical GLSL450
@@ -86,7 +104,7 @@ class PartialWaveGpuTests(unittest.TestCase):
         hdr = bytearray(0x148)
         struct.pack_into("<I", hdr, 0xD4, 1 << 25)            # wave32
         struct.pack_into("<4I", hdr, 0x138, 0x8088, 5, 1, 1)  # 4 user SGPRs, 5 threads (lanes 5..31 absent)
-        spv_text = support.translate_lines("cs_w32_gpu_partial_absent_lane", [
+        spv_text = _translate_for_gpu("cs_w32_gpu_partial_absent_lane", [
             "v_mov_b32_e32 v4, 0x100",
             "v_mov_b32_e32 v5, 0",
             "s_mov_b32 exec_lo, 0",
@@ -152,7 +170,7 @@ class PartialWaveGpuTests(unittest.TestCase):
                 ("ps_w64", ["s_mov_b64 exec, -1"], ["s_mov_b64 exec, 0"], ["s_mov_b64 exec, -1"]),
             ):
                 with self.subTest(stage=tag):
-                    ps_text = support.translate_lines(tag + "_gpu_partial_1x1", exec_init + [
+                    ps_text = _translate_for_gpu(tag + "_gpu_partial_1x1", exec_init + [
                         "v_mov_b32_e32 v4, 0",
                         "v_mov_b32_e32 v5, 0",
                     ] + exec_zero + [

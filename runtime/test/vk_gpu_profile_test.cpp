@@ -357,6 +357,59 @@ int main(int argc, char** argv) {
         std::printf("validation errors: %u\n", d.validation_errors());
         EXPECT(d.validation_errors() == 0);
     }
+
+    // Synthetic unit check: backward consecutive timestamps (observed on some NVIDIA drivers) must clamp to 0
+    // rather than underflowing unsigned 64-bit subtraction to ~2^64, and keep pipelines_ms + other_ms == span_ms.
+    {
+        struct FakeTs {
+            static VkResult VKAPI_CALL create_pool(VkDevice, const VkQueryPoolCreateInfo*, const VkAllocationCallbacks*,
+                                                   VkQueryPool* out) {
+                *out = reinterpret_cast<VkQueryPool>(static_cast<std::uintptr_t>(0x1234));
+                return VK_SUCCESS;
+            }
+            static void VKAPI_CALL destroy_pool(VkDevice, VkQueryPool, const VkAllocationCallbacks*) {}
+            static void VKAPI_CALL reset_pool(VkCommandBuffer, VkQueryPool, std::uint32_t, std::uint32_t) {}
+            static void VKAPI_CALL write_ts(VkCommandBuffer, VkPipelineStageFlagBits, VkQueryPool, std::uint32_t) {}
+            static VkResult VKAPI_CALL get_results(VkDevice, VkQueryPool, std::uint32_t, std::uint32_t count,
+                                                   std::size_t, void* data, VkDeviceSize, VkQueryResultFlags) {
+                // ticks: 1000 -> 995 (backward -5, must clamp to 0) -> 1500 (+505) -> 1490 (backward -10 -> 0) -> 1600 (+110)
+                const std::uint64_t sample[5] = {1000, 995, 1500, 1490, 1600};
+                auto* out = static_cast<std::uint64_t*>(data);
+                for (std::uint32_t i = 0; i < count; ++i) out[i] = i < 5 ? sample[i] : sample[4];
+                return VK_SUCCESS;
+            }
+            static PFN_vkVoidFunction VKAPI_CALL proc(VkDevice, const char* name) {
+                if (!std::strcmp(name, "vkCreateQueryPool")) return reinterpret_cast<PFN_vkVoidFunction>(&create_pool);
+                if (!std::strcmp(name, "vkDestroyQueryPool")) return reinterpret_cast<PFN_vkVoidFunction>(&destroy_pool);
+                if (!std::strcmp(name, "vkCmdResetQueryPool")) return reinterpret_cast<PFN_vkVoidFunction>(&reset_pool);
+                if (!std::strcmp(name, "vkCmdWriteTimestamp")) return reinterpret_cast<PFN_vkVoidFunction>(&write_ts);
+                if (!std::strcmp(name, "vkGetQueryPoolResults")) return reinterpret_cast<PFN_vkVoidFunction>(&get_results);
+                return nullptr;
+            }
+        };
+        gpu_profile::Profiler synthetic;
+        const VkDevice fake_dev = reinterpret_cast<VkDevice>(static_cast<std::uintptr_t>(0x1));
+        const VkCommandBuffer fake_cb = reinterpret_cast<VkCommandBuffer>(static_cast<std::uintptr_t>(0x2));
+        EXPECT(synthetic.configure(fake_dev, &FakeTs::proc));
+        gpu_profile::NameMap fake_names;
+        auto rec = synthetic.begin(fake_cb, 0, 1000.0 /* 1 us per tick */, 64, 4, &fake_names);
+        EXPECT(rec != nullptr);
+        rec->before(fake_cb, gpu_profile::Kind::compute, kHeavy);   // stamp 1 (other: 1000 -> 995 => 0)
+        rec->between(fake_cb);                                       // stamp 2 (kHeavy: 995 -> 1500 => 505 us)
+        rec->before(fake_cb, gpu_profile::Kind::compute, kLight);   // stamp 3 (other: 1500 -> 1490 => 0)
+        rec->finish(fake_cb);                                        // stamp 4 (kLight: 1490 -> 1600 => 110 us)
+        synthetic.resolve(*rec);
+        const auto s = synthetic.snapshot();
+        const auto& sq = s.queues[0];
+        EXPECT(sq.submissions == 1 && sq.unread == 0 && sq.stamps == 5);
+        EXPECT(sq.span_ms >= 0.614 && sq.span_ms <= 0.616);          // 505 + 110 = 615 us = 0.615 ms
+        EXPECT(sq.other_ms >= 0.0 && sq.other_ms <= 1e-6);           // backward deltas clamped to 0
+        EXPECT(sq.pipelines_ms >= 0.614 && sq.pipelines_ms <= 0.616);
+        EXPECT(sq.pipelines_ms + sq.other_ms <= sq.span_ms * 1.0001 + 1e-6);
+        EXPECT(sq.pipelines_ms + sq.other_ms >= sq.span_ms * 0.9999 - 1e-6);
+        std::printf("backward-timestamp clamp unit check: OK (span %.3f ms)\n", sq.span_ms);
+    }
+
     std::printf("vk_gpu_profile_test: OK\n");
     return 0;
 }

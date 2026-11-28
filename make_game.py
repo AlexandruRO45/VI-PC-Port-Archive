@@ -2036,6 +2036,13 @@ def runtime_gpu_integer_dot_product():
     return v if isinstance(v, bool) else None
 
 
+def runtime_gpu_denorm_ftz_f32():
+    """shaderDenormFlushToZeroFloat32 as tools/vk_subgroup_info.py answers for the GPU the runtime would use (False on
+    drivers such as NVIDIA Vulkan that do not advertise DenormFlushToZero 32), or None when it can't be told."""
+    v = runtime_gpu_info().get("denorm_flush_to_zero_f32")
+    return v if isinstance(v, bool) else None
+
+
 def runtime_gpu_barycentric_fallback():
     """Whether the selected Vulkan GPU's driver has a known BaryCoordKHR bug (Mesa ANV, AMD Windows on gfx90c), or None
     when it can't be told."""
@@ -3349,6 +3356,14 @@ def main() -> int:
             a.integer_dot_fallback = True
         elif integer_dot is None:
             a.integer_dot_fallback = keep_recorded_fallback("--integer-dot-fallback", work)
+    if "shaders" in stages and not a.no_ftz32 and not a.no_float_controls:
+        ftz32 = runtime_gpu_denorm_ftz_f32()
+        if ftz32 is False:
+            log("shaders: the GPU the runtime would use reports shaderDenormFlushToZeroFloat32 = false: "
+                "translating with --no-ftz32")
+            a.no_ftz32 = True
+        elif ftz32 is None:
+            a.no_ftz32 = keep_recorded_fallback("--no-ftz32", work)
     fallbacks = fallback_flags(a) if "shaders" in stages else ()
     overlap = True
     use_tui = leonida_tui.tui_eligible(a.no_tui)

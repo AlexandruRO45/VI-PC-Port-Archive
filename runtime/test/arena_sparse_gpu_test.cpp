@@ -9,6 +9,7 @@
 #define VK_NO_PROTOTYPES
 #include "../src/arena_backing.h"
 #include "../src/arena_blocks.h"
+#include "vk_device_pick.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -92,15 +93,20 @@ int test() {
 #define LOAD(name) name = reinterpret_cast<PFN_##name>(get_instance(run.instance, #name));
     FUNCTIONS(LOAD)
 #undef LOAD
-    std::uint32_t count = 1;
-    VkPhysicalDevice physical = VK_NULL_HANDLE;
-    vkEnumeratePhysicalDevices(run.instance, &count, &physical);  // the first: as the loader orders them
-    if (!physical) {
+    std::uint32_t count = 0;
+    vkEnumeratePhysicalDevices(run.instance, &count, nullptr);
+    std::vector<VkPhysicalDevice> devices(count);
+    if (count) vkEnumeratePhysicalDevices(run.instance, &count, devices.data());
+    std::vector<VkPhysicalDeviceProperties> all_props(devices.size());
+    for (std::size_t i = 0; i < devices.size(); ++i) vkGetPhysicalDeviceProperties(devices[i], &all_props[i]);
+    const std::size_t picked = leonida::vk_test::pick_device(all_props);
+    if (picked == devices.size()) {
+        leonida::vk_test::report_no_device();
         std::puts("SKIP: no Vulkan device");
         return 77;
     }
-    VkPhysicalDeviceProperties properties{};
-    vkGetPhysicalDeviceProperties(physical, &properties);
+    VkPhysicalDevice physical = devices[picked];
+    VkPhysicalDeviceProperties properties = all_props[picked];
     VkPhysicalDeviceVulkan12Features v12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &v12};
     vkGetPhysicalDeviceFeatures2(physical, &features);
@@ -181,7 +187,11 @@ int test() {
         return UINT32_MAX;
     };
     const std::uint32_t type = pick_type(requirements.memoryTypeBits);
-    EXPECT(type != UINT32_MAX);
+    if (type == UINT32_MAX) {
+        vkDestroyBuffer(device, arena, nullptr);
+        std::puts("SKIP: sparse buffers have no host-visible coherent memory type on this device (the arena stays one allocation)");
+        return 77;
+    }
 
     std::uint64_t memory_objects = 0;
     leonida::ArenaBackingHooks hooks;

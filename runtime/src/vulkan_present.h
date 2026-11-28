@@ -388,6 +388,7 @@ public:
     // the wait), so the queue behind never-released work is bounded. A queued Present reports its tear as false
     // (last_present_tore()): the frame pacer's default sync.
     static constexpr std::size_t max_deferred_presents = 8;
+    static constexpr std::size_t frames_in_flight = 4;
 
     VkResult submit(const ResourceBinding* binding, ResourceId source, bool vsync, const PresentRect* source_rect,
                     bool srgb, bool tear = false, const PresentPlanes* planes = nullptr) {
@@ -1833,7 +1834,7 @@ private:
     VkExtent2D extent_{};
     std::vector<VkImage> images_;
     std::vector<VkSemaphore> ready_;  // per swapchain image: blit done, present may start
-    std::array<Frame, 4> frames_{};
+    std::array<Frame, frames_in_flight> frames_{};
     VkCommandPool pool_ = VK_NULL_HANDLE;
     std::uint64_t frame_index_ = 0;
     std::atomic<std::uint64_t> presented_{0};

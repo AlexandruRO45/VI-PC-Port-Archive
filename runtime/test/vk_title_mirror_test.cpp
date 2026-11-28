@@ -14,6 +14,7 @@
 #include "../src/arena_backing.h"
 #include "../src/title_mirror.h"
 #include "../src/title_mirror_space.h"
+#include "vk_device_pick.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -109,12 +110,19 @@ int test() {
             vkDestroyInstance(instance, nullptr);
         }
     } run{instance};
-    std::uint32_t count = 1;
-    VkPhysicalDevice physical = VK_NULL_HANDLE;
-    vkEnumeratePhysicalDevices(instance, &count, &physical);
-    if (!physical) return std::puts("SKIP: no Vulkan device"), 77;
-    VkPhysicalDeviceProperties properties{};
-    vkGetPhysicalDeviceProperties(physical, &properties);
+    std::uint32_t count = 0;
+    vkEnumeratePhysicalDevices(instance, &count, nullptr);
+    std::vector<VkPhysicalDevice> devices(count);
+    if (count) vkEnumeratePhysicalDevices(instance, &count, devices.data());
+    std::vector<VkPhysicalDeviceProperties> all_props(devices.size());
+    for (std::size_t i = 0; i < devices.size(); ++i) vkGetPhysicalDeviceProperties(devices[i], &all_props[i]);
+    const std::size_t picked = leonida::vk_test::pick_device(all_props);
+    if (picked == devices.size()) {
+        leonida::vk_test::report_no_device();
+        return std::puts("SKIP: no Vulkan device"), 77;
+    }
+    VkPhysicalDevice physical = devices[picked];
+    VkPhysicalDeviceProperties properties = all_props[picked];
     VkPhysicalDeviceVulkan12Features v12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &v12};
     vkGetPhysicalDeviceFeatures2(physical, &features);
@@ -188,6 +196,15 @@ int test() {
     const std::uint64_t heap_base = address_of(heap);
     VkMemoryRequirements sparse_requirements{};
     vkGetBufferMemoryRequirements(device, heap, &sparse_requirements);
+    {
+        const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        bool has_host_coherent = false;
+        for (std::uint32_t t = 0; t < memory.memoryTypeCount; ++t)
+            if ((sparse_requirements.memoryTypeBits >> t & 1) && (memory.memoryTypes[t].propertyFlags & want) == want)
+                has_host_coherent = true;
+        if (!has_host_coherent)
+            return std::puts("SKIP: sparse buffers have no host-visible coherent memory type on this device (page mirror off)"), 77;
+    }
     std::fprintf(stderr, "heap_base 0x%llx\n", static_cast<unsigned long long>(heap_base));
 
     VkSemaphoreTypeCreateInfo timeline_type{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};

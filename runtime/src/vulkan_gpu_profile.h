@@ -255,13 +255,19 @@ public:
                                    sizeof(std::uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS;
         double other_ns = 0, span_ns = 0;
         if (read) {
+            // Clamp backward timestamp deltas (observed on some drivers such as NVIDIA when consecutive
+            // BOTTOM_OF_PIPE timestamps invert by a few ticks): unsigned subtraction would otherwise wrap to ~2^64.
+            const std::uint64_t half_range = r.mask_ >> 1;
+            std::uint64_t span_ticks = 0;
             for (std::uint32_t k = 1; k < r.used_; ++k) {
-                const std::uint64_t d = (ticks[k] - ticks[k - 1]) & r.mask_;
+                const std::uint64_t raw = (ticks[k] - ticks[k - 1]) & r.mask_;
+                const std::uint64_t d = raw > half_range ? 0 : raw;
+                span_ticks += d;
                 const std::int32_t owner = r.owners_[k - 1];
                 if (owner < 0) other_ns += double(d) * r.period_;
                 else r.runs_[std::size_t(owner)].ticks += d;
             }
-            span_ns = double((ticks[r.used_ - 1] - ticks[0]) & r.mask_) * r.period_;
+            span_ns = double(span_ticks) * r.period_;
         }
         std::lock_guard lock(mutex_);
         QueueTotals& q = queues_[r.queue_];

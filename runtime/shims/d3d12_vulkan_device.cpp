@@ -4611,8 +4611,20 @@ struct DeviceState {
         has_title_write_back.store(true, std::memory_order_release);
     }
 
-    static std::vector<std::pair<const DeviceState*, std::uint64_t>>& write_back_exec_stack() {
-        static thread_local std::vector<std::pair<const DeviceState*, std::uint64_t>> stack;
+    struct WriteBackExecEntry {
+        const DeviceState* dev;
+        std::uint64_t id;
+    };
+    struct WriteBackExecStack {
+        static constexpr std::size_t kCap = 16;
+        WriteBackExecEntry entries[kCap];
+        std::size_t count;
+    };
+    static_assert(std::is_trivially_destructible_v<WriteBackExecStack>,
+                  "write_back_exec_stack must stay trivially destructible (no TLS callback in gta6rt.exe)");
+
+    static WriteBackExecStack& write_back_exec_stack() {
+        static thread_local WriteBackExecStack stack{};
         return stack;
     }
 
@@ -4641,16 +4653,18 @@ struct DeviceState {
             std::lock_guard lock(title_write_back_mutex);
             id = passive_write_back.begin_execute();
         }
-        write_back_exec_stack().emplace_back(this, id);
+        auto& stack = write_back_exec_stack();
+        if (stack.count < WriteBackExecStack::kCap) stack.entries[stack.count++] = {this, id};
     }
 
     void end_execute_write_back() {
         auto& stack = write_back_exec_stack();
         std::uint64_t id = 0;
-        for (std::size_t i = stack.size(); i > 0; --i) {
-            if (stack[i - 1].first == this) {
-                id = stack[i - 1].second;
-                stack.erase(stack.begin() + static_cast<std::ptrdiff_t>(i - 1));
+        for (std::size_t i = stack.count; i > 0; --i) {
+            if (stack.entries[i - 1].dev == this) {
+                id = stack.entries[i - 1].id;
+                for (std::size_t j = i; j < stack.count; ++j) stack.entries[j - 1] = stack.entries[j];
+                --stack.count;
                 break;
             }
         }
@@ -4668,9 +4682,9 @@ struct DeviceState {
         if (!has_passive_title_write_back.load(std::memory_order_acquire)) return;
         std::uint64_t exec_id = 0;
         const auto& stack = write_back_exec_stack();
-        for (std::size_t i = stack.size(); i > 0; --i) {
-            if (stack[i - 1].first == this) {
-                exec_id = stack[i - 1].second;
+        for (std::size_t i = stack.count; i > 0; --i) {
+            if (stack.entries[i - 1].dev == this) {
+                exec_id = stack.entries[i - 1].id;
                 break;
             }
         }
@@ -5904,6 +5918,90 @@ struct DeviceState {
         return result;
     }
 
+    // Per-page cache used while page_mirror.mutex is continuously held across filter_heap_page /
+    // filter_heap_page_pieces / apply_in_place_changes / filter_heap_pages_batch_locked. Deduplicates repeated V#
+    // (base, span) classifications within the same page fill so repeated descriptors avoid redundant lookups while
+    // preserving exact ConsoleHeapSlotRecords state. Stored in DeviceState::page_mirror (not thread_local, so
+    // gta6rt.exe emits zero C++ TLS destructor callbacks).
+    struct FilterPageCache {
+        enum class Outcome : std::uint8_t { empty = 0, mirrored, backed, waiting, defer };
+        struct Entry {
+            std::uint64_t base = 0;
+            std::uint64_t span = 0;
+            std::uint64_t target = 0;
+            ConsoleHeap* mirror_range_heap = nullptr;
+            std::uint32_t gen = 0;
+            Outcome outcome = Outcome::empty;
+        };
+        static constexpr std::size_t kSize = 1024;
+        std::array<Entry, kSize> entries{};
+        std::uint32_t gen = 0;
+        bool signed_vsharp = false;
+        bool has_mirror = false;
+        bool has_geometry = false;
+        std::uint64_t arena_size = 0;
+
+        void reset() noexcept {
+            if (++gen == 0) {
+                entries = {};
+                gen = 1;
+            }
+        }
+        static std::size_t bucket(std::uint64_t base, std::uint64_t span) noexcept {
+            const std::uint64_t h = (base >> 4) ^ (span * 0x9e3779b97f4a7c15ull);
+            return static_cast<std::size_t>((h ^ (h >> 17) ^ (h >> 31)) & (kSize - 1));
+        }
+        Entry* find(std::uint64_t base, std::uint64_t span) noexcept {
+            Entry& e = entries[bucket(base, span)];
+            return (e.gen == gen && e.outcome != Outcome::empty && e.base == base && e.span == span) ? &e : nullptr;
+        }
+        void put(std::uint64_t base, std::uint64_t span, Outcome outcome, std::uint64_t target = 0,
+                 ConsoleHeap* mr_heap = nullptr) noexcept {
+            entries[bucket(base, span)] = {base, span, target, mr_heap, gen, outcome};
+        }
+    };
+
+    struct FilterClearOp {
+        std::uint32_t slot = 0;
+        std::uint8_t halves = 0;  // bit 0: half 0, bit 1: half 1
+    };
+    struct FilterPageWork {
+        ConsoleHeap* heap = nullptr;
+        std::uint8_t* out_buf = nullptr;
+        bool persistent_buf = false;
+        bool flushed = false;
+        std::array<std::uint64_t, 32> written_slots{};
+        std::size_t written_count = 0;
+        std::size_t changed = 0;
+        std::uint64_t changed_class[4] = {};
+        std::uint64_t vsharp_halves = 0;
+        std::uint64_t vsharps_as_written = 0;
+        std::uint64_t vsharps_rejected = 0;
+        std::uint64_t resolved = 0;
+        std::vector<FilterClearOp> clear_ops;
+        std::vector<std::uint32_t> defer_slots;
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> mirror_ranges;
+        std::vector<std::uint16_t> phase_b_full;
+        void reset() noexcept {
+            heap = nullptr;
+            out_buf = nullptr;
+            persistent_buf = false;
+            flushed = false;
+            written_slots = {};
+            written_count = 0;
+            changed = 0;
+            changed_class[0] = changed_class[1] = changed_class[2] = changed_class[3] = 0;
+            vsharp_halves = 0;
+            vsharps_as_written = 0;
+            vsharps_rejected = 0;
+            resolved = 0;
+            clear_ops.clear();
+            defer_slots.clear();
+            mirror_ranges.clear();
+            phase_b_full.clear();
+        }
+    };
+
     // The page mirror (src/title_mirror.h): the title's GPU-readable pages at heap_base + their title address, so a V#
     // or a pointer the title wrote into its own memory reads them unchanged. Made once the sparse arena exists
     // (create_page_mirror), fed by xmem (src/title_frames.h, Feed), brought up to date before every submission
@@ -6041,6 +6139,15 @@ struct DeviceState {
         // Reusable 64 KiB scratch buffer for filter_heap_page (under `mutex`; falls back to heap only if reentrant).
         std::array<std::uint8_t, leonida::TitleMirror::kPage> filter_scratch{};
         bool filter_scratch_in_use = false;
+        // Reusable filter caches & scratch buffers (under `mutex`; member-owned rather than thread_local so
+        // gta6rt.exe has no C++ TLS destructor callbacks).
+        std::unique_ptr<FilterPageCache> filter_page_cache;
+        bool filter_page_cache_in_use = false;
+        std::unique_ptr<std::uint8_t[]> out_scratch;
+        bool out_scratch_in_use = false;
+        std::vector<FilterPageWork> batch_page_work;
+        std::vector<std::uint8_t> batch_out_bufs;
+        bool batch_work_in_use = false;
     } page_mirror;
 
     static void page_mirror_feed(void* context, std::uintptr_t page, std::uint8_t* frame, const std::shared_ptr<void>& keep) {
@@ -7205,6 +7312,13 @@ struct DeviceState {
         }
         page_mirror.mirror.reset();
         page_mirror.tracking.reset();
+        page_mirror.filter_page_cache.reset();
+        page_mirror.filter_page_cache_in_use = false;
+        page_mirror.out_scratch.reset();
+        page_mirror.out_scratch_in_use = false;
+        page_mirror.batch_page_work.clear();
+        page_mirror.batch_out_bufs.clear();
+        page_mirror.batch_work_in_use = false;
         destroy_readback_locked();
         for (VkBuffer chunk : page_mirror.chunks) context->vk.vkDestroyBuffer(info.device, chunk, nullptr);
         page_mirror.chunks.clear();
@@ -8231,74 +8345,19 @@ struct DeviceState {
     // - a V# the mirror does not hold resolved as before, a T# bound - is finish_in_place's, in the heap's refresh
     // (console_heap_mutex held), outside the mirror's lock, its result written into the home under it.
 
-    // Per-page stack-local cache used while page_mirror.mutex is continuously held across filter_heap_page /
-    // filter_heap_page_pieces / apply_in_place_changes. Deduplicates repeated V# (base, span) classifications within
-    // the same page fill so repeated descriptors avoid redundant backing_mutex / title_va_aliases / TitleMirror lookups
-    // while preserving 100% exact ConsoleHeapSlotRecords state (every cached resolved/waiting/deferred slot still
-    // updates heap.records / heap.deferred, so concurrent SlotChanges refilter all of them in apply_in_place_changes).
-    struct FilterPageCache {
-        enum class Outcome : std::uint8_t { empty = 0, mirrored, backed, waiting, defer };
-        struct Entry {
-            std::uint64_t base = 0;
-            std::uint64_t span = 0;
-            std::uint64_t target = 0;
-            ConsoleHeap* mirror_range_heap = nullptr;
-            std::uint32_t gen = 0;
-            Outcome outcome = Outcome::empty;
-        };
-        static constexpr std::size_t kSize = 1024;
-        std::array<Entry, kSize> entries{};
-        std::uint32_t gen = 0;
-        bool signed_vsharp = false;
-        bool has_mirror = false;
-        bool has_geometry = false;
-        std::uint64_t arena_size = 0;
-
-        void reset() noexcept {
-            if (++gen == 0) {
-                entries = {};
-                gen = 1;
-            }
-        }
-        static std::size_t bucket(std::uint64_t base, std::uint64_t span) noexcept {
-            const std::uint64_t h = (base >> 4) ^ (span * 0x9e3779b97f4a7c15ull);
-            return static_cast<std::size_t>((h ^ (h >> 17) ^ (h >> 31)) & (kSize - 1));
-        }
-        Entry* find(std::uint64_t base, std::uint64_t span) noexcept {
-            Entry& e = entries[bucket(base, span)];
-            return (e.gen == gen && e.outcome != Outcome::empty && e.base == base && e.span == span) ? &e : nullptr;
-        }
-        void put(std::uint64_t base, std::uint64_t span, Outcome outcome, std::uint64_t target = 0,
-                 ConsoleHeap* mr_heap = nullptr) noexcept {
-            entries[bucket(base, span)] = {base, span, target, mr_heap, gen, outcome};
-        }
-    };
-
-    // Acquires the hoisted thread-local FilterPageCache for this DeviceState under page_mirror.mutex. A re-entrant
-    // fill triggered by page_mirror_resolve_locked() -> map() reuses the live batch cache without resetting it.
+    // Acquires the hoisted FilterPageCache for this DeviceState under page_mirror.mutex. A re-entrant fill triggered
+    // by page_mirror_resolve_locked() -> map() reuses the live batch cache without resetting it.
     struct FilterCacheScope {
         FilterPageCache* cache = nullptr;
-        std::unique_ptr<FilterPageCache> fallback;
-        bool owns_active = false;
-        const DeviceState** owner_slot = nullptr;
+        bool* in_use = nullptr;
 
         explicit FilterCacheScope(DeviceState& dev) {
-            thread_local std::unique_ptr<FilterPageCache> tls_cache;
-            thread_local const DeviceState* tls_owner = nullptr;
-            if (!tls_cache) tls_cache = std::make_unique<FilterPageCache>();
-            if (tls_owner == &dev) {
-                cache = tls_cache.get();
-                return;
-            }
-            if (tls_owner == nullptr) {
-                tls_owner = &dev;
-                owner_slot = &tls_owner;
-                owns_active = true;
-                cache = tls_cache.get();
-            } else {
-                fallback = std::make_unique<FilterPageCache>();
-                cache = fallback.get();
-            }
+            if (!dev.page_mirror.filter_page_cache)
+                dev.page_mirror.filter_page_cache = std::make_unique<FilterPageCache>();
+            cache = dev.page_mirror.filter_page_cache.get();
+            if (dev.page_mirror.filter_page_cache_in_use) return;
+            dev.page_mirror.filter_page_cache_in_use = true;
+            in_use = &dev.page_mirror.filter_page_cache_in_use;
             cache->reset();
             cache->signed_vsharp = signed_vsharp_offsets();
             cache->has_mirror = dev.page_mirror.mirror != nullptr;
@@ -8307,7 +8366,7 @@ struct DeviceState {
             if (cache->has_mirror) dev.sync_mirror_space_locked();
         }
         ~FilterCacheScope() {
-            if (owns_active && owner_slot) *owner_slot = nullptr;
+            if (in_use) *in_use = false;
         }
         FilterCacheScope(const FilterCacheScope&) = delete;
         FilterCacheScope& operator=(const FilterCacheScope&) = delete;
@@ -8396,20 +8455,20 @@ struct DeviceState {
         return true;
     }
 
-    // Reusable cached 64 KiB host scratch buffer for single-page filter writes (avoids scattered 32B WC BAR writes and
-    // avoids putting a 64 KiB array on a Windows/Wine thread stack). Falls back to heap allocation on re-entry.
+    // Reusable cached 64 KiB host scratch buffer for single-page filter writes under page_mirror.mutex (avoids
+    // scattered 32B WC BAR writes and avoids putting a 64 KiB array on a Windows/Wine thread stack). Falls back to
+    // heap allocation on re-entry.
     struct OutScratchGuard {
         std::uint8_t* ptr = nullptr;
         std::unique_ptr<std::uint8_t[]> overflow;
         bool* in_use = nullptr;
-        OutScratchGuard() {
-            thread_local std::unique_ptr<std::uint8_t[]> tls_buf;
-            thread_local bool tls_in_use = false;
-            if (!tls_in_use) {
-                if (!tls_buf) tls_buf.reset(new std::uint8_t[leonida::TitleMirror::kPage]);
-                tls_in_use = true;
-                in_use = &tls_in_use;
-                ptr = tls_buf.get();
+        explicit OutScratchGuard(DeviceState& dev) {
+            if (!dev.page_mirror.out_scratch_in_use) {
+                if (!dev.page_mirror.out_scratch)
+                    dev.page_mirror.out_scratch.reset(new std::uint8_t[leonida::TitleMirror::kPage]);
+                dev.page_mirror.out_scratch_in_use = true;
+                in_use = &dev.page_mirror.out_scratch_in_use;
+                ptr = dev.page_mirror.out_scratch.get();
             } else {
                 overflow.reset(new std::uint8_t[leonida::TitleMirror::kPage]);
                 ptr = overflow.get();
@@ -8606,7 +8665,7 @@ struct DeviceState {
         heap.pending_changes.clear();
         if (!heap.touched_scratch.empty()) {
             FilterCacheScope cache_scope(*this);
-            OutScratchGuard out_guard;
+            OutScratchGuard out_guard(*this);
             std::array<std::uint64_t, 32> written_slots{};
             std::size_t written_count = 0;
             constexpr std::uint64_t kPageMask = ~(leonida::TitleMirror::kPage - 1);
@@ -8703,7 +8762,7 @@ struct DeviceState {
         const std::uint64_t heap_bytes = heap->bytes;
         std::uint8_t* const heap_prev = heap->previous;
         const bool use_scratch_flush = bytes <= leonida::TitleMirror::kPage;
-        OutScratchGuard out_guard;
+        OutScratchGuard out_guard(*this);
         std::array<std::uint64_t, 32> written_slots{};
         std::size_t written_count = 0;
         for (std::size_t at = 0; at + kDescriptorSize <= bytes; at += kDescriptorSize) {
@@ -8768,7 +8827,7 @@ struct DeviceState {
         const std::uint64_t heap_base_va = heap->console_va;
         const std::uint64_t heap_bytes = heap->bytes;
         std::uint8_t* const heap_prev = heap->previous;
-        OutScratchGuard out_guard;
+        OutScratchGuard out_guard(*this);
         std::array<std::uint64_t, 32> written_slots{};
         std::size_t written_count = 0;
         for (std::size_t word = 0; word < 4; ++word) {
@@ -8846,53 +8905,14 @@ struct DeviceState {
         }
         const auto batch_start = std::chrono::steady_clock::now();
 
-        struct ClearOp {
-            std::uint32_t slot = 0;
-            std::uint8_t halves = 0;  // bit 0: half 0, bit 1: half 1
-        };
-        struct PageWork {
-            ConsoleHeap* heap = nullptr;
-            std::uint8_t* out_buf = nullptr;
-            bool persistent_buf = false;
-            bool flushed = false;
-            std::array<std::uint64_t, 32> written_slots{};
-            std::size_t written_count = 0;
-            std::size_t changed = 0;
-            std::uint64_t changed_class[4] = {};
-            std::uint64_t vsharp_halves = 0;
-            std::uint64_t vsharps_as_written = 0;
-            std::uint64_t vsharps_rejected = 0;
-            std::uint64_t resolved = 0;
-            std::vector<ClearOp> clear_ops;
-            std::vector<std::uint32_t> defer_slots;
-            std::vector<std::pair<std::uint64_t, std::uint64_t>> mirror_ranges;
-            std::vector<std::uint16_t> phase_b_full;
-            void reset() noexcept {
-                heap = nullptr;
-                out_buf = nullptr;
-                persistent_buf = false;
-                flushed = false;
-                written_slots = {};
-                written_count = 0;
-                changed = 0;
-                changed_class[0] = changed_class[1] = changed_class[2] = changed_class[3] = 0;
-                vsharp_halves = 0;
-                vsharps_as_written = 0;
-                vsharps_rejected = 0;
-                resolved = 0;
-                clear_ops.clear();
-                defer_slots.clear();
-                mirror_ranges.clear();
-                phase_b_full.clear();
-            }
-        };
+        using ClearOp = FilterClearOp;
+        using PageWork = FilterPageWork;
 
-        // Pre-Phase A (sequential under page_mirror.mutex): reuse thread-local PageWork storage (keeping inner vector
-        // capacities warm across batches; falls back to stack vector on re-entry), resolve heaps and confirm disjoint
-        // page VAs.
-        thread_local std::vector<PageWork> tls_page_work;
-        thread_local bool tls_page_work_in_use = false;
+        // Pre-Phase A (sequential under page_mirror.mutex): reuse DeviceState::page_mirror PageWork & scratch storage
+        // (keeping inner vector capacities warm across batches; falls back to stack vectors on re-entry), resolve
+        // heaps and confirm disjoint page VAs.
         std::vector<PageWork> fallback_page_work;
+        std::vector<std::uint8_t> fallback_batch_bufs;
         struct PageWorkGuard {
             bool* in_use = nullptr;
             ~PageWorkGuard() {
@@ -8900,10 +8920,12 @@ struct DeviceState {
             }
         } work_guard;
         std::vector<PageWork>* work_ptr = &fallback_page_work;
-        if (!tls_page_work_in_use) {
-            tls_page_work_in_use = true;
-            work_guard.in_use = &tls_page_work_in_use;
-            work_ptr = &tls_page_work;
+        std::vector<std::uint8_t>* bufs_ptr = &fallback_batch_bufs;
+        if (!page_mirror.batch_work_in_use) {
+            page_mirror.batch_work_in_use = true;
+            work_guard.in_use = &page_mirror.batch_work_in_use;
+            work_ptr = &page_mirror.batch_page_work;
+            bufs_ptr = &page_mirror.batch_out_bufs;
         }
         std::vector<PageWork>& work = *work_ptr;
         if (work.size() < count) work.resize(count);
@@ -8929,11 +8951,11 @@ struct DeviceState {
 
         // Reusable per-page host scratch buffers (up to kMaxBufferedPages = 4 MiB) so Phase A + Phase B merge into one
         // coalesced WC BAR VRAM write burst per page.
-        thread_local std::vector<std::uint8_t> tls_batch_bufs;
+        std::vector<std::uint8_t>& batch_bufs = *bufs_ptr;
         const std::size_t buffered_pages = (std::min)(count, kMaxBufferedPages);
-        if (tls_batch_bufs.size() < buffered_pages * kPage) tls_batch_bufs.resize(buffered_pages * kPage);
+        if (batch_bufs.size() < buffered_pages * kPage) batch_bufs.resize(buffered_pages * kPage);
         for (std::size_t p = 0; p < buffered_pages; ++p) {
-            work[p].out_buf = tls_batch_bufs.data() + p * kPage;
+            work[p].out_buf = batch_bufs.data() + p * kPage;
             work[p].persistent_buf = true;
         }
 
@@ -9162,7 +9184,7 @@ struct DeviceState {
 
         // Phase B (sequential on calling thread under page_mirror.mutex, in exact page order).
         using Records = leonida::ConsoleHeapSlotRecords;
-        OutScratchGuard overflow_phase_b_guard;
+        OutScratchGuard overflow_phase_b_guard(*this);
         for (std::size_t p = 0; p < count; ++p) {
             const auto& job = jobs[p];
             PageWork& pw = work[p];
@@ -9562,7 +9584,7 @@ struct DeviceState {
         }
         std::unique_lock lock(page_mirror.mutex, std::defer_lock);
         leonida::submit_phases::lock_timed(lock);
-        OutScratchGuard out_guard;
+        OutScratchGuard out_guard(*this);
         std::array<std::uint64_t, 32> written_slots{};
         std::size_t written_count = 0;
         constexpr std::uint64_t kPageMask = ~(leonida::TitleMirror::kPage - 1);
@@ -21990,10 +22012,10 @@ public:
                                  "shaders again to bind the arena's memory as it is used)\n",
                          bases.zero_extended, bases.total());
         const leonida::ArenaLimits sparse_limits{state_.info.max_buffer_size, 0};
-        const bool sparse =
+        bool sparse =
             sparse_capable && signed_vsharp_offsets() &&
             leonida::decide_arena_size(set ? text : nullptr, sparse_limits).bytes <= state_.info.sparse_address_space;
-        const leonida::ArenaLimits limits =
+        leonida::ArenaLimits limits =
             sparse ? sparse_limits
                    : leonida::ArenaLimits{state_.info.max_buffer_size, state_.info.max_memory_allocation_size};
         leonida::ArenaSize size = leonida::decide_arena_size(set ? text : nullptr, limits);
@@ -22027,6 +22049,36 @@ public:
             return true;
         };
         if (!create_buffer()) return false;
+        // The arena must stay host-visible and coherent (CPU writes/reads of V#s, descriptor tables, uploads and
+        // arena fallbacks). Drivers such as NVIDIA Vulkan restrict sparse buffers to DEVICE_LOCAL-only memory types:
+        // when the sparse buffer's memoryTypeBits excludes every HOST_VISIBLE | HOST_COHERENT type, fall back to a
+        // single non-sparse allocation rather than failing the first sparse block bind.
+        if (sparse) {
+            bool has_host_coherent = false;
+            for (std::uint32_t t = 0; t < state_.memory.memoryTypeCount; ++t) {
+                if ((requirements.memoryTypeBits >> t & 1u) &&
+                    (state_.memory.memoryTypes[t].propertyFlags & leonida::kArenaRequiredMemory) ==
+                        leonida::kArenaRequiredMemory) {
+                    has_host_coherent = true;
+                    break;
+                }
+            }
+            if (!has_host_coherent) {
+                std::fprintf(stderr,
+                             "[rt] d3d12: GPU address arena: one allocation, not sparse: sparse buffers on this "
+                             "device expose no host-visible coherent memory type (memoryTypeBits=0x%x)\n",
+                             requirements.memoryTypeBits);
+                vk.vkDestroyBuffer(state_.info.device, arena.buffer, nullptr);
+                arena.buffer = VK_NULL_HANDLE;
+                sparse = false;
+                state_.arena_sparse_capable = false;
+                limits = leonida::ArenaLimits{state_.info.max_buffer_size, state_.info.max_memory_allocation_size};
+                size = leonida::decide_arena_size(set ? text : nullptr, limits);
+                info.flags = 0;
+                info.size = size.bytes;
+                if (!create_buffer()) return false;
+            }
+        }
         // The allocation is requirements.size, which alignment can make larger than the buffer: past
         // maxMemoryAllocationSize, make the buffer smaller by that much once.
         if (limits.max_allocation_size && requirements.size > limits.max_allocation_size) {
@@ -22289,6 +22341,32 @@ public:
         raw_images_.clear();
         geometry_refresher_.reset();  // its refresh uses state_.geometry
         title_filler_.reset();        // its fills use the title-texture registry
+        {
+            // Release device-owned slot-70 textures (still live or waiting in retired_title_textures_) before
+            // vkDeviceWaitIdle + drain_deleted_resources so all Vulkan images/views/memory are destroyed cleanly.
+            std::vector<Resource*> owned_release;
+            {
+                std::lock_guard lock(state_.title_texture_mutex);
+                for (auto& [when, r] : retired_title_textures_)
+                    if (r) owned_release.push_back(r);
+                retired_title_textures_.clear();
+                retired_backing_ = 0;
+                retired_earliest_ns_.store(0, std::memory_order_release);
+                for (auto it = state_.title_textures.begin(); it != state_.title_textures.end();) {
+                    if (it->second && it->second->owned) {
+                        if (it->second->resource) {
+                            owned_release.push_back(it->second->resource);
+                            it->second->resource = nullptr;
+                        }
+                        it = state_.title_textures.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+            }
+            for (Resource* r : owned_release) r->Release();
+            state_.drain_titles_gone();
+        }
         // Background pipeline work first, before anything it uses goes. Every PSO is gone (each held this device),
         // but a PSO released while its build ran is deleted on the worker after that build; the device's startup
         // cache checkpoint may also be queued or running. cancel() drops what is queued and waits for both. The last
@@ -24155,6 +24233,10 @@ private:
             r->Release();
             return refuse_title_view(why, d, address), nullptr;
         }
+        // Owned internally by this Device (in state_.title_textures / retired_title_textures_, never handed out as a
+        // public COM child): detach its device self-reference so Device -> owned TitleTexture -> Device cannot form a
+        // COM refcount cycle that prevents ~Device() from running. ~Device() releases all owned/retired entries.
+        if (IUnknown* self_ref = r->detach_device()) self_ref->Release();
         r->place_at_title_address(reinterpret_cast<void*>(static_cast<std::uintptr_t>(address)));
         entry->address = address;
         entry->desc = words;
@@ -24461,12 +24543,11 @@ private:
     // hashes 100% bit-for-bit identical to TitleMirror::range_sum() regardless of SIMD implementation (scalar, SSE2,
     // or AVX2) in shadow_keep::sum_of().
     static bool hash_title_piece_guarded(std::uintptr_t from, std::uint64_t bytes, bool write_combined,
-                                         std::uint64_t& out) {
+                                         std::vector<std::uint8_t>& scratch, std::uint64_t& out) {
         if (!bytes) {
             out = 0;
             return true;
         }
-        static thread_local std::vector<std::uint8_t> scratch;
         if (scratch.size() < bytes) scratch.resize(std::size_t(bytes));
         if (!copy_guarded(scratch.data(), reinterpret_cast<const std::uint8_t*>(from), std::size_t(bytes),
                           write_combined))
@@ -24512,8 +24593,9 @@ private:
             }
             if (t.pieces.unchanged(job.written, [&](std::uintptr_t from, std::uint64_t bytes) {
                     std::uint64_t h = 0;
-                    return hash_title_piece_guarded(from, bytes, job.write_combined, h) ? std::optional<std::uint64_t>(h)
-                                                                                        : std::nullopt;
+                    return hash_title_piece_guarded(from, bytes, job.write_combined, job.tiled, h)
+                               ? std::optional<std::uint64_t>(h)
+                               : std::nullopt;
                 })) {
                 job.copied = job.unchanged = true;
                 return;
@@ -28198,7 +28280,9 @@ public:
     }
 
 private:
-    IUnknown* identity() { return outer_ ? outer_ : static_cast<ID3D12Device*>(this); }
+    IUnknown* identity() {
+        return (outer_ && !rt::d3d12_xs::in_internal_device_child()) ? outer_ : static_cast<ID3D12Device*>(this);
+    }
 
     static constexpr D3D12_RESOURCE_ALLOCATION_INFO kInvalidAllocation{UINT64_MAX,
                                                                        D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT};

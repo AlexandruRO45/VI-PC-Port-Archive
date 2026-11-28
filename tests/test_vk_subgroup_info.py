@@ -71,6 +71,7 @@ class FakeDevice:
         vk_info.VK_SHADER_STAGE_COMPUTE_BIT | vk_info.VK_SHADER_STAGE_MESH_BIT_EXT
     )
     fragment_shader_barycentric: bool = True
+    denorm_flush_to_zero_f32: bool = True
     max_push_constants_size: int = 256
     driver_id: int = 1      # VK_DRIVER_ID_AMD_PROPRIETARY
     vendor_id: int = 0
@@ -214,6 +215,10 @@ class FakeVulkan:
                 sg.requiredSubgroupSizeStages = dev.required_subgroup_size_stages
             elif stype == vk_info.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES:
                 ctypes.c_uint32.from_address(node_addr + 16).value = dev.driver_id
+            elif stype == vk_info.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES:
+                ctypes.c_uint32.from_address(node_addr + vk_info.FLOAT_CONTROLS_DENORM_FTZ_F32).value = (
+                    1 if dev.denorm_flush_to_zero_f32 else 0
+                )
         if not found_subgroup:
             raise AssertionError("SubgroupProperties missing from vkGetPhysicalDeviceProperties2 pNext chain")
         if not found_sg:
@@ -828,6 +833,7 @@ class QueryTest(unittest.TestCase):
                     "barycentric_fallback": False,
                     "max_push_constants_size": 256,
                     "integer_dot_product": True,
+                    "denorm_flush_to_zero_f32": True,
                     "vendor_id": 0,
                     "device_id": 0,
                     "driver_id": 1,
@@ -1068,6 +1074,12 @@ class QueryTest(unittest.TestCase):
 
         res_bad_utf8, _ = self._run_query(FakeDevice(name=b"GPU-\xff-Test\x00"))
         self.assertEqual(res_bad_utf8["device"], "GPU-\ufffd-Test")
+
+    def test_denorm_flush_to_zero_f32_property(self):
+        res_true, _ = self._run_query(FakeDevice(denorm_flush_to_zero_f32=True))
+        self.assertTrue(res_true["denorm_flush_to_zero_f32"])
+        res_false, _ = self._run_query(FakeDevice(denorm_flush_to_zero_f32=False))
+        self.assertFalse(res_false["denorm_flush_to_zero_f32"])
 
     def test_query_integrates_with_load_vulkan_cdll(self):
         vk = FakeVulkan(devices=(FakeDevice(name="Via CDLL"),))
