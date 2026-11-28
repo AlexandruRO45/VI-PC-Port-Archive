@@ -835,3 +835,90 @@ fn intersections_on_nodes_in_title_memory_equal_the_reference() {
     run_cases(false, 4, true);
     run_cases(true, 4, true);
 }
+
+#[test]
+fn invalid_and_non_box_nodes_skip_title_memory_loads() {
+    let _one = super::valu_tests::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    for wide in [false, true] {
+        let shader = build(wide, true);
+        let mut data = vec![0u32; LANES * 16];
+        for n in 0..LANES {
+            let r = &mut data[16 * n..16 * n + 12];
+            if n % 2 == 0 {
+                r[0] = INVALID;
+                r[11] = 0xDEAD_BEEF;
+            } else {
+                r[0] = 0x7FFF_FFE0 | 6;
+                r[11] = 0x0000_0042;
+            }
+            r[1] = 1.0f32.to_bits();
+            r[5] = 1.0f32.to_bits();
+            r[8] = 1.0f32.to_bits();
+        }
+        let mut ud = vec![0u32; shader.user_data_dwords().max(1) as usize];
+        for u in &shader.user_data {
+            ud[u.index as usize] = match (u.root, u.slot) {
+                (RootType::Table, 1) => 0,
+                (RootType::Constants, 0) => (TITLE >> (32 * u.dword)) as u32,
+                _ => panic!("{u:?}"),
+            };
+        }
+        let mut ran = 0;
+        for (label, warp) in [("hardware", false), ("warp", true)] {
+            let Ok(host) = Host::new(warp) else {
+                continue;
+            };
+            let (root, pso) = host
+                .compute_pipeline(&shader)
+                .unwrap_or_else(|e| panic!("{label}: compute_pipeline failed: {e}"));
+            let out = host
+                .dispatch(
+                    &root,
+                    &pso,
+                    &Dispatch {
+                        roots: vec![
+                            (0, Root::Constants(ud.clone())),
+                            (
+                                1,
+                                Root::View {
+                                    srv: true,
+                                    data: page_table(1, 3),
+                                },
+                            ),
+                            (2, Root::Uav(2 * 4096 / 32)),
+                        ],
+                        views: &[
+                            View::RawUav((LANES * 4) as u32),
+                            View::Memory(&data),
+                            View::Pair,
+                            View::NullPair,
+                            View::Pair,
+                        ],
+                        samplers: &[],
+                        groups: [1, 1, 1],
+                    },
+                )
+                .unwrap_or_else(|e| panic!("{label}: dispatch failed: {e}"));
+            for n in 0..LANES {
+                assert_eq!(
+                    &out[0][4 * n..4 * n + 4],
+                    &[INVALID; 4],
+                    "{label}: wide={wide} lane {n}"
+                );
+            }
+            assert!(
+                out[2].iter().all(|&w| w == 0),
+                "{label}: wide={wide} invalid/non-box nodes touched title memory: {:?}",
+                out[2]
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, w)| **w != 0)
+                    .collect::<Vec<_>>()
+            );
+            ran += 1;
+        }
+        assert!(ran > 0, "neither hardware nor WARP SM 6.6 device available");
+    }
+}

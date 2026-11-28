@@ -190,38 +190,60 @@ impl Lower<'_> {
 
     /// The four result dwords of `ray` against the node `node` points to.
     fn bvh_lanes(&mut self, nodes: &Nodes, node: V, ray: &Ray) -> Result<[V; 4], Why> {
-        let w = self.node_dwords(nodes, 0, 16)?;
         let c = self.cur;
         let seven = self.s.m.i32(7);
         let ty = self.s.m.bin(c, Bin::And, node, seven);
-        // The rest of a box32 node, read only for one.
+        let six = self.s.m.i32(6);
+        let is_valid = self.s.m.cmp(c, pred::IULT, ty, six);
+        let none = self.s.m.i32(INVALID);
+
+        // Lanes with `ty >= 6` (including `INVALID = 0xffffffff`) perform no
+        // node loads (avoiding false title-memory misses) and no intersection.
+        let outer = self.begin_guarded(Some(is_valid));
+        let w0 = match self.node_dwords(nodes, 0, 16) {
+            Ok(w) => w,
+            Err(why) => {
+                self.end_guarded(outer, &[]);
+                return Err(why);
+            }
+        };
+        let c = self.cur;
+        let four = self.s.m.i32(4);
+        let is_tri = self.s.m.cmp(c, pred::IULT, ty, four);
+
+        // Triangle node (ty 0..=3): skip box tail load and AABB math.
+        let tri_guard = self.begin_guarded(Some(is_tri));
+        let tri = self.bvh_triangle(&w0, ty, ray);
+        let tri = self.end_guarded(tri_guard, &tri.map(|x| (x, none)));
+
+        // Box node (ty 4 = box16, ty 5 = box32): skip when all lanes are triangles.
+        let c = self.cur;
+        let is_box = self.s.m.cmp(c, pred::IUGE, ty, four);
+        let box_guard = self.begin_guarded(Some(is_box));
+        let c = self.cur;
         let five = self.s.m.i32(5);
         let is32 = self.s.m.cmp(c, pred::EQ, ty, five);
-        let at = self.begin_guarded(Some(is32));
+        let tail_guard = self.begin_guarded(Some(is32));
         let tail = match self.node_dwords(nodes, 16, 12) {
             Ok(t) => t,
             Err(why) => {
-                self.end_guarded(at, &[]);
+                self.end_guarded(tail_guard, &[]);
+                self.end_guarded(box_guard, &[]);
+                self.end_guarded(outer, &[]);
                 return Err(why);
             }
         };
         let zero = self.s.m.i32(0);
         let pairs: Vec<(V, V)> = tail.iter().map(|&t| (t, zero)).collect();
-        let tail = self.end_guarded(at, &pairs);
-        let w: Vec<V> = w.into_iter().chain(tail).collect();
+        let tail = self.end_guarded(tail_guard, &pairs);
+        let w: Vec<V> = w0.into_iter().chain(tail).collect();
         let boxes = self.bvh_box(&w, ty, ray);
-        let tri = self.bvh_triangle(&w, ty, ray);
+        let boxes = self.end_guarded(box_guard, &boxes.map(|x| (x, none)));
+
         let c = self.cur;
-        let four = self.s.m.i32(4);
-        let six = self.s.m.i32(6);
-        let is_tri = self.s.m.cmp(c, pred::IULT, ty, four);
-        let t6 = self.s.m.bin(c, Bin::And, ty, six);
-        let is_box = self.s.m.cmp(c, pred::EQ, t6, four);
-        let none = self.s.m.i32(INVALID);
-        Ok(std::array::from_fn(|k| {
-            let x = self.s.m.select(c, is_box, boxes[k], none);
-            self.s.m.select(c, is_tri, tri[k], x)
-        }))
+        let res: [V; 4] = std::array::from_fn(|k| self.s.m.select(c, is_tri, tri[k], boxes[k]));
+        let res = self.end_guarded(outer, &res.map(|x| (x, none)));
+        Ok(std::array::from_fn(|k| res[k]))
     }
 
     /// `n` dwords of the node from dword `from`.
