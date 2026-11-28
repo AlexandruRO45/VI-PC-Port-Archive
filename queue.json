@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-28T23:51:40Z",
+  "generated_at": "2026-11-28T23:52:12Z",
   "counts": {
     "total_open_scanned": 402,
     "gate_passing_candidates": 81,
@@ -310,7 +310,7 @@
       "author": "ChalanaGimhanaX",
       "base": "main",
       "head_sha": "ba93ea4418e3b8440fc563ad3b270e4f328cd166",
-      "updated_at": "2026-11-28T23:51:09Z",
+      "updated_at": "2026-11-28T23:51:20Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
