@@ -27,6 +27,16 @@ fn report_uses_launch_settings_without_exposing_configured_paths() {
         assert!(!String::from_utf8_lossy(&out.stderr).contains("private-report-fixture"));
         let report: toml::Table = toml::from_str(&stdout).unwrap();
         assert_eq!(report["schema_version"].as_integer(), Some(1));
+        if let Some(gpu) = report.get("gpu").and_then(|section| section.as_table()) {
+            for segment in ["local", "nonlocal"] {
+                let budget = gpu.get(&format!("{segment}_budget_bytes"));
+                let usage = gpu.get(&format!("{segment}_process_usage_bytes"));
+                assert_eq!(budget.is_some(), usage.is_some());
+                for bytes in [budget, usage].into_iter().flatten() {
+                    assert!(bytes.as_integer().is_some_and(|n| n >= 0));
+                }
+            }
+        }
         let settings = report["settings"].as_table().unwrap();
         assert_eq!(settings["console"].as_str(), Some(console));
         assert_eq!(settings["fidelityfx_dir_configured"].as_bool(), Some(true));

@@ -14,6 +14,8 @@ struct Report {
     target_arch: &'static str,
     available_parallelism: Option<usize>,
     #[cfg(target_arch = "x86_64")]
+    cpu_model: Option<String>,
+    #[cfg(target_arch = "x86_64")]
     avx2: bool,
     settings: Settings,
     #[cfg(windows)]
@@ -44,10 +46,13 @@ struct Memory {
 struct Gpu {
     name: String,
     software: bool,
+    dxgi_umd_version: Option<String>,
     dedicated_video_bytes: usize,
     shared_system_bytes: usize,
     local_budget_bytes: Option<u64>,
+    local_process_usage_bytes: Option<u64>,
     nonlocal_budget_bytes: Option<u64>,
+    nonlocal_process_usage_bytes: Option<u64>,
     uma: Option<bool>,
     wave_lane_range: Option<[u32; 2]>,
 }
@@ -64,6 +69,8 @@ pub(super) fn run(console: Console) -> Result<()> {
         available_parallelism: std::thread::available_parallelism()
             .ok()
             .map(|n| n.get()),
+        #[cfg(target_arch = "x86_64")]
+        cpu_model: cpu_model(),
         #[cfg(target_arch = "x86_64")]
         avx2: std::arch::is_x86_feature_detected!("avx2"),
         settings: Settings {
@@ -84,6 +91,29 @@ pub(super) fn run(console: Console) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_arch = "x86_64")]
+fn cpu_model() -> Option<String> {
+    // SAFETY: CPUID is available on x86-64. Rust 1.88 requires an unsafe
+    // call, while the pinned toolchain declares this intrinsic safe.
+    #[allow(unused_unsafe)]
+    let cpuid = |leaf| unsafe { std::arch::x86_64::__cpuid(leaf) };
+
+    // These three optional leaves hold the 48-byte processor brand string.
+    if cpuid(0x8000_0000).eax < 0x8000_0004 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(48);
+    for leaf in 0x8000_0002..=0x8000_0004 {
+        let r = cpuid(leaf);
+        for word in [r.eax, r.ebx, r.ecx, r.edx] {
+            bytes.extend(word.to_le_bytes());
+        }
+    }
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    let model = std::str::from_utf8(&bytes[..end]).ok()?.trim();
+    (!model.is_empty()).then(|| model.to_owned())
+}
+
 #[cfg(windows)]
 fn memory() -> Option<Memory> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -97,6 +127,22 @@ fn memory() -> Option<Memory> {
         physical_available_bytes: status.ullAvailPhys,
         process_commit_available_bytes: status.ullAvailPageFile,
     })
+}
+
+/// A Windows file version consists of four unsigned 16-bit fields.
+#[cfg(windows)]
+fn umd_version(packed: i64) -> Option<String> {
+    let words = packed as u64;
+    if words == 0 {
+        return None;
+    }
+    Some(format!(
+        "{}.{}.{}.{}",
+        (words >> 48) as u16,
+        (words >> 32) as u16,
+        (words >> 16) as u16,
+        words as u16
+    ))
 }
 
 #[cfg(windows)]
@@ -121,8 +167,12 @@ fn gpu() -> Option<Gpu> {
         .split(|&c| c == 0)
         .next()
         .unwrap_or_default();
+    // SAFETY: DXGI accepts IDXGIDevice's IID to query this adapter's UMD version.
+    let dxgi_umd_version = unsafe { adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }
+        .ok()
+        .and_then(umd_version);
     let budget_adapter = adapter.cast::<IDXGIAdapter3>().ok();
-    let budget = |segment| {
+    let segment_info = |segment| {
         let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
         // SAFETY: the query fills this output structure for node zero.
         unsafe {
@@ -131,8 +181,10 @@ fn gpu() -> Option<Gpu> {
                 .QueryVideoMemoryInfo(0, segment, &mut info)
         }
         .ok()?;
-        Some(info.Budget)
+        Some(info)
     };
+    let local = segment_info(DXGI_MEMORY_SEGMENT_GROUP_LOCAL);
+    let nonlocal = segment_info(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL);
     let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE::default();
     let mut wave = D3D12_FEATURE_DATA_D3D12_OPTIONS1::default();
     // SAFETY: each query takes the matching initialized structure and byte size.
@@ -157,12 +209,30 @@ fn gpu() -> Option<Gpu> {
     Some(Gpu {
         name: String::from_utf16_lossy(name),
         software: desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0,
+        dxgi_umd_version,
         dedicated_video_bytes: desc.DedicatedVideoMemory,
         shared_system_bytes: desc.SharedSystemMemory,
-        local_budget_bytes: budget(DXGI_MEMORY_SEGMENT_GROUP_LOCAL),
-        nonlocal_budget_bytes: budget(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL),
+        local_budget_bytes: local.map(|m| m.Budget),
+        local_process_usage_bytes: local.map(|m| m.CurrentUsage),
+        nonlocal_budget_bytes: nonlocal.map(|m| m.Budget),
+        nonlocal_process_usage_bytes: nonlocal.map(|m| m.CurrentUsage),
         uma: arch_known.then_some(arch.UMA.as_bool()),
         wave_lane_range: (wave_known && wave.WaveOps.as_bool())
             .then_some([wave.WaveLaneCountMin, wave.WaveLaneCountMax]),
     })
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::umd_version;
+
+    #[test]
+    fn version_preserves_all_four_unsigned_words_and_omits_unknown() {
+        assert_eq!(
+            umd_version(0x0020_0000_0010_084c).as_deref(),
+            Some("32.0.16.2124")
+        );
+        assert_eq!(umd_version(-1).as_deref(), Some("65535.65535.65535.65535"));
+        assert_eq!(umd_version(0), None);
+    }
 }

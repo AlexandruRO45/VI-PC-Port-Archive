@@ -160,8 +160,10 @@ victory config --report [--console series-x|series-s]
 
 `config --report` prints a path-free TOML snapshot for a proposed run, without
 loading a title. On Windows it queries the adapter that `run` would select,
-its current DXGI budgets and system RAM. Missing fields are unavailable or
-unset. The window cap limits the window size, and a configured FidelityFX
+system RAM and the reporting process's current DXGI usage and budget for
+each memory segment. The driver version is the four-part Windows user-mode
+driver file version returned by DXGI. Missing fields are unavailable or unset.
+The window cap limits the window size, and a configured FidelityFX
 directory only records that a path was supplied. The actual render and output
 sizes, active upscaler and frame rate require a running title. For comparisons
 include the build's Git revision alongside the reported package version.
