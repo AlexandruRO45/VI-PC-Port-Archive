@@ -19,7 +19,8 @@ use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_X24_TYPELESS_G8_UINT, DXGI_FORMAT_X32_TYPELESS_G8X24_UINT,
+    DXGI_FORMAT, DXGI_FORMAT_R24_UNORM_X8_TYPELESS, DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS,
+    DXGI_FORMAT_X24_TYPELESS_G8_UINT, DXGI_FORMAT_X32_TYPELESS_G8X24_UINT,
 };
 use windows::core::Interface;
 
@@ -35,6 +36,35 @@ fn is_depth_srv(desc: &[u32; 10]) -> bool {
     desc[1] == D3D12_SRV_DIMENSION_TEXTURE2D.0 as u32
         && desc[6] == 0
         && !matches!(format, DXGI_FORMAT_X32_TYPELESS_G8X24_UINT | DXGI_FORMAT_X24_TYPELESS_G8_UINT)
+}
+
+/// Whether `depth` reads the depth plane of the texture whose stencil plane
+/// `stencil` reads (the same texture, mips and array slices; plane 0 in the
+/// format that matches the stencil's). After TaynanGT's 292adb5a8 in
+/// Fayberr/Victory-United ("Use the matching depth plane for the diffuse
+/// ambient resolve"), GPL-3.0.
+fn is_depth_companion(stencil: &View, depth: &View) -> bool {
+    let (View::Shader(a, Some(s)), View::Shader(b, Some(d))) = (stencil, depth) else {
+        return false;
+    };
+    if a != b || *a == 0 {
+        return false;
+    }
+    let format = |v: &[u32; 10]| DXGI_FORMAT(crate::resource::pc_format(v[0]) as i32);
+    let expected = match format(s) {
+        DXGI_FORMAT_X32_TYPELESS_G8X24_UINT => DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS,
+        DXGI_FORMAT_X24_TYPELESS_G8_UINT => DXGI_FORMAT_R24_UNORM_X8_TYPELESS,
+        _ => return false,
+    };
+    let texture_2d = D3D12_SRV_DIMENSION_TEXTURE2D.0 as u32;
+    s[1] == texture_2d
+        && d[1] == texture_2d
+        && s[6] == 1
+        && d[6] == 0
+        && format(d) == expected
+        && d[2] == D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING
+        && s[4..6] == d[4..6]
+        && s[7] == d[7]
 }
 
 /// Shader interface metadata shared by every pipeline variant and draw.
@@ -4243,7 +4273,9 @@ impl State {
         else {
             return false;
         };
-        let entry = |kind: ResourceType, (slot, offset): (u8, u32)| {
+        // The view the program reads at a place of a table, a texture the
+        // title placed in memory as the resource made for it.
+        let view_at = |kind: ResourceType, (slot, offset): (u8, u32)| {
             t.used.iter().find(|u| {
                 u.kind == kind && u.root == RootType::Table && (u.slot, u.table_offset_dwords) == (slot, offset)
             })?;
@@ -4251,7 +4283,10 @@ impl State {
                 return None;
             };
             let view = crate::descriptor::view(table + u64::from(offset) * 4)?;
-            let view = crate::descriptor::host::placed_texture(&view).unwrap_or(view);
+            Some(crate::descriptor::host::placed_texture(&view).unwrap_or(view))
+        };
+        let entry = |kind: ResourceType, (slot, offset): (u8, u32)| {
+            let view = view_at(kind, (slot, offset))?;
             let resource = match (kind, view) {
                 (ResourceType::Srv, View::Shader(r, desc)) if desc.as_ref().is_none_or(is_depth_srv) => r,
                 (ResourceType::Uav, View::Unordered(r, ..)) => r,
@@ -4295,7 +4330,32 @@ impl State {
                         tracing::info!("the indirect light's stand-in reads depth at table offset 688 (LEONIDA_AMBIENT_TRUE_DEPTH=1)")
                     });
                 }
-                let Some((seen, depth)) = other.or_else(|| entry(ResourceType::Srv, DEPTH)) else {
+                // Where the view at [`DEPTH`] is the stencil plane (every
+                // resolve of these runs: the stand-in never ran, and rooms lit
+                // by bounced light stayed black), the depth plane of the same
+                // texture the same dispatch reads elsewhere.
+                let companion = || {
+                    let stencil = view_at(ResourceType::Srv, DEPTH)?;
+                    let found = t
+                        .used
+                        .iter()
+                        .filter(|u| u.kind == ResourceType::Srv && u.root == RootType::Table)
+                        .map(|u| (u.slot, u.table_offset_dwords))
+                        .filter(|at| *at != DEPTH)
+                        .find(|at| view_at(ResourceType::Srv, *at).is_some_and(|d| is_depth_companion(&stencil, &d)));
+                    let Some(at) = found else {
+                        let View::Shader(_, desc) = &stencil else {
+                            once!(?role, "the resolve's view at the depth's place is no texture view");
+                            return None;
+                        };
+                        once!(?role, desc = ?desc.map(|d| [crate::resource::pc_format(d[0]), d[1], d[6]]),
+                            "the resolve's view at the depth's place is not its depth, and no depth plane of it is read");
+                        return None;
+                    };
+                    once!(?role, slot = at.0, offset = at.1, "the indirect light's stand-in reads the depth plane beside the stencil plane");
+                    entry(ResourceType::Srv, at)
+                };
+                let Some((seen, depth)) = other.or_else(|| entry(ResourceType::Srv, DEPTH)).or_else(companion) else {
                     once!(?role, "no stand-in for the indirect light: missing depth SRV");
                     return false;
                 };
@@ -6012,6 +6072,28 @@ mod batch_tests {
         assert_eq!(spans.runs(), [(50, 400)]);
         spans.add(0, 1000);
         assert_eq!(spans.runs(), [(0, 1000)]);
+    }
+}
+
+#[cfg(test)]
+mod depth_companion_tests {
+    use super::*;
+
+    // Texture2D views: format, dimension, mapping, (unused), first mip, mips, plane, min LOD.
+    fn view(resource: usize, format: u32, plane: u32) -> View {
+        View::Shader(resource, Some([format, 4, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, 0, 0, 1, plane, 0, 0, 0]))
+    }
+
+    #[test]
+    fn the_depth_plane_beside_a_stencil_plane_is_found() {
+        // The console's 120/119 are X24_TYPELESS_G8_UINT/R24_UNORM_X8_TYPELESS (47/46).
+        assert!(is_depth_companion(&view(7, 120, 1), &view(7, 119, 0)));
+        assert!(is_depth_companion(&view(7, 47, 1), &view(7, 46, 0)));
+        // Another texture, the stencil plane again, or another format: not it.
+        assert!(!is_depth_companion(&view(7, 120, 1), &view(8, 119, 0)));
+        assert!(!is_depth_companion(&view(7, 120, 1), &view(7, 120, 1)));
+        assert!(!is_depth_companion(&view(7, 120, 1), &view(7, 41, 0)));
+        assert!(!is_depth_companion(&view(7, 119, 0), &view(7, 119, 0)));
     }
 }
 
