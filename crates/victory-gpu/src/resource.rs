@@ -242,6 +242,17 @@ pub(crate) fn pc_format(format: u32) -> u32 {
     }
 }
 
+/// Whether a host texture of `format` can take a typed unordered view:
+/// typeless family heads take views of the family even where their own
+/// typed format is not listed as supporting them.
+#[cfg(windows)]
+fn host_typed_uav(format: u32) -> bool {
+    // A typeless resource takes typed UAV views of its family even where
+    // the typed format itself would be refused.
+    let typeless = family(format) == format && family(format.saturating_add(1)) == format;
+    typeless || crate::descriptor::host::typed_store(format)
+}
+
 /// The typeless format of a format's family (itself if it has none).
 pub(crate) fn family(format: u32) -> u32 {
     const FAMILIES: [(u32, u32); 22] = [
@@ -1242,6 +1253,13 @@ fn shared_texture(
                 d.flags |= host_desc(&r.desc).map_or(0, |h| h.flags & USES);
             }
         }
+    }
+    // One memory can be written as R32_UINT and viewed as R9G9B9E5 (the
+    // sky's tables): the host refuses a typed UAV in the latter format, so
+    // make that shared texture shader-resource-only. `alias_source` copies
+    // the writes from the writing texture's own host texture.
+    if d.flags & UNORDERED != 0 && !host_typed_uav(d.format) {
+        d.flags &= !UNORDERED;
     }
     // shortcut: title textures of a replaced host texture keep it (placed
     // views move to the new one, `texture_at`); copies (`alias_source`)

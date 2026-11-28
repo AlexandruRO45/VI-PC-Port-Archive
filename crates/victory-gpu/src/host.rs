@@ -4291,6 +4291,10 @@ mod copy_lane {
             std::thread::yield_now();
         }
         lane.stage_zero(&first, 4).unwrap();
-        assert!(lane.flush(&[]).unwrap().is_some(), "the allocator is reusable after its fence");
+        let job = lane.flush(&[]).unwrap().expect("the allocator reuse was submitted");
+        // SAFETY: a fence on the live device, signalled by the flush above.
+        while unsafe { lane.fence().GetCompletedValue() } < job {
+            std::thread::yield_now();
+        }
     }
 }

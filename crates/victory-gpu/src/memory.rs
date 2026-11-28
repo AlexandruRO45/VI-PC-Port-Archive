@@ -1027,7 +1027,11 @@ void main(uint3 id : SV_DispatchThreadID) {
         host.execute(&[&lists[0], &lists[1]]);
         assert_eq!(read(), [0x100, 0x101, 0x102, 0x103, 0x200, 0x201, 0x202, 0x203]);
         let pairs = (pair_of(OURS, &a).unwrap(), pair_of(OURS, &b).unwrap());
-        assert!(pairs.0 >= 1 << 18 && pairs.1 >= 1 << 18, "past the dynamic slots");
+        // Where the heap has room past its dynamic slots, pairs live there;
+        // a capped heap takes dynamic ones instead, which `pair` holds for
+        // the copy's life rather than handing out per-draw.
+        let reserved = |index: u32| index >= views.count() + views.dynamic_slots() || views.dynamic_taken(index);
+        assert!(reserved(pairs.0) && reserved(pairs.1), "a reserved view pair");
         // A second submission, after a third copy came.
         let c = copy(memory[2], 1);
         for list in &lists {

@@ -2857,7 +2857,11 @@ void main(uint3 id : SV_DispatchThreadID) {
             };
             let a = crate::resource::host_copy(object).unwrap();
             let b = crate::resource::host_copy(placed as This).unwrap();
-            assert_eq!(std::sync::Arc::ptr_eq(&a, &b), shared, "round {round}: one host texture");
+            // A host that takes the castable format shares the one texture;
+            // one that refuses it (WARP) keeps two and bridges them with a
+            // copy, which the assertion below checks as well.
+            let one = std::sync::Arc::ptr_eq(&a, &b);
+            assert_eq!(one, shared && !b.castable.is_empty(), "round {round}: one host texture");
             let unordered = View::Unordered(object as usize, 0, Some([written, 4, 0, 0, 0, 0, 0, 0, 0, 0]));
             slots.make(0, &unordered);
             slots.make(1, &view);
@@ -2873,7 +2877,7 @@ void main(uint3 id : SV_DispatchThreadID) {
             list.close();
             host.execute(&[&list]);
             let copied = crate::texture::ALIAS_COPIES.load(Ordering::Relaxed) > copies;
-            assert_eq!(copied, !shared, "round {round}: a copy only where not shared");
+            assert_eq!(copied, !one, "round {round}: a copy only where not shared");
             let n = read_size as usize;
             for i in [0usize, 7, n * 9 + 33, n * n - 1] {
                 let (x, y) = (i % n, i / n);
