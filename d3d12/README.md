@@ -17,7 +17,7 @@ On a Ryzen 5 7600X with a GeForce RTX 4060 Ti 16 GB, the Series X profile render
 frames a second is not reached yet. On RTX 40 and 50 cards, DLSS frame generation is on by default when NVIDIA's
 files are there (`Get-NVIDIA-DLSS.cmd`): it shows twice the frames, held to 28 a second by Reflex
 (`LEONIDA_FG_LIMIT_FPS`) with presents paced evenly (`LEONIDA_PRESENT_SMOOTH`); `-NoFrameGen` turns it off. The
-measurements and what is still wrong in the picture are in the [top-level README](../README.md#project-status).
+measurements and what is still wrong in the picture are in the [top-level README](../README.md#where-it-stands).
 
 ## Leonida's picture fixes
 
