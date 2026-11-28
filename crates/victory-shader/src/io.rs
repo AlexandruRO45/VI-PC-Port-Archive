@@ -31,6 +31,8 @@
 //! bit 7 are per-primitive outputs. One lane sends the output counts
 //! (`s_sendmsg` GS_ALLOC_REQ, m0 = vertices | primitives << 12).
 
+use std::collections::HashSet;
+
 use crate::ShaderError;
 use crate::gfx10::{Fields, Operand};
 use crate::ir::{Inst, Program, Reg, Value};
@@ -502,12 +504,7 @@ impl Halves<'_> {
         j: Option<Value>,
         barycentric: &impl Fn(Option<Value>) -> Option<(Barycentric, u8)>,
     ) -> Result<Pair, &'static str> {
-        let mut first = Vec::new();
-        self.sites(
-            acc.ok_or("an interpolation without its first half")?,
-            &mut Vec::new(),
-            &mut first,
-        )?;
+        let first = self.sites(acc.ok_or("an interpolation without its first half")?)?;
         let mut unless = Vec::new();
         let Some((kind, 1)) = self.joined(j, barycentric, &mut unless) else {
             return Err("an interpolation with computed barycentrics");
@@ -550,12 +547,11 @@ impl Halves<'_> {
         barycentric: &impl Fn(Option<Value>) -> Option<(Barycentric, u8)>,
         other: &mut Vec<Elsewhere>,
     ) -> Option<(Barycentric, u8)> {
-        let (mut found, mut stack, mut seen) = (None, vec![v?], Vec::new());
+        let (mut found, mut stack, mut seen) = (None, vec![v?], HashSet::new());
         while let Some(v) = stack.pop() {
-            if seen.contains(&v) {
+            if !seen.insert(v) {
                 continue;
             }
-            seen.push(v);
             if let Some(k) = barycentric(Some(v)) {
                 if found.is_some_and(|f| f != k) {
                     return None;
@@ -604,31 +600,33 @@ impl Halves<'_> {
         found
     }
 
-    /// The instructions `v` comes from, through phis (`seen`: phis on the
-    /// way; a loop back to one adds nothing).
-    fn sites(
-        &self,
-        v: Value,
-        seen: &mut Vec<Value>,
-        out: &mut Vec<Site>,
-    ) -> Result<(), &'static str> {
-        if let Some(&site) = self.defs.get(&v) {
-            if !out.contains(&site) {
-                out.push(site);
+    /// The instructions `v` comes from, through phis. Visit each phi once
+    /// and keep the first occurrence of each instruction site. An explicit
+    /// stack avoids overflowing the host stack on deep chains of joins.
+    fn sites(&self, v: Value) -> Result<Vec<Site>, &'static str> {
+        let mut pending = vec![v];
+        let mut seen = HashSet::new();
+        let mut sites = HashSet::new();
+        let mut out = Vec::new();
+        while let Some(v) = pending.pop() {
+            if !seen.insert(v) {
+                continue;
             }
-            return Ok(());
-        }
-        let &(b, i) = self
-            .phis
-            .get(&v)
-            .ok_or("an interpolation without its first half")?;
-        if !seen.contains(&v) {
-            seen.push(v);
-            for &a in &self.p.blocks[b].phis[i].args {
-                self.sites(a, seen, out)?;
+            if let Some(&site) = self.defs.get(&v) {
+                if sites.insert(site) {
+                    out.push(site);
+                }
+            } else {
+                let &(b, i) = self
+                    .phis
+                    .get(&v)
+                    .ok_or("an interpolation without its first half")?;
+                // Reverse the push order to preserve the recursive DFS's
+                // predecessor order, including which invalid value fails first.
+                pending.extend(self.p.blocks[b].phis[i].args.iter().rev().copied());
             }
         }
-        Ok(())
+        Ok(out)
     }
 }
 
@@ -671,6 +669,61 @@ mod tests {
         pack2: false,
         row2: 1,
     };
+
+    #[test]
+    fn interpolation_walk_handles_deep_shared_phi_graphs() {
+        use crate::ir::Phi;
+        use std::collections::HashMap;
+
+        // Abstract SSA dependency graph for Halves, not a machine CFG.
+        // Two definitions share a site; a cycle and repeated incoming
+        // values must not duplicate that site or change traversal order.
+        let n = 20_000;
+        let mut p = program(&[S_ENDPGM]);
+        p.blocks[0].phis = (1..=n)
+            .map(|v| Phi {
+                reg: Reg::V(2),
+                value: Value(v),
+                args: if v == 1 {
+                    vec![Value(0), Value(n), Value(n + 1), Value(n + 2)]
+                } else {
+                    vec![Value(v - 1), Value(v - 1)]
+                },
+            })
+            .collect();
+        p.blocks[0].preds = vec![0; 4];
+        let defs = HashMap::from([
+            (Value(0), (0, 1)),
+            (Value(n + 1), (0, 1)),
+            (Value(n + 2), (0, 2)),
+        ]);
+        let phis: HashMap<_, _> = p.blocks[0]
+            .phis
+            .iter()
+            .enumerate()
+            .map(|(i, phi)| (phi.value, (0, i)))
+            .collect();
+        let halves = Halves {
+            p: &p,
+            defs: &defs,
+            phis: &phis,
+        };
+        assert_eq!(halves.sites(Value(n)), Ok(vec![(0, 1), (0, 2)]));
+        assert_eq!(
+            halves.sites(Value(n + 3)),
+            Err("an interpolation without its first half")
+        );
+
+        let barycentric = |v| (v == Some(Value(0))).then_some((Barycentric::PerspectiveCenter, 0));
+        let mut other = Vec::new();
+        assert_eq!(
+            halves.joined(Some(Value(n)), &barycentric, &mut other),
+            Some((Barycentric::PerspectiveCenter, 0))
+        );
+        // Both incoming definitions not recognized as barycentrics retain
+        // their distinct edge entries, even if the sites alias.
+        assert_eq!(other.len(), 2);
+    }
 
     #[test]
     fn interpolation_pairs_and_color_exports() {
