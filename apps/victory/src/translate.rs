@@ -411,13 +411,7 @@ pub fn warm(paths: Vec<PathBuf>, jobs: Option<usize>, pipelines: bool) -> Result
         }
     }
     let [cached, translated, refused] = counts.map(AtomicUsize::into_inner);
-    let bytes: u64 = walkdir::WalkDir::new(&dir)
-        .into_iter()
-        .filter_map(Result::ok)
-        .filter_map(|e| e.metadata().ok())
-        .filter(|m| m.is_file())
-        .map(|m| m.len())
-        .sum();
+    let bytes = cache_size(&dir);
     println!("cache        {} ({} MB)", dir.display(), bytes >> 20);
     println!(
         "containers   {} in {:.1} s: {cached} already cached, {translated} translated, {refused} refused",
@@ -428,6 +422,29 @@ pub fn warm(paths: Vec<PathBuf>, jobs: Option<usize>, pipelines: bool) -> Result
         crate::prebuild::run(&paths, threads)?;
     }
     Ok(())
+}
+
+/// Totals the cached files. A directory entry already has its metadata on
+/// Windows, so only subdirectories need an owned path.
+fn cache_size(path: &Path) -> u64 {
+    let mut total = 0;
+    let mut directories = vec![path.to_path_buf()];
+    while let Some(directory) = directories.pop() {
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            if metadata.is_dir() {
+                directories.push(entry.path());
+            } else if metadata.is_file() {
+                total += metadata.len();
+            }
+        }
+    }
+    total
 }
 
 /// Shows on stderr how far `workers` are through `file`'s `jobs` (`next`
