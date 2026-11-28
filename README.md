@@ -35,6 +35,8 @@ To warm the shader cache, open `victory-warm.exe` in the installed runtime direc
 
 For a manual build, run `.\Initialize-FormatTables.ps1`, then `cargo build --locked --release -p victory --features diagnostics --bins`. The release binaries are in `target\release`. Place all three together outside the checkout and pass the game executable path to `victory-play.exe`. Custom data and cache directories are documented in the configuration example. [Configuration example](victory.example.toml)
 
+Linux is not supported, but the runtime can be cross-compiled there and started under Proton Experimental. It needs Microsoft's `d3dcompiler_47.dll` and is far from playable. [Linux and Proton notes](docs/linux-proton.md)
+
 ## FSR Quality 4K baseline
 
 Open **DexNom RayTime (FSR Quality 4K)** to use the tested Series X profile. It renders at 2560×1440 and presents at 3840×2160 with ray tracing enabled. FSR 4.1.2 takes the place of the game's TAA upscaler in this profile.
