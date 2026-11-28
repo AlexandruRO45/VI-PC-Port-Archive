@@ -19,7 +19,7 @@ use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{Interface, PCSTR, PCWSTR, s, w};
+use windows::core::{HRESULT, Interface, PCSTR, PCWSTR, s, w};
 
 /// Resource states without the console's own bits (compression hints from
 /// bit 25 up), which the host rejects.
@@ -426,6 +426,27 @@ pub(crate) mod tests {
         let recovered = start + Duration::from_secs(2);
         assert_eq!(retry.attempt(recovered, || Ok::<_, ()>(42)), Some(Ok(42)));
         assert_eq!(retry.attempt(recovered, || Ok::<_, ()>(43)), Some(Ok(43)));
+    }
+
+    #[test]
+    fn present_errors_clear_after_success() {
+        use windows::Win32::Foundation::{E_FAIL, S_FALSE, S_OK};
+
+        let mut last_failure = None;
+        let first = check_present_result(S_OK, &mut last_failure, 1);
+        assert_eq!((first, last_failure), (Some(()), None));
+
+        let failed = check_present_result(E_FAIL, &mut last_failure, 2);
+        assert_eq!((failed, last_failure), (None, Some(E_FAIL)));
+        let repeated = check_present_result(E_FAIL, &mut last_failure, 3);
+        assert_eq!((repeated, last_failure), (None, Some(E_FAIL)));
+        let reset = check_present_result(DXGI_ERROR_DEVICE_RESET, &mut last_failure, 4);
+        assert_eq!((reset, last_failure), (None, Some(DXGI_ERROR_DEVICE_RESET)));
+
+        let recovered = check_present_result(S_FALSE, &mut last_failure, 5);
+        assert_eq!((recovered, last_failure), (Some(()), None));
+        let failed_again = check_present_result(E_FAIL, &mut last_failure, 6);
+        assert_eq!((failed_again, last_failure), (None, Some(E_FAIL)));
     }
 
     use super::*;
@@ -3001,6 +3022,23 @@ impl SwapChainRetry {
     }
 }
 
+/// Returns success only for a successful DXGI submission, and logs the
+/// first frame of each run of identical errors.
+fn check_present_result(
+    result: HRESULT,
+    last_failure: &mut Option<HRESULT>,
+    frame: u64,
+) -> Option<()> {
+    if result.is_ok() {
+        *last_failure = None;
+        return Some(());
+    }
+    if last_failure.replace(result) != Some(result) {
+        tracing::warn!(frame, error = ?result, "DXGI swap-chain Present failed");
+    }
+    None
+}
+
 struct Presenter {
     swap_chain: IDXGISwapChain3,
     width: u32,
@@ -3008,6 +3046,7 @@ struct Presenter {
     format: DXGI_FORMAT,
     copy: HostList,
     hwnd: HWND,
+    last_present_failure: Option<HRESULT>,
     meter: Meter,
     compositor: Option<Compositor>,
 }
@@ -3477,7 +3516,8 @@ impl Host {
                 inspect(&buffer, &footprint);
                 crate::capture::save_read_back(frame, &buffer, &footprint);
             }
-            let _ = p.swap_chain.Present(0, DXGI_PRESENT(0));
+            let result = p.swap_chain.Present(0, DXGI_PRESENT(0));
+            check_present_result(result, &mut p.last_present_failure, frame)?;
             p.meter.frame(p.hwnd);
             #[cfg(feature = "diagnostics")]
             return Some(probe.is_some_and(|b| crate::capture::black(&b)));
@@ -3530,6 +3570,7 @@ impl Host {
                 format,
                 copy,
                 hwnd,
+                last_present_failure: None,
                 meter: Meter::new(),
                 compositor: None,
             })
