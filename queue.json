@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-28T23:20:36Z",
+  "generated_at": "2026-11-28T23:23:44Z",
   "counts": {
     "total_open_scanned": 404,
-    "gate_passing_candidates": 82,
+    "gate_passing_candidates": 144,
     "needing_tests": 62,
     "ready_to_merge": 11,
-    "llm_cached": 1,
-    "llm_calls_this_run": 3
+    "llm_cached": 20,
+    "llm_calls_this_run": 20
   },
   "items": [
     {
@@ -133,6 +133,7 @@
       "updated_at": "2026-11-28T14:40:16Z",
       "goal": false,
       "gpu_targets": [
+        "nvidia",
         "amd"
       ],
       "needs_nvidia": false,
@@ -148,9 +149,12 @@
         "throny"
       ],
       "disagrees": true,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler, tests; AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run gpu_v_fma_f64_stays_fused_beside_the_same_product and confirm v_fma_f64(x,x,-x*x) returns the rounding residual (0x3C70000000200000), not 0. Check that emitted DXIL marks the Fma call precise.",
+      "red_flags": [
+        "PR text is truncated mid-sentence in the SPIR-V evidence, so the NoContraction claim is not fully documented.",
+        "The fix relies on the host driver honoring precise. The test runs on the local GPU, so driver-split behavior on other adapters is unverified"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 247,
@@ -178,9 +182,46 @@
         "throny"
       ],
       "disagrees": true,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler, tests; NVIDIA/AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the recompiler unit tests and suite, focusing on image_sample_b/d/cd/c_o offset tests with a two-mip texture and point mip filter. Check that the texel read matches the mip actually sampled in PS and non-PS paths.",
+      "red_flags": [
+        "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
+        "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
+        "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 349,
+      "title": "Recompiler: pixel comparison samples apply their LOD bias",
+      "url": "https://github.com/xcl-dev/xcl/pull/349",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "7d1c008da9127bde6076023cd3856a92dbb04c40",
+      "updated_at": "2026-11-28T17:48:13Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that positive and negative LOD bias on comparison samples select the coarser and finer mip per pixel, that zero bias and the min-LOD clamp match control, and that uncovered pixels keep the clear value.",
+      "red_flags": [
+        "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
+        "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 1753,
@@ -308,9 +349,12 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the xcl unit tests, including decoded_voice_reports_no_bytes_required_to_the_title. Confirm an XMA voice's pass-start reports 0 bytes and an Opus voice still reports the PCM16 count.",
+      "red_flags": [
+        "The test builds DecodedVoiceState by hand, so the matches!(decoder, VoiceDecoder::Xma) derivation in create_decoded_voice is not exercised.",
+        "The Opus case relies on Arc::try_unwrap(...).ok().unwrap(), which panics if another reference to the state exists; this is fragile."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 1264,
@@ -335,9 +379,12 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle, tests; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the new vfs_find_ansi integration test on Windows and confirm FindFirstFileExA on G:\\data\\* lists the overlay file and excludes the whiteouted original for both info levels. Check that non-VFS paths still pass throug",
+      "red_flags": [
+        "Integration test calls install() on the global process hooks, so it may interfere with other tests in the same binary.",
+        "Test has no visible cfg(windows) gate, and the hook's behavior was verified only under Wine and on one Windows build."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 1119,
@@ -361,9 +408,13 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the xcl loader unit tests, including thread_callbacks_wait_for_a_dll_to_be_initialised. Confirm that a DLL-thread-event callback is not run before initialisation, and that the executable still receives callbacks.",
+      "red_flags": [
+        "Test shares a static CALLS counter that is never reset; ordering or parallel runs of other tests could affect the count",
+        "No test covers the real LoadLibrary race where a thread event overlaps a DLL being mapped",
+        "Test modules use base 0 and entry_rva 0, so DllMain gating is not exercised with a real entry point"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 1350,
@@ -390,9 +441,13 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler, tests; AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Verify that a VS with SV_RenderTargetArrayIndex or SV_ViewportArrayIndex routes primitives to the expected slice and viewport in an instanced pass, and that a VS without these outputs produces unchanged HLSL.",
+      "red_flags": [
+        "DXC-dependent assertions are skipped silently when dxc::location() fails, so the VS/GS compile check may not run in CI.",
+        "Misc-vector bit layout (layer [10:0], viewport [19:16]) is taken from a Mesa code comment and is not validated against hardware in the tests",
+        "System-value IDs 4 and 5 are hardcoded magic numbers in emit.rs and out_struct; no named constants."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 1030,
@@ -416,9 +471,13 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the new avx2_imdct_matches_scalar_for_all_xma_sizes test and confirm AVX2+FMA output matches scalar for N=64..512 within 1e-5. Also confirm the scalar fallback is used when AVX2 or FMA is unavailable.",
+      "red_flags": [
+        "Large unsafe AVX2 block uses raw pointer writes and get_unchecked with no bounds checks in release builds",
+        "Diff truncated before the half=4 and later passes and post-rotation, so their correctness is unverified in the visible portion",
+        "Speedup figures come from a single-machine benchmark and are not reproduced by the test suite"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 1170,
@@ -443,9 +502,12 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle, tests; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the xcl vfs unit tests and the pls_quota test. Confirm `G:\\..\\data\\hello.txt` and `S:\\..\\` resolve inside their mount roots, and that `T:\\..\\..\\escape.bin` stays under the title's temp folder.",
+      "red_flags": [
+        "below_mount splits only on '\\', so '/' segments and '..' in forward-slash console paths are not normalized",
+        "The pls_quota test now checks only the returned total for S:\\..\\, so it would not catch a path that resolves to a different folder with the "
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 1292,
@@ -469,39 +531,12 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
-    },
-    {
-      "number": 349,
-      "title": "Recompiler: pixel comparison samples apply their LOD bias",
-      "url": "https://github.com/xcl-dev/xcl/pull/349",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "7d1c008da9127bde6076023cd3856a92dbb04c40",
-      "updated_at": "2026-11-28T17:48:13Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
+      "testing_hint": "Run the xcl unit tests, including request_url_reads_a_url_of_any_length. On Windows, confirm XNetworkingVerifyServerCertificate succeeds for a request URL of 2048+ characters instead of returning 0x8007007A.",
+      "red_flags": [
+        "The unit test uses a hand-written mock of WinHttpQueryOption, so real WinHTTP behavior for long URLs is not exercised.",
+        "The buffer grows to whatever length WinHTTP reports with no upper bound."
       ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler, tests; NVIDIA/AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 571,
@@ -525,9 +560,13 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the xcl crate unit tests, focusing on clwb_single_step_keeps_code_and_normal_faults_still_patch. Confirm TF-set visits leave the 4/5/6-byte CLWB bytes unchanged, and that TF-clear visits still NOP-patch and restore P",
+      "red_flags": [
+        "Only the 4-, 5- and 6-byte CLWB forms are covered, with no TF-set coverage for other console-only instruction arms in the same handler.",
+        "Overlaps the same handler arm as #321; merge conflicts or a changed patch mechanism could invalidate the TF guard.",
+        "Test allocates and registers mapped modules with hardcoded names and relies on Drop cleanup; check for interference when tests run in parall"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 619,
@@ -551,9 +590,12 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the netoff unit tests, confirming only_loopback_goes_through passes. Check that ::ffff:127.0.0.1 is accepted by connect/sendto while ::ffff:8.8.8.8 still returns WSAENETUNREACH under XCL_NETWORK=0.",
+      "red_flags": [
+        "Mapped-address test covers only 127.0.0.1 and 8.8.8.8; no boundary cases such as 126.255.x.x or 128.0.0.x mapped forms.",
+        "The mapped-form condition is a long single line, which is hard to review against the sockaddr_in6 offsets (addr at byte 8, mapped prefix at "
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2451,
@@ -939,9 +981,12 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the xcl unit tests and confirm fine_timer_requests_the_finest_supported_period passes. Check that fine_timer still logs the requested resolution on Windows without relying on Sleep timing.",
+      "red_flags": [
+        "The removed Sleep(1) test was the only check that the OS timer change takes effect; no runtime verification of the actual resolution change ",
+        "Runtime behavior is covered only through injected closures, so real NtQueryTimerResolution and NtSetTimerResolution results are untested"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 570,
@@ -963,9 +1008,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Verify that UDP and TCP binds to 0.0.0.0:0 and [::]:0 report loopback addresses, that loopback traffic still reaches them, and that loopback binds are unchanged. Confirm no firewall prompt appears.",
+      "red_flags": [
+        "Test description and second-commit tests are truncated mid-code (ends at 'l'), so the IPv6 test body cannot be reviewed.",
+        "Dual-stack sockets bound to '::' are narrowed to '::1', so IPv4 loopback connections are rejected; this is a behavior change beyond the stat",
+        "Any non-loopback bind is silently rewritten to loopback, including binds to the machine's own addresses, which may break titles that expect "
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 926,
@@ -987,9 +1036,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Decode stereo and multichannel Opus streams through the MF path on Windows and confirm output still works. Also check that configure_output errors cleanly when no output type matches the channel count, and that a fifth s",
+      "red_flags": [
+        "No test covers the new channel-count filter or the stream-change cap; both need a live IMFTransform to exercise",
+        "If the MFT offers only mismatched channel counts, configure_output may now fail where it previously succeeded. Confirm that error path is ha",
+        "The cap of 4 stream changes is a new hard failure; legitimate multi-step reconfiguration would now abort playback"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 1083,
@@ -1012,9 +1065,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle, tests; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the new tls_slot_zero integration tests and confirm TLS slot 0/k exchange works with threads starting and exiting concurrently, including a thread killed via TerminateThread not blocking later slot swaps.",
+      "red_flags": [
+        "Suspend/resume of peer threads around raw pointer writes risks deadlock or inconsistent TEB state if a suspended thread holds loader lock",
+        "Diff is truncated; unverified that phase-2 restore handles threads that exited between phases",
+        "Stale MOVED pruning relies on WaitForSingleObject liveness; TID reuse and handle lifetime need verification"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 672,
@@ -1040,9 +1097,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler, tests; NVIDIA/AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run gpu_ldexp_f16_zero_inf_and_large_exponents in both wave32 and wave64. Confirm \u00b10 and \u00b1inf with large |n| return their input value, not NaN, and that the RDNA2 result matches the reporter's run.",
+      "red_flags": [
+        "emit.rs drops the explicit (float) cast on the exponent; confirm ldexp_f's signature accepts the integer type that si() returns.",
+        "The RDNA2/RDNA4 result for #1227 comes from a separate reporter run; it is not verified by this PR's tests.",
+        "The NaN-acceptance check in the test is loose: any quiet or signaling NaN encoding passes for NaN expectations."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 3040,
@@ -1054,11 +1115,10 @@
       "updated_at": "2026-11-28T22:04:17Z",
       "goal": false,
       "gpu_targets": [
-        "nvidia",
-        "amd"
+        "nvidia"
       ],
       "needs_nvidia": true,
-      "needs_amd": true,
+      "needs_amd": false,
       "test_tier": 1,
       "areas": [
         "area:docs-ci",
@@ -1068,9 +1128,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [docs-ci, recompiler; NVIDIA/AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the wave_local unit tests and confirm analyze() returns the expected NoCrossHalf/SingleWave/Reject results for wave64 compute cases. Confirm runtime lowering is unchanged with XCL_WAVE_LOCAL unset.",
+      "red_flags": [
+        "Adapts GPL-3.0-or-later code from several upstream forks; verify license compatibility and attribution in the crate.",
+        "Dense one-line logic in analyze() and partial_blocks() is hard to review; the diff is truncated before solve_masks and check_masks_and_scala",
+        "Depends on lane_masks and CsInterface helpers not shown in this diff; their behavior is unverified here."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2644,
@@ -1599,9 +1663,12 @@
       "head_sha": "fc7336c3f8a6006ed1c7311394df8392b9489ac7",
       "updated_at": "2026-11-28T21:12:57Z",
       "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
       "test_tier": 0,
       "areas": [
         "area:tests"
@@ -1610,9 +1677,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [tests; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the new sparse_queue_waits test on a GPU-capable machine and confirm it passes within the 5 s limit without hanging. Check that the skip paths report cleanly when no GPU or sparse window is available.",
+      "red_flags": [
+        "Test sets process-wide env vars (XCL_UMA_MB, XCL_COHERENT_MB) and may race with other tests in the same binary, though it runs in its own pr",
+        "Fallback path calls f.Signal(1) after qb already queued Signal(f,1), so the fence may receive a duplicate value; confirm this is accepted by",
+        "Test passes on main by design (guard only); it does not reproduce the #262 failure, so a regression signal depends on the later fix PR."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     }
   ],
   "ready_to_merge": [
