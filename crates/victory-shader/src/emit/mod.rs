@@ -96,7 +96,12 @@ mod lower;
 mod own_bits;
 #[cfg(all(test, windows))]
 mod permlane_tests;
+mod ray_query;
+mod rayquery_lift;
+#[cfg(all(test, windows))]
+mod rayquery_tests;
 mod rect;
+pub mod rt_replay;
 mod sampler;
 mod shader;
 mod threading;
@@ -124,9 +129,71 @@ pub use lower::{host_settings, set_host_max_wave, set_host_rdna};
 pub use rect::rect_list_gs;
 pub use shader::{
     MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES,
-    SLOT_STRIDES_COUNT, SLOT_TABLE_STRIDES, USER_DATA_SPACE, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, USER_DISPATCH_THREADS_X, USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
+    SLOT_STRIDES_COUNT, SLOT_TABLE_STRIDES, SLOT_TLAS_0, SLOT_TLAS_1, SLOT_TLAS_2, USER_DATA_SPACE, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, USER_DISPATCH_THREADS_X, USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
     raw_views, set_raw_views, set_view_heap_limit, view_heap_limit,
 };
+
+/// Opt-in hardware ray tracing (DXR 1.1 inline `RayQuery` on RT cores):
+/// `VICTORY_NATIVE_RT=1`, the same switch as the GPU sidecar
+/// (`victory_gpu::dxr::requested`). Off by default: with it unset no program
+/// is lifted and every translation is the one without it. Ported from
+/// aleksesipenko/VIctory-RTX (6bfcaee, 16d0f76, c695a0f; GPL-3.0), whose ray
+/// loop policy is adapted from maren-halv/VIctory-DXR @ cd87189 (GPL-3.0).
+pub fn native_rt() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_NATIVE_RT").is_some_and(|v| v == "1"))
+}
+
+/// `VICTORY_NATIVE_RT_ANYHIT=1`: lift traversals that keep a guest AnyHit body too.
+fn native_rt_anyhit() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_NATIVE_RT_ANYHIT").is_some_and(|v| v == "1"))
+}
+
+/// `VICTORY_NATIVE_RT_TWO_PASS=0`: no two-pass candidate loop.
+fn native_rt_two_pass() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_NATIVE_RT_TWO_PASS").is_none_or(|v| v != "0"))
+}
+
+// Face-cull flags cannot override TRIANGLE_CULL_DISABLE on an instance.
+// The default single-pass candidate loop inspects the actual triangle face.
+fn native_rt_fbt_two_pass() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_NATIVE_RT_FBT_TWOPASS").is_some_and(|v| v == "1"))
+}
+
+/// `VICTORY_NATIVE_RT_FILTER=<id>,<id>`: lift only these programs (a substring
+/// of the first 16 hex digits of the container's BLAKE3, or of its DXBC digest).
+fn rt_filter() -> &'static [String] {
+    static FILTER: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    FILTER.get_or_init(|| {
+        std::env::var("VICTORY_NATIVE_RT_FILTER")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase)
+            .collect()
+    })
+}
+
+/// Whether the program may be lifted to hardware ray queries (always false
+/// unless [`native_rt`]).
+fn rt_selected(c: &Container) -> bool {
+    if !native_rt() {
+        return false;
+    }
+    let filter = rt_filter();
+    if filter.is_empty() {
+        return true;
+    }
+    let id = blake3::hash(c.bytes).to_hex();
+    let digest: String = c.digest.iter().map(|b| format!("{b:02x}")).collect();
+    filter
+        .iter()
+        .any(|part| id[..16].contains(part) || digest.contains(part))
+}
 
 /// The loop limit without an override: 2^20.
 pub const DEFAULT_LOOP_LIMIT: u32 = lower::LOOP_LIMIT;
@@ -520,6 +587,43 @@ pub fn emit(
     io: &io::Io,
     res: &resource::Resources,
 ) -> Result<HostShader, ShaderError> {
+    // Opt-in hardware DXR (`VICTORY_NATIVE_RT=1`): a dispatch prefix peeled
+    // off so the traversal can be lifted; taken only when the result really
+    // uses ray queries (SFI0 bit 20), otherwise the program goes on as always.
+    if rt_selected(c)
+        && let crate::native::StageIo::Cs(cs) = native.io
+        && let Some(q) = rayquery_lift::entry::peel(p, st, res, cs.threads.iter().product())
+    {
+        let again = (|| {
+            let st = structure::structure(&q)?;
+            let io = io::raise(&q, native)?;
+            let res = resource::track(&q, &native.layout, native.stage, Some(&st))?;
+            emit_once(c, native, &q, &st, &io, &res)
+        })();
+        if let Ok(shader) = again
+            && Container::parse(&shader.dxil).is_ok_and(|c| {
+                c.part(FourCC::SFI0).is_some_and(|part| {
+                    part.data
+                        .get(..8)
+                        .is_some_and(|v| u64::from_le_bytes(v.try_into().unwrap()) & 0x10_0000 != 0)
+                })
+            })
+        {
+            return Ok(shader);
+        }
+    }
+    emit_once(c, native, p, st, io, res)
+}
+
+/// One try of [`emit`] (the whole translation when native RT is off).
+fn emit_once(
+    c: &Container,
+    native: &NativeProgram,
+    p: &ir::Program,
+    st: &structure::Structured,
+    io: &io::Io,
+    res: &resource::Resources,
+) -> Result<HostShader, ShaderError> {
     // (what an earlier program's lowering on this thread left behind)
     lower::take_needs();
     let original = emit_program(c, native, p, st, io, res);
@@ -558,7 +662,8 @@ pub fn emit(
         // the same way last of all, each half-wave giving its own results
         // (approximate: a tile-wide result becomes two half-tile ones);
         // `VICTORY_WAVE_LOCAL=idiom` refuses those instead.
-        let strict = std::env::var_os("VICTORY_WAVE_LOCAL").is_some_and(|v| v == "idiom");
+        let strict = (!res.bvh.is_empty() && rt_selected(c))
+            || std::env::var_os("VICTORY_WAVE_LOCAL").is_some_and(|v| v == "idiom");
         let idiom = |p: &ir::Program, st: &structure::Structured| match lower::wave_local(p, st) {
             Ok(()) => true,
             Err((offset, what)) => {
@@ -1060,7 +1165,7 @@ fn emit_program_plain(
         }
         _ => EarlyDepth::NotAsked,
     };
-    let l = lower::lower(&lower::Parts {
+    let parts = lower::Parts {
         native,
         p,
         st,
@@ -1070,7 +1175,13 @@ fn emit_program_plain(
         outputs,
         prims,
         mesh_stride,
-    })?;
+    };
+    // (opt-in hardware DXR only: `rt_selected` is false unless `VICTORY_NATIVE_RT=1`)
+    let l = if !res.bvh.is_empty() && native.stage == HwStage::Cs && rt_selected(c) {
+        lower::lower_rt(&parts)?
+    } else {
+        lower::lower(&parts)?
+    };
     let counted = match early {
         EarlyDepth::NotAsked => None,
         EarlyDepth::Given => Some(0),

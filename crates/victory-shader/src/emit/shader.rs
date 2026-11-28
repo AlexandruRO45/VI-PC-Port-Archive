@@ -29,6 +29,13 @@ pub const SLOT_STRIDES: u8 = 255;
 /// Kept distinct from [`SLOT_STRIDES`] so the host binds the table without
 /// running the full bindless heap buffer sweep.
 pub const SLOT_TABLE_STRIDES: u8 = 252;
+/// Ordered RT acceleration structure inputs in space 1 (opt-in hardware DXR,
+/// `VICTORY_NATIVE_RT=1`). A shader declares only the prefix corresponding to
+/// the TLAS inputs it actually traces. From aleksesipenko/VIctory-RTX d9e411e.
+pub const SLOT_TLAS_0: u8 = 251;
+pub const SLOT_TLAS_1: u8 = 250;
+pub const SLOT_TLAS_2: u8 = 249;
+pub(super) const TLAS_SLOTS: [u8; 3] = [SLOT_TLAS_0, SLOT_TLAS_1, SLOT_TLAS_2];
 /// The bits of a [`SLOT_STRIDES`] dword that hold the stride.
 pub const VIEW_STRIDE_BITS: u32 = (1 << 30) - 1;
 /// In a [`SLOT_STRIDES`] dword: a typed buffer view of an integer format
@@ -116,6 +123,8 @@ pub(crate) mod flags {
     pub const INT64: u64 = 1 << 20;
     pub const ATOMIC_TYPED64: u64 = 1 << 27;
     pub const ATOMIC_HEAP64: u64 = 1 << 32;
+    /// Inline ray queries (DXR 1.1): only set by `ray_query.rs` (opt-in).
+    pub const RAYTRACING_1_1: u64 = 1 << 25;
     pub const RESOURCE_HEAP: u64 = 1 << 30;
     pub const SAMPLER_HEAP: u64 = 1 << 31;
 }
@@ -394,8 +403,13 @@ impl Shader {
             217,
             &[bind, r, f],
         );
-        let h = self.annotate(block, h, 11, 0);
-        self.flags |= flags::RAW_BUFFERS;
+        let shape = if TLAS_SLOTS.contains(&slot) {
+            16 // RTAccelerationStructure (opt-in hardware DXR only)
+        } else {
+            self.flags |= flags::RAW_BUFFERS;
+            11 // ByteAddressBuffer
+        };
+        let h = self.annotate(block, h, shape, 0);
         self.root_srvs.push((slot, h));
         h
     }
@@ -657,6 +671,21 @@ impl Shader {
                 let u = self.m.undef(p);
                 let mut list = Vec::new();
                 for (n, (slot, _)) in self.root_srvs.clone().into_iter().enumerate() {
+                    // A reserved TLAS slot (opt-in hardware DXR) is an
+                    // acceleration structure; every other root SRV stays the
+                    // raw buffer it always was (same types, same order).
+                    let (u, shape, properties) = if TLAS_SLOTS.contains(&slot) {
+                        // DXC's resource element type tag (0), I32 (4).
+                        let tag = i32c(&mut self, 0);
+                        let elem = i32c(&mut self, 4);
+                        let ty = self
+                            .m
+                            .named_struct("struct.RaytracingAccelerationStructure", vec![self.t.i32]);
+                        let p = self.m.ptr(ty);
+                        (self.m.undef(p), 16, Some(self.m.md_node(vec![Some(tag), Some(elem)])))
+                    } else {
+                        (u, 11, None)
+                    };
                     let ops = vec![
                         Some(i32c(&mut self, n as u32)),
                         Some(self.m.md_value(u)),
@@ -664,16 +693,16 @@ impl Shader {
                         Some(i32c(&mut self, ROOT_CBV_SPACE)),
                         Some(i32c(&mut self, u32::from(slot))),
                         Some(i32c(&mut self, 1)),
-                        Some(i32c(&mut self, 11)),
+                        Some(i32c(&mut self, shape)),
                         Some(i32c(&mut self, 0)),
-                        None,
+                        properties,
                     ];
                     list.push(Some(self.m.md_node(ops)));
                     bindings.push(Binding {
                         kind: 4,
                         space: ROOT_CBV_SPACE,
                         register: u32::from(slot),
-                        dxil_kind: 11,
+                        dxil_kind: shape,
                     });
                 }
                 srvs = Some(self.m.md_node(list));
@@ -930,6 +959,9 @@ impl Shader {
         }
         if self.flags & flags::ATOMIC_HEAP64 != 0 {
             features |= 0x1000_0000;
+        }
+        if self.flags & flags::RAYTRACING_1_1 != 0 {
+            features |= 0x10_0000;
         }
         let sfi0 = features.to_le_bytes();
         let isg1 = container::signature(&self.inputs, true);
