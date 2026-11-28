@@ -411,6 +411,9 @@ impl Module {
         self.push(block, t, Op::Cmp(pred, a, b))
     }
     pub fn select(&mut self, block: usize, c: V, t: V, f: V) -> V {
+        if t == f {
+            return t;
+        }
         let ty = self.type_of(t);
         self.push(block, ty, Op::Select(c, t, f))
     }
@@ -1585,6 +1588,27 @@ mod tests {
         let (V::Global(u), V::Global(r)) = (unread, read) else { unreachable!() };
         assert_eq!((globals[u as usize], globals[r as usize], n), (u32::MAX, 0, 1));
         let _ = m.write();
+    }
+
+    #[test]
+    fn same_select_operands_do_not_keep_the_condition_live() {
+        let (mut m, blocks, sink) = module(1);
+        let block = blocks[0];
+        let wide = m.int(64);
+        let a = m.int_const(wide, 1);
+        let b = m.int_const(wide, 2);
+        let condition = m.cmp(block, pred::EQ, a, b);
+        let value = m.i32(7);
+        let same = m.select(block, condition, value, value);
+        assert_eq!(same, value);
+        let _ = m.call(block, sink, vec![same]);
+        m.terminate(block, Term::Ret);
+        assert!(!m.uses().int64);
+
+        let other = m.i32(11);
+        let distinct = m.select(block, condition, value, other);
+        let _ = m.call(block, sink, vec![distinct]);
+        assert!(m.uses().int64);
     }
 
     /// What the shader flags declare is what written instructions use: a
