@@ -2775,6 +2775,19 @@ fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     })
 }
 
+/// The swap chain format a plane with no `swap_format` family is drawn into
+/// by the compositor instead: the packed float formats, if sampleable, into
+/// FP16 (as the 16-bit float family is copied).
+fn composed_format(desc: &D3D12_RESOURCE_DESC) -> Option<DXGI_FORMAT> {
+    let sampleable = (desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE).0 == 0;
+    (sampleable
+        && matches!(
+            desc.Format,
+            DXGI_FORMAT_R11G11B10_FLOAT | DXGI_FORMAT_R9G9B9E5_SHAREDEXP
+        ))
+    .then_some(DXGI_FORMAT_R16G16B16A16_FLOAT)
+}
+
 const BUFFERS: u32 = 2;
 const MAX_PLANES: u32 = 8;
 
@@ -3206,7 +3219,11 @@ impl Host {
         let &(primary, _) = planes.first()?;
         // SAFETY: live resources.
         let primary_desc = unsafe { primary.GetDesc() };
-        let Some(format) = swap_format(primary_desc.Format) else {
+        let direct = swap_format(primary_desc.Format);
+        // No swap chain format to copy into: the compositor draws even a
+        // single plane.
+        let compose = direct.is_none();
+        let Some(format) = direct.or_else(|| composed_format(&primary_desc)) else {
             tracing::warn!(format = primary_desc.Format.0, "cannot present this format");
             return None;
         };
@@ -3220,11 +3237,16 @@ impl Host {
             .and_then(|p| p.compositor.as_ref())
             .map(|c| c.format);
         let mut new_compositor = None;
-        let planes = if planes.len() > 1 && cached_format != Some(format) {
+        let planes = if (compose || planes.len() > 1) && cached_format != Some(format) {
             match create_compositor(&self.device, format) {
                 Ok(c) => {
                     new_compositor = Some(c);
                     planes
+                }
+                // The primary plane cannot be copied into this swap chain.
+                Err(e) if compose => {
+                    tracing::warn!(error = %e, format = primary_desc.Format.0, "cannot present this format without the compositor");
+                    return None;
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "presenting the primary plane after compositor initialization failed");
@@ -3285,7 +3307,7 @@ impl Host {
             };
             p.copy.reset();
             let list = &p.copy.list;
-            let (capture, probe) = if planes.len() == 1 {
+            let (capture, probe) = if planes.len() == 1 && !compose {
                 let (texture, state) = planes[0];
                 let state = D3D12_RESOURCE_STATES(state as i32);
                 let mut before = Vec::with_capacity(2);
