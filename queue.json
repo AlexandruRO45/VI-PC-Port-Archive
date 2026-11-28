@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-28T23:09:23Z",
+  "generated_at": "2026-11-28T23:11:59Z",
   "counts": {
     "total_open_scanned": 404,
-    "gate_passing_candidates": 107,
-    "needing_tests": 63,
+    "gate_passing_candidates": 82,
+    "needing_tests": 62,
     "ready_to_merge": 11,
     "llm_cached": 0,
     "llm_calls_this_run": 0
@@ -37,33 +37,6 @@
       ],
       "disagrees": true,
       "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [d3d12, docs-ci; AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
-    },
-    {
-      "number": 825,
-      "title": "D3D12.X: free buffer mirrors no draw used for 10 seconds",
-      "url": "https://github.com/xcl-dev/xcl/pull/825",
-      "author": "Cattn",
-      "base": "main",
-      "head_sha": "b12bf42d76951c08f35c4b34d11f3aa13a53504e",
-      "updated_at": "2026-11-25T10:38:43Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [d3d12; NVIDIA/AMD]",
       "red_flags": [],
       "triaged_by": "deterministic"
     },
