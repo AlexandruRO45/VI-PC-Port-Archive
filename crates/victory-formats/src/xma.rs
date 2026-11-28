@@ -324,36 +324,28 @@ fn imdct_half(input: &[f32], out: &mut [f32], scale: f32) {
     let m = n / 2;
     let built;
     let rotations = match rotations().get(log2(n).wrapping_sub(7) as usize) {
-        Some(r) if r.pre_re.len() == m => r,
+        Some(r) if r.pre.len() == m => r,
         _ => {
             built = Rotations::new(n);
             &built
         }
     };
-    let mut stack = [0f64; FRAME_SAMPLES];
+    let mut stack = [[0.0; 2]; FRAME_SAMPLES / 2];
     let mut heap = Vec::new();
-    let (re, im) = if m <= stack.len() / 2 {
-        stack.split_at_mut(m)
+    let points = if m <= stack.len() {
+        &mut stack[..m]
     } else {
-        heap.resize(2 * m, 0f64);
-        heap.split_at_mut(m)
+        heap.resize(m, [0.0; 2]);
+        &mut heap
     };
-    let im = &mut im[..m];
     // Pre-rotation, each point stored at its bit-reversed place, which is
     // where the FFT's input permutation would move it.
-    let pre = rotations
-        .pre_re
-        .iter()
-        .zip(&rotations.pre_im)
-        .zip(&rotations.reversed);
-    for (k, ((&c, &s), &to)) in pre.enumerate() {
+    for (k, (&[c, s], &to)) in rotations.pre.iter().zip(&rotations.reversed).enumerate() {
         let (a, b) = (input[2 * k] as f64, input[n - 1 - 2 * k] as f64);
-        re[to as usize] = a * c - b * s;
-        im[to as usize] = a * s + b * c;
+        points[to as usize] = [a * c - b * s, a * s + b * c];
     }
-    rotations.butterflies(re, im);
-    let post = rotations.post_re.iter().zip(&rotations.post_im);
-    for (k, ((&re, &im), (&c, &s))) in re.iter().zip(im.iter()).zip(post).enumerate() {
+    rotations.butterflies(points);
+    for (k, (&[re, im], &[c, s])) in points.iter().zip(&rotations.post).enumerate() {
         let (wr, wi) = (re * c - im * s, re * s + im * c);
         // DCT-IV: c[2k] = Re, c[n-1-2k] = -Im; output j is c[n-1-j].
         out[n - 1 - 2 * k] = (wr as f32) * scale;
@@ -368,34 +360,31 @@ fn imdct_half(input: &[f32], out: &mut [f32], scale: f32) {
 /// expression (for the butterflies the same running product) the transform
 /// used to work out on every call, so it gives the same bits.
 struct Rotations {
-    pre_re: Vec<f64>,
-    pre_im: Vec<f64>,
-    post_re: Vec<f64>,
-    post_im: Vec<f64>,
+    pre: Vec<[f64; 2]>,
+    post: Vec<[f64; 2]>,
     /// Where the bit-reversal permutation puts each point.
     reversed: Vec<u16>,
     /// The butterfly rotations of every stage, the stage of length `len`
     /// starting at `len / 2 - 1`.
-    twiddle_re: Vec<f64>,
-    twiddle_im: Vec<f64>,
+    twiddle: Vec<[f64; 2]>,
 }
 
 impl Rotations {
     fn new(n: usize) -> Rotations {
         let m = n / 2;
-        let (pre_re, pre_im) = (0..m)
+        let pre = (0..m)
             .map(|k| {
                 let (s, c) = (-std::f64::consts::PI * k as f64 / n as f64).sin_cos();
-                (c, s)
+                [c, s]
             })
-            .unzip();
-        let (post_re, post_im) = (0..m)
+            .collect();
+        let post = (0..m)
             .map(|k| {
                 let (s, c) =
                     (-std::f64::consts::PI * (4 * k + 1) as f64 / (4 * n) as f64).sin_cos();
-                (c, s)
+                [c, s]
             })
-            .unzip();
+            .collect();
         // The swaps of the in-place bit-reversal, applied to the identity.
         let mut reversed: Vec<u16> = (0..m as u16).collect();
         let mut j = 0;
@@ -410,46 +399,35 @@ impl Rotations {
                 reversed.swap(i, j);
             }
         }
-        let mut twiddle_re = Vec::with_capacity(m.saturating_sub(1));
-        let mut twiddle_im = Vec::with_capacity(m.saturating_sub(1));
+        let mut twiddle = Vec::with_capacity(m.saturating_sub(1));
         let mut len = 2;
         while len <= m {
             let (ws, wc) = (-2.0 * std::f64::consts::PI / len as f64).sin_cos();
             let (mut cr, mut ci) = (1.0, 0.0);
             for _ in 0..len / 2 {
-                twiddle_re.push(cr);
-                twiddle_im.push(ci);
+                twiddle.push([cr, ci]);
                 (cr, ci) = (cr * wc - ci * ws, cr * ws + ci * wc);
             }
             len <<= 1;
         }
         Rotations {
-            pre_re,
-            pre_im,
-            post_re,
-            post_im,
+            pre,
+            post,
             reversed,
-            twiddle_re,
-            twiddle_im,
+            twiddle,
         }
     }
 
     /// The butterfly stages of an in-place radix-2 forward DFT
     /// (`exp(-2πi nk/N)`) on points already in bit-reversed order.
-    fn butterflies(&self, re: &mut [f64], im: &mut [f64]) {
-        let m = re.len().min(im.len());
+    fn butterflies(&self, points: &mut [[f64; 2]]) {
         let mut len = 2;
-        while len <= m {
+        while len <= points.len() {
             let half = len / 2;
-            let wr = &self.twiddle_re[half - 1..][..half];
-            let wi = &self.twiddle_im[half - 1..][..half];
-            let blocks = re[..m]
-                .chunks_exact_mut(len)
-                .zip(im[..m].chunks_exact_mut(len));
-            for (re, im) in blocks {
-                let (are, bre) = re.split_at_mut(half);
-                let (aim, bim) = im.split_at_mut(half);
-                butterfly_block(are, aim, bre, bim, wr, wi);
+            let weights = &self.twiddle[half - 1..][..half];
+            for block in points.chunks_exact_mut(len) {
+                let (a, b) = block.split_at_mut(half);
+                butterfly_block(a, b, weights);
             }
             len <<= 1;
         }
@@ -458,23 +436,13 @@ impl Rotations {
 
 /// One block of butterflies: `a + w·b` into `a`, `a − w·b` into `b`.
 #[inline(always)]
-fn butterfly_block(
-    are: &mut [f64],
-    aim: &mut [f64],
-    bre: &mut [f64],
-    bim: &mut [f64],
-    wr: &[f64],
-    wi: &[f64],
-) {
-    let lanes = are
-        .iter_mut()
-        .zip(aim)
-        .zip(bre.iter_mut().zip(bim))
-        .zip(wr.iter().zip(wi));
-    for (((ar, ai), (br, bi)), (&cr, &ci)) in lanes {
-        let (tr, ti) = (*br * cr - *bi * ci, *br * ci + *bi * cr);
-        (*br, *bi) = (*ar - tr, *ai - ti);
-        (*ar, *ai) = (*ar + tr, *ai + ti);
+fn butterfly_block(a: &mut [[f64; 2]], b: &mut [[f64; 2]], weights: &[[f64; 2]]) {
+    for ((a, b), &[cr, ci]) in a.iter_mut().zip(b).zip(weights) {
+        let [ar, ai] = *a;
+        let [br, bi] = *b;
+        let (tr, ti) = (br * cr - bi * ci, br * ci + bi * cr);
+        *b = [ar - tr, ai - ti];
+        *a = [ar + tr, ai + ti];
     }
 }
 
@@ -1352,15 +1320,12 @@ mod tests {
     fn cached_rotations_match_their_sizes() {
         for (r, n) in rotations().iter().zip([128usize, 256, 512]) {
             let fresh = Rotations::new(n);
-            assert_eq!((&r.pre_re, &r.pre_im), (&fresh.pre_re, &fresh.pre_im));
-            assert_eq!((&r.post_re, &r.post_im), (&fresh.post_re, &fresh.post_im));
+            assert_eq!(r.pre, fresh.pre);
+            assert_eq!(r.post, fresh.post);
             assert_eq!(r.reversed, fresh.reversed);
-            assert_eq!(
-                (&r.twiddle_re, &r.twiddle_im),
-                (&fresh.twiddle_re, &fresh.twiddle_im)
-            );
-            assert_eq!(r.pre_re.len(), n / 2);
-            assert_eq!(r.twiddle_re.len(), n / 2 - 1);
+            assert_eq!(r.twiddle, fresh.twiddle);
+            assert_eq!(r.pre.len(), n / 2);
+            assert_eq!(r.twiddle.len(), n / 2 - 1);
             // The order is a permutation that undoes itself.
             for (i, &to) in r.reversed.iter().enumerate() {
                 assert_eq!(r.reversed[to as usize] as usize, i);
