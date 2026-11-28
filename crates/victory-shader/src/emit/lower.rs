@@ -286,6 +286,8 @@ struct Lower<'a> {
     cross_block_masks: HashMap<Option<usize>, Vec<Value>>,
     /// Errors deferred from pre-emitted cross-block masks.
     ballot_fail: HashMap<Value, Why>,
+    /// The section value `shape` is being made for.
+    shape_out: Option<Value>,
     /// Mesh: the thread index in the group (made in the entry block).
     flat: Option<V>,
     /// Mesh: IR blocks whose `s_barrier` is left out.
@@ -901,6 +903,7 @@ impl<'a> Lower<'a> {
             guard_depth: 0,
             cross_block_masks,
             ballot_fail: HashMap::new(),
+            shape_out: None,
             flat: None,
             no_barrier,
             half_outputs: half_outputs(&x.native.io),
@@ -3174,7 +3177,7 @@ impl<'a> Lower<'a> {
                 let last = k(self, 63);
                 let lane = self.s.m.bin(c, Bin::And, lane, last);
                 let uniform_here = self.uniform.get(b).copied().unwrap_or(false);
-                let ballot = self.compute_ballot_bit(on, uniform_here)?;
+                let ballot = self.compute_ballot_bit(on, uniform_here, false)?;
                 let swapped = self.exchange_64(x, lane)?;
                 let running = self.lane_bit_of(self.cur, lane, ballot.0, ballot.1);
                 let z = k(self, 0);

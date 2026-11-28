@@ -870,11 +870,34 @@ impl<'a> Lower<'a> {
     }
 
     /// Emits a 64-lane ballot for boolean `bit` into `self.cur`.
-    pub(super) fn compute_ballot_bit(&mut self, bit: V, uniform_here: bool) -> Result<(V, V), Why> {
+    pub(super) fn compute_ballot_bit(
+        &mut self,
+        bit: V,
+        uniform_here: bool,
+        per_half: bool,
+    ) -> Result<(V, V), Why> {
         let c = self.cur;
         if self.wave64 == Wave64Mode::Emulate {
             if self.guard_depth > 0 || !uniform_here {
-                return Err("a 64-lane wave ballot in divergent control flow");
+                if !per_half {
+                    return Err("a 64-lane wave ballot in divergent control flow");
+                }
+                // This host wave's lanes only, in its half of the console wave's
+                // mask: the other half's dword is zero.
+                let (_, console_lane, _) = self.ensure_wave_ids();
+                let i32t = self.s.t.i32;
+                let four = self.s.m.named_struct("dx.types.fouri32", vec![i32t; 4]);
+                let r = self
+                    .s
+                    .op(c, "waveActiveBallot", Attr::NoUnwind, four, 116, &[bit]);
+                self.s.flags |= flags::WAVE_OPS;
+                let mine = self.s.m.extract(c, r, 0);
+                let zero = self.s.m.i32(0);
+                let k32 = self.s.m.i32(32);
+                let upper = self.s.m.cmp(c, pred::IUGE, console_lane, k32);
+                let lo = self.s.m.select(c, upper, zero, mine);
+                let hi = self.s.m.select(c, upper, mine, zero);
+                return Ok((lo, hi));
             }
             let (_, console_lane, vwave) = self.ensure_wave_ids();
             let base = self.ballot_base;
@@ -930,6 +953,109 @@ impl<'a> Lower<'a> {
         }
     }
 
+    /// Whether a lane mask read in divergent control flow may be its host
+    /// half's lanes alone: every data use of it is a count, a first lane or a
+    /// lane rank (the aggregated atomic a compiler writes: elect the first
+    /// lane, add the count, hand the base to the rest, each adds its rank), and
+    /// the count and the election are there. Each half then aggregates its own
+    /// lanes: the slots stay distinct, only the two halves' order differs.
+    pub(super) fn per_half_mask_ok(&self, lo: Value) -> bool {
+        let st = self.x.st;
+        for inst in self.x.p.blocks.iter().flat_map(|b| &b.insts) {
+            let reads = inst
+                .reads
+                .iter()
+                .any(|&(_, v)| st.highs.get(&v).copied().unwrap_or(v) == lo);
+            if !reads || !reads_mask_as_data(st, inst) {
+                continue;
+            }
+            match inst.name() {
+                "s_bcnt1_i32_b64" | "s_ff1_i32_b64" | "v_mbcnt_lo_u32_b32" | "v_mbcnt_hi_u32_b32" => {}
+                _ => return false,
+            }
+        }
+        // The count reads a copy of the mask taken before the election: a
+        // different value, so look for counts anywhere. Each may only become
+        // the amount an atomic adds: stored or compared, a half's count is not
+        // the wave's.
+        let (mut counted, mut elected) = (false, false);
+        for inst in self.x.p.blocks.iter().flat_map(|b| &b.insts) {
+            if inst.name() == "s_ff1_i32_b64" && reads_mask_as_data(st, inst) {
+                elected = true;
+            }
+            if inst.name() == "s_bcnt1_i32_b64" && reads_mask_as_data(st, inst) {
+                counted = true;
+                let only_adds = inst.writes.iter().filter(|(r, _)| matches!(r, Reg::S(_))).all(|&(_, w)| {
+                    self.flows_only_to_atomics(w, |n| n.ends_with("_atomic_add"), true, false)
+                });
+                if !only_adds {
+                    return false;
+                }
+            }
+        }
+        // Only one lane of the wave adds the count: elected by a first lane.
+        counted && elected
+    }
+
+    /// Whether the reduction `w` leaves is only added, maxed, minned or
+    /// combined bitwise into memory by an atomic of the same kind that returns
+    /// nothing, in divergent flow: each host half may then reduce its own lanes
+    /// and apply its own partial, the memory ends up the same.
+    fn feeds_unreturned_atomic(&self, w: Value, op: crate::emit::wave::Op) -> bool {
+        use crate::emit::wave::Op;
+        let kind = |n: &str| match op {
+            Op::AddU => n.ends_with("_atomic_add"),
+            Op::MaxU | Op::MaxI => n.ends_with("_atomic_umax") || n.ends_with("_atomic_smax"),
+            Op::MinU | Op::MinI => n.ends_with("_atomic_umin") || n.ends_with("_atomic_smin"),
+            Op::Or => n.ends_with("_atomic_or"),
+            Op::And => n.ends_with("_atomic_and"),
+            Op::Xor => n.ends_with("_atomic_xor"),
+            _ => false,
+        };
+        self.flows_only_to_atomics(w, kind, false, true)
+    }
+
+    /// Whether every use of `w` (through moves) is the data of an atomic `kind`
+    /// accepts in divergent control flow, with its result unused unless
+    /// `returned_ok`.
+    fn flows_only_to_atomics(
+        &self,
+        w: Value,
+        kind: impl Fn(&str) -> bool,
+        returned_ok: bool,
+        need_one: bool,
+    ) -> bool {
+        let mut todo = vec![w];
+        let mut seen = HashSet::new();
+        let mut atomics = 0;
+        while let Some(v) = todo.pop() {
+            if !seen.insert(v) {
+                continue;
+            }
+            for (b, block) in self.x.p.blocks.iter().enumerate() {
+                for inst in &block.insts {
+                    if !inst.reads.iter().any(|&(_, r)| r == v) {
+                        continue;
+                    }
+                    match inst.name() {
+                        "v_mov_b32" | "s_mov_b32" => todo.extend(inst.writes.iter().map(|&(_, x)| x)),
+                        n if kind(n) => {
+                            let Fields::Buffer { data: Some(Operand::Vector { reg, .. }), cache, .. } = &inst.fields else {
+                                return false;
+                            };
+                            if (cache.glc && !returned_ok) || inst.read(Reg::V(*reg)) != Some(v) || self.uniform.get(b).copied().unwrap_or(true) {
+                                return false;
+                            }
+                            atomics += 1;
+                        }
+                        _ => return false,
+                    }
+                }
+            }
+        }
+        atomics > 0 || !need_one
+    }
+
     /// Emits a 64-lane ballot for active mask `lo` into `self.cur`.
     pub(super) fn compute_ballot_in_cur(&mut self, lo: Value, uniform_here: bool) -> Result<(V, V), Why> {
         let &m = self.x.st.masks.get(&lo).ok_or(LANE_MASK)?;
@@ -942,7 +1068,7 @@ impl<'a> Lower<'a> {
             }
             let bit = self.boolean(m, c);
             self.balloting.remove(&lo);
-            self.compute_ballot_bit(bit?, uniform_here)?
+            self.compute_ballot_bit(bit?, uniform_here, self.per_half_mask_ok(lo))?
         };
         self.ballots.insert(lo, xy);
         Ok(xy)
@@ -956,7 +1082,10 @@ impl<'a> Lower<'a> {
         for &(_, w) in &inst.writes {
             let val = if self.section_out.contains(&w) {
                 let shape = self.sections[&b][&start].shapes.get(&w).copied();
-                match shape.ok_or(UNKNOWN).and_then(|sh| self.shape(sh)) {
+                self.shape_out = Some(w);
+                let made = shape.ok_or(UNKNOWN).and_then(|sh| self.shape(sh));
+                self.shape_out = None;
+                match made {
                     Ok(x) => Val::I32(x),
                     Err(why) => Val::Missing(why),
                 }
@@ -1077,9 +1206,11 @@ impl<'a> Lower<'a> {
         let x = self.s.m.select(c, on, x, id);
 
         if self.wave64 == Wave64Mode::Emulate {
-            if self.guard_depth > 0 || !self.uniform.get(self.cur_ir).copied().unwrap_or(false) {
+            let divergent = self.guard_depth > 0 || !self.uniform.get(self.cur_ir).copied().unwrap_or(false);
+            if divergent && (prefix.is_some() || !self.shape_out.is_some_and(|w| self.feeds_unreturned_atomic(w, op))) {
                 return Err("a wave reduction in divergent control flow");
             }
+            if !divergent {
             let (_, console_lane, vwave) = self.ensure_wave_ids();
             let max_in_vwave = self.total_threads.min(64);
             if let Some(inclusive) = prefix {
@@ -1157,6 +1288,7 @@ impl<'a> Lower<'a> {
                 let k0 = self.s.m.i32(0);
                 let rp = self.exchange_ptr(self.cur, vwave, k0);
                 return Ok(self.s.m.load(self.cur, rp));
+            }
             }
         }
 
@@ -1249,6 +1381,13 @@ impl<'a> Lower<'a> {
         let local_bits = if float { self.as_int(r) } else { r };
         if self.emulating_wave64() {
             let uniform_here = self.uniform.get(self.cur_ir).copied().unwrap_or(false);
+            // This half's partial alone, for its own atomic (checked above).
+            if self.wave64 == Wave64Mode::Emulate
+                && (self.guard_depth > 0 || !uniform_here)
+                && prefix.is_none()
+            {
+                return Ok(local_bits);
+            }
             let (h0, h1) = self.exchange_two_halves(local_bits, id, uniform_here)?;
             return Ok(self.apply_wave_op(op, h0, h1));
         }
@@ -1340,7 +1479,7 @@ impl<'a> Lower<'a> {
         if self.emulating_wave64() && !mesh_quad {
             let g = guard?;
             let uniform_here = self.uniform.get(self.cur_ir).copied().unwrap_or(false);
-            let (lo, hi) = self.compute_ballot_bit(g, uniform_here).ok()?;
+            let (lo, hi) = self.compute_ballot_bit(g, uniform_here, false).ok()?;
             return Some(self.lane_bit_of(c, src, lo, hi));
         }
         let bit = guard.unwrap_or_else(|| self.s.m.bool(true));
