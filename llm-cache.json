@@ -11,6 +11,16 @@
       "test_tier": 1,
       "testing_hint": "Run the new avx2_imdct_matches_scalar_for_all_xma_sizes test and confirm AVX2+FMA output matches scalar for N=64..512 within 1e-5. Also confirm the scalar fallback is used when AVX2 or FMA is unavailable."
     },
+    "1072:6de9cf7945400f125efe10bf14a5e8f80cde81f2": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The '..' folding assertion (C:\\a\\..\\b -> C:\\b) assumes std::path::absolute resolves '..', which may not hold; verify this test actually pass",
+        "Length check runs on the absolute path only after an fallible call, so behavior depends on std::path::absolute output for relative and UNC i"
+      ],
+      "test_tier": 1,
+      "testing_hint": "On Windows, run the new move_path and atomic_write_commits_past_max_path tests, then extract a record into a deep output folder past 260 characters. Confirm the record lands with no temp file left behind."
+    },
     "1083:39ea43e9d95d706aaa6ec679c7544d63c822a566": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -63,6 +73,17 @@
       "test_tier": 1,
       "testing_hint": "Run the new vfs_find_ansi integration test on Windows and confirm FindFirstFileExA on G:\\data\\* lists the overlay file and excludes the whiteouted original for both info levels. Check that non-VFS paths still pass throug"
     },
+    "1287:fe5b1f3b81b1ef64242c7ad1a8ef5f075b68d74a": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The XMA voice test returns early with a skip message when no audio device exists, so it can pass without exercising anything.",
+        "The clamp change to 64 applies to every caller of pcm16_for_rate, not only the XMA branch; other channel-count paths may be affected.",
+        "The 64-channel limit and Windows acceptance behavior come from one machine's observation and are asserted in code comments as fact."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the pcm16 and XMA voice unit tests; confirm a 10-channel XMA2 voice reports 10 PCM16 channels and an undecodable buffer submits. Check that the voice test actually runs on a device."
+    },
     "1292:2bf1b58d17601ece270e42b457c4af1a2933bf41": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -86,6 +107,69 @@
       "test_tier": 1,
       "testing_hint": "Verify that a VS with SV_RenderTargetArrayIndex or SV_ViewportArrayIndex routes primitives to the expected slice and viewport in an instanced pass, and that a VS without these outputs produces unchanged HLSL."
     },
+    "1351:00e3c4a56a4dace9892180267e832cb57d62f505": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Pixel shaders declaring SV_SampleIndex now run per sample, which may change output and cost for existing titles' PSO paths",
+        "The DXC ps_6_6 compile check is skipped when DXC is unavailable, so the new HLSL is only validated on machines with DXC",
+        "SV_RenderTargetArrayIndex bits [28:16] are still forced to 0, so any PS depending on that field remains incorrect"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify a pixel shader reading SV_SampleIndex gets a distinct sample ID per sample (per-sample shading or MSAA resolve), and that POS_FIXED_PT packs integer x/y correctly. Confirm shaders without SV_SampleIndex render unc"
+    },
+    "1728:b4484bc80226370d4aa0efb075150861374315f4": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Summary cites a GPU smoke run on RX 9070 XT, which does not exercise the CPU-side XMA decode path",
+        "Touches the same continuation code as #1460; merge coordination is needed",
+        "Regression test asserts only internal bit counters and reservoir position, not decoded output samples"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the XMA2 unit tests, including the new incomplete_continuation_remains_buffered_for_the_next_packet test, and confirm existing continuation and packet-loss tests still pass. Check that a partial frame is not decoded "
+    },
+    "1753:d7ced4d6ad1913c0b28280dc287755eac9e3b41c": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Unregister with wait=true called from inside the association callback itself would block on its own Running state and deadlock.",
+        "Manual refcounting via Arc::into_raw/from_raw across the queue boundary is subtle; the submit-failure path needs a check for leaks or double"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the new unit test an_unregistered_association_callback_does_not_run and confirm the queued callback is skipped after unregister. Also check that a registration made afterward still fires once."
+    },
+    "2038:ba5a1207830b11a9ae2a79c58a1d84f958ab3c11": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Changes rasterization coverage for every pipeline that requests conservative raster on unsupported GPUs; rendering output differs and needs ",
+        "The GPU-dependent unit test skips without a GPU and only exercises the drop path on hardware lacking the tier",
+        "Calls CheckFeatureSupport on every pipeline creation with no caching; the PR text is also truncated mid-sentence at the log description"
+      ],
+      "test_tier": 3,
+      "testing_hint": "On a GPU reporting conservative rasterization NOT_SUPPORTED (RX 580), confirm pipelines requesting it are created without E_INVALIDARG and draw. On a supporting GPU, confirm output and pipeline creation are unchanged."
+    },
+    "2042:9dd6a33c35e2f8f0c5955439e380bdb6018634d5": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "D16 normalization uses a 64-bit divide, so every shader with a D16 load declares Int64 (SFI0 0x8000), which may fail on devices without int6",
+        "Stacked on unmerged #2027 and #2030; the 32-bit no-Int64 fix is on a separate branch and not in this PR",
+        "Diff is truncated; the test changes in recomp/tests.rs cannot be checked from the provided text"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify D16 image_load of 32-bit UINT/SINT texels saturates (e.g. 70000 to 0xFFFF) and that UNORM/SNORM D16 loads and samples still round correctly on both the DXIL and recompiler paths."
+    },
     "2119:7b5f6202288bc3fd40416c57b39e9b4c04fe7f14": {
       "gpu_targets": [
         "nvidia",
@@ -98,6 +182,43 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run gpu_v_fma_f64_stays_fused_beside_the_same_product and confirm v_fma_f64(x,x,-x*x) returns the rounding residual (0x3C70000000200000), not 0. Check that emitted DXIL marks the Fma call precise."
+    },
+    "2151:aa825c088e65db380f67a112e0474e56ea841b6a": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test file is truncated in the diff, so the full test bodies and the remaining mocked subprocess cases could not be reviewed.",
+        "The s_and_b32 and s_mov regexes changed from trailing \\s to (?:\\s|$), which can alter which listings match and should be checked against rea"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run `python -m unittest scripts/test_check_layout.py` and confirm all 8 tests pass. Then run `check_layout.py` with a missing directory, a missing `--xcl`, and a directory with a bad `.dxbc` to verify exit codes 2, 1, an"
+    },
+    "2171:628df6d4c56982ea424ada07b198452a6c10c3b4": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "core_tests bfe_lowers_to_dxil_intrinsics returns early without DXC, so the opcode disassembly checks are skipped on machines lacking it",
+        "Lowering changes shader codegen for all V_BFE paths; the n=1 synthetic shader grows by 20 bytes, so the size tradeoff should be checked"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify gpu_v_bfe_edge_cases passes in both wave modes and that the DXIL for V_BFE_U32/I32 validates and disassembles to dx.op.tertiary opcodes 52 and 51 when DXC is installed."
+    },
+    "2451:2e6e6ab8d6d8e453947020d777ca335630d85940": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "UAV count uses all ResClass::Uav bindings, which may include heap-indexed UAVs despite the comment saying they are excluded",
+        "Metadata flag assertions are silently skipped when the DXC location is unavailable, so flag bits may go untested in CI",
+        "DXIL op numbers (83..=86, 60, 61, 64, 81, 92) and flag bit positions are not verified against dxil.dll or DXC in the diff"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that graphics shaders emit the expected SFI0 and shader flag bits (64UAVs, ShadingRate, InnerCoverage, mesh derivatives) only when the feature is live, and that dxil validation still passes. Check a >8-UAV VS/PS/M"
     },
     "247:227a60a977b9ab43b1bb77875ec547a5403d3972": {
       "gpu_targets": [
@@ -126,6 +247,76 @@
       ],
       "test_tier": 2,
       "testing_hint": "Verify null UAV fallbacks for 1D/2D/3D array and MSAA image UAVs and MSAA/typeless companion SRVs create without debug-layer errors or device removal (0x887A0001) on both vendors' drivers."
+    },
+    "2634:e897ce3032fa482c0f7bd903db0f17cf71e957dd": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "WRITE_FAILED is one process-wide flag shared by write and flush, so a later distinct failure is suppressed silently.",
+        "The once-only guard is a static, so the real stderr path cannot be isolated per test; tests cover only the injected-writer helpers.",
+        "write_log_entry_with wraps report in a redundant closure, which is harmless but adds noise."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the xcl log.rs unit tests and confirm a failing write or flush is reported once on stderr while later log calls still attempt the flush. Check that normal logging output is unchanged."
+    },
+    "2665:d3d959a18c97d88fa9446fb49102daf79544059e": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Layout offsets (116-byte entries, 50-byte width offset, 77982-byte blob) are hardcoded in the test and rely on an external reference that is",
+        "Entry 0 is exempt from the width check, so its first-index position is not validated"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run the new unittest for gen_bcpack_victory_tables.py. Confirm a consistent synthetic table is accepted, and that mismatched repeated widths are rejected with the prior output file left unchanged."
+    },
+    "2668:e9f200797c1484e03586c1dc01181a18585c2cb5": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Low-register match (s_mov sN, s0) is searched across the whole listing, not tied to the same block as the high-register mask, so an unrelate",
+        "Test mocks subprocess.run globally and runs the script via runpy with patched sys.argv, so it depends on the script's CLI and output format.",
+        "Test asserts only the summary counts and not the specific load offsets or pair selected."
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run scripts/test_check_layout_pair.py and confirm the unrelated s13 mask is skipped and the s5 pair yields one on-boundary and one off-boundary load. Also confirm check_layout.py still reports 'no table pointer pattern' "
+    },
+    "2676:23c12a4200bfef126cda93c97fd190d9c21df74a": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Fixture depends on a Windows cmd.exe cargo shim on PATH; not portable to non-Windows runners",
+        "New .tests.ps1 file is not shown wired into any CI or runner entry point, so it may never execute",
+        "Relies on libtest giving CLI --test-threads precedence over RUST_TEST_THREADS; the test checks forwarding, not the actual thread count"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run scripts/test-test-threads.tests.ps1 under both powershell.exe and pwsh, then confirm an explicit --test-threads in test.ps1 overrides the four-thread default and RUST_TEST_THREADS is restored afterward."
+    },
+    "2684:a9d11d6c6f85367c10c77e3b5275987405b50904": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Title comparison can pass when no title line is produced: if both blocks lack a 'title:' line, the null-to-null comparison does not throw.",
+        "The rooted-path regex treats rooted paths like '\\foo' or 'C:foo' inconsistently, and the change does not verify the resolved game folder exi"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run the new fixture test and confirm that absolute, relative (.\\Game With Spaces), and '.' game paths yield the same title hash and that the stand-in launcher receives the resolved path."
+    },
+    "2686:568d085d0aa08f83e961addf9e57e84ebe859a9b": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [],
+      "test_tier": 0,
+      "testing_hint": "Confirm that logs/report.prev.json is ignored by git status after a rotation, and that tracked files and the existing report.json ignore rule are unaffected."
+    },
+    "2694:c4d013199b705fcc6dcff070e2dd687834af0ada": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "MAXIMUM_ALLOWED now counts as write-capable, so read-only opens that request it may trigger copy-on-write and extra overlay copies.",
+        "The test reads the overlay file directly after open_decision; confirm the copy is materialized by that call and not only by a later open."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the vfs unit tests, including the new maximum_allowed_open_uses_an_overlay_copy test and the existing redirected-write tests. Confirm a MAXIMUM_ALLOWED open resolves to the overlay path and the original file bytes ar"
     },
     "3040:962cdca84c402e0254cc1c6909bb82393164cd21": {
       "gpu_targets": [
@@ -162,6 +353,20 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify that positive and negative LOD bias on comparison samples select the coarser and finer mip per pixel, that zero bias and the min-LOD clamp match control, and that uncovered pixels keep the clear value."
+    },
+    "350:3d8246e1e756bf1d9bfedeedffc415bd7c246664": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Shared runner queue and fence now carry incrementing values across draws; verify no fence-value ordering or wait regressions.",
+        "Quad-wide QuadReadLaneAt sequences under divergent control flow may be undefined; check helper-lane and non-uniform paths.",
+        "Test diff is truncated mid-definition, so the full test set and expected values cannot be fully reviewed."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Run the new gradient comparison tests on the GPU runner and confirm each draw selects the expected mip, including infinite and NaN gradient cases. Confirm draw_on_multi and the shared-queue path still pass."
     },
     "570:723da7410c0f1e7b9580fdde737acabda3a63068": {
       "gpu_targets": [],
@@ -223,6 +428,20 @@
       "test_tier": 1,
       "testing_hint": "Run gpu_ldexp_f16_zero_inf_and_large_exponents in both wave32 and wave64. Confirm \u00b10 and \u00b1inf with large |n| return their input value, not NaN, and that the RDNA2 result matches the reporter's run."
     },
+    "842:feaeb7b0b437abfddcb6612f9d4bd1c853ebfb6a": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff's test file is truncated mid-function (gpu_fract_f16_stays_below_one), so the added test may not compile as submitted.",
+        "Default-mode narrowing change also alters v_interp_p2_f16 and v_fma_mix*_f16 output across many retail shaders, a wide rendering-visible eff",
+        "Rounding expectations rest on one raw-ISA citation and a census with sqrt/rcp/rsq/exp/log counted but not asserted, so hardware parity is on"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify f16 add/sqrt/rcp/rsq/exp/log/ldexp results round to nearest even in both wave32 and wave64, and that v_fract_f16 never yields 1.0. Then check rendering of shaders using v_interp_p2_f16 and v_fma_mix*_f16 for unint"
+    },
     "926:8d0176d9b8099092d2c9809bf25630be68e7d7ee": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -233,6 +452,16 @@
       ],
       "test_tier": 1,
       "testing_hint": "Decode stereo and multichannel Opus streams through the MF path on Windows and confirm output still works. Also check that configure_output errors cleanly when no output type matches the channel count, and that a fifth s"
+    },
+    "936:9a1e18804c8903c77f2de6251b855ee41e8dce57": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test decide_check is an extern \"system\" callback that uses assert!; a panic there unwinds across FFI and aborts the test process instead of ",
+        "Diff is truncated before the end of make_stub_info, so the stub's unwind codes and RUNTIME_FUNCTION end are not fully verifiable from the sh"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the new unwind tests and confirm RtlLookupFunctionEntry/RtlVirtualUnwind walk from a stub or guard thunk to its caller. Then run a D3D12.X smoke test with a hook active and check eh::dump_threads output."
     }
   },
   "model": "claude-haiku-5-5",
