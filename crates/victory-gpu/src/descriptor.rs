@@ -989,6 +989,43 @@ pub(crate) fn release_dynamic(heap: usize, id: u64, first: u32, n: u32) {
     }
 }
 
+/// Gives back a batch of dynamic slot ranges under a single `SHADER_HEAPS`
+/// read lock, grouping consecutive runs belonging to the same heap and `id`.
+#[cfg(windows)]
+pub(crate) fn release_dynamic_batch(items: impl IntoIterator<Item = (usize, u64, u32, u32)>) {
+    let mut iter = items.into_iter().peekable();
+    if iter.peek().is_none() {
+        return;
+    }
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let mut current: Option<(usize, u64, Option<&host::HostHeap>)> = None;
+    let mut batch: Vec<(u32, u32)> = Vec::new();
+    let flush = |current: &Option<(usize, u64, Option<&host::HostHeap>)>, batch: &mut Vec<(u32, u32)>| {
+        if let Some((_, id, Some(host))) = current
+            && !batch.is_empty()
+        {
+            host.release_many(*id, batch);
+        }
+        batch.clear();
+    };
+    for (heap, id, first, n) in iter {
+        if !matches!(current, Some((h, i, _)) if h == heap && i == id) {
+            flush(&current, &mut batch);
+            let host = if heaps.iter().any(|&(_, _, h)| h == heap) {
+                // SAFETY: registered heaps are live (removed when dropped).
+                unsafe { &*(heap as *const Heap) }.host.get().and_then(Option::as_ref)
+            } else {
+                None
+            };
+            current = Some((heap, id, host));
+        }
+        if matches!(current, Some((_, _, Some(_)))) {
+            batch.push((first, n));
+        }
+    }
+    flush(&current, &mut batch);
+}
+
 /// Runs `f` with the host heap of the title's largest view heap, if there is
 /// one (nothing is waited for).
 #[cfg(windows)]
