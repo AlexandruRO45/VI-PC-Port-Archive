@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-28T23:18:10Z",
+  "generated_at": "2026-11-28T23:18:45Z",
   "counts": {
     "total_open_scanned": 404,
-    "gate_passing_candidates": 121,
+    "gate_passing_candidates": 82,
     "needing_tests": 62,
     "ready_to_merge": 11,
     "llm_cached": 0,
@@ -584,33 +584,6 @@
       "triaged_by": "deterministic"
     },
     {
-      "number": 2511,
-      "title": "D3D12.X: fix null UAV fallback and MSAA/typeless companion SRVs",
-      "url": "https://github.com/xcl-dev/xcl/pull/2511",
-      "author": "ChalanaGimhanaX",
-      "base": "main",
-      "head_sha": "ba93ea4418e3b8440fc563ad3b270e4f328cd166",
-      "updated_at": "2026-11-27T12:51:52Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12; NVIDIA/AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
-    },
-    {
       "number": 2042,
       "title": "Recompiler: D16 image loads of 32-bit integer texels saturate to 16 bits",
       "url": "https://github.com/xcl-dev/xcl/pull/2042",
@@ -664,6 +637,33 @@
       "checked_by": [],
       "disagrees": false,
       "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12, hle; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2511,
+      "title": "D3D12.X: fix null UAV fallback and MSAA/typeless companion SRVs",
+      "url": "https://github.com/xcl-dev/xcl/pull/2511",
+      "author": "ChalanaGimhanaX",
+      "base": "main",
+      "head_sha": "ba93ea4418e3b8440fc563ad3b270e4f328cd166",
+      "updated_at": "2026-11-28T23:18:15Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12; NVIDIA/AMD]",
       "red_flags": [],
       "triaged_by": "deterministic"
     },
