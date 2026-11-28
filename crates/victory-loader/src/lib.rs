@@ -48,6 +48,10 @@ pub mod resolve;
 mod stacks;
 #[cfg(windows)]
 mod threads;
+// Portable throw-record predicates, unit-tested on every host; only the
+// Windows crash handler consults them.
+#[cfg(any(windows, test))]
+mod throw_info;
 #[cfg(windows)]
 mod thunks;
 #[cfg(windows)]

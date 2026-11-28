@@ -425,12 +425,23 @@ const CPP_MAGIC: usize = 0x1993_0520;
 /// exception's message).
 ///
 /// # Safety
-/// `p` are the parameters of a live MSVC throw (`p[0]` the magic).
+/// `p` are the parameters of a live MSVC throw (`p[0]` the magic), but their
+/// pointer fields are guest-chosen and untrusted. This rejects null and
+/// non-canonical `p[1]`/`p[2]`/`p[3]` before dereferencing them; a
+/// canonical-but-unmapped pointer can still fault. A complete fix would probe
+/// each read (`VirtualQuery` or SEH read-handling), which is Windows-only and
+/// not done here, so this narrows the attack surface rather than making the
+/// handler memory-safe.
 unsafe fn thrown(p: &[usize]) -> String {
     // SAFETY: the throw's ThrowInfo, its RVAs relative to `p[3]`: catchable
     // type array at +12 (count, then type RVAs), each type's descriptor at
-    // +4, whose decorated name starts at +16; the object is at `p[1]`.
+    // +4, whose decorated name starts at +16; the object is at `p[1]`. The
+    // pointer fields are null/canonical-checked below, but a canonical
+    // address that is not mapped can still fault (see the safety note above).
     unsafe {
+        if !crate::throw_info::is_user_pointer(p[2]) || !crate::throw_info::is_user_pointer(p[3]) {
+            return String::new();
+        }
         let rva = |at: usize| (at as *const u32).read_unaligned() as usize;
         let types = p[3] + rva(p[2] + 12);
         let name = |i: usize| {
@@ -441,13 +452,16 @@ unsafe fn thrown(p: &[usize]) -> String {
         let first = name(0);
         let value = match &*first {
             // int, unsigned, long (HRESULT), unsigned long
-            ".H" | ".I" | ".J" | ".K" if p[1] != 0 => {
+            ".H" | ".I" | ".J" | ".K" if crate::throw_info::is_user_pointer(p[1]) => {
                 format!(" = {:#010x}", (p[1] as *const u32).read_unaligned())
             }
             // std::exception keeps its message after the table pointer.
-            _ if (0..rva(types)).any(|i| name(i) == ".?AVexception@std@@") => {
+            _ if crate::throw_info::is_user_pointer(p[1])
+                && (0..crate::throw_info::catchable_type_count(rva(types)))
+                    .any(|i| name(i) == ".?AVexception@std@@") =>
+            {
                 let message = (p[1] as *const *const std::ffi::c_char).add(1).read();
-                if message.is_null() {
+                if !crate::throw_info::is_user_pointer(message as usize) {
                     String::new()
                 } else {
                     format!(": {}", std::ffi::CStr::from_ptr(message).to_string_lossy())
@@ -475,7 +489,9 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         };
         format!(" ({kind} {:#x}: {})", p[1], memory_at(p[1]))
     } else if code == CPP_EXCEPTION && record.NumberParameters >= 4 && p[0] == CPP_MAGIC {
-        // SAFETY: a live MSVC throw.
+        // SAFETY: the magic and count do not prove the record genuine; `thrown`
+        // rejects null and non-canonical pointer fields before using them, but
+        // a canonical-but-unmapped pointer can still fault (see its note).
         format!(" (C++ {} thrown)", unsafe { thrown(&p) })
     } else if code == EXCEPTION_ILLEGAL_INSTRUCTION || code == EXCEPTION_PRIV_INSTRUCTION {
         // SAFETY: the CPU refused the instruction at `at`, so it fetched it.
