@@ -2989,6 +2989,13 @@ fn f16_results_round_as_the_mode_says() {
     })]));
 }
 
+fn f16_product_in_mode(left: u32, right: u32, mode: u32) -> u32 {
+    let exact = h(left) * h(right);
+    let truncated = to_f16(exact, mode != 0);
+    let away = (mode == 1 && h(truncated) < exact) || (mode == 2 && h(truncated) > exact);
+    truncated + u32::from(away)
+}
+
 /// V_MUL_F16 narrows its exact product using MODE.FP_ROUND_16_64.
 #[test]
 fn f16_multiply_honors_round_mode() {
@@ -3000,16 +3007,42 @@ fn f16_multiply_honors_round_mode() {
                 inputs.clone(),
                 F16,
                 move |i| {
-                    let exact = h(i[0]) * h(i[1]);
-                    let truncated = to_f16(exact, mode != 0);
-                    let away =
-                        (mode == 1 && h(truncated) < exact) || (mode == 2 && h(truncated) > exact);
-                    let bits = truncated + u32::from(away);
+                    let bits = f16_product_in_mode(i[0], i[1], mode);
                     vec![i[3] & 0xFFFF_0000 | bits]
                 },
             )
         })
         .collect();
+    assert_clean(check(&cases));
+}
+
+/// V_PK_MUL_F16 rounds each selected pair with the current FP16 mode.
+#[test]
+fn packed_f16_multiply_honors_round_mode() {
+    let inputs = half_pairs();
+    let mut cases = Vec::new();
+    for mode in 0..4 {
+        for (opsel, opsel_hi, neg) in [(0, 7, [0, 0]), (1, 6, [1, 2])] {
+            let mut body = vec![0xBA80_0881, mode];
+            body.extend(vop3p(0x10, 5, [v(1), v(2), 0], opsel, opsel_hi, neg));
+            cases.push(probe(
+                body,
+                inputs.clone(),
+                Kind::Halves { ulps: 0 },
+                move |i| {
+                    let product = |select: u8, negate: u8| {
+                        let component = |index: usize| {
+                            let shift = u32::from(select >> index & 1) * 16;
+                            let sign = u32::from(negate >> index & 1) << 15;
+                            (i[index] >> shift) ^ sign
+                        };
+                        f16_product_in_mode(component(0), component(1), mode)
+                    };
+                    vec![product(opsel, neg[0]) | product(opsel_hi, neg[1]) << 16]
+                },
+            ));
+        }
+    }
     assert_clean(check(&cases));
 }
 

@@ -7379,7 +7379,11 @@ impl<'a> Lower<'a> {
                 if v.clamp {
                     f = self.unary(7, f);
                 }
-                self.narrow16(f)
+                if op == "mul_f16" {
+                    self.narrow16_product(f)
+                } else {
+                    self.narrow16(f)
+                }
             } else {
                 let k16 = self.s.m.i32(16);
                 let sext = |l: &mut Self, x: V| {
