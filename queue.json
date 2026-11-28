@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-28T23:40:59Z",
+  "generated_at": "2026-11-28T23:49:38Z",
   "counts": {
-    "total_open_scanned": 403,
-    "gate_passing_candidates": 83,
-    "needing_tests": 62,
-    "ready_to_merge": 11,
-    "llm_cached": 62,
-    "llm_calls_this_run": 1
+    "total_open_scanned": 402,
+    "gate_passing_candidates": 140,
+    "needing_tests": 61,
+    "ready_to_merge": 10,
+    "llm_cached": 61,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1095,34 +1095,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 570,
-      "title": "XCL_NETWORK=0: a bind to a network address binds to loopback",
-      "url": "https://github.com/xcl-dev/xcl/pull/570",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "723da7410c0f1e7b9580fdde737acabda3a63068",
-      "updated_at": "2026-11-28T21:12:53Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that UDP and TCP binds to 0.0.0.0:0 and [::]:0 report loopback addresses, that loopback traffic still reaches them, and that loopback binds are unchanged. Confirm no firewall prompt appears.",
-      "red_flags": [
-        "Test description and second-commit tests are truncated mid-code (ends at 'l'), so the IPv6 test body cannot be reviewed.",
-        "Dual-stack sockets bound to '::' are narrowed to '::1', so IPv4 loopback connections are rejected; this is a behavior change beyond the stat",
-        "Any non-loopback bind is silently rewritten to loopback, including binds to the machine's own addresses, which may break titles that expect "
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 926,
       "title": "Opus: only take MFT output types with the decoder's channel count, cap stream-change retries",
       "url": "https://github.com/xcl-dev/xcl/pull/926",
@@ -1814,16 +1786,6 @@
     }
   ],
   "ready_to_merge": [
-    {
-      "number": 612,
-      "title": "XCL_NETWORK=0: the system's WSASendMsg refuses too",
-      "url": "https://github.com/xcl-dev/xcl/pull/612",
-      "head_sha": "bbf31746947d2cbd98dd243f68eb42f96f48fdc6",
-      "checked_by": [
-        "KOLESNiii",
-        "throny"
-      ]
-    },
     {
       "number": 1082,
       "title": "Shaders: console containers are walked without decoding instructions",
