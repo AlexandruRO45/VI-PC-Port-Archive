@@ -24,6 +24,17 @@ struct Ray {
 }
 
 impl Ray {
+    /// Input record read by the synthetic program.
+    fn write(&self, record: &mut [u32], ptr: u32) {
+        record[0] = ptr;
+        record[1] = self.extent.to_bits();
+        for k in 0..3 {
+            record[2 + k] = self.origin[k].to_bits();
+            record[5 + k] = self.dir[k].to_bits();
+            record[8 + k] = self.inv[k].to_bits();
+        }
+    }
+
     fn new(origin: [f32; 3], dir: [f32; 3], extent: f32) -> Self {
         Ray {
             extent,
@@ -711,6 +722,19 @@ fn case(rng: &mut Rng) -> (Vec<u32>, u32, Ray) {
     (w, ty, ray)
 }
 
+fn root_data(shader: &HostShader, base: u64, memory: bool) -> Vec<u32> {
+    let mut data = vec![0; shader.user_data_dwords().max(1) as usize];
+    for u in &shader.user_data {
+        data[u.index as usize] = match (u.root, u.slot) {
+            (RootType::Table, 1) => 0,
+            (RootType::Constants, 0) if memory => (base >> (32 * u.dword)) as u32,
+            (RootType::Descriptor, 0) if !memory => (base >> (32 * u.dword)) as u32,
+            _ => panic!("{u:?}"),
+        };
+    }
+    data
+}
+
 fn run_cases(wide: bool, batches: usize, memory: bool) {
     let shader = build(wide, memory);
     // A program with the BVH instruction reads its root SRV as title
@@ -732,15 +756,7 @@ fn run_cases(wide: bool, batches: usize, memory: bool) {
         let (root, pso) = host
             .compute_pipeline(&shader)
             .unwrap_or_else(|e| panic!("{label}: compute_pipeline failed: {e}"));
-        let mut ud = vec![0u32; shader.user_data_dwords().max(1) as usize];
-        for u in &shader.user_data {
-            ud[u.index as usize] = match (u.root, u.slot) {
-                (RootType::Table, 1) => 0,
-                (RootType::Constants, 0) if memory => (TITLE >> (32 * u.dword)) as u32,
-                (RootType::Descriptor, 0) if !memory => (TITLE >> (32 * u.dword)) as u32,
-                _ => panic!("{u:?}"),
-            };
-        }
+        let ud = root_data(&shader, TITLE, memory);
         let (mut hits, mut tris) = (0, 0);
         for cases in &batches {
             // Rays, then the nodes, 128 bytes each.
@@ -749,19 +765,13 @@ fn run_cases(wide: bool, batches: usize, memory: bool) {
             for (n, (w, ty, ray)) in cases.iter().enumerate() {
                 let ptr = (nodes + 128 * n as u32) >> 3 | ty;
                 let r = &mut data[16 * n..16 * n + 12];
-                r[0] = ptr;
-                r[1] = ray.extent.to_bits();
-                for k in 0..3 {
-                    r[2 + k] = ray.origin[k].to_bits();
-                    r[5 + k] = ray.dir[k].to_bits();
-                    r[8 + k] = ray.inv[k].to_bits();
-                }
+                ray.write(r, ptr);
                 let at = LANES * 16 + 32 * n;
                 data[at..at + 28].copy_from_slice(w);
             }
             let roots = vec![
                 (0, Root::Constants(ud.clone())),
-                (1, Root::View { srv: true, data: page_table(1, 3) }),
+                (1, Root::View { srv: true, data: page_table(TITLE, 1, 3) }),
                 (2, Root::Uav(2 * 4096 / 32)),
             ];
             let views = [
@@ -814,10 +824,10 @@ fn intersections_with_64_bit_pointers_on_the_gpu_equal_the_reference() {
 const TITLE: u64 = 0x12_3450_0000;
 
 /// The page table (`emit` "Title memory") for one copy of title memory at
-/// [`TITLE`] (under 64 KiB) with its views at heap index `view`, the null
+/// `base` (under 64 KiB) with its views at heap index `view`, the null
 /// pair at `null`.
-fn page_table(view: u32, null: u32) -> Vec<u32> {
-    let (hi, lo) = ((TITLE >> 32) as u32, TITLE as u32);
+fn page_table(base: u64, view: u32, null: u32) -> Vec<u32> {
+    let (hi, lo) = ((base >> 32) as u32, base as u32);
     let mut t = vec![0u32; 4096];
     t[(hi << 4 | lo >> 28) as usize] = 1;
     for _ in 0..2 * 4096 {
@@ -834,4 +844,86 @@ fn page_table(view: u32, null: u32) -> Vec<u32> {
 fn intersections_on_nodes_in_title_memory_equal_the_reference() {
     run_cases(false, 4, true);
     run_cases(true, 4, true);
+}
+
+#[test]
+fn box32_tail_crosses_a_title_memory_directory_and_32_bit_carry() {
+    const BASE: u64 = 0x12_ffff_0000;
+    const NEXT: u64 = BASE + 65536;
+    let node = box32([unit(8.0), EMPTY, unit(4.0), unit(2.0)]);
+    let rays = [
+        Ray::new([0.0, 0.5, 0.5], [1.0, 0.0, 0.0], 100.0),
+        Ray::new([16.0, 0.5, 0.5], [-1.0, 0.0, 0.0], 100.0),
+    ];
+    let mut first = vec![0; 65536 / 4];
+    // Neighbouring lanes read a node wholly in the first page as a control.
+    let local_at = LANES * 64;
+    let local = box32([EMPTY, unit(1.0), EMPTY, EMPTY]);
+    first[local_at / 4..local_at / 4 + local.len()].copy_from_slice(&local);
+    // The first two boxes fit beside the child indices at the end of that page.
+    let node_at = 65536 - 64;
+    first[node_at / 4..].copy_from_slice(&node[..16]);
+    for (lane, record) in first[..LANES * 16].chunks_exact_mut(16).enumerate() {
+        let offset = if lane % 2 == 0 { node_at } else { local_at };
+        rays[(lane / 2) % 2].write(record, (offset as u32 >> 3) | 5);
+    }
+    let views = [
+        View::RawUav((LANES * 4) as u32),
+        View::Memory(&first),
+        View::Pair,
+        View::NullPair,
+        View::Pair,
+        View::Memory(&node[16..]),
+        View::Pair,
+    ];
+    let _one = super::valu_tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut ran = false;
+    for (label, warp) in [("hardware", false), ("warp", true)] {
+        let Ok(host) = Host::new(warp) else { continue };
+        for wide in [false, true] {
+            let shader = build(wide, true);
+            let (root, pso) = host.compute_pipeline(&shader).unwrap();
+            for mapped in [false, true] {
+                let mut table = page_table(BASE, 1, 3);
+                if mapped {
+                    // Page zero of the next directory lives in a different backing buffer.
+                    table[(NEXT >> 28) as usize] = 2;
+                    let entry = table.len();
+                    for _ in 0..4096 {
+                        table.extend([3, 0]);
+                    }
+                    table[entry] = 5;
+                }
+                let roots = vec![
+                    (0, Root::Constants(root_data(&shader, BASE, true))),
+                    (1, Root::View { srv: true, data: table }),
+                    (2, Root::Uav(3 * 4096 / 32)),
+                ];
+                let out = host
+                    .dispatch(
+                        &root,
+                        &pso,
+                        &Dispatch { roots, views: &views, samplers: &[], groups: [1, 1, 1] },
+                    )
+                    .unwrap();
+                let expected = if mapped {
+                    [[4, 3, 1, INVALID], [1, 3, 4, INVALID]]
+                } else {
+                    [[1, INVALID, INVALID, INVALID]; 2]
+                };
+                assert_eq!(out[0].len(), LANES * 4);
+                for (lane, hit) in out[0].chunks_exact(4).enumerate() {
+                    let want = if lane % 2 == 0 {
+                        expected[(lane / 2) % 2]
+                    } else {
+                        [2, INVALID, INVALID, INVALID]
+                    };
+                    assert_eq!(hit, want, "{label}, wide={wide}, mapped={mapped}, lane {lane}");
+                }
+            }
+        }
+        eprintln!("{label}: cross-directory box32 hits matched for both pointer widths");
+        ran = true;
+    }
+    assert!(ran, "neither hardware nor WARP SM 6.6 device available");
 }
