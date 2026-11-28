@@ -2696,25 +2696,34 @@ fn dword_runs(at: usize, title: &[u8], merged: &[u8], gap: usize) -> Vec<(usize,
 /// [`dword_runs`] with no gap, the fast way where it can be: a frame compares
 /// 12 MB this way and finds 80,000 runs.
 fn word_runs(at: usize, title: &[u8], held: &[u8]) -> Vec<(usize, usize)> {
+    let mut runs = Vec::new();
+    word_runs_into(at, title, held, &mut runs);
+    runs
+}
+
+/// Like [`word_runs`], reusing `runs` across pages.
+fn word_runs_into(at: usize, title: &[u8], held: &[u8], runs: &mut Vec<(usize, usize)>) {
+    runs.clear();
     #[cfg(target_arch = "x86_64")]
     if at % 4 == 0 && title.len() % 4 == 0 && title.len() == held.len() && std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: the processor has AVX2, and the lengths are the same.
-        return unsafe { word_runs_avx2(title, held) };
+        unsafe { word_runs_avx2_into(title, held, runs) };
+        return;
     }
-    dword_runs(at, title, held, 0)
+    *runs = dword_runs(at, title, held, 0);
 }
 
 /// # Safety
 /// AVX2, and two slices of one length, whole words.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn word_runs_avx2(title: &[u8], held: &[u8]) -> Vec<(usize, usize)> {
+unsafe fn word_runs_avx2_into(title: &[u8], held: &[u8], runs: &mut Vec<(usize, usize)>) {
     use std::arch::x86_64::*;
-    let mut runs: Vec<(usize, usize)> = Vec::new();
+    runs.clear();
     let mut push = |from: usize, len: usize| match runs.last_mut() {
         Some((a, n)) if *a + *n == from => *n += len,
         _ => {
-            if runs.is_empty() {
+            if runs.is_empty() && runs.capacity() < 128 {
                 runs.reserve(128);
             }
             runs.push((from, len));
@@ -2751,7 +2760,6 @@ unsafe fn word_runs_avx2(title: &[u8], held: &[u8]) -> Vec<(usize, usize)> {
         }
         i += 4;
     }
-    runs
 }
 
 /// Whether the pages of [`Shadow::merge_under_writes`] are compared on several
@@ -4056,6 +4064,25 @@ impl Shadow {
         }
     }
 
+    /// Marks kept snapshot pieces dirty for a batch of `(offset, len)` runs
+    /// relative to `base` under a single lock acquisition.
+    fn changed_runs(&self, base: usize, runs: &[(usize, usize)]) {
+        if !keeps() || runs.is_empty() {
+            return;
+        }
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.0.is_empty() {
+            return;
+        }
+        for &(a, len) in runs {
+            if len > 0 {
+                for piece in self.pieces(base + a, base + a + len) {
+                    kept.0[piece] = false;
+                }
+            }
+        }
+    }
+
     /// Whether shaders of a submission not yet copied back may be writing
     /// the copy.
     pub(crate) fn writes_pending(&self) -> bool {
@@ -4391,30 +4418,32 @@ impl Shadow {
         if from >= to {
             return 0;
         }
-        let mut busy: Vec<(usize, usize)> = self
-            .pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .copied()
-            .filter(|&(a, e)| a < to && e > from)
-            .collect();
-        if !busy.is_empty() {
-            // Around ranges shaders are writing: the gaps, each as below
-            // (in the world most submissions have such ranges; copying the
-            // gaps whole cost ~1 s per frame).
-            busy.sort_unstable();
-            let (mut at, mut bytes) = (from, 0);
-            for (a, e) in busy {
-                if a > at {
-                    bytes += self.update_free(at, a);
+        if self.has_pending.load(Ordering::Acquire) {
+            let mut busy: Vec<(usize, usize)> = self
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .copied()
+                .filter(|&(a, e)| a < to && e > from)
+                .collect();
+            if !busy.is_empty() {
+                // Around ranges shaders are writing: the gaps, each as below
+                // (in the world most submissions have such ranges; copying the
+                // gaps whole cost ~1 s per frame).
+                busy.sort_unstable();
+                let (mut at, mut bytes) = (from, 0);
+                for (a, e) in busy {
+                    if a > at {
+                        bytes += self.update_free(at, a);
+                    }
+                    at = at.max(e);
                 }
-                at = at.max(e);
+                if at < to {
+                    bytes += self.update_free(at, to);
+                }
+                return bytes;
             }
-            if at < to {
-                bytes += self.update_free(at, to);
-            }
-            return bytes;
         }
         self.update_free(from, to)
     }
@@ -4465,12 +4494,19 @@ impl Shadow {
     /// [`Shadow::update`] of `[from, to)` (inside the buffer) where no
     /// shader writes.
     fn update_free(&self, from: usize, to: usize) -> usize {
+        thread_local! {
+            static WRITTEN: std::cell::RefCell<Vec<(usize, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
         if self.watched.load(Ordering::Relaxed) != NOT_WATCHED {
-            if let Some((now, written)) = crate::watch::writes(from, to, true) {
+            let planned = WRITTEN.with_borrow_mut(|written| {
+                let now = crate::watch::writes_into(from, to, true, written)?;
                 // (A range whose blocks rest after a write has no guard now.)
-                let guarded = crate::watch::guarded(from, to) || self.watched.load(Ordering::Relaxed) == GUARDED;
+                let guarded = self.watched.load(Ordering::Relaxed) == GUARDED || crate::watch::guarded(from, to);
                 self.watched.store(if guarded { GUARDED } else { 1 }, Ordering::Relaxed);
-                let copied = self.copy_stale(from, to, now, &written);
+                Some(self.plan_stale(from, to, now, written))
+            });
+            if let Some(runs) = planned {
+                let copied = self.take_all(runs);
                 self.refresh_check(from, to);
                 #[cfg(feature = "diagnostics")]
                 {
@@ -4549,10 +4585,14 @@ impl Shadow {
         }
     }
 
-    /// Copies the pages of `[from, to)` written after their last copy
-    /// (`written`: last writes by page, in page order; `now`: this
-    /// asking), whole pages within the buffer.
-    fn copy_stale(&self, from: usize, to: usize, now: u64, written: &[(usize, u64)]) -> usize {
+    /// Computes stale sub-runs of `[from, to)` written after their last copy
+    /// (`written`: last writes by page, in page order; `now`: this asking) and
+    /// marks whole taken pages up to date. Runs are returned so `WRITTEN` and
+    /// `PARTS` borrows are dropped before [`Self::take_all`].
+    fn plan_stale(&self, from: usize, to: usize, now: u64, written: &[(usize, u64)]) -> Vec<(usize, usize, bool)> {
+        thread_local! {
+            static PARTS: std::cell::RefCell<Vec<u16>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
         let base = self.start as usize / PAGE;
         let mut copied = self.copied.lock().unwrap_or_else(|e| e.into_inner());
         let mut writes = written.iter().peekable();
@@ -4611,12 +4651,14 @@ impl Shadow {
             }
         }
         drop(copied);
-        let runs = if again_at.is_empty() {
+        if again_at.is_empty() {
             runs
         } else {
-            by_parts(runs, &again_at, &crate::watch::parts_written(&again_at))
-        };
-        self.take_all(runs)
+            PARTS.with_borrow_mut(|parts| {
+                crate::watch::parts_written_into(&again_at, parts);
+                by_parts(runs, &again_at, parts)
+            })
+        }
     }
 
     /// [`Shadow::take`] of `runs` (from, to, known), on several threads if
@@ -4736,6 +4778,7 @@ impl Shadow {
         thread_local! {
             /// A page of title memory, as read.
             static TITLE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+            static RUNS: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
         }
         let Some(card) = self.card.as_ref().filter(|_| self.changes_only.load(Ordering::Relaxed) || send_changed()) else {
             if known && self.card.is_some() && self.landing.load(Ordering::Acquire) && land_echo() && !crate::host::upcheck::on() {
@@ -4745,38 +4788,58 @@ impl Shadow {
         };
         let whole = !known && card.before.get().is_none();
         let start = self.start as usize;
+        let mut stat_checked = 0u64;
+        let mut stat_unchanged = 0u64;
+        let mut stat_copied = 0u64;
+        let mut stat_runs = 0u64;
         TITLE.with_borrow_mut(|title| {
-            title.resize(PAGE, 0);
-            let mut at = from;
-            while at < to {
-                let n = (PAGE - at % PAGE).min(to - at);
-                let title = &mut title[..n];
-                // (Pages that are not there read as zeros.)
-                crate::host::copy_mapped(title.as_mut_ptr(), at as *const u8, n, false);
-                // SAFETY: inside the mapping of the copy's CPU side, which
-                // nothing else reads or writes there (the card copies from
-                // it): no shader's range holds it, and the parts of a
-                // refresh lie apart.
-                let held = unsafe { std::slice::from_raw_parts_mut(self.data.add(at - start), n) };
-                let was = crate::host::upcheck::on().then(|| held.to_vec());
-                let runs = if whole { vec![(0, n)] } else { word_runs(at, held, title) };
-                for &(a, len) in &runs {
-                    held[a..a + len].copy_from_slice(&title[a..a + len]);
-                    self.changed(at - start + a, at - start + a + len);
+            RUNS.with_borrow_mut(|runs| {
+                title.resize(PAGE, 0);
+                let mut at = from;
+                while at < to {
+                    let n = (PAGE - at % PAGE).min(to - at);
+                    let title = &mut title[..n];
+                    // (Pages that are not there read as zeros.)
+                    crate::host::copy_mapped(title.as_mut_ptr(), at as *const u8, n, false);
+                    // SAFETY: inside the mapping of the copy's CPU side, which
+                    // nothing else reads or writes there (the card copies from
+                    // it): no shader's range holds it, and the parts of a
+                    // refresh lie apart.
+                    let held = unsafe { std::slice::from_raw_parts_mut(self.data.add(at - start), n) };
+                    let was = crate::host::upcheck::on().then(|| held.to_vec());
+                    if whole {
+                        runs.clear();
+                        runs.push((0, n));
+                    } else {
+                        word_runs_into(at, held, title, runs);
+                    }
+                    for &(a, len) in runs.iter() {
+                        held[a..a + len].copy_from_slice(&title[a..a + len]);
+                    }
+                    self.changed_runs(at - start, runs);
+                    self.card_changed_runs(runs.iter().map(|&(a, len)| (at - start + a, at - start + a + len)));
+                    if let Some(was) = was {
+                        crate::host::upcheck::note(self.id, at - start, &was, held);
+                    }
+                    stat_checked += n as u64;
+                    if runs.is_empty() {
+                        stat_unchanged += n as u64;
+                    } else {
+                        stat_copied += runs.iter().map(|r| r.1 as u64).sum::<u64>();
+                        stat_runs += runs.len() as u64;
+                    }
+                    at += n;
                 }
-                self.card_changed_runs(runs.iter().map(|&(a, len)| (at - start + a, at - start + a + len)));
-                if let Some(was) = was {
-                    crate::host::upcheck::note(self.id, at - start, &was, held);
-                }
-                SEND[0].fetch_add(n as u64, Ordering::Relaxed);
-                if runs.is_empty() {
-                    SEND[1].fetch_add(n as u64, Ordering::Relaxed);
-                }
-                SEND[2].fetch_add(runs.iter().map(|r| r.1 as u64).sum(), Ordering::Relaxed);
-                SEND[3].fetch_add(runs.len() as u64, Ordering::Relaxed);
-                at += n;
-            }
+            });
         });
+        SEND[0].fetch_add(stat_checked, Ordering::Relaxed);
+        if stat_unchanged > 0 {
+            SEND[1].fetch_add(stat_unchanged, Ordering::Relaxed);
+        }
+        if stat_copied > 0 {
+            SEND[2].fetch_add(stat_copied, Ordering::Relaxed);
+            SEND[3].fetch_add(stat_runs, Ordering::Relaxed);
+        }
         to - from
     }
 

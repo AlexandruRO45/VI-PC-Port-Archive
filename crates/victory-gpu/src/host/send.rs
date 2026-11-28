@@ -260,12 +260,17 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
     let mut total_pair_words = 0u64;
     for (_, ranges) in dirty {
         let mut runs = Vec::new();
-        for &(a, b) in ranges.iter().filter(|r| !short(r)) {
-            runs.push((a, at, b - a));
-            total_run_bytes += (b - a) as u64;
-            at += ((b - a) as u64).next_multiple_of(16);
+        let mut words = 0usize;
+        for &(a, b) in ranges {
+            let len = b - a;
+            if short(&(a, b)) {
+                words += len / 4;
+            } else {
+                runs.push((a, at, len));
+                total_run_bytes += len as u64;
+                at += (len as u64).next_multiple_of(16);
+            }
         }
-        let words: usize = ranges.iter().filter(|r| short(r)).map(|r| (r.1 - r.0) / 4).sum();
         total_pair_words += words as u64;
         copies.push(Copy { runs, pairs: (at, words as u32) });
         at += (words as u64 * 8).next_multiple_of(16);
@@ -274,11 +279,15 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
         return None;
     }
     let memory = memory(host, at)?;
-    let mut moves: Vec<(usize, usize, usize)> = Vec::new();
+    let total_runs: usize = copies.iter().map(|c| c.runs.len()).sum();
+    let mut moves: Vec<(usize, usize, usize)> = Vec::with_capacity(total_runs);
     let mut work: Vec<(usize, &[(usize, usize)], usize)> = Vec::new();
     for ((shadow, ranges), copy) in dirty.iter().zip(&copies) {
         let from = shadow.card_data() as usize;
         moves.extend(copy.runs.iter().map(|&(a, to, n)| (from + a, memory.data + to as usize, n)));
+        if copy.pairs.1 == 0 {
+            continue;
+        }
         // (80,000 runs of some words a frame: in pieces of work.)
         let mut to = memory.data + copy.pairs.0 as usize;
         for ranges in ranges.chunks(RUNS_AT_A_TIME) {

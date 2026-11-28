@@ -532,21 +532,37 @@ fn plan(does: &[Does], stage: u32, by_order: bool, behind: &mut Option<(usize, u
     // would read it too early.
     if !written.is_empty() {
         let mut behind: Vec<(usize, usize)> = Vec::new();
+        let mut behind_dirty = false;
         for (i, d) in does.iter().enumerate() {
             if taken[i] {
                 if let Some((_, w)) = reads_writes(d)
                     && w.0 < w.1
                 {
-                    join_ranges(&mut behind, [w]);
+                    behind.push(w);
+                    behind_dirty = true;
                 }
                 continue;
             }
             match *d {
-                Does::Read { from, to, .. } if touched(&behind, (from, to)) => {
-                    return Err("a texture or expanded vertices read what it writes");
+                Does::Read { from, to, .. } => {
+                    if behind_dirty {
+                        let pending = std::mem::take(&mut behind);
+                        join_ranges(&mut behind, pending);
+                        behind_dirty = false;
+                    }
+                    if touched(&behind, (from, to)) {
+                        return Err("a texture or expanded vertices read what it writes");
+                    }
                 }
-                Does::Fill { src, len, .. } if touched(&behind, (src, src + len)) => {
-                    return Err("a fill of memory the card cannot be given the bytes of reads what it writes");
+                Does::Fill { src, len, .. } => {
+                    if behind_dirty {
+                        let pending = std::mem::take(&mut behind);
+                        join_ranges(&mut behind, pending);
+                        behind_dirty = false;
+                    }
+                    if touched(&behind, (src, src + len)) {
+                        return Err("a fill of memory the card cannot be given the bytes of reads what it writes");
+                    }
                 }
                 _ => {}
             }
@@ -999,7 +1015,7 @@ impl Host {
                         to: dst + len,
                         copy: true,
                     });
-                    held.clear();
+                    held.retain(|&(s, l), _| !(s < dst + len && dst < s + l));
                     To::Copy(to, dst)
                 }
                 _ => match dests[i].take() {
