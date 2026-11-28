@@ -27,6 +27,13 @@ impl Default for HostPolicy {
             "ucrtbase.dll",
             "vcruntime140*",
             "msvcp140*",
+            // C runtime: we implement key functions in modules::msvcrt;
+            // anything else passes through to the host.
+            "msvcrt.dll",
+            "user32.dll",
+            // libHttpClient.GDK.dll: implemented in modules::libhttpclient,
+            // offline by design (no network).
+            "libhttpclient.gdk.dll",
             // Off-machine traffic is refused in `modules::net`.
             "ws2_32.dll",
             "bcrypt.dll",

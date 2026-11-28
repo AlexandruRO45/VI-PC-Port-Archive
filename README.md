@@ -1,4 +1,4 @@
-# VIctory fork (work in progress)
+# VicVX: VIctory num notebook com Intel Iris Xe (em andamento)
 
 A work-in-progress fork of [VIctory](https://github.com/Marvisak/VIctory), a
 compatibility layer that runs an Xbox Series title natively on Windows from
@@ -22,56 +22,122 @@ developer or publisher.
   another layer. Fixes inspired by it were written anew in VIctory's code.
 - This fork's changes were developed with [Claude Code](https://claude.com/claude-code).
 
-## Status of this fork (2026-11-25)
+## VicVX: o objetivo deste fork
 
-**Not playable yet: 2.5 to 4 frames per second, and shadowed areas are black.**
-Tested on one machine: Windows 11, Intel i7-14700KF, NVIDIA RTX 4070 12 GB,
-32 GB RAM. The Series X profile is used throughout.
+O VIctory e os forks dele são feitos e testados em placas de vídeo de desktop
+(NVIDIA RTX 4070, AMD RX 6700 XT, RX 580). **O VicVX tenta rodar o mesmo título
+num notebook comum, com vídeo integrado Intel**, e documenta tudo o que isso
+exige:
 
-| Stage | State in this fork |
-|-------|--------------------|
-| Boot, menus, start screen | works, 30 fps (as upstream) |
-| Opening cutscene | plays from start to finish, in order, lit: title cards, credits cards, night and dusk shots |
-| Saves | the game autosaves a checkpoint and loads it again |
-| First gameplay scene (the prologue) | renders: characters, textures, sky, sunlit exterior; HUD, pause menu and pad input work |
-| Light in shadow | missing: the game's ray-traced bounce light and ray-traced lamp and sun shadows do not run yet, so anything the sun does not hit directly is black |
-| Frame rate in the world | 2-4 fps: 420-450 ms per frame by default, 240-350 ms with the newer switches (`VICTORY_RELAY=2`, or `VICTORY_LATE_WAIT=3 VICTORY_WIDE_BACK=1 VICTORY_CARD_BUFFERS_MIN_MB=1 VICTORY_CARD_BUFFERS_MB=1024`); it started at 3-6 seconds per frame |
-| Stability | no driver hang or device loss in normal runs (a hang introduced by the wave64 update was found and fixed: its barrier form for 64-lane programs is now off unless `VICTORY_WAVE_WIDE=1`) |
+| | Máquina de teste do VicVX |
+|---|---|
+| Processador | Intel Core i7-1255U (2 núcleos P + 8 núcleos E, 12 threads) |
+| Vídeo | Intel Iris Xe integrada (memória compartilhada com o sistema) |
+| Memória | RAM do notebook + arquivo de paginação de 30 GB no C: |
+| Perfil do console | Series S (`--console series-s`) |
 
-### What this fork changed (summary)
+A Iris Xe é bem mais limitada que as placas para as quais o código foi escrito:
 
-Rendering:
-- Meshlet culling read its scene buffers as the wrong kind of view, so the world drew almost nothing; fixed.
-- Per-draw descriptor tables could run out, after which draws used slots never made for them and the card hung; fixed.
-- Light packed by the game's compute shaders was read back through empty copies (sky, probes, fog); fixed for every mip level and layer.
-- The fog reconstruction, shadow-mask, hair, blend-shape skinning, fire and several material programs did not translate; fixed.
-- Gathers at a named mip level (with and without an offset) read level 0; fixed.
-- Implicit-level samples outside pixel shaders produced invalid DXIL in 730 compute programs; fixed.
-- Rectangle lists, depth and stencil twins for depth textures written by compute, texture read-backs.
-- Ray tracing, in progress and off by default: the game's own structure-builder programs translate, title memory can be read by raw address from shaders, the hardware ray/box and ray/triangle test is emulated in DXIL (checked against a reference on the GPU), and 59 of the 64 trace programs translate. Nothing is lit by it yet. See [docs/fork-ray-tracing.md](docs/fork-ray-tracing.md).
+- só roda waves de **16 lanes** (o console usa 32 e 64);
+- não tem **mesh shaders** nem **atomics de 64 bits** em texturas;
+- o compilador de shaders da Intel (IGC) **trava o driver** com algumas traduções.
 
-Speed and memory:
-- Waits for memory values, write-watch queries and page queries no longer walk page tables per call.
-- Large title buffers get a copy in card memory, with shader writes found by hashing on the card.
-- Submissions can be sent ahead of the wait for the card (`VICTORY_LATE_WAIT`), with a relay thread that lands results as the card finishes (`VICTORY_RELAY`): in a first five-minute run the card's idle time behind the submitting thread fell from about 136 to 30 ms per frame.
-- Title memory can be opened as a graphics heap so that buffers are used in place instead of copied (`VICTORY_INPLACE`, first stage only; a probe confirmed the approach on the test GPU).
-- The bindless texture queue no longer uploads stale views; the view table no longer grows without bound; the pipeline library is mapped instead of read into memory.
-- An intermittent device loss was traced to the pipeline library file being replaced while mapped; fixed.
+## Estado no notebook (2026-11-28)
 
-- Translated shaders get clean-up passes over the finished module (dead code, constant folding, reuse of values, branch facts); the pack's host instruction count falls by about 43 %, worth about 20 ms of GPU time per frame on the test machine (`VICTORY_SHADER_OPT=0` turns them off).
+**Ainda não é jogável: ~1 quadro por segundo no mundo.** Menus, vídeo de
+abertura e cartelas rodam a 30 fps. O mundo (a primeira cena) aparece com
+personagens, paredes e luz, mas lento e com texturas chegando aos poucos.
 
-Most of the newer speed changes sit behind environment switches that are off
-by default (`VICTORY_LATE_WAIT`, `VICTORY_RELAY`, `VICTORY_WIDE_BACK`,
-`VICTORY_CARD_BUFFERS_MIN_MB`, `VICTORY_INPLACE`, `VICTORY_BVH_BUILDER`, ...).
-Each is described in a comment where it is read.
+| Parte | Estado |
+|---|---|
+| Inicialização, menus, tela de conta, vídeo | funciona, 30 fps, sem piscar |
+| Cartelas de carregamento | funciona |
+| Primeira cena do mundo | desenha personagens, paredes, sombras e luz ambiente |
+| Imagem | exposição corrigida (não fica mais toda branca); sem pontos nas paredes nem cortes na sombra |
+| Cabelo por fios | **desligado por padrão** (a simulação gera lixo; `VICTORY_HAIR=1` liga) |
+| Velocidade no mundo | ~1,1 fps; o limite é o processador, não a placa |
+| Carregamento | as texturas sobem ~70% mais rápido; o cache de shaders sobrevive a recompilar o VicVX |
 
-### Known problems
+### O que o VicVX mudou
 
-- Everything in shadow is black (see above).
-- The interior of the first gameplay room is sometimes not drawn after the cutscene hands over to gameplay.
-- Around 24 GB of memory is in use during play.
-- A few style lints are switched off for this fork in the workspace `Cargo.toml` until the newer code is tidied.
-- Many changes here are specific to this title and this GPU, and some are marked `shortcut:` in the code where they approximate what the console does.
+Placa Intel / waves de 16:
+- Uma wave64 do console roda como 4 waves de 16. Somas, votos e trocas entre lanes
+  passam pela memória do grupo (LDS) quando cruzam waves (`narrow_combine`,
+  `narrow_xchg`). Isso tirou os pontos das paredes e o corte vertical da sombra.
+- Conversões e cálculos que derrubavam o compilador da Intel foram trocados por
+  formas equivalentes (`VICTORY_CVT_U32`; `VICTORY_CVT_SATURATE` ficou opcional).
+- Mesh shaders são emulados (vertex shaders + compute), porque a Iris Xe não os tem.
+- `VICTORY_IGC_ALLOW` lista os shaders já testados contra o compilador da Intel.
+  `compiling.txt` no cache lembra o que estava sendo compilado quando o driver
+  caiu, e esse shader é pulado na próxima vez.
+
+Imagem:
+- A exposição automática lia a luz da cena errada e deixava tudo branco
+  (`VICTORY_EXPOSURE_METER`).
+- Luz ambiente constante no lugar da iluminação por raios, que a placa não roda
+  (`VICTORY_AMBIENT=constant:0.25`), com filtro contra o magenta.
+- Planos de tela (jogo + interface) compostos como o hardware do console faz.
+
+Carregamento:
+- O cache de shaders é indexado pela versão do tradutor, não pelo executável:
+  recompilar o VicVX sem mexer no tradutor mantém as traduções e os pipelines.
+- A fila de texturas recebe 3 vezes o orçamento enquanto tem mais de 1.024
+  texturas (`VICTORY_TEXTURE_CATCHUP=0` desliga).
+- O tempo para olhar de novo uma textura cuja memória ainda não chegou é contado
+  em milissegundos, não em quadros (`VICTORY_TEXTURE_LOOK_MS`).
+
+Cada opção `VICTORY_*` é explicada num comentário onde é lida no código.
+
+### Como rodar no notebook
+
+A melhor configuração medida até agora:
+
+```powershell
+$env:VICTORY_MEMORY_GUARD="1024"; $env:VICTORY_MEMORY_GUARD_RAM="0"
+$env:VICTORY_D3D12_BACKGROUND="0"; $env:VICTORY_CARD_FETCH_INFLIGHT="1"
+$env:VICTORY_INDIRECT_WINDOW="1"; $env:VICTORY_PAGE_WRITES="all"
+$env:VICTORY_AMBIENT="constant:0.25"; $env:VICTORY_EXPOSURE_METER="3"
+target
+target\release\victory.exe run <pasta do jogo>\<exe do título> --execute --console series-s
+```
+
+- Nunca use `VICTORY_ASYNC_SUBMIT` nem `VICTORY_ASYNC_PRESENT`: os menus piscam em preto.
+- Deixe um arquivo de paginação grande (30 GB): a Iris Xe usa a memória do sistema.
+- A primeira execução traduz milhares de shaders. `tools/re/prebuild_all.sh`
+  compila todos antes, mas só precisa rodar de novo quando o tradutor muda.
+
+Scripts de teste em `tools/re/` (o caminho do jogo vem de `VICTORY_GAME_EXE`):
+- `try.sh` / `trypw.sh`: rodam o título com um nome de teste, e o log vai para `VICTORY_LOGS`.
+- `play.sh`: aperta Enter na tela de título e tira uma imagem por minuto.
+- `shot_run.sh`: espera o mundo, tira 3 imagens e fecha o jogo.
+- `live.py`: manda teclas e pedidos de imagem para o jogo aberto (`VICTORY_LIVE`).
+
+### O que estamos tentando agora
+
+1. **Velocidade:** o processador do notebook é o gargalo. O maior custo é a vigilância
+   da memória do título e as cópias para a placa (~400 MB por quadro).
+2. **Carregamento:** ao entrar no mundo ficam ~20 mil texturas na fila, esperando o
+   próprio título trazer os dados do disco (DirectStorage, descompressão no
+   processador). Próximos passos: textura numa thread própria, texturas convertidas
+   guardadas em disco e pipelines gráficos compilados antes do mundo.
+3. **Cabelo por fios:** o erro está no shader de simulação `CS_PreSkinSim`, e a
+   causa ainda não foi achada.
+4. **Iluminação:** chegar perto do tom quente do console sem a iluminação por raios.
+
+### Problemas conhecidos
+
+- ~1 fps no mundo; texturas pretas ou brancas nos primeiros minutos.
+- Cabelo por fios desligado.
+- Sem iluminação por raios: a luz ambiente é uma constante.
+- Muitas mudanças são específicas deste título e da Iris Xe. As aproximações
+  estão marcadas com `shortcut:` no código.
+
+### A base deste fork
+
+O fork de onde o VicVX partiu foi testado numa RTX 4070 (2,5 a 4 fps, Series X).
+As correções dele (meshlets, tabelas de descritores, programas de neblina,
+sombra e cabelo, gathers por mip, base de ray tracing) continuam aqui. Detalhes em
+[docs/fork-ray-tracing.md](docs/fork-ray-tracing.md).
 
 Everything below this line is upstream VIctory's own README, unchanged; its
 status section describes upstream, not this fork.

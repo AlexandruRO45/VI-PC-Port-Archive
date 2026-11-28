@@ -12,13 +12,87 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 pub(crate) fn folder() -> Option<&'static PathBuf> {
     static FOLDER: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     FOLDER
-        .get_or_init(|| std::env::var_os("VICTORY_CAPTURE").map(PathBuf::from))
+        .get_or_init(|| {
+            std::env::var_os("VICTORY_CAPTURE")
+                .or_else(|| std::env::var_os("VICTORY_LIVE"))
+                .map(PathBuf::from)
+        })
         .as_ref()
 }
+
+/// Live control (`VICTORY_LIVE=<folder>`): a file named `shot` there asks
+/// for the next presented frame, saved as `live.png` (and `frame-<n>.png`);
+/// the `shot` file is removed when taken. Keys come from `keys.txt` there
+/// (`victory_hle::modules::gameinput`).
+fn live_shot(n: u64) -> bool {
+    static LIVE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let Some(dir) = LIVE
+        .get_or_init(|| std::env::var_os("VICTORY_LIVE").map(PathBuf::from))
+        .as_ref()
+    else {
+        return false;
+    };
+    // Asked more than once per frame (whether to read back, then whether
+    // to save): the frame that took the request stays taken.
+    use std::sync::atomic::Ordering::Relaxed;
+    let first = LIVE_FRAME.load(Relaxed);
+    if first != u64::MAX && n >= first && n < first + LIVE_COUNT.load(Relaxed) {
+        return true;
+    }
+    // A number in the file asks for that many frames in a row (a burst,
+    // saved as `live-<i>.png`), to see flicker.
+    let shot = dir.join("shot");
+    if let Ok(text) = std::fs::read_to_string(&shot)
+        && std::fs::remove_file(&shot).is_ok()
+    {
+        LIVE_COUNT.store(text.trim().parse::<u64>().unwrap_or(1).clamp(1, 120), Relaxed);
+        LIVE_FRAME.store(n, Relaxed);
+        return true;
+    }
+    false
+}
+
+/// Live control: a file named `targets` in the `VICTORY_LIVE` folder asks for the
+/// frame after the one being built when it is seen to be listed as if named in
+/// `VICTORY_CAPTURE_FRAMES` (with `VICTORY_CAPTURE` and `VICTORY_DUMP_TARGETS`: its
+/// targets dumped); the file is removed when taken.
+fn live_targets(n: u64) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    static FRAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+    static LAST_LOOK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+    static LIVE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let Some(dir) = LIVE
+        .get_or_init(|| std::env::var_os("VICTORY_LIVE").map(PathBuf::from))
+        .as_ref()
+    else {
+        return false;
+    };
+    let f = FRAME.load(Relaxed);
+    if f != u64::MAX && n == f {
+        return true;
+    }
+    // Once per frame number at most.
+    if LAST_LOOK.swap(n, Relaxed) == n {
+        return false;
+    }
+    let file = dir.join("targets");
+    if file.exists() && std::fs::remove_file(&file).is_ok() {
+        // The frame after: the one being built has already passed some targets.
+        FRAME.store(n + 1, Relaxed);
+        tracing::info!(frame = n + 1, "live: targets of this frame dumped");
+    }
+    false
+}
+
+static LIVE_FRAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+static LIVE_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Frames listed in `VICTORY_CAPTURE_FRAMES` (comma-separated): saved
 /// too, and their draws traced at debug level.
 pub(crate) fn listed(n: u64) -> bool {
+    if live_targets(n) {
+        return true;
+    }
     static LIST: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
     let named = LIST
         .get_or_init(|| {
@@ -120,6 +194,22 @@ fn world_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_CAPTURE_WORLD").is_some())
 }
 
+/// Every how many world frames a picture is saved with
+/// `VICTORY_CAPTURE_WORLD` (`VICTORY_CAPTURE_WORLD_EVERY`, 8 unless said).
+///
+/// A saved frame is read back at once and written as a PNG inside the
+/// present: run 225's frame log has every saved frame of the cell at 371 ms
+/// against a usual 136 (the present's own copy and show 137 ms instead of
+/// 2, and 123 ms more waiting for the card). At every 8th frame that was
+/// the regular dip of every test run, and a fifth of its time. A run that
+/// measures speed asks for 64 or more.
+fn world_every() -> u64 {
+    static EVERY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *EVERY.get_or_init(|| {
+        std::env::var("VICTORY_CAPTURE_WORLD_EVERY").ok().and_then(|v| v.trim().parse().ok()).filter(|&n| n > 0).unwrap_or(8)
+    })
+}
+
 /// The first frame that ran 500 draws or more (`VICTORY_CAPTURE_WORLD`).
 static WORLD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
 
@@ -151,12 +241,19 @@ pub(crate) fn wanted(n: u64) -> bool {
     // cutscene (its shots do not fall on the same frame numbers from run to
     // run, so single frames cannot be compared between runs).
     let first = WORLD.load(std::sync::atomic::Ordering::Relaxed);
-    let in_world = world_on() && first != u64::MAX && n > first && (n - first).is_multiple_of(8);
-    folder().is_some() && (n.is_power_of_two() || listed(n) || before_world || in_world)
+    let in_world = world_on() && first != u64::MAX && n > first && (n - first).is_multiple_of(world_every());
+    folder().is_some() && (live_shot(n) || n.is_power_of_two() || listed(n) || before_world || in_world)
 }
 
 /// Saves 8-bit RGBA or BGRA rows (`pitch` bytes apart) as frame `n`.
 pub(crate) fn save(n: u64, width: u32, height: u32, pitch: usize, bgra: bool, rows: &[u8]) {
+    let first = LIVE_FRAME.load(std::sync::atomic::Ordering::Relaxed);
+    if first != u64::MAX && n >= first && n < first + LIVE_COUNT.load(std::sync::atomic::Ordering::Relaxed) {
+        if LIVE_COUNT.load(std::sync::atomic::Ordering::Relaxed) > 1 {
+            save_as(&format!("live-{}", n - first), width, height, pitch, bgra, rows);
+        }
+        save_as("live", width, height, pitch, bgra, rows);
+    }
     save_as(&format!("frame-{n}"), width, height, pitch, bgra, rows);
 }
 
@@ -184,11 +281,10 @@ fn save_as(name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows: 
     header.extend(h.to_be_bytes());
     header.extend([8, 2, 0, 0, 0]); // 8-bit RGB
     chunk(&mut png, b"IHDR", &header);
-    chunk(
-        &mut png,
-        b"IDAT",
-        &miniz_oxide::deflate::compress_to_vec_zlib(&raw, 3),
-    );
+    let mut compressed = vec![0u8; zlib_rs::compress_bound(raw.len())];
+    let (idat, rc) = zlib_rs::compress_slice(&mut compressed, &raw, zlib_rs::DeflateConfig::new(3));
+    debug_assert_eq!(rc, zlib_rs::ReturnCode::Ok);
+    chunk(&mut png, b"IDAT", idat);
     chunk(&mut png, b"IEND", &[]);
     let path = folder.join(format!("{name}.png"));
     match std::fs::write(&path, png) {
@@ -353,9 +449,25 @@ pub(crate) fn note_target(resource: crate::object::This) {
     let mut targets = TARGETS.lock().unwrap_or_else(|e| e.into_inner());
     if !targets.iter().any(|&(r, _)| r == resource as usize)
         && let Some(copy) = crate::resource::host_copy(resource)
+        && small_enough(&copy.texture)
     {
         targets.push((resource as usize, copy));
     }
+}
+
+/// `VICTORY_DUMP_MAX_PIXELS=<n>`: only targets of at most `n` texels are dumped (the held
+/// copies of every target of several frames can take the RAM of a small machine).
+fn small_enough(texture: &ID3D12Resource) -> bool {
+    static MAX: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let max = *MAX.get_or_init(|| {
+        std::env::var("VICTORY_DUMP_MAX_PIXELS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(u64::MAX)
+    });
+    // SAFETY: a live resource.
+    let d = unsafe { texture.GetDesc() };
+    d.Width.saturating_mul(u64::from(d.Height)) <= max
 }
 
 /// At the present of frame `frame`: saves the noted targets.
@@ -445,6 +557,82 @@ fn dump_one(
                 (v.len(), v.into_iter().take(12).collect::<Vec<_>>())
             };
             tracing::info!(?resource, depths = ?most(depths), top_bytes = ?most(tops), "24-bit depth plane values (value, texels)");
+        }
+        // Small float targets (luminance and exposure chains): their values, which a
+        // normalized PNG hides.
+        if f.Width * f.Height <= 64 && matches!(d.Format.0, 2 | 10 | 41) {
+            let mut values = Vec::new();
+            for y in 0..f.Height as usize {
+                for x in 0..f.Width as usize {
+                    match d.Format.0 {
+                        2 => {
+                            let at = y * pitch + x * 16;
+                            for c in 0..4 {
+                                values.push(f32::from_le_bytes(rows[at + c * 4..at + c * 4 + 4].try_into().unwrap_or([0; 4])));
+                            }
+                        }
+                        10 => {
+                            let at = y * pitch + x * 8;
+                            for c in 0..4 {
+                                values.push(half(u16::from_le_bytes([rows[at + c * 2], rows[at + c * 2 + 1]])));
+                            }
+                        }
+                        _ => {
+                            let at = y * pitch + x * 4;
+                            values.push(f32::from_le_bytes(rows[at..at + 4].try_into().unwrap_or([0; 4])));
+                        }
+                    }
+                }
+            }
+            tracing::info!(frame, ?resource, width = f.Width, height = f.Height, format = d.Format.0, ?values, "small float target values");
+        }
+        // Float targets: the range of their first channel, and how many texels hold an
+        // infinity or a NaN (the exposure metering reads them).
+        if matches!(d.Format.0, 2 | 10 | 19 | 20 | 26 | 40 | 41 | 54) && f.Format.0 != 0 {
+            let (mut lo, mut hi, mut sum, mut bad, mut n) = (f32::MAX, f32::MIN, 0f64, 0u64, 0u64);
+            let mut first_bad = 0u32;
+            for y in 0..f.Height as usize {
+                for x in 0..f.Width as usize {
+                    let v = match d.Format.0 {
+                        2 => f32::from_le_bytes(rows[y * pitch + x * 16..y * pitch + x * 16 + 4].try_into().unwrap_or([0; 4])),
+                        10 => half(u16::from_le_bytes([rows[y * pitch + x * 8], rows[y * pitch + x * 8 + 1]])),
+                        41 | 40 => f32::from_le_bytes(rows[y * pitch + x * 4..y * pitch + x * 4 + 4].try_into().unwrap_or([0; 4])),
+                        // R32G8X24: the depth plane comes back as 32-bit floats when the
+                        // footprint is of plane 0, else 8 bytes a texel.
+                        19 | 20 => {
+                            let step = if matches!(f.Format.0, 19 | 20) { 8 } else { 4 };
+                            f32::from_le_bytes(rows[y * pitch + x * step..y * pitch + x * step + 4].try_into().unwrap_or([0; 4]))
+                        }
+                        54 => half(u16::from_le_bytes([rows[y * pitch + x * 2], rows[y * pitch + x * 2 + 1]])),
+                        _ => {
+                            // R11G11B10: the red channel, 6-bit mantissa and 5-bit exponent.
+                            let w = u32::from_le_bytes(rows[y * pitch + x * 4..y * pitch + x * 4 + 4].try_into().unwrap_or([0; 4]));
+                            let r = w & 0x7ff;
+                            let (e, m) = (r >> 6, r & 0x3f);
+                            if e == 31 {
+                                if m == 0 { f32::INFINITY } else { f32::NAN }
+                            } else if e == 0 {
+                                m as f32 / 64.0 * 2f32.powi(-14)
+                            } else {
+                                (1.0 + m as f32 / 64.0) * 2f32.powi(e as i32 - 15)
+                            }
+                        }
+                    };
+                    n += 1;
+                    if !v.is_finite() {
+                        if bad == 0 {
+                            first_bad = v.to_bits();
+                        }
+                        bad += 1;
+                        continue;
+                    }
+                    lo = lo.min(v);
+                    hi = hi.max(v);
+                    sum += f64::from(v);
+                }
+            }
+            tracing::info!(frame, ?resource, width = f.Width, height = f.Height, format = d.Format.0, lo, hi,
+                mean = sum / n.max(1) as f64, not_finite = bad, first_bad = format_args!("{first_bad:#010x}"), "float target range (first channel)");
         }
         if let Some(rgba) = to_rgba(f.Format.0 as u32, f.Width as usize, f.Height as usize, pitch, rows) {
             let name = format!(

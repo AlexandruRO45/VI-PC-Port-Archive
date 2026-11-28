@@ -76,3 +76,5 @@
 *.swp
 Thumbs.db
 .DS_Store
+logs/
+tools/re/local.sh

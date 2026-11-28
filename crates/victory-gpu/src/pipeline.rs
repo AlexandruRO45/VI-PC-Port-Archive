@@ -63,6 +63,20 @@ pub(crate) struct Shader {
     container: Vec<u8>,
     #[cfg(windows)]
     translated: OnceLock<Option<Translated>>,
+    /// Whether its code walks the ray-tracing structures, once looked at
+    /// ([`Shader::walks`]).
+    #[cfg(windows)]
+    walks: OnceLock<bool>,
+    /// Its part in the stand-in for the indirect light (`crate::ambient`).
+    #[cfg(windows)]
+    pub(crate) ambient: Option<crate::ambient::Role>,
+}
+
+impl Shader {
+    /// Its container's size in bytes (a measure of what making it costs).
+    pub(crate) fn size(&self) -> usize {
+        self.container.len()
+    }
 }
 
 impl std::fmt::Debug for Shader {
@@ -113,6 +127,10 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
                 container: bytes.to_vec(),
                 #[cfg(windows)]
                 translated: OnceLock::new(),
+                #[cfg(windows)]
+                walks: OnceLock::new(),
+                #[cfg(windows)]
+                ambient: (stage == "compute").then(|| crate::ambient::role(bytes)).flatten(),
             })
         })
         .clone()
@@ -120,6 +138,7 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
 
 /// A translated shader and the console resources its code reads.
 #[cfg(windows)]
+#[derive(Clone)]
 pub(crate) struct Translated {
     pub(crate) host: victory_shader::emit::HostShader,
     pub(crate) used: Vec<victory_shader::UsedResource>,
@@ -130,12 +149,67 @@ pub(crate) struct Translated {
 
 #[cfg(windows)]
 impl Shader {
+    /// A shader of ours with its translation already made (mesh emulation:
+    /// the compute form of a mesh program, the vertex program that draws
+    /// what it writes).
+    pub(crate) fn synthetic(stage: &'static str, hash: String, t: Translated) -> Arc<Shader> {
+        let s = Shader {
+            stage,
+            hash,
+            container: Vec::new(),
+            translated: OnceLock::new(),
+            walks: OnceLock::new(),
+            ambient: None,
+        };
+        let _ = s.translated.set(Some(t));
+        Arc::new(s)
+    }
+
     /// The translation, made on first use; a shader that does not
     /// translate is logged once.
     pub(crate) fn translated(&self) -> Option<&Translated> {
         self.translated
             .get_or_init(|| {
-                let done = translate(&self.container);
+                // `VICTORY_EXPERIMENT=<hash>:<bits>`: that program translated with
+                // diagnostic experiments (`victory_shader::emit::set_experiment`),
+                // not from the cache.
+                let experiment = std::env::var("VICTORY_EXPERIMENT").ok().and_then(|v| {
+                    let (h, bits) = v.split_once(':')?;
+                    (h.trim().eq_ignore_ascii_case(&self.hash)).then(|| bits.trim().parse::<u32>().ok()).flatten()
+                });
+                // `VICTORY_EXPERIMENT_TAP=<hash>:<offset>:<operand>` (offset in hex or
+                // decimal): that program's image stores write operand `operand` of the
+                // instruction at `offset` (`victory_shader::emit::set_tap`), not from the cache.
+                let tap = std::env::var("VICTORY_EXPERIMENT_TAP").ok().and_then(|v| {
+                    let mut p = v.split(':');
+                    let (h, at, k) = (p.next()?, p.next()?, p.next()?);
+                    if !h.trim().eq_ignore_ascii_case(&self.hash) {
+                        return None;
+                    }
+                    let at = at.trim();
+                    let at = match at.strip_prefix("0x") {
+                        Some(x) => usize::from_str_radix(x, 16).ok()?,
+                        None => at.parse().ok()?,
+                    };
+                    Some((at, k.trim().parse::<usize>().ok()?))
+                });
+                let done = if let Some(t) = tap {
+                    tracing::info!(hash = %self.hash, ?t, "shader translated with a tap");
+                    victory_shader::emit::set_tap(Some(t));
+                    let r = translate_uncached(&self.container);
+                    victory_shader::emit::set_tap(None);
+                    r
+                } else if compiler_dies_on(&self.hash) {
+                    Err("the host's shader compiler dies on its translation (igc64.dll, Iris Xe)".to_owned())
+                } else if let Some(bits) = experiment {
+                    tracing::info!(hash = %self.hash, bits, "shader translated with experiments");
+                    victory_shader::emit::set_experiment(bits);
+                    let t = translate_uncached(&self.container);
+                    victory_shader::emit::set_experiment(0);
+                    t
+                } else {
+                    translate(&self.container)
+                };
                 // `VICTORY_SHADER_SAVE=<dir>`: each shader as the title gave it (`.cdxil`) and as
                 // translated (`.dxil`), by the hash crash reports name it with
                 if let Some(dir) = std::env::var_os("VICTORY_SHADER_SAVE") {
@@ -173,6 +247,65 @@ impl Shader {
 }
 
 #[cfg(windows)]
+/// Programs whose translation for 16-lane waves the Iris Xe's shader compiler
+/// (`igc64.dll` 30.0.101.2079) dies on: an access violation at
+/// `igc64.dll+0x7c6020` while the pipeline is made, after which the driver
+/// removes the device (`DXGI_ERROR_DRIVER_INTERNAL_ERROR`). Found by making
+/// each saved compute program's pipeline in a process of its own
+/// (`tools/re/igcprobe.sh`). Refused on hosts of 16-lane waves only, where
+/// that form exists; `VICTORY_IGC_DENY=0` makes them anyway, and
+/// `VICTORY_IGC_DENY=<hash>,...` adds to the list.
+///
+/// Also `77a7af30c430cd16`, for another reason: its page fault is gone (a buffer offset at or
+/// past 2^31, which the Iris Xe takes as negative; `victory-shader` keeps them positive), but
+/// with it running the opening cutscene's scene is black (runs pf7, pf10: never shows in 11 min; pf9 without it shows by minute 7) and without it the scene
+/// shows (with pieces of geometry out of place). Its output is wrong on this host: to be
+/// found.
+const COMPILER_DIES_ON: &[&str] = &["6d7fe7745ab9c6d8", "77a7af30c430cd16"];
+
+fn compiler_dies_on(hash: &str) -> bool {
+    static EXTRA: std::sync::OnceLock<Option<Vec<String>>> = std::sync::OnceLock::new();
+    let extra = EXTRA.get_or_init(|| match std::env::var("VICTORY_IGC_DENY") {
+        Ok(v) if v.trim() == "0" => None,
+        Ok(v) => Some(v.split(',').map(|h| h.trim().to_ascii_lowercase()).collect()),
+        Err(_) => Some(Vec::new()),
+    });
+    let Some(extra) = extra else { return false };
+    // `VICTORY_IGC_ALLOW=<hash>,...`: these are made even if listed.
+    static ALLOW: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let allow = ALLOW.get_or_init(|| {
+        std::env::var("VICTORY_IGC_ALLOW")
+            .unwrap_or_default()
+            .split(',')
+            .map(|h| h.trim().to_ascii_lowercase())
+            .filter(|h| !h.is_empty())
+            .collect()
+    });
+    if allow.iter().any(|h| h == hash) {
+        return false;
+    }
+    victory_shader::emit::host_max_wave() == 16
+        && (COMPILER_DIES_ON.contains(&hash) || extra.iter().any(|h| h == hash))
+}
+
+/// [`translate`] without the shader cache.
+fn translate_uncached(container: &[u8]) -> Result<Translated, String> {
+    use victory_shader::{Container, FourCC, HwStage};
+    let c = Container::parse(container).map_err(|e| e.to_string())?;
+    let programs = match c.part(FourCC::DXIL) {
+        Some(part) => victory_shader::native_programs(part.data).map_err(|e| e.to_string())?,
+        None => Vec::new(),
+    };
+    let host = victory_shader::emit::translate(container).map_err(|e| e.to_string())?;
+    let stores = programs.is_empty() || programs.iter().any(stores);
+    let used = programs
+        .into_iter()
+        .find(|p| matches!(p.stage, HwStage::Vs | HwStage::Ps | HwStage::Ms | HwStage::Cs))
+        .map(|p| p.used)
+        .unwrap_or_default();
+    Ok(Translated { host, used, stores })
+}
+
 fn translate(container: &[u8]) -> Result<Translated, String> {
     use victory_shader::{Container, FourCC, HwStage};
     // The translation depends on it (a view index past a capped heap).
@@ -261,6 +394,87 @@ fn of_builder(shaders: &[Arc<Shader>]) -> bool {
 pub(crate) fn builder_quarantined(this: This) -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     is_builder(this) && *ON.get_or_init(|| std::env::var_os("VICTORY_BVH_QUARANTINE").is_some_and(|v| v == "1"))
+}
+
+#[cfg(windows)]
+impl Shader {
+    /// Whether the program walks the ray-tracing structures: its code has
+    /// an `image_bvh_intersect_ray` or `image_bvh64_intersect_ray`. Looked
+    /// at once, when a dispatch first asks.
+    fn walks(&self) -> bool {
+        *self.walks.get_or_init(|| container_walks(&self.container))
+    }
+}
+
+/// Whether a console container's code tests rays against the nodes of a
+/// ray-tracing structure.
+#[cfg(windows)]
+fn container_walks(container: &[u8]) -> bool {
+    use victory_shader::{Container, FourCC};
+    let Ok(c) = Container::parse(container) else {
+        return false;
+    };
+    c.part(FourCC::DXIL)
+        .and_then(|part| victory_shader::native_programs(part.data).ok())
+        .is_some_and(|programs| programs.iter().any(|p| code_walks(&p.code)))
+}
+
+/// Whether native code has a ray-tracing node test.
+#[cfg(windows)]
+fn code_walks(code: &[u8]) -> bool {
+    victory_shader::gfx10::decode(code).is_ok_and(|code| code.iter().any(|i| i.name().is_some_and(|n| n.starts_with("image_bvh"))))
+}
+
+/// Dispatches held back by [`walk_held`] since the last frame line.
+#[cfg(windows)]
+pub(crate) static WALKS_HELD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether a dispatch with the title's pipeline `this` is held back
+/// because its program walks ray-tracing structures nothing has built
+/// (`VICTORY_BVH_HOLD=1`; off by default).
+///
+/// The structure builder does not run (see [`Builder`]: only with
+/// `VICTORY_BVH_BUILDER=1`, and then only whole, which a host of 32-lane
+/// waves does not manage yet). The title's ray-traced passes run all the
+/// same: 64 programs of its shader pack test rays against structure nodes
+/// (ray-traced shadows, screen probes, reflections, the irradiance cache;
+/// one of them, `CS_IrradianceCache_ShadowTrace_WithFar` f607780aa8e502d0,
+/// from the first world frame on in every run). Each walks, in a loop the
+/// title bounds at 65,535 steps a wave, whatever bytes lie where the
+/// structure would be: what it returns is not a picture of the scene, and
+/// how long it runs depends on those bytes. Upstream's pull request 2311
+/// measured a card hung in exactly that dispatch on an NVIDIA card, every
+/// run, and both card losses of ours since the draw windows' own fault was
+/// fixed (runs 208 and 224) came within a second of the first use of the
+/// programs that shade those rays' hits (`CS_RaytracingResolve`).
+///
+/// With the switch such a dispatch is dropped until the builder has run
+/// whole. What the passes would have written stays as the title left it
+/// (their targets are not cleared by us): the picture has to be looked at.
+#[cfg(windows)]
+pub(crate) fn walk_held(this: This) -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if this.is_null() || !*ON.get_or_init(|| std::env::var_os("VICTORY_BVH_HOLD").is_some_and(|v| v == "1")) {
+        return false;
+    }
+    let p = pipeline(this);
+    if !p.shaders.iter().any(|s| s.stage == "compute" && s.walks()) {
+        return false;
+    }
+    // (Asked only for the few programs that walk: the lock is the builder's.)
+    if BUILDER.lock().unwrap_or_else(|e| e.into_inner()).whole {
+        return false;
+    }
+    if WALKS_HELD.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            tracing::info!(
+                shaders = ?p.shaders,
+                "a dispatch of a program that walks ray-tracing structures is held back: the structure builder has not                  built them (VICTORY_BVH_HOLD=1); the first one"
+            );
+        });
+    }
+    true
 }
 
 /// Whether the title's pipeline `this` is one of the structure builder's.
@@ -356,6 +570,9 @@ struct Pipeline {
     /// One of the ray-tracing structure builder's ([`Builder`]).
     #[cfg(windows)]
     builder: bool,
+    /// One of the title's skin and decoration bake ([`bake_waits`]).
+    #[cfg(windows)]
+    bake: bool,
 }
 const _: () = assert!(offset_of!(Pipeline, packet) == 0x10);
 
@@ -391,13 +608,66 @@ pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     if this.is_null() {
         return None;
     }
-    make::ready(&pipeline(this).host)
+    let p = pipeline(this);
+    if p.bake && bake_waits() {
+        wait_for_bake(p);
+    }
+    make::ready(&p.host)
+}
+
+/// Whether a draw of the title's skin and decoration bake waits for its
+/// pipeline however long it takes (`VICTORY_BAKE_WAIT=0`: as any other
+/// draw, dropped once the frame's budget is spent). The title bakes its
+/// characters' skin into textures of its own once, while it loads (see
+/// `draw::BAKE_PIXEL_SHADERS`); a bake draw dropped because its pipeline
+/// was still being made bakes nothing for the rest of the run. After a
+/// cold start every character's face, neck and arms were missing (eyes,
+/// teeth, hair and clothes drawn), with or without the compiler's crashes
+/// and with a 20 s budget a frame; never after a warm one, where the
+/// pipeline is there from the start (runs stab-cold3, coldwait, coldkeepbad).
+#[cfg(windows)]
+fn bake_waits() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BAKE_WAIT").is_none_or(|v| v != "0"))
+}
+
+/// Makes the bake pipeline of `p` now if it is not made yet (on this
+/// thread, or waiting for the worker making it).
+#[cfg(windows)]
+fn wait_for_bake(p: &Pipeline) {
+    static WAITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let began = std::time::Instant::now();
+    let made = make::now(&p.host);
+    let ms = began.elapsed().as_millis() as u64;
+    if ms > 0 && WAITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 20 {
+        tracing::info!(
+            ms,
+            made,
+            shaders = ?p.shaders,
+            "a draw of the title's skin and decoration bake waited for its pipeline (VICTORY_BAKE_WAIT=0: dropped while it is being made)"
+        );
+    }
+}
+
+/// Whether `shaders` are those of a draw of the title's skin and decoration bake.
+#[cfg(windows)]
+fn of_bake(shaders: &[Arc<Shader>]) -> bool {
+    shaders
+        .iter()
+        .any(|s| s.stage == "pixel" && crate::draw::BAKE_PIXEL_SHADERS.contains(&s.hash.as_str()))
 }
 
 /// Host pipelines queued and not made yet.
 #[cfg(windows)]
 pub(crate) fn making() -> u64 {
     make::waiting()
+}
+
+/// Requests for pipelines still being made when their wait ran out, since
+/// the last call (`crate::queue`'s present keeps such frames back).
+#[cfg(windows)]
+pub(crate) fn take_incomplete() -> u64 {
+    make::take_incomplete()
 }
 
 /// Draws and dispatches dropped since the last [`take_drops`], by reason
@@ -426,13 +696,19 @@ fn parse_skip_hashes(value: &str) -> Vec<String> {
         .collect()
 }
 
+/// The hashes of `VICTORY_SKIP_PIPELINES`.
 #[cfg(all(windows, feature = "diagnostics"))]
-fn skipped_shader(p: &Pipeline) -> Option<&str> {
+pub(crate) fn skip_hashes() -> &'static [String] {
     static HASHES: OnceLock<Vec<String>> = OnceLock::new();
-    let hashes = HASHES.get_or_init(|| {
+    HASHES.get_or_init(|| {
         let value = std::env::var("VICTORY_SKIP_PIPELINES").unwrap_or_default();
         parse_skip_hashes(&value)
-    });
+    })
+}
+
+#[cfg(all(windows, feature = "diagnostics"))]
+fn skipped_shader(p: &Pipeline) -> Option<&str> {
+    let hashes = skip_hashes();
     if hashes.is_empty() {
         return None;
     }
@@ -508,6 +784,8 @@ fn hand_out(
     #[cfg(windows)]
     let builder = of_builder(&shaders);
     #[cfg(windows)]
+    let bake = of_bake(&shaders);
+    #[cfg(windows)]
     if builder {
         // Another stage: the group is looked at again at its next dispatch.
         let mut b = BUILDER.lock().unwrap_or_else(|e| e.into_inner());
@@ -521,6 +799,8 @@ fn hand_out(
         host,
         #[cfg(windows)]
         builder,
+        #[cfg(windows)]
+        bake,
         shaders,
         bound: std::sync::atomic::AtomicBool::new(false),
     });
@@ -692,6 +972,14 @@ static FUNCTIONS: Table<24> = {
 pub(crate) mod host;
 #[cfg(windows)]
 mod library;
+
+/// Host pipelines created and loaded from the library since the start
+/// (`crate::framelog`).
+#[cfg(windows)]
+pub(crate) fn frame_log_counts() -> (u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (library::MADE.load(Relaxed), library::LOADED.load(Relaxed))
+}
 #[cfg(windows)]
 mod make;
 
@@ -840,4 +1128,26 @@ mod tests {
             );
         }
     }
+}
+
+/// `victory prebuild`: makes the host compute pipeline of the console
+/// program in `container` as a run does (same translation, root signature
+/// and library name), so a run loads it from the library instead of having
+/// the driver compile it there. For the programs the Iris Xe's driver
+/// 32.0.101.7092 breaks the process making in a run (the eight
+/// `CS_ResolveToGBufferTiled`, `CS_InterpolateStrands`...) but makes alone
+/// in a process of their own. Whether a pipeline was made.
+#[cfg(windows)]
+pub fn prebuild_compute(container: &[u8]) -> bool {
+    if crate::host::host().is_none() {
+        return false;
+    }
+    let s = shader("compute", container);
+    host::HostPipeline::new(&[s], None).is_some()
+}
+
+/// Writes the pipeline library now (`victory prebuild`).
+#[cfg(windows)]
+pub fn save_pipeline_library() {
+    library::save(true);
 }

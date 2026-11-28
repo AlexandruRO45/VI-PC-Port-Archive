@@ -36,6 +36,19 @@ fn host_gpu_failed(what: &str) -> ! {
     unreachable!("the process has ended")
 }
 
+/// The offline warm-up: see `victory_gpu::shader_cache::warm`.
+pub fn warm_shader(container: &[u8]) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        victory_gpu::shader_cache::warm(container)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = container;
+        Err("no shader cache on this host".into())
+    }
+}
+
 /// Keeps the host's translations of the title's shaders in `dir` (a
 /// folder of the cache) across runs, and its compiled pipelines beside it
 /// (`pipelines`).
@@ -105,4 +118,21 @@ mod tests {
         // SAFETY: the address is our static id.
         assert_eq!(unsafe { *(address as *const [u8; 16]) }, device::IID);
     }
+}
+
+/// `victory prebuild` (see `victory_gpu::pipeline::prebuild_compute`).
+pub fn prebuild_compute(container: &[u8]) -> bool {
+    #[cfg(windows)]
+    return victory_gpu::pipeline::prebuild_compute(container);
+    #[cfg(not(windows))]
+    {
+        let _ = container;
+        false
+    }
+}
+
+/// Writes the pipeline library now (`victory prebuild`).
+pub fn save_pipeline_library() {
+    #[cfg(windows)]
+    victory_gpu::pipeline::save_pipeline_library();
 }

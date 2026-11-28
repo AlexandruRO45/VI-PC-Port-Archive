@@ -127,6 +127,12 @@ pub(crate) enum C {
     WaitsForGroups,
     WaitsForBuffers,
     IndirectBounded,
+    /// `watch::writes` kernel askings that failed (the range is not
+    /// write-watched: view memory or not watchable).
+    WatchFailed,
+    /// `watch::writes` askings not made because the range's first block is
+    /// already known to be guarded view memory (no kernel call).
+    WatchKnownView,
 }
 const COUNTERS: usize = 80;
 static COUNT: [AtomicU64; COUNTERS] = [const { AtomicU64::new(0) }; COUNTERS];
@@ -334,16 +340,156 @@ fn big_blocks() -> String {
     if text.is_empty() { "none".into() } else { text.join(", ") }
 }
 
+/// Whether every block carries canaries (`VICTORY_ALLOC_CANARY=1`): 16
+/// bytes before it (its size and a magic word) and 16 after (a pattern),
+/// checked when it is let go. The first damaged block found is reported on
+/// stderr (and in `VICTORY_ALLOC_CANARY_FILE`) with its size, the damaged
+/// bytes and the stack of the code letting it go (raw addresses, for
+/// `tools/re/sym.py`), then the process ends. For hunting heap overwrites
+/// (runs ending in 0xC0000374). Decided at the first allocation, from the
+/// environment, without allocating.
+fn canary() -> bool {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    match STATE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let mut name = [0u16; 21];
+            for (i, b) in b"VICTORY_ALLOC_CANARY".iter().enumerate() {
+                name[i] = u16::from(*b);
+            }
+            let mut value = [0u16; 4];
+            // SAFETY: a zero-terminated name and a buffer of the length given.
+            let n = unsafe {
+                windows::Win32::System::Environment::GetEnvironmentVariableW(
+                    windows::core::PCWSTR(name.as_ptr()),
+                    Some(&mut value),
+                )
+            };
+            let on = n == 1 && value[0] == u16::from(b'1');
+            STATE.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+const CANARY_MAGIC: u64 = 0x5EED_CA9A_8F1E_D00D;
+const CANARY_TAIL: u8 = 0xFD;
+
+/// The room before a canaried block: 16 bytes, or the block's alignment.
+fn canary_room(layout: std::alloc::Layout) -> usize {
+    layout.align().max(16)
+}
+
+fn canary_outer(layout: std::alloc::Layout) -> std::alloc::Layout {
+    let room = canary_room(layout);
+    // SAFETY: a power-of-two alignment and a size that fits (the caller's
+    // own layout plus a little).
+    unsafe { std::alloc::Layout::from_size_align_unchecked(room + layout.size() + 16, room) }
+}
+
+use std::alloc::GlobalAlloc as _;
+unsafe fn canary_alloc(layout: std::alloc::Layout, zeroed: bool) -> *mut u8 {
+    let outer = canary_outer(layout);
+    // SAFETY: a non-zero layout.
+    let base = unsafe { if zeroed { std::alloc::System.alloc_zeroed(outer) } else { std::alloc::System.alloc(outer) } };
+    if base.is_null() {
+        return base;
+    }
+    // SAFETY: within the block just made.
+    unsafe {
+        let user = base.add(canary_room(layout));
+        user.sub(16).cast::<u64>().write_unaligned(layout.size() as u64);
+        user.sub(8).cast::<u64>().write_unaligned(CANARY_MAGIC);
+        std::ptr::write_bytes(user.add(layout.size()), CANARY_TAIL, 16);
+        user
+    }
+}
+
+fn canary_hex(out: &mut [u8], at: &mut usize, bytes: &[u8]) {
+    const H: &[u8; 16] = b"0123456789abcdef";
+    for b in bytes {
+        if *at + 2 > out.len() {
+            return;
+        }
+        out[*at] = H[usize::from(b >> 4)];
+        out[*at + 1] = H[usize::from(b & 15)];
+        *at += 2;
+    }
+}
+
+fn canary_put(out: &mut [u8], at: &mut usize, text: &[u8]) {
+    for b in text {
+        if *at < out.len() {
+            out[*at] = *b;
+            *at += 1;
+        }
+    }
+}
+
+unsafe fn canary_dealloc(user: *mut u8, layout: std::alloc::Layout) {
+    let room = canary_room(layout);
+    // SAFETY: the block and its canaries, made by `canary_alloc`.
+    let (size, magic, tail) = unsafe {
+        let mut tail = [0u8; 16];
+        std::ptr::copy_nonoverlapping(user.add(layout.size()), tail.as_mut_ptr(), 16);
+        (user.sub(16).cast::<u64>().read_unaligned(), user.sub(8).cast::<u64>().read_unaligned(), tail)
+    };
+    if size != layout.size() as u64 || magic != CANARY_MAGIC || tail.iter().any(|&b| b != CANARY_TAIL) {
+        let mut out = [0u8; 4096];
+        let mut at = 0;
+        canary_put(&mut out, &mut at, b"\nVIctory: ALLOC CANARY DAMAGED: block at 0x");
+        canary_hex(&mut out, &mut at, &(user as u64).to_be_bytes());
+        canary_put(&mut out, &mut at, b" size 0x");
+        canary_hex(&mut out, &mut at, &(layout.size() as u64).to_be_bytes());
+        canary_put(&mut out, &mut at, b" head ");
+        canary_hex(&mut out, &mut at, &size.to_be_bytes());
+        canary_put(&mut out, &mut at, b" ");
+        canary_hex(&mut out, &mut at, &magic.to_be_bytes());
+        canary_put(&mut out, &mut at, b" tail ");
+        canary_hex(&mut out, &mut at, &tail);
+        canary_put(&mut out, &mut at, b"\n  first 64 bytes of the block: ");
+        // SAFETY: the block's own bytes.
+        let first = unsafe { std::slice::from_raw_parts(user, layout.size().min(64)) };
+        canary_hex(&mut out, &mut at, first);
+        canary_put(&mut out, &mut at, b"\n  stack (victory.exe at 0x");
+        // SAFETY: plain queries of our own process.
+        let base = unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(None) }.map_or(0, |h| h.0 as u64);
+        canary_hex(&mut out, &mut at, &base.to_be_bytes());
+        canary_put(&mut out, &mut at, b"):");
+        let mut frames = [std::ptr::null_mut::<std::ffi::c_void>(); 48];
+        // SAFETY: as above.
+        let n = unsafe { windows::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace(0, &mut frames, None) };
+        for f in &frames[..usize::from(n)] {
+            canary_put(&mut out, &mut at, b" 0x");
+            canary_hex(&mut out, &mut at, &(*f as u64).to_be_bytes());
+        }
+        canary_put(&mut out, &mut at, b"\n");
+        {
+            use std::io::Write;
+            let _ = std::io::stderr().write_all(&out[..at]);
+        }
+        // The process is ending: allocating is fine from here.
+        if let Ok(file) = std::env::var("VICTORY_ALLOC_CANARY_FILE") {
+            let _ = std::fs::write(file, &out[..at]);
+        }
+        std::process::abort();
+    }
+    // SAFETY: the block `canary_alloc` made.
+    unsafe { std::alloc::System.dealloc(user.sub(room), canary_outer(layout)) };
+}
+
 /// The system's allocator with every block counted in [`OWN`] (two atomic
 /// additions per allocation and per release: diagnostics builds only).
 struct Counting;
 
-// SAFETY: every call goes to the system's allocator unchanged; only
-// counters are kept beside it.
+// SAFETY: every call goes to the system's allocator unchanged (or through
+// the canaries, [`canary`]); only counters are kept beside it.
 unsafe impl std::alloc::GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
         // SAFETY: the caller's contract, passed on.
-        let at = unsafe { std::alloc::System.alloc(layout) };
+        let at = unsafe { if canary() { canary_alloc(layout, false) } else { std::alloc::System.alloc(layout) } };
         if !at.is_null() {
             own(layout.size(), true);
             big(at, layout.size(), true);
@@ -353,7 +499,7 @@ unsafe impl std::alloc::GlobalAlloc for Counting {
 
     unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
         // SAFETY: the caller's contract, passed on.
-        let at = unsafe { std::alloc::System.alloc_zeroed(layout) };
+        let at = unsafe { if canary() { canary_alloc(layout, true) } else { std::alloc::System.alloc_zeroed(layout) } };
         if !at.is_null() {
             own(layout.size(), true);
             big(at, layout.size(), true);
@@ -365,10 +511,26 @@ unsafe impl std::alloc::GlobalAlloc for Counting {
         own(layout.size(), false);
         big(at, layout.size(), false);
         // SAFETY: the caller's contract, passed on.
-        unsafe { std::alloc::System.dealloc(at, layout) };
+        unsafe { if canary() { canary_dealloc(at, layout) } else { std::alloc::System.dealloc(at, layout) } };
     }
 
     unsafe fn realloc(&self, at: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
+        if canary() {
+            // SAFETY: as `alloc` and `dealloc`; the old block is checked when let go.
+            unsafe {
+                let new = std::alloc::Layout::from_size_align_unchecked(size, layout.align());
+                let moved = canary_alloc(new, false);
+                if !moved.is_null() {
+                    std::ptr::copy_nonoverlapping(at, moved, layout.size().min(size));
+                    canary_dealloc(at, layout);
+                    own(layout.size(), false);
+                    own(size, true);
+                    big(at, layout.size(), false);
+                    big(moved, size, true);
+                }
+                return moved;
+            }
+        }
         // SAFETY: the caller's contract, passed on.
         let moved = unsafe { std::alloc::System.realloc(at, layout, size) };
         if !moved.is_null() {
@@ -690,6 +852,11 @@ fn log_memory() {
     let card = crate::host::host()
         .and_then(|h| h.video_memory())
         .unwrap_or_default();
+    // Everything the system says of the two memory groups, beside the
+    // budget and use the lines below print.
+    if let Some(h) = crate::host::host() {
+        h.log_video_memory("with the memory line");
+    }
     // What else holds memory: the map, on a thread of its own, with every
     // sixth line; and what the shader table and the pipeline library keep.
     static LINES: AtomicU64 = AtomicU64::new(0);
@@ -738,6 +905,22 @@ fn log_memory() {
         mb(card[0]),
         mb(card[3]),
     );
+    let targets = crate::resource::targets_census();
+    tracing::info!(
+        "host copies the sweep never lets go: {} the host renders to or writes {:.0} MB ({} of them placed {:.0} MB);          of them {} have title memory that is not mapped now {:.0} MB, {} were not used for 30 s and are held by no          list and no slot {:.0} MB, {} are both {:.0} MB; and {} copies of textures the title fills that the host          copied into {:.0} MB",
+        targets[0],
+        mb(targets[1]),
+        targets[10],
+        mb(targets[11]),
+        targets[2],
+        mb(targets[3]),
+        targets[4],
+        mb(targets[5]),
+        targets[6],
+        mb(targets[7]),
+        targets[8],
+        mb(targets[9]),
+    );
     tracing::info!(
         "memory let go since the start: {} windows outside buffers {:.0} MB, {} staging buffers \
          {:.0} MB; of the windows alive, {:.0} MB lie between the lowest and highest address \
@@ -777,6 +960,10 @@ fn log_memory() {
         mb(made[3]),
         made[4],
         mb(made[5]),
+    );
+    tracing::info!(
+        "memory, placed textures: {} of them were asked for again with other filler words in their description          (one resource and host copy each since the filler left the key; VICTORY_PLACED_FILLER=1 keeps it)",
+        crate::resource::placed_filler_twins()
     );
     // What the line above leaves open: what is alive of the buffers "made
     // so far", what the windows hold and what holds them, and what our own
@@ -953,6 +1140,9 @@ pub(crate) fn recorded(started: std::time::Instant) {
     let ns = started.elapsed().as_nanos() as u64;
     add(C::RecordCalls, 1);
     add(C::RecordNs, ns);
+    crate::framelog::add(crate::framelog::T::RecordCalls, 1);
+    crate::framelog::add(crate::framelog::T::RecordNs, ns);
+    crate::framelog::here(crate::framelog::H::RecordNs, ns);
     if !RECORDED_SINCE.load(Relaxed) && !RECORDED_SINCE.swap(true, Relaxed) {
         let began = now_us().saturating_sub(ns / 1000);
         add(C::UntilRecordUs, began.saturating_sub(PRESENTED_AT.load(Relaxed)));
@@ -966,6 +1156,12 @@ pub(crate) fn recorded(started: std::time::Instant) {
         return;
     }
     UNSENT.with(|u| u.set((0, 0)));
+    if crate::framelog::on() {
+        crate::framelog::add(crate::framelog::T::RecordLooks, 1);
+        if crate::framelog::on_slow_core() {
+            crate::framelog::add(crate::framelog::T::RecordSlow, 1);
+        }
+    }
     let id = thread_id();
     let mut all = RECORDERS.lock().unwrap_or_else(|e| e.into_inner());
     match all.iter_mut().find(|r| r.0 == id) {
@@ -1112,6 +1308,12 @@ pub(crate) fn log(frames: f64) {
         c[C::GpuWritesLeftOut as usize],
         mb(c[C::GpuWritesLeftOutBytes as usize]),
     );
+    let [together, written, mapped] =
+        [0, 1, 2].map(|n| crate::watch::ALIASES[n].load(std::sync::atomic::Ordering::Relaxed));
+    tracing::info!(
+        "guards over several views of a page, since the start: {together} blocks guarded with their other views, \
+         {written} views opened by a write through another, {mapped} ranges opened because a view of them was mapped"
+    );
     // Where the wall clock of a frame goes: the phases of a frame, the
     // processor time of the whole process, and what each submitting and
     // recording thread did.
@@ -1233,6 +1435,15 @@ pub(crate) fn log(frames: f64) {
             longest as f64 / 1e3
         );
     }
+    tracing::info!(
+        "  write-watch askings per frame that failed in the kernel: {:.0}; not made because the range \
+         is known guarded view memory: {:.0} (VICTORY_VIEW_ASK=1 asks the kernel anyway); such ranges left \
+         out of the submissions' askings ahead: {:.0}",
+        c[C::WatchFailed as usize],
+        c[C::WatchKnownView as usize],
+        crate::watch::AHEAD_VIEWS.swap(0, Relaxed) as f64 / frames,
+    );
+    crate::draw::window_line(frames);
     tracing::info!(
         "  waits for every earlier shader write, per frame: {:.0} for the title's barrier groups, {:.0} \
          for its barriers on buffers; {:.0} indirect commands bounded (a dispatch of ours between two \

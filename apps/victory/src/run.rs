@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use tracing;
 
 use crate::{Console, Unimplemented};
 
@@ -11,7 +12,7 @@ pub fn run(
     strict: bool,
     execute: bool,
     console: Console,
-) -> Result<()> {
+) -> Result<u32> {
     use std::sync::Arc;
     use victory_hle::{HleResolver, HostPolicy};
     use victory_loader::{BindReport, UnimplementedPolicy, WithTitleDlls};
@@ -22,7 +23,8 @@ pub fn run(
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let prepared = victory_loader::prepare(&original)?;
     let hash = prepared.original_hash.to_hex();
-    match victory_game::identify(&hash) {
+    let build = victory_game::identify(&hash);
+    match build {
         Some(build) => println!("build          {} ({hash})", build.label),
         None => println!("build          unknown ({hash})"),
     }
@@ -50,6 +52,9 @@ pub fn run(
     });
     let wanted = |dll: &str| title_dll(&resolver.host, dll);
     let title_dir = exe.parent().unwrap_or(Path::new("."));
+    // Before anything asks the registry: stand-ins for the title's own DLLs
+    // depend on what its folder holds.
+    victory_hle::set_title_dir(title_dir);
     // A missing manifest leaves id 0 and no storage quota.
     let manifest =
         std::fs::read_to_string(title_dir.join("MicrosoftGame.config")).unwrap_or_default();
@@ -104,13 +109,21 @@ pub fn run(
     show(&exe_name, image.bind_imports(&with_dlls, policy)?);
     if !execute {
         println!("not executing (pass --execute to start the title)");
-        return Ok(());
+        return Ok(0);
     }
     victory_loader::report_crashes();
     victory_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     victory_hle::runtime::use_console_timers();
     #[cfg(feature = "diagnostics")]
     diagnostics(&image, &cfg);
+    #[cfg(windows)]
+    guard_memory();
+    #[cfg(windows)]
+    check_heap();
+    if let Some(build) = build {
+        apply_patches(image.base(), image.info().size_of_image as usize, build.patches);
+        release_boot_gates(image.base(), image.info().size_of_image as usize, build.boot_gates);
+    }
     let late = LateDlls {
         host: resolver.host.clone(),
         title_dir: title_dir.to_owned(),
@@ -123,12 +136,12 @@ pub fn run(
         late.load(file, show).map_err(|e| format!("{e:#}"))
     }));
     // SAFETY: imports are bound; from here on we run title code.
-    let main = unsafe { Arc::new(image).spawn_main(dlls)? };
+    let main = unsafe { Arc::new(image).spawn_main(dlls) };
     let code = main
         .join()
-        .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
-    println!("title exited with {code}");
-    Ok(())
+        .map_err(|_| anyhow::anyhow!("title main thread panicked"))?;
+    tracing::info!(exit_code = code, "title exited");
+    Ok(code)
 }
 
 /// The debugging aids (README): scheduled stack dumps, watched values and
@@ -136,8 +149,10 @@ pub fn run(
 #[cfg(all(windows, feature = "diagnostics"))]
 fn diagnostics(image: &victory_loader::LoadedImage, cfg: &victory_core::Config) {
     victory_loader::dump_stacks_on_schedule();
+    victory_loader::arm_probes(image.base(), image.info().size_of_image as usize);
     victory_hle::modules::audio::capture::start();
     watch(image.base(), image.info().size_of_image as usize);
+    poke(image.base(), image.info().size_of_image as usize);
     // Debugging aid: `VICTORY_CRASH_SAVE=<rva>:<len>,...` (hex) writes those
     // title ranges to `crash-<rva>.bin` in the cache dir on a crash.
     let size = image.info().size_of_image as usize;
@@ -183,6 +198,234 @@ fn watch(base: usize, size: usize) {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     });
+}
+
+/// Debugging aid: `VICTORY_POKE=<rva>=<value>@<seconds>,...` (hex rva and
+/// value) writes the u32 value at title+rva that many seconds after start,
+/// to test whether a flag an engine waits on is all it lacks.
+#[cfg(all(windows, feature = "diagnostics"))]
+fn poke(base: usize, size: usize) {
+    let Ok(list) = std::env::var("VICTORY_POKE") else {
+        return;
+    };
+    let hex = |s: &str| u64::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok();
+    let mut pokes: Vec<(f64, usize, u32)> = list
+        .split(',')
+        .filter_map(|item| {
+            let (rva, rest) = item.split_once('=')?;
+            let (value, at) = rest.split_once('@')?;
+            Some((at.trim().parse().ok()?, hex(rva)? as usize, hex(value)? as u32))
+        })
+        .filter(|&(_, rva, _)| rva + 4 <= size)
+        .collect();
+    pokes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let start = std::time::Instant::now();
+    std::thread::spawn(move || {
+        for (at, rva, value) in pokes {
+            let at = std::time::Duration::from_secs_f64(at.max(0.0));
+            std::thread::sleep(at.saturating_sub(start.elapsed()));
+            // SAFETY: four bytes inside the mapped image, checked above.
+            unsafe { ((base + rva) as *mut u32).write_volatile(value) };
+            eprintln!("VIctory: poked title+{rva:#x} = {value:#x}");
+        }
+    });
+}
+
+/// Ends the run before the host runs out of memory. A title sized for a
+/// console's 13.5 GB plus our GPU copies can use up a PC's commit limit, and
+/// then Windows itself stalls (black screen, other programs failing). Each
+/// second: when free commit (RAM + paging file) or free RAM falls under the
+/// floor, say why on the console and in a message box, then exit.
+/// `VICTORY_MEMORY_GUARD=0` turns it off; `=<MB>` sets the commit floor
+/// (default 1536; the RAM floor is half of it, or `VICTORY_MEMORY_GUARD_RAM`).
+/// `VICTORY_HEAP_CHECK=<seconds>`: every so often the process heap is
+/// validated (`HeapValidate`); the first time it is found damaged the log
+/// says when, the damaged entry's neighbourhood is dumped (the last entry
+/// `HeapWalk` could step over and the bytes after it), and the run goes on
+/// (the heap manager ends it at its next use of the damage). For hunting a
+/// heap overwrite that ends runs with no exception of ours.
+#[cfg(windows)]
+fn check_heap() {
+    use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapValidate, HeapWalk, PROCESS_HEAP_ENTRY};
+    let Some(every) = std::env::var("VICTORY_HEAP_CHECK").ok().and_then(|v| v.trim().parse::<u64>().ok()) else {
+        return;
+    };
+    std::thread::Builder::new()
+        .name("victory-heap-check".into())
+        .spawn(move || {
+            let mut checks = 0u64;
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(every.max(1)));
+                // SAFETY: the process heap; validation takes the heap's lock.
+                let heap = unsafe { GetProcessHeap() };
+                let began = std::time::Instant::now();
+                let ok = unsafe { HeapValidate(heap, 0, std::ptr::null()) } != 0;
+                checks += 1;
+                if checks % 30 == 1 {
+                    tracing::info!(checks, ms = began.elapsed().as_millis() as u64, ok, "heap check");
+                }
+                if ok {
+                    continue;
+                }
+                tracing::error!(checks, "heap check: the process heap is damaged");
+                // Walk to the damage: the last entry stepped over is just before it.
+                let mut entry: PROCESS_HEAP_ENTRY = unsafe { std::mem::zeroed() };
+                let mut last = (0usize, 0u32, 0u16);
+                let mut n = 0u64;
+                // SAFETY: walking our own heap with a zeroed entry, as documented.
+                while unsafe { HeapWalk(heap, &mut entry) } != 0 {
+                    last = (entry.lpData as usize, entry.cbData, entry.wFlags);
+                    n += 1;
+                }
+                tracing::error!(
+                    entries = n,
+                    last_data = format_args!("{:#x}", last.0),
+                    last_size = last.1,
+                    last_flags = last.2,
+                    "heap check: the walk stopped after this entry"
+                );
+                if last.0 != 0 {
+                    let start = last.0.saturating_sub(64);
+                    let len = (last.1 as usize).min(4096) + 64 + 256;
+                    let mut bytes = vec![0u8; len];
+                    let mut read = 0usize;
+                    // SAFETY: a read of our own memory that may fail.
+                    unsafe {
+                        windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(
+                            windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                            start as *const _,
+                            bytes.as_mut_ptr().cast(),
+                            len,
+                            &mut read,
+                        )
+                    };
+                    for (i, row) in bytes[..read].chunks(32).enumerate() {
+                        let hex: String = row.iter().map(|b| format!("{b:02x}")).collect();
+                        tracing::error!("heap check: {:#x} {hex}", start + i * 32);
+                    }
+                }
+                return;
+            }
+        })
+        .ok();
+}
+
+#[cfg(windows)]
+fn guard_memory() {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let floor_mb: u64 = match std::env::var("VICTORY_MEMORY_GUARD") {
+        Ok(v) if v.trim() == "0" => return,
+        Ok(v) => v.trim().parse().unwrap_or(1536),
+        Err(_) => 1536,
+    };
+    // `VICTORY_MEMORY_GUARD_RAM=<MB>`: the RAM floor on its own (`0`: none, the commit
+    // floor alone ends the run; with little RAM free Windows pages instead).
+    let ram_floor_mb: u64 = std::env::var("VICTORY_MEMORY_GUARD_RAM")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(floor_mb / 2);
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let mut status = MEMORYSTATUSEX {
+                dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: a sized, writable MEMORYSTATUSEX.
+            if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 {
+                continue;
+            }
+            let commit_mb = status.ullAvailPageFile >> 20;
+            let ram_mb = status.ullAvailPhys >> 20;
+            if commit_mb >= floor_mb && ram_mb >= ram_floor_mb {
+                continue;
+            }
+            let text = format!(
+                "VIctory encerrou o jogo antes que o PC ficasse sem memoria.\n\n\
+                 Livre: {commit_mb} MB de commit (RAM + arquivo de paginacao), {ram_mb} MB de RAM.\n\n\
+                 Feche outros programas (navegador, Discord, Spotify...) ou aumente o \
+                 arquivo de paginacao do Windows e inicie de novo."
+            );
+            tracing::error!(commit_mb, ram_mb, "memory guard: ending the run");
+            victory_loader::log_crash(&text);
+            eprintln!("\n{text}");
+            // The box comes from a process of its own so this one ends now,
+            // before the title allocates more.
+            let quoted = text.replace('\'', "''").replace('\n', "`n");
+            let _ = std::process::Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    &format!(
+                        "Add-Type -AssemblyName PresentationFramework; \
+                         [System.Windows.MessageBox]::Show(\"{quoted}\", 'VIctory', 'OK', 'Warning')"
+                    ),
+                ])
+                .spawn();
+            std::process::exit(3);
+        }
+    });
+}
+
+/// Applies each `victory_game::CodePatch` whose original bytes match.
+#[cfg(windows)]
+fn apply_patches(base: usize, size: usize, patches: &[victory_game::CodePatch]) {
+    use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
+    use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    for patch in patches {
+        let len = patch.original.len();
+        if patch.replacement.len() != len || patch.rva + len > size {
+            continue;
+        }
+        let at = (base + patch.rva) as *mut u8;
+        // SAFETY: `len` bytes inside the mapped image, checked above.
+        let here = unsafe { std::slice::from_raw_parts(at, len) };
+        if here != patch.original {
+            tracing::warn!(patch = patch.what, "code patch skipped: unexpected bytes");
+            continue;
+        }
+        let mut old = 0;
+        // SAFETY: title code not yet running; made writable for the copy.
+        unsafe {
+            VirtualProtect(at.cast(), len, PAGE_EXECUTE_READWRITE, &mut old);
+            std::ptr::copy_nonoverlapping(patch.replacement.as_ptr(), at, len);
+            VirtualProtect(at.cast(), len, old, &mut old);
+            FlushInstructionCache(GetCurrentProcess(), at.cast(), len);
+        }
+        tracing::info!(patch = patch.what, "code patch applied");
+    }
+}
+
+/// Watches each boot gate (`victory_game::BootGate`) and releases it.
+#[cfg(windows)]
+fn release_boot_gates(base: usize, size: usize, gates: &'static [victory_game::BootGate]) {
+    for gate in gates {
+        if gate.state_rva + 4 > size || gate.flag_rva + 4 > size {
+            continue;
+        }
+        std::thread::spawn(move || {
+            // SAFETY: both u32s lie inside the mapped image, checked above.
+            let read = |rva: usize| unsafe { ((base + rva) as *const u32).read_volatile() };
+            let mut since = None;
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                if read(gate.state_rva) != gate.state || read(gate.flag_rva) != 0 {
+                    since = None;
+                    continue;
+                }
+                let start = *since.get_or_insert_with(std::time::Instant::now);
+                if start.elapsed().as_millis() as u64 >= gate.after_ms {
+                    // SAFETY: as above.
+                    unsafe { ((base + gate.flag_rva) as *mut u32).write_volatile(1) };
+                    tracing::info!(gate = gate.what, "boot gate released");
+                    return;
+                }
+            }
+        });
+    }
 }
 
 /// DLLs the host or our runtime provide are never taken from the title.

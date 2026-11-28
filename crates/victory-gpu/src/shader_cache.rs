@@ -1,7 +1,7 @@
 //! Translated shaders kept on disk (decision 0003): under the configured
-//! cache folder, keyed by the container's content and by the VIctory build
-//! that translated it (the BLAKE3 of our executable), so a rebuilt
-//! translator never serves an old translation. Entries go through
+//! cache folder, keyed by the container's content and by the translator
+//! that translated it (its source fingerprint and settings, see `build`), so
+//! a changed translator never serves an old translation. Entries go through
 //! `victory-pipeline`'s content-addressed cache, which writes them
 //! atomically; an entry that does not read back is translated again.
 //!
@@ -10,7 +10,7 @@
 //! are ignored anyway).
 
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use victory_pipeline::{Cache, Converter};
@@ -43,6 +43,19 @@ pub(crate) fn counts() -> (u64, u64) {
 fn build() -> &'static [u8; 32] {
     static BUILD: OnceLock<[u8; 32]> = OnceLock::new();
     BUILD.get_or_init(|| {
+        // Keyed by what translations depend on (the translator's source, every switch it
+        // reads, the host's facts: `translation_fingerprint`), not by the whole executable:
+        // a rebuild that leaves the translator alone keeps every translation and host
+        // pipeline, where it made the world compile them all again on the Iris Xe (runs
+        // pf99-pf135: a 40-minute prebuild after every build). Fayberr 1162d38f.
+        // `VICTORY_SHADER_KEY=exe`: the executable's bytes, as before.
+        if std::env::var("VICTORY_SHADER_KEY").map_or(true, |v| v != "exe") {
+            let mut bytes = victory_shader::emit::translation_fingerprint();
+            bytes.extend_from_slice(&victory_shader::emit::loop_limit().to_le_bytes());
+            bytes.push(victory_shader::emit::group_sync());
+            bytes.extend_from_slice(&victory_shader::emit::shader_opt().to_le_bytes());
+            return *blake3::hash(&bytes).as_bytes();
+        }
         let exe = std::env::current_exe().and_then(std::fs::read);
         let limit = victory_shader::emit::loop_limit();
         if limit != victory_shader::emit::DEFAULT_LOOP_LIMIT {
@@ -54,8 +67,16 @@ fn build() -> &'static [u8; 32] {
         match exe {
             Ok(mut bytes) => {
                 bytes.extend_from_slice(&limit.to_le_bytes());
+                // `VICTORY_FORCE_WAVE32` changes translations too.
+                if std::env::var("VICTORY_FORCE_WAVE32").is_ok_and(|v| v == "1") {
+                    bytes.extend_from_slice(b"wave32");
+                }
                 // Which group barriers wait is part of the translation too.
                 bytes.push(victory_shader::emit::group_sync());
+                // `VICTORY_BARRIER_FORMS=0` keeps barriers some threads branch around.
+                if std::env::var("VICTORY_BARRIER_FORMS").is_ok_and(|v| v == "0") {
+                    bytes.extend_from_slice(b"barrier-forms-off");
+                }
                 // So are the switches that pick the form of a wave64 program:
                 // without them here a run with `VICTORY_WAVE_WIDE=0` was
                 // served the translations an earlier run of the same
@@ -65,6 +86,22 @@ fn build() -> &'static [u8; 32] {
                     "VICTORY_WAVE_DEEP_SKIPS",
                     "VICTORY_WAVE_OWN_BITS",
                     "VICTORY_F16_NEAREST",
+                    "VICTORY_NARROW_MBCNT",
+                    "VICTORY_ATOMIC64_EMULATE",
+                    "VICTORY_ATOMIC64_VERIFY",
+                    "VICTORY_HALF_SUM_SPIN",
+                    "VICTORY_CVT_SATURATE",
+                    "VICTORY_NARROW_XCHG",
+                    "VICTORY_CVT_U32",
+                    "VICTORY_TYPED_LOAD_INT",
+                    "VICTORY_SLOT_STRIDE_LANES",
+                    "VICTORY_NARROW_FLAT",
+                    "VICTORY_NARROW_COUNTER",
+                    "VICTORY_NARROW_BCNT",
+                    "VICTORY_NARROW_GROUP_UNIFORM",
+                    "VICTORY_NARROW_SPIN",
+                    "VICTORY_NARROW_SPIN_LIMIT",
+                    "VICTORY_NARROW_REDUCE",
                 ] {
                     bytes.extend_from_slice(name.as_bytes());
                     bytes.push(b'=');
@@ -89,21 +126,43 @@ fn build() -> &'static [u8; 32] {
     })
 }
 
+/// The offline warm-up (`victory translate --warm`): `container` is
+/// translated into the cache unless it is there already. `Ok(true)`: it
+/// was translated now. Needs [`use_shader_cache`] and the same host facts
+/// the run will have.
+pub fn warm(container: &[u8]) -> Result<bool, String> {
+    let cache = CACHE.get().ok_or("no shader cache")?;
+    let ran = AtomicBool::new(false);
+    let translate = |c: &[u8]| {
+        ran.store(true, Ordering::Relaxed);
+        victory_shader::emit::translate(c).map_err(|e| e.to_string())
+    };
+    cached(cache, build(), container, translate).map(|_| ran.load(Ordering::Relaxed))
+}
+
 /// The translation of a console shader container, from the cache when
 /// there is one.
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
     let translate = |c: &[u8]| victory_shader::emit::translate(c).map_err(|e| e.to_string());
+    // A mesh program translated for emulation is not cached: its entry would
+    // not carry the layout of what it writes.
+    if crate::mesh::emulating() && victory_shader::emit::is_mesh(container) {
+        victory_shader::emit::set_mesh_as_compute(true);
+        let shader = translate(container);
+        victory_shader::emit::set_mesh_as_compute(false);
+        return shader;
+    }
     match CACHE.get() {
         Some(cache) => cached(cache, build(), container, translate),
         None => translate(container),
     }
 }
 
-/// The cache entry's converter: the build and the container in, the
-/// encoded translation out. `ran` tells a miss from a hit.
+/// The cache entry's converter: the build and container in, the encoded
+/// translation out. Keep the result in memory for the caller on a miss.
 struct Translate<F> {
     translate: F,
-    ran: AtomicBool,
+    made: Mutex<Option<HostShader>>,
 }
 
 impl<F: Fn(&[u8]) -> Result<HostShader, String> + Send + Sync> Converter for Translate<F> {
@@ -115,9 +174,10 @@ impl<F: Fn(&[u8]) -> Result<HostShader, String> + Send + Sync> Converter for Tra
         1
     }
     fn convert(&self, input: &[u8]) -> anyhow::Result<Vec<u8>> {
-        self.ran.store(true, Ordering::Relaxed);
         let shader = (self.translate)(&input[32..]).map_err(anyhow::Error::msg)?;
-        Ok(encode(&shader))
+        let entry = encode(&shader);
+        *self.made.lock().unwrap_or_else(|err| err.into_inner()) = Some(shader);
+        Ok(entry)
     }
 }
 
@@ -128,22 +188,29 @@ fn cached(
     translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
 ) -> Result<HostShader, String> {
     let input = [&build[..], container].concat();
-    let converter = Translate {
+    let mut converter = Translate {
         translate,
-        ran: AtomicBool::new(false),
+        made: Mutex::new(None),
     };
     for _ in 0..2 {
-        let path = cache
-            .get_or_convert(&converter, &input)
-            .map_err(|e| format!("{e:#}"))?;
+        let entry = cache.get_or_convert(&converter, &input);
+        if let Some(shader) = converter.made.get_mut().unwrap_or_else(|err| err.into_inner()).take() {
+            MISSES.fetch_add(1, Ordering::Relaxed);
+            match entry {
+                Ok(path) => tracing::debug!(path = %path.display(), "shader translated and cached"),
+                Err(error) => {
+                    static WARNED: AtomicBool = AtomicBool::new(false);
+                    if !WARNED.swap(true, Ordering::Relaxed) {
+                        tracing::warn!(%error, "shader cache write failed; using the translation in memory");
+                    }
+                }
+            }
+            return Ok(shader);
+        }
+        let path = entry.map_err(|e| format!("{e:#}"))?;
         if let Some(shader) = std::fs::read(&path).ok().and_then(|b| decode(&b)) {
-            let (counter, what) = if converter.ran.load(Ordering::Relaxed) {
-                (&MISSES, "translated and cached")
-            } else {
-                (&HITS, "from the cache")
-            };
-            counter.fetch_add(1, Ordering::Relaxed);
-            tracing::debug!(path = %path.display(), "shader {what}");
+            HITS.fetch_add(1, Ordering::Relaxed);
+            tracing::debug!(path = %path.display(), "shader from the cache");
             return Ok(shader);
         }
         tracing::debug!(path = %path.display(), "unreadable shader cache entry; translating again");
@@ -313,6 +380,7 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
         });
     }
     r.0.is_empty().then_some(HostShader {
+        mesh_emulation: None,
         stage,
         dxil,
         user_data,
@@ -333,6 +401,7 @@ mod tests {
         HostShader {
             stage: HwStage::Ps,
             dxil: b"DXBC and the rest".to_vec(),
+            mesh_emulation: None,
             user_data: vec![UserData {
                 index: 8,
                 slot: 1,
@@ -390,6 +459,30 @@ mod tests {
         // Failures are not stored.
         let fail = |_: &[u8]| Err::<HostShader, _>("unsupported".to_owned());
         assert!(cached(&cache, &build, b"other", fail).is_err());
+    }
+
+    #[test]
+    fn a_failed_cache_write_keeps_the_translation() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(dir.path()).unwrap();
+        let build = [7u8; 32];
+        let container = b"container whose entry cannot be written";
+        let runs = AtomicU64::new(0);
+        let translate = |_: &[u8]| {
+            runs.fetch_add(1, Ordering::Relaxed);
+            Ok(shader())
+        };
+        assert_eq!(cached(&cache, &build, container, translate), Ok(shader()));
+        let entries = walk(dir.path());
+        assert_eq!(entries.len(), 1);
+        std::fs::remove_file(&entries[0]).unwrap();
+        std::fs::create_dir(&entries[0]).unwrap();
+
+        assert_eq!(cached(&cache, &build, container, translate), Ok(shader()));
+        assert_eq!(runs.load(Ordering::Relaxed), 2);
+        assert!(entries[0].is_dir());
+        let fail = |_: &[u8]| Err::<HostShader, _>("unsupported".to_owned());
+        assert!(cached(&cache, &build, container, fail).unwrap_err().contains("unsupported"));
     }
 
     fn walk(dir: &std::path::Path) -> Vec<PathBuf> {

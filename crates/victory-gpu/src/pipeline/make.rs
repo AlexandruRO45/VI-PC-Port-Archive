@@ -33,6 +33,8 @@ pub(crate) struct Pending {
     /// whether a draw or dispatch has requested it yet.
     key: String,
     used: AtomicBool,
+    /// Its shaders' container bytes: the smaller first when several are requested.
+    cost: usize,
 }
 
 // SAFETY: D3D12 objects are free-threaded; the graphics state (whose input
@@ -49,19 +51,49 @@ impl Pending {
             key.update(s.hash.as_bytes());
         }
         key.update(graphics.as_ref().map(|g| g.describe()).unwrap_or_default().as_bytes());
+        let cost = shaders.iter().map(|s| s.size()).sum();
+        // Pipelines that do nothing while rays find nothing are never made
+        // (justr4mzi 44ffef6): no driver compile for them at all.
+        let made = OnceLock::new();
+        if let Some(why) = left_out(&shaders) {
+            let _ = made.set(None);
+            tracing::info!(?shaders, why, "a pipeline left out");
+        }
         Pending {
             shaders,
             graphics,
             queue_state: AtomicU8::new(NOT_QUEUED),
-            made: OnceLock::new(),
+            made,
             key: key.finalize().to_hex()[..32].to_owned(),
             used: AtomicBool::new(false),
+            cost,
         }
     }
 
     fn make(&self) {
-        self.made
-            .get_or_init(|| HostPipeline::new(&self.shaders, self.graphics.as_deref()));
+        self.made.get_or_init(|| {
+            // `VICTORY_SKIP_PIPELINES` with `VICTORY_SKIP_MAKE=1`: those are
+            // not even made (the driver never compiles them).
+            #[cfg(feature = "diagnostics")]
+            if std::env::var_os("VICTORY_SKIP_MAKE").is_some_and(|v| v == "1")
+                && self.shaders.iter().any(|s| super::skip_hashes().contains(&s.hash))
+            {
+                return None;
+            }
+            // `VICTORY_MAKE_LOG=1`: each make's start and end with its thread,
+            // to name the shader whose compile the driver's compiler dies in
+            // (`igc64.dll+0x7c6020` on a pipelines thread).
+            let log = std::env::var_os("VICTORY_MAKE_LOG").is_some_and(|v| v == "1");
+            let thread = std::thread::current().name().unwrap_or("").to_owned();
+            if log {
+                tracing::info!(thread, shaders = ?self.shaders, "make start");
+            }
+            let made = HostPipeline::new(&self.shaders, self.graphics.as_deref());
+            if log {
+                tracing::info!(thread, ok = made.is_some(), "make end");
+            }
+            made
+        });
         let (lock, done) = &DONE;
         let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
         done.notify_all();
@@ -125,9 +157,29 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     }
     if p.made.get().is_none() {
         start(p, REQUESTED);
-        wait(p, crate::frame::current());
+        let frame = crate::frame::current();
+        // A dispatch waits for its compute pipeline, capped, instead of being
+        // dropped after the frame's budget: a compute pass keeps state from
+        // frame to frame (a lighting map, the exposure), which a run that
+        // drops it never gets back (Biskwit 0b6c0e4: the main character's
+        // head without face or ponytail in 3 cold launches of 3).
+        if !(is_compute(p) && compute_first() && wait_compute(p, frame)) {
+            wait(p, frame);
+        }
+        if p.made.get().is_none() {
+            INCOMPLETE.fetch_add(1, Ordering::Relaxed);
+        }
     }
     p.made.get()?.as_ref()
+}
+
+/// Requests since the last [`take_incomplete`] for a pipeline still being
+/// made when its wait ran out: what they draw is missing from the frame.
+static INCOMPLETE: AtomicU64 = AtomicU64::new(0);
+
+/// [`INCOMPLETE`], taken (once a frame, at its present).
+pub(crate) fn take_incomplete() -> u64 {
+    INCOMPLETE.swap(0, Ordering::Relaxed)
 }
 
 /// Makes `p` on this thread if it is not made yet (waiting for a worker
@@ -206,6 +258,7 @@ fn wait(p: &Pending, frame: u64) {
             }
         }
     }
+    crate::framelog::add(crate::framelog::T::PipelineWaitUs, started.elapsed().as_micros() as u64);
     #[cfg(feature = "diagnostics")]
     crate::copystat::add(
         crate::copystat::C::PipelineWaitUs,
@@ -248,7 +301,19 @@ impl Queue {
     }
 
     fn pop(&mut self) -> Option<Arc<Pending>> {
-        let p = self.requested.pop_front().or_else(|| {
+        // Requested ones, the smallest first: the world's first frames request some 2,000
+        // pipelines, and the screen passes (tone mapping, composition: small programs)
+        // waited behind big world programs that take seconds each on an Iris Xe, so the
+        // frame stayed black for minutes while the world was drawn (run cap11: 1,600 of
+        // 5,000 draws and dispatches of a frame dropped). `VICTORY_PIPELINE_FIFO=1`: in
+        // request order, as before.
+        let requested = if fifo() {
+            self.requested.pop_front()
+        } else {
+            let at = self.requested.iter().enumerate().min_by_key(|(_, p)| p.cost).map(|(i, _)| i);
+            at.and_then(|i| self.requested.remove(i))
+        };
+        let p = requested.or_else(|| {
             // An early entry can have been promoted and claimed already.
             std::iter::from_fn(|| self.early.pop_front())
                 .find(|p| p.queue_state.load(Ordering::Relaxed) == EARLY)
@@ -259,6 +324,12 @@ impl Queue {
 }
 
 static QUEUE: Mutex<Queue> = Mutex::new(Queue::new());
+
+/// `VICTORY_PIPELINE_FIFO=1`: requested pipelines made in request order.
+fn fifo() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_FIFO").is_some_and(|v| v == "1"))
+}
 static AVAILABLE: Condvar = Condvar::new();
 
 /// Start or promote work for a draw without waiting behind the entire early
@@ -292,21 +363,36 @@ fn next() -> Arc<Pending> {
     }
 }
 
-/// Starts the workers (half the logical processors, 2 to 8) on first use.
+/// Starts the workers on first use: a quarter of the logical processors, 2
+/// to 8 (`VICTORY_PIPELINE_WORKERS=<n>` sets it). Each make of one of the
+/// title's big compute programs holds about 280 MB in the driver's compiler
+/// for some 20 s on an Iris Xe; with half the processors (6 there) up to
+/// six ran at once, and the device was lost twice with five of them
+/// running (runs lz2, lz3).
 fn workers() -> bool {
     static RUNNING: OnceLock<bool> = OnceLock::new();
     *RUNNING.get_or_init(|| {
         let mut running = false;
-        let workers = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 8));
+        let workers = std::env::var("VICTORY_PIPELINE_WORKERS")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(2, |n| (n.get() / 4).clamp(2, 8)));
         for i in 0..workers {
             let spawned = std::thread::Builder::new()
                 .name(format!("victory-pipelines-{i}"))
+                // The translator recurses deep on big programs (ljm-233 8028b50).
+                .stack_size(16 << 20)
                 .spawn(|| {
-                    // Below the title's own threads (loading, recording).
+                    // Below the title's own threads (loading, recording),
+                    // and the streaming one, which is below normal itself
+                    // (`VICTORY_PIPELINE_LOWEST=0`: level with it, as before).
+                    let lowest = std::env::var_os("VICTORY_PIPELINE_LOWEST").is_none_or(|v| v != "0");
                     // SAFETY: a plain call on our own thread.
                     unsafe {
                         use windows::Win32::System::Threading::*;
-                        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                        let priority = if lowest { THREAD_PRIORITY_LOWEST } else { THREAD_PRIORITY_BELOW_NORMAL };
+                        let _ = SetThreadPriority(GetCurrentThread(), priority);
                     }
                     loop {
                         next().make();
@@ -395,5 +481,177 @@ mod tests {
         assert_eq!(queue.push(&promoted, REQUESTED), None);
         assert!(Arc::ptr_eq(&queue.pop().unwrap(), &earlier));
         assert!(queue.pop().is_none());
+    }
+}
+
+/// Whether dispatches wait for their compute pipelines ([`wait_compute`];
+/// `VICTORY_COMPUTE_FIRST=0`: they share the frame's budget, as before).
+fn compute_first() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_COMPUTE_FIRST").is_none_or(|v| v != "0"))
+}
+
+fn is_compute(p: &Pending) -> bool {
+    matches!(&p.shaders[..], [s] if s.stage == "compute")
+}
+
+/// How long a dispatch waits for its pipeline, and all of a title frame's
+/// such waits (`VICTORY_COMPUTE_WAIT=<ms per pipeline>,<ms per frame>`;
+/// 5,000 and 15,000: the title's watchdog is 30 s).
+fn compute_wait() -> (Duration, Duration) {
+    static WAIT: OnceLock<(Duration, Duration)> = OnceLock::new();
+    *WAIT.get_or_init(|| {
+        let value = std::env::var("VICTORY_COMPUTE_WAIT").unwrap_or_default();
+        let mut parts = value.split(',').map(|v| v.trim().parse::<u64>().ok());
+        let per = parts.next().flatten().unwrap_or(5000);
+        let frame = parts.next().flatten().unwrap_or(15_000);
+        (Duration::from_millis(per), Duration::from_millis(frame))
+    })
+}
+
+/// Waits for compute pipeline `p` within [`compute_wait`]; false when the
+/// frame's share is spent (then the usual budget applies).
+fn wait_compute(p: &Pending, frame: u64) -> bool {
+    static SPENT: Mutex<(u64, Duration, u32, u32)> = Mutex::new((u64::MAX, Duration::ZERO, 0, 0));
+    let (per, cap) = compute_wait();
+    let left = {
+        let mut spent = SPENT.lock().unwrap_or_else(|e| e.into_inner());
+        if spent.0 != frame {
+            if spent.1 >= Duration::from_secs(1) {
+                tracing::info!(
+                    frame = spent.0,
+                    ms = spent.1.as_millis() as u64,
+                    pipelines = spent.2,
+                    not_in_time = spent.3,
+                    "dispatches waited for their compute pipelines"
+                );
+            }
+            *spent = (frame, Duration::ZERO, 0, 0);
+        }
+        per.min(cap.saturating_sub(spent.1))
+    };
+    if left.is_zero() {
+        return false;
+    }
+    let started = Instant::now();
+    let (lock, done) = &DONE;
+    let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    while p.made.get().is_none() {
+        let rest = left.saturating_sub(started.elapsed());
+        if rest.is_zero() {
+            break;
+        }
+        held = done.wait_timeout(held, rest).unwrap_or_else(|e| e.into_inner()).0;
+    }
+    drop(held);
+    let mut spent = SPENT.lock().unwrap_or_else(|e| e.into_inner());
+    if spent.0 == frame {
+        spent.1 += started.elapsed();
+        spent.2 += 1;
+        spent.3 += u32::from(p.made.get().is_none());
+    }
+    true
+}
+
+/// Whether a pipeline animates or draws hair strands, by its programs' names
+/// (Belobug 6bca461, the hair's own programs only). On the Iris Xe the strands
+/// came out as a band of lines across half the screen (runs pf94-pf102): no
+/// hair is drawn instead, until `VICTORY_HAIR=1`.
+fn hair_strands(shaders: &[Arc<Shader>]) -> bool {
+    static RUN: OnceLock<u8> = OnceLock::new();
+    // 0: none of them; 1 (`VICTORY_HAIR=1`): all; 2 (`draw`): the strands drawn but
+    // not simulated (a bisection: which half breaks them on the Iris Xe).
+    let run = *RUN.get_or_init(|| match std::env::var("VICTORY_HAIR").as_deref() {
+        Ok("1") => 1,
+        Ok("draw") => 2,
+        _ => 0,
+    });
+    const SIMULATION: [&[u8]; 8] = [
+        b"CS_InitSimBuffer",
+        b"CS_PreSkinSim",
+        b"CS_SolvePer",
+        b"CS_WavePerSpline",
+        b"CS_EstimateStartPosition",
+        b"CS_CachePrev",
+        b"CS_RestoreSimVelocity",
+        b"CS_UpdatePosePosition",
+    ];
+    // `VICTORY_HAIR_SKIP=<name>,<name>...`: with `VICTORY_HAIR=1`, the programs named
+    // (a part of a name is enough) are still left out, for bisecting without a rebuild.
+    static SKIP: OnceLock<Vec<String>> = OnceLock::new();
+    let skip = SKIP.get_or_init(|| {
+        std::env::var("VICTORY_HAIR_SKIP")
+            .unwrap_or_default()
+            .split(',')
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect()
+    });
+    if run == 1 && !skip.is_empty() {
+        return shaders
+            .iter()
+            .any(|s| skip.iter().any(|n| s.container.windows(n.len()).any(|w| w == n.as_bytes())));
+    }
+    if run == 1 {
+        return false;
+    }
+    if run == 2 {
+        return shaders
+            .iter()
+            .any(|s| SIMULATION.iter().any(|n| s.container.windows(n.len()).any(|w| w == *n)));
+    }
+    const NAMES: [&[u8]; 14] = [
+        b"InterpolateStrand",
+        b"HairStrand",
+        b"CS_VisHair",
+        b"PS_Smh",
+        b"CS_InitSimBuffer",
+        b"CS_PreSkinSim",
+        b"CS_SolvePer",
+        b"CS_WavePerSpline",
+        b"CS_EstimateStartPosition",
+        b"CS_CachePrev",
+        b"CS_RestoreSimVelocity",
+        b"CS_UpdatePosePosition",
+        b"CS_GenerateAccessories",
+        b"CSGenerateHair",
+    ];
+    shaders
+        .iter()
+        .any(|s| NAMES.iter().any(|n| s.container.windows(n.len()).any(|w| w == *n)))
+}
+
+/// Why a pipeline with these shaders is not made, if it is not (justr4mzi
+/// 44ffef6). With `VICTORY_RT_MISS` (the default here: no ray-tracing
+/// structures are built) the title's ray-tracing programs have nothing to
+/// do, and each costs the Iris Xe's driver tens of seconds to compile: they
+/// held the queue for minutes at the world's first frame.
+fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
+    let on = |name: &str| std::env::var_os(name).is_some_and(|v| v == "1");
+    static FLAGS: OnceLock<(bool, bool, bool)> = OnceLock::new();
+    let (resolve, passes, rays) = *FLAGS.get_or_init(|| {
+        let builder = on("VICTORY_BVH_BUILDER");
+        (on("VICTORY_RT_RESOLVE") || builder, on("VICTORY_BVH_PASSES") || builder, on("VICTORY_ACTIVATE_RAYS"))
+    });
+    let named = |name: &[u8]| {
+        shaders
+            .iter()
+            .any(|s| s.stage == "compute" && s.container.windows(name.len()).any(|w| w == name))
+    };
+    if !resolve && named(b"CS_RaytracingResolve") {
+        // The shading of what rays hit: about 1,000 programs, bound at the
+        // world's first frame (`VICTORY_RT_RESOLVE=1` makes them).
+        Some("shades ray-tracing hits; rays find nothing")
+    } else if !passes && (named(b"CSComputeSkinning") || named(b"CS_ScreenProbes_TraceRays") && named(b"_BVH_")) {
+        // Feeds or walks the ray-tracing structures, which are not built
+        // (`VICTORY_BVH_PASSES=1`).
+        Some("feeds or walks ray-tracing structures, which are not built")
+    } else if !rays && named(b"CS_ScreenProbes_ActivateRays") {
+        // 66,501 instructions; 85 s of AMD's compiler (`VICTORY_ACTIVATE_RAYS=1`).
+        Some("activates rays that find nothing; too dear to compile")
+    } else if hair_strands(shaders) {
+        Some("animates or draws hair strands (VICTORY_HAIR=1 makes them)")
+    } else {
+        None
     }
 }

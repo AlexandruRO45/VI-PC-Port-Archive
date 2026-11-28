@@ -209,6 +209,17 @@ impl Blob {
         if next.exists() && std::fs::rename(&next, &path).is_err() {
             tracing::warn!("the host pipeline library saved last could not take the old one's place");
         }
+        // A file whose hash is not the one its last save wrote beside it is
+        // damaged (a save of a run that was dying: pf46 left 44 pages of
+        // zeros, and the driver took it and broke inside its compiler):
+        // set aside, and the library starts empty.
+        if !check_sum(&path) {
+            let bad = path.with_extension("bad");
+            let _ = std::fs::remove_file(&bad);
+            let _ = std::fs::rename(&path, &bad);
+            tracing::warn!(kept = %bad.display(), "the host pipeline library on disk is damaged (its hash differs): set aside, starting empty");
+            return Blob::None;
+        }
         if mapped()
             && let Some(file) = Mapped::open(&path)
         {
@@ -363,13 +374,16 @@ pub(crate) fn removal_note() -> String {
 /// (hundreds of thousands of pages), once after each burst of loads.
 /// `VICTORY_LIBRARY_TRIM=0`: the pages stay until Windows takes them.
 pub(crate) fn trim() {
-    const QUIET_MS: u64 = 10_000;
     static ON: OnceLock<bool> = OnceLock::new();
     let (at, len) = (VIEW[0].load(Ordering::Relaxed), VIEW[1].load(Ordering::Relaxed));
     if at == 0
         || TRIMMED.load(Ordering::Relaxed)
-        || crate::host::now_ms() < LOADED_AT.load(Ordering::Relaxed) + QUIET_MS
         || !*ON.get_or_init(|| std::env::var_os("VICTORY_LIBRARY_TRIM").is_none_or(|v| v != "0"))
+    {
+        return;
+    }
+    let quiet_ms = crate::host::ram_idle_ms(crate::host::available_physical_ram());
+    if crate::host::now_ms() < LOADED_AT.load(Ordering::Relaxed) + quiet_ms
         || TRIMMED.swap(true, Ordering::Relaxed)
     {
         return;
@@ -512,8 +526,21 @@ pub(crate) fn pipeline(
     create: impl FnOnce() -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
     let wide = HSTRING::from(name);
+    // A pipeline the driver died making is not compiled here again; one the
+    // library holds (made by `victory prebuild` in a process of its own) is
+    // still loaded from it.
+    let create = || {
+        if crashed(name) {
+            tracing::warn!(name, "a pipeline the driver's compiler died making before is left out (crashed.txt)");
+            // E_FAIL.
+            return Err(windows::core::Error::from_hresult(windows::core::HRESULT(0x8000_4005_u32 as i32)));
+        }
+        let _making = Making::new(name);
+        create()
+    };
     let Some(library) = library() else {
         MADE.fetch_add(1, Ordering::Relaxed);
+        let _driver = crate::host::driver_compile();
         return create();
     };
     let began = std::time::Instant::now();
@@ -540,6 +567,7 @@ pub(crate) fn pipeline(
     // Compiled outside any lock: compiles take up to seconds.
     let pso = {
         let _call = call("make", name);
+        let _driver = crate::host::driver_compile();
         create()?
     };
     MADE.fetch_add(1, Ordering::Relaxed);
@@ -608,7 +636,13 @@ pub(crate) fn save(now: bool) {
         }
     };
     let used: Vec<String> = USED.lock().unwrap_or_else(|e| e.into_inner()).iter().flatten().cloned().collect();
+    // The hash of what is renamed, beside it (checked at the next start).
+    let sum = if bytes > 0 { file_sum(&tmp) } else { None };
     let library_written = if bytes > 0 { replace_library(dir, &tmp) } else { Ok(()) };
+    if let (Some(sum), Ok(())) = (sum, &library_written) {
+        let target = if dir.join(NEXT_FILE).exists() { dir.join(NEXT_FILE) } else { dir.join(LIBRARY_FILE) };
+        let _ = write_atomically(&target.with_extension("b3"), sum.as_bytes());
+    }
     if bytes > 0 && library_written.is_ok() {
         // In place unless the system refused and the new one waits beside it.
         let in_place = !dir.join(NEXT_FILE).exists();
@@ -665,6 +699,28 @@ fn serialise(library: &ID3D12PipelineLibrary1, tmp: &std::path::Path, size: usiz
 /// is left beside it as [`NEXT_FILE`] for the next start.
 fn replace_library(dir: &std::path::Path, tmp: &std::path::Path) -> std::io::Result<()> {
     std::fs::rename(tmp, dir.join(LIBRARY_FILE)).or_else(|_| std::fs::rename(tmp, dir.join(NEXT_FILE)))
+}
+
+/// The blake3 of the file at `path`, in hex.
+fn file_sum(path: &std::path::Path) -> Option<String> {
+    let mut hasher = blake3::Hasher::new();
+    let file = std::fs::File::open(path).ok()?;
+    hasher.update_reader(file).ok()?;
+    Some(hasher.finalize().to_hex().to_string())
+}
+
+/// Whether the library file at `path` has the hash its last save wrote
+/// beside it (`.b3`); a file without one (a save before the hash, or no
+/// file) passes.
+fn check_sum(path: &std::path::Path) -> bool {
+    let Ok(want) = std::fs::read_to_string(path.with_extension("b3")) else { return true };
+    if !path.exists() {
+        return true;
+    }
+    let started = std::time::Instant::now();
+    let ok = file_sum(path).is_some_and(|got| got == want.trim());
+    tracing::info!(ok, ms = started.elapsed().as_millis() as u64, "host pipeline library hash checked");
+    ok
 }
 
 /// Writes `bytes` to a temporary file beside `path`, then renames it over
@@ -834,5 +890,92 @@ mod tests {
             pattern(page * 4096, &mut expected);
             assert!(bytes == &expected[..], "page {page} of the replaced library no longer reads as the old file");
         }
+    }
+}
+
+/// Pipelines the driver's compiler died making (names, one per line), and
+/// the ones it is making now. After Belobug 0d2f6a6 ("survive driver
+/// compiler crashes"), for a death no handler sees: the Iris Xe's driver
+/// 32.0.101.7092 corrupts the heap in its compiler and the process ends by
+/// fail-fast. A name still in `compiling.txt` at the next start was being
+/// made when the process died; up to [`MOST_LEFT`] of them go to
+/// `crashed.txt` and are left out from then on (`VICTORY_CRASH_SKIP=0`:
+/// nothing is left out).
+const CRASHED_FILE: &str = "crashed.txt";
+const COMPILING_FILE: &str = "compiling.txt";
+const MOST_LEFT: usize = 3;
+
+fn crash_skip() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CRASH_SKIP").is_none_or(|v| v != "0"))
+}
+
+/// The names in `crashed.txt`, with the ones a death left in
+/// `compiling.txt` added (once, at the first call).
+fn crashed_names() -> &'static HashSet<String> {
+    static NAMES: OnceLock<HashSet<String>> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        let Some(dir) = DIR.get() else { return HashSet::new() };
+        let mut names: HashSet<String> = std::fs::read_to_string(dir.join(CRASHED_FILE))
+            .map(|t| t.lines().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect())
+            .unwrap_or_default();
+        let left: Vec<String> = std::fs::read_to_string(dir.join(COMPILING_FILE))
+            .map(|t| t.lines().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect())
+            .unwrap_or_default();
+        let _ = std::fs::remove_file(dir.join(COMPILING_FILE));
+        if !left.is_empty() && left.len() <= MOST_LEFT {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(CRASHED_FILE)) {
+                for name in &left {
+                    let _ = writeln!(f, "{name}");
+                }
+            }
+            tracing::warn!(?left, "the last run died while the driver made these pipelines: left out from now on");
+            names.extend(left);
+        } else if !left.is_empty() {
+            tracing::warn!(n = left.len(), "the last run died with many pipelines being made: none left out");
+        }
+        tracing::info!(n = names.len(), "pipelines left out because the driver's compiler died making them");
+        names
+    })
+}
+
+fn crashed(name: &str) -> bool {
+    crash_skip() && crashed_names().contains(name)
+}
+
+/// The pipelines being made now, written to `compiling.txt` as they change.
+static MAKING_NOW: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn write_making(now: &[String]) {
+    if let Some(dir) = DIR.get() {
+        let _ = std::fs::write(dir.join(COMPILING_FILE), now.join("
+"));
+    }
+}
+
+/// A pipeline the driver makes now, listed in `compiling.txt` until dropped.
+struct Making(String);
+
+impl Making {
+    fn new(name: &str) -> Option<Making> {
+        if !crash_skip() {
+            return None;
+        }
+        let _ = crashed_names();
+        let mut now = MAKING_NOW.lock().unwrap_or_else(|e| e.into_inner());
+        now.push(name.to_owned());
+        write_making(&now);
+        Some(Making(name.to_owned()))
+    }
+}
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        let mut now = MAKING_NOW.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = now.iter().position(|n| *n == self.0) {
+            now.swap_remove(i);
+        }
+        write_making(&now);
     }
 }

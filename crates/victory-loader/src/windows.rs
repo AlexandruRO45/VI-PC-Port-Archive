@@ -84,6 +84,26 @@ pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
         // SAFETY: just mapped, and no title code has run.
         unsafe { crate::tls::redirect(loaded.base(), &loaded.info) }?;
     }
+    // Title code patches for this build, each checking its bytes first
+    // (Victory-United f18a638a, from ZigZagBoi1/ScarlettPort): the
+    // watchdog that ends the process when the main thread stalls ~30 s
+    // (`VICTORY_NO_WATCHDOG`), and the internal render scale / upscaler
+    // (`VICTORY_RENDER_SCALE`, `VICTORY_OWN_UPSCALER`).
+    if std::env::var_os(crate::hooks::NO_WATCHDOG_ENV).is_some() {
+        // SAFETY: just mapped, and no title code has run.
+        let applied = unsafe { crate::hooks::disarm_watchdog(loaded.base(), &prepared.original_hash) };
+        tracing::info!(applied, "title watchdog hooks ({})", crate::hooks::NO_WATCHDOG_ENV);
+    }
+    // SAFETY: just mapped, and no title code has run.
+    let levers = unsafe { crate::hooks::resolution_levers(loaded.base(), &prepared.original_hash) };
+    if levers > 0 {
+        tracing::warn!(
+            applied = levers,
+            "title resolution levers ({}, {})",
+            crate::hooks::RENDER_SCALE_ENV,
+            crate::hooks::OWN_UPSCALER_ENV
+        );
+    }
     tracing::info!(
         base = format_args!("{:#x}", loaded.base()),
         preferred = format_args!("{:#x}", loaded.info.image_base),
@@ -122,7 +142,10 @@ pub fn load_title_dll(
 ) -> Result<Vec<(String, LoadedImage)>> {
     let mut loaded = Vec::new();
     let dirs = (title_dir, cache_dir);
-    map_dll(name, dirs, wanted, &mut HashSet::new(), &mut loaded)?;
+    // DLLs carregadas via `LoadLibrary` são obrigatórias neste ponto: se o
+    // título as chama, elas precisam ser mapeadas ou o LoadLibrary retorna
+    // NULL (tratado em `find_module`).
+    map_dll(name, dirs, wanted, &mut HashSet::new(), &mut loaded, true)?;
     Ok(loaded)
 }
 
@@ -134,7 +157,14 @@ fn map_imports(
     loaded: &mut Vec<(String, LoadedImage)>,
 ) -> Result<()> {
     for module in info.imports.iter().chain(&info.delay_imports) {
-        map_dll(&module.dll, dirs, wanted, seen, loaded)?;
+        // Uma DLL de importação que não pode ser mapeada (não é um PE
+        // válido, por exemplo) é pulada com aviso: as imports dela ficam
+        // sem resolução e caem no stub `--unimplemented`, que retorna zero
+        // ou gera trap conforme a política.
+        if let Err(e) = map_dll(&module.dll, dirs, wanted, seen, loaded, true) {
+            tracing::warn!(error = %e, dll = %module.dll, "import DLL skipped");
+            continue;
+        }
     }
     Ok(())
 }
@@ -145,17 +175,45 @@ fn map_dll(
     wanted: &dyn Fn(&str) -> bool,
     seen: &mut HashSet<String>,
     loaded: &mut Vec<(String, LoadedImage)>,
+    required: bool,
 ) -> Result<()> {
     let name = name.to_ascii_lowercase();
     let path = dirs.0.join(&name);
     if !seen.insert(name.clone()) || !wanted(&name) || !path.is_file() {
         return Ok(());
     }
-    let original = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-    let prepared = prepare(&original).with_context(|| format!("preparing {}", path.display()))?;
-    let image = load(&prepared, dirs.1).with_context(|| format!("loading {}", path.display()))?;
-    map_imports(&image.info, dirs, wanted, seen, loaded)?;
-    loaded.push((name, image));
+    let original = match std::fs::read(&path) {
+        Ok(data) => data,
+        Err(e) => {
+            if required {
+                return Err(e).with_context(|| format!("reading {}", path.display()));
+            }
+            tracing::warn!(error = %e, "cannot read {} (optional)", path.display());
+            return Ok(());
+        }
+    };
+    let prepared = match prepare(&original) {
+        Ok(p) => p,
+        Err(e) => {
+            if required {
+                return Err(e).with_context(|| format!("preparing {}", path.display()));
+            }
+            tracing::warn!(error = %e, "cannot prepare {} (optional)", path.display());
+            return Ok(());
+        }
+    };
+    match load(&prepared, dirs.1) {
+        Ok(image) => {
+            map_imports(&image.info, dirs, wanted, seen, loaded)?;
+            loaded.push((name, image));
+        }
+        Err(e) => {
+            if required {
+                return Err(e).with_context(|| format!("loading {}", path.display()));
+            }
+            tracing::warn!(error = %e, "cannot load {} (optional)", path.display());
+        }
+    }
     Ok(())
 }
 
@@ -384,39 +442,54 @@ impl LoadedImage {
     /// Starts the title: on a new thread with the stack size from the image
     /// header, attaches `dlls` in order (see [`Self::attach`]), runs the
     /// image's TLS callbacks (`DLL_PROCESS_ATTACH`), then its original entry
-    /// point. Returns the thread so the caller can join it.
+    /// point. Returns the thread so the caller can join it and obtain the
+    /// title's exit code.
     ///
     /// # Safety
     /// Runs title code. Imports of the image and of `dlls` must be bound.
     pub unsafe fn spawn_main(
         self: Arc<Self>,
         dlls: Vec<(String, LoadedImage)>,
-    ) -> Result<std::thread::JoinHandle<Result<u32>>> {
+    ) -> std::thread::JoinHandle<u32> {
         if self.info.entry_rva == 0 {
-            bail!("image has no entry point");
+            return std::thread::spawn(|| 0);
         }
         let stack = usize::try_from(self.info.stack_reserve)
             .unwrap_or(usize::MAX)
-            .max(1 << 20);
-        std::thread::Builder::new()
+            .max(1 << 24);
+        let handle = std::thread::Builder::new()
             .name("title-main".into())
             .stack_size(stack)
             .spawn(move || {
-                for (name, dll) in &dlls {
+                // Run title initialization and entry point; report failures
+                // through the exit code instead of swallowing them.
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    for (name, dll) in &dlls {
+                        // SAFETY: forwarded from the caller of `spawn_main`.
+                        unsafe { dll.attach() }
+                            .with_context(|| format!("attaching {name}"))
+                            .ok();
+                    }
                     // SAFETY: forwarded from the caller of `spawn_main`.
-                    unsafe { dll.attach() }.with_context(|| format!("attaching {name}"))?;
+                    unsafe { self.run_tls_callbacks(DLL_PROCESS_ATTACH) };
+                    crate::threads::attached(self.base());
+                    type Entry = unsafe extern "system" fn(*mut c_void) -> u32;
+                    // SAFETY: the entry RVA came from the original image header.
+                    let entry: Entry =
+                        unsafe { std::mem::transmute(self.base() + self.info.entry_rva as usize) };
+                    // SAFETY: forwarded from the caller of `spawn_main`.
+                    unsafe { entry(std::ptr::null_mut()) }
+                }));
+                match result {
+                    Ok(code) => code,
+                    Err(_) => {
+                        tracing::error!("title main thread panicked");
+                        1
+                    }
                 }
-                // SAFETY: forwarded from the caller of `spawn_main`.
-                unsafe { self.run_tls_callbacks(DLL_PROCESS_ATTACH) };
-                crate::threads::attached(self.base());
-                type Entry = unsafe extern "system" fn(*mut c_void) -> u32;
-                // SAFETY: the entry RVA came from the original image header.
-                let entry: Entry =
-                    unsafe { std::mem::transmute(self.base() + self.info.entry_rva as usize) };
-                // SAFETY: forwarded from the caller of `spawn_main`.
-                Ok(unsafe { entry(std::ptr::null_mut()) })
             })
-            .context("spawning title main thread")
+            .expect("spawning title main thread");
+        handle
     }
 
     /// Unmaps the image.

@@ -370,6 +370,33 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
     if unsafe { emulate_amd_only(info) } {
         return -1; // EXCEPTION_CONTINUE_EXECUTION
     }
+    // A title's `int3` (`__debugbreak` in an assert or a wait that timed out:
+    // under VIctory the game's frames take seconds, and six of its threads
+    // broke at once at one address in run perf2): stepped over, as the
+    // console does without a debugger attached; logged once per address.
+    // `VICTORY_TITLE_BREAKPOINTS=stop` lets it end the run as before.
+    // SAFETY: the system passes valid exception pointers.
+    if unsafe { (*(*info).ExceptionRecord).ExceptionCode } == EXCEPTION_BREAKPOINT
+        && std::env::var_os("VICTORY_TITLE_BREAKPOINTS").is_none_or(|v| v != "stop")
+    {
+        // SAFETY: as above.
+        let at = unsafe { (*(*info).ExceptionRecord).ExceptionAddress } as usize;
+        if module_of(at).is_some_and(|m| m.starts_with("victory-image-"))
+            // SAFETY: the faulting instruction's byte, in the title's image.
+            && unsafe { (at as *const u8).read() } == 0xCC
+        {
+            static SEEN: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+            let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+            if !seen.contains(&at) && seen.len() < 64 {
+                seen.push(at);
+                eprintln!("VIctory: the title's breakpoint at {} stepped over", locate(at));
+            }
+            drop(seen);
+            // SAFETY: the faulting thread's context; past the one-byte int3.
+            unsafe { (*(*info).ContextRecord).Rip = at as u64 + 1 };
+            return -1; // EXCEPTION_CONTINUE_EXECUTION
+        }
+    }
     // SAFETY: as above.
     if FATAL.contains(&unsafe { (*(*info).ExceptionRecord).ExceptionCode }) {
         // SAFETY: as above.
@@ -480,9 +507,12 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         text.push('\n');
     };
     line(format!(
-        "VIctory: {what} {:#010x} at {}{detail}",
+        "VIctory: {what} {:#010x} at {}{detail} (thread {} {:?})",
         code as u32,
-        locate(at)
+        locate(at),
+        // SAFETY: no preconditions.
+        unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() },
+        thread_name()
     ));
     line(format!(
         "  rax {:#x} rbx {:#x} rcx {:#x} rdx {:#x} rsi {:#x} rdi {:#x} rsp {:#x} rbp {:#x}",
@@ -506,8 +536,32 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         context.R14,
         context.R15
     ));
-    for (i, pc) in unwind(*context).into_iter().enumerate() {
-        line(format!("  #{i:<2} {}", locate(pc as usize)));
+    let frames = unwind(*context);
+    for (i, pc) in frames.iter().enumerate() {
+        line(format!("  #{i:<2} {}", locate(*pc as usize)));
+    }
+    // A call through a null or bad pointer leaves nothing to unwind from:
+    // list what on top of the stack looks like return addresses instead.
+    if frames.len() <= 1 {
+        let (mut low, mut high) = (0, 0);
+        // SAFETY: writes the current thread's stack bounds.
+        unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+        let rsp = context.Rsp as usize;
+        if rsp >= low && rsp + 64 <= high {
+            // SAFETY: inside this thread's stack, checked above.
+            let raw: Vec<String> = (0..8)
+                .map(|i| format!("{:#x}", unsafe { ((rsp + 8 * i) as *const u64).read() }))
+                .collect();
+            line(format!("  stack top: {}", raw.join(" ")));
+        }
+        for slot in (0..64).map(|i| rsp + 8 * i).filter(|&a| a >= low && a + 8 <= high) {
+            // SAFETY: inside this thread's stack, checked above.
+            let value = unsafe { (slot as *const u64).read() } as usize;
+            let at = locate(value);
+            if at.contains('+') {
+                line(format!("  [rsp+{:#x}] {at}", slot - rsp));
+            }
+        }
     }
     if to_file {
         let said = title_output();
@@ -997,4 +1051,22 @@ mod tests {
             VirtualFree(page.cast(), 0, MEM_RELEASE);
         }
     }
+}
+
+/// The current thread's name (`SetThreadDescription`, which Rust's named
+/// threads have): which of ours met an exception in a host module.
+fn thread_name() -> String {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadDescription};
+    let mut text: windows_sys::core::PWSTR = std::ptr::null_mut();
+    // SAFETY: our own thread; the system allocates the text.
+    if unsafe { GetThreadDescription(GetCurrentThread(), &mut text) } < 0 || text.is_null() {
+        return String::new();
+    }
+    // SAFETY: a NUL-terminated wide string from the system.
+    let len = (0..).take_while(|&i| unsafe { *text.add(i) } != 0).count();
+    // SAFETY: `len` wide chars at `text`.
+    let name = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, len) });
+    // SAFETY: the system's allocation, given back.
+    unsafe { windows_sys::Win32::Foundation::LocalFree(text.cast()) };
+    name
 }

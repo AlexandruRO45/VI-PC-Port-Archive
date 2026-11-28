@@ -152,6 +152,87 @@ struct Checks {
     host: Option<(Host, emit::HostShader)>,
 }
 
+/// `translate --warm <file>`: the containers whose hash the file names are
+/// translated into the run's shader cache, on `jobs` threads; nothing is
+/// made on the GPU. A run of the title then finds them there instead of
+/// translating each at its first use.
+pub fn warm(paths: Vec<PathBuf>, file: &Path, jobs: Option<usize>) -> Result<()> {
+    // `--warm all`: every container found, whatever its hash.
+    let all = file.as_os_str() == "all";
+    let mut wanted: HashSet<String> = HashSet::new();
+    if !all {
+        let text = std::fs::read_to_string(file)?;
+        for line in text.lines() {
+            for word in line.split(|c: char| !c.is_ascii_hexdigit()) {
+                if word.len() == 16 {
+                    wanted.insert(word.to_ascii_lowercase());
+                }
+            }
+        }
+        anyhow::ensure!(!wanted.is_empty(), "no 16-digit shader hash in {}", file.display());
+    }
+    // `VICTORY_WARM_SECONDS=<n>`: stop taking new shaders after n seconds
+    // (what is done stays in the cache; the next warm-up goes on from there).
+    let limit = std::env::var("VICTORY_WARM_SECONDS").ok().and_then(|v| v.trim().parse::<u64>().ok());
+    let cfg = victory_core::Config::load()?;
+    victory_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
+    let paths = crate::default_paths(paths)?;
+    let threads = jobs.unwrap_or(4).max(1);
+    let began = std::time::Instant::now();
+    let done = Mutex::new(HashSet::new());
+    let counts = [const { AtomicUsize::new(0) }; 5];
+    for root in &paths {
+        for entry in walkdir::WalkDir::new(root).into_iter().filter_map(Result::ok) {
+            if !entry.file_type().is_file() || entry.metadata().map_or(0, |m| m.len()) > MAX_FILE {
+                continue;
+            }
+            let Ok(data) = std::fs::read(entry.path()) else {
+                continue;
+            };
+            let jobs = sources(&data);
+            let next = AtomicUsize::new(0);
+            std::thread::scope(|s| {
+                for _ in 0..threads.min(jobs.len()) {
+                    s.spawn(|| {
+                        while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                            let Some(bytes) = job.bytes() else {
+                                continue;
+                            };
+                            let hash = blake3::hash(&bytes).to_hex()[..16].to_owned();
+                            if limit.is_some_and(|n| began.elapsed().as_secs() >= n) {
+                                counts[3].fetch_add(1, Ordering::Relaxed);
+                                break;
+                            }
+                            if (!all && !wanted.contains(&hash)) || !lock(&done).insert(hash) {
+                                continue;
+                            }
+                            let n = counts[4].fetch_add(1, Ordering::Relaxed) + 1;
+                            if n.is_multiple_of(1000) {
+                                println!("warm-up      {n} shaders so far, {:.0} s", began.elapsed().as_secs_f64());
+                            }
+                            let which = match victory_hle::modules::d3d12x::warm_shader(&bytes) {
+                                Ok(true) => 0,
+                                Ok(false) => 1,
+                                Err(_) => 2,
+                            };
+                            counts[which].fetch_add(1, Ordering::Relaxed);
+                        }
+                    });
+                }
+            });
+        }
+    }
+    let [translated, there, failed] = [0, 1, 2].map(|i| counts[i].load(Ordering::Relaxed));
+    let asked = if all { "all".to_owned() } else { wanted.len().to_string() };
+    let stopped = if counts[3].load(Ordering::Relaxed) > 0 { " (stopped at the time limit)" } else { "" };
+    println!(
+        "warm-up      {asked} hashes asked, {} found: {translated} translated now, {there} in the cache already, {failed} do not translate; {:.1} s on {threads} threads{stopped}",
+        translated + there + failed,
+        began.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
 pub fn run(
     paths: Vec<PathBuf>,
     validate: bool,
@@ -164,6 +245,14 @@ pub fn run(
     // at most 32 lanes (as the runtime does on such a card).
     if let Some(n) = std::env::var("VICTORY_HOST_MAX_WAVE").ok().and_then(|v| v.parse().ok()) {
         victory_shader::emit::set_host_max_wave(n);
+    }
+    // `VICTORY_HOST_DOUBLES=0`: translate as for a host without 64-bit float operations.
+    if std::env::var("VICTORY_HOST_DOUBLES").is_ok_and(|v| v.trim() == "0") {
+        victory_shader::emit::set_host_doubles(false);
+    }
+    // `VICTORY_HOST_BARYCENTRICS=0`: translate as for a host without `SV_Barycentrics`.
+    if std::env::var("VICTORY_HOST_BARYCENTRICS").is_ok_and(|v| v.trim() == "0") {
+        victory_shader::emit::set_host_barycentrics(false);
     }
     let dll = validate.then(Validator::default_path).flatten();
     if validate {
@@ -204,6 +293,10 @@ pub fn run(
             std::thread::scope(|s| {
                 for _ in 0..threads.min(jobs.len()) {
                     s.spawn(|| {
+                        // `VICTORY_MESH_AS_COMPUTE=1`: mesh programs in their emulated form.
+                        if std::env::var_os("VICTORY_MESH_AS_COMPUTE").is_some_and(|v| v == "1") {
+                            victory_shader::emit::set_mesh_as_compute(true);
+                        }
                         let mut t = Tally {
                             list,
                             ..Tally::default()
@@ -219,6 +312,14 @@ pub fn run(
                         };
                         while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
                             translate(job, entry.path(), &seen, &mut t, &mut checks);
+                        }
+                        // Whether making the pipelines lost the device (a make can
+                        // return a pipeline and still remove it).
+                        if let Some((h, _)) = &checks.host {
+                            // SAFETY: a plain query on a live device.
+                            if let Err(e) = unsafe { h.device.GetDeviceRemovedReason() } {
+                                println!("DEVICE REMOVED after {}: {e}", entry.path().display());
+                            }
                         }
                         lock(&total).merge(t);
                     });
@@ -459,6 +560,11 @@ fn translate_programs(container: &Container, programs: Vec<NativeProgram>, examp
                     *counter(t, p.stage, 0) += 1;
                     match emit::emit(container, &p, &program, &s, &i, &r) {
                         Ok(shader) => {
+                            // `VICTORY_TRANSLATE_SAVE=<dir>`: the emitted DXIL, by container hash.
+                            if let Some(dir) = std::env::var_os("VICTORY_TRANSLATE_SAVE") {
+                                let name = format!("{}.dxil", blake3::hash(container.part(FourCC::DXIL).map_or(&[][..], |d| d.data)).to_hex());
+                                let _ = std::fs::write(std::path::Path::new(&dir).join(name), &shader.dxil);
+                            }
                             census_line(&label(), &p, &program, &shader);
                             *counter(t, p.stage, 1) += 1;
                             check(shader, t, checks, label);
@@ -550,8 +656,41 @@ fn check(
             &shader.dxil,
         );
     }
+    // Mesh emulation: the vertex program that draws what the compute form writes, checked
+    // as its own program.
+    if let Some(me) = &shader.mesh_emulation {
+        t.lines.push(format!(
+            "{}  emulation layout V {} P {} vertex dwords {} primitive dwords {}",
+            label(),
+            me.max_vertices,
+            me.max_primitives,
+            4 * me.vertex.len(),
+            4 * me.primitive.len()
+        ));
+        let mut vs = emit::mesh_vs::mesh_emulation_vs(me);
+        if let Some(v) = checks.validator.as_mut() {
+            match v.validate(&mut vs.dxil) {
+                Ok(()) => t.lines.push(format!("{}  emulation VS validated", label())),
+                Err(text) => {
+                    let first = text.lines().find(|l| l.contains("error")).unwrap_or("").to_owned();
+                    t.fail(format!("emulation VS validator: {first}"), &label);
+                    if let Ok(dir) = std::env::var("VICTORY_EMIT_DUMP") {
+                        let _ = std::fs::write(format!("{dir}/emulation_vs.dxil"), &vs.dxil);
+                        let _ = std::fs::write(format!("{dir}/emulation_vs.txt"), &text);
+                    }
+                }
+            }
+        }
+        if let Some((h, stub_ps)) = &checks.host {
+            match h.pipeline(&vs, stub_ps) {
+                Ok(_) => t.lines.push(format!("{}  emulation VS pipeline created", label())),
+                Err(e) => t.fail(format!("emulation VS pipeline: {e}"), &label),
+            }
+        }
+    }
     if let Some((h, stub_ps)) = &checks.host {
         let made = match shader.stage {
+            _ if shader.mesh_emulation.is_some() => h.compute_pipeline(&shader).map(drop),
             HwStage::Vs => h.pipeline(&shader, stub_ps).map(drop),
             HwStage::Cs => h.compute_pipeline(&shader).map(drop),
             HwStage::Ms => h.mesh_pipeline(&shader, stub_ps).map(drop),

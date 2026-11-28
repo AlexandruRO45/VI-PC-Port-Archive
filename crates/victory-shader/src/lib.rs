@@ -9,10 +9,12 @@
 pub mod bvh;
 pub mod dxbc;
 pub mod dxil;
+pub mod dxc;
 pub mod emit;
 pub mod gfx10;
 pub mod io;
 pub mod ir;
+pub mod mesh;
 pub mod native;
 pub mod resource;
 pub mod spill;

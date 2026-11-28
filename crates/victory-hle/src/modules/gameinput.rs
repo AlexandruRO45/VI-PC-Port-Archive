@@ -58,7 +58,7 @@ const KEYBOARD: usize = PADS + 1;
 const DEVICES: usize = PADS + 2;
 
 /// Readings kept per device for next/previous lookups.
-const HISTORY: usize = 32;
+const HISTORY: usize = 256;
 const POLL: Duration = Duration::from_millis(8);
 
 /// The keyboard's stand-in gamepad (virtual key, button); README lists it.
@@ -183,6 +183,10 @@ struct DeviceInfo {
 
 const _: () = assert!(std::mem::offset_of!(DeviceInfo, id) == 0x20);
 
+/// `GameInputDeviceFamily` values.
+const FAMILY_XBOX_ONE: i32 = 1;
+const FAMILY_I8042: i32 = 4;
+
 fn kind(index: usize) -> u32 {
     if index == KEYBOARD {
         KEYBOARD_KIND
@@ -191,13 +195,32 @@ fn kind(index: usize) -> u32 {
     }
 }
 
+/// The `APP_LOCAL_DEVICE_ID` of device `index`.
+pub(crate) fn device_id(index: usize) -> [u8; 32] {
+    let mut id = [0; 32];
+    id[..7].copy_from_slice(b"victory");
+    id[31] = index as u8 + 1;
+    id
+}
+
+/// Devices `xuser` associates with the user: the keyboard's stand-in pad and
+/// the keyboard.
+pub(crate) const USER_DEVICES: [usize; 2] = [FALLBACK, KEYBOARD];
+
 impl Device {
     fn new(index: usize) -> Device {
-        let mut id = [0; 32];
-        id[..7].copy_from_slice(b"victory");
-        id[31] = index as u8 + 1;
+        let id = device_id(index);
+        let pad = index != KEYBOARD;
         let info = DeviceInfo {
             size: size_of::<DeviceInfo>() as u32,
+            // A Series X|S controller (Microsoft, 0x0b12); the keyboard as a
+            // PC one. Family 0 is "aggregate", which titles skip: the title
+            // said "controller disconnected" with it.
+            vendor: 0x045e,
+            product: if pad { 0x0b12 } else { 0 },
+            // HID generic desktop: gamepad (0x05) or keyboard (0x06).
+            usage: [0x01, if pad { 0x05 } else { 0x06 }],
+            family: if pad { FAMILY_XBOX_ONE } else { FAMILY_I8042 },
             id,
             root_id: id,
             supported_input: kind(index),
@@ -1203,38 +1226,99 @@ mod host {
     /// letter, a digit, or `Enter`, `Esc`, `Tab`, `Back`, `Up`, `Down`,
     /// `Left`, `Right` (the stand-in pad's table maps them to buttons).
     #[cfg(feature = "diagnostics")]
+    fn key_code(key: &str) -> Option<u8> {
+        Some(match key.trim() {
+            "Enter" => 0x0D,
+            "Esc" => 0x1B,
+            "Tab" => 0x09,
+            "Back" => 0x08,
+            "Up" => 0x26,
+            "Down" => 0x28,
+            "Left" => 0x25,
+            "Right" => 0x27,
+            "Space" => 0x20,
+            k if k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric() => {
+                k.as_bytes()[0].to_ascii_uppercase()
+            }
+            _ => return None,
+        })
+    }
+
+    #[cfg(feature = "diagnostics")]
     fn scripted() -> Vec<u8> {
         static SCRIPT: LazyLock<(Instant, Vec<(Duration, u8)>)> = LazyLock::new(|| {
             let list = std::env::var("VICTORY_KEYS").unwrap_or_default();
             let keys = list.split(',').filter_map(|entry| {
                 let (at, key) = entry.split_once(':')?;
-                let vk = match key.trim() {
-                    "Enter" => 0x0D,
-                    "Esc" => 0x1B,
-                    "Tab" => 0x09,
-                    "Back" => 0x08,
-                    "Up" => 0x26,
-                    "Down" => 0x28,
-                    "Left" => 0x25,
-                    "Right" => 0x27,
-                    k if k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric() => {
-                        k.as_bytes()[0].to_ascii_uppercase()
-                    }
-                    _ => return None,
-                };
                 Some((
                     Duration::try_from_secs_f64(at.trim().parse().ok()?).ok()?,
-                    vk,
+                    key_code(key)?,
                 ))
             });
             (Instant::now(), keys.collect())
         });
         let (start, keys) = &*SCRIPT;
         let now = start.elapsed();
-        keys.iter()
+        let mut down: Vec<u8> = keys
+            .iter()
             .filter(|&&(at, _)| (at..at + Duration::from_millis(200)).contains(&now))
             .map(|&(_, vk)| vk)
-            .collect()
+            .collect();
+        down.extend(live());
+        down
+    }
+
+    /// Live keys (`VICTORY_LIVE=<folder>`): lines of `keys.txt` there, each a
+    /// key name as for `VICTORY_KEYS` (`+` joins keys held together), with an
+    /// optional `*<ms>` hold (default 150 ms); taken in order, 100 ms apart.
+    /// The file is emptied once read.
+    #[cfg(feature = "diagnostics")]
+    fn live() -> Vec<u8> {
+        struct Live {
+            queue: VecDeque<(Vec<u8>, Duration)>,
+            current: Option<(Vec<u8>, Instant, Duration)>,
+            checked: Instant,
+        }
+        static DIR: LazyLock<Option<std::path::PathBuf>> =
+            LazyLock::new(|| std::env::var_os("VICTORY_LIVE").map(Into::into));
+        static LIVE: LazyLock<Mutex<Live>> = LazyLock::new(|| {
+            Mutex::new(Live { queue: VecDeque::new(), current: None, checked: Instant::now() })
+        });
+        let Some(dir) = DIR.as_ref() else {
+            return Vec::new();
+        };
+        let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+        if live.checked.elapsed() >= Duration::from_millis(50) {
+            live.checked = Instant::now();
+            let file = dir.join("keys.txt");
+            if let Ok(text) = std::fs::read_to_string(&file)
+                && !text.trim().is_empty()
+            {
+                let _ = std::fs::write(&file, "");
+                for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                    let (keys, hold) = line.split_once('*').unwrap_or((line, "150"));
+                    let keys: Vec<u8> = keys.split('+').filter_map(key_code).collect();
+                    let hold = Duration::from_millis(hold.trim().parse().unwrap_or(150));
+                    if !keys.is_empty() {
+                        live.queue.push_back((keys, hold));
+                    }
+                }
+            }
+        }
+        if let Some((_, since, hold)) = &live.current
+            && since.elapsed() >= *hold + Duration::from_millis(100)
+        {
+            live.current = None;
+        }
+        if live.current.is_none()
+            && let Some((keys, hold)) = live.queue.pop_front()
+        {
+            live.current = Some((keys, Instant::now(), hold));
+        }
+        match &live.current {
+            Some((keys, since, hold)) if since.elapsed() < *hold => keys.clone(),
+            _ => Vec::new(),
+        }
     }
 
     /// The foreground window is one of ours (the title's or our fallback).

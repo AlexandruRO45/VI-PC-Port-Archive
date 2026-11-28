@@ -18,8 +18,12 @@ pub mod dsp;
 pub mod dstorage;
 #[cfg(windows)]
 pub mod files;
+pub mod bink2scarlett;
 pub mod gameinput;
 pub mod kernel;
+pub mod libhttpclient;
+pub mod msvcrt;
+pub mod user32;
 #[cfg(windows)]
 pub mod lifecycle;
 #[cfg(windows)]
@@ -41,12 +45,17 @@ pub mod xpackage;
 pub mod xstore;
 pub mod xsystem;
 pub mod xuser;
+pub mod xboxbvhbuilder;
+pub mod fidelityfx;
 
 use crate::HleModule;
 
 pub(crate) fn all() -> Vec<HleModule> {
     let mut all = vec![
         kernel::module(),
+        libhttpclient::module(),
+        msvcrt::module(),
+        user32::module(),
         xgameruntime::module(),
         gameinput::module(),
         d3d12x::module(),
@@ -54,6 +63,16 @@ pub(crate) fn all() -> Vec<HleModule> {
         dsp::module(),
         xg::module(),
     ];
+    // Stand-ins for the title's own DLLs, unless the original is there.
+    for (dll, module) in [
+        ("bink2scarlett.dll", bink2scarlett::module as fn() -> HleModule),
+        ("xboxbvhbuilder.dll", xboxbvhbuilder::module),
+        ("amd_fidelityfx_loader_xbox.dll", fidelityfx::module),
+    ] {
+        if crate::registry::stand_in_wanted(dll) {
+            all.push(module());
+        }
+    }
     #[cfg(windows)]
     all.push(apu::module());
     #[cfg(windows)]

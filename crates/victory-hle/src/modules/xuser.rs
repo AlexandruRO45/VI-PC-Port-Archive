@@ -1,7 +1,7 @@
 //! XUser: one offline local user, signed in, never a guest, with every
 //! privilege. Served as the user provider's objects from `QueryApiImpl`;
-//! adding a user completes through `xasync` like any other async call. No
-//! input device is associated with the user (there are none, `gameinput`).
+//! adding a user completes through `xasync` like any other async call. Every
+//! input device (`gameinput`) is associated with that user.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::{c_char, c_void};
@@ -262,9 +262,13 @@ extern "system" fn unregister(_: This, _token: u64, _wait: bool) -> bool {
     true
 }
 
-/// No input device belongs to a user.
-extern "system" fn find_for_device(_: This, _device: *const c_void, _: *mut Handle) -> HRESULT {
-    USER_NOT_FOUND
+/// Every input device (host pads, the keyboard's stand-in pad, the keyboard)
+/// belongs to the only user. Answering "no user" here made the title
+/// show "controller disconnected" with the stand-in pad connected.
+extern "system" fn find_for_device(_: This, device: *const c_void, out: *mut Handle) -> HRESULT {
+    static LOGGED: std::sync::Once = std::sync::Once::new();
+    LOGGED.call_once(|| tracing::info!("XUserFindForDevice: the offline local user"));
+    found(!device.is_null(), out)
 }
 
 // Unset slots (no title seen calls them): maximum users, gamer pictures,
@@ -314,12 +318,54 @@ static GAMERTAG_VTABLE: Methods<4> = Methods([
     get_gamertag as *const (), // 0x18
 ]);
 
+/// `XUserDeviceAssociationChange`.
+#[repr(C)]
+struct DeviceAssociationChange {
+    device: [u8; 32],
+    old_user: u64,
+    new_user: u64,
+}
+
+type DeviceCallback = extern "system" fn(*mut c_void, *const DeviceAssociationChange);
+
+/// `XUserRegisterForDeviceAssociationChanged`. On a console the system
+/// tells the title which controller belongs to which user through this
+/// callback; with none, the title shows "controller
+/// disconnected" although its pad reads fine. So, shortly after a title
+/// registers, report our devices as associated with the only user.
+extern "system" fn register_devices(
+    this: This,
+    queue: *const c_void,
+    context: *mut c_void,
+    callback: *const c_void,
+    out: *mut u64,
+) -> HRESULT {
+    if !callback.is_null() {
+        // SAFETY: the title passes a callback of this type.
+        let callback: DeviceCallback = unsafe { std::mem::transmute(callback) };
+        let context = context as usize;
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            for index in super::gameinput::USER_DEVICES {
+                let change = DeviceAssociationChange {
+                    device: super::gameinput::device_id(index),
+                    old_user: 0,
+                    new_user: LOCAL_ID,
+                };
+                tracing::info!(device = index, "device associated with the offline local user");
+                callback(context as *mut c_void, &change);
+            }
+        });
+    }
+    register(this, queue, context, std::ptr::null(), out)
+}
+
 static DEVICE_VTABLE: Methods<6> = Methods([
     missing::<0> as *const (),
     add_ref as *const (),
     add_ref as *const (),
     find_for_device as *const (), // 0x18
-    register as *const (),        // 0x20 device association changed
+    register_devices as *const (), // 0x20 device association changed
     unregister as *const (),      // 0x28
 ]);
 

@@ -48,6 +48,32 @@ macro_rules! hle_export {
 
 static REGISTRY: LazyLock<Vec<HleModule>> = LazyLock::new(modules::all);
 
+/// The title's folder, set before imports are bound (`set_title_dir`).
+static TITLE_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Names the title's folder, for [`stand_in_wanted`]. Call before the
+/// first lookup.
+pub fn set_title_dir(dir: &std::path::Path) {
+    let _ = TITLE_DIR.set(dir.to_owned());
+}
+
+/// Whether a stand-in module for one of the title's own DLLs (video,
+/// upscaler, ray-tracing builder) should answer for `dll`: only if the
+/// title's folder has no such file or has a stub in its place. A stub is a
+/// small DLL that needs the C runtime `msvcrt.dll` (MinGW builds); the
+/// console's own DLLs never import it. With the original DLL there, the
+/// title runs it as shipped (it decodes the Bink videos, for one).
+pub(crate) fn stand_in_wanted(dll: &str) -> bool {
+    let Some(dir) = TITLE_DIR.get() else { return true };
+    let Ok(bytes) = std::fs::read(dir.join(dll)) else { return true };
+    let stub = bytes.len() < 200 << 10
+        && bytes.windows(10).any(|w| w.eq_ignore_ascii_case(b"msvcrt.dll"));
+    if !stub {
+        tracing::info!(dll, "the title's own DLL is used (no stand-in)");
+    }
+    stub
+}
+
 /// All modules we implement.
 pub fn registry() -> &'static [HleModule] {
     &REGISTRY
