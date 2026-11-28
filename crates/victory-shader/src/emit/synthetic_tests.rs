@@ -272,7 +272,7 @@ fn gathers_at_a_level_match_the_hardware() {
                 "{label}: lane {lane}, offset"
             );
             // WARP's own gather truncates where the hardware rounds.
-            if lane < 16 && !warp {
+            if lane < 16 && !host.warp() {
                 assert_eq!(got(2), got(0), "{label}: lane {lane} against its gather");
             }
         }
@@ -343,7 +343,7 @@ fn permutes_read_the_lane_named_and_zero_from_lanes_left_out() {
         };
         // The program declares the console's wave of 32, which WARP refuses.
         let Ok((root, pso)) = host.compute_pipeline(&shader) else {
-            assert!(warp, "{label}: no pipeline for a wave of 32");
+            assert!(host.warp(), "{label}: no pipeline for a wave of 32");
             eprintln!("{label}: no pipeline for a wave of 32; skipped");
             continue;
         };
@@ -407,7 +407,7 @@ fn run_permute_cs(wave64: bool, body: &[u32], want: &[u32]) {
         // Fixed WaveSize pipelines are refused by WARP, and WaveSize(64) by
         // 32-lane hardware adapters.
         let Ok((root, pso)) = host.compute_pipeline(&shader) else {
-            assert!(warp || wave64, "{label}: no pipeline for a wave of 32");
+            assert!(host.warp() || wave64, "{label}: no pipeline for a wave of 32");
             eprintln!("{label}: no pipeline for a wave of {wave}; skipped");
             continue;
         };
@@ -576,7 +576,7 @@ fn a_mask_joined_with_data_at_a_uniform_loop_is_its_number() {
             continue;
         };
         let Ok((root, pso)) = host.compute_pipeline(&shader) else {
-            assert!(warp, "{label}: no pipeline for a wave of 32");
+            assert!(host.warp(), "{label}: no pipeline for a wave of 32");
             eprintln!("{label}: no pipeline for a wave of 32; skipped");
             continue;
         };
@@ -647,7 +647,7 @@ fn a_compare_mask_joined_with_data_on_the_skip_edge_is_0_there() {
                 continue;
             };
             let Ok((root, pso)) = host.compute_pipeline(&shader) else {
-                assert!(warp, "{label}: no pipeline for a wave of 32");
+                assert!(host.warp(), "{label}: no pipeline for a wave of 32");
                 eprintln!("{label}: no pipeline for a wave of 32; skipped");
                 continue;
             };
@@ -755,7 +755,7 @@ fn relative_moves_in_waterfall_loops_reach_each_lane_s_element() {
             continue;
         };
         let Ok((root, pso)) = host.compute_pipeline(&shader) else {
-            assert!(warp, "{label}: no pipeline for a wave of 32");
+            assert!(host.warp(), "{label}: no pipeline for a wave of 32");
             eprintln!("{label}: no pipeline for a wave of 32; skipped");
             continue;
         };

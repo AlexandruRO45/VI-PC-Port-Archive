@@ -159,8 +159,16 @@ fn hardware_adapter(factory: &IDXGIFactory4) -> windows::core::Result<IDXGIAdapt
 static WARP_LOCK: Mutex<()> = Mutex::new(());
 
 impl Host {
-    fn lock_warp(&self) -> Option<MutexGuard<'static, ()>> {
+    /// Whether the device runs on a software adapter (WARP), whatever was
+    /// asked of [`Host::new`]: `VICTORY_WARP=1` makes askings for a hardware
+    /// device one too, so tests that expect what WARP does must ask this,
+    /// not what they asked for.
+    pub(crate) fn warp(&self) -> bool {
         self.warp
+    }
+
+    fn lock_warp(&self) -> Option<MutexGuard<'static, ()>> {
+        self.warp()
             .then(|| WARP_LOCK.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
