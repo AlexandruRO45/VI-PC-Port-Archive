@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-28T23:36:21Z",
+  "generated_at": "2026-11-28T23:40:59Z",
   "counts": {
-    "total_open_scanned": 402,
-    "gate_passing_candidates": 82,
-    "needing_tests": 61,
+    "total_open_scanned": 403,
+    "gate_passing_candidates": 83,
+    "needing_tests": 62,
     "ready_to_merge": 11,
-    "llm_cached": 61,
-    "llm_calls_this_run": 0
+    "llm_cached": 62,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -73,6 +73,38 @@
         "Scope spans lanes, kernel, and split modules; single-wave 2D/3D path removes @xcl_wt and barriers, so race or ordering regressions are possi",
         "Diff is truncated; the feature-recompute and heap-indexing loop changes cannot be fully reviewed",
         "Guest barrier and shared-memory declines rely on has_xs gating; incorrect gating could silently miscompile multi-wave groups"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2436,
+      "title": "D3D12.X: recycle released reserved sampled textures by description and state",
+      "url": "https://github.com/xcl-dev/xcl/pull/2436",
+      "author": "saintwolf",
+      "base": "main",
+      "head_sha": "cd1c1d8d76ce5f1b93910c28836a293923a8c89b",
+      "updated_at": "2026-11-28T23:39:56Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that released reserved sampled textures are reused for matching descriptors without leaks or stale state, and that resources with private data or debug names are never recycled. Run a D3D12.X memory smoke test wit",
+      "red_flags": [
+        "The vram.rs diff is truncated, so the pool bounds, fence gating, and recycle_ready semantics cannot be fully reviewed.",
+        "hold() now also waits while vram::pending_recycles() is non-empty, which could stall or spin if a recycle fence never completes.",
+        "Recycling reuses a pointer after release, so stale RESERVED or title-texture state for reused addresses is a risk; note_reserved re-registra"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
