@@ -220,20 +220,6 @@
       "test_tier": 3,
       "testing_hint": "On a GPU reporting conservative rasterization NOT_SUPPORTED (RX 580), confirm pipelines requesting it are created without E_INVALIDARG and draw. On a supporting GPU, confirm output and pipeline creation are unchanged."
     },
-    "2042:9dd6a33c35e2f8f0c5955439e380bdb6018634d5": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "D16 normalization uses a 64-bit divide, so every shader with a D16 load declares Int64 (SFI0 0x8000), which may fail on devices without int6",
-        "Stacked on unmerged #2027 and #2030; the 32-bit no-Int64 fix is on a separate branch and not in this PR",
-        "Diff is truncated; the test changes in recomp/tests.rs cannot be checked from the provided text"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify D16 image_load of 32-bit UINT/SINT texels saturates (e.g. 70000 to 0xFFFF) and that UNORM/SNORM D16 loads and samples still round correctly on both the DXIL and recompiler paths."
-    },
     "2119:7b5f6202288bc3fd40416c57b39e9b4c04fe7f14": {
       "gpu_targets": [
         "nvidia",
@@ -535,19 +521,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the vfs unit tests, including the new maximum_allowed_open_uses_an_overlay_copy test and the existing redirected-write tests. Confirm a MAXIMUM_ALLOWED open resolves to the overlay path and the original file bytes ar"
-    },
-    "3040:962cdca84c402e0254cc1c6909bb82393164cd21": {
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Adapts GPL-3.0-or-later code from several upstream forks; verify license compatibility and attribution in the crate.",
-        "Dense one-line logic in analyze() and partial_blocks() is hard to review; the diff is truncated before solve_masks and check_masks_and_scala",
-        "Depends on lane_masks and CsInterface helpers not shown in this diff; their behavior is unverified here."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the wave_local unit tests and confirm analyze() returns the expected NoCrossHalf/SingleWave/Reject results for wave64 compute cases. Confirm runtime lowering is unchanged with XCL_WAVE_LOCAL unset."
     },
     "3193:4070c4efb91cb985ca83419ad1a19bb6792ca708": {
       "gpu_targets": [],
