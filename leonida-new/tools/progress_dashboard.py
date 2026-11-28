@@ -407,24 +407,78 @@ def parse_junit(xml):
     return out
 
 
+_CTEST_HEADER_RE = re.compile(r"^\d+/\d+ Test: (.+)$")
+
+
+def _trailer_end_time_name(lines: list[str], end_of_output_index: int) -> str | None:
+    """Return `<name>` from the immediate CTest trailer's `\"<name>\" end time: ` line, or None."""
+    sep = "-" * 58
+    separators = 0
+    for idx in range(end_of_output_index + 1, len(lines)):
+        line = lines[idx]
+        if line == sep:
+            separators += 1
+            if separators >= 2:
+                return None
+            continue
+        if line.startswith('"'):
+            marker = line.rfind('" end time: ')
+            if marker > 0:
+                return line[1:marker]
+        if line == "<end of output>" or line == "Output:" or line.startswith(("Start testing: ", "End testing: ")):
+            return None
+        if _CTEST_HEADER_RE.match(line):
+            return None
+    return None
+
+
 def parse_lasttest(text: str) -> list[tuple[str, str, float | None]]:
     """[(name, result, seconds)] from CTest's Testing/Temporary/LastTest.log."""
+    sep = "-" * 58
     out, name, secs = [], None, None
     captured = False
-    nested_runs = 0
+    # Stack of [in_output, inner_test_name] for nested `Start testing:` runs inside captured output.
+    nested: list[list[object]] = []
     lines = text.splitlines()
     for index, line in enumerate(lines):
         next_line = lines[index + 1] if index + 1 < len(lines) else ""
         if captured:
-            # CTest writes child output verbatim, so it can contain complete nested logs.
-            if line.startswith("Start testing: ") and next_line == "-" * 58:
-                nested_runs += 1
-            elif nested_runs and line.startswith("End testing: "):
-                nested_runs -= 1
-            elif not nested_runs and line == "<end of output>" and next_line.startswith("Test time ="):
-                captured = False
+            # CTest writes child output verbatim, so it can contain complete or truncated nested logs.
+            if line.startswith("Start testing: ") and next_line == sep:
+                nested.append([False, None])
+            elif line == "<end of output>" and next_line.startswith("Test time ="):
+                # Unwind any nested runs whose Output: block is already closed (or never opened) and omitted End testing:.
+                while nested and not nested[-1][0]:
+                    nested.pop()
+                if not nested:
+                    captured = False
+                else:
+                    trailer_name = _trailer_end_time_name(lines, index)
+                    matched_depth = None
+                    if trailer_name is not None:
+                        for depth in range(len(nested) - 1, -1, -1):
+                            if nested[depth][1] == trailer_name:
+                                matched_depth = depth
+                                break
+                    if matched_depth is not None:
+                        del nested[matched_depth + 1:]
+                        nested[matched_depth][0] = False
+                    elif trailer_name is not None and trailer_name == name:
+                        # All open nested Output: blocks were truncated before their own `<end of output>`.
+                        nested.clear()
+                        captured = False
+                    else:
+                        nested[-1][0] = False
+            elif nested and not nested[-1][0]:
+                m = _CTEST_HEADER_RE.match(line)
+                if m:
+                    nested[-1][1] = m.group(1).strip()
+                elif line == "Output:" and next_line == sep:
+                    nested[-1][0] = True
+                elif line.startswith("End testing: "):
+                    nested.pop()
             continue
-        m = re.match(r"^\d+/\d+ Test: (.+)$", line)
+        m = _CTEST_HEADER_RE.match(line)
         if m:
             name, secs = m.group(1).strip(), None
             continue
@@ -432,6 +486,7 @@ def parse_lasttest(text: str) -> list[tuple[str, str, float | None]]:
             continue
         if line == "Output:":
             captured = True
+            nested.clear()
             continue
         m = re.match(r"^Test time =\s*([\d.]+) sec", line)
         if m:
@@ -1028,9 +1083,11 @@ def collect_github(col, repo, login, d3d_issue=None, ci_branch="main"):
             claims = []
             for n in [num] + ([int(prev.group(1))] if prev else []):
                 comments = gh_json(["issue", "view", str(n), "-R", repo, "--json", "comments"]) or {}
-                claims += [{"at": c.get("createdAt"), "issue": n, "text": plain(c["body"].splitlines()[0])[:160]}
-                           for c in comments.get("comments", [])
-                           if c.get("author", {}).get("login") == login and "claiming" in c["body"].lower()]
+                for c in comments.get("comments", []):
+                    body_text = c.get("body") or ""
+                    if (c.get("author") or {}).get("login") == login and "claiming" in body_text.lower():
+                        first_line = (body_text.splitlines() or [""])[0]
+                        claims.append({"at": c.get("createdAt"), "issue": n, "text": plain(first_line)[:160]})
             prs = gh_json(["pr", "list", "-R", repo, "--author", login, "--state", "all", "--limit", "50",
                            "--json", "number,title,state,isDraft,updatedAt"]) or []
             summary["mine"] = {"login": login, "claims": claims,
@@ -1095,10 +1152,27 @@ def render_page(snap, history):
     return template.replace("/*__PROGRESS_LOGO__*/", logo_src()).replace("/*__PROGRESS_DATA__*/null", payload)
 
 
+def _load_history(hist_path):
+    if not os.path.isfile(hist_path):
+        return []
+    try:
+        history = json.loads(read_utf8(hist_path).lstrip("\ufeff"))
+    except ValueError as exc:
+        raise ValueError(f"{hist_path}: invalid JSON: {exc}") from None
+    if not isinstance(history, list) or any(
+        not isinstance(item, dict)
+        or not isinstance(item.get("content_hash"), str)
+        or not isinstance(item.get("metrics"), dict)
+        for item in history
+    ):
+        raise ValueError(f"{hist_path}: expected a JSON list of snapshot summaries")
+    return history
+
+
 def write_outputs(snap, out_dir):
     os.makedirs(os.path.join(out_dir, "snapshots"), exist_ok=True)
     hist_path = os.path.join(out_dir, "history.json")
-    history = json.loads(read_utf8(hist_path)) if os.path.isfile(hist_path) else []
+    history = _load_history(hist_path)
     new = not history or history[-1]["content_hash"] != snap["content_hash"][:16]
     if new:
         stamp = snap["generated_at"].replace("-", "").replace(":", "")
@@ -1141,6 +1215,8 @@ def main(argv=None):
         ap.error("--d3d-issue requires --github")
     if args.d3d_issue is not None and args.d3d_issue < 1:
         ap.error("--d3d-issue must be a positive integer")
+    if args.tests is not None and not args.run_tests:
+        ap.error("--tests requires --run-tests")
     if args.jobs < 1:
         ap.error("--jobs must be a positive integer")
     if args.test_timeout < 1:
@@ -1158,7 +1234,12 @@ def main(argv=None):
         print(f"--work {args.work} is not a folder", file=sys.stderr)
         return 2
     if args.run_tests:
-        args.test_files = [f for f in ci_test_files() if not args.tests or re.search(args.tests, f)]
+        try:
+            all_tests = ci_test_files()
+        except OSError as exc:
+            print(f"error: {exc.filename or ''}: {exc.strerror or exc}", file=sys.stderr)
+            return 2
+        args.test_files = [f for f in all_tests if not args.tests or re.search(args.tests, f)]
         if args.tests and not args.test_files:
             ap.error("--tests did not match any test files")
     if os.path.exists(out_dir) and not os.path.isdir(out_dir):
@@ -1171,10 +1252,13 @@ def main(argv=None):
         return 2
     try:
         snap = build(args, out_dir)
+        new = write_outputs(snap, out_dir)
     except OSError as exc:
         print(f"error: {exc.filename or ''}: {exc.strerror or exc}", file=sys.stderr)
         return 2
-    new = write_outputs(snap, out_dir)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     n = len(snap["components"])
     print(f"{n} units, {len(snap['metrics'])} metrics -> {os.path.join(out_dir, 'progress.html')}"
           + ("" if new else " (no change since the last snapshot)"))
