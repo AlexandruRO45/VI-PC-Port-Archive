@@ -6803,6 +6803,10 @@ impl<'a> Lower<'a> {
     /// op_sel (or an SDWA word select) picks the high half; inline float
     /// constants are f16 values here.
     fn half_src(&mut self, inst: &Inst, k: usize) -> Result<V, Why> {
+        self.half_src_bits(inst, k, true)
+    }
+
+    fn half_src_bits(&mut self, inst: &Inst, k: usize, mask: bool) -> Result<V, Why> {
         let Fields::Valu(v) = &inst.fields else {
             unreachable!()
         };
@@ -6830,8 +6834,12 @@ impl<'a> Lower<'a> {
         } else {
             x
         };
-        let m = self.s.m.i32(0xFFFF);
-        Ok(self.s.m.bin(c, Bin::And, x, m))
+        if mask {
+            let m = self.s.m.i32(0xFFFF);
+            Ok(self.s.m.bin(c, Bin::And, x, m))
+        } else {
+            Ok(x)
+        }
     }
 
     /// An f16 source as an f32 (exact), with its abs/neg modifiers.
@@ -7125,7 +7133,19 @@ impl<'a> Lower<'a> {
                 self.s.m.select(c, nan, z, r)
             }
             _ => {
-                let (mut a, mut b) = (self.half_src(inst, 0)?, self.half_src(inst, 1)?);
+                // These results wrap at 16 bits when write_half stores them.
+                let mask = !matches!(
+                    name,
+                    "v_add_nc_u16"
+                        | "v_sub_nc_u16"
+                        | "v_subrev_nc_u16"
+                        | "v_mul_lo_u16"
+                        | "v_lshlrev_b16"
+                );
+                let (mut a, mut b) = (
+                    self.half_src_bits(inst, 0, mask)?,
+                    self.half_src_bits(inst, 1, mask)?,
+                );
                 let k16 = self.s.m.i32(16);
                 let sext = |l: &mut Self, x: V| {
                     let t = l.s.m.bin(c, Bin::Shl, x, k16);
