@@ -39,6 +39,9 @@ mod crash_page;
 // loader consults it.
 #[cfg(any(windows, test))]
 mod dll_name;
+
+#[cfg(any(windows, test))]
+mod iat_slot;
 pub mod prepare;
 pub mod resolve;
 #[cfg(all(windows, feature = "diagnostics"))]
