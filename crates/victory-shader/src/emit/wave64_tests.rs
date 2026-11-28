@@ -2594,3 +2594,68 @@ mod gpu {
         );
     }
 }
+
+fn buffer_atomic_add(vdata: u32, vaddr: u32, srsrc: u32) -> [u32; 2] {
+    [
+        0xE0C8_1000, // buffer_atomic_add, offen=1, no glc: nothing returned
+        vaddr | (vdata << 8) | ((srsrc >> 2) << 16) | (inline_u(0) << 24),
+    ]
+}
+
+/// The compiler's aggregated atomic (elect the first lane, add the lanes' count)
+/// in divergent flow: each half adds its own count, the memory ends up the
+/// same, so it emits. The count stored as data (the test above) does not.
+#[test]
+fn divergent_count_added_by_an_atomic_emits_under_emulate() {
+    let mut code = Vec::new();
+    code.push(v_mov_b32(1, inline_u(0)));
+    code.push(v_cmp_gt_u32(inline_u(10), 0)); // 10 > v0
+    code.push(s_and_saveexec_b64(6, VCC));
+    let br_idx = code.len();
+    code.push(0); // s_cbranch_execz -> after_then
+    code.push(v_cmp_gt_u32(inline_u(10), 0)); // 10 > v0, made inside the divergent arm
+    code.push(s_ff1_i32_b64(12, VCC)); // the elected lane
+    code.push(s_bcnt1_i32_b64(4, VCC));
+    code.push(v_mov_b32(1, 4));
+    code.push(s_mov_b32(1, inline_u(0)));
+    code.extend_from_slice(&s_load_dwordx4(8, 0));
+    code.push(v_lshlrev_b32(15, inline_u(2), 0));
+    code.extend_from_slice(&buffer_atomic_add(1, 15, 8));
+    let after_then = code.len();
+    code[br_idx] = s_cbranch_execz((after_then - (br_idx + 1)) as i16);
+    code.push(s_or_b64(EXEC_LO, EXEC_LO, 6));
+    code.push(S_ENDPGM);
+
+    let prog = make_cs_program(&code, [128, 1, 1], 0, false);
+    emit_cs(&prog, Wave64Mode::Emulate)
+        .unwrap_or_else(|e| panic!("an aggregated atomic under Emulate must emit, got {e}"));
+}
+
+/// The same count also read as a value (here compared) is a half's count where
+/// the console's is the wave's: refused.
+#[test]
+fn divergent_count_used_as_data_besides_an_atomic_is_refused() {
+    let mut code = Vec::new();
+    code.push(v_mov_b32(1, inline_u(0)));
+    code.push(v_cmp_gt_u32(inline_u(10), 0));
+    code.push(s_and_saveexec_b64(6, VCC));
+    let br_idx = code.len();
+    code.push(0);
+    code.push(v_cmp_gt_u32(inline_u(10), 0));
+    code.push(s_ff1_i32_b64(12, VCC));
+    code.push(s_bcnt1_i32_b64(4, VCC));
+    code.push(v_mov_b32(1, 4));
+    code.push(v_mov_b32(2, 4)); // a second use of the count
+    code.push(s_mov_b32(1, inline_u(0)));
+    code.extend_from_slice(&s_load_dwordx4(8, 0));
+    code.push(v_lshlrev_b32(15, inline_u(2), 0));
+    code.extend_from_slice(&buffer_store_dword(2, 15, 8));
+    code.extend_from_slice(&buffer_atomic_add(1, 15, 8));
+    let after_then = code.len();
+    code[br_idx] = s_cbranch_execz((after_then - (br_idx + 1)) as i16);
+    code.push(s_or_b64(EXEC_LO, EXEC_LO, 6));
+    code.push(S_ENDPGM);
+
+    let prog = make_cs_program(&code, [128, 1, 1], 0, false);
+    assert!(emit_cs(&prog, Wave64Mode::Emulate).is_err());
+}
