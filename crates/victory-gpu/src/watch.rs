@@ -1,4 +1,4 @@
-﻿//! Which title memory changed since a host copy took it (decision 0007,
+//! Which title memory changed since a host copy took it (decision 0007,
 //! "Copies of title memory" and "Change tracking"). Each host copy of title
 //! memory (`crate::shadow`) and each texture's staging (`crate::texture`)
 //! tracks its memory ([`Tracked`]): the 64 KiB pages it has not taken since
@@ -37,72 +37,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-
-
-static SNAPSHOT_GENERATION: AtomicU64 = AtomicU64::new(0);
-static SPANNED: [AtomicU64; 2] = [AtomicU64::new(u64::MAX), AtomicU64::new(0)];
-static PAGE_WRITTEN: Mutex<DirtyRanges<{ 1 << 15 }>> = Mutex::new(DirtyRanges::new());
-static REMAPPED: Mutex<DirtyRanges<{ 1 << 15 }>> = Mutex::new(DirtyRanges::new());
-
-pub(crate) fn snapshot_generation() -> u64 {
-    SNAPSHOT_GENERATION.load(Ordering::Acquire)
-}
-
-#[cfg(test)]
-pub(crate) fn bump_snapshot_generation_for_test() {
-    SNAPSHOT_GENERATION.fetch_add(1, Ordering::Release);
-}
-
-#[cfg(test)]
-pub(crate) fn note_invalidated_for_test(at: usize, len: usize) {
-    note_invalidated(at, len, snapshot_generation(), &PAGE_WRITTEN);
-}
-
-fn note_invalidated(at: usize, len: usize, generation: u64, ranges: &Mutex<DirtyRanges<{ 1 << 15 }>>) {
-    let (start, end) = (at as u64, at.saturating_add(len) as u64);
-    if end <= SPANNED[0].load(Ordering::Relaxed) || start >= SPANNED[1].load(Ordering::Relaxed) {
-        return;
-    }
-    let mut ranges = ranges.lock().unwrap_or_else(|e| e.into_inner());
-    ranges.insert(start, end, generation);
-}
-
-#[cfg(test)]
-pub(crate) fn invalidated(from: usize, to: usize) -> bool {
-    if from >= to {
-        return false;
-    }
-    let (from, to) = (from as u64, to as u64);
-    PAGE_WRITTEN
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .overlaps(from, to)
-        || REMAPPED
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .overlaps(from, to)
-}
-
-pub(crate) fn invalidation_generation_since(from: usize, to: usize, generation: u64) -> Option<u64> {
-    if from >= to {
-        return None;
-    }
-    let (from, to) = (from as u64, to as u64);
-    let written = PAGE_WRITTEN
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .newest_since(from, to, generation);
-    let remapped = REMAPPED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .newest_since(from, to, generation);
-    written.max(remapped)
-}
-
-pub(crate) fn invalidations_done() {
-    let _ = std::mem::take(&mut *PAGE_WRITTEN.lock().unwrap_or_else(|e| e.into_inner()));
-    let _ = std::mem::take(&mut *REMAPPED.lock().unwrap_or_else(|e| e.into_inner()));
-}
 
 /// The unit tracked and copied: 64 KiB, the console's page. Finer units
 /// made the checks of the world's big buffers cost more than the copies
@@ -151,99 +85,6 @@ fn set_dirty(bit: Option<u32>, dirty: bool) {
 /// [`Tracked::clean`]).
 pub(crate) fn clean_bit(bit: Option<u32>) -> bool {
     bit.is_some_and(|bit| DIRTY[bit as usize / 64].load(Ordering::Acquire) & 1 << (bit % 64) == 0)
-}
-
-pub(crate) fn by_reservation() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WATCH_RESERVATION").is_none_or(|v| v != "0"))
-}
-
-const AHEAD_GAP: usize = (8 << 20) / PAGE;
-const AHEAD_MAX: usize = (1 << 30) / PAGE;
-
-#[derive(Default)]
-struct AskStats {
-    calls: u64,
-    pages: u64,
-    ahead: Vec<(usize, usize)>,
-}
-
-static ASK_STATS: Mutex<AskStats> = Mutex::new(AskStats {
-    calls: 0,
-    pages: 0,
-    ahead: Vec::new(),
-});
-
-fn sorted_pages(ranges: &[(usize, usize)]) -> Vec<(usize, usize)> {
-    let mut pieces: Vec<_> = ranges
-        .iter()
-        .filter(|r| r.0 < r.1)
-        .map(|&(start, end)| (start / PAGE, end.div_ceil(PAGE)))
-        .collect();
-    pieces.sort_unstable();
-    pieces
-}
-
-fn can_join(first: usize, last: usize, (start, end): (usize, usize)) -> bool {
-    last.max(end) - first <= AHEAD_MAX
-        && start.saturating_sub(last) <= AHEAD_GAP.max((last - first).min(end - start))
-}
-
-fn keep_requested(ahead: &mut Vec<(usize, usize)>, pieces: &[(usize, usize)]) {
-    let mut same_call = false;
-    for &(start, end) in pieces {
-        if let Some((_, last)) = ahead.last_mut() {
-            if end <= *last {
-                continue;
-            }
-            if same_call && start <= *last {
-                *last = end;
-                continue;
-            }
-        }
-        ahead.push((start, end));
-        same_call = true;
-    }
-}
-
-pub(crate) fn ask_once(ranges: &[(usize, usize)]) {
-    if !by_reservation() || ranges.is_empty() {
-        return;
-    }
-    let pieces = sorted_pages(ranges);
-    let mut stats = ASK_STATS.lock().unwrap_or_else(|e| e.into_inner());
-    stats.ahead.clear();
-    let mut i = 0;
-    while i < pieces.len() {
-        let (first, end) = pieces[i];
-        let mut last = end;
-        let mut n = 1;
-        while let Some(&next) = pieces.get(i + n) {
-            if !can_join(first, last, next) {
-                break;
-            }
-            last = last.max(next.1);
-            n += 1;
-        }
-        stats.calls += 1;
-        stats.pages += (last - first) as u64;
-        keep_requested(&mut stats.ahead, &pieces[i..i + n]);
-        i += n;
-    }
-}
-
-pub(crate) fn ask_once_end() {
-    if by_reservation() {
-        ASK_STATS.lock().unwrap_or_else(|e| e.into_inner()).ahead.clear();
-    }
-}
-
-#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
-pub(crate) fn asks_per_frame(frames: f64) -> String {
-    let mut stats = ASK_STATS.lock().unwrap_or_else(|e| e.into_inner());
-    let calls = std::mem::take(&mut stats.calls) as f64 / frames;
-    let pages = std::mem::take(&mut stats.pages) as f64 / frames;
-    format!(", reservation watch {calls:.1} calls / {pages:.1} pages")
 }
 
 /// Whether renderer port 7 (`VICTORY_PORT_JOURNAL=1`; off by default): a page already
@@ -721,8 +562,6 @@ fn track_as(start: usize, len: usize, views: bool, copy: bool) -> Option<Tracked
     if pages.is_empty() {
         return None;
     }
-    SPANNED[0].fetch_min(start as u64, Ordering::Relaxed);
-    SPANNED[1].fetch_max(end as u64, Ordering::Relaxed);
     install();
     // The rest of the range, as byte runs.
     let mut untracked: Vec<(usize, usize)> = Vec::new();
@@ -971,7 +810,9 @@ impl Tracked {
 
     /// Marks the tracked pages of `[from, to)` changed again. Used when a
     /// refresh took them but its upload was discarded (a concurrent remap):
-    /// the next refresh must see them.
+    /// the next refresh must see them. The refresh that does this lives with
+    /// the invalidation port; here the switch is covered by its test.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn remark(&self, from: usize, to: usize) {
         let (from, to) = (from.max(self.start), to.min(self.end));
         if from >= to {
@@ -1266,10 +1107,6 @@ impl Drop for Writing {
             g.busy.swap_remove(i);
         }
         changed(&g, self.first, self.last, false);
-        drop(g);
-        let (start, end) = (self.first * PAGE, self.last.saturating_mul(PAGE));
-        SNAPSHOT_GENERATION.fetch_add(1, Ordering::Release);
-        note_invalidated(start, end.saturating_sub(start), snapshot_generation(), &PAGE_WRITTEN);
     }
 }
 
@@ -1280,8 +1117,6 @@ impl Drop for Writing {
 /// `kernel_will_write`) around the title's kernel reads into its own
 /// memory and DirectStorage's writes to addresses.
 pub fn writing(at: usize, len: usize) -> Writing {
-    SNAPSHOT_GENERATION.fetch_add(1, Ordering::Release);
-    note_invalidated(at, len, snapshot_generation(), &PAGE_WRITTEN);
     // The length is the title's (`fread`'s size times count, saturated).
     let (first, last) = (at / PAGE, at.saturating_add(len).div_ceil(PAGE));
     let mut g = guards();
@@ -1293,8 +1128,6 @@ pub fn writing(at: usize, len: usize) -> Writing {
 /// The runtime mapped or unmapped title memory `[at, at + len)`: what it
 /// shows is new, and read-write.
 pub fn title_memory_remapped(at: usize, len: usize) {
-    SNAPSHOT_GENERATION.fetch_add(1, Ordering::Release);
-    note_invalidated(at, len, snapshot_generation(), &REMAPPED);
     let (first, last) = (at / PAGE, at.saturating_add(len).div_ceil(PAGE));
     let mut g = guards();
     // What it showed is gone already: nothing to keep.
@@ -1584,6 +1417,7 @@ pub(crate) mod tests {
     fn port_guard_remarks_without_the_journal() {
         PORT_GUARD_IN_TEST.set(Some(true));
         PORT_JOURNAL_IN_TEST.set(Some(false));
+        assert!(port_guard() && !port_journal() && !crate::port_journal::on());
         let p = pool(1);
         let t = track_copy(p, PAGE, true).expect("pool memory is tracked");
         assert_eq!(t.take(p, p + PAGE), [(p, p + PAGE)]);
@@ -2081,15 +1915,5 @@ pub(crate) mod tests {
         let top = usize::MAX - 16;
         drop(writing(top, PAGE));
         title_memory_remapped(top, usize::MAX);
-    }
-
-    #[test]
-    fn reservation_batching_joins_nearby_pages_in_order() {
-        let mut ahead = Vec::new();
-        keep_requested(&mut ahead, &[(1, 3), (2, 5), (10, 12)]);
-        assert_eq!(ahead, [(1, 5), (10, 12)]);
-        assert!(can_join(0, 4, (8, 10)));
-        ask_once(&[(0, PAGE), (PAGE, 3 * PAGE)]);
-        ask_once_end();
     }
 }
