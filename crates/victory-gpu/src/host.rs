@@ -3081,9 +3081,6 @@ impl Meter {
         #[cfg(feature = "diagnostics")]
         tracing::debug!(target: "victory_gpu::frame", token = crate::frame::current(), "present");
         self.frames += 1;
-        crate::memory::log_frame();
-        #[cfg(feature = "diagnostics")]
-        crate::watch::frame_done();
         self.report_frames += 1;
         let elapsed = self.since.elapsed();
         if elapsed < std::time::Duration::from_secs(1) {
@@ -3517,6 +3514,10 @@ impl Host {
                 crate::capture::save_read_back(frame, &buffer, &footprint);
             }
             let result = p.swap_chain.Present(0, DXGI_PRESENT(0));
+            // The GPU frame ran even if DXGI did not display it.
+            crate::memory::log_frame();
+            #[cfg(feature = "diagnostics")]
+            crate::watch::frame_done();
             check_present_result(result, &mut p.last_present_failure, frame)?;
             p.meter.frame(p.hwnd);
             #[cfg(feature = "diagnostics")]
