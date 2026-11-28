@@ -191,10 +191,9 @@ pub(crate) struct HostHeap {
     /// 45), under the lock all of them need. (A free run that lies across
     /// the place the search starts from is seen by neither.)
     too_long: std::sync::atomic::AtomicU32,
-    /// View heaps: the bytes per element of the buffer view at each title
-    /// slot, for shaders that pick a buffer by an index they compute
-    /// (`victory_shader::emit::SLOT_STRIDES`): an upload buffer of
-    /// `SLOT_STRIDES_COUNT` dwords, its GPU address and its mapping.
+    /// View heaps: the upload buffer of strides, format kinds and title
+    /// addresses by slot (`victory_shader::emit::SLOT_STRIDES`), its GPU address
+    /// and its mapping.
     strides: Option<(ID3D12Resource, u64, usize)>,
     /// Title slots holding buffer views. Such a view gets its host slot
     /// (and its memory a host copy) only when something reads it: a draw
@@ -2394,14 +2393,21 @@ impl HostHeap {
         ));
         let strides = (!sampler)
             .then(|| {
-                let bytes = u64::from(victory_shader::emit::SLOT_STRIDES_COUNT) * 4;
+                use victory_shader::emit::{SLOT_STRIDES_COUNT, SLOT_VIEW_ADDRESSES_OFFSET};
+                let bytes =
+                    u64::from(SLOT_VIEW_ADDRESSES_OFFSET) + u64::from(SLOT_STRIDES_COUNT) * 8;
                 let (buffer, data) = host.upload_buffer(bytes)?;
+                if !data.cast::<AtomicU64>().is_aligned() {
+                    return None;
+                }
                 // SAFETY: the buffer's whole mapping; a live buffer.
                 let gpu = unsafe {
                     std::ptr::write_bytes(data, 0, bytes as usize);
                     buffer.GetGPUVirtualAddress()
                 };
-                crate::host::name(&buffer, || "element strides by view heap slot".to_owned());
+                crate::host::name(&buffer, || {
+                    "strides and title addresses by view heap slot".to_owned()
+                });
                 Some((buffer, gpu, data as usize))
             })
             .flatten();
@@ -3509,7 +3515,7 @@ impl HostHeap {
         }
         self.put(index);
         self.clear_twin(index);
-        self.write_stride(index, 0);
+        self.write_view_metadata(index, 0, 0);
         self.keep(index, None);
     }
 
@@ -3719,8 +3725,8 @@ impl HostHeap {
     }
 
     /// Records what title slot `index` now holds for shaders that pick
-    /// buffers from the heap: its element stride in the table, and whether
-    /// it is a buffer view at all.
+    /// buffers from the heap: its element stride and title address in the
+    /// metadata buffer, and whether it is a buffer view at all.
     /// `seen`: the slot was not written now, a draw or a pass made its
     /// host slot from what it held.
     /// Returns the title slots whose placed texture view the write made
@@ -3835,7 +3841,8 @@ impl HostHeap {
             }
         }
         let (stride, kind) = view.map_or((None, 0), view_stride_and_kind);
-        self.write_stride(index, stride.unwrap_or(0) | kind);
+        let address = view.and_then(view_address).unwrap_or(0);
+        self.write_view_metadata(index, stride.unwrap_or(0) | kind, address);
         let was = if stride.is_some() {
             self.buffers.put(index);
             true
@@ -3848,17 +3855,24 @@ impl HostHeap {
         stale
     }
 
-    /// Writes `word` (stride | format kind) for view-heap slot `index` into
-    /// the host's [`victory_shader::emit::SLOT_STRIDES`] table.
+    /// Writes the packed stride and format word and the title address for
+    /// this slot into [`victory_shader::emit::SLOT_STRIDES`].
     #[inline]
-    fn write_stride(&self, index: u32, word: u32) {
+    fn write_view_metadata(&self, index: u32, word: u32, address: u64) {
+        use victory_shader::emit::{SLOT_STRIDES_COUNT, SLOT_VIEW_ADDRESSES_OFFSET};
         if let Some((_, _, data)) = &self.strides
-            && index < victory_shader::emit::SLOT_STRIDES_COUNT
+            && index < SLOT_STRIDES_COUNT
         {
-            // SAFETY: inside the mapping; shaders read it while we write (a
-            // single aligned dword: either value is one the slot had, and
-            // dynamic slots are exclusively owned until submission finishes).
-            unsafe { (*data as *mut u32).add(index as usize).write_volatile(word) };
+            let index = index as usize;
+            let offset = SLOT_VIEW_ADDRESSES_OFFSET as usize + index * 8;
+            // SAFETY: both fields are inside the initialized mapping. The
+            // address field is eight-byte aligned, as checked in `new`.
+            // Dynamic slots are exclusively owned until submission finishes.
+            unsafe {
+                (*data as *mut u32).add(index).write_volatile(word);
+                let at = (*data as *mut u8).add(offset).cast::<u64>();
+                AtomicU64::from_ptr(at).store(address, Ordering::Relaxed);
+            }
         }
     }
 
@@ -3905,7 +3919,12 @@ impl HostHeap {
         }
         self.put(index);
         self.twin_made(index, kept.is_some() && twinned(view));
-        self.write_stride(index, if kept.is_some() { view_stride_word(view) } else { 0 });
+        let (stride, address) = if kept.is_some() {
+            (view_stride_word(view), view_address(view).unwrap_or(0))
+        } else {
+            (0, 0)
+        };
+        self.write_view_metadata(index, stride, address);
         self.replace_kept(index, kept.flatten())
     }
 
@@ -3965,7 +3984,7 @@ impl HostHeap {
                 } else {
                     self.clear_twin(index);
                 }
-                self.write_stride(index, made.stride_word);
+                self.write_view_metadata(index, made.stride_word, made.address);
                 if let Some(old) = self.replace_kept_ref(index, made.kept.as_ref()) {
                     batch.retired.push(old);
                 }
@@ -3984,13 +4003,22 @@ impl HostHeap {
             let twin = twinned(&view);
             let kept = make_twinned(&view, views.slot(at), Some(views.slot(at + 1)))?;
             let stride_word = view_stride_word(&view);
+            let address = view_address(&view).unwrap_or(0);
             let listed = Listed {
                 kind: crate::draw::view_kind(&view),
                 texture: is_texture_view(&view),
                 ready: (0, 0, false),
                 tabled: None,
             };
-            let entry = ListView { view, at, twin, stride_word, kept, listed };
+            let entry = ListView {
+                view,
+                at,
+                twin,
+                stride_word,
+                address,
+                kept,
+                listed,
+            };
             let result = emit(&entry, views);
             views.made.insert(words, entry);
             Some(result)
@@ -4070,7 +4098,7 @@ impl HostHeap {
         } else {
             null_view(self.at(index));
             self.put(index);
-            self.write_stride(index, 0);
+            self.write_view_metadata(index, 0, 0);
         }
         self.clear_twin(index);
         self.replace_kept(index, None)
@@ -4185,7 +4213,7 @@ impl HostHeap {
         self.put(index);
         // (Bound by its handle, not read by index.)
         self.clear_twin(index);
-        self.write_stride(index, 1);
+        self.write_view_metadata(index, 1, 0);
         self.keep_ref(index, Some(buffer));
     }
 
@@ -4195,7 +4223,7 @@ impl HostHeap {
         null_buffer_view(self.at(index));
         self.put(index);
         self.clear_twin(index);
-        self.write_stride(index, 0);
+        self.write_view_metadata(index, 0, 0);
         self.keep(index, None);
     }
 
@@ -4233,7 +4261,7 @@ impl HostHeap {
         };
         self.put(index);
         self.clear_twin(index);
-        self.write_stride(index, 1);
+        self.write_view_metadata(index, 1, 0);
         self.keep_ref(index, Some(buffer));
     }
 
@@ -4263,7 +4291,7 @@ impl HostHeap {
         };
         self.put(index);
         self.clear_twin(index);
-        self.write_stride(index, 0);
+        self.write_view_metadata(index, 0, 0);
         self.keep(index, None);
     }
 
@@ -4365,7 +4393,7 @@ impl HostHeap {
             unsafe { host.device.CreateShaderResourceView(buffer, Some(&raw), twin) };
         }
         self.twin_made(index, twin.is_some());
-        self.write_stride(index, 0);
+        self.write_view_metadata(index, 0, 0);
         // After the descriptor: what it showed is let go when nothing shows
         // it any more.
         self.replace_kept_ref(index, keep)
@@ -4880,7 +4908,7 @@ pub(crate) fn buffer_range(view: &View) -> Option<(u64, u64)> {
     // SAFETY: a buffer view's union member.
     let buffer = unsafe { desc.Anonymous.Buffer };
     Some((
-        base + buffer.FirstElement * element,
+        base.checked_add(buffer.FirstElement.checked_mul(element)?)?,
         u64::from(buffer.NumElements) * element,
     ))
 }
@@ -4891,11 +4919,18 @@ pub(crate) fn buffer_range(view: &View) -> Option<(u64, u64)> {
 /// walks the structure from there itself).
 pub(crate) fn view_address(view: &View) -> Option<u64> {
     const STRUCTURE: u32 = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE.0 as u32;
+    const BUFFER: u32 = D3D12_SRV_DIMENSION_BUFFER.0 as u32;
     match view {
         View::Shader(_, Some(desc)) if desc[1] == STRUCTURE => {
             Some(u64::from(desc[4]) | u64::from(desc[5]) << 32)
         }
-        _ => buffer_range(view).map(|range| range.0),
+        View::Shader(_, Some(desc)) | View::Unordered(_, _, Some(desc)) if desc[1] == BUFFER => {
+            buffer_range(view).map(|range| range.0)
+        }
+        View::Placed(_, resource, _) if resource[0] == BUFFER => {
+            buffer_range(view).map(|range| range.0)
+        }
+        _ => None,
     }
 }
 
@@ -4967,7 +5002,7 @@ fn unordered_range(base: u64, words: &[u32; 10]) -> Option<(u64, u64)> {
         crate::resource::element(desc.Format.0 as u32)?.0
     };
     Some((
-        base + buffer.FirstElement * element,
+        base.checked_add(buffer.FirstElement.checked_mul(element)?)?,
         u64::from(buffer.NumElements) * element,
     ))
 }
@@ -6511,6 +6546,47 @@ mod tests {
         assert_eq!(view_stride(&uav(12, 0, 0)), Some(8));
     }
 
+    #[test]
+    fn view_heap_slot_metadata_tracks_replaced_and_cleared_addresses() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use victory_shader::emit::SLOT_VIEW_ADDRESSES_OFFSET;
+
+        let Some(heap) = HostHeap::new(false, 8) else {
+            return;
+        };
+        let (_, _, data) = heap.strides.as_ref().expect("view heap metadata");
+        let read = |slot: usize| {
+            let offset = SLOT_VIEW_ADDRESSES_OFFSET as usize + slot * 8;
+            // SAFETY: these slots are inside the initialized, aligned address table.
+            unsafe {
+                AtomicU64::from_ptr((*data as *mut u8).add(offset).cast()).load(Ordering::Relaxed)
+            }
+        };
+        let structure = |at: u64| {
+            let mut desc = [0u32; 10];
+            desc[1] = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE.0 as u32;
+            (desc[4], desc[5]) = (at as u32, (at >> 32) as u32);
+            View::Shader(0, Some(desc))
+        };
+        let (first, second) = (0x12_3456_7800, 0x03_89ab_cd00);
+        assert_eq!(read(1), 0);
+        assert!(
+            heap.note_buffer(1, Some(&structure(first)), false)
+                .is_empty()
+        );
+        assert!(
+            heap.note_buffer(2, Some(&structure(second)), false)
+                .is_empty()
+        );
+        assert_eq!([read(1), read(2)], [first, second]);
+        assert!(
+            heap.note_buffer(1, Some(&structure(second)), false)
+                .is_empty()
+        );
+        assert!(heap.note_buffer(2, None, false).is_empty());
+        assert_eq!([read(1), read(2)], [second, 0]);
+    }
+
     /// What may stand for a texture that is not there yet: one of its kind in
     /// another place or size; another one only if asked; nothing a shader
     /// cannot read in its place.
@@ -7714,8 +7790,8 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_slots_populate_and_clear_stride_table() {
-        use victory_shader::emit::{VIEW_INTEGER, VIEW_SIGNED};
+    fn dynamic_slots_populate_and_clear_view_metadata() {
+        use victory_shader::emit::{SLOT_VIEW_ADDRESSES_OFFSET, VIEW_INTEGER, VIEW_SIGNED};
         let Some(heap) = HostHeap::new(false, 4) else {
             return; // no host GPU
         };
@@ -7725,6 +7801,13 @@ mod tests {
         let read_stride = |slot: u32| -> u32 {
             // SAFETY: inside `SLOT_STRIDES_COUNT` mapping of `heap.strides`.
             unsafe { *(data as *const u32).add(slot as usize) }
+        };
+        let read_address = |slot: u32| {
+            let offset = SLOT_VIEW_ADDRESSES_OFFSET as usize + slot as usize * 8;
+            // SAFETY: these dynamic slots are inside the aligned address table.
+            unsafe {
+                AtomicU64::from_ptr((data as *mut u8).add(offset).cast()).load(Ordering::Relaxed)
+            }
         };
         let memory = vec![0u64; 1 << 11];
         let addr = (memory.as_ptr() as u64).next_multiple_of(4096);
@@ -7758,7 +7841,12 @@ mod tests {
         heap.make_at_into(s0 + 2, &f16x4, &mut TableBatch::default());
         assert_eq!(read_stride(s0 + 2), 8);
 
-        // Clearing / nulling / raw views overwrite stale bits cleanly.
+        assert_eq!(
+            [read_address(s0), read_address(s0 + 1), read_address(s0 + 2)],
+            [addr; 3]
+        );
+
+        // Clearing / nulling / raw views overwrite stale metadata.
         heap.make_null(s0);
         assert_eq!(read_stride(s0), 0);
         heap.null_raw_at(s0 + 1);
@@ -7766,7 +7854,12 @@ mod tests {
         heap.null_raw_uav_at(s0 + 2);
         assert_eq!(read_stride(s0 + 2), 0);
 
-        // `make_listed` (both cold creation and cached copy hit) must populate strides.
+        assert_eq!(
+            [read_address(s0), read_address(s0 + 1), read_address(s0 + 2)],
+            [0; 3]
+        );
+
+        // Both the first copy and the cache hit must populate the destination's metadata.
         let mut slot_mem = [0u32; 8];
         crate::descriptor::record(slot_mem.as_mut_ptr() as u64, u16x4);
         let rec = [slot_mem[0], slot_mem[1], slot_mem[2]];
@@ -7776,6 +7869,7 @@ mod tests {
         assert_eq!(read_stride(s0 + 3), 0);
         assert!(heap.make_listed(0x1234, rec, s0 + 3).is_some());
         assert_eq!(read_stride(s0 + 3), 8 | VIEW_INTEGER);
+        assert_eq!([read_address(s0), read_address(s0 + 3)], [addr; 2]);
     }
 }
 
@@ -7816,6 +7910,7 @@ struct ListView {
     at: u32,
     twin: bool,
     stride_word: u32,
+    address: u64,
     kept: Kept,
     listed: Listed,
 }
