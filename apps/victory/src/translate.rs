@@ -338,6 +338,7 @@ pub fn warm(paths: Vec<PathBuf>, jobs: Option<usize>, pipelines: bool) -> Result
     let seen = Mutex::new(HashSet::new());
     // Containers already cached, translated now, refused now.
     let counts = [const { AtomicUsize::new(0) }; 3];
+    let reasons = Mutex::new(BTreeMap::<String, usize>::new());
     for root in &paths {
         for entry in walkdir::WalkDir::new(root)
             .into_iter()
@@ -370,6 +371,11 @@ pub fn warm(paths: Vec<PathBuf>, jobs: Option<usize>, pipelines: bool) -> Result
                                 let one = std::time::Instant::now();
                                 let (done, cached) =
                                     victory_gpu::shader_cache::host_shader(container);
+                                if let Err(reason) = &done {
+                                    *lock(&reasons)
+                                        .entry(refusal_reason(reason).to_owned())
+                                        .or_default() += 1;
+                                }
                                 let k = if cached {
                                     0
                                 } else if done.is_ok() {
@@ -419,6 +425,18 @@ pub fn warm(paths: Vec<PathBuf>, jobs: Option<usize>, pipelines: bool) -> Result
         .map(|m| m.len())
         .sum();
     println!("cache        {} ({} MB)", dir.display(), bytes >> 20);
+    let mut reasons: Vec<_> = reasons
+        .into_inner()
+        .unwrap_or_else(|e| e.into_inner())
+        .into_iter()
+        .collect();
+    reasons.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    if !reasons.is_empty() {
+        println!("refusal reasons (new and cached)");
+        for (reason, count) in reasons {
+            println!("  {count:>7}  {}", reason.escape_debug());
+        }
+    }
     println!(
         "containers   {} in {:.1} s: {cached} already cached, {translated} translated, {refused} refused",
         cached + translated + refused,
@@ -428,6 +446,22 @@ pub fn warm(paths: Vec<PathBuf>, jobs: Option<usize>, pipelines: bool) -> Result
         crate::prebuild::run(&paths, threads)?;
     }
     Ok(())
+}
+
+/// Cache entries store the translator's error text. Group instruction
+/// refusals by their message so different GFX10 offsets count together.
+fn refusal_reason(error: &str) -> &str {
+    let Some((offset, reason)) = error
+        .strip_prefix("GFX10 code at 0x")
+        .and_then(|error| error.split_once(": "))
+    else {
+        return error;
+    };
+    if !offset.is_empty() && offset.bytes().all(|c| c.is_ascii_hexdigit()) {
+        reason
+    } else {
+        error
+    }
 }
 
 /// Shows on stderr how far `workers` are through `file`'s `jobs` (`next`
@@ -854,6 +888,23 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cache_refusal_reasons_group_instruction_offsets_only() {
+        let reason = "v_cvt_f32_f64 is not supported";
+        for offset in ["10", "fA2"] {
+            let error = format!("GFX10 code at 0x{offset}: {reason}");
+            assert_eq!(super::refusal_reason(&error), reason);
+        }
+        for error in [
+            "malformed shader: no supported shader stage",
+            "GFX10 code at 0x: missing offset",
+            "GFX10 code at 0xz: malformed offset",
+            "other input at 0x10: unknown error",
+        ] {
+            assert_eq!(super::refusal_reason(error), error);
+        }
+    }
+
     /// Shader dumps are game-derived, so a dump directory in the repo is refused.
     #[test]
     fn emit_dump_inside_repo_is_refused() {
