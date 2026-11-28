@@ -75,6 +75,7 @@ pub use copystat::CountingAlloc;
 pub use host::on_failure;
 #[cfg(windows)]
 pub use port::{
+    release_section as title_memory_release_section, reserve_section as title_memory_reserve_section,
     title_memory_freeing, title_memory_section, title_memory_section_gone, title_memory_view,
 };
 #[cfg(windows)]

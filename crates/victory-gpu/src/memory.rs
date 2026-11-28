@@ -32,10 +32,21 @@
 //! shortcut: a table names copies in at most [`CAPACITY`] 256 MiB regions;
 //! past that, the smallest copies read as missing (logged once).
 
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    D3D12_RESOURCE_STATE_COMMON, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, ID3D12Device13, ID3D12Heap,
+    ID3D12Resource,
+};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
+use windows::core::Interface;
+use windows_sys::Win32::System::Memory::{
+    FILE_MAP_WRITE, MapViewOfFile, MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile,
+};
 
 use crate::descriptor::host::HostHeap;
 use crate::host::HostList;
@@ -50,6 +61,8 @@ const LEVEL1: usize = 4096;
 const CAPACITY: usize = 512;
 /// Sentinel in [`Layout::owner`] for a page with no host copy.
 const NO_OWNER: u32 = u32::MAX;
+/// Sentinel in [`Layout::owner`] for a physical page read and written in place.
+const IN_PLACE: u32 = u32::MAX - 1;
 /// Total dwords in a page table buffer (level-1 + `CAPACITY + 1` blocks of
 /// `BLOCK` 2-dword entries).
 const TABLE_DWORDS: usize = LEVEL1 + (CAPACITY + 1) * BLOCK * 2;
@@ -92,15 +105,162 @@ impl Map {
     }
 }
 
-/// What a heap's page table names: the copies, the level-1 index of each
-/// block (block 0 is the null one), and the copy each entry names (or [`NO_OWNER`]).
+/// What a heap's page table names: the copies, imported in-place sections,
+/// the level-1 index of each block (block 0 is the null one), and the copy
+/// each entry names (or [`IN_PLACE`] / [`NO_OWNER`]).
 #[derive(Default)]
 struct Layout {
     copies: Vec<Arc<Shadow>>,
+    /// Keeps imported sections alive while lists name their views.
+    _sections: Vec<Arc<Section>>,
     /// Each copy's bit in the change tracker (`crate::watch::clean_bit`).
     bits: Vec<Option<u32>>,
     blocks: Vec<usize>,
     owner: Vec<u32>,
+}
+
+/// A mapped section view kept alive while a heap and resource name it. Its
+/// drop runs after both fields of [`Section`] declared before it.
+struct MappedView(MEMORY_MAPPED_VIEW_ADDRESS);
+
+impl Drop for MappedView {
+    fn drop(&mut self) {
+        // SAFETY: a view mapped by `import_section`, not unmapped elsewhere.
+        unsafe { let _ = UnmapViewOfFile(self.0); };
+    }
+}
+
+// SAFETY: the view is only touched while its owning `Section` is locked.
+unsafe impl Send for MappedView {}
+// SAFETY: as above.
+unsafe impl Sync for MappedView {}
+
+/// Unmaps a view whose import failed before [`MappedView`] took ownership.
+fn discard_view(view: MEMORY_MAPPED_VIEW_ADDRESS) {
+    // SAFETY: `view` was mapped by `import_section` and has no other owner.
+    unsafe { let _ = UnmapViewOfFile(view); }
+}
+
+/// A physical-page section imported once as a placed buffer. The title's
+/// mapped pages and the GPU's UAV see the same bytes; no copy is involved.
+struct Section {
+    _heap: ID3D12Heap,
+    buffer: ID3D12Resource,
+    len: u64,
+    _view: MappedView,
+}
+
+// SAFETY: D3D12 heaps and resources are free-threaded.
+unsafe impl Send for Section {}
+// SAFETY: as above.
+unsafe impl Sync for Section {}
+
+#[derive(Default)]
+struct Sections {
+    /// Keyed by handle and registration id so a recycled handle cannot reuse
+    /// the previous section's import or descriptor pair.
+    imported: BTreeMap<(isize, u64), Option<Arc<Section>>>,
+}
+
+static SECTIONS: Mutex<Sections> = Mutex::new(Sections {
+    imported: BTreeMap::new(),
+});
+static SECTION_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn sections() -> MutexGuard<'static, Sections> {
+    SECTIONS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn generation() -> u64 {
+    crate::shadow::generation()
+        .wrapping_add(crate::port::generation())
+        .wrapping_add(SECTION_GENERATION.load(std::sync::atomic::Ordering::Acquire))
+}
+
+fn generation_changed() {
+    SECTION_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
+}
+
+/// The runtime closed a physical-page section: its import and page-table
+/// views go now, before the host closes the handle.
+#[cfg(windows)]
+pub(crate) fn section_gone(section: usize) {
+    let handle = section as isize;
+    let before = {
+        let mut s = sections();
+        let before = s.imported.len();
+        s.imported.retain(|&(h, _), _| h != handle);
+        (before, s.imported.len())
+    };
+    if before.0 != before.1 {
+        generation_changed();
+    }
+}
+
+/// Imports a committed physical-page section once. `OpenExistingHeapFromAddress1`
+/// is used rather than `OpenExistingHeapFromFileMapping`: a heap opened from
+/// the title's file mapping kept its commit until reboot when closed on
+/// Windows 11 26300. Mapping our own view and unmapping it on drop avoids
+/// that leak.
+fn import_section(handle: isize, size: u64) -> Option<Arc<Section>> {
+    if size == 0 || !size.is_multiple_of(1 << 16) || size > 512 << 20 {
+        return None;
+    }
+    let host = crate::host::host()?;
+    let device: ID3D12Device13 = host.device.cast().ok()?;
+    // SAFETY: `handle` is live; `rewrite` holds `SECTIONS`, so teardown
+    // cannot close it until this import is done.
+    let view = unsafe { MapViewOfFile(handle as *mut _, FILE_MAP_WRITE, 0, 0, size as usize) };
+    if view.Value.is_null() {
+        return None;
+    }
+    // SAFETY: `view` is ours, whole-page and committed for the opt-in section.
+    let heap = unsafe {
+        device.OpenExistingHeapFromAddress1::<ID3D12Heap>(view.Value as *const _, size as usize)
+    };
+    let Ok(heap) = heap else {
+        discard_view(view);
+        return None;
+    };
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Alignment: 64 << 10,
+        Width: size,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Format: DXGI_FORMAT_UNKNOWN,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    };
+    let mut buffer: Option<ID3D12Resource> = None;
+    // SAFETY: a live heap of at least `size` bytes, opened from our view.
+    let created = unsafe {
+        device.CreatePlacedResource(
+            &heap,
+            0,
+            &desc,
+            D3D12_RESOURCE_STATE_COMMON,
+            None,
+            &mut buffer,
+        )
+    };
+    if created.is_err() {
+        discard_view(view);
+        return None;
+    }
+    let Some(buffer) = buffer else {
+        discard_view(view);
+        return None;
+    };
+    crate::host::name(&buffer, || format!("title section {handle:#x}+{size:#x}"));
+    Some(Arc::new(Section {
+        _heap: heap,
+        buffer,
+        len: size,
+        _view: MappedView(view),
+    }))
 }
 
 /// A 256 KiB dirty-page bitmap buffer kept zeroed while in [`BITMAP_POOL`].
@@ -198,6 +358,14 @@ impl Drop for PooledBitmap {
     }
 }
 
+/// A view pair is identified by what it views, not by the pointer alone:
+/// a section can be allocated at a dead copy's address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum PairKey {
+    Shadow(usize),
+    Section(u64),
+}
+
 /// A view heap's page table, shared by every list using title memory with
 /// the heap bound, and the view pairs of the copies it names.
 struct Shared {
@@ -209,8 +377,8 @@ struct Shared {
     gpu: u64,
     /// The pair of null views entries without a copy name.
     null: u32,
-    /// Each copy's view pair (its first slot), by copy.
-    pairs: HashMap<usize, u32>,
+    /// Each copy or section's view pair (its first slot), by owner.
+    pairs: HashMap<PairKey, u32>,
     /// The copies' generation it names ([`crate::shadow::generation`]).
     generation: u64,
     layout: Arc<Layout>,
@@ -392,13 +560,15 @@ pub(crate) fn heap() -> Option<&'static crate::descriptor::host::HostHeap> {
 }
 
 /// Writes the page table for host copies `copies` (start, bytes), copy `k`'s
-/// view pair at heap index `pairs[k]`, and `null` for unowned pages directly into
-/// `out` (which must hold at least [`TABLE_DWORDS`] dwords). Returns
-/// `(written_dwords, blocks, owner)` where `owner` holds copy indices or
-/// [`NO_OWNER`]. At most [`CAPACITY`] blocks besides the null one.
+/// view pair at heap index `pairs[k]`, in-place section views `views` (start,
+/// bytes, pair, section byte offset), and `null` for unowned pages directly
+/// into `out` (which must hold at least [`TABLE_DWORDS`] dwords). Returns
+/// `(written_dwords, blocks, owner)` where `owner` holds copy indices,
+/// [`IN_PLACE`] or [`NO_OWNER`]. At most [`CAPACITY`] blocks besides the null one.
 fn write_table(
     copies: &[(u64, u64)],
     pairs: &[u32],
+    views: &[(u64, u64, u32, u64)],
     null: u32,
     out: &mut [u32],
 ) -> (usize, Vec<usize>, Vec<u32>) {
@@ -439,6 +609,38 @@ fn write_table(
             }
         }
     }
+    for &(start, len, pair, offset) in views {
+        let Some(end) = start.checked_add(len) else {
+            continue;
+        };
+        if len == 0 || end > 1 << 40 {
+            continue;
+        }
+        for page in start >> 16..=(end - 1) >> 16 {
+            let l1 = (page >> 12) as usize;
+            if level1[l1] == 0 {
+                if blocks.len() > CAPACITY {
+                    full = true;
+                    continue;
+                }
+                level1[l1] = blocks.len() as u32;
+                blocks.push(l1);
+                owner.resize(owner.len() + BLOCK, NO_OWNER);
+            }
+            let entry = level1[l1] as usize * BLOCK + (page & 0xFFF) as usize;
+            // A host copy that holds the page keeps it: the in-place view
+            // names only memory no copy has taken, so a stale copy cannot
+            // override what the title wrote through the physical pages.
+            if owner[entry] == NO_OWNER || owner[entry] == IN_PLACE {
+                owner[entry] = IN_PLACE;
+                let page_va = page << 16;
+                let sec_offset = offset + (page_va - start);
+                let at = LEVEL1 + entry * 2;
+                out[at] = pair;
+                out[at + 1] = (page_va as u32).wrapping_sub(sec_offset as u32);
+            }
+        }
+    }
     if full {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| tracing::warn!(CAPACITY, "title memory copies in more 256 MiB regions than a page table has room for: the rest read as missing"));
@@ -451,7 +653,7 @@ fn write_table(
         if o == NO_OWNER {
             slot[0] = null;
             slot[1] = 0;
-        } else {
+        } else if o != IN_PLACE {
             let k = o as usize;
             slot[0] = pairs[k];
             slot[1] = copies[k].0 as u32;
@@ -467,7 +669,7 @@ fn table(
     null: u32,
 ) -> (Vec<u32>, Vec<usize>, Vec<Option<usize>>) {
     let mut dwords = vec![0u32; TABLE_DWORDS];
-    let (len, blocks, owner) = write_table(copies, pairs, null, &mut dwords);
+    let (len, blocks, owner) = write_table(copies, pairs, &[], null, &mut dwords);
     dwords.truncate(len);
     let owner = owner
         .into_iter()
@@ -499,15 +701,55 @@ impl Shared {
         })
     }
 
-    /// Names every host copy there is now (`now`: their generation): view
-    /// pairs made for new copies, those of copies gone made null and given
-    /// back, the table rewritten. Only while no submission runs (the GPU
-    /// reads the table and the views).
+    /// Names every host copy and in-place section view there is now (`now`:
+    /// their generation): view pairs made for new ones, those gone made null
+    /// and given back, the table rewritten. Only while no submission runs
+    /// (the GPU reads the table and the views).
     fn rewrite(&mut self, heap: &HostHeap, now: u64) {
         let copies = crate::shadow::all();
-        let live: HashSet<usize> = copies.iter().map(|c| Arc::as_ptr(c) as usize).collect();
-        self.pairs.retain(|copy, &mut slot| {
-            let keep = live.contains(copy);
+        let (raw_views, live_sections) = {
+            // Take the view snapshot while `SECTIONS` is held. Teardown
+            // removes views before waiting for this lock and closes the
+            // handle only afterwards, so an import cannot use a dead handle.
+            let mut s = sections();
+            let reported = crate::port::views();
+            for v in &reported {
+                let key = (v.section as isize, v.section_id);
+                match s.imported.entry(key) {
+                    Entry::Occupied(_) => {}
+                    Entry::Vacant(e) => {
+                        // Do not cache a failure: a later generation can
+                        // retry without keeping a committed section on copies.
+                        let imported = import_section(key.0, v.section_size);
+                        if imported.is_some() {
+                            e.insert(imported);
+                        }
+                    }
+                }
+            }
+            let raw_views: Vec<(u64, u64, u64, Arc<Section>, u64)> = reported
+                .iter()
+                .filter_map(|v| {
+                    let key = (v.section as isize, v.section_id);
+                    let sec = s.imported.get(&key)?.as_ref()?.clone();
+                    Some((v.at as u64, v.len as u64, v.section_id, sec, v.offset))
+                })
+                .collect();
+            let mut seen = HashSet::new();
+            let live_sections: Vec<Arc<Section>> = raw_views
+                .iter()
+                .filter(|(_, _, _, sec, _)| seen.insert(Arc::as_ptr(sec) as usize))
+                .map(|(_, _, _, sec, _)| sec.clone())
+                .collect();
+            (raw_views, live_sections)
+        };
+        let mut live: HashSet<PairKey> = copies
+            .iter()
+            .map(|c| PairKey::Shadow(Arc::as_ptr(c) as usize))
+            .collect();
+        live.extend(raw_views.iter().map(|v| PairKey::Section(v.2)));
+        self.pairs.retain(|key, &mut slot| {
+            let keep = live.contains(key);
             if !keep {
                 heap.raw_pair_at(slot, None, 0);
                 heap.free_pair(slot);
@@ -516,7 +758,7 @@ impl Shared {
         });
         let (mut named, mut slots) = (Vec::with_capacity(copies.len()), Vec::with_capacity(copies.len()));
         for c in copies {
-            let key = Arc::as_ptr(&c) as usize;
+            let key = PairKey::Shadow(Arc::as_ptr(&c) as usize);
             let slot = match self.pairs.get(&key) {
                 Some(&slot) => slot,
                 None => {
@@ -533,15 +775,34 @@ impl Shared {
             named.push(c);
             slots.push(slot);
         }
+        let mut views = Vec::with_capacity(raw_views.len());
+        for (at, len, id, sec, offset) in raw_views {
+            let key = PairKey::Section(id);
+            let slot = match self.pairs.get(&key) {
+                Some(&slot) => slot,
+                None => {
+                    let Some(slot) = heap.pair() else {
+                        static ONCE: std::sync::Once = std::sync::Once::new();
+                        ONCE.call_once(|| tracing::warn!("no descriptor slots for an in-place section's views: it reads as missing"));
+                        continue;
+                    };
+                    heap.raw_pair_at(slot, Some(&sec.buffer), sec.len.next_multiple_of(4));
+                    self.pairs.insert(key, slot);
+                    slot
+                }
+            };
+            views.push((at, len, slot, offset));
+        }
         let ranges: Vec<(u64, u64)> = named.iter().map(|c| c.range()).collect();
         // SAFETY: `self.data` is the persistent mapping of `self.table`, with room
         // for `TABLE_DWORDS` dwords; no submission runs.
         let out = unsafe { std::slice::from_raw_parts_mut(self.data as *mut u32, TABLE_DWORDS) };
-        let (_, blocks, owner) = write_table(&ranges, &slots, self.null, out);
-        tracing::debug!(copies = ranges.len(), blocks = blocks.len() - 1, "title memory page table");
+        let (_, blocks, owner) = write_table(&ranges, &slots, &views, self.null, out);
+        tracing::debug!(copies = ranges.len(), views = views.len(), blocks = blocks.len() - 1, "title memory page table");
         self.layout = Arc::new(Layout {
             bits: named.iter().map(|c| c.dirty_bit()).collect(),
             copies: named,
+            _sections: live_sections,
             blocks,
             owner,
         });
@@ -569,7 +830,7 @@ pub(crate) fn prepare(key: usize, mut add: impl FnMut(&Arc<Shadow>, usize, usize
         let mut shared = shared();
         let host = std::ptr::from_ref(heap) as usize;
         let (_, s) = shared.iter_mut().find(|(k, s)| *k == key && s.host == host)?;
-        let now = crate::shadow::generation();
+        let now = generation();
         if s.generation != now {
             s.rewrite(heap, now);
         }
@@ -667,6 +928,9 @@ pub(crate) fn bind(list: &HostList, key: usize) -> Option<Map> {
                 let at = (l1 << 28 | page << 16) as u64;
                 match owner.get(entry) {
                     Some(_) if precise.iter().any(|&(a, n)| a < at + (1 << 16) && at < a + n) => {}
+                    // GPU writes went straight into the section, which the
+                    // title's mapped view sees: no host copy to write back.
+                    Some(&IN_PLACE) => {}
                     Some(&k) if k != NO_OWNER => writes.push((k as usize, at)),
                     _ => {
                         pages += 1;
@@ -767,6 +1031,37 @@ mod tests {
         assert_eq!(blocks.len(), 3, "null, low 256 MiB, the high buffer's");
     }
 
+    #[test]
+    fn in_place_views_name_the_section_offset() {
+        let mut dwords = vec![0u32; TABLE_DWORDS];
+        let (_, blocks, owner) = write_table(
+            &[],
+            &[],
+            &[(0x40_0000, 0x2_0000, 777, 0x1000)],
+            100,
+            &mut dwords,
+        );
+        // The table base is the title address of section byte 0, so the
+        // offset the shader sees includes the view's 0x1000 section offset.
+        assert_eq!(look_up(&dwords, 0x40_0010), (777, 0x1010));
+        assert_eq!(look_up(&dwords, 0x41_0010), (777, 0x1_1010));
+        let entry = blocks.iter().position(|&l| l == 0).unwrap() * BLOCK + 0x40;
+        assert_eq!(owner[entry], IN_PLACE);
+    }
+
+    #[test]
+    fn a_host_copy_keeps_its_page_from_an_in_place_view() {
+        let mut dwords = vec![0u32; TABLE_DWORDS];
+        write_table(
+            &[(0x40_0000, 0x2_0000)],
+            &[102],
+            &[(0x40_0000, 0x2_0000, 777, 0x1000)],
+            100,
+            &mut dwords,
+        );
+        assert_eq!(look_up(&dwords, 0x40_0010), (102, 0x10), "a copy wins over the section");
+    }
+
     /// Copies in more regions than a table has room for: the largest are
     /// named, the rest read as missing; the table fits its buffer.
     #[test]
@@ -798,8 +1093,10 @@ mod tests {
     fn has_missed_checks_block_zero_out_of_range_unowned_and_owned() {
         let mut owner = vec![NO_OWNER; 2 * BLOCK];
         owner[BLOCK + 5] = 0;
+        owner[BLOCK + 6] = IN_PLACE;
         let l = Layout {
             copies: Vec::new(),
+            _sections: Vec::new(),
             bits: Vec::new(),
             blocks: vec![usize::MAX, 0],
             owner,
@@ -812,8 +1109,13 @@ mod tests {
         marks[owned / 32] = 1 << (owned % 32);
         assert!(!has_missed(&marks, &l));
 
+        // An in-place section page is valid too, and needs no copy-back.
+        let in_place = BLOCK + 6;
+        marks[in_place / 32] |= 1 << (in_place % 32);
+        assert!(!has_missed(&marks, &l));
+
         // Unowned entry in the same word as an owned entry.
-        let unowned = BLOCK + 6;
+        let unowned = BLOCK + 7;
         marks[unowned / 32] |= 1 << (unowned % 32);
         assert!(has_missed(&marks, &l));
 
@@ -951,7 +1253,7 @@ void main(uint3 id : SV_DispatchThreadID) {
             .find(|(k, _)| *k == key)?
             .1
             .pairs
-            .get(&(Arc::as_ptr(copy) as usize))
+            .get(&PairKey::Shadow(Arc::as_ptr(copy) as usize))
             .copied()
     }
 

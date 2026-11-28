@@ -827,6 +827,11 @@ pub fn title_memory_remapped(at: usize, len: usize) {
             }
         }
     }
+    // A remap can arrive without `xmem::unmap` calling the freeing hook
+    // first. This is idempotent and keeps the in-place page table from
+    // naming a view that no longer maps this section.
+    drop(g);
+    crate::port::title_memory_freeing(at, len);
 }
 
 /// What shaders wrote into host copies of `[at, at + len)` is dropped:
