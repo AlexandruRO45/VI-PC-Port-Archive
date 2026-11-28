@@ -17020,7 +17020,10 @@ _STAGES = None
 
 
 def stage_of(name, path):
-    """Shader stage from the carve index (the DXIL program header in each container), not the name."""
+    """Shader stage from the carve index (the DXIL program header in each container), not the name.
+
+    A successful index read is cached for the process lifetime; the index is assumed immutable once read.
+    """
     global _STAGES
     if _STAGES is None:
         _STAGES = {}
