@@ -142,7 +142,9 @@ fn dir64_relocations(bytes: &[u8], info: &ImageInfo) -> Vec<(usize, u32)> {
     // `bytes` anyway; the clamp only keeps the bound honest.
     let (mut at, end) = (
         start as usize,
-        (start as usize).saturating_add(size as usize).min(bytes.len()),
+        (start as usize)
+            .saturating_add(size as usize)
+            .min(bytes.len()),
     );
     while at + 8 <= end {
         let (Some(page), Some(block)) =
