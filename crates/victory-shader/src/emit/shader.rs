@@ -572,17 +572,6 @@ impl Shader {
     pub fn finish(mut self) -> Vec<u8> {
         let ud_size = (self.user_data * 4).next_multiple_of(16);
         self.fix_user_data_size(ud_size);
-        // The flags of what lowering made, as the module writes it: what only
-        // unread values or never-taken edges used is not written.
-        let uses = self.m.uses();
-        for (flag, used) in [
-            (flags::RESOURCE_HEAP, uses.heap),
-            (flags::SAMPLER_HEAP, uses.sampler_heap),
-            (flags::WAVE_OPS, uses.wave),
-            (flags::INT64, uses.int64),
-        ] {
-            self.flags = if used { self.flags | flag } else { self.flags & !flag };
-        }
         // UAVs outside pixel and compute programs (the write and read marks
         // of vertex, geometry and mesh programs), as DXC counts them: UAV
         // ranges declared below, not UAVs indexed from the heap.
@@ -841,6 +830,17 @@ impl Shader {
         if self.pixel && self.outputs.iter().any(|o| o.kind == 20) {
             self.flags |= flags::STENCIL_REF;
         }
+        // The flags of what lowering made, as the module writes it: what only
+        // unread values or never-taken edges used is not written.
+        let (plan, uses) = self.m.plan_with_uses();
+        for (flag, used) in [
+            (flags::RESOURCE_HEAP, uses.heap),
+            (flags::SAMPLER_HEAP, uses.sampler_heap),
+            (flags::WAVE_OPS, uses.wave),
+            (flags::INT64, uses.int64),
+        ] {
+            self.flags = if used { self.flags | flag } else { self.flags & !flag };
+        }
         // Entry properties: shader flags (tag 0), thread-group size (4),
         // wave size (11).
         let mut props = Vec::new();
@@ -916,7 +916,8 @@ impl Shader {
         self.m.named_md("dx.shaderModel", vec![sm]);
         self.m.named_md("dx.entryPoints", vec![entry]);
 
-        let bitcode = self.m.write();
+        // Only metadata and its values were appended after planning.
+        let bitcode = self.m.write_planned(plan);
         let mut dxil = Vec::with_capacity(24 + bitcode.len());
         dxil.extend((kind << 16 | 0x66).to_le_bytes());
         dxil.extend((((24 + bitcode.len()) / 4) as u32).to_le_bytes());
