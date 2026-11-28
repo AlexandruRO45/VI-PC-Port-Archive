@@ -620,33 +620,21 @@ impl<'a> Lower<'a> {
             // counts out of range) runs in that lane alone, so its barrier
             // would hang the host.
             let order = crate::ir::reverse_postorder(&p.blocks);
-            let mut index = vec![usize::MAX; p.blocks.len()];
-            for (n, &b) in order.iter().enumerate() {
-                index[b] = n;
-            }
-            let idom = crate::ir::idoms(&p.blocks, &order, &index);
-            let alloc: Vec<usize> = (0..p.blocks.len())
-                .filter(|&b| {
+            if ms.lds_bytes == 0 {
+                no_barrier.extend(order);
+            } else {
+                let mut index = vec![usize::MAX; p.blocks.len()];
+                for (n, &b) in order.iter().enumerate() {
+                    index[b] = n;
+                }
+                let idom = crate::ir::idoms(&p.blocks, &order, &index);
+                let dominated = crate::ir::dominated_by_any(&idom, &order, |b| {
                     p.blocks[b].insts.iter().any(|i| {
                         i.name() == "s_sendmsg"
                             && matches!(i.fields, Fields::Sopp { imm } if imm & 0xF == GS_ALLOC_REQ)
                     })
-                })
-                .collect();
-            for &b in &order {
-                let mut d = b;
-                let dominated = loop {
-                    if alloc.contains(&d) {
-                        break true;
-                    }
-                    if idom[d] == d || idom[d] == usize::MAX {
-                        break false;
-                    }
-                    d = idom[d];
-                };
-                if ms.lds_bytes == 0 || dominated {
-                    no_barrier.insert(b);
-                }
+                });
+                no_barrier.extend(order.into_iter().filter(|&b| dominated[b]));
             }
         }
         Lower {

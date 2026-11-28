@@ -394,22 +394,97 @@ pub(crate) fn irreducible_edge(
     index: &[usize],
 ) -> Option<(usize, usize)> {
     let &entry = order.first()?;
+    // A forward-only CFG is reducible without a dominator calculation.
+    // Keep the original block and successor order when reporting an edge.
+    let mut edges = order.iter().flat_map(|&b| {
+        let successors = match blocks[b].exit {
+            Exit::Jump(s) => [Some(s), None],
+            Exit::Branch { taken, not_taken } => [Some(taken), Some(not_taken)],
+            Exit::End | Exit::Indirect => [None, None],
+        };
+        successors
+            .into_iter()
+            .flatten()
+            .filter(move |&s| index[s] <= index[b])
+            .map(move |s| (b, s))
+    });
+    let first = edges.next()?;
     let idom = idoms(blocks, order, index);
-    for &b in order {
-        for s in blocks[b].exit.successors() {
-            if index[s] > index[b] {
-                continue;
+    // A few short walks are cheaper than indexing the tree. Once their
+    // total cost reaches the number of reachable blocks, index it once.
+    let mut budget = order.len();
+    let mut spans = None;
+    for (b, s) in std::iter::once(first).chain(edges) {
+        let mut d = b;
+        while spans.is_none() && d != s && d != entry {
+            if budget == 0 {
+                spans = Some(dominator_intervals(&idom, order));
+                break;
             }
-            let mut d = b;
-            while d != s && d != entry {
-                d = idom[d];
-            }
-            if d != s {
-                return Some((b, s));
-            }
+            budget -= 1;
+            d = idom[d];
+        }
+        let dominates = spans.as_ref().map_or(d == s, |spans| {
+            spans[s].0 <= spans[b].0 && spans[b].0 < spans[s].1
+        });
+        if !dominates {
+            return Some((b, s));
         }
     }
     None
+}
+
+/// Half-open DFS intervals of the reachable immediate-dominator tree.
+/// A block dominates precisely the blocks whose entry lies in its interval.
+fn dominator_intervals(idom: &[usize], order: &[usize]) -> Vec<(usize, usize)> {
+    let mut spans = vec![(0, 0); idom.len()];
+    let Some(&entry) = order.first() else {
+        return spans;
+    };
+    let none = usize::MAX;
+    let mut child = vec![none; idom.len()];
+    let mut sibling = vec![none; idom.len()];
+    for &b in &order[1..] {
+        let parent = idom[b];
+        sibling[b] = child[parent];
+        child[parent] = b;
+    }
+    // Walk the tree without recursion, even for a deeply nested shader.
+    let (mut b, mut clock) = (entry, 0);
+    loop {
+        spans[b].0 = clock;
+        clock += 1;
+        if child[b] != none {
+            b = child[b];
+            continue;
+        }
+        loop {
+            spans[b].1 = clock;
+            if b == entry {
+                return spans;
+            }
+            if sibling[b] != none {
+                b = sibling[b];
+                break;
+            }
+            b = idom[b];
+        }
+    }
+}
+
+/// Mark reachable blocks dominated by any selected block. Immediate
+/// dominators precede their children in reverse postorder, so one pass
+/// propagates the mark without repeatedly walking ancestors.
+pub(crate) fn dominated_by_any(
+    idom: &[usize],
+    order: &[usize],
+    selected: impl Fn(usize) -> bool,
+) -> Vec<bool> {
+    let mut marked = vec![false; idom.len()];
+    for &b in order {
+        marked[b] = selected(b) || (idom[b] != b && marked[idom[b]]);
+    }
+    marked
 }
 
 /// Each block's immediate dominator (the entry's is itself, unreachable
@@ -443,6 +518,10 @@ pub(crate) fn idoms(blocks: &[Block], order: &[usize], index: &[usize]) -> Vec<u
                 } else {
                     intersect(&idom, q, new)
                 };
+                // No other predecessor can move the common dominator above entry.
+                if new == entry {
+                    break;
+                }
             }
             if idom[b] != new {
                 idom[b] = new;
@@ -1095,6 +1174,193 @@ mod tests {
 
     fn input(p: &Program, reg: Reg) -> Value {
         p.inputs.iter().find(|i| i.0 == reg).expect("input").1
+    }
+
+    fn cfg(exits: impl IntoIterator<Item = Exit>) -> Vec<Block> {
+        let mut blocks: Vec<_> = exits
+            .into_iter()
+            .enumerate()
+            .map(|(offset, exit)| Block {
+                offset,
+                preds: Vec::new(),
+                phis: Vec::new(),
+                insts: Vec::new(),
+                exit,
+            })
+            .collect();
+        link(&mut blocks);
+        blocks
+    }
+
+    fn cfg_order(blocks: &[Block]) -> (Vec<usize>, Vec<usize>) {
+        let order = reverse_postorder(blocks);
+        let mut index = vec![usize::MAX; blocks.len()];
+        for (i, &b) in order.iter().enumerate() {
+            index[b] = i;
+        }
+        (order, index)
+    }
+
+    // Independent dominance oracle: a reachable block is dominated by
+    // another iff removing the latter makes the former unreachable.
+    fn dominates_by_removal(blocks: &[Block], target: usize, b: usize) -> bool {
+        if target == 0 {
+            return true;
+        }
+        let mut seen = vec![false; blocks.len()];
+        seen[0] = true;
+        let mut pending = vec![0];
+        while let Some(at) = pending.pop() {
+            for s in blocks[at].exit.successors() {
+                if s != target && !seen[s] {
+                    seen[s] = true;
+                    pending.push(s);
+                }
+            }
+        }
+        !seen[b]
+    }
+
+    #[test]
+    fn dominance_queries_match_removal_on_synthetic_graphs() {
+        let mut seed = 0xb7e1_5162_8aed_2a6bu64;
+        let mut random = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as usize % n
+        };
+        for n in 2..=24 {
+            for _ in 0..64 {
+                let blocks = cfg((0..n).map(|_| match random(4) {
+                    0 => Exit::End,
+                    1 => Exit::Jump(random(n)),
+                    _ => Exit::Branch {
+                        taken: random(n),
+                        not_taken: random(n),
+                    },
+                }));
+                let (order, index) = cfg_order(&blocks);
+                let idom = idoms(&blocks, &order, &index);
+                let spans = dominator_intervals(&idom, &order);
+                let selected: Vec<_> = (0..n).map(|_| random(4) == 0).collect();
+                let marked = dominated_by_any(&idom, &order, |b| selected[b]);
+                let mut expected_edge = None;
+                for &b in &order {
+                    let mut expected_mark = false;
+                    for &s in &order {
+                        let expected = dominates_by_removal(&blocks, s, b);
+                        assert_eq!(
+                            spans[s].0 <= spans[b].0 && spans[b].0 < spans[s].1,
+                            expected,
+                            "dominance of {s} over {b}"
+                        );
+                        expected_mark |= selected[s] && expected;
+                    }
+                    assert_eq!(marked[b], expected_mark);
+                    for s in blocks[b].exit.successors() {
+                        if index[s] <= index[b] && !dominates_by_removal(&blocks, s, b) {
+                            expected_edge.get_or_insert((b, s));
+                        }
+                    }
+                }
+                for b in 0..n {
+                    if index[b] == usize::MAX {
+                        assert!(!marked[b]);
+                    }
+                }
+                assert_eq!(irreducible_edge(&blocks, &order, &index), expected_edge);
+            }
+        }
+    }
+
+    // Every block can loop to the first loop body block; the CFG is
+    // reducible, but each old dominance query walks an increasingly long
+    // ancestor chain. This also forces the adaptive interval path.
+    fn deep_loop_cfg(n: usize) -> Vec<Block> {
+        cfg(std::iter::once(Exit::Jump(1)).chain((1..n).map(|b| {
+            if b + 1 == n {
+                Exit::Jump(1)
+            } else {
+                Exit::Branch {
+                    taken: b + 1,
+                    not_taken: 1,
+                }
+            }
+        })))
+    }
+
+    #[test]
+    fn deep_dominator_tree_needs_no_recursion() {
+        let blocks = deep_loop_cfg(8192);
+        let (order, index) = cfg_order(&blocks);
+        assert_eq!(irreducible_edge(&blocks, &order, &index), None);
+        let idom = idoms(&blocks, &order, &index);
+        let spans = dominator_intervals(&idom, &order);
+        assert_eq!(spans[0], (0, 8192));
+        assert_eq!(spans[1], (1, 8192));
+        assert_eq!(spans[8191], (8191, 8192));
+        let marked = dominated_by_any(&idom, &order, |b| b == 4096);
+        assert!(marked[..4096].iter().all(|&m| !m));
+        assert!(marked[4096..].iter().all(|&m| m));
+    }
+
+    #[test]
+    #[ignore = "synthetic timing; run in release mode"]
+    fn bench_dominance_queries() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        fn old(blocks: &[Block], order: &[usize], index: &[usize]) -> Option<(usize, usize)> {
+            let &entry = order.first()?;
+            let idom = idoms(blocks, order, index);
+            for &b in order {
+                for s in blocks[b].exit.successors() {
+                    if index[s] > index[b] {
+                        continue;
+                    }
+                    let mut d = b;
+                    while d != s && d != entry {
+                        d = idom[d];
+                    }
+                    if d != s {
+                        return Some((b, s));
+                    }
+                }
+            }
+            None
+        }
+        for n in [128, 1024, 8192] {
+            for (name, blocks) in [
+                (
+                    "forward",
+                    cfg((0..n).map(|b| {
+                        if b + 1 == n {
+                            Exit::End
+                        } else {
+                            Exit::Jump(b + 1)
+                        }
+                    })),
+                ),
+                ("deep loops", deep_loop_cfg(n)),
+            ] {
+                let (order, index) = cfg_order(&blocks);
+                let rounds = if n == 8192 { 10 } else { 100 };
+                let measure = |run: fn(&[Block], &[usize], &[usize]) -> Option<(usize, usize)>| {
+                    let start = Instant::now();
+                    for _ in 0..rounds {
+                        assert_eq!(black_box(run(black_box(&blocks), &order, &index)), None);
+                    }
+                    start.elapsed().as_secs_f64() * 1e6 / f64::from(rounds)
+                };
+                let before = measure(old);
+                let after = measure(irreducible_edge);
+                eprintln!(
+                    "{name}, {n} blocks: {before:.1} -> {after:.1} us ({:.2}x)",
+                    before / after
+                );
+            }
+        }
     }
 
     #[test]
