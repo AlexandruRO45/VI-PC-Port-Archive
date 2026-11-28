@@ -48,6 +48,10 @@
   --fg-green: #0d7a4e;
   --fg-violet: #5136d6;
   --fg-red: #b4262b;
+  --fg-amd: #c8102e;
+  --fg-nvidia: #4a7a00;
+  --fg-intel: #0a5fb4;
+  --fg-mac: #4b5160;
   --fg-orange: #a14708;
   --fg-claim: #8c3d06;
 }
@@ -65,6 +69,7 @@
     --ok-bg: #0f2a1f; --ok-line: #1d5a3f; --no-bg: #2c1214; --no-line: #5c2428;
     --fg-pink: #ff7aa8; --fg-gold: #ffcf70; --fg-green: #4fd69a; --fg-violet: #ad9bff;
     --fg-red: #ff8a8e; --fg-orange: #ffa66b; --fg-claim: #ffb27a;
+    --fg-amd: #ff7b7b; --fg-nvidia: #a3d94a; --fg-intel: #6cb6ff; --fg-mac: #c9ced8;
     --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .35);
     --shadow-lg: 0 2px 4px rgba(0, 0, 0, .3), 0 24px 60px rgba(0, 0, 0, .5);
   }
@@ -80,6 +85,7 @@
   --ok-bg: #0f2a1f; --ok-line: #1d5a3f; --no-bg: #2c1214; --no-line: #5c2428;
   --fg-pink: #ff7aa8; --fg-gold: #ffcf70; --fg-green: #4fd69a; --fg-violet: #ad9bff;
   --fg-red: #ff8a8e; --fg-orange: #ffa66b; --fg-claim: #ffb27a;
+  --fg-amd: #ff7b7b; --fg-nvidia: #a3d94a; --fg-intel: #6cb6ff; --fg-mac: #c9ced8;
   --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .35);
   --shadow-lg: 0 2px 4px rgba(0, 0, 0, .3), 0 24px 60px rgba(0, 0, 0, .5);
 }
@@ -332,6 +338,38 @@ html:not([lang="en"]) .nav-links a { padding-inline: 9px; }
 .pin-text { margin: 0; font-size: 15px; line-height: 1.5; color: rgba(255, 255, 255, .95); white-space: pre-line; overflow-wrap: anywhere; }
 .pin-text a { color: #fff; font-weight: 600; text-decoration: underline; text-decoration-color: rgba(255, 255, 255, .45); text-underline-offset: 2px; }
 .pin-text a:hover { text-decoration-color: #fff; }
+.pin-gif { display: block; max-width: 100%; max-height: 240px; margin-top: 10px; border-radius: 12px; }
+.pin-text[hidden] + .pin-gif { margin-top: 2px; }
+/* Call-out under the message (`cta` in pinned.json): a short note and a button, e.g. where to send builds. */
+.pin-cta {
+  margin-top: 12px;
+  padding: 12px 12px 12px 14px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(122, 92, 255, .30), rgba(255, 46, 126, .24) 60%, rgba(255, 138, 61, .20));
+  border: 1px solid rgba(255, 255, 255, .28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14);
+}
+.pin-text[hidden] + .pin-cta { margin-top: 2px; }
+.pin-cta-title { display: flex; align-items: center; gap: 7px; margin: 0 0 5px; font-size: 11.5px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--gold); }
+.pin-cta-title svg { width: 15px; height: 15px; flex: none; fill: currentColor; filter: drop-shadow(0 0 6px rgba(255, 194, 77, .5)); }
+.pin-cta-text { margin: 0 0 11px; font-size: 14px; line-height: 1.45; color: rgba(255, 255, 255, .92); overflow-wrap: anywhere; }
+.pin-cta-text strong { color: #fff; }
+.pin-cta-btn {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 12px 9px 14px;
+  border-radius: 11px;
+  background: #fff; color: #1a1033;
+  text-decoration: none;
+  box-shadow: 0 6px 18px rgba(255, 46, 126, .35);
+  transition: transform .15s ease, box-shadow .15s ease;
+}
+.pin-cta-btn:hover { transform: translateY(-1px); box-shadow: 0 10px 26px rgba(255, 46, 126, .5); }
+.pin-cta-btn:focus-visible { outline: 3px solid #fff; outline-offset: 3px; border-radius: 11px; }
+.pin-cta-btn span { display: grid; flex: 1; min-width: 0; line-height: 1.25; }
+.pin-cta-btn b { font-size: 14.5px; font-weight: 800; letter-spacing: -.01em; }
+.pin-cta-btn small { font-size: 12px; font-weight: 600; color: #6a6185; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pin-cta-btn svg { width: 22px; height: 22px; flex: none; padding: 4px; border-radius: 50%; background: var(--grad); fill: none; stroke: #fff; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; box-sizing: border-box; }
+@media (prefers-reduced-motion: reduce) { .pin-cta-btn { transition: none; } .pin-cta-btn:hover { transform: none; } }
 @keyframes pin-in { from { opacity: 0; transform: translateY(10px); } }
 
 /* ---------- Overall progress ---------- */
@@ -430,6 +468,65 @@ html:not([lang="en"]) .nav-links a { padding-inline: 9px; }
 .ov-history svg { width: 100%; height: 70px; display: block; }
 .ov-history p { margin: 0 0 6px; font-size: 12px; color: var(--muted); font-weight: 600; }
 
+/* ---------- Team bars: a team's own goals, under the headline, collapsed by default ---------- */
+/* Yellow-to-orange, so a team bar never reads as part of the race's purple-to-orange scale. */
+:root { --wl-grad: linear-gradient(90deg, #ffd43b 0%, #ffad1f 50%, #ff7417 100%); --wl-text: linear-gradient(90deg, #df9500, #f0600a); --fg-wl: #a45200; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --wl-text: linear-gradient(90deg, #ffd43b, #ff8f2a); --fg-wl: #ffb45c; } }
+:root[data-theme="dark"] { --wl-text: linear-gradient(90deg, #ffd43b, #ff8f2a); --fg-wl: #ffb45c; }
+.team-bars { display: grid; gap: 12px; margin-top: 14px; }
+.team-bars[hidden] { display: none; }
+.team { position: relative; overflow: hidden; border-radius: var(--radius); }
+.team::before { content: ""; position: absolute; inset: 0 0 auto; height: 3px; background: var(--wl-grad); }
+.team-head {
+  display: grid; grid-template-columns: 44px auto minmax(0, 1fr) auto auto; grid-template-areas: "av title bar score toggle";
+  align-items: center; gap: 18px; padding: 18px 22px 16px;
+  list-style: none; cursor: pointer; user-select: none; transition: background .15s;
+}
+.team-head::-webkit-details-marker { display: none; }
+.team-head:hover { background: var(--soft); }
+.team-head:focus-visible { outline-offset: -4px; border-radius: var(--radius); }
+.team-avatar { grid-area: av; width: 44px; height: 44px; border-radius: 12px; object-fit: cover; background: var(--soft-2); box-shadow: 0 0 0 2px #ffad1f, 0 4px 14px rgba(255, 140, 20, .3); display: grid; place-items: center; font-weight: 800; color: var(--ink-2); }
+.team-title { grid-area: title; display: flex; flex-direction: column; min-width: 0; }
+.team-title .kicker { margin: 0 0 2px; font-size: 11px; }
+.team-name { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; font-family: var(--display); font-size: 20px; font-weight: 800; letter-spacing: -.02em; line-height: 1.15; }
+.team-private { display: inline-flex; align-items: center; gap: 4px; font-family: var(--body); font-size: 11.5px; font-weight: 700; letter-spacing: 0; color: var(--fg-wl); white-space: nowrap; }
+.team-private .pb-lock { width: 11px; height: 11px; }
+.team-head .bar-track { grid-area: bar; display: block; height: 16px; }
+.team .bar-fill { background: var(--wl-grad); }
+.team-score { grid-area: score; min-width: 2.4em; text-align: right; font-family: var(--display); font-size: 36px; font-weight: 900; line-height: 1; letter-spacing: -.04em; font-variant-numeric: tabular-nums; background: var(--wl-text); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.team-score small { font-size: .5em; letter-spacing: 0; }
+.team-toggle { grid-area: toggle; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--surface); padding: 5px 12px; border-radius: 999px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); white-space: nowrap; }
+.team-toggle::after { content: ""; width: 6px; height: 6px; margin-top: -3px; border: solid currentColor; border-width: 0 1.8px 1.8px 0; transform: rotate(45deg); transition: transform .2s; }
+.team[open] .team-toggle::after { margin-top: 3px; transform: rotate(-135deg); }
+.team .team-hide, .team[open] .team-show { display: none; }
+.team[open] .team-hide { display: inline; }
+.team-body { padding: 18px 22px 20px; border-top: 1px dashed var(--line); }
+.team-summary { margin: 0; max-width: 86ch; color: var(--ink-2); }
+.team-parts { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px 28px; margin-top: 16px; }
+.tp-head { display: flex; align-items: baseline; gap: 8px; margin: 0 0 6px; font-size: 14px; }
+.tp-head span { color: var(--muted); font-size: 12px; font-weight: 600; }
+.tp-head .tp-val { margin-left: auto; font-family: var(--display); font-size: 18px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.team-part .bar-track { height: 8px; }
+.team-part .bar-fill::after { display: none; }
+.tp-note { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
+.team-goals-title { margin: 18px 0 8px; font-family: var(--body); font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.team-goals { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.team-goals li { padding: 4px 11px; border-radius: 999px; background: var(--soft); border: 1px solid var(--line); font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+.team-later { margin: 14px 0 0; font-size: 13.5px; color: var(--ink-2); }
+.team-later b { margin-right: 4px; color: var(--fg-wl); }
+.team-access { display: flex; align-items: flex-start; gap: 8px; margin: 16px 0 0; padding: 10px 14px; border-radius: 12px; background: var(--alert-bg); font-size: 13.5px; color: var(--ink-2); }
+.team-access .pb-lock { margin-top: 3px; color: var(--fg-wl); }
+.team-foot { margin: 12px 0 0; font-size: 12px; color: var(--faint); }
+@media (max-width: 640px) {
+  .team-head { grid-template-columns: 40px minmax(0, 1fr) auto; grid-template-areas: "av title score" "bar bar toggle"; gap: 12px; padding: 16px 16px 14px; }
+  .team-avatar { width: 40px; height: 40px; }
+  .team-score { font-size: 30px; }
+  .team-toggle { justify-self: end; justify-content: center; width: 34px; height: 26px; padding: 0; }
+  .team-toggle > span { display: none !important; }
+  .team-body { padding: 16px 16px 18px; }
+  .team-parts { grid-template-columns: 1fr; }
+}
+
 /* ---------- Sections ---------- */
 .section { margin-top: 88px; }
 .changes-section { margin-top: 26px; }
@@ -506,6 +603,14 @@ html:not([lang="en"]) .nav-links a { padding-inline: 9px; }
 .tag-ok { background: rgba(22, 163, 106, .12); color: var(--fg-green); }
 .tag-proven { background: rgba(122, 92, 255, .1); color: var(--fg-violet); }
 .tag-proof { background: rgba(255, 46, 126, .1); color: var(--fg-pink); }
+/* Graphics-card tags: outlined, so they read apart from the filled status tags. */
+.tag-amd, .tag-nvidia, .tag-intel, .tag-mac { background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; font-weight: 700; letter-spacing: .02em; }
+.tag-amd { color: var(--fg-amd); }
+.tag-nvidia { color: var(--fg-nvidia); }
+.tag-intel { color: var(--fg-intel); }
+.tag-mac { color: var(--fg-mac); }
+.w-gpu { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.w-gpu .tag { font-size: 11px; padding: 2px 8px; }
 a.tag-proof:hover { text-decoration: underline; }
 .tag-stale { background: rgba(229, 72, 77, .1); color: var(--fg-red); }
 .tag-claim { background: rgba(255, 138, 61, .16); color: var(--fg-orange); }
@@ -858,6 +963,8 @@ a.tag { text-decoration: none; }
   .pin-avatar b { font-size: 17px; }
   .pin-bubble { padding: 9px 12px 11px; }
   .pin-text { font-size: 14.5px; }
+  .pin-cta { padding: 11px 10px 10px 12px; }
+  .pin-cta-text { font-size: 13.5px; }
   .story.is-small { grid-template-columns: 104px minmax(0, 1fr); }
   .reader-inner { padding: 20px 20px 26px; }
 }

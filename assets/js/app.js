@@ -1,6 +1,6 @@
-import { MILESTONES, GROUNDWORK, STABILITY, TRACKS, scoreEffort, overall, ladderValue, byStars, isPrivateBuild, trackStep, stabilityKey } from './scoring.js';
+import { MILESTONES, GROUNDWORK, STABILITY, TRACKS, scoreEffort, overall, countsInHeadline, ladderValue, byStars, isPrivateBuild, trackStep, stabilityKey } from './scoring.js';
 import { getLiveViewers, trackView } from './backend.js';
-import { coverHtml, articlePath } from './news-shared.js';
+import { coverHtml, articlePath, newsTime, byNewest } from './news-shared.js';
 import { fillPinned } from './pinned.js';
 import { initI18n, t, tr, locale } from './i18n.js';
 
@@ -86,7 +86,9 @@ async function main() {
   startCountdown(data.exe || {});
   pinned.then((p) => fillPinned($('#pinned'), p, { ago, when: (iso) => new Date(iso).toLocaleString(locale()) }));
   renderOverall(data);
+  renderTeamBars(data.teamBars || []);
   renderChanges(data.changes || []);
+  renderFilterChips();
   renderRace();
   renderNews(data.news || []);
   renderWatchlist(data);
@@ -191,7 +193,7 @@ function startCountdown(exe) {
 
 /* ---------- Overall ---------- */
 function renderOverall(data) {
-  const all = data.efforts.filter((e) => !e.nuked); // nuked efforts aren't shown anywhere
+  const all = data.efforts.filter(countsInHeadline); // nuked efforts are left out, unless their progress is kept
   const ov = overall(all);
   const leader = ov.leader?.effort;
   animateNumber($('#ov-score'), ov.score);
@@ -320,6 +322,62 @@ function renderHistory(history) {
     </svg>`;
 }
 
+/* ---------- Team bars ----------
+   A team tracked on its own goals rather than on the race's scale (owner's call, 2026-11-28: Whiplash).
+   Its score is its parts' progress, weighted; it isn't ranked and doesn't count in the headline.
+   Each card is a <details>, so it starts collapsed and opens without any script. */
+const weightOf = (part) => Math.max(0, +part.weight || 0);
+// A part is a `value` from 0 to 1, or a `current` reading against a `target` (17 of 30 fps), capped at the target.
+const hasTarget = (part) => +part.target > 0;
+const partValue = (part) => Math.max(0, Math.min(1, hasTarget(part) ? (+part.current || 0) / part.target : +part.value || 0));
+function teamScore(parts) {
+  const total = parts.reduce((s, p) => s + weightOf(p), 0);
+  return total ? (parts.reduce((s, p) => s + partValue(p) * weightOf(p), 0) / total) * 100 : 0;
+}
+
+function renderTeamBars(teams) {
+  const list = teams.filter((tm) => tm.name && tm.parts?.length);
+  const box = $('#team-bars');
+  box.hidden = !list.length;
+  box.innerHTML = list.map(teamCard).join('');
+}
+
+function teamCard(tm) {
+  const score = teamScore(tm.parts);
+  const total = tm.parts.reduce((s, p) => s + weightOf(p), 0);
+  const src = /^assets\/img\/[\w/.-]+$/.test(tm.avatar || '') ? tm.avatar : '';
+  const parts = tm.parts.map((p) => {
+    const v = partValue(p) * 100;
+    const shown = hasTarget(p) ? `${pct(+p.current || 0)} / ${pct(+p.target)}${p.unit ? ` ${p.unit}` : ''}` : `${pct(v)}%`;
+    return `<div class="team-part">
+      <p class="tp-head"><b>${esc(p.label)}</b>${total ? `<span>${esc(t('team.counts', { n: Math.round((weightOf(p) / total) * 100) }))}</span>` : ''}<b class="tp-val">${esc(shown)}</b></p>
+      <div class="bar-track"><div class="bar-fill" data-width="${v}"></div></div>
+      ${p.note ? `<p class="tp-note">${esc(p.note)}</p>` : ''}
+    </div>`;
+  }).join('');
+  return `
+  <details class="team card" id="team-${esc(tm.id)}">
+    <summary class="team-head">
+      ${src ? `<img class="team-avatar" src="${esc(src)}" alt="" loading="lazy" data-hide-on-error>` : `<span class="team-avatar" aria-hidden="true">${esc(tm.name.slice(0, 2))}</span>`}
+      <span class="team-title">
+        <span class="kicker">${esc(t('team.kicker'))}</span>
+        <span class="team-name">${esc(tm.name)}${tm.access ? `<span class="team-private"><span class="pb-lock" aria-hidden="true"></span>${esc(t('effort.privateBadge'))}</span>` : ''}</span>
+      </span>
+      <span class="bar-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(score)}" aria-label="${esc(t('team.barLabel', { name: tm.name }))}"><span class="bar-fill" data-width="${score}"></span></span>
+      <span class="team-score">${pct(score)}<small>%</small></span>
+      <span class="team-toggle"><span class="team-show">${esc(t('effort.details'))}</span><span class="team-hide">${esc(t('effort.hideDetails'))}</span></span>
+    </summary>
+    <div class="team-body">
+      ${tm.summary ? `<p class="team-summary">${esc(tm.summary)}</p>` : ''}
+      <div class="team-parts">${parts}</div>
+      ${tm.goals?.length ? `<h4 class="team-goals-title">${esc(t('team.goals'))}</h4><ul class="team-goals">${tm.goals.map((g) => `<li>${esc(g)}</li>`).join('')}</ul>` : ''}
+      ${tm.later ? `<p class="team-later"><b>${esc(t('team.later'))}</b> ${esc(tm.later)}</p>` : ''}
+      ${tm.access ? `<p class="team-access"><span class="pb-lock" aria-hidden="true"></span>${esc(tm.access)}</p>` : ''}
+      ${tm.updatedAt ? `<p class="team-foot">${esc(t('team.updated', { date: fmtDay(tm.updatedAt) }))}</p>` : ''}
+    </div>
+  </details>`;
+}
+
 /* ---------- Changes ---------- */
 function renderChanges(changes) {
   const list = $('#changes-list');
@@ -332,14 +390,33 @@ function renderChanges(changes) {
 /* ---------- Race ---------- */
 function isGtaSpecific(e) { return /gta/i.test(e.target || ''); }
 
+// The graphics cards a build has been run on (`gpu`: ["AMD"], ["NVIDIA"] or both, main one first),
+// from its README's test machine or the owner's report. Left off when nobody has said.
+// "Mac" means it runs on a Mac (Apple's own graphics).
+const GPU_CLASS = { AMD: 'tag-amd', NVIDIA: 'tag-nvidia', Intel: 'tag-intel', Mac: 'tag-mac' };
+const gpuTitle = (v) => (v === 'Mac' ? t('effort.macTitle') : t('effort.gpuTitle', { v }));
+const gpuTags = (e) => (Array.isArray(e.gpu) ? e.gpu : []).filter((v) => GPU_CLASS[v])
+  .map((v) => `<span class="tag ${GPU_CLASS[v]}" title="${esc(gpuTitle(v))}">${esc(v)}</span>`).join('');
+
+// The race's filter chips: "All", then one per brand that at least one build in the race has run on,
+// so Intel or Mac chips only appear once such a build is in the race.
+function renderFilterChips() {
+  const inRace = state.data.efforts.filter((e) => e.tier === 'tracked' && !e.nuked && !isPrivateBuild(e));
+  const brands = Object.keys(GPU_CLASS).filter((v) => inRace.some((e) => Array.isArray(e.gpu) && e.gpu.includes(v)));
+  $('#race-chips').innerHTML = `<button class="chip is-on" data-filter="all">${esc(t('race.all'))}</button>` +
+    brands.map((v) => `<button class="chip" data-filter="${esc(v)}" title="${esc(gpuTitle(v))}">${esc(v)}</button>`).join('');
+}
+
 function renderRace() {
   const { data, filter, sort } = state;
   // Only public code is ranked; private builds get their own unranked list below the race.
   // Nuked efforts (taken offline) aren't shown (owner's call, 2026-11-25). They stay in tracker.json,
-  // where their repo names keep the scout from listing copies of them as new candidates.
-  let list = data.efforts.filter((e) => e.tier === 'tracked' && !e.nuked && !isPrivateBuild(e));
-  if (filter === 'gta') list = list.filter(isGtaSpecific);
-  if (filter === 'generic') list = list.filter((e) => !isGtaSpecific(e));
+  // where their repo names keep the scout from listing copies of them as new candidates. One with
+  // `nuked.show` (Belobug, 2026-11-27, owner's call) keeps its card: greyed, unranked, at the bottom.
+  const shownNuked = (e) => e.tier === 'tracked' && e.nuked?.show === true;
+  let list = data.efforts.filter((e) => (e.tier === 'tracked' && !e.nuked && !isPrivateBuild(e)) || shownNuked(e));
+  // The AMD / NVIDIA chips keep the builds that have run on that brand of card (`gpu`).
+  if (GPU_CLASS[filter]) list = list.filter((e) => Array.isArray(e.gpu) && e.gpu.includes(filter));
   const byScore = (a, b) => Number(!!a.nuked) - Number(!!b.nuked) || b._s.score - a._s.score || byStars(a, b);
   const sorters = {
     score: byScore,
@@ -389,8 +466,10 @@ function privateCard(e) {
     </div>
     <div class="tags">
       ${bases ? `<span class="tag tag-based">${t('private.basedOn', { names: bases })}</span>` : ''}
+      ${gpuTags(e)}
       ${e.evidence ? `<span class="tag tag-self" title="${esc(t('private.evidenceTitle'))}">${esc(t('private.evidence', { x: e.evidence }))}</span>` : ''}
       <span class="tag tag-stale">${esc(t('private.noCode'))}</span>
+      ${e.proof?.url ? `<a class="tag tag-proof" href="${esc(safeHttp(e.proof.url))}" target="_blank" rel="noopener nofollow" title="${esc(e.proof.url)}">${esc(e.proof.label || 'Watch')} ↗</a>` : ''}
     </div>
     <p class="e-summary">${esc(e.summary)}</p>
     <div class="pb-ladder">${ladderCells(e)}</div>
@@ -494,6 +573,7 @@ function effortCard(e, rank, open, overallRank = null) {
   const tags = [
     e.approach && `<span class="tag">${esc(e.approach)}</span>`,
     e.target && `<span class="tag ${isGtaSpecific(e) ? 'tag-gta' : ''}">${esc(e.target)}</span>`,
+    gpuTags(e),
     e.verification === 'reproduced'
       ? `<span class="tag tag-ok">${esc(t('effort.reproduced'))}</span>`
       // The owner has seen the build run (owner's call): stronger than the README alone.
@@ -574,7 +654,7 @@ function renderWatchlist(data) {
     rows.map((e) => `
     <div class="w-row" role="row" id="effort-${esc(e.id)}">
       <div class="w-name"><a href="${esc(repoUrl(e.repo, e.branch))}" target="_blank" rel="noopener">${esc(e.name)}</a><p>${esc(e.summary)}</p></div>
-      <span class="w-muted">${esc(e.approach)}${e.target && /gta|ps5/i.test(e.target) ? ` · ${esc(e.target)}` : ''}</span>
+      <span class="w-muted">${esc(e.approach)}${e.target && /gta|ps5/i.test(e.target) ? ` · ${esc(e.target)}` : ''}${e.gpu?.length ? `<span class="w-gpu">${gpuTags(e)}</span>` : ''}</span>
       <div class="w-bar"><div class="bar-track"><div class="bar-fill" data-width="${e._s.score}"></div></div><b>${pct(e._s.score)}%</b></div>
       <span class="w-muted">★ ${fmtK(e.stats?.stars)}</span>
       <span class="w-muted">${esc(ago(e.stats?.pushedAt))}</span>
@@ -618,6 +698,12 @@ function bindFolds() {
 /* ---------- News ---------- */
 const safeLink = (u) => (/^#[\w-]+$/.test(u || '') ? u : safeHttp(u));
 const fmtDay = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString(locale(), { day: 'numeric', month: 'short', year: 'numeric' });
+// A post's day and time in the reader's own time zone, or the day alone for older posts.
+const fmtWhen = (n) => {
+  const at = newsTime(n);
+  return at ? new Date(at).toLocaleString(locale(), { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : fmtDay(n.date);
+};
+const whenTag = (n) => `<time datetime="${esc(newsTime(n) || n.date)}">${esc(fmtWhen(n))}</time>`;
 
 function storyMedia(n) {
   const img = n.image && /^https:\/\//.test(n.image.url || '')
@@ -627,8 +713,8 @@ function storyMedia(n) {
 }
 
 function renderNews(news) {
-  // Newest day first; stories from the same day keep their order in the data (newest first).
-  const items = [...news].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  // Newest first, by publish time (or day, for older posts); ties keep their order in the data.
+  const items = [...news].sort(byNewest);
   if (!items.length) { $('#news').hidden = true; return; }
   // Real links to each article's own page (built at deploy) so search engines can follow them;
   // a plain click opens the article in the reader instead.
@@ -636,7 +722,7 @@ function renderNews(news) {
     <a class="story ${small ? 'is-small' : ''}" href="${esc(articlePath(n) || '#news')}" data-story="${esc(n.id)}">
       ${storyMedia(n)}
       <div class="story-body">
-        <time>${esc(fmtDay(n.date))}</time>
+        ${whenTag(n)}
         <h3>${esc(n.title)}</h3>
         <p>${esc(n.dek)}</p>
         ${!small && n.image?.credit ? `<span class="story-credit">${esc(t('news.image'))} ${esc(n.image.credit)}</span>` : ''}
@@ -664,7 +750,7 @@ function renderNews(news) {
     $('#reader-body').innerHTML = `
       ${storyMedia(n)}
       <div class="reader-inner">
-        <p class="meta">${esc(catLabel(n.category))} · ${esc(fmtDay(n.date))}</p>
+        <p class="meta">${esc(catLabel(n.category))} · ${whenTag(n)}</p>
         <h2 id="reader-title">${esc(n.title)}</h2>
         <p class="dek">${esc(n.dek)}</p>
         <div class="article">${(n.body || []).map((p) => `<p>${esc(p)}</p>`).join('')}</div>
