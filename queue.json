@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-28T23:04:42Z",
+  "generated_at": "2026-11-28T23:05:25Z",
   "counts": {
-    "total_open_scanned": 405,
-    "gate_passing_candidates": 83,
+    "total_open_scanned": 404,
+    "gate_passing_candidates": 141,
     "needing_tests": 62,
-    "ready_to_merge": 12
+    "ready_to_merge": 11
   },
   "items": [
     {
@@ -1486,16 +1486,6 @@
     }
   ],
   "ready_to_merge": [
-    {
-      "number": 253,
-      "title": "xcl run: thread dumps unwind a copy of each stopped thread's stack",
-      "url": "https://github.com/xcl-dev/xcl/pull/253",
-      "head_sha": "f67e35aeb09291534ff47a627e42c1f6a91c67b3",
-      "checked_by": [
-        "KOLESNiii",
-        "throny"
-      ]
-    },
     {
       "number": 612,
       "title": "XCL_NETWORK=0: the system's WSASendMsg refuses too",
