@@ -1084,19 +1084,20 @@ impl Decoder {
             // Output in [-1, 1] for 16-bit streams.
             let scale = 2.0 / subframe_len as f32 / 32768.0;
             let sfb = self.sfb_offsets[self.table_idx];
-            let mut tmp = [0f32; FRAME_SAMPLES];
             for i in 0..self.channels_for_cur_subframe {
                 let ch = &mut self.ch[self.channel_indexes[i]];
                 let sf = ch.saved_scale_factors[ch.scale_factors];
+                // Every coefficient is replaced before the next transform.
+                let coeffs = &mut ch.coeffs[..subframe_len];
                 for band in 0..self.num_bands {
                     let end = sfb[band + 1].min(subframe_len);
                     let exp = ch.quant_step - (ch.max_scale_factor - sf[band]) * ch.scale_factor_step;
                     let quant = 10f32.powf(exp as f32 / 20.0);
-                    for (t, &c) in tmp[sfb[band]..end].iter_mut().zip(&ch.coeffs[sfb[band]..end]) {
-                        *t = c * quant;
+                    for c in &mut coeffs[sfb[band]..end] {
+                        *c *= quant;
                     }
                 }
-                imdct_half(&tmp[..subframe_len], &mut ch.out[at..at + subframe_len], scale);
+                imdct_half(coeffs, &mut ch.out[at..at + subframe_len], scale);
             }
         } else {
             for i in 0..self.channels_for_cur_subframe {
