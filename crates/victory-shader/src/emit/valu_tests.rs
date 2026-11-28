@@ -1471,6 +1471,42 @@ fn f16_transcendentals_preserve_nan_bits() {
     }
 }
 
+#[test]
+fn f16_transcendentals_keep_nearest_rounding_with_nan_inputs() {
+    // RDNA2 ignores MODE.FP_ROUND for these instructions, also when the
+    // NaN-preserving path is used. Mode 3 would round the finite cases down.
+    const OLD_HIGH: u32 = 0xA55A_0000;
+    let mut mismatches = Vec::new();
+    for (name, opcode, finite, rounded) in [
+        ("rcp", 0x54, 0x4C40u16, 0x2B88u16),
+        ("sqrt", 0x55, 0x3200, 0x36EE),
+        ("rsq", 0x56, 0x3300, 0x4047),
+        ("log", 0x57, 0x3300, 0xC063),
+        ("exp", 0x58, 0x2E00, 0x3C45),
+        ("sin", 0x60, 0x2400, 0x2E46),
+        ("cos", 0x61, 0x2E00, 0x3AA7),
+    ] {
+        let cases = [(finite, rounded), (0x7C01, 0x7C01), (0xFE7F, 0xFE7F)];
+        let inputs = cases.map(|(input, _)| [u32::from(input), OLD_HIGH | 0xFFFF, 0, 0]);
+        let shader = build_valu_cs(&[
+            0xBA80_0881, // s_setreg_imm32_b32 hwreg(HW_REG_MODE, 2, 2)
+            3,           // FP_ROUND: toward zero
+            vop1(1, 0, vgpr(2)),
+            vop1(opcode, 0, vgpr(1)),
+        ]);
+        run_cases(&shader, &inputs, |host, i, input, actual| {
+            let expected = OLD_HIGH | u32::from(cases[i].1);
+            if actual != expected {
+                mismatches.push(format!(
+                    "{host}: {name}({:#06x}) with FP_ROUND=3: {actual:#010x}, expected {expected:#010x}",
+                    input[0]
+                ));
+            }
+        });
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
 /// A 32-bit literal in a signed 64-bit operand is sign-extended (an
 /// unsigned one's is zero-extended): -100 compared with `v[1:2]`, and
 /// shifted by `s_ashr_i64`.

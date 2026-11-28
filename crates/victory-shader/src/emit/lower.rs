@@ -2220,7 +2220,10 @@ impl<'a> Lower<'a> {
     // shortcut: rounding toward +-infinity, or a mode not known at this
     // point (paths that set it differently join), rounds to nearest even.
     fn narrow16(&mut self, f: V) -> V {
-        let rtz = self.mode16 == Some(3);
+        self.narrow16_rounded(f, self.mode16 == Some(3))
+    }
+
+    fn narrow16_rounded(&mut self, f: V, rtz: bool) -> V {
         let c = self.cur;
         let x = self.as_int(f);
         let k = |l: &mut Self, v: u32| l.s.m.i32(v);
@@ -7139,7 +7142,8 @@ impl<'a> Lower<'a> {
                 if v.clamp {
                     f = self.unary(7, f);
                 }
-                let h = self.narrow16(f);
+                // These instructions round to nearest even regardless of FP_ROUND.
+                let h = self.narrow16_rounded(f, false);
                 if v.clamp {
                     return self.write_half(inst, h, guard);
                 }
