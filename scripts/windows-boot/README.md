@@ -69,9 +69,11 @@ faults:   none
 frames:   14 captured, 0 non-black; last mean rgb 0.00 0.00 0.00; brightest 0.00 0.00 0.00
 ```
 
-`-DigestOnly -Name <name>` writes the summary and digest again for an earlier run. The digest holds counts and
-states only, which is what goes into a RESULT on the board; the logs, traces, captures and dumps can quote the game
-and stay on your machine ([AGENTS.md](../../AGENTS.md), "No game data").
+`-DigestOnly -Name <name>` writes the summary and digest again for an earlier run. The `faults` row reports whether
+the log recorded device loss and counts Vulkan address records by type (for example, `WRITE_INVALID=2`).
+Several records can describe one loss. A driver can also report loss without any address records.
+Share counts and states on the board. Keep paths, logs, traces, captures and dumps on your machine
+([AGENTS.md](../../AGENTS.md), "No game data").
 
 How to read the states: game state goes 1, 2 (init), 3 (running); session state goes 0, 1, 3 (landing
 screen waiting for A), `d` after A.
@@ -83,6 +85,10 @@ Without them the script warns, sets no `LEONIDA_PEEK`, and the `states:` line an
 session=?`. A `LEONIDA_PEEK` of your own still works for the log, but the digest reads only the two RVAs those
 variables name. `docs/linux_proton.md` (the same stages apply natively)
 section 2 has the healthy sequence with times and section 3 "which blank do you have".
+
+To pair scripted presses with state changes after a run, use `python -I tools/stage_timeline.py LOG` with the same
+two environment variables. For a saved log, `--game-state-rva` and `--session-state-rva` override them. If the log
+also records the loading-screen state, pass its hex RVA with `--load-state-rva` to see when the screen ended.
 
 ## One game at a time
 
