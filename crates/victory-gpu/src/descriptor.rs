@@ -828,19 +828,27 @@ static FUNCTIONS: Table<24> = {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    /// Work to run while `make_read` makes the textures of a read slot (the
-    /// slot), outside the heaps' lock.
-    pub(crate) static WHILE_MAKING: std::sync::Mutex<Option<(u32, Work)>> = std::sync::Mutex::new(None);
-
     /// The work [`WHILE_MAKING`] runs.
     pub(crate) type Work = Box<dyn FnOnce() + Send>;
 
+    thread_local! {
+        /// Work to run while `make_read` makes the textures of a read slot
+        /// (the slot), outside the heaps' lock. The making thread's own:
+        /// tests run side by side, and a read slot's work must run in the
+        /// test that asked for it, not whichever test calls `make_read` next.
+        pub(crate) static WHILE_MAKING: std::cell::RefCell<Option<(u32, Work)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
     pub(crate) fn while_making(slots: &[u32]) {
-        let mut hook = WHILE_MAKING.lock().unwrap_or_else(|e| e.into_inner());
-        if hook.as_ref().is_some_and(|(slot, _)| slots.contains(slot))
-            && let Some((_, work)) = hook.take()
-        {
-            drop(hook);
+        let work = WHILE_MAKING.with(|hook| {
+            let mut hook = hook.borrow_mut();
+            hook.as_ref()
+                .is_some_and(|(slot, _)| slots.contains(slot))
+                .then(|| hook.take())
+                .flatten()
+        });
+        if let Some((_, work)) = work {
             work();
         }
     }
