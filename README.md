@@ -154,6 +154,7 @@ victory translate [paths...] [--validate] [--pipelines] [--list] [--jobs N]
 victory translate [paths...] --cache [--pipelines] [--jobs N]
 victory run <exe> [--execute] [--unimplemented trap|zero] [--strict]
             [--console series-x|series-s] [-- <title arguments>]
+victory gpu-info [--warp]
 victory config
 ```
 
@@ -162,6 +163,11 @@ default worker count.
 
 Logging: `VICTORY_LOG=victory_loader=trace,info` (a release build logs
 info and above).
+
+`victory gpu-info` reports the default Windows D3D12 adapter and its feature
+level, Shader Model (through 6.6), resource binding tier, wave capabilities
+and mesh shader support. Use `--warp` to query the software adapter.
+The VIctory runtime creates a device at feature level 12.0.
 
 ### Windows shader-test validator
 

@@ -36,6 +36,10 @@ mod hold;
 #[cfg(windows)]
 mod host;
 #[cfg(windows)]
+mod host_info;
+#[cfg(windows)]
+pub use host_info::gpu_info;
+#[cfg(windows)]
 mod indirect;
 pub mod list;
 #[cfg(windows)]

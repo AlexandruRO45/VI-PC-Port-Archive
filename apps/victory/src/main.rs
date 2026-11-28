@@ -121,6 +121,12 @@ enum Command {
         #[arg(last = true)]
         title_args: Vec<String>,
     },
+    /// Report the host D3D12 adapter and capabilities on Windows.
+    GpuInfo {
+        /// Query the WARP software adapter.
+        #[arg(long)]
+        warp: bool,
+    },
     /// Show the resolved configuration and check it.
     Config,
 }
@@ -203,6 +209,18 @@ fn main() -> Result<()> {
                 std::process::exit(code as i32);
             }
             Ok(())
+        }
+        Command::GpuInfo { warp } => {
+            #[cfg(windows)]
+            {
+                print!("{}", victory_gpu::gpu_info(warp)?);
+                Ok(())
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = warp;
+                anyhow::bail!("gpu-info requires Windows D3D12");
+            }
         }
         Command::Config => show_config(),
     }
