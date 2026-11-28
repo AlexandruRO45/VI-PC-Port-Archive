@@ -1,0 +1,412 @@
+{
+  "schema_version": 1,
+  "repo": "xcl-dev/xcl",
+  "generated_at": "2026-11-28T21:14:21Z",
+  "counts": {
+    "total_open_scanned": 406,
+    "gate_passing_candidates": 20,
+    "needing_tests": 16,
+    "ready_to_merge": 2
+  },
+  "items": [
+    {
+      "number": 350,
+      "title": "Recompiler: comparison samples use their supplied pixel gradients",
+      "url": "https://github.com/xcl-dev/xcl/pull/350",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "3d8246e1e756bf1d9bfedeedffc415bd7c246664",
+      "updated_at": "2026-11-28T13:55:03Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": true,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler, tests; NVIDIA/AMD]"
+    },
+    {
+      "number": 842,
+      "title": "Recompiler: f16 results round to nearest even in the default mode (#111)",
+      "url": "https://github.com/xcl-dev/xcl/pull/842",
+      "author": "joeypercia",
+      "base": "main",
+      "head_sha": "feaeb7b0b437abfddcb6612f9d4bd1c853ebfb6a",
+      "updated_at": "2026-11-28T14:31:46Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "KOLESNiii"
+      ],
+      "disagrees": true,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler, tests; AMD]"
+    },
+    {
+      "number": 2511,
+      "title": "D3D12.X: fix null UAV fallback and MSAA/typeless companion SRVs",
+      "url": "https://github.com/xcl-dev/xcl/pull/2511",
+      "author": "ChalanaGimhanaX",
+      "base": "main",
+      "head_sha": "ba93ea4418e3b8440fc563ad3b270e4f328cd166",
+      "updated_at": "2026-11-27T12:51:52Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12; NVIDIA/AMD]"
+    },
+    {
+      "number": 2634,
+      "title": "xcl run: report log write failures once",
+      "url": "https://github.com/xcl-dev/xcl/pull/2634",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "e897ce3032fa482c0f7bd903db0f17cf71e957dd",
+      "updated_at": "2026-11-26T08:14:06Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [docs-ci; any GPU]"
+    },
+    {
+      "number": 672,
+      "title": "Recompiler: v_ldexp_f16 keeps \u00b10 and \u00b1inf for any exponent (#658)",
+      "url": "https://github.com/xcl-dev/xcl/pull/672",
+      "author": "joeypercia",
+      "base": "main",
+      "head_sha": "32bcaef6fca398125b5abcacaeb3aadcc8418e08",
+      "updated_at": "2026-11-28T21:12:58Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler, tests; NVIDIA/AMD]"
+    },
+    {
+      "number": 2644,
+      "title": "Scripts: match smoke report headers on their own lines",
+      "url": "https://github.com/xcl-dev/xcl/pull/2644",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "61920f94b93ff6cdcf4a1620999a4b6c79757eb2",
+      "updated_at": "2026-11-26T05:05:57Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]"
+    },
+    {
+      "number": 2645,
+      "title": "Scripts: replace coverage baselines atomically",
+      "url": "https://github.com/xcl-dev/xcl/pull/2645",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "5310ccce9ff14d9e0faabb4b2af2b770c27b42ff",
+      "updated_at": "2026-11-26T05:05:58Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]"
+    },
+    {
+      "number": 2650,
+      "title": "Scripts: decode coverage sweeps as UTF-8",
+      "url": "https://github.com/xcl-dev/xcl/pull/2650",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "cfc5192219307be520587eedb65888e261b6a480",
+      "updated_at": "2026-11-26T05:09:12Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]"
+    },
+    {
+      "number": 2653,
+      "title": "Scripts: keep Unicode separators inside coverage JSON lines",
+      "url": "https://github.com/xcl-dev/xcl/pull/2653",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "fe5fe6c75a279dad918e3005c04e72a862eb92f7",
+      "updated_at": "2026-11-26T05:14:15Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]"
+    },
+    {
+      "number": 2667,
+      "title": "Report empty XCL smoke logs clearly",
+      "url": "https://github.com/xcl-dev/xcl/pull/2667",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "6bacea44095c7fb9f362178bb5e391f2128c0ea0",
+      "updated_at": "2026-11-26T05:44:01Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]"
+    },
+    {
+      "number": 2672,
+      "title": "Resolve relative smoke launcher path",
+      "url": "https://github.com/xcl-dev/xcl/pull/2672",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "da683503aab15e09aef38dc6183b8709e843b3ca",
+      "updated_at": "2026-11-26T05:48:43Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]"
+    },
+    {
+      "number": 2679,
+      "title": "Use an effective trace import exclusion example",
+      "url": "https://github.com/xcl-dev/xcl/pull/2679",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "5d994c1aad53e6997bd1f77256471f0b871b6db5",
+      "updated_at": "2026-11-26T05:58:17Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci; any GPU]"
+    },
+    {
+      "number": 2686,
+      "title": "Ignore rotated runtime reports",
+      "url": "https://github.com/xcl-dev/xcl/pull/2686",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "568d085d0aa08f83e961addf9e57e84ebe859a9b",
+      "updated_at": "2026-11-26T06:17:40Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [general; any GPU]"
+    },
+    {
+      "number": 2665,
+      "title": "Validate repeated BC7 dictionary widths",
+      "url": "https://github.com/xcl-dev/xcl/pull/2665",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "d3d959a18c97d88fa9446fb49102daf79544059e",
+      "updated_at": "2026-11-26T07:01:52Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]"
+    },
+    {
+      "number": 2668,
+      "title": "Find complete shader layout pointer pair",
+      "url": "https://github.com/xcl-dev/xcl/pull/2668",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "e9f200797c1484e03586c1dc01181a18585c2cb5",
+      "updated_at": "2026-11-26T07:02:00Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]"
+    },
+    {
+      "number": 2684,
+      "title": "Resolve relative game path in smoke runs",
+      "url": "https://github.com/xcl-dev/xcl/pull/2684",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "a9d11d6c6f85367c10c77e3b5275987405b50904",
+      "updated_at": "2026-11-27T05:26:35Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]"
+    }
+  ],
+  "ready_to_merge": [
+    {
+      "number": 253,
+      "title": "xcl run: thread dumps unwind a copy of each stopped thread's stack",
+      "url": "https://github.com/xcl-dev/xcl/pull/253",
+      "head_sha": "f67e35aeb09291534ff47a627e42c1f6a91c67b3",
+      "checked_by": [
+        "KOLESNiii",
+        "throny"
+      ]
+    },
+    {
+      "number": 2530,
+      "title": "DirectStorage: reuse small sequential file input buffers",
+      "url": "https://github.com/xcl-dev/xcl/pull/2530",
+      "head_sha": "73643dae7e179eb0dfc2c27d3503aff7e2351f34",
+      "checked_by": [
+        "thehollowedone",
+        "throny"
+      ]
+    }
+  ]
+}
