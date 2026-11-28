@@ -511,6 +511,21 @@ fn scalar_constant(operand: Operand) -> Option<u32> {
     }
 }
 
+/// The exact f32 bits of a known normal half, signed zero, or infinity.
+fn known_half_widen(half: u32) -> Option<u32> {
+    let sign = (half & 0x8000) << 16;
+    let exponent = (half >> 10) & 0x1F;
+    let fraction = half & 0x3FF;
+    let magnitude = match exponent {
+        0 if fraction == 0 => 0,
+        1..=30 => ((exponent + (127 - 15)) << 23) | (fraction << 13),
+        31 if fraction == 0 => 0x7F80_0000,
+        // Keep the host conversion for subnormals and NaNs.
+        _ => return None,
+    };
+    Some(sign | magnitude)
+}
+
 /// The dwords an `s_load_dword*` reads.
 fn smem_dwords(name: &str) -> Option<u32> {
     match name.strip_prefix("s_load_dword")? {
@@ -6823,6 +6838,10 @@ impl<'a> Lower<'a> {
                 None => self.f16_operand(inst, &op)?,
             },
         };
+        if let Some(bits) = self.s.m.int_value(x) {
+            let shift = 16 * u32::from(high);
+            return Ok(self.s.m.i32((bits as u32 >> shift) & 0xFFFF));
+        }
         let c = self.cur;
         let x = if high {
             let k16 = self.s.m.i32(16);
@@ -6840,10 +6859,11 @@ impl<'a> Lower<'a> {
             unreachable!()
         };
         let h = self.half_src(inst, k)?;
-        let f32t = self.s.t.f32;
-        let mut f = self
-            .s
-            .op(self.cur, "legacyF16ToF32", Attr::ReadNone, f32t, 131, &[h]);
+        let folded = self.s.m.int_value(h).and_then(|bits| known_half_widen(bits as u32));
+        let mut f = match folded {
+            Some(bits) => self.s.m.f32(bits),
+            None => self.s.op(self.cur, "legacyF16ToF32", Attr::ReadNone, self.s.t.f32, 131, &[h]),
+        };
         if v.abs >> k & 1 != 0 {
             f = self.unary(6, f);
         }
@@ -10927,6 +10947,25 @@ mod tests {
     use crate::{io, ir, resource, structure};
 
     const S_ENDPGM: u32 = 0xBF81_0000;
+
+    #[test]
+    fn widening_known_half_words_matches_their_exact_values() {
+        for half in 0..=u16::MAX {
+            let exponent = i32::from((half >> 10) & 31);
+            let fraction = half & 1023;
+            let magnitude = match (exponent, fraction) {
+                (0, 0) => Some(0.0),
+                (31, 0) => Some(f64::INFINITY),
+                (0 | 31, _) => None,
+                (e, f) => Some((1024.0 + f64::from(f)) * 2f64.powi(e - 25)),
+            };
+            let expected = magnitude.map(|m| {
+                let value = if half & 0x8000 != 0 { -m } else { m };
+                (value as f32).to_bits()
+            });
+            assert_eq!(super::known_half_widen(u32::from(half)), expected, "{half:04x}");
+        }
+    }
 
     /// A program's constant table starts after its instructions, unless a
     /// load at a fixed offset reads below that.
