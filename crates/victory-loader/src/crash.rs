@@ -149,12 +149,12 @@ const FATAL: [i32; 6] = [
 /// a spin loop around them works with mwaitx as a yield.
 unsafe fn emulate_amd_only(info: *mut EXCEPTION_POINTERS) -> bool {
     // SAFETY: the system passes valid exception pointers. The three bytes read
-    // at `Rip` lie inside the faulting instruction's page: `head_fits` rejects
-    // a `Rip` whose head would cross into the next page, and because the CPU
-    // fetched the instruction from that page it is mapped in full. The `_` arm
-    // copies at most `room` bytes from that same page, and `clwb_loop`/
-    // `clwb_len` decode only that copy; `sse4a` decodes the same page-bounded
-    // copy rather than the raw pointer.
+    // at `Rip` lie inside the faulting instruction's page: the head check
+    // rejects a `Rip` whose head would cross into the next page, and because
+    // the CPU fetched the instruction from that page it is mapped in full.
+    // The `_` arm copies at most `room` bytes from that same page, and
+    // `clwb_loop`/`clwb_len` decode only that copy; `sse4a` decodes the same
+    // page-bounded copy rather than the raw pointer.
     unsafe {
         let record = &*(*info).ExceptionRecord;
         let context = &mut *(*info).ContextRecord;
@@ -572,7 +572,7 @@ pub(crate) fn unwind_into(context: CONTEXT, low: usize, high: usize, frames: &mu
     while frames.len() < MAX_FRAMES {
         // Stop where reading the stack would fault inside this handler.
         let rsp = context.Rsp as usize;
-        if rsp < low || rsp + 8 > high {
+        if !crate::crash_page::stack_read_fits(rsp, low, high) {
             break;
         }
         let mut image = 0;

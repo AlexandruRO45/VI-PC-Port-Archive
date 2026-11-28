@@ -46,9 +46,17 @@ pub(crate) fn sse4a_len(code: &[u8]) -> Option<usize> {
     }
 }
 
+/// Whether reading 8 bytes at `rsp` stays inside the stack `low..=high`.
+///
+/// The 8 bytes at `rsp` are inside `[low, high]` only when `rsp >= low` and
+/// `rsp + 8 <= high`, computed without wrapping for a non-canonical `rsp`.
+pub(crate) fn stack_read_fits(rsp: usize, low: usize, high: usize) -> bool {
+    rsp >= low && rsp.checked_add(8).is_some_and(|end| end <= high)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{head_fits, page_room, sse4a_len};
+    use super::{head_fits, page_room, sse4a_len, stack_read_fits};
 
     #[test]
     fn page_room_counts_to_the_page_end() {
@@ -114,5 +122,35 @@ mod tests {
     fn rejects_another_instruction() {
         assert_eq!(sse4a_len(&[0x66, 0x0f, 0x6f, 0xc1]), None);
         assert_eq!(sse4a_len(&[0x0f, 0x78, 0xc1, 0x01, 0x02]), None);
+    }
+
+    #[test]
+    fn accepts_rsp_at_low_with_room() {
+        assert!(stack_read_fits(0x1000, 0x1000, 0x2000));
+    }
+
+    #[test]
+    fn accepts_rsp_exactly_at_high_minus_8() {
+        assert!(stack_read_fits(0x1ff8, 0x1000, 0x2000));
+    }
+
+    #[test]
+    fn rejects_a_read_past_high() {
+        assert!(!stack_read_fits(0x1ff9, 0x1000, 0x2000));
+    }
+
+    #[test]
+    fn rejects_rsp_below_low() {
+        assert!(!stack_read_fits(0x0fff, 0x1000, 0x2000));
+    }
+
+    #[test]
+    fn rejects_rsp_whose_end_would_overflow() {
+        assert!(!stack_read_fits(usize::MAX, 0, usize::MAX));
+    }
+
+    #[test]
+    fn rejects_inverted_bounds() {
+        assert!(!stack_read_fits(0x1500, 0x2000, 0x1000));
     }
 }
