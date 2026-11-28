@@ -8919,28 +8919,52 @@ impl Batch {
         let many = spans.len() > FEW;
         if !many {
             let all = spans.len();
-            spans.retain(|(shadow, from, to)| !shadow.nothing_new(*from, *to - *from));
+            {
+                let j = crate::watch::read_journal();
+                spans.retain(|(shadow, from, to)| !shadow.nothing_new_in(&j, *from, *to - *from));
+            }
             FLUSHES[2].fetch_add((all - spans.len()) as u64, Ordering::Relaxed);
         }
-        let ahead = spans.len() > 1;
+        let ahead = !crate::watch::kept() && spans.len() > 1;
         if ahead {
             let ranges: Vec<(usize, usize)> = spans.iter().filter(|r| r.0.asked_ahead()).map(|r| (r.1, r.2)).collect();
             crate::watch::ask_ahead(&ranges);
         }
         FLUSHES[3].fetch_add(spans.len() as u64, Ordering::Relaxed);
-        crate::shadow::wide_each(spans.len() + due.len(), move |i| {
-            // The textures first: they are the longer pieces.
-            let Some(i) = i.checked_sub(due.len()) else {
-                due[i].refresh();
-                return;
-            };
-            let (shadow, from, to) = &spans[i];
-            if many && shadow.nothing_new(*from, *to - *from) {
-                FLUSHES[2].fetch_add(1, Ordering::Relaxed);
-                return;
-            }
-            Self::update(shadow, *from, *to);
-        });
+        crate::shadow::wide_chunks(
+            due.len(),
+            move |i| due[i].refresh(),
+            spans.len(),
+            32,
+            move |start, end| {
+                let mut need = [0usize; 32];
+                let mut need_len = 0usize;
+                let mut skipped = 0u64;
+                if many {
+                    let j = crate::watch::read_journal();
+                    for (offset, (shadow, from, to)) in spans[start..end].iter().enumerate() {
+                        if shadow.nothing_new_in(&j, *from, *to - *from) {
+                            skipped += 1;
+                        } else {
+                            need[need_len] = start + offset;
+                            need_len += 1;
+                        }
+                    }
+                } else {
+                    for idx in start..end {
+                        need[need_len] = idx;
+                        need_len += 1;
+                    }
+                }
+                if skipped > 0 {
+                    FLUSHES[2].fetch_add(skipped, Ordering::Relaxed);
+                }
+                for &idx in &need[..need_len] {
+                    let (shadow, from, to) = &spans[idx];
+                    Self::update(shadow, *from, *to);
+                }
+            },
+        );
         if ahead {
             crate::watch::ask_ahead_done();
         }
@@ -9062,13 +9086,16 @@ impl Batch {
         if light && self.refreshes.len() <= FEW {
             let started = std::time::Instant::now();
             let all = self.refreshes.len();
-            self.refreshes.retain(|(shadow, from, to)| !shadow.nothing_new(*from, *to - *from));
+            {
+                let j = crate::watch::read_journal();
+                self.refreshes.retain(|(shadow, from, to)| !shadow.nothing_new_in(&j, *from, *to - *from));
+            }
             PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
             FLUSHES[2].fetch_add((all - self.refreshes.len()) as u64, Ordering::Relaxed);
         }
         // One write-watch asking for the copies that lie close together,
         // not one per copy.
-        let ahead = self.refreshes.len() > 1;
+        let ahead = !crate::watch::kept() && self.refreshes.len() > 1;
         if ahead {
             let started = std::time::Instant::now();
             let ranges: Vec<(usize, usize)> = self
@@ -9088,16 +9115,42 @@ impl Batch {
             let before = PREPARING[0].load(Ordering::Relaxed);
             FLUSHES[3].fetch_add(self.refreshes.len() as u64, Ordering::Relaxed);
             if light {
-                // A number to a free thread, not a job to each copy.
                 let refreshes = std::mem::take(&mut self.refreshes);
-                crate::shadow::wide_each(refreshes.len(), move |i| {
-                    let (shadow, from, to) = &refreshes[i];
-                    if refreshes.len() > FEW && shadow.nothing_new(*from, *to - *from) {
-                        FLUSHES[2].fetch_add(1, Ordering::Relaxed);
-                        return;
-                    }
-                    Self::update(shadow, *from, *to);
-                });
+                let many = refreshes.len() > FEW;
+                crate::shadow::wide_chunks(
+                    0,
+                    |_| {},
+                    refreshes.len(),
+                    32,
+                    move |start, end| {
+                        let mut need = [0usize; 32];
+                        let mut need_len = 0usize;
+                        let mut skipped = 0u64;
+                        if many {
+                            let j = crate::watch::read_journal();
+                            for (offset, (shadow, from, to)) in refreshes[start..end].iter().enumerate() {
+                                if shadow.nothing_new_in(&j, *from, *to - *from) {
+                                    skipped += 1;
+                                } else {
+                                    need[need_len] = start + offset;
+                                    need_len += 1;
+                                }
+                            }
+                        } else {
+                            for idx in start..end {
+                                need[need_len] = idx;
+                                need_len += 1;
+                            }
+                        }
+                        if skipped > 0 {
+                            FLUSHES[2].fetch_add(skipped, Ordering::Relaxed);
+                        }
+                        for &idx in &need[..need_len] {
+                            let (shadow, from, to) = &refreshes[idx];
+                            Self::update(shadow, *from, *to);
+                        }
+                    },
+                );
             } else {
                 let jobs: Vec<Box<dyn FnOnce() + Send>> = self
                     .refreshes
