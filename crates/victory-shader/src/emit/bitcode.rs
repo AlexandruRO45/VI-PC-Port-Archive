@@ -523,13 +523,17 @@ impl Module {
     /// the module: "Flags must match usage").
     pub fn uses(&self) -> Uses {
         let plan = self.plan();
-        let wide = |t: Ty| self.types[t.0 as usize] == TypeDef::Int(64);
+        let int64 = self.type_ids.get(&TypeDef::Int(64)).copied().map(Ty);
         let mut u = Uses::default();
         for b in plan.layout.iter().map(|&b| &self.blocks[b]) {
             for &i in b.phis.iter().chain(&b.body).filter(|&&i| plan.live[i as usize]) {
                 let inst = &self.insts[i as usize];
-                u.int64 |= wide(inst.ty);
-                for_each_operand(&inst.op, |v| u.int64 |= wide(self.type_of(v)));
+                if let Some(int64) = int64
+                    && !u.int64
+                {
+                    u.int64 = inst.ty == int64;
+                    for_each_operand(&inst.op, |v| u.int64 = u.int64 || self.type_of(v) == int64);
+                }
                 let Op::Call(f, args) = &inst.op else { continue };
                 let name = self.funcs[*f as usize].name.as_str();
                 if name.starts_with("dx.op.createHandleFromHeap") {
@@ -1585,6 +1589,23 @@ mod tests {
         let (V::Global(u), V::Global(r)) = (unread, read) else { unreachable!() };
         assert_eq!((globals[u as usize], globals[r as usize], n), (u32::MAX, 0, 1));
         let _ = m.write();
+    }
+
+    #[test]
+    fn uses_int64_from_a_live_operand_with_a_narrow_result() {
+        let (mut m, b, sink) = module(1);
+        let entry = b[0];
+        m.terminate(entry, Term::Ret);
+        assert!(!m.uses().int64);
+
+        let wide = m.int(64);
+        let narrow = m.int(32);
+        let constant = m.int_const(wide, 0x1_0000_0001);
+        let truncated = m.cast(entry, Cast::Trunc, constant, narrow);
+        assert!(!m.uses().int64);
+
+        let _ = m.call(entry, sink, vec![truncated]);
+        assert!(m.uses().int64);
     }
 
     /// What the shader flags declare is what written instructions use: a
