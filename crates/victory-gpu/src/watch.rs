@@ -1,4 +1,4 @@
-//! Which title memory changed since a host copy took it (decision 0007,
+﻿//! Which title memory changed since a host copy took it (decision 0007,
 //! "Copies of title memory" and "Change tracking"). Each host copy of title
 //! memory (`crate::shadow`) and each texture's staging (`crate::texture`)
 //! tracks its memory ([`Tracked`]): the 64 KiB pages it has not taken since
@@ -38,7 +38,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use crate::dirty_ranges::DirtyRanges;
 
 static SNAPSHOT_GENERATION: AtomicU64 = AtomicU64::new(0);
 static SPANNED: [AtomicU64; 2] = [AtomicU64::new(u64::MAX), AtomicU64::new(0)];
