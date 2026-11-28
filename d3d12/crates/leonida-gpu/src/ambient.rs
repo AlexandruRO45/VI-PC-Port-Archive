@@ -270,6 +270,34 @@ fn reflect_most() -> f32 {
     set
 }
 
+/// The least diffuse light the estimate gives
+/// (`LEONIDA_AMBIENT_FLOOR=<level>`, with `LEONIDA_AMBIENT` a number; unset
+/// or 0: no floor), a warm fill shaded in creases as the constant stand-in
+/// is. The estimate follows the light the visible surfaces send out, which
+/// is direct light only: a room lit mostly by light that bounced (Jason's
+/// house, every interior away from its windows and lamps) gets almost none,
+/// walls and ceilings near black. `LEONIDA_AB=<s>,LEONIDA_AMBIENT_FLOOR`
+/// turns it on (the value asked, or 0.4) and off by turns.
+///
+/// From DoubleGhosty/cool_fox 98c3333 (`VICTORY_AMBIENT_FLOOR`, 0.4 in its
+/// launcher), GPL-3.0-or-later.
+fn floor() -> f32 {
+    static SET: OnceLock<f32> = OnceLock::new();
+    let set = *SET.get_or_init(|| {
+        let set = std::env::var("LEONIDA_AMBIENT_FLOOR").unwrap_or_default();
+        let v = set.trim().parse().ok().filter(|v: &f32| v.is_finite() && *v > 0.0).unwrap_or(0.0);
+        if v > 0.0 {
+            tracing::info!(floor = v, "the stand-in's estimate is held at least at a fill (LEONIDA_AMBIENT_FLOOR)");
+        }
+        v
+    });
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick("LEONIDA_AMBIENT_FLOOR") {
+        return if !on { 0.0 } else if set > 0.0 { set } else { 0.4 };
+    }
+    set
+}
+
 /// Strength and radius of the creases' shade.
 fn shade() -> [f32; 2] {
     static SET: OnceLock<[f32; 2]> = OnceLock::new();
@@ -288,9 +316,9 @@ fn shade() -> [f32; 2] {
 const SOURCE: &str = r#"
 #if defined(PLACE) || defined(GATHER) || defined(RAISE)
 #define RESOLVE_DEPTH
-#define RS "RootConstants(num32BitConstants=15, b0), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2), DescriptorTable(SRV(t0))"
+#define RS "RootConstants(num32BitConstants=16, b0), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2), DescriptorTable(SRV(t0))"
 #else
-#define RS "RootConstants(num32BitConstants=15, b0), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2)"
+#define RS "RootConstants(num32BitConstants=16, b0), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2)"
 #endif
 #define CX 64
 #define CY 36
@@ -301,7 +329,7 @@ cbuffer Set : register(b0) {
     float level; float constant; float strength; float radius;
     float near; float tan_y; uint width; uint height;
     float follow; float most; float air; float unused;
-    float jump; float fresh; float dt;
+    float jump; float fresh; float dt; float lowest;
 };
 // Cells: the light they send out (then, at CELLS, the slow mean), from
 // CELLS + 1 on where they are.
@@ -521,6 +549,9 @@ void raise(uint3 at : SV_DispatchThreadID) {
     found = all + 1.2 * float3(dot(sr.xyz, n), dot(sg.xyz, n), dot(sb.xyz, n)) / sum;
     found = clamp(found, 0.2 * all, 2.5 * all);
     found = lerp(found, cells[CELLS].rgb, 0.2) * level * open;
+    found = any((asuint(found) & 0x7f800000u) == 0x7f800000u) ? 0.0 : max(found, 0.0);
+    // At least the floor (`LEONIDA_AMBIENT_FLOOR`), shaded in creases as the rest.
+    found = max(found, float3(1.0, 0.98, 0.94) * lowest * open);
     float3 was = unpack(light[p]);
     // Magenta (green far below red and blue) is what the probes' memory held, not light.
     // Ported from cocainebunnylaboratories/cblvictoryvi 1bf62e1 (after Belobug/VIctory-Belobug-AMD 81ebb7bd, GPL-3.0).
@@ -673,7 +704,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     list.keep(&pass.points);
     let [strength, radius] = shade();
     let floats = [level, constant, strength, radius, 0.1, 0.45];
-    let mut words = [0u32; 15];
+    let mut words = [0u32; 16];
     for (to, v) in words.iter_mut().zip(floats) {
         *to = v.to_bits();
     }
@@ -687,6 +718,9 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     words[12] = settle.map_or(0.0, |s| s.jump).to_bits();
     words[13] = settle.map_or(0.0, |s| s.fresh).to_bits();
     words[14] = (frame_ms(role) / 1000.0).to_bits();
+    if role == Role::Resolve {
+        words[15] = floor().to_bits();
+    }
     let l = &list.list;
     // SAFETY: an open list with the heap of the views set; the title's
     // program has just used both views, so their textures are in the states
@@ -696,7 +730,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
         // The depth is bound only where it is read: a table nobody sets is
         // undefined on some drivers.
         l.SetComputeRootSignature(if views.depth.is_some() { &pass.resolve_root } else { &pass.root });
-        l.SetComputeRoot32BitConstants(0, 15, words.as_ptr().cast(), 0);
+        l.SetComputeRoot32BitConstants(0, 16, words.as_ptr().cast(), 0);
         l.SetComputeRootDescriptorTable(1, views.image);
         l.SetComputeRootUnorderedAccessView(2, pass.cells.GetGPUVirtualAddress());
         l.SetComputeRootUnorderedAccessView(3, pass.points.GetGPUVirtualAddress());
