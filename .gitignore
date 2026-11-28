@@ -75,3 +75,6 @@
 *.swp
 Thumbs.db
 .DS_Store
+
+# Standalone tools (see tools/README.md)
+/tools/*/target/

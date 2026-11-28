@@ -1,0 +1,18 @@
+[package]
+name = "vehtest"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "GPL-3.0-or-later"
+description = "Tests whether a vectored exception handler can read and change the upper halves of YMM registers (needed to emulate AVX2 in a handler)."
+
+[dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    "Win32_System_Memory",
+] }
+
+# Standalone: not a member of the repository's workspace.
+[workspace]

@@ -1,0 +1,21 @@
+[package]
+name = "gpuprobe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "GPL-3.0-or-later"
+description = "Reports which D3D12 adapters, feature levels, shader models and mesh-shader tiers this PC offers, and which D3D12/WARP DLLs get loaded."
+build = "build.rs"
+
+[dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_System_LibraryLoader",
+] }
+
+# Standalone: not a member of the repository's workspace.
+[workspace]

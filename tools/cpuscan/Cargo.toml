@@ -1,0 +1,17 @@
+[package]
+name = "cpuscan"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "GPL-3.0-or-later"
+description = "Counts which CPU extensions a PE image's code uses. Prints totals only."
+
+[dependencies]
+iced-x86 = { version = "1", default-features = false, features = ["std", "decoder", "instr_info"] }
+
+# Standalone: not a member of the repository's workspace, so the main build
+# (which uses --locked) is unaffected.
+[workspace]
+
+[profile.release]
+opt-level = 3
