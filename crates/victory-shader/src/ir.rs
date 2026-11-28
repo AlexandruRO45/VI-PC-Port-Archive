@@ -1346,7 +1346,8 @@ mod tests {
             ] {
                 let (order, index) = cfg_order(&blocks);
                 let rounds = if n == 8192 { 10 } else { 100 };
-                let measure = |run: fn(&[Block], &[usize], &[usize]) -> Option<(usize, usize)>| {
+                type Query = fn(&[Block], &[usize], &[usize]) -> Option<(usize, usize)>;
+                let measure = |run: Query| {
                     let start = Instant::now();
                     for _ in 0..rounds {
                         assert_eq!(black_box(run(black_box(&blocks), &order, &index)), None);
