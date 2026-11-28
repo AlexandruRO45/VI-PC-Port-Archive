@@ -17,6 +17,7 @@
 //! with an unbounded index keeps today's range.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::ShaderError;
 use crate::gfx10::{Fields, Operand};
@@ -90,23 +91,7 @@ fn relative(inst: &Inst) -> bool {
 /// The largest M0 each relative move can see, by instruction offset
 /// (`u32::MAX`: unbounded).
 fn relative_bounds(p: &Program, st: &Structured) -> HashMap<usize, u32> {
-    let mut r = Ranges {
-        p,
-        st,
-        defs: HashMap::new(),
-        memo: HashMap::new(),
-        busy: HashSet::new(),
-    };
-    for (b, block) in p.blocks.iter().enumerate() {
-        for (i, phi) in block.phis.iter().enumerate() {
-            r.defs.insert(phi.value, Def::Phi(b, i));
-        }
-        for (i, inst) in block.insts.iter().enumerate() {
-            for w in &inst.writes {
-                r.defs.insert(w.1, Def::Inst(b, i));
-            }
-        }
-    }
+    let mut r = Ranges::new(p, st);
     // Copies of a block (irreducible loops) share offsets: the largest wins.
     let mut out: HashMap<usize, u32> = HashMap::new();
     for inst in p
@@ -128,16 +113,43 @@ enum Def {
     Inst(usize, usize),
 }
 
+/// Comparisons decided by the immutable lane facts on one incoming edge.
+/// Shared because evaluating a comparison may recursively query another edge.
+type EdgeComparisons = Rc<[(Value, bool)]>;
+
 struct Ranges<'a> {
     p: &'a Program,
     st: &'a Structured,
     defs: HashMap<Value, Def>,
     memo: HashMap<Value, u32>,
+    edges: HashMap<(usize, usize), EdgeComparisons>,
     /// Values being bounded: met again, a cycle, unbounded.
     busy: HashSet<Value>,
 }
 
-impl Ranges<'_> {
+impl<'a> Ranges<'a> {
+    fn new(p: &'a Program, st: &'a Structured) -> Self {
+        let mut defs = HashMap::new();
+        for (b, block) in p.blocks.iter().enumerate() {
+            for (i, phi) in block.phis.iter().enumerate() {
+                defs.insert(phi.value, Def::Phi(b, i));
+            }
+            for (i, inst) in block.insts.iter().enumerate() {
+                for w in &inst.writes {
+                    defs.insert(w.1, Def::Inst(b, i));
+                }
+            }
+        }
+        Self {
+            p,
+            st,
+            defs,
+            memo: HashMap::new(),
+            edges: HashMap::new(),
+            busy: HashSet::new(),
+        }
+    }
+
     /// The largest unsigned value `v` takes in any lane that defines it.
     fn hi(&mut self, v: Value) -> u32 {
         if let Some(&h) = self.memo.get(&v) {
@@ -181,31 +193,48 @@ impl Ranges<'_> {
         h
     }
 
+    /// The comparisons proved by the lane facts on this edge. Every phi
+    /// using the edge shares these decisions; only the bounds of its own
+    /// operands still need evaluating. Preserve the original atom order.
+    fn edge_comparisons(&mut self, pred: usize, to: usize) -> EdgeComparisons {
+        let st = self.st;
+        self.edges
+            .entry((pred, to))
+            .or_insert_with(|| {
+                let mut facts = vec![(st.reach[pred], true)];
+                if let LaneExit::Branch {
+                    when,
+                    taken,
+                    not_taken,
+                } = st.exits[pred]
+                    && taken != not_taken
+                {
+                    facts.push((when, taken == to));
+                }
+                let mut atoms: Vec<Atom> = facts
+                    .iter()
+                    .flat_map(|&(f, _)| st.bools.support(f))
+                    .collect();
+                atoms.dedup();
+                atoms
+                    .into_iter()
+                    .filter_map(|atom| {
+                        let (Atom::Lane(c) | Atom::Uniform(c)) = atom else {
+                            return None;
+                        };
+                        Some((c, st.bools.decides(&facts, atom)?))
+                    })
+                    .collect()
+            })
+            .clone()
+    }
+
     /// The largest value `a` has in lanes going from `pred` to `to`.
     fn edge_hi(&mut self, a: Value, pred: usize, to: usize) -> u32 {
-        let mut facts = vec![(self.st.reach[pred], true)];
-        if let LaneExit::Branch {
-            when,
-            taken,
-            not_taken,
-        } = self.st.exits[pred]
-            && taken != not_taken
-        {
-            facts.push((when, taken == to));
-        }
-        let mut atoms: Vec<Atom> = facts
-            .iter()
-            .flat_map(|&(f, _)| self.st.bools.support(f))
-            .collect();
-        atoms.dedup();
+        let comparisons = self.edge_comparisons(pred, to);
         let mut best = u32::MAX;
-        for atom in atoms {
-            let (Atom::Lane(c) | Atom::Uniform(c)) = atom else {
-                continue;
-            };
-            if let Some(holds) = self.st.bools.decides(&facts, atom)
-                && let Some(h) = self.compare_bound(c, a, holds)
-            {
+        for &(c, holds) in comparisons.iter() {
+            if let Some(h) = self.compare_bound(c, a, holds) {
                 best = best.min(h);
             }
         }
@@ -353,6 +382,65 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn edge_comparisons_are_shared_without_mixing_branch_directions() {
+        // A real decoded loop with a comparison and two branch directions.
+        let words = [
+            vop1(0x01, 7, 128),
+            vop1(0x02, 0, V + 7),
+            M0_S0,
+            vop1(0x42, 2, V),
+            vop2(0x25, 7, 129, 7),
+            0x7C00_0000 | 0xC4 << 17 | 7 << 9 | 132,
+            0xBF87_FFFA,
+            S_ENDPGM,
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let p = ir::build_bounded(&code, false, 16, &HashMap::from([(12, 3)])).unwrap();
+        let st = structure::structure(&p).unwrap();
+        let mut r = Ranges::new(&p, &st);
+        let mut branches = 0;
+        for (pred, exit) in st.exits.iter().enumerate() {
+            let LaneExit::Branch {
+                when,
+                taken,
+                not_taken,
+            } = *exit
+            else {
+                continue;
+            };
+            if taken == not_taken {
+                continue;
+            }
+            branches += 1;
+            let mut directions = Vec::new();
+            for to in [taken, not_taken] {
+                let facts = [(st.reach[pred], true), (when, to == taken)];
+                let mut atoms: Vec<_> = facts
+                    .iter()
+                    .flat_map(|&(f, _)| st.bools.support(f))
+                    .collect();
+                atoms.dedup();
+                let expected: Vec<_> = atoms
+                    .iter()
+                    .filter_map(|&atom| match atom {
+                        Atom::Lane(c) | Atom::Uniform(c) => {
+                            st.bools.decides(&facts, atom).map(|holds| (c, holds))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let first = r.edge_comparisons(pred, to);
+                assert_eq!(first.as_ref(), expected.as_slice());
+                assert!(Rc::ptr_eq(&first, &r.edge_comparisons(pred, to)));
+                directions.push(first);
+            }
+            assert!(!Rc::ptr_eq(&directions[0], &directions[1]));
+            assert_ne!(directions[0].as_ref(), directions[1].as_ref());
+        }
+        assert!(branches > 0);
     }
 
     #[test]
