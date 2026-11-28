@@ -48,41 +48,52 @@ Telegram: https://t.me/mandyport
 
 ## Project status
 
-**Early, and playable in the world on one of its two runtimes.** The Direct3D 12 runtime in
-[`d3d12/`](d3d12/README.md) loads a save into the open world on Windows, where you control the character with the
-HUD, the map and the pause menu working, at a low frame rate (12 to 13 frames a second on the maintainer's PC; the
-measurements are at the end of this section). The rest of this section up to there is about the other runtime, the
-recompiled one with the D3D12 → Vulkan layer (`runtime/`), which is not playable yet. With that one, on `main`, the
-game boots from your own copy on native Windows and on Linux
-through Proton: it shows the launch movie, the first-run pages and the landing prompt, which respond to a pad or
-the keyboard pad, then runs the story load to its end and enters the world phase. A first world frame has not been
-verified yet on any test machine. On native Windows a scripted pad alone (`LEONIDA_INPUT_SCRIPT`, no keyboard or
-controller) gets through every first-run page, including the legal-terms page whose Confirm waits for both boxes, to
-the loading screen of the story load ([the route](docs/first_run_ui.md#through-the-first-run-pages-with-the-scripted-pad)).
-[First-run UI on Windows](docs/first_run_ui.md) has the build and launch steps;
-[the Linux/Proton report](docs/linux_proton.md) has the timings and where it stops.
+**Early: playable in the open world on one of its two runtimes, at well under 30 frames a second.**
 
-**The Direct3D 12 runtime, [`d3d12/`](d3d12/README.md) (Windows, NVIDIA and AMD), is playable in the world.**
-It is a separate program (`leonida.exe`) that grew from VIctory; what follows are this project's own measurements,
-taken by the maintainer on 2026-11-27, not figures quoted from another project. They are of the working branch of
-that day (commit `37426fd9f`, which has a fix for waits on the graphics card that is not on `main` yet); `main`
-itself measured about 10 frames a second at the same place earlier that day (median frame about 102 ms):
+- **The Direct3D 12 runtime, [`d3d12/`](d3d12/README.md)** (Windows, NVIDIA and AMD) is the one to play. It is a
+  separate program, `leonida.exe`, that grew from VIctory. A save loads into the open world and you play from there:
+  the character walks and drives with a pad (Xbox or PlayStation, with matching button prompts) or with keyboard and
+  mouse, with sound, the HUD, the map, the weapon wheel and the pause menu. `scripts\play-d3d12.ps1` (or the
+  launcher, below) starts it.
+- **The recompiled runtime with the D3D12 → Vulkan layer, [`runtime/`](runtime/)** (`gta6rt`) is not playable yet.
+  It boots the game from your own copy on native Windows and on Linux through Proton: it shows the launch movie, the
+  first-run pages and the landing prompt, which respond to a pad or the keyboard pad, then runs the story load to its
+  end and enters the world phase. A first world frame has not been verified yet on any test machine. On native
+  Windows a scripted pad alone (`LEONIDA_INPUT_SCRIPT`, no keyboard or controller) gets through every first-run page,
+  including the legal-terms page whose Confirm waits for both boxes, to the loading screen of the story load
+  ([the route](docs/first_run_ui.md#through-the-first-run-pages-with-the-scripted-pad)).
+  [First-run UI on Windows](docs/first_run_ui.md) has the build and launch steps;
+  [the Linux/Proton report](docs/linux_proton.md) has the timings and where it stops.
+
+### The Direct3D 12 runtime, measured
+
+These are this project's own measurements, taken by the maintainer on 2026-11-28 at the save point of the test save
+(standing, four starts of the game, two minutes measured each), not figures quoted from another project:
 
 - PC: Ryzen 5 7600X (6 cores), GeForce RTX 4060 Ti 16 GB (driver 616.64), 32 GB of RAM, Windows 11.
-- Series X profile, 2560x1440 picture, the title's own upscaler at render scale 1, no generated frames.
-- A save loads into the open world and you play from there: the character walks and drives with a pad (Xbox or
-  PlayStation, with matching button prompts) or with keyboard and mouse, with sound, the HUD, the map, the weapon
-  wheel and the pause menu. **12 to 13 frames a second** standing at the save point (median frame 75 to 82 ms in three runs of about
-  three minutes, about 7,100 draws a frame); the game uses about 5.6 of the 6 cores and the card is about 95% busy.
-- Known to be wrong in the picture: a stair-stepped part of the screen near the camera gets no indirect light at
-  that save point; ray-traced light is stood in for (every ray is a miss, the structure builder is off); the
-  transmission-volumetrics programs are left out, which darkens water.
+- Series X profile, 2560x1440 rendered, the title's own upscaler at render scale 1: what `scripts\play-d3d12.ps1`
+  starts by default.
+- **12 to 14 frames a second rendered** (median frame 72 to 81 ms, 9,500 to 11,600 draws a frame). The graphics
+  card is the limit, at about 60 ms of work a frame; rendering 1920x1080 instead (`-Resolution 1080`) is about 15%
+  faster. A steady 30 rendered frames a second is the goal, and it is **not reached yet**. (On 2026-11-27 the same
+  place measured 12 to 13 frames a second, and `main` of that morning about 10.)
+- **With DLSS frame generation**, on by default on RTX 40 and 50 cards when NVIDIA's files are there
+  (`d3d12\Get-NVIDIA-DLSS.cmd`; `-NoFrameGen` turns it off): twice the frames are shown, held to 28 a second by
+  NVIDIA Reflex and paced evenly. The game still reacts at the rendered rate: generated frames make it look
+  smoother, not respond faster.
+- Rooms lit mostly by bounced light (Jason's house, most interiors away from windows and lamps) were nearly black
+  from 2026-11-27, because the stand-in for the title's indirect light never ran; it runs again since 2026-11-28
+  ([details](d3d12/docs/fork-ray-tracing.md)). How the rooms look with it is being checked in the game.
+- Known to be wrong in the picture: flashes, ghosting behind moving things, blocky patches and plants that flicker
+  are reported and being worked on; ray-traced light is stood in for (every ray is a miss, the structure builder is
+  off); the transmission-volumetrics programs are left out, which darkens water.
 - Not measured: how far the story plays, and how long a session lasts.
 
 | What | Status |
 |---|---|
-| Booting the game | ⚠️ Through the story load into the world phase, on native Windows and Linux/Proton; no world frame verified yet ([report](docs/linux_proton.md)) |
-| Story mode, anything playable | ❌ No |
+| Playing on the Direct3D 12 runtime (`d3d12/`) | ⚠️ In the open world with a save, 12 to 14 frames a second rendered on the PC above (see *The Direct3D 12 runtime, measured*) |
+| Booting the game on the recompiled runtime (`runtime/`) | ⚠️ Through the story load into the world phase, on native Windows and Linux/Proton; no world frame verified yet ([report](docs/linux_proton.md)) |
+| Anything playable on the recompiled runtime | ❌ No |
 | Finding and checking your copy (Xbox Series 1.0.2.1) | ✅ Works |
 | Shaders: carve, unpack native RDNA2 code, disassemble | ✅ All 26,503 |
 | Shaders: RDNA2 → SPIR-V translation | ✅ **26,503 / 26,503 translated**: 2,236 VS, 12,101 PS, 2,689 CS, 9,282 mesh, 195 geometry, with a per-shader metadata index for pipeline creation. The LLVM 23.1.5 Linux rerun at `c432cdc` and the LLVM 23.1.3 Windows rerun at `43d0015` both translated all 26,503 ([Linux](https://github.com/ItsNotRexed/Leonida/issues/644#issuecomment-7072972586), [Windows](https://github.com/ItsNotRexed/Leonida/issues/644#issuecomment-7074299915)). Translation and SPIR-V validation are separate steps; validation results are listed below. ⚠️ 23,841 are wave64: exact on 64-wide subgroups (AMD). On 32-wide subgroups (NVIDIA, Intel), compute and mesh shaders are exact with wave64 emulation (`--wave64-emulate`, on by default there); cross-half wave ops in vertex, pixel and geometry shaders are still approximate |
@@ -345,7 +356,9 @@ read and the licence limits on it.
 
 The biggest open pieces:
 
-- **World start**: the story load finishes, but no world frame has been verified yet;
+- **Frame rate of the Direct3D 12 runtime**: 12 to 14 rendered frames a second at Series X 1440p on an RTX 4060 Ti,
+  where the goal is a steady 30; the graphics card is the limit ([`d3d12/`](d3d12/README.md)).
+- **World start on the recompiled runtime**: the story load finishes, but no world frame has been verified yet;
   [Where it stops](docs/linux_proton.md#where-it-stops) lists what stops it.
 - **Shader translator on hardware**: compute, mesh and geometry now translate (see the translator contract in
   [docs/design.md](docs/design.md)); still open is wave64 cross-half code in VS/PS/GS on 32-wide subgroups. The
