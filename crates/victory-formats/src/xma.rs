@@ -339,17 +339,43 @@ fn imdct_half(input: &[f32], out: &mut [f32], scale: f32) {
         heap.split_at_mut(m)
     };
     let im = &mut im[..m];
-    // Pre-rotation, each point stored at its bit-reversed place, which is
-    // where the FFT's input permutation would move it.
-    let pre = rotations
-        .pre_re
-        .iter()
-        .zip(&rotations.pre_im)
-        .zip(&rotations.reversed);
-    for (k, ((&c, &s), &to)) in pre.enumerate() {
+    let pre_rotate = |from: u16, c: f64, s: f64| {
+        let k = usize::from(from);
         let (a, b) = (input[2 * k] as f64, input[n - 1 - 2 * k] as f64);
-        re[to as usize] = a * c - b * s;
-        im[to as usize] = a * s + b * c;
+        (a * c - b * s, a * s + b * c)
+    };
+    if m == 1 {
+        (re[0], im[0]) = pre_rotate(0, rotations.pre_re[0], rotations.pre_im[0]);
+    }
+    let outputs = re
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(im.as_chunks_mut::<2>().0);
+    let weights = rotations
+        .pre_re
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(rotations.pre_im.as_chunks::<2>().0);
+    // Each first-stage butterfly consumes one adjacent pair in FFT order.
+    for (((re, im), (cr, ci)), from) in outputs
+        .zip(weights)
+        .zip(rotations.reversed.as_chunks::<2>().0)
+    {
+        for j in 0..2 {
+            (re[j], im[j]) = pre_rotate(from[j], cr[j], ci[j]);
+        }
+        let (are, bre) = re.split_at_mut(1);
+        let (aim, bim) = im.split_at_mut(1);
+        butterfly_block(
+            are,
+            aim,
+            bre,
+            bim,
+            &rotations.twiddle_re[..1],
+            &rotations.twiddle_im[..1],
+        );
     }
     rotations.butterflies(re, im);
     let post = rotations.post_re.iter().zip(&rotations.post_im);
@@ -372,7 +398,7 @@ struct Rotations {
     pre_im: Vec<f64>,
     post_re: Vec<f64>,
     post_im: Vec<f64>,
-    /// Where the bit-reversal permutation puts each point.
+    /// The input pair for each point in FFT order. Bit reversal is its own inverse.
     reversed: Vec<u16>,
     /// The butterfly rotations of every stage, the stage of length `len`
     /// starting at `len / 2 - 1`.
@@ -383,12 +409,6 @@ struct Rotations {
 impl Rotations {
     fn new(n: usize) -> Rotations {
         let m = n / 2;
-        let (pre_re, pre_im) = (0..m)
-            .map(|k| {
-                let (s, c) = (-std::f64::consts::PI * k as f64 / n as f64).sin_cos();
-                (c, s)
-            })
-            .unzip();
         let (post_re, post_im) = (0..m)
             .map(|k| {
                 let (s, c) =
@@ -410,6 +430,13 @@ impl Rotations {
                 reversed.swap(i, j);
             }
         }
+        let (pre_re, pre_im) = reversed
+            .iter()
+            .map(|&k| {
+                let (s, c) = (-std::f64::consts::PI * k as f64 / n as f64).sin_cos();
+                (c, s)
+            })
+            .unzip();
         let mut twiddle_re = Vec::with_capacity(m.saturating_sub(1));
         let mut twiddle_im = Vec::with_capacity(m.saturating_sub(1));
         let mut len = 2;
@@ -438,7 +465,7 @@ impl Rotations {
     /// (`exp(-2πi nk/N)`) on points already in bit-reversed order.
     fn butterflies(&self, re: &mut [f64], im: &mut [f64]) {
         let m = re.len().min(im.len());
-        let mut len = 2;
+        let mut len = 4;
         while len <= m {
             let half = len / 2;
             let wr = &self.twiddle_re[half - 1..][..half];
