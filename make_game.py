@@ -1151,7 +1151,7 @@ def ensure_submodule() -> None:
     core = os.path.join(ROOT, "third_party", "rpf9-explorer", "Core")
     if submodule_ready():
         return
-    clone = "git clone --recursive https://github.com/ubiquitarianism/leonida"
+    clone = "git clone --recursive https://github.com/ProjectLeonida/mandy"
     git = shutil.which("git")
     if not git:
         fail("third_party/rpf9-explorer is missing (a \"Download ZIP\" from GitHub leaves it out). Install Git "
@@ -1323,7 +1323,7 @@ def read_translation_index(index: str) -> dict:
     with open(index, encoding="utf-8-sig") as f:
         shaders = json.load(f)
     if not isinstance(shaders, dict):
-        raise ValueError("expected a JSON object keyed by shader name")
+        raise ValueError("must contain a JSON object keyed by shader name")
     return shaders
 
 
@@ -2976,8 +2976,6 @@ def require_translated_shaders(work: str) -> str:
     except (OSError, ValueError) as e:
         fail(f"The translated shader index {index} is unreadable ({getattr(e, 'strerror', None) or e}): "
              "run the shaders stage again.")
-    if not isinstance(translated, dict):
-        fail(f"The translated shader index {index} must contain a JSON object. Run the shaders stage again.")
     if not translated:
         # A build from before the shaders stage refused an empty merge can carry this marker.
         fail(f"The translated shader index {index} is empty, so there is nothing to check. Run the shaders stage again.")
