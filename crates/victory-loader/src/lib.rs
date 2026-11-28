@@ -24,6 +24,10 @@
 #[cfg(windows)]
 mod console_insn;
 mod crash;
+// Portable page-bound helpers, unit-tested on every host; only the Windows
+// crash handler consults them.
+#[cfg(any(windows, test))]
+mod crash_page;
 pub mod prepare;
 pub mod resolve;
 #[cfg(all(windows, feature = "diagnostics"))]

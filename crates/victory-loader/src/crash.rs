@@ -148,12 +148,20 @@ const FATAL: [i32; 6] = [
 /// line at `rax`; `monitorx`/`mwaitx` (`0f 01 fa`/`fb`) are wait hints, so
 /// a spin loop around them works with mwaitx as a yield.
 unsafe fn emulate_amd_only(info: *mut EXCEPTION_POINTERS) -> bool {
-    // SAFETY: the system passes valid exception pointers; the faulting
-    // instruction's bytes are readable, as the CPU just fetched them.
+    // SAFETY: the system passes valid exception pointers. The three bytes read
+    // at `Rip` lie inside the faulting instruction's page: `head_fits` rejects
+    // a `Rip` whose head would cross into the next page, and because the CPU
+    // fetched the instruction from that page it is mapped in full. The `_` arm
+    // copies at most `room` bytes from that same page, and `clwb_loop`/
+    // `clwb_len` decode only that copy. (`sse4a` still reads the raw pointer;
+    // its page bound is finding crash.rs:327, tracked separately.)
     unsafe {
         let record = &*(*info).ExceptionRecord;
         let context = &mut *(*info).ContextRecord;
         if record.ExceptionCode != EXCEPTION_ILLEGAL_INSTRUCTION {
+            return false;
+        }
+        if !crate::crash_page::head_fits(context.Rip as usize) {
             return false;
         }
         let code = context.Rip as *const u8;
