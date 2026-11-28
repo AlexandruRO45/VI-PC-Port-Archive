@@ -175,6 +175,12 @@ $settings = @{
     LEONIDA_THIN = '1'; LEONIDA_JOIN_PARTS = '8'; LEONIDA_UPLOAD_AHEAD = '1'
     # Fog bounded by 1.5 times the light around; a NaN a shader writes is made 0 before blur and the upscaler spread it.
     LEONIDA_AMBIENT_AIR = '1.5'; LEONIDA_NAN_SCRUB = '1'
+    # Leonida: reflections no brighter than half the room's light (ambient.rs, after CS_UpdateHistory). Without rays
+    # every glossy texel holds the sky of its missed ray: eyes glowed white and wooden floors indoors had an oily white
+    # sheen with dark streaks. With 0.5 they are wood and eyes again, and outdoors the water and sky look the same
+    # (Jason's house, guard on and off by turns of 3 s in one run, rf2-rab1/rab2, 2026-11-28). It only ran since the
+    # guard follows the indirect dispatch the title uses for that program (draw.rs).
+    LEONIDA_REFLECT_MOST = '0.5'
     # Leonida: the samplers the tonemap's programs (PS_Composite*) carry in their code filter linearly where they
     # would point-sample. Without it the colour grading came out in bands (a 2000s camera look): the tonemap reads
     # its 33^3 identity grading tables at a log-encoded colour, and read unfiltered they hand back 33 steps over 14

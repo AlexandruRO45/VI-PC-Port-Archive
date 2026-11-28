@@ -4252,6 +4252,10 @@ impl State {
         if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
             && crate::ambient::on()
         {
+            if role == crate::ambient::Role::Reflect {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| tracing::info!("the reflections' history is dispatched directly"));
+            }
             let recorded = self.ambient(list, p, role);
             // Its passes set a compute root signature and pipeline of their own.
             self.cache.side_changed(true);
@@ -5863,6 +5867,23 @@ impl State {
         }
         if kind == DISPATCH {
             self.dispatched(p);
+            // The reflections' guard after an indirect dispatch too: the title runs the
+            // reflections' history (`CS_UpdateHistory`) so, and with the guard hooked on
+            // direct dispatches alone it never ran (no line of it in any log), whatever
+            // `LEONIDA_REFLECT_MOST` said: the sky every missed ray holds stayed on eyes
+            // and glossy floors. The other roles keep to their direct dispatches.
+            if let Some(role @ crate::ambient::Role::Reflect) = p.stages.first().and_then(|s| s.shader.ambient)
+                && crate::ambient::on()
+            {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| tracing::info!("the reflections' history is dispatched indirectly: the guard follows it there"));
+                let recorded = self.ambient(list, p, role);
+                self.cache.side_changed(true);
+                if recorded {
+                    self.host_pipeline = 0;
+                    self.host_roots[1] = 0;
+                }
+            }
         } else {
             self.drew(Some(p));
         }

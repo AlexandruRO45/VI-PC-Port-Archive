@@ -247,9 +247,13 @@ fn most() -> f32 {
 /// misses' sky and stale history are what made eyes and posters glow.
 ///
 /// Off unless asked for since the renderer changed (cool_fox's, with DLSS
-/// in place of the title's upscaler): it has not been shown to do what it
-/// is for there, and `CS_UpdateHistory` is not known to be only the
-/// reflections' program on that renderer. (It was first taken for the
+/// in place of the title's upscaler): it had not been shown to do what it
+/// is for there. It had not run there at all: the title dispatches
+/// `CS_UpdateHistory` indirectly, and the guard followed direct dispatches
+/// only (`draw.rs` follows both since 2026-11-28). Running, with 0.5, the
+/// oily white sheen of wooden floors indoors and the white glow of eyes are
+/// gone in Jason's house, and the water and sky outdoors look the same
+/// (on and off by turns in one run, rf2-rab1/rab2): the launcher sets 0.5. (It was first taken for the
 /// cause of the posterized picture of some runs: run n2 with it was
 /// posterized and run n3 without it was not. Runs n4 and p1, without it,
 /// were posterized too: that fault comes and goes by the run, whatever
