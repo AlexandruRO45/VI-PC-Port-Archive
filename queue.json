@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-28T23:29:04Z",
+  "generated_at": "2026-11-28T23:30:48Z",
   "counts": {
     "total_open_scanned": 404,
     "gate_passing_candidates": 83,
     "needing_tests": 63,
     "ready_to_merge": 11,
     "llm_cached": 63,
-    "llm_calls_this_run": 4
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -660,39 +660,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2042,
-      "title": "Recompiler: D16 image loads of 32-bit integer texels saturate to 16 bits",
-      "url": "https://github.com/xcl-dev/xcl/pull/2042",
-      "author": "upipibi",
-      "base": "main",
-      "head_sha": "9dd6a33c35e2f8f0c5955439e380bdb6018634d5",
-      "updated_at": "2026-11-27T23:36:35Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify D16 image_load of 32-bit UINT/SINT texels saturates (e.g. 70000 to 0xFFFF) and that UNORM/SNORM D16 loads and samples still round correctly on both the DXIL and recompiler paths.",
-      "red_flags": [
-        "D16 normalization uses a 64-bit divide, so every shader with a D16 load declares Int64 (SFI0 0x8000), which may fail on devices without int6",
-        "Stacked on unmerged #2027 and #2030; the 32-bit no-Int64 fix is on a separate branch and not in this PR",
-        "Diff is truncated; the test changes in recomp/tests.rs cannot be checked from the provided text"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2171,
       "title": "DXIL: lower v_bfe_u32 and v_bfe_i32 to Ubfe and Ibfe",
       "url": "https://github.com/xcl-dev/xcl/pull/2171",
@@ -784,6 +751,39 @@
         "Adding SV_SampleIndex makes the PC PS run per sample, which changes output and may cost performance for affected shaders",
         "SV_RenderTargetArrayIndex bits are left at 0 with no fallback, which is a known gap",
         "The DXC compile check is skipped when dxc is absent, so ps_6_6 validation may not run in CI"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2042,
+      "title": "Recompiler: D16 image loads of 32-bit integer texels saturate to 16 bits",
+      "url": "https://github.com/xcl-dev/xcl/pull/2042",
+      "author": "upipibi",
+      "base": "main",
+      "head_sha": "9dd6a33c35e2f8f0c5955439e380bdb6018634d5",
+      "updated_at": "2026-11-28T23:30:12Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify D16 image_load of 32-bit UINT/SINT texels saturates (e.g. 70000 to 0xFFFF) and that UNORM/SNORM D16 loads and samples still round correctly on both the DXIL and recompiler paths.",
+      "red_flags": [
+        "D16 normalization uses a 64-bit divide, so every shader with a D16 load declares Int64 (SFI0 0x8000), which may fail on devices without int6",
+        "Stacked on unmerged #2027 and #2030; the 32-bit no-Int64 fix is on a separate branch and not in this PR",
+        "Diff is truncated; the test changes in recomp/tests.rs cannot be checked from the provided text"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
