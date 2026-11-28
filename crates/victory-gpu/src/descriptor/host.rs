@@ -373,7 +373,7 @@ impl HostHeap {
 
     /// Gives back a pair [`HostHeap::pair`] returned.
     pub(crate) fn free_pair(&self, index: u32) {
-        if index >= self.count + self.dynamic {
+        if index >= self.dynamic_end() {
             self.pairs.lock().unwrap_or_else(|e| e.into_inner()).1.push(index);
         } else {
             self.release(index, 2);
@@ -594,6 +594,13 @@ impl HostHeap {
     /// The slots the view addresses have an entry for: the title's and the
     /// dynamic ones.
     fn address_slots(&self) -> u32 {
+        self.dynamic_end()
+    }
+
+    /// The first slot past the dynamic ones: where view pairs live when the
+    /// host heap has room for them ([`Self::pair`]), and its end where it
+    /// caps the heap below `HEAP_VIEWS` (`HostHeap::new`).
+    pub(crate) fn dynamic_end(&self) -> u32 {
         self.count + self.dynamic
     }
 
@@ -2219,11 +2226,20 @@ mod tests {
         let Some(heap) = HostHeap::new(false, 4) else {
             return; // no host GPU
         };
-        // Every index a translated shader can reach exists (clamped below
-        // `HEAP_VIEWS`, `HEAP_SAMPLERS`).
+        // Every index a translated shader can reach exists in a heap the
+        // host gives `HEAP_VIEWS` slots (clamped below it, `HEAP_SAMPLERS`
+        // for samplers). A host that caps its shader-visible heaps below
+        // `HEAP_VIEWS` (NVIDIA takes at most 1,000,000 descriptors) makes
+        // the smaller heap instead: the title's slots and the dynamic ones,
+        // past which an index faults, as before the clamp (`HostHeap::new`).
         // SAFETY: plain queries of live heaps.
         unsafe {
-            assert!(heap.heap.GetDesc().NumDescriptors >= victory_shader::emit::HEAP_VIEWS);
+            let end = heap.dynamic_end();
+            let views = heap.heap.GetDesc().NumDescriptors;
+            assert!(views >= end, "the title's and dynamic slots exist");
+            if heap.dynamic == DYNAMIC {
+                assert!(views >= victory_shader::emit::HEAP_VIEWS);
+            }
             let samplers = HostHeap::new(true, 128).unwrap();
             assert!(samplers.heap.GetDesc().NumDescriptors >= victory_shader::emit::HEAP_SAMPLERS);
         }
