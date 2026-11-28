@@ -170,6 +170,36 @@ namespace Foxhound
     // commit limit). While the game runs the test PC commits about 48 GB in all (31 GB of RAM, the rest
     // in its page file); past the limit allocations fail and the title stops ("Failed to allocate ...").
     // A page file whose size Windows manages grows as needed: no warning then.
+    // Windows 10's own Direct3D 12 refuses the root signatures every translated shader uses (descriptor
+    // heaps indexed directly); victory.exe then loads Microsoft's newer runtime (the D3D12 Agility SDK)
+    // from a D3D12 folder beside it (appsictory\srcgility.rs). `victory get-d3d12` fetches it.
+    static class D3d12Check
+    {
+        static bool Windows10()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
+                {
+                    int build;
+                    return k != null && int.TryParse(Convert.ToString(k.GetValue("CurrentBuildNumber", "")), out build) && build < 22000;
+                }
+            }
+            catch (Exception) { return false; }
+        }
+
+        // True on Windows 10 while D3D12\D3D12Core.dll is not beside victory.exe.
+        public static bool Missing(string here)
+        {
+            return Windows10() && !File.Exists(Path.Combine(Path.Combine(here, "D3D12"), "D3D12Core.dll"));
+        }
+
+        public const string Question =
+            "This is Windows 10. Its own Direct3D 12 refuses the root signatures the game's translated shaders need, and the game would stop at the start.\n\n" +
+            "Microsoft's newer runtime (the D3D12 Agility SDK, D3D12Core.dll) takes them. Download it now from nuget.org (about 20 MB, once)?\n\n" +
+            "It goes into the D3D12 folder beside victory.exe and is kept only when Microsoft signed it. It is Microsoft's, under Microsoft's licence (saved beside it).";
+    }
+
     static class MemoryCheck
     {
         [StructLayout(LayoutKind.Sequential)]
@@ -1290,6 +1320,12 @@ namespace Foxhound
             if (exe.Length == 0 || !File.Exists(exe)) { PickGame(); exe = store.Get("game_exe", ""); if (exe.Length == 0 || !File.Exists(exe)) return; }
             string memory = MemoryCheck.Warning();
             if (memory != null && MessageBox.Show(this, memory, "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            bool fetchD3d12 = D3d12Check.Missing(here);
+            if (fetchD3d12 && MessageBox.Show(this, D3d12Check.Question, "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            {
+                status.Text = "On Windows 10 the game needs Microsoft's Direct3D 12 runtime beside victory.exe.";
+                return;
+            }
             Dictionary<string, string> env = Settings.Environment_(store, card);
             env["VICTORY_GAME_DIR"] = Path.GetDirectoryName(exe);
             string console = Settings.SeriesS(store) ? "series-s" : "series-x";
@@ -1299,7 +1335,7 @@ namespace Foxhound
             loading.Cancelled += delegate { cancelled = true; EndProcess(tool); EndProcess(game); };
             loading.Show();
             Hide();
-            Thread t = new Thread(delegate() { Prepare(exe, console, env); });
+            Thread t = new Thread(delegate() { Prepare(exe, console, env, fetchD3d12); });
             t.IsBackground = true;
             t.Start();
         }
@@ -1316,11 +1352,18 @@ namespace Foxhound
         }
 
         // (Worker thread.) Shaders, pipelines, then the title.
-        void Prepare(string exe, string console, Dictionary<string, string> env)
+        void Prepare(string exe, string console, Dictionary<string, string> env, bool fetchD3d12)
         {
             try
             {
                 Directory.CreateDirectory(Store.LogDir);
+                if (fetchD3d12)
+                {
+                    Stage("Fetching Microsoft's Direct3D 12 runtime", "Windows 10 needs it: about 20 MB from nuget.org, once.", -1, 0);
+                    int got = RunTool("get-d3d12", env, Path.Combine(Store.LogDir, "get-d3d12.log"), delegate(string line) { });
+                    if (cancelled) { Ui(delegate { BackToLauncher("Cancelled."); }); return; }
+                    if (got != 0 || D3d12Check.Missing(here)) { Ui(delegate { BackToLauncher("Microsoft's Direct3D 12 runtime could not be fetched (see get-d3d12.log under Logs)."); }); return; }
+                }
                 Dictionary<string, string> toolEnv = new Dictionary<string, string>(env, StringComparer.OrdinalIgnoreCase);
                 // The tools cannot ask the card as a run does: NVIDIA and Intel cards run waves of
                 // 32 lanes, AMD cards the console's 64.
