@@ -196,6 +196,12 @@
   "private.evidenceTitle": "Como o PortWatch sabe desta versão",
   "private.noCode": "Sem código público",
   "private.article": "Ler nosso relatório",
+  "team.kicker": "Progresso da equipe",
+  "team.barLabel": "Progresso de {name} rumo às metas",
+  "team.counts": "vale {n}%",
+  "team.goals": "Metas",
+  "team.later": "Depois dos 100%:",
+  "team.updated": "Atualizado em {date}",
 
   "news.kicker": "O que está acontecendo",
   "news.title": "Notícias",
