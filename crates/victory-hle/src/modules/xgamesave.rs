@@ -348,14 +348,17 @@ fn migrate(root: &Path, name: &str, old: &Path) -> Option<PathBuf> {
     let done = current_named(&dir, name).ok()?.is_some(); // a crash after the commit
     if !done {
         let display = std::fs::read_to_string(old.join(".display")).unwrap_or_default();
-        let mut blobs: Vec<(String, Vec<u8>)> = std::fs::read_dir(old)
-            .ok()?
-            .flatten()
-            .filter_map(|e| {
-                let blob = decode(e.file_name().to_str()?)?;
-                Some((blob, std::fs::read(e.path()).ok()?))
-            })
-            .collect();
+        // Do not publish a partial snapshot: a failed directory entry or blob
+        // read must leave the old container intact for a later retry.
+        let mut blobs = Vec::new();
+        for entry in std::fs::read_dir(old).ok()? {
+            let entry = entry.ok()?;
+            let file = entry.file_name();
+            let Some(blob) = file.to_str().and_then(decode) else {
+                continue; // metadata and unfinished writes are not blobs
+            };
+            blobs.push((blob, std::fs::read(entry.path()).ok()?));
+        }
         blobs.sort();
         let sources: Vec<_> = blobs
             .iter()
@@ -1223,6 +1226,70 @@ mod tests {
         );
         let v = current_named(&c.dir, "Player").unwrap().unwrap();
         assert_eq!((v.dir.file_name(), v.display.as_str()), (Some("v1".as_ref()), "Chapter 1"));
+    }
+
+    /// A failed read must not commit a subset which the next migration
+    /// mistakes for a complete snapshot and uses to delete the originals.
+    #[test]
+    fn migration_retries_an_unreadable_blob_without_losing_data() {
+        let saves = tempfile::tempdir().unwrap();
+        let root = saves.path();
+        let old = root.join("Player");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("Save%20Game%20Header"), b"header").unwrap();
+        std::fs::write(old.join(".display"), b"Chapter 1").unwrap();
+        let data = old.join("Save%20Game%20Data");
+        // Reading a directory as a blob fails on both Windows and Unix.
+        std::fs::create_dir(&data).unwrap();
+        let destination = container_dir(root, "Player");
+        for _ in 0..2 {
+            assert!(migrate(root, "Player", &old).is_none());
+            assert!(!destination.exists(), "an incomplete snapshot was published");
+            assert_eq!(std::fs::read(old.join("Save%20Game%20Header")).unwrap(), b"header");
+            assert!(data.is_dir());
+        }
+
+        std::fs::remove_dir(&data).unwrap();
+        std::fs::write(&data, b"data").unwrap();
+        assert_eq!(migrate(root, "Player", &old), Some(destination.clone()));
+        let version = current_named(&destination, "Player").unwrap().unwrap();
+        assert_eq!(version.display, "Chapter 1");
+        assert_eq!(version.blobs, ["Save Game Data", "Save Game Header"]);
+        assert_eq!(std::fs::read(version.blob(0)).unwrap(), b"data");
+        assert_eq!(std::fs::read(version.blob(1)).unwrap(), b"header");
+        assert!(!old.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn migration_retries_a_temporarily_locked_blob() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let saves = tempfile::tempdir().unwrap();
+        let root = saves.path();
+        let old = root.join("Player");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("header"), b"header").unwrap();
+        let data = old.join("data");
+        std::fs::write(&data, b"data").unwrap();
+        let locked = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&data)
+            .unwrap();
+        assert!(migrate(root, "Player", &old).is_none());
+        let destination = container_dir(root, "Player");
+        assert!(!destination.exists(), "an incomplete snapshot was published");
+        assert_eq!(std::fs::read(old.join("header")).unwrap(), b"header");
+
+        drop(locked);
+        assert_eq!(std::fs::read(&data).unwrap(), b"data");
+        assert_eq!(migrate(root, "Player", &old), Some(destination.clone()));
+        let version = current_named(&destination, "Player").unwrap().unwrap();
+        assert_eq!(version.blobs, ["data", "header"]);
+        assert_eq!(std::fs::read(version.blob(0)).unwrap(), b"data");
+        assert_eq!(std::fs::read(version.blob(1)).unwrap(), b"header");
+        assert!(!old.exists());
     }
 
     /// An empty configuration id names none. As a folder name it would be
