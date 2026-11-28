@@ -443,10 +443,32 @@ pub(crate) mod tests {
         let reset = check_present_result(DXGI_ERROR_DEVICE_RESET, &mut last_failure, 4);
         assert_eq!((reset, last_failure), (None, Some(DXGI_ERROR_DEVICE_RESET)));
 
-        let recovered = check_present_result(S_FALSE, &mut last_failure, 5);
+        let skipped = check_present_result(S_FALSE, &mut last_failure, 5);
+        assert_eq!((skipped, last_failure), (None, None));
+        let recovered = check_present_result(S_OK, &mut last_failure, 6);
         assert_eq!((recovered, last_failure), (Some(()), None));
-        let failed_again = check_present_result(E_FAIL, &mut last_failure, 6);
+        let failed_again = check_present_result(E_FAIL, &mut last_failure, 7);
         assert_eq!((failed_again, last_failure), (None, Some(E_FAIL)));
+    }
+
+    #[test]
+    fn occluded_windows_count_zero_presents_and_keep_the_gap() {
+        use windows::Win32::Foundation::{DXGI_STATUS_OCCLUDED, E_FAIL, S_OK};
+
+        let start = Instant::now();
+        let mut last_failure = None;
+        let mut timing = PresentTiming::default();
+        for (attempts, expected) in [
+            (&[(0, S_OK)][..], (1, None)),
+            (&[(1, DXGI_STATUS_OCCLUDED)][..], (0, None)),
+            (&[(2, E_FAIL), (3, S_OK)][..], (1, Some(3000.0))),
+        ] {
+            for &(seconds, status) in attempts {
+                let accepted = check_present_result(status, &mut last_failure, seconds).is_some();
+                timing.record(start + Duration::from_secs(seconds), accepted);
+            }
+            assert_eq!(timing.finish_window(), expected);
+        }
     }
 
     use super::*;
@@ -3022,7 +3044,7 @@ impl SwapChainRetry {
     }
 }
 
-/// Returns success only for a successful DXGI submission, and logs the
+/// Counts only an accepted DXGI present as successful and logs the
 /// first frame of each run of identical errors.
 fn check_present_result(
     result: HRESULT,
@@ -3031,7 +3053,7 @@ fn check_present_result(
 ) -> Option<()> {
     if result.is_ok() {
         *last_failure = None;
-        return Some(());
+        return (result == windows::Win32::Foundation::S_OK).then_some(());
     }
     if last_failure.replace(result) != Some(result) {
         tracing::warn!(frame, error = ?result, "DXGI swap-chain Present failed");
@@ -3051,12 +3073,43 @@ struct Presenter {
     compositor: Option<Compositor>,
 }
 
+#[derive(Default)]
+struct PresentTiming {
+    accepted: u32,
+    intervals: u32,
+    total: Duration,
+    last: Option<Instant>,
+}
+
+impl PresentTiming {
+    fn record(&mut self, now: Instant, accepted: bool) {
+        if !accepted {
+            return;
+        }
+        self.accepted += 1;
+        if let Some(previous) = self.last.replace(now) {
+            self.intervals += 1;
+            self.total += now.duration_since(previous);
+        }
+    }
+
+    /// Reset the counts for this window while retaining the last present.
+    fn finish_window(&mut self) -> (u32, Option<f64>) {
+        let accepted = std::mem::take(&mut self.accepted);
+        let intervals = std::mem::take(&mut self.intervals);
+        let total = std::mem::take(&mut self.total);
+        let ms = (intervals > 0).then(|| total.as_secs_f64() * 1000.0 / f64::from(intervals));
+        (accepted, ms)
+    }
+}
+
 /// The frame rate, shown in the window's caption every second and logged
 /// every few seconds.
 struct Meter {
     since: std::time::Instant,
     frames: u32,
     report_frames: u64,
+    presented: PresentTiming,
     drawn: u64,
     logged: std::time::Instant,
     /// The caption the window had, once read.
@@ -3070,28 +3123,33 @@ impl Meter {
             since: now,
             frames: 0,
             report_frames: 0,
+            presented: PresentTiming::default(),
             drawn: crate::draw::drawn(),
             logged: now,
             caption: None,
         }
     }
 
-    /// Counts a presented frame.
-    fn frame(&mut self, hwnd: HWND) {
+    /// Count each completed attempt for title statistics and each accepted
+    /// present for the on-screen rate.
+    fn frame(&mut self, hwnd: HWND, accepted: bool) {
         #[cfg(feature = "diagnostics")]
-        tracing::debug!(target: "victory_gpu::frame", token = crate::frame::current(), "present");
+        tracing::debug!(target: "victory_gpu::frame", token = crate::frame::current(), accepted, "present");
         self.frames += 1;
         self.report_frames += 1;
-        let elapsed = self.since.elapsed();
+        let now = Instant::now();
+        self.presented.record(now, accepted);
+        let elapsed = now.duration_since(self.since);
         if elapsed < std::time::Duration::from_secs(1) {
             return;
         }
         let drawn = crate::draw::drawn();
         let frames = f64::from(self.frames);
-        let fps = frames / elapsed.as_secs_f64();
+        let (presented, present_ms) = self.presented.finish_window();
+        let fps = f64::from(presented) / elapsed.as_secs_f64();
         let ms = elapsed.as_secs_f64() * 1000.0 / frames;
         let draws = (drawn - self.drawn) as f64 / frames;
-        (self.since, self.frames, self.drawn) = (std::time::Instant::now(), 0, drawn);
+        (self.since, self.frames, self.drawn) = (now, 0, drawn);
         // Of a frame, ms preparing submissions and ms waiting for the GPU.
         let [cpu, gpu] = [0, 1].map(|i| {
             SUBMISSION_US[i].swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames
@@ -3110,7 +3168,7 @@ impl Meter {
             let indirect = crate::list::take_indirect() as f64 / report_frames;
             let root_views = crate::draw::take_root_view_slots() as f64 / report_frames;
             tracing::info!(
-                "{fps:.1} fps, {ms:.1} ms/frame ({cpu:.1} preparing: copies {copy_ms:.1} ms \
+                presents = presented, present_ms, "{fps:.1} fps, {ms:.1} ms/frame ({cpu:.1} preparing: copies {copy_ms:.1} ms \
                  {copy_mb:.1} MB, textures {texture_ms:.1} ms {texture_mb:.1} MB; {gpu:.1} on the \
                  GPU; {back_ms:.1} copying back {back_mb:.1} MB), {draws:.0} draws/frame, \
                  dropped {dropped:.0} without a host pipeline ({making} being made) and \
@@ -3185,7 +3243,11 @@ impl Meter {
             self.caption = Some(buffer);
         }
         let Some(caption) = &self.caption else { return };
-        let text = format!(" | VIctory {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
+        let pace = present_ms.map_or_else(
+            || "present interval unavailable".to_owned(),
+            |ms| format!("{ms:.1} ms/present"),
+        );
+        let text = format!(" | VIctory {fps:.0} fps {pace} {draws:.0} draws/frame");
         let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,
@@ -3518,8 +3580,9 @@ impl Host {
             crate::memory::log_frame();
             #[cfg(feature = "diagnostics")]
             crate::watch::frame_done();
-            check_present_result(result, &mut p.last_present_failure, frame)?;
-            p.meter.frame(p.hwnd);
+            let accepted = check_present_result(result, &mut p.last_present_failure, frame);
+            p.meter.frame(p.hwnd, accepted.is_some());
+            accepted?;
             #[cfg(feature = "diagnostics")]
             return Some(probe.is_some_and(|b| crate::capture::black(&b)));
             #[cfg(not(feature = "diagnostics"))]
