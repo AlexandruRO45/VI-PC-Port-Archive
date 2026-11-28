@@ -2989,6 +2989,30 @@ fn f16_results_round_as_the_mode_says() {
     })]));
 }
 
+/// V_MUL_F16 narrows its exact product using MODE.FP_ROUND_16_64.
+#[test]
+fn f16_multiply_honors_round_mode() {
+    let inputs = half_pairs();
+    let cases: Vec<_> = (0..4)
+        .map(|mode| {
+            probe(
+                [0xBA80_0881, mode, vop2(0x35, 5, v(1), 2)],
+                inputs.clone(),
+                F16,
+                move |i| {
+                    let exact = h(i[0]) * h(i[1]);
+                    let truncated = to_f16(exact, mode != 0);
+                    let away =
+                        (mode == 1 && h(truncated) < exact) || (mode == 2 && h(truncated) > exact);
+                    let bits = truncated + u32::from(away);
+                    vec![i[3] & 0xFFFF_0000 | bits]
+                },
+            )
+        })
+        .collect();
+    assert_clean(check(&cases));
+}
+
 /// The check `victory-gpu` runs at device creation: the RX 6700 XT fuses
 /// the lowering's multiply-add, WARP does not.
 #[test]

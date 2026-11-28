@@ -2220,7 +2220,10 @@ impl<'a> Lower<'a> {
     // shortcut: rounding toward +-infinity, or a mode not known at this
     // point (paths that set it differently join), rounds to nearest even.
     fn narrow16(&mut self, f: V) -> V {
-        let rtz = self.mode16 == Some(3);
+        self.narrow16_with_rounding(f, self.mode16 == Some(3))
+    }
+
+    fn narrow16_with_rounding(&mut self, f: V, rtz: bool) -> V {
         let c = self.cur;
         let x = self.as_int(f);
         let k = |l: &mut Self, v: u32| l.s.m.i32(v);
@@ -2292,6 +2295,30 @@ impl<'a> Lower<'a> {
         let nan = self.s.m.bin(c, Bin::Or, payload, quiet);
         let r = self.s.m.select(c, is_nan, nan, r);
         self.s.m.bin(c, Bin::Or, r, sign)
+    }
+
+    /// Before narrowing a product of two halves, f32 holds the exact result.
+    fn narrow16_product(&mut self, f: V) -> V {
+        let Some(mode @ (1 | 2)) = self.mode16 else {
+            return self.narrow16(f);
+        };
+        let c = self.cur;
+        let truncated = self.narrow16_with_rounding(f, true);
+        let widened = self.s.op(
+            c,
+            "legacyF16ToF32",
+            Attr::ReadNone,
+            self.s.t.f32,
+            131,
+            &[truncated],
+        );
+        // If truncation landed on the wrong side, grow the half's magnitude
+        // by one encoding. The ordered comparison leaves NaNs as narrowed.
+        let direction = if mode == 1 { pred::OLT } else { pred::OGT };
+        let away = self.s.m.cmp(c, direction, widened, f);
+        let one = self.s.m.i32(1);
+        let adjacent = self.s.m.bin(c, Bin::Add, truncated, one);
+        self.s.m.select(c, away, adjacent, truncated)
     }
 
     /// Fused f16 multiply-add with one nearest-even rounding. The product
@@ -6987,7 +7014,11 @@ impl<'a> Lower<'a> {
             if v.clamp {
                 f = l.unary(7, f);
             }
-            let h = l.narrow16(f);
+            let h = if name == "v_mul_f16" {
+                l.narrow16_product(f)
+            } else {
+                l.narrow16(f)
+            };
             l.write_half(inst, h, guard)
         };
         if name == "v_cvt_f16_f32" {
