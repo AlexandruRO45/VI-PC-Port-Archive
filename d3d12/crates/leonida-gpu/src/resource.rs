@@ -318,7 +318,9 @@ pub(crate) fn target_format(format: u32) -> u32 {
 ///
 /// From VIctoryUnified (Keel62155, GPL-3.0; there `VICTORY_E5_TARGETS`, after the "willy"
 /// cool_fox build and Neptune-VE), whose notes measure an RTX 4060 8 GB at one place: 60.2 ->
-/// 51.2 ms a frame, no banding.
+/// 51.2 ms a frame, no banding. Here (RTX 4060 Ti 16 GB, Series X, 1440p, standing at the
+/// waterside save, four starts, 2026-11-28 series e5a) no gain: off 80.7 and 71.8 ms a frame
+/// (median), on 77.9 and 77.7, within what one start differs from the next. So it stays asked for.
 pub(crate) fn e5_stand_in() -> u32 {
     static STAND_IN: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *STAND_IN.get_or_init(|| {
