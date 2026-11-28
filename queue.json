@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-28T23:51:05Z",
+  "generated_at": "2026-11-28T23:51:40Z",
   "counts": {
     "total_open_scanned": 402,
     "gate_passing_candidates": 81,
@@ -300,6 +300,39 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2511,
+      "title": "D3D12.X: fix null UAV fallback and MSAA/typeless companion SRVs",
+      "url": "https://github.com/xcl-dev/xcl/pull/2511",
+      "author": "ChalanaGimhanaX",
+      "base": "main",
+      "head_sha": "ba93ea4418e3b8440fc563ad3b270e4f328cd166",
+      "updated_at": "2026-11-28T23:51:09Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify null UAV fallbacks for 1D/2D/3D array and MSAA image UAVs and MSAA/typeless companion SRVs create without debug-layer errors or device removal (0x887A0001) on both vendors' drivers.",
+      "red_flags": [
+        "Diff is truncated; the D3D12 debug-layer test body cannot be fully reviewed",
+        "concrete_srv_format is applied to all companion SRVs, remapping depth formats such as D24_UNORM_S8_UINT to typeless-X variants, which may no",
+        "Null UAV fallback now routes through null_uav_desc, changing the format from R32_FLOAT for some dimension paths and needs confirmation"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -839,37 +872,6 @@
       "red_flags": [
         "Test decide_check is an extern \"system\" callback that uses assert!; a panic there unwinds across FFI and aborts the test process instead of ",
         "Diff is truncated before the end of make_stub_info, so the stub's unwind codes and RUNTIME_FUNCTION end are not fully verifiable from the sh"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2511,
-      "title": "D3D12.X: fix null UAV fallback and MSAA/typeless companion SRVs",
-      "url": "https://github.com/xcl-dev/xcl/pull/2511",
-      "author": "ChalanaGimhanaX",
-      "base": "main",
-      "head_sha": "ba93ea4418e3b8440fc563ad3b270e4f328cd166",
-      "updated_at": "2026-11-28T23:26:24Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify null UAV fallbacks for 1D/2D/3D array and MSAA image UAVs and MSAA/typeless companion SRVs create without debug-layer errors or device removal (0x887A0001) on both vendors' drivers.",
-      "red_flags": [
-        "Diff is truncated; the D3D12 debug-layer test body cannot be fully reviewed",
-        "concrete_srv_format is applied to all companion SRVs, remapping depth formats such as D24_UNORM_S8_UINT to typeless-X variants, which may no",
-        "Null UAV fallback now routes through null_uav_desc, changing the format from R32_FLOAT for some dimension paths and needs confirmation"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
