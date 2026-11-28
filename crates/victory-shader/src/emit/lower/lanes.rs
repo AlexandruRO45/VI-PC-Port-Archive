@@ -1,9 +1,11 @@
-//! Lane masks of wave32 pixel and vertex programs on hosts that run 64
-//! lanes per wave (see `MaskData::Host`).
+//! Lane masks, first-lane reads and whole-wave reductions of wave32 pixel
+//! and vertex programs on hosts that run 64 lanes per wave (see
+//! `MaskData::Host`), and the DXIL wave operation a reduction lowers to.
 
-use super::{Lower, MaskData};
+use super::{Lower, MaskData, Why};
 use crate::emit::bitcode::{Attr, Bin, V, pred};
 use crate::emit::shader::flags;
+use crate::emit::wave::Op;
 
 impl Lower<'_> {
     /// For a wave32 program with host lanes (pixel and vertex), whether
@@ -74,5 +76,68 @@ impl Lower<'_> {
         let base = self.s.m.select(c, upper, k32, z);
         let lane = self.s.m.bin(c, Bin::Add, first, base);
         self.read_lane(x, lane)
+    }
+
+    /// The DXIL wave operation for a whole-wave section's `op` (a prefix
+    /// when `prefix` says whether it is inclusive) over the host's active
+    /// lanes' `arg`.
+    pub(super) fn wave_reduce(
+        &mut self,
+        op: Op,
+        prefix: Option<bool>,
+        arg: V,
+        float: bool,
+    ) -> Result<V, Why> {
+        let c = self.cur;
+        let (i32t, f32t) = (self.s.t.i32, self.s.t.f32);
+        let ty = if float { f32t } else { i32t };
+        let sfx = if float { "f32" } else { "i32" };
+        Ok(match (op, prefix) {
+            (Op::AddU | Op::AddF, Some(inclusive)) => {
+                let (k0, k1) = (self.s.m.i8(0), self.s.m.i8(1));
+                let r = self.s.op(
+                    c,
+                    &format!("wavePrefixOp.{sfx}"),
+                    Attr::NoUnwind,
+                    ty,
+                    121,
+                    &[arg, k0, k1],
+                );
+                if inclusive {
+                    self.s.m.bin(c, Bin::Add, r, arg)
+                } else {
+                    r
+                }
+            }
+            (_, Some(_)) => return Err("a wave prefix of an operation other than a sum"),
+            (Op::Or | Op::And | Op::Xor, None) => {
+                let k = self.s.m.i8(match op {
+                    Op::And => 0,
+                    Op::Or => 1,
+                    _ => 2,
+                });
+                self.s
+                    .op(c, "waveActiveBit.i32", Attr::NoUnwind, i32t, 120, &[arg, k])
+            }
+            (_, None) => {
+                let (code, unsigned) = match op {
+                    Op::AddU => (0, 1),
+                    Op::AddF => (0, 0),
+                    Op::MinU => (2, 1),
+                    Op::MaxU => (3, 1),
+                    Op::MinI | Op::MinF => (2, 0),
+                    _ => (3, 0),
+                };
+                let (k, u) = (self.s.m.i8(code), self.s.m.i8(unsigned));
+                self.s.op(
+                    c,
+                    &format!("waveActiveOp.{sfx}"),
+                    Attr::NoUnwind,
+                    ty,
+                    119,
+                    &[arg, k, u],
+                )
+            }
+        })
     }
 }
