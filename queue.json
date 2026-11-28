@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-28T23:28:07Z",
+  "generated_at": "2026-11-28T23:29:04Z",
   "counts": {
-    "total_open_scanned": 405,
-    "gate_passing_candidates": 82,
-    "needing_tests": 62,
+    "total_open_scanned": 404,
+    "gate_passing_candidates": 83,
+    "needing_tests": 63,
     "ready_to_merge": 11,
-    "llm_cached": 59,
-    "llm_calls_this_run": 20
+    "llm_cached": 63,
+    "llm_calls_this_run": 4
   },
   "items": [
     {
@@ -42,6 +42,37 @@
         "Changes rasterization coverage for every pipeline that requests conservative raster on unsupported GPUs; rendering output differs and needs ",
         "The GPU-dependent unit test skips without a GPU and only exercises the drop path on hardware lacking the tier",
         "Calls CheckFeatureSupport on every pipeline creation with no caching; the PR text is also truncated mid-sentence at the log description"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2349,
+      "title": "Recompiler: split native wave32 compute groups beyond [32, 1, 1]",
+      "url": "https://github.com/xcl-dev/xcl/pull/2349",
+      "author": "saintwolf",
+      "base": "main",
+      "head_sha": "ec6b695409e66eda2a2a9af1dcaee6bd944ac038",
+      "updated_at": "2026-11-28T23:26:27Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify bit-exact GPU output parity for split native wave32 compute dispatches across [8,4,1], [4,4,2], [8,8,1], and [128,1,1], including slabbed dispatch_split_by, and confirm dxil.dll validation passes for each split pi",
+      "red_flags": [
+        "Scope spans lanes, kernel, and split modules; single-wave 2D/3D path removes @xcl_wt and barriers, so race or ordering regressions are possi",
+        "Diff is truncated; the feature-recompute and heap-indexing loop changes cannot be fully reviewed",
+        "Guest barrier and shared-memory declines rely on has_xs gating; incorrect gating could silently miscompile multi-wave groups"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -448,36 +479,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1119,
-      "title": "PE loader: thread callbacks wait for a DLL to be initialised",
-      "url": "https://github.com/xcl-dev/xcl/pull/1119",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "df3676101e0a3f03f5ae35575bdbffc39c40d1ce",
-      "updated_at": "2026-11-28T15:17:08Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the xcl loader unit tests, including thread_callbacks_wait_for_a_dll_to_be_initialised. Confirm that a DLL-thread-event callback is not run before initialisation, and that the executable still receives callbacks.",
-      "red_flags": [
-        "Test shares a static CALLS counter that is never reset; ordering or parallel runs of other tests could affect the count",
-        "No test covers the real LoadLibrary race where a thread event overlaps a DLL being mapped",
-        "Test modules use base 0 and entry_rva 0, so DllMain gating is not exercised with a real entry point"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1350,
       "title": "Recompiler: a VS's layer and viewport index reach the rasteriser",
       "url": "https://github.com/xcl-dev/xcl/pull/1350",
@@ -729,7 +730,7 @@
       "author": "Decodere",
       "base": "main",
       "head_sha": "2e6e6ab8d6d8e453947020d777ca335630d85940",
-      "updated_at": "2026-11-28T23:26:18Z",
+      "updated_at": "2026-11-28T23:26:29Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -751,6 +752,66 @@
         "UAV count uses all ResClass::Uav bindings, which may include heap-indexed UAVs despite the comment saying they are excluded",
         "Metadata flag assertions are silently skipped when the DXC location is unavailable, so flag bits may go untested in CI",
         "DXIL op numbers (83..=86, 60, 61, 64, 81, 92) and flag bit positions are not verified against dxil.dll or DXC in the diff"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1351,
+      "title": "Recompiler: PS sample index and fixed-point position VGPRs get values",
+      "url": "https://github.com/xcl-dev/xcl/pull/1351",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "00e3c4a56a4dace9892180267e832cb57d62f505",
+      "updated_at": "2026-11-28T23:26:35Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run ps_ancillary_and_pos_fixed_vgprs with DXC present, then check a per-sample PS with SV_SampleIndex on an MSAA target: each sample should get its own index and POS_FIXED_PT should match the pixel coordinates.",
+      "red_flags": [
+        "Adding SV_SampleIndex makes the PC PS run per sample, which changes output and may cost performance for affected shaders",
+        "SV_RenderTargetArrayIndex bits are left at 0 with no fallback, which is a known gap",
+        "The DXC compile check is skipped when dxc is absent, so ps_6_6 validation may not run in CI"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 431,
+      "title": "TLS: installing an image leaves other threads' blocks to the loader",
+      "url": "https://github.com/xcl-dev/xcl/pull/431",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "940f7cb7341c80a4bf493163962d1c0c2a0ee506",
+      "updated_at": "2026-11-25T14:29:03Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run `cargo test -p xcl --lib` repeatedly with several test threads and confirm no 0xC0000005. Check that a thread started before install sees the image template in its TLS block, and that the carrier's template bytes mat",
+      "red_flags": [
+        "Diff ends mid-test (carrier_holds_the_template is cut off), so the test body and the install_while_threads_exit test are not fully reviewabl",
+        "install() calls from_raw_parts on the template pointer without a visible null check when template_len > 0.",
+        "Removed the 'threads initialized' log line and the fill_existing_threads path; new threads now depend on ntdll filling blocks from the carri"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -814,30 +875,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 431,
-      "title": "TLS: installing an image leaves other threads' blocks to the loader",
-      "url": "https://github.com/xcl-dev/xcl/pull/431",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "940f7cb7341c80a4bf493163962d1c0c2a0ee506",
-      "updated_at": "2026-11-25T14:29:03Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
-    },
-    {
       "number": 1217,
       "title": "PE loader: LoadLibrary waits for a game DLL another thread is loading",
       "url": "https://github.com/xcl-dev/xcl/pull/1217",
@@ -857,9 +894,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "From a second thread, LoadLibrary of a game DLL still mid-load should block until its DllMain finishes, then return its base, or NULL if DllMain returns FALSE. Confirm a re-entrant load on the loading thread returns imme",
+      "red_flags": [
+        "Test asserts non-return with a fixed 300ms timeout, which can be flaky on loaded CI machines",
+        "Re-entrant return on the loading thread is claimed in the summary but no test covers it",
+        "Failure path (DllMain returns FALSE, NULL to the waiter) is not exercised by the added test"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 1218,
