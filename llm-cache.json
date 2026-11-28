@@ -1,5 +1,20 @@
 {
-  "entries": {},
+  "entries": {
+    "2511:ba93ea4418e3b8440fc563ad3b270e4f328cd166": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated; the D3D12 debug-layer test body cannot be fully reviewed",
+        "concrete_srv_format is applied to all companion SRVs, remapping depth formats such as D24_UNORM_S8_UINT to typeless-X variants, which may no",
+        "Null UAV fallback now routes through null_uav_desc, changing the format from R32_FLOAT for some dimension paths and needs confirmation"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify null UAV fallbacks for 1D/2D/3D array and MSAA image UAVs and MSAA/typeless companion SRVs create without debug-layer errors or device removal (0x887A0001) on both vendors' drivers."
+    }
+  },
   "model": "claude-haiku-5-5",
   "schema_version": 1
 }

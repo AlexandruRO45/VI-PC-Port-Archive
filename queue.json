@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-28T23:19:30Z",
+  "generated_at": "2026-11-28T23:20:36Z",
   "counts": {
     "total_open_scanned": 404,
-    "gate_passing_candidates": 138,
-    "needing_tests": 64,
+    "gate_passing_candidates": 82,
+    "needing_tests": 62,
     "ready_to_merge": 11,
-    "llm_cached": 0,
-    "llm_calls_this_run": 2
+    "llm_cached": 1,
+    "llm_calls_this_run": 3
   },
   "items": [
     {
@@ -37,60 +37,6 @@
       ],
       "disagrees": true,
       "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [d3d12, docs-ci; AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
-    },
-    {
-      "number": 1356,
-      "title": "Recompiler: elide EXEC masking where all lanes are active and cache lane active bit",
-      "url": "https://github.com/xcl-dev/xcl/pull/1356",
-      "author": "XaviFortes",
-      "base": "main",
-      "head_sha": "621e6abad1075703fe74cce3961df439637917ee",
-      "updated_at": "2026-11-24T21:36:31Z",
-      "goal": true,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [recompiler, tests; AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
-    },
-    {
-      "number": 825,
-      "title": "D3D12.X: free buffer mirrors no draw used for 10 seconds",
-      "url": "https://github.com/xcl-dev/xcl/pull/825",
-      "author": "Cattn",
-      "base": "main",
-      "head_sha": "b12bf42d76951c08f35c4b34d11f3aa13a53504e",
-      "updated_at": "2026-11-25T10:38:43Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [d3d12; NVIDIA/AMD]",
       "red_flags": [],
       "triaged_by": "deterministic"
     },
@@ -717,9 +663,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12; NVIDIA/AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Verify null UAV fallbacks for 1D/2D/3D array and MSAA image UAVs and MSAA/typeless companion SRVs create without debug-layer errors or device removal (0x887A0001) on both vendors' drivers.",
+      "red_flags": [
+        "Diff is truncated; the D3D12 debug-layer test body cannot be fully reviewed",
+        "concrete_srv_format is applied to all companion SRVs, remapping depth formats such as D24_UNORM_S8_UINT to typeless-X variants, which may no",
+        "Null UAV fallback now routes through null_uav_desc, changing the format from R32_FLOAT for some dimension paths and needs confirmation"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 431,
