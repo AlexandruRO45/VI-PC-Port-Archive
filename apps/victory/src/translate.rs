@@ -338,11 +338,17 @@ pub fn warm(paths: Vec<PathBuf>, jobs: Option<usize>, pipelines: bool) -> Result
     let seen = Mutex::new(HashSet::new());
     // Containers already cached, translated now, refused now.
     let counts = [const { AtomicUsize::new(0) }; 3];
+    let mut walk_errors = 0;
     for root in &paths {
-        for entry in walkdir::WalkDir::new(root)
-            .into_iter()
-            .filter_map(Result::ok)
-        {
+        for entry in walkdir::WalkDir::new(root) {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    eprintln!("warm-up: {error}");
+                    walk_errors += 1;
+                    continue;
+                }
+            };
             if !entry.file_type().is_file() || entry.metadata().map_or(0, |m| m.len()) > MAX_FILE {
                 continue;
             }
@@ -427,6 +433,10 @@ pub fn warm(paths: Vec<PathBuf>, jobs: Option<usize>, pipelines: bool) -> Result
     if pipelines {
         crate::prebuild::run(&paths, threads)?;
     }
+    anyhow::ensure!(
+        walk_errors == 0,
+        "warm-up scan incomplete (traversal errors: {walk_errors})"
+    );
     Ok(())
 }
 
