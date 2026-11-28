@@ -122,6 +122,8 @@ pub fn decode(code: &[u8]) -> Option<(ConsoleOnly, usize)> {
                 && code[i + 3..i + 7] == [0x48, 0x83, 0xC0, 0x40]
                 && (code[i + 7] == 0x48 || code[i + 7] == 0x4C)
                 && code[i + 8] == 0x39
+                // the register form only: `cmp [rax], reg` is not this loop
+                && (code[i + 9] >> 6) == 3
                 && code[i + 10..i + 12] == [0x72, 0xF4]
             {
                 let rex_r = code[i + 7] == 0x4C;
@@ -229,5 +231,19 @@ mod tests {
         assert_eq!(decode(&[0x48, 0x8B, 0x01]), None);
         assert_eq!(decode(&[0x66, 0x0F, 0xAE, 0x74, 0x24]), None);
         assert_eq!(decode(&[0x0F]), None);
+    }
+
+    /// The loop's `cmp rax, <reg>` is the register form. A memory operand
+    /// (`cmp [rax], r10` is `4C 39 10`: ModRM mod 00) is a different loop, and
+    /// reading its ModRM reg field as the limit would zero an unrelated range.
+    #[test]
+    fn clzero_loop_requires_the_register_cmp_form() {
+        let memory_operand = [
+            0x0F, 0x01, 0xFC, // clzero
+            0x48, 0x83, 0xC0, 0x40, // add rax, 0x40
+            0x4C, 0x39, 0x10, // cmp [rax], r10
+            0x72, 0xF4, // jb -12
+        ];
+        assert_eq!(decode(&memory_operand), Some((ConsoleOnly::Clzero, 3)));
     }
 }

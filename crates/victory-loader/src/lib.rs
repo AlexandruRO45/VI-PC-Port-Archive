@@ -23,6 +23,12 @@
 
 #[cfg(windows)]
 mod console_insn;
+// The decoder is portable safe Rust; compiling it for tests off Windows runs its
+// synthetic-byte tests on the Linux host too (on Windows it is `console_insn::decode`).
+#[cfg(all(test, not(windows)))]
+#[path = "console_insn_decode.rs"]
+mod console_insn_decode;
+#[cfg(windows)]
 mod crash;
 // Portable page-bound, instruction and stack-walk helpers, unit-tested on
 // every host; only the Windows crash handler consults them.
