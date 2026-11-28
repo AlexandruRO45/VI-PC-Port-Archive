@@ -77,6 +77,12 @@ fn build() -> [u8; 32] {
             "VICTORY_BVH_FENCES",
             "VICTORY_BVH_BOUNDS",
             "VICTORY_THREAD_TICKET",
+            // Issue #1504: these four were missing from the cache key,
+            // so =0 was served the default translations from a warm cache.
+            "VICTORY_WATER_TILE_SLOTS",
+            "VICTORY_WAVE_LOOP_SKIPS",
+            "VICTORY_MEMORY_NEAR",
+            "VICTORY_LDS_START",
         ] {
             bytes.extend_from_slice(name.as_bytes());
             bytes.push(b'=');

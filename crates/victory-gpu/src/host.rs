@@ -798,6 +798,10 @@ fn private_bytes() -> u64 {
 /// draws nothing at seconds per frame.
 static ON_FAILURE: OnceLock<fn(&str) -> !> = OnceLock::new();
 
+/// State preludes skipped because the card had no room for a moment
+/// (out of memory): retried at the next frame.
+static PRELUDE_SKIPPED: std::sync::atomic::AtomicU64 = const { std::sync::atomic::AtomicU64::new(0) };
+
 /// Sets what a host GPU failure does (the runtime's crash report).
 pub fn on_failure(report: fn(&str) -> !) {
     let _ = ON_FAILURE.set(report);
@@ -1242,7 +1246,7 @@ pub(crate) struct HostList {
     twins: Mutex<std::collections::HashMap<usize, TwinUse>>,
     /// The list that runs those transitions just before this one, made
     /// when the list first has such transitions ([`lazy_prelude`]).
-    prelude: OnceLock<Option<Prelude>>,
+    prelude: Mutex<Option<Prelude>>,
     /// The pipelines the list binds, for reports of slow submissions.
     pipelines: std::sync::Arc<Mutex<std::collections::BTreeSet<String>>>,
     /// What its indirect executions ran, for the report of a removed device.
@@ -4523,10 +4527,7 @@ impl Host {
                 &allocator,
                 None,
             )?;
-            let prelude = OnceLock::new();
-            if !lazy_prelude() {
-                let _ = prelude.set(self.make_prelude());
-            }
+            let prelude = Mutex::new(if lazy_prelude() { None } else { self.make_prelude() });
             #[cfg(feature = "diagnostics")]
             let notes = std::sync::Arc::<Mutex<Vec<Note>>>::default();
             let pipelines = std::sync::Arc::<Mutex<std::collections::BTreeSet<String>>>::default();
@@ -7389,13 +7390,26 @@ impl HostList {
         if barriers.is_empty() && syncs.is_empty() && uploads.is_empty() {
             return None;
         }
-        let Some((allocator, list)) = self
-            .prelude
-            .get_or_init(|| host().and_then(|h| h.make_prelude()))
-            .as_ref()
-        else {
-            fail(format_args!("no host list for a state prelude"));
-        };
+        // A transient out-of-memory here must not end the run. The slot used
+        // to be a `OnceLock`, which poisoned itself on the first refusal and
+        // turned one VRAM spike into a permanent `no host list for a state
+        // prelude` crash; now it is retried at the next frame. Skipping this
+        // frame's depth-twin syncs means they are made again at the next.
+        let Ok(mut guard) = self.prelude.lock() else { return None };
+        if guard.is_none() {
+            match host().and_then(|h| h.make_prelude()) {
+                Some(p) => *guard = Some(p),
+                None => {
+                    PRELUDE_SKIPPED.fetch_add(1, Ordering::Relaxed);
+                    tracing::warn!(
+                        skipped = PRELUDE_SKIPPED.load(Ordering::Relaxed),
+                        "a state prelude could not be made (out of memory); this frame's syncs are retried at the next"
+                    );
+                    return None;
+                }
+            }
+        }
+        let Some((allocator, list)) = guard.as_ref() else { return None };
         // SAFETY: the prelude is not executing (every submission is waited
         // for); the textures are live.
         let recorded = unsafe {
