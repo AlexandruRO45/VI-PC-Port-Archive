@@ -3518,10 +3518,6 @@ public:
             std::unique_lock state(state_mutex_);
             exec_cv_.wait(state, [this] { return !executing_; });
         }
-        // Wait for any already-satisfied after_held() barrier callbacks (e.g. deferred Presents released by a
-        // Signal on this or another queue) before waiting for the Vulkan queue to drain. Never waits on
-        // unsatisfied barriers.
-        context_.holds().wait_barriers_drained(UINT64_MAX);
         std::lock_guard lock(context_.submit_mutex());
         const SubmitMutex::SubmitTurn turn(context_.submit_mutex(), false);  // a queue operation: the compile gate
         return context_.observe_result(context_.vk.vkQueueWaitIdle(queue_), "vkQueueWaitIdle") == VK_SUCCESS;

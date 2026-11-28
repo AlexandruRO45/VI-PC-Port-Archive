@@ -394,13 +394,12 @@ int main(int argc, char** argv) {
         gpu_profile::NameMap fake_names;
         auto rec = synthetic.begin(fake_cb, 0, 1000.0 /* 1 us per tick */, 64, 4, &fake_names);
         EXPECT(rec != nullptr);
-        rec->before(fake_cb, gpu_profile::Kind::compute, kHeavy);   // stamp 1 (other: 1000 -> 995 => 0)
-        rec->between(fake_cb);                                       // stamp 2 (kHeavy: 995 -> 1500 => 505 us)
-        rec->before(fake_cb, gpu_profile::Kind::compute, kLight);   // stamp 3 (other: 1500 -> 1490 => 0)
+        rec->work(fake_cb, gpu_profile::Kind::compute, kHeavy);     // stamp 1 (other: 1000 -> 995 => 0)
+        rec->other(fake_cb);                                         // stamp 2 (kHeavy: 995 -> 1500 => 505 us)
+        rec->work(fake_cb, gpu_profile::Kind::compute, kLight);     // stamp 3 (other: 1500 -> 1490 => 0)
         rec->finish(fake_cb);                                        // stamp 4 (kLight: 1490 -> 1600 => 110 us)
         synthetic.resolve(*rec);
-        const auto s = synthetic.snapshot();
-        const auto& sq = s.queues[0];
+        const auto sq = synthetic.queue(0);
         EXPECT(sq.submissions == 1 && sq.unread == 0 && sq.stamps == 5);
         EXPECT(sq.span_ms >= 0.614 && sq.span_ms <= 0.616);          // 505 + 110 = 615 us = 0.615 ms
         EXPECT(sq.other_ms >= 0.0 && sq.other_ms <= 1e-6);           // backward deltas clamped to 0

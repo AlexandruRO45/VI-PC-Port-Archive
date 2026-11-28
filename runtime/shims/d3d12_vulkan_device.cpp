@@ -21305,7 +21305,7 @@ public:
                                                                      const std::function<void(std::size_t)>& job) {
                         if (!count) return;
                         auto& compiler = PipelineCompiler::instance();
-                        if (count == 1 || compiler.closed()) {
+                        if (count == 1 || compiler.closed() || compiler.has_job_probe()) {
                             for (std::size_t i = 0; i < count; ++i) job(i);
                             return;
                         }

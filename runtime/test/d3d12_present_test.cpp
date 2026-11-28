@@ -518,8 +518,8 @@ int main() {
         //    whole: the half-made semaphores and swapchain go, and a retry at the same vsync makes a complete one
         //    instead of acquiring an image without its semaphore (validation would report a null semaphore).
         //    The device makes only timeline semaphores, so the binary ones are the presenter's: one acquire
-        //    semaphore per frame in flight and one per swapchain image.
-        constexpr std::size_t kAcquireSemaphores = leonida::VulkanPresenter::frames_in_flight;
+        //    semaphore per frame in flight (4, VulkanPresenter::frames_in_flight) and one per swapchain image.
+        constexpr std::size_t kAcquireSemaphores = 4;
         EXPECT(driver::binary.size() > kAcquireSemaphores);
         EXPECT(!frame(1, [] { driver::fail_semaphore_in = 2; }));
         EXPECT(driver::binary.size() == kAcquireSemaphores);  // the old swapchain's went, and nothing of the new set is left
