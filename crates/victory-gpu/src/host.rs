@@ -1377,14 +1377,19 @@ impl Host {
         // A range overlapping a withheld one of the same copy is withheld
         // too: its copy-back would take the other's bytes along (pages a
         // program using title memory and another both wrote).
-        let held: Vec<(usize, usize, usize)> = back
-            .iter()
-            .filter(|b| !b.3)
-            .map(|(s, a, n, _)| (std::sync::Arc::as_ptr(s) as usize, *a, *n))
-            .collect();
-        for b in back.iter_mut().filter(|b| b.3) {
-            let copy = std::sync::Arc::as_ptr(&b.0) as usize;
-            b.3 = !held.iter().any(|&(c, a, n)| c == copy && a < b.1 + b.2 && b.1 < a + n);
+        // Withheld ranges by copy: each range is checked against its own
+        // copy's only, not against every withheld range of the submission.
+        let mut held: std::collections::HashMap<usize, Vec<(usize, usize)>> = std::collections::HashMap::new();
+        for (s, a, n, _) in back.iter().filter(|b| !b.3) {
+            held.entry(std::sync::Arc::as_ptr(s) as usize).or_default().push((*a, *n));
+        }
+        if !held.is_empty() {
+            for b in back.iter_mut().filter(|b| b.3) {
+                let copy = std::sync::Arc::as_ptr(&b.0) as usize;
+                b.3 = !held
+                    .get(&copy)
+                    .is_some_and(|ranges| ranges.iter().any(|&(a, n)| a < b.1 + b.2 && b.1 < a + n));
+            }
         }
         // Pages shaders marked first: the copy-backs below end what the
         // copies keep for them.

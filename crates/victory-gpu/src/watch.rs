@@ -149,10 +149,42 @@ impl Saved {
     }
 }
 
+/// Page buffers that saved bytes ([`Changed::save`]) are given back to and
+/// taken from. Saving runs in the write-fault handler under the guard lock,
+/// on the title's threads: a fresh buffer there cost a heap allocation and
+/// zeroing 64 KiB at every first write to an armed page, while every other
+/// faulting thread waited for the guard lock. A leaf lock: nothing else is
+/// taken while it is held.
+static SPARE_PAGES: Mutex<Vec<Box<[u8]>>> = Mutex::new(Vec::new());
+
+/// Page buffers [`SPARE_PAGES`] keeps (16 MiB).
+const SPARE_PAGES_KEPT: usize = 256;
+
+/// A page buffer, from [`SPARE_PAGES`] if it has one (its bytes are stale:
+/// the caller overwrites all of them).
+fn spare_page() -> Box<[u8]> {
+    let spare = SPARE_PAGES.lock().unwrap_or_else(|e| e.into_inner()).pop();
+    spare.unwrap_or_else(|| vec![0u8; PAGE].into_boxed_slice())
+}
+
+/// Gives a page buffer of saved bytes ([`Tracked::saved`]) back for reuse.
+pub(crate) fn give_back_page(bytes: Box<[u8]>) {
+    if bytes.len() != PAGE {
+        return;
+    }
+    let mut spare = SPARE_PAGES.lock().unwrap_or_else(|e| e.into_inner());
+    if spare.len() < SPARE_PAGES_KEPT {
+        spare.push(bytes);
+    }
+}
+
 impl Changed {
     /// Page `page` was taken: what it saved of it is stale.
     fn taken(&self, page: usize) {
-        self.1.lock().unwrap_or_else(|e| e.into_inner()).bytes.remove(&page);
+        let stale = self.1.lock().unwrap_or_else(|e| e.into_inner()).bytes.remove(&page);
+        if let Some(bytes) = stale {
+            give_back_page(bytes);
+        }
     }
 
     /// Page `page` is about to change for the first time since it was
@@ -162,11 +194,13 @@ impl Changed {
         if !saved.armed(page) || saved.bytes.contains_key(&page) {
             return;
         }
-        let mut bytes = vec![0u8; PAGE].into_boxed_slice();
+        let mut bytes = spare_page();
         if crate::host::read_into((page * PAGE) as *const u8, &mut bytes) {
             saved.bytes.insert(page, bytes);
             #[cfg(feature = "diagnostics")]
             crate::copystat::add(crate::copystat::C::SavedPages, 1);
+        } else {
+            give_back_page(bytes);
         }
     }
 }
@@ -421,14 +455,20 @@ impl Drop for Tracked {
     fn drop(&mut self) {
         let mut g = guards();
         let mut free = Vec::new();
-        for page in self.start / PAGE..self.end.div_ceil(PAGE) {
-            if let Some(holders) = g.holders.get_mut(&page) {
-                holders.retain(|c| !Arc::ptr_eq(c, &self.changed));
-                if holders.is_empty() {
-                    g.holders.remove(&page);
-                    free.push(page);
-                }
+        // Only the pages held at all, each holding this tracker once (its
+        // pages are distinct): found and swapped out, the others' order
+        // being of no matter. All under the guard lock, which the title's
+        // faulting threads wait for.
+        for (&page, holders) in g.holders.range_mut(self.start / PAGE..self.end.div_ceil(PAGE)) {
+            if let Some(i) = holders.iter().position(|c| Arc::ptr_eq(c, &self.changed)) {
+                holders.swap_remove(i);
             }
+            if holders.is_empty() {
+                free.push(page);
+            }
+        }
+        for page in &free {
+            g.holders.remove(page);
         }
         for page in free {
             let watched_elsewhere = g.alias_of.get(&page).is_some_and(|o| o.iter().any(|p| g.holders.contains_key(p)));
@@ -519,10 +559,13 @@ impl Tracked {
         set_dirty(self.changed.2, !changed.is_empty());
         drop(changed);
         drop(g);
+        // In page order, as `whole` (`protect_noting` lists them as it goes):
+        // looked up by halving, not scanned for each page.
+        debug_assert!(unmapped.is_sorted());
         let (mut copy, mut zero): (Runs, Runs) = (Vec::new(), Vec::new());
         for p in pages {
             let (a, b) = ((p * PAGE).max(from), ((p + 1) * PAGE).min(to));
-            let runs = if unmapped.contains(&p) { &mut zero } else { &mut copy };
+            let runs = if unmapped.binary_search(&p).is_ok() { &mut zero } else { &mut copy };
             match runs.last_mut() {
                 Some((_, end)) if *end == a => *end = b,
                 _ => runs.push((a, b)),
@@ -606,12 +649,15 @@ impl Tracked {
         let mut saved = self.changed.1.lock().unwrap_or_else(|e| e.into_inner());
         saved.armed.clear();
         saved.unarmed.clear();
-        saved.bytes.clear();
+        for (_, bytes) in saved.bytes.drain() {
+            give_back_page(bytes);
+        }
     }
 
     /// The bytes page `page` (a page number) held when it was first written
     /// since it was taken, if it was armed then (and so changed), with what
     /// the copy took of it since: the copy's bytes before the submission.
+    /// Give the buffer back ([`give_back_page`]) when done with it.
     pub(crate) fn saved(&self, page: usize) -> Option<Box<[u8]>> {
         self.changed.1.lock().unwrap_or_else(|e| e.into_inner()).bytes.remove(&page)
     }

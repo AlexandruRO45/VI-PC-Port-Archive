@@ -132,6 +132,30 @@ fn give_back(v: Vec<u8>) {
 /// Snapshot memory kept for reuse.
 const POOL_BYTES: usize = 512 << 20;
 
+thread_local! {
+    static PAGE_SCRATCH: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+/// The thread's buffer of one page ([`PAGE`] bytes, contents stale), for
+/// reading title memory to compare with: copy-backs compare page by page,
+/// and a fresh buffer each time cost an allocation and zeroing 64 KiB per
+/// page compared. Given back to the thread when dropped.
+struct PageScratch(Vec<u8>);
+
+impl PageScratch {
+    fn take() -> Self {
+        let mut v = PAGE_SCRATCH.take();
+        v.resize(PAGE, 0);
+        PageScratch(v)
+    }
+}
+
+impl Drop for PageScratch {
+    fn drop(&mut self) {
+        PAGE_SCRATCH.set(std::mem::take(&mut self.0));
+    }
+}
+
 // SAFETY: D3D12 resources are free-threaded; `data` is a persistent mapping
 // written only on the submitting thread.
 unsafe impl Send for Shadow {}
@@ -221,8 +245,9 @@ impl Shadow {
         let n = to - from;
         // SAFETY: inside the mapping; only the submitting thread writes it.
         let host = unsafe { std::slice::from_raw_parts(self.data.add(from - start), n) };
-        let mut title = vec![0u8; n];
-        if !crate::host::read_into(from as *const u8, &mut title) || title == host {
+        let mut scratch = PageScratch::take();
+        let title = &mut scratch.0[..n];
+        if !crate::host::read_into(from as *const u8, title) || *title == *host {
             return 0;
         }
         {
@@ -420,8 +445,9 @@ impl Shadow {
             let _timed = crate::watch::Timed(std::time::Instant::now(), crate::copystat::C::CompareUs);
             // By 64 KiB piece: the copy compared with its bytes before the
             // submission, title memory read only where the GPU wrote.
-            const PIECE: usize = 64 << 10;
-            let mut title = vec![0u8; PIECE];
+            const PIECE: usize = PAGE;
+            let mut scratch = PageScratch::take();
+            let title = &mut scratch.0;
             let mut synced = Vec::new();
             let mut at = from;
             while at < to {
@@ -508,19 +534,26 @@ impl Shadow {
         let n = to - from;
         // SAFETY: inside the mapping; only the submitting thread writes it.
         let host = unsafe { std::slice::from_raw_parts_mut(self.data.add(from - start), n) };
-        let mut title = vec![0u8; n];
-        if !crate::host::read_into(from as *const u8, &mut title) {
+        let mut scratch = PageScratch::take();
+        let title = &mut scratch.0[..n];
+        if !crate::host::read_into(from as *const u8, title) {
+            if let Some(before) = saved {
+                crate::watch::give_back_page(before);
+            }
             return 0;
         }
         let written = match &saved {
             // The title's bytes are the copy's from before: what differs is
             // the shaders'.
-            None => (*host != title[..]).then_some(host.as_ptr()),
+            None => (*host != *title).then_some(host.as_ptr()),
             Some(before) => {
                 let before = &before[from - page..to - page];
-                merge_writeback(&mut title, host, before).then_some(title.as_ptr())
+                merge_writeback(title, host, before).then_some(title.as_ptr())
             }
         };
+        if let Some(before) = saved {
+            crate::watch::give_back_page(before);
+        }
         if let Some(bytes) = written {
             let _writing = crate::watch::writing(from, n);
             crate::host::write_mapped(from as *mut u8, bytes, n);
