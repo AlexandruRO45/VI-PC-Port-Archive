@@ -1,6 +1,6 @@
 # Linux GPU performance findings: RX 5500 XT
 
-These are local experiments from the same opening 3D scene on an 8 GiB RX 5500 XT under Linux/Wine. Runs use saved scene inputs, a fixed rendering profile and warmed shader caches. Draw counts can differ, so the sampled comparisons below are observations rather than precise causal speedups. The current working configuration runs around 6.3 FPS over the measured interval; the 20 FPS goal remains unmet.
+These are local experiments from the same opening 3D scene on an 8 GiB RX 5500 XT under Linux/Wine. Runs use saved scene inputs, a fixed rendering profile and warmed shader caches. Draw counts can differ, so the sampled comparisons below are observations rather than precise causal speedups. The latest repeatable configuration averages about 7 FPS over the measured interval. The target is 20 sustained FPS in this scene.
 
 Three renderer changes below depend on facilities absent from current upstream main (63bcca43c6a00a758510398fa43096ce7e4f7df0). Their tested source branches and focused comparisons are preserved for porting and review. This document does not activate them.
 
@@ -61,9 +61,30 @@ The allocation optimization originates in [NVIDIA #1038](https://github.com/trus
 - Whole-buffer copying falls from 34.16 to 0.34 MB/frame; bus uploads from 51.82 to 31.54 MB/frame. Readback traffic remains about 70 MB/frame.
 - Retained for its copying reduction. The allocation idea is not claimed as our original finding.
 
+## Portable software-mesh argument batching
+
+The software mesh fallback converts title arguments to ordinary dispatch and draw records. Within a read-only mesh window, records that share an argument buffer now use one conversion pass. Each record keeps its own output slot, full capacity and raster order. Count-buffer records and sources that cannot join the batch keep their original conversion path. This works with Vulkan device-generated commands disabled.
+
+- The isolated GPU fixture checks exact arguments and pixels across disjoint output slots, zero-work and oversized records, and pool reuse after a fence.
+- In two seeded 420-second runs with the same Wine event-based submit-lane wakeups, the warm interval at seconds 120–410 improved from 157.92 ms / 6.33 FPS to 144.27 ms / 6.93 FPS. Mean draws per frame were 1,111 and 1,103. Around 1,720 records used about 329 converter passes per frame.
+- Both runs reached the timed stop. The batched run logged one amdgpu compute-fence fallback timer. The captured kernel intervals showed no GPU reset or page fault.
+- This depends on the portable software mesh fallback and read-only windows. It applies to the fallback path on adapters such as the RX 5500 XT.
+
+## Fence-owned constant scratch reuse
+
+The ordered GPU constant copy path can reuse completed scratch allocations of the same copied length. Keeping the length exact preserves buffer padding when a shader reads past the copied bytes. Open and in-flight lists still own their buffers, and the idle pool keeps at most 256 allocations of 64 KiB each.
+
+- The hardware fixture checks 32 copies across eight fenced generations, disjoint addresses within a recording, address reuse after completion, untouched tails and exact readback. It exercises ordered CPU and GPU writes.
+- With argument batching enabled in both arms, the first warm comparison improved from 144.23 ms / 6.93 FPS to 139.43 ms / 7.17 FPS. The reverse-order 420-second pair measured 149.69 ms / 6.68 FPS disabled and 143.44 ms / 6.97 FPS enabled, at 1,109 and 1,105 mean draws per frame.
+- The reverse pair recorded roughly 1,116 and 516 mapping waits per second. The enabled arm used about 116 MiB more VRAM on average in that pair. The observed VRAM figure covers the complete process, while the 16 MiB limit covers this pool's idle allocations.
+
+## Snapshot partition repeat
+
+At the same nominal 64 MiB snapshot budget, four smaller slots improved the first comparison from 6.62 to 7.09 FPS. The reverse-order run measured 6.99 FPS with two slots and 6.93 FPS with four. Four slots used about 167 MiB less VRAM in the reverse pair and about 27 MiB more in the first. Two slots remain the comparison baseline.
+
 ## What to optimize next
 
-The copying reductions do not remove the main bottleneck. The next investigation is GPU-written memory landing and readback dependency timing, preserving CPU/GPU coherence and ordered conflicts. Lazy landing proposals need syscall-reader, overlap, lifetime and cross-queue ordering checks before a live comparison.
+A timestamped trace from the refreshed integration ranks indirect software mesh compute at about 27 ms per frame, indirect mesh rasterization at about 23 ms and other compute dispatches at about 22 ms. The trace adds synchronization and can change scheduling. These timings rank work within the trace and do not measure normal frame time or establish a hardware ceiling.
 
 A traced compute shader was matched to native program 8bb272e763f76148 by byte-for-byte retranslation: 4852 bytes, SHA256 d31d882f212d71304869755c2398f99b11f7eda93bb2c4c7d18827f850f6bb6c, RGP hash 0bb2985cba2c1842. Its 1024-thread group, 12 KiB LDS and four barriers are static properties. Trace timings were instrumented and taken at different clocks; they do not establish normal FPS or a hardware ceiling.
 
