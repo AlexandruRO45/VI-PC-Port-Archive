@@ -166,14 +166,18 @@ fn record(file: &[u8], at: usize) -> Option<Record<'_>> {
 
 /// The printable name that ends at `nul` and follows its length byte.
 fn name_before(file: &[u8], nul: usize) -> Option<&str> {
-    let run = file[..nul]
+    // The length byte includes the NUL, so no candidate can be more than
+    // 255 bytes back. Avoid scanning a potentially huge printable prefix.
+    let prefix = file.get(nul.saturating_sub(usize::from(u8::MAX))..nul)?;
+    let end = prefix.len();
+    let run = prefix
         .iter()
         .rposition(|b| !b.is_ascii_graphic())
         .map_or(0, |p| p + 1);
     // From 32 characters on, the length byte is printable too.
-    (run.saturating_sub(1)..nul)
-        .find(|&l| usize::from(file[l]) == nul - l)
-        .and_then(|l| std::str::from_utf8(&file[l + 1..nul]).ok())
+    (run.saturating_sub(1)..end)
+        .find(|&l| usize::from(prefix[l]) == end - l)
+        .and_then(|l| std::str::from_utf8(&prefix[l + 1..]).ok())
 }
 
 struct Cursor<'a> {
@@ -424,6 +428,53 @@ mod tests {
         assert!(is_sgd5(&archive));
         assert_eq!(records(&archive).len(), 2);
         assert!(!is_sgd5(&archive[..0x1000]));
+    }
+
+    #[test]
+    fn fallback_name_scan_preserves_candidate_order_and_length_limits() {
+        // A printable byte can be both a name character and a length byte.
+        // Compare with the original unbounded scan, including ambiguous
+        // candidates and names after long printable prefixes.
+        fn unbounded(file: &[u8], nul: usize) -> Option<&str> {
+            let run = file[..nul]
+                .iter()
+                .rposition(|b| !b.is_ascii_graphic())
+                .map_or(0, |p| p + 1);
+            (run.saturating_sub(1)..nul)
+                .find(|&l| usize::from(file[l]) == nul - l)
+                .and_then(|l| std::str::from_utf8(&file[l + 1..nul]).ok())
+        }
+
+        for len in 0..usize::from(u8::MAX) {
+            let mut file = vec![b'x'; 4096];
+            file.push((len + 1) as u8);
+            file.extend(std::iter::repeat_n(b'A', len));
+            assert_eq!(
+                name_before(&file, file.len()),
+                unbounded(&file, file.len()),
+                "name length {len}"
+            );
+        }
+        for prefix in [b"".as_slice(), b"abc", b"\x00abc", b"\x01", b"\xFFabc"] {
+            assert_eq!(
+                name_before(prefix, prefix.len()),
+                unbounded(prefix, prefix.len())
+            );
+        }
+    }
+
+    #[test]
+    fn fallback_reads_maximum_length_name_after_long_prefix() {
+        let name = "x".repeat(254);
+        let mut file = vec![b'Z'; 1024 * 1024];
+        file.extend(record_bytes(&name, 0x32, b"synthetic container"));
+        let found = records(&file);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, Some(name.as_str()));
+        assert_eq!(
+            found[0].unpack().as_deref(),
+            Some(b"synthetic container".as_slice())
+        );
     }
 
     #[test]
