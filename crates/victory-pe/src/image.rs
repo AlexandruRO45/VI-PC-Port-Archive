@@ -143,7 +143,7 @@ impl ImageInfo {
             )));
         }
 
-        let sections = file
+        let sections: Vec<SectionInfo> = file
             .section_table()
             .iter()
             .map(|s| SectionInfo {
@@ -155,6 +155,29 @@ impl ImageInfo {
                 characteristics: s.characteristics.get(LE).0,
             })
             .collect();
+        // `object` bounds the section table itself but trusts the raw-data
+        // pointer and size, which the loader later uses as file offsets.
+        // Reject a section whose bytes do not fit in the file.
+        for section in &sections {
+            if section.file_size == 0 {
+                // Sections without raw data (e.g. `.bss`) are legitimate.
+                continue;
+            }
+            let end = u64::from(section.file_offset)
+                .checked_add(u64::from(section.file_size))
+                .ok_or_else(|| {
+                    PeError::Malformed(format!(
+                        "section '{}' has invalid raw-data bounds",
+                        section.name
+                    ))
+                })?;
+            if end > data.len() as u64 {
+                return Err(PeError::Malformed(format!(
+                    "section '{}' extends beyond the file",
+                    section.name
+                )));
+            }
+        }
 
         let dir_present = |index: usize| {
             file.data_directory(index)
@@ -167,7 +190,7 @@ impl ImageInfo {
         };
         let delay_imports = parse_delay_imports(&file, opt.size_of_image())?;
         let exports = parse_exports(&file)?;
-        let tls = parse_tls(&file, data, opt.image_base())?;
+        let tls = parse_tls(&file, data, opt.image_base(), opt.size_of_image())?;
         let codeview = file.pdb_info()?.map(|cv| CodeViewInfo {
             pdb_path: String::from_utf8_lossy(cv.path()).into_owned(),
             guid: cv.guid(),
@@ -359,6 +382,7 @@ fn parse_tls(
     file: &PeFile64<'_>,
     data: &[u8],
     image_base: u64,
+    size_of_image: u32,
 ) -> Result<Option<TlsInfo>, PeError> {
     let Some(dd) = file.data_directory(pe::IMAGE_DIRECTORY_ENTRY_TLS) else {
         return Ok(None);
@@ -385,7 +409,15 @@ fn parse_tls(
             if va == 0 {
                 break;
             }
-            callback_rvas.push(va_to_rva(va, image_base)?);
+            let rva = va_to_rva(va, image_base)?;
+            // The callback is later called through `image_base + rva`; an RVA
+            // outside the mapped image would jump into unmapped memory.
+            if rva.checked_add(8).is_none_or(|end| end > size_of_image) {
+                return Err(PeError::Malformed(format!(
+                    "TLS callback VA 0x{va:x} is outside the image"
+                )));
+            }
+            callback_rvas.push(rva);
         }
     }
     Ok(Some(TlsInfo {
@@ -503,6 +535,75 @@ mod tests {
         d.extend_from_slice(body);
         d.resize(0x400, 0);
         d
+    }
+
+    /// `synthetic_image` with index 9 (TLS) as the only data directory.
+    /// `body` holds the `IMAGE_TLS_DIRECTORY64` at RVA 0x1000 and the callback
+    /// array at RVA 0x1040.
+    fn synthetic_tls_image(callbacks: &[u64]) -> Vec<u8> {
+        let image_base = 0x1_8000_0000u64;
+        let mut body = vec![0u8; 0x200];
+        body[24..32].copy_from_slice(&(image_base + 0x1040).to_le_bytes());
+        for (i, callback) in callbacks.iter().enumerate() {
+            let at = 0x40 + i * 8;
+            body[at..at + 8].copy_from_slice(&callback.to_le_bytes());
+        }
+        let mut data = synthetic_image(&body);
+        let opt = 0x58;
+        // Clear the export directory so only the TLS directory is walked.
+        data[opt + 112..opt + 120].fill(0);
+        let tls_dir = opt + 112 + 9 * 8;
+        data[tls_dir..tls_dir + 4].copy_from_slice(&0x1000u32.to_le_bytes());
+        data[tls_dir + 4..tls_dir + 8].copy_from_slice(&0x28u32.to_le_bytes());
+        data
+    }
+
+    #[test]
+    fn rejects_section_extending_beyond_the_file() {
+        let mut data = synthetic_image(&vec![0u8; 0x200]);
+        let opt = 0x58;
+        data[opt + 112..opt + 120].fill(0); // no export directory
+        assert!(ImageInfo::parse(&data).is_ok());
+        let sec = opt + 240;
+        // 0x1000 raw bytes cannot fit after raw offset 0x200 in a 0x400 file.
+        data[sec + 16..sec + 20].copy_from_slice(&0x1000u32.to_le_bytes());
+        assert!(matches!(
+            ImageInfo::parse(&data),
+            Err(PeError::Malformed(_))
+        ));
+    }
+
+    #[test]
+    fn accepts_section_ending_at_the_file_boundary() {
+        // Raw offset 0x200 + raw size 0x200 == file length 0x400.
+        assert!(ImageInfo::parse(&synthetic_image(&vec![0u8; 0x200])).is_ok());
+    }
+
+    #[test]
+    fn accepts_section_with_zero_raw_size() {
+        let mut data = synthetic_image(&vec![0u8; 0x200]);
+        let opt = 0x58;
+        data[opt + 112..opt + 120].fill(0); // no export directory
+        let sec = opt + 240;
+        data[sec + 16..sec + 20].fill(0); // raw size 0, raw offset still 0x200
+        assert!(ImageInfo::parse(&data).is_ok());
+    }
+
+    #[test]
+    fn accepts_tls_callbacks_inside_the_image() {
+        let info = ImageInfo::parse(&synthetic_tls_image(&[0x1_8000_0000 + 0x1000, 0])).unwrap();
+        let tls = info.tls.expect("TLS directory was parsed");
+        assert_eq!(tls.callback_rvas, [0x1000]);
+    }
+
+    #[test]
+    fn rejects_tls_callback_outside_the_image() {
+        // SizeOfImage is 0x2000, so the callback at RVA 0x2000 is not mapped.
+        let data = synthetic_tls_image(&[0x1_8000_0000 + 0x2000]);
+        assert!(matches!(
+            ImageInfo::parse(&data),
+            Err(PeError::Malformed(_))
+        ));
     }
 
     #[test]
