@@ -1396,6 +1396,10 @@ pub(crate) mod tests {
         // The page, or the blocks of it written (a page the adaptive guard
         // found sparse is guarded in blocks): the guard decides.
         let in_page = |runs: Vec<(usize, usize)>, written: &[usize]| {
+            if adaptive() == Adaptive::Off {
+                assert_eq!(runs, [(p + PAGE, p + 2 * PAGE)]);
+                return;
+            }
             assert!(runs.iter().all(|&(a, b)| p + PAGE <= a && a < b && b <= p + 2 * PAGE), "{runs:x?}");
             assert!(written.iter().all(|&w| runs.iter().any(|&(a, b)| a <= w && w < b)), "{runs:x?}");
         };
