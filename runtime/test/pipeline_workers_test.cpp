@@ -345,14 +345,17 @@ void oom_during_start_and_enqueue() {
         }
         check(!threw, "hard oom on first batch threw instead of running inline");
         for (auto& c : calls) check(c == 1, "hard oom inline fallback lost or repeated a job");
+        // libstdc++'s deque owns its first node from construction, so the one push_back may succeed; the batch is
+        // then counted and the caller runs it. When the push does fail, the inline fallback counts nothing.
         const auto during = pool.stats();
-        check(during.started == 0 && during.batches == 0 && during.jobs == 0 && during.running == 0,
+        const bool pushed = during.batches == 1;
+        check(during.started == 0 && during.running == 0 && (pushed ? during.jobs == 6 : during.batches == 0 && during.jobs == 0),
               "hard oom inline fallback kept stats clean");
 
         std::vector<std::atomic<int>> after(5);
         pool.run(after.size(), [&](std::size_t i) { after[i].fetch_add(1); });
         for (auto& c : after) check(c == 1, "batch after hard oom lost or repeated a job");
-        check(pool.stats().started == 4 && pool.stats().batches == 1 && pool.stats().running == 0,
+        check(pool.stats().started == 4 && pool.stats().batches == during.batches + 1 && pool.stats().running == 0,
               "pool works normally once memory is available again");
     }
 }
