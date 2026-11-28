@@ -404,6 +404,18 @@ int main() {
         return 77;
     }
 
+    // The limits above are only the sampled-image ones; the sizing also answers to the resource and set limits (an
+    // Apple Paravirtual device under MoltenVK stops at the 256 defaults). Below live_images there is nothing to test.
+    for (const ImageDimension dimension :
+         {ImageDimension::dim_1d, ImageDimension::dim_2d_array, ImageDimension::dim_3d}) {
+        const std::uint32_t sized = features.counts[bindless::sampled_binding(dimension)];
+        if (sized <= live_images) {
+            std::printf("unsupported: the device's limits size the %s array at %u indices, too few for %u images\n",
+                        name(dimension), sized, live_images);
+            return 77;
+        }
+    }
+
     const std::vector<std::uint32_t> code = load_spirv(LEONIDA_TEST_BINDLESS_DIMENSIONS_SPV);
     EXPECT(!code.empty());
     const std::uint32_t max_layers = properties.properties.limits.maxImageArrayLayers;
