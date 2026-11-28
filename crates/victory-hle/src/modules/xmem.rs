@@ -2318,6 +2318,7 @@ fn use_soft_views() {
         materialize: |at, len| materialize_for(at, len, Touch::Asked),
         fault: |at, code| materialize_for(at, 1, Touch::Fault(code)),
         read: soft_read,
+        write: soft_write,
         runs: soft_runs,
     });
 }
@@ -2559,6 +2560,42 @@ fn soft_read(at: usize, to: *mut u8, len: usize) -> (bool, usize) {
     unsafe { std::ptr::copy_nonoverlapping((window + within) as *const u8, to, n) };
     count(Soft::Reads, 1);
     count(Soft::ReadBytes, n as u64);
+    (true, n)
+}
+
+/// For the GPU side (`victory_gpu::SoftViews::write`): [`soft_read`] the
+/// other way, what shaders wrote put back into the pages of a view in our
+/// books alone through the section's own view, and the view left as it is.
+/// (Made real for the write, each was a map and later an unmap, requests of
+/// the wineserver's: 2,135 views in 10 s asked for by the GPU side, run 85.)
+/// The caller has told of the write (`victory_gpu` `watch::writing`), which
+/// counts at every address the page is shown at.
+fn soft_write(at: usize, from: *const u8, len: usize) -> (bool, usize) {
+    if len == 0 || !maybe_lazy(at, len) {
+        return (false, len);
+    }
+    let found = {
+        let lazy = LAZY.read().unwrap_or_else(|e| e.into_inner());
+        match lazy.range(..=at).next_back().filter(|(base, view)| at < **base + view.0) {
+            Some((&base, (size, slice))) => Ok((base, *size, slice.clone())),
+            None => Err(lazy.range(at..).next().map_or(len, |(&next, _)| (next - at).min(len))),
+        }
+    };
+    let (base, size, slice) = match found {
+        Ok(view) => view,
+        Err(n) => return (false, n),
+    };
+    let n = (base + size - at).min(len);
+    let (first, within) = ((at - base) / PAGE, (at - base) % PAGE);
+    // (No window of the section: written as other memory is, which makes
+    // the view real first.)
+    let Some(window) = slice.section.window(slice.index + first, (within + n).div_ceil(PAGE)) else {
+        return (false, n);
+    };
+    // SAFETY: `n` committed bytes of the section's view, which stands while
+    // the section is held; the caller's `from` holds as many. The title's
+    // own accesses to the pages race as on the console.
+    unsafe { std::ptr::copy_nonoverlapping(from, (window + within) as *mut u8, n) };
     (true, n)
 }
 
