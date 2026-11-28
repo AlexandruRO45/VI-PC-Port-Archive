@@ -278,8 +278,12 @@ linked, and requests for them are closed without an answer.
 
 ## What you need
 
-- **Windows 11** (x64), a CPU with AVX2, 32 GB of RAM or more, an SSD. Windows 10's own Direct3D 12 lacks the
-  Shader Model 6.6 descriptor heaps that every translated shader uses: there the program says so and stops.
+- **Windows 11 or Windows 10** (x64), a CPU with AVX2, 32 GB of RAM or more, an SSD. Windows 10's own Direct3D 12
+  lacks the Shader Model 6.6 descriptor heaps that every translated shader uses. There `victory.exe` loads
+  Microsoft's newer runtime (the D3D12 Agility SDK) from a `D3D12` folder beside it: `scripts\get-d3d12.ps1 -Dir
+  <the folder of victory.exe>` fetches it from nuget.org and keeps it only when Microsoft signed it
+  (`build-launcher.ps1 -Package` puts `agility\D3D12` into the release folder). Without the folder the program
+  says so and stops. Tested on Windows 10 22H2.
 - **RAM and page file together at least 52 GB**, or a page file whose size Windows manages (the default). While
   the game runs the test PC commits about 48 GB in all; past Windows' limit the title stops ("Failed to
   allocate ..."). The launcher warns before Play when the page file is off or too small, and says how to fix it.

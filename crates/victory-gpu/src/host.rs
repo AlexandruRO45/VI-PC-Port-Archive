@@ -10703,7 +10703,7 @@ fn require_direct_heaps(device: &ID3D12Device) {
         return;
     }
     let text = format!(
-        "Error: this PC's Direct3D 12 cannot run the translated shaders: they need Shader Model 6.6 with directly indexed descriptor heaps (highest shader model here {:#x}; such a root signature was {}). Windows 10's built-in Direct3D 12 does not have it, Windows 11 does; a current graphics driver is needed too.",
+        "Error: this PC's Direct3D 12 cannot run the translated shaders: they need Shader Model 6.6 with directly indexed descriptor heaps (highest shader model here {:#x}; such a root signature was {}). Windows 10's built-in Direct3D 12 does not have it, Windows 11 does: on Windows 10 put Microsoft's newer runtime (scripts\\get-d3d12.ps1) in a D3D12 folder beside victory.exe. A current graphics driver is needed too.",
         model.HighestShaderModel.0,
         if root_ok { "made" } else { "refused" }
     );
