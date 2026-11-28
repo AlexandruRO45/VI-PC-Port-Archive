@@ -2989,6 +2989,61 @@ fn f16_results_round_as_the_mode_says() {
     })]));
 }
 
+#[test]
+fn f16_conversion_honors_both_directed_modes() {
+    // Positive encodings with their lower and upper half neighbors. Special
+    // values keep the existing signed-zero, infinity and quiet NaN rules.
+    const CASES: &[(u32, u32, u32)] = &[
+        (0x00000000, 0x0000, 0x0000),
+        (0x00000001, 0x0000, 0x0000),
+        (0x007FFFFF, 0x0000, 0x0000),
+        (0x00800000, 0x0000, 0x0001),
+        (0x33000000, 0x0000, 0x0001),
+        (0x33800000, 0x0001, 0x0001),
+        (0x33800001, 0x0001, 0x0002),
+        (0x387FBFFF, 0x03FE, 0x03FF),
+        (0x387FC000, 0x03FF, 0x03FF),
+        (0x387FC001, 0x03FF, 0x0400),
+        (0x387FFFFF, 0x03FF, 0x0400),
+        (0x38800000, 0x0400, 0x0400),
+        (0x38800001, 0x0400, 0x0401),
+        (0x3F800000, 0x3C00, 0x3C00),
+        (0x3F800800, 0x3C00, 0x3C01),
+        (0x3F801000, 0x3C00, 0x3C01),
+        (0x3F803000, 0x3C01, 0x3C02),
+        (0x477FE000, 0x7BFF, 0x7BFF),
+        (0x477FE001, 0x7BFF, 0x7C00),
+        (0x477FF000, 0x7BFF, 0x7C00),
+        (0x7F7FFFFF, 0x7BFF, 0x7C00),
+        (0x7F800000, 0x7C00, 0x7C00),
+        (0x7F800001, 0x7E00, 0x7E00),
+        (0x7FA00000, 0x7F00, 0x7F00),
+        (0x7FFFFFFF, 0x7FFF, 0x7FFF),
+    ];
+    let inputs: Vec<_> = CASES
+        .iter()
+        .flat_map(|&(bits, _, _)| [bits, bits | 0x8000_0000])
+        .map(|bits| [bits, 0, 0, OLD])
+        .collect();
+    let body = [
+        0xBA80_0881, 1, // s_setreg_imm32_b32 hwreg(HW_REG_MODE, 2, 2): +infinity
+        vop1(0x0A, 5, v(1)),
+        0xBA80_0881, 2, // -infinity
+        vop1(0x0A, 6, v(1)),
+    ];
+    assert_clean(check(&[probe(body, inputs, F16, |i| {
+        let negative = i[0] & 0x8000_0000 != 0;
+        let magnitude = i[0] & 0x7FFF_FFFF;
+        let &(_, down, up) = CASES.iter().find(|&&(bits, _, _)| bits == magnitude).unwrap();
+        let high = i[3] & 0xFFFF_0000;
+        if negative {
+            vec![high | 0x8000 | down, high | 0x8000 | up]
+        } else {
+            vec![high | up, high | down]
+        }
+    })]));
+}
+
 /// The check `victory-gpu` runs at device creation: the RX 6700 XT fuses
 /// the lowering's multiply-add, WARP does not.
 #[test]

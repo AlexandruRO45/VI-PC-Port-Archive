@@ -2220,7 +2220,10 @@ impl<'a> Lower<'a> {
     // shortcut: rounding toward +-infinity, or a mode not known at this
     // point (paths that set it differently join), rounds to nearest even.
     fn narrow16(&mut self, f: V) -> V {
-        let rtz = self.mode16 == Some(3);
+        self.narrow16_rounded(f, self.mode16 == Some(3))
+    }
+
+    fn narrow16_rounded(&mut self, f: V, rtz: bool) -> V {
         let c = self.cur;
         let x = self.as_int(f);
         let k = |l: &mut Self, v: u32| l.s.m.i32(v);
@@ -2292,6 +2295,36 @@ impl<'a> Lower<'a> {
         let nan = self.s.m.bin(c, Bin::Or, payload, quiet);
         let r = self.s.m.select(c, is_nan, nan, r);
         self.s.m.bin(c, Bin::Or, r, sign)
+    }
+
+    /// Round a conversion toward one infinity using its truncated half.
+    fn narrow16_directed(&mut self, f: V, toward_negative: bool) -> V {
+        let c = self.cur;
+        let half = self.narrow16_rounded(f, true);
+        let bits = self.as_int(f);
+        let half_mask = self.s.m.i32(0x7FFF);
+        let half_magnitude = self.s.m.bin(c, Bin::And, half, half_mask);
+        let back = self.s.op(
+            c, "legacyF16ToF32", Attr::ReadNone, self.s.t.f32, 131, &[half_magnitude],
+        );
+        let back_bits = self.as_int(back);
+        let m = &mut self.s.m;
+        let abs_mask = m.i32(0x7FFF_FFFF);
+        let magnitude = m.bin(c, Bin::And, bits, abs_mask);
+        let min_normal = m.i32(0x0080_0000);
+        let infinity = m.i32(0x7F80_0000);
+        let normal = m.cmp(c, pred::IUGE, magnitude, min_normal);
+        let finite = m.cmp(c, pred::IULT, magnitude, infinity);
+        let inexact = m.cmp(c, pred::IUGT, magnitude, back_bits);
+        let zero = m.i32(0);
+        let sign = if toward_negative { pred::SLT } else { pred::SGE };
+        let outward = m.cmp(c, sign, bits, zero);
+        // Keep the existing signed-zero flush for f32 denormals.
+        let active = m.bin(c, Bin::And, normal, finite);
+        let step = m.bin(c, Bin::And, inexact, outward);
+        let step = m.bin(c, Bin::And, active, step);
+        let step = m.cast(c, Cast::ZExt, step, self.s.t.i32);
+        m.bin(c, Bin::Add, half, step)
     }
 
     /// Fused f16 multiply-add with one nearest-even rounding. The product
@@ -6987,7 +7020,10 @@ impl<'a> Lower<'a> {
             if v.clamp {
                 f = l.unary(7, f);
             }
-            let h = l.narrow16(f);
+            let h = match (name, l.mode16) {
+                ("v_cvt_f16_f32", Some(mode @ (1 | 2))) => l.narrow16_directed(f, mode == 2),
+                _ => l.narrow16(f),
+            };
             l.write_half(inst, h, guard)
         };
         if name == "v_cvt_f16_f32" {
