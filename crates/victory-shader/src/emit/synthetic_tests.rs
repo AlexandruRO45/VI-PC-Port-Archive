@@ -407,7 +407,11 @@ fn run_permute_cs(wave64: bool, body: &[u32], want: &[u32]) {
         // Fixed WaveSize pipelines are refused by WARP, and WaveSize(64) by
         // 32-lane hardware adapters.
         let Ok((root, pso)) = host.compute_pipeline(&shader) else {
-            assert!(warp || wave64, "{label}: no pipeline for a wave of 32");
+            let forced_warp = std::env::var("VICTORY_WARP").as_deref() == Ok("1");
+            assert!(
+                warp || forced_warp || wave64,
+                "{label}: no pipeline for a wave of 32"
+            );
             eprintln!("{label}: no pipeline for a wave of {wave}; skipped");
             continue;
         };
@@ -425,6 +429,27 @@ fn run_permute_cs(wave64: bool, body: &[u32], want: &[u32]) {
             )
             .unwrap_or_else(|e| panic!("{label}: dispatch failed: {e}"));
         assert_eq!(out[0], want, "{label}");
+    }
+}
+
+/// A 32-lane adapter must also propagate the scalar written by a taken
+/// lane branch to the lanes that skipped it. If no lane takes the
+/// branch, the old scalar remains visible to every lane.
+#[test]
+fn wave32_shares_the_scalar_written_by_a_lane_branch() {
+    for (from, want) in [(19, 25), (31, 0x5555)] {
+        let body = [
+            0xBEA6_03FF,
+            0x0000_5555,                             // s_mov_b32 s38, 0x5555
+            0x7C00_0000 | 0xC1 << 17 | (128 + from), // v_cmp_lt_u32 vcc, from, v0
+            0xBEA2_3C6A,                             // s_and_saveexec_b32 s34, vcc_lo
+            0xBF88_0002,                             // s_cbranch_execz over the read
+            0xD760_0026,
+            256 | (128 + 25) << 9, // v_readlane_b32 s38, v0, 25
+            0x887E_227E,           // s_or_b32 exec_lo, exec_lo, s34
+            0x7E06_0226,           // v_mov_b32 v3, s38
+        ];
+        run_permute_cs(false, &body, &[want; 32]);
     }
 }
 
