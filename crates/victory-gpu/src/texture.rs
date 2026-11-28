@@ -1123,6 +1123,10 @@ pub(crate) fn staging(resource: This, texture: &ID3D12Resource) -> Option<Arc<St
 mod tests {
     use super::*;
 
+    // The invalidation ranges and snapshot generation are process-global:
+    // tests that clear or bump them must not overlap.
+    static WATCH_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn subresource_len_stays_inside_staging_total() {
         // A 4x4 RGBA8 texture has RowPitch=256, rows=4, last_row=16 -> total=784.
@@ -1276,6 +1280,7 @@ mod tests {
 
     #[test]
     fn concurrent_snapshot_generation_bump_does_not_lose_texture_updates() {
+        let _serial = WATCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use victory_formats::texture::{Desc, Dimension, Layout, Swizzle};
         let p = crate::watch::tests::pool(1);
         let desc = Desc {
@@ -1366,6 +1371,7 @@ mod tests {
     #[test]
     #[allow(clippy::undocumented_unsafe_blocks)]
     fn same_frame_submissions_settle_invalidations_without_redundant_uploads() {
+        let _serial = WATCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         if crate::host::host().is_none() {
             return; // no host GPU
         }
@@ -1399,6 +1405,7 @@ mod tests {
     #[test]
     #[allow(clippy::undocumented_unsafe_blocks)]
     fn one_remap_uploads_once_across_six_same_frame_submissions() {
+        let _serial = WATCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         if crate::host::host().is_none() {
             return; // no host GPU
         }

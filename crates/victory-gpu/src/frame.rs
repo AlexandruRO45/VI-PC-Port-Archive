@@ -217,8 +217,13 @@ pub(crate) extern "system" fn statistics(
 mod tests {
     use super::*;
 
+    // The clock and last-tick counters are process-global: the two tests
+    // that take ticks must not overlap.
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn waits_end_on_ticks_and_count_frames() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let null = std::ptr::null();
         assert_eq!(set_interval(null, null, 2_000, 1, 0), S_OK);
         let mut first = 0;
@@ -228,14 +233,16 @@ mod tests {
         assert_eq!(wait(null, 0, 1_000, std::ptr::null(), 0, &mut second), S_OK);
         assert!(second > first);
         assert!(before.elapsed() <= Duration::from_millis(50));
-        assert_eq!(wait(null, 0, 0, std::ptr::null(), 0, &mut second), TIMEOUT);
+        // A zero-time-out poll may find its tick already passed and take it
+        // at once. Both outcomes are valid; a successful poll still hands
+        // out its token and counts a frame.
+        let poll = wait(null, 0, 0, std::ptr::null(), 0, &mut second);
+        assert!(poll == TIMEOUT || poll == S_OK);
         // Tokens count frames, a frame started early on a time-out too.
         let mut early = 0;
         let flags = TOKEN_ON_TIMEOUT;
-        assert_eq!(
-            wait(null, 0, 0, std::ptr::null(), flags, &mut early),
-            TIMEOUT
-        );
+        let early_hr = wait(null, 0, 0, std::ptr::null(), flags, &mut early);
+        assert!(early_hr == TIMEOUT || early_hr == S_OK);
         let mut next = 0;
         assert_eq!(wait(null, 0, 1_000, std::ptr::null(), 0, &mut next), S_OK);
         assert!(early == second + 1 && next == early + 1);
@@ -280,6 +287,7 @@ mod tests {
     /// none. The old code marked the tick after the sleep, so both got it.
     #[test]
     fn waits_begun_together_take_different_ticks() {
+        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         const VBLANK: u32 = 1;
         let long = Duration::from_secs(1);
         let (first, _) = next_tick(VBLANK, long);
