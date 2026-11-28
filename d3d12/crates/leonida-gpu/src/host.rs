@@ -11227,6 +11227,12 @@ impl Host {
         let began = std::time::Instant::now();
         MADE[0].fetch_add(1, Ordering::Relaxed);
         MADE[1].fetch_add(size, Ordering::Relaxed);
+        // A small one is placed in a block (`LEONIDA_SMALL_BUFFER_POOL`).
+        if let Some(placed) = crate::pool::small::buffer(&self.device, crate::pool::small::UPLOAD, size) {
+            #[cfg(feature = "diagnostics")]
+            buffers_made::made(buffers_made::UPLOAD, size, true, began, std::panic::Location::caller());
+            return Some(placed);
+        }
         let heap = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_UPLOAD,
             ..Default::default()
@@ -12368,6 +12374,12 @@ impl Host {
         let began = std::time::Instant::now();
         MADE[2].fetch_add(1, Ordering::Relaxed);
         MADE[3].fetch_add(size, Ordering::Relaxed);
+        // A small one is placed in a block (`LEONIDA_SMALL_BUFFER_POOL`).
+        if let Some(placed) = crate::pool::small::buffer(&self.device, crate::pool::small::SHARED, size) {
+            #[cfg(feature = "diagnostics")]
+            buffers_made::made(buffers_made::SHARED, size, true, began, std::panic::Location::caller());
+            return Some(placed);
+        }
         let heap = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_CUSTOM,
             CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,

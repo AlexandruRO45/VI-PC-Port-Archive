@@ -170,10 +170,12 @@ pub(crate) fn line() {
             })
             .collect();
         tracing::info!(
-            "upload and shared buffers made a second: {}; by size (to 64 KiB/256 KiB/1 MiB/4 MiB/16 MiB/more): {}; by thread: {}",
+            "upload and shared buffers made a second: {}; by size (to 64 KiB/256 KiB/1 MiB/4 MiB/16 MiB/more): {}; by thread: {} \
+             (LEONIDA_SMALL_BUFFER_POOL, now {}: those of up to 4 MiB from blocks)",
             kinds.join(", "),
             sizes.join(", "),
-            threads.join(", ")
+            threads.join(", "),
+            if crate::pool::small::on() { "on" } else { "off" }
         );
     }
     if s.lines.is_multiple_of(30) && !s.sites.is_empty() {
