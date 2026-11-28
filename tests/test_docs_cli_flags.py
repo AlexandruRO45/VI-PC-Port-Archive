@@ -127,7 +127,17 @@ def extract_ps1_params(content):
 
     params = set()
     for part in parts:
-        decl = part.split("=", 1)[0]
+        # The default starts at the first "=" outside brackets: [Parameter(Mandatory = $true)][string]$Game has one inside.
+        nest, cut = 0, len(part)
+        for i, ch in enumerate(part):
+            if ch in "([{":
+                nest += 1
+            elif ch in ")]}":
+                nest -= 1
+            elif ch == "=" and nest == 0:
+                cut = i
+                break
+        decl = part[:cut]
         vars_found = re.findall(r"\$([a-zA-Z_][a-zA-Z0-9_]*)", decl)
         if vars_found:
             params.add(vars_found[-1].lower())
@@ -251,7 +261,7 @@ class DocsCliFlags(unittest.TestCase):
         self.assertEqual(tool_flag_mismatches(pages, sources), [])
 
         ps1_pages = {"docs/b.md": "```\n.\\scripts\\test.ps1 -ValidParam -BadParam\n```\n"}
-        ps1_sources = {"scripts/test.ps1": "param([string]$ValidParam)"}
+        ps1_sources = {"scripts/test.ps1": "param([Parameter(Mandatory = $true)][string]$ValidParam)"}
         self.assertEqual(ps1_flag_mismatches(ps1_pages, ps1_sources), [("docs/b.md:2", "scripts/test.ps1", "-BadParam")])
         rust = '#[arg(long)]\n/// doc\npub one_submit: bool,\n#[arg(short, long)]\nno_merge: bool,\n'
         self.assertEqual(clap_long_flags(rust), ["--one-submit", "--no-merge"])
