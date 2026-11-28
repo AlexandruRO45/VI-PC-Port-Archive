@@ -6799,6 +6799,30 @@ impl<'a> Lower<'a> {
         (lo, hi)
     }
 
+    /// A 16-bit integer converts to f32 exactly. Move the nearest half by
+    /// one encoding if it lies on the wrong side for directed rounding.
+    fn narrow16_integer(&mut self, f: V, toward_negative: bool) -> V {
+        let c = self.cur;
+        let half = self.narrow16(f);
+        let widened = self.s.op(
+            c, "legacyF16ToF32", Attr::ReadNone, self.s.t.f32, 131, &[half],
+        );
+        let m = &mut self.s.m;
+        let zero = m.f32(0);
+        let (wrong_side, lower_encoding) = if toward_negative {
+            (pred::OGT, pred::OGE)
+        } else {
+            (pred::OLT, pred::OLT)
+        };
+        let adjust = m.cmp(c, wrong_side, widened, f);
+        let decrement = m.cmp(c, lower_encoding, f, zero);
+        let minus_one = m.i32(u32::MAX);
+        let plus_one = m.i32(1);
+        let step = m.select(c, decrement, minus_one, plus_one);
+        let adjacent = m.bin(c, Bin::Add, half, step);
+        m.select(c, adjust, adjacent, half)
+    }
+
     /// Source `k` of a 16-bit operation in the low 16 bits (the rest 0):
     /// op_sel (or an SDWA word select) picks the high half; inline float
     /// constants are f16 values here.
@@ -7062,7 +7086,13 @@ impl<'a> Lower<'a> {
                     } else {
                         Cast::UiToFp
                     };
-                    self.s.m.cast(c, op, x, f32t)
+                    let f = self.s.m.cast(c, op, x, f32t);
+                    // Saturation already produces an exact half for integer inputs.
+                    if let (Some(mode @ (1 | 2)), false, 0) = (self.mode16, v.clamp, v.omod) {
+                        let h = self.narrow16_integer(f, mode == 2);
+                        return self.write_half(inst, h, guard);
+                    }
+                    f
                 }
                 "v_rcp_f16" => {
                     let a = self.half_fsrc(inst, 0)?;

@@ -2904,6 +2904,36 @@ fn min_max_and_selects_take_denormals_on_the_bits() {
     defect(p, DENORMAL);
 }
 
+#[test]
+fn f16_integer_conversions_honor_round_mode() {
+    let inputs: Vec<_> = (0..=u32::from(u16::MAX))
+        .map(|bits| [0xD6A0_0000 | bits, 0, 0, OLD])
+        .collect();
+    let cases: Vec<_> = (0..4)
+        .map(|mode| {
+            probe(
+                [
+                    0xBA80_0881, mode, // s_setreg_imm32_b32 hwreg(HW_REG_MODE, 2, 2)
+                    vop1(0x50, 5, v(1)),
+                    vop1(0x51, 6, v(1)),
+                ],
+                inputs.clone(),
+                Kind::Int,
+                move |i| {
+                    let round = |x: f64| {
+                        let truncated = to_f16(x, mode != 0);
+                        let half = h(truncated);
+                        let away = (mode == 1 && half < x) || (mode == 2 && half > x);
+                        (i[3] & 0xFFFF_0000) | (truncated + u32::from(away))
+                    };
+                    vec![round(f64::from(i[0] as u16)), round(f64::from(i[0] as i16))]
+                },
+            )
+        })
+        .collect();
+    assert_clean(check(&cases));
+}
+
 /// f16 results round to nearest even, the console's default mode (toward
 /// zero only where the program sets that, which the title does around its
 /// 16-bit interpolation). Was a defect: DXIL `legacyF32ToF16` rounds toward
