@@ -651,6 +651,8 @@ dependencies = [
  "blake3",
  "clap",
  "memchr",
+ "serde",
+ "toml",
  "tracing",
  "victory-core",
  "victory-game",
@@ -660,6 +662,8 @@ dependencies = [
  "victory-pe",
  "victory-shader",
  "walkdir",
+ "windows",
+ "windows-sys",
 ]
 
 [[package]]

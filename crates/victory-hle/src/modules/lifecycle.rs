@@ -214,7 +214,8 @@ fn fit(parent: HWND, x: i32, y: i32, width: i32, height: i32) -> (i32, i32, i32,
     (left, top, w, h)
 }
 
-fn parse_window_limit(value: &str) -> Option<(i32, i32)> {
+/// The window size cap accepted by the runtime and its launch-settings report.
+pub fn parse_window_limit(value: &str) -> Option<(i32, i32)> {
     let (width, height) = value.trim().split_once(['x', 'X'])?;
     let (width, height) = (width.trim().parse().ok()?, height.trim().parse().ok()?);
     (width > 0 && height > 0).then_some((width, height))

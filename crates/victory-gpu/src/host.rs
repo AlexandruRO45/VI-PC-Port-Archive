@@ -141,6 +141,25 @@ pub(crate) fn host() -> Option<&'static Host> {
     .as_ref()
 }
 
+fn use_software_adapter() -> bool {
+    cfg!(feature = "diagnostics") && crate::switch::on("VICTORY_D3D12_WARP")
+}
+
+/// Opens the D3D12 device selected for a title run, without creating a queue,
+/// submitting GPU work or opening a window. Used by the hardware report.
+pub fn open_run_device() -> windows::core::Result<ID3D12Device> {
+    let mut device = None;
+    // SAFETY: D3D12 initializes the requested interface for this adapter.
+    unsafe {
+        if use_software_adapter() {
+            D3D12CreateDevice(&warp_adapter()?, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+        } else {
+            D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+        }
+    }
+    device.ok_or_else(windows::core::Error::empty)
+}
+
 fn create() -> windows::core::Result<Host> {
     // SAFETY: plain D3D12 object creation with valid descriptions.
     unsafe {
@@ -181,20 +200,16 @@ fn create() -> windows::core::Result<Host> {
                 dred.SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
             }
         }
-        let mut device: Option<ID3D12Device> = None;
         // Diagnostics: the software adapter, on which a shader's wild access
         // is an access violation in this process (a crash report with the
         // address and instruction) instead of a GPU fault and driver reset.
-        if cfg!(feature = "diagnostics") && crate::switch::on("VICTORY_D3D12_WARP") {
-            let adapter = warp_adapter()?;
-            D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+        let device = open_run_device()?;
+        if use_software_adapter() {
             tracing::info!("host device on the software adapter (WARP)");
         } else {
-            D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?;
             // Whether a GPU hang ends the run or freezes the PC (#1054).
             crate::tdr::log();
         }
-        let device = device.ok_or_else(windows::core::Error::empty)?;
         let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS2::default();
         let depth_bounds_supported = device
             .CheckFeatureSupport(

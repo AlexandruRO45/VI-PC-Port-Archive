@@ -6,6 +6,7 @@
 mod census;
 mod inspect;
 mod prebuild;
+mod report;
 mod run;
 mod shader;
 mod translate;
@@ -114,7 +115,7 @@ enum Command {
         #[arg(long)]
         execute: bool,
         /// The console model the title sees (device type, memory).
-        #[arg(long, value_enum, default_value_t = Console::SeriesX)]
+        #[arg(long, value_enum, default_value_t)]
         console: Console,
         /// Arguments for the title, after `--` (it reads the whole command
         /// line; a title that relaunches itself passes some).
@@ -122,7 +123,14 @@ enum Command {
         title_args: Vec<String>,
     },
     /// Show the resolved configuration and check it.
-    Config,
+    Config {
+        /// Print a path-free TOML report of host hardware and launch settings.
+        #[arg(long)]
+        report: bool,
+        /// Console model to describe in the report (same default as run).
+        #[arg(long, value_enum, requires = "report")]
+        console: Option<Console>,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -131,8 +139,10 @@ enum Unimplemented {
     Zero,
 }
 
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Clone, Copy, Default, ValueEnum, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 enum Console {
+    #[default]
     SeriesX,
     SeriesS,
 }
@@ -204,7 +214,11 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Command::Config => show_config(),
+        Command::Config {
+            report: true,
+            console,
+        } => report::run(console.unwrap_or_default()),
+        Command::Config { report: false, .. } => show_config(),
     }
 }
 
