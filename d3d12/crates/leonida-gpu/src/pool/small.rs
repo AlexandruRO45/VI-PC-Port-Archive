@@ -48,18 +48,14 @@ pub(crate) const KEPT: usize = 2;
 /// Where buffers lie in a block: whole 64 KiB, as a buffer of its own takes.
 const ALIGN: u64 = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT as u64;
 
-/// Whether small buffers are placed in blocks (`LEONIDA_SMALL_BUFFER_POOL=1`;
-/// off by default; `LEONIDA_AB` can name it).
+/// Whether small buffers are placed in blocks (on by default;
+/// `LEONIDA_SMALL_BUFFER_POOL=0`: each is its own, as before; `LEONIDA_AB`
+/// can name it). Walking, A/B of 4 s phases in three runs of 46 pairs: the
+/// frame -1.5 ms (+-1.1, means and medians) of 80 to 84, the list threads'
+/// time making buffers 238 -> 14.5 ms a second; standing -0.66 (+-0.48) of
+/// 70; private memory and commit no different (2026-11-28, RTX 4060 Ti).
 pub(crate) fn on() -> bool {
-    #[cfg(feature = "diagnostics")]
-    {
-        static BIT: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
-        if let Some(bit) = *BIT.get_or_init(|| crate::ab::bit("LEONIDA_SMALL_BUFFER_POOL")) {
-            return crate::ab::on(bit);
-        }
-    }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::switch::on("LEONIDA_SMALL_BUFFER_POOL"))
+    crate::toggled!("LEONIDA_SMALL_BUFFER_POOL")
 }
 
 /// The bytes a buffer of `size` takes in a block, if it is placed in one.
