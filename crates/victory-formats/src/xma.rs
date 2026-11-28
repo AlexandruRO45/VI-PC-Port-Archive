@@ -149,10 +149,20 @@ fn next_frame(data: &[u8], start: usize, end: usize) -> Option<usize> {
     }
     let last = number + 1 >= header.frames;
     let mut end = end;
-    if end.is_multiple_of(PACKET_BITS) || (last && end / PACKET_BITS == index) {
-        // The next frame begins in the next packet of this stream.
-        let next = (end - 1) / PACKET_BITS + 1 + packet(data, (end - 1) / PACKET_BITS)?.skip as usize;
-        let header = packet(data, next)?;
+    // A frame that ends in a packet where no frame begins (the tail of a frame
+    // that crossed packets, then padding) is the last one before the next
+    // packet that has frames.
+    let ends_in_packet_without_frames =
+        end / PACKET_BITS != index && !end.is_multiple_of(PACKET_BITS) && packet(data, end / PACKET_BITS)?.frames == 0;
+    if end.is_multiple_of(PACKET_BITS) || (last && end / PACKET_BITS == index) || ends_in_packet_without_frames {
+        // The next frame begins in the next packet of this stream that has one;
+        // a packet with none (a frame spans all of it) holds no start.
+        let mut next = (end - 1) / PACKET_BITS + 1 + packet(data, (end - 1) / PACKET_BITS)?.skip as usize;
+        let mut header = packet(data, next)?;
+        while header.frames == 0 {
+            next += 1 + header.skip as usize;
+            header = packet(data, next)?;
+        }
         end = next * PACKET_BITS + HEADER_BITS + header.first_frame_bit as usize;
     }
     (end / 8 < data.len()).then_some(end)
@@ -493,7 +503,10 @@ impl Decoder {
         let mut b = Bits {
             data,
             pos: 0,
-            end: bits,
+            // Past the data there are only zeros to read. A count beyond it
+            // would never let a stereo tile header overread, and its loop
+            // takes no subframe on zero bits, so it would spin for good.
+            end: bits.min(data.len().saturating_mul(8)),
         };
         let len = b.read(LENGTH_BITS) as usize;
         let result = self.frame(&mut b, len);
@@ -1047,6 +1060,37 @@ mod tests {
         assert_eq!(frame.next, None);
     }
 
+    /// A frame that crosses a packet where no frame begins (a full
+    /// continuation) and ends in another such packet, followed by padding: the
+    /// next frame is the first one of the next packet that has frames, not the
+    /// padding the frame ended in. Without the "packet without frames" check
+    /// the walk returns the padding, which a corrupted stream can make look
+    /// like a frame.
+    #[test]
+    fn the_frame_after_continuation_packets_starts_in_the_next_packet_with_frames() {
+        let mut data = vec![0u8; 4 * PACKET_BYTES];
+        let header = |frames: u32, first: u32| (frames << 26) | (first << 11);
+        put_bits(&mut data, 0, 32, header(2, 0));
+        // Packet 1 is all of one frame; packet 2 holds only its last 64 bits.
+        put_bits(&mut data, PACKET_BITS, 32, header(0, 0x7fff));
+        put_bits(&mut data, 2 * PACKET_BITS, 32, header(0, 64));
+        put_bits(&mut data, 3 * PACKET_BITS, 32, header(1, 0));
+        // A first frame of 16000 bits, then one from the end of its payload
+        // through packets 1 and 2.
+        let second = HEADER_BITS + 16000;
+        put_bits(&mut data, HEADER_BITS, LENGTH_BITS, 16000);
+        let tail = PACKET_BITS - second;
+        let bits = tail + (PACKET_BITS - HEADER_BITS) + 64;
+        put_bits(&mut data, second, LENGTH_BITS, bits as u32);
+        put_bits(&mut data, 3 * PACKET_BITS + HEADER_BITS, LENGTH_BITS, 100);
+        let first = read_frame(&data, HEADER_BITS).unwrap();
+        assert_eq!(first.next, Some(second));
+        let frame = read_frame(&data, second).unwrap();
+        assert_eq!(frame.bits, bits);
+        assert_eq!(frame.next, Some(3 * PACKET_BITS + HEADER_BITS));
+        assert_eq!(read_frame(&data, 3 * PACKET_BITS + HEADER_BITS).unwrap().next, None);
+    }
+
     /// The direct sum `imdct_half` stands for (FFmpeg's naive inverse MDCT:
     /// the standard formula, negated).
     fn imdct_reference(input: &[f32]) -> Vec<f32> {
@@ -1151,6 +1195,88 @@ mod tests {
         assert_eq!(c.bits, 60);
         // C was packet 1's only frame: the next would be in packet 2.
         assert_eq!(c.next, None);
+    }
+
+    /// The caller supplies the bit count. It must be clamped to the bits the
+    /// data holds: past them the reader returns zeros, and a stereo tile
+    /// header on zeros assigns its subframe to no channel and never advances,
+    /// so a count beyond the data spins in that loop. This test hangs if the
+    /// clamp is removed.
+    #[test]
+    fn decode_clamps_an_oversized_bit_count_to_the_data() {
+        let data = [0u8; 16];
+        let mut decoder = Decoder::new(2, 48_000);
+        let mut pcm = Vec::new();
+        let result = decoder.decode(&data, usize::MAX, &mut pcm);
+        assert!(result.is_err());
+        assert_eq!(pcm.len(), FRAME_SAMPLES * 2);
+    }
+
+    /// A frame whose declared length runs past the buffer must give `None`,
+    /// not index the missing bits.
+    #[test]
+    fn read_frame_rejects_a_frame_that_runs_past_the_data() {
+        let mut data = vec![0u8; PACKET_BYTES];
+        // One frame at payload bit 0, declaring 2000 bits.
+        put_bits(&mut data, 0, 32, 1 << 26);
+        put_bits(&mut data, HEADER_BITS, LENGTH_BITS, 2000);
+        let short = &data[..HEADER_BITS / 8 + 4];
+        assert!(read_frame(short, HEADER_BITS).is_none());
+    }
+
+    /// Any start offset, including ones past the buffer and near the top of
+    /// `usize`, is a bounds check: it must give `None`, not overflow or panic.
+    #[test]
+    fn read_frame_at_any_start_stays_in_bounds() {
+        let data = vec![0xaau8; PACKET_BYTES];
+        assert!(read_frame(&[], 0).is_none());
+        assert!(read_frame(&data, data.len() * 8).is_none());
+        assert!(read_frame(&data, usize::MAX).is_none());
+        // A packet-aligned offset near `usize::MAX` exercises the cursor's
+        // packet arithmetic: the packet lookup fails before it can overflow.
+        let aligned = usize::MAX - usize::MAX % PACKET_BITS;
+        assert!(read_frame(&data, aligned).is_none());
+    }
+
+    /// Deterministic noise: xorshift64, as in BCPack's noise test.
+    struct Noise(u64);
+
+    impl Noise {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn bytes(&mut self, len: usize) -> Vec<u8> {
+            (0..len).map(|_| self.next() as u8).collect()
+        }
+    }
+
+    /// Frames of noise, mono and stereo, with bit counts equal to the data:
+    /// every decode appends exactly one frame of samples and neither panics
+    /// nor loops, whatever the frame claims.
+    #[test]
+    fn noise_frames_decode_within_their_bounds() {
+        let mut noise = Noise(0x2545_f491_4f6c_dd1d);
+        for channels in [1, 2] {
+            let mut decoder = Decoder::new(channels, 48_000);
+            let mut pcm = Vec::new();
+            for round in 0..40 {
+                let data = noise.bytes(round * 37 % 2048);
+                let bits = data.len() * 8;
+                pcm.clear();
+                let _ = decoder.decode(&data, bits, &mut pcm);
+                assert_eq!(pcm.len(), FRAME_SAMPLES * channels, "round {round}");
+                if round % 9 == 8 {
+                    decoder.reset();
+                }
+            }
+            pcm.clear();
+            decoder.flush(&mut pcm);
+            assert_eq!(pcm.len(), FRAME_SAMPLES / 2 * channels);
+        }
     }
 
     /// Walks and decodes saved input buffers (`VICTORY_XMA_STREAMS=<dir>` of
