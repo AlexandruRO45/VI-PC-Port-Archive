@@ -1658,6 +1658,56 @@ pub(crate) mod tests {
         free(p);
     }
 
+    /// Opening guarded pages moves each one's [`OPENED`] count, the pages
+    /// linked to them as another mapping too, and per page when a whole run
+    /// opens at once: a fault's unlocked read relies on it. Checked under the
+    /// guard lock, which every count change is made under, so nothing else
+    /// moves a count meanwhile. The pages are consecutive, so each has a count
+    /// of its own; nothing is written, so the linked pages need not show the
+    /// same memory.
+    #[test]
+    fn opening_guarded_pages_moves_each_ones_opened_count() {
+        const PAGES: usize = 3;
+        const { assert!(2 * PAGES <= OPENED_COUNTS) };
+        let p = pool(2 * PAGES);
+        let other = p + PAGES * PAGE;
+        for k in 0..PAGES {
+            title_memory_aliased(other + k * PAGE, &[p + k * PAGE]);
+        }
+        let t = track(p, PAGES * PAGE, true).expect("pool memory is tracked");
+        // The take guards the pages, and those linked to them.
+        assert_eq!(t.take(p, other), [(p, other)]);
+        let (first, last) = (p / PAGE, other / PAGE);
+        let pages: Vec<usize> = (first..first + 2 * PAGES).collect();
+        let mut g = guards();
+        assert!(
+            pages.iter().all(|p| g.protected.contains(p)),
+            "pages {pages:?} not all guarded"
+        );
+        let counts = |pages: &[usize]| -> Vec<u32> {
+            pages
+                .iter()
+                .map(|&p| opened(p).load(Ordering::Relaxed))
+                .collect()
+        };
+        let before = counts(&pages);
+        // As a write fault or a reported write over the pages opens them.
+        assert!(changed(&mut g, first, last, true, &mut None));
+        let after = counts(&pages);
+        assert!(
+            pages.iter().all(|p| !g.protected.contains(p)),
+            "pages {pages:?} not all opened"
+        );
+        drop(g);
+        for ((page, then), now) in pages.iter().zip(before).zip(after) {
+            assert_ne!(now, then, "page {page}'s OPENED count did not move");
+        }
+        drop(t);
+        // The links go with the memory.
+        title_memory_remapped(p, 2 * PAGES * PAGE);
+        free(p);
+    }
+
     /// What the title's threads wait for when they write guarded pages
     /// while a submission takes them again (issue #400: about 940 faults a
     /// frame at about 450 µs each, mostly waiting for the guard lock).
