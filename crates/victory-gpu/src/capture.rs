@@ -3,6 +3,7 @@
 //! two (the frames the log reports) is saved as `frame-<n>.png`, at half
 //! size. Only in builds with diagnostics.
 
+use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -83,37 +84,42 @@ fn save_as(name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows: 
             }
         }
     }
-    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-    let mut header = Vec::new();
-    header.extend(w.to_be_bytes());
-    header.extend(h.to_be_bytes());
-    header.extend([8, 2, 0, 0, 0]); // 8-bit RGB
-    chunk(&mut png, b"IHDR", &header);
-    chunk(
-        &mut png,
-        b"IDAT",
-        &miniz_oxide::deflate::compress_to_vec_zlib(&raw, 3),
-    );
-    chunk(&mut png, b"IEND", &[]);
+    let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&raw, 3);
+    drop(raw);
     let path = folder.join(format!("{name}.png"));
-    match std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&path, png)) {
+    let saved = std::fs::create_dir_all(folder).and_then(|()| {
+        let mut file = BufWriter::new(std::fs::File::create(&path)?);
+        write_png(&mut file, w, h, &compressed)?;
+        file.flush()
+    });
+    match saved {
         Ok(()) => tracing::info!(path = %path.display(), "frame saved"),
         Err(e) => tracing::warn!(error = %e, path = %path.display(), "frame not saved"),
     }
 }
 
-fn chunk(png: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-    png.extend((data.len() as u32).to_be_bytes());
-    let start = png.len();
-    png.extend(kind);
-    png.extend(data);
-    let crc = crc32(&png[start..]);
-    png.extend(crc.to_be_bytes());
+fn write_png(out: &mut impl Write, width: u32, height: u32, compressed: &[u8]) -> io::Result<()> {
+    out.write_all(b"\x89PNG\r\n\x1a\n")?;
+    let mut header = [0u8; 13];
+    header[8..10].copy_from_slice(&[8, 2]); // 8-bit RGB
+    header[..4].copy_from_slice(&width.to_be_bytes());
+    header[4..8].copy_from_slice(&height.to_be_bytes());
+    chunk(out, b"IHDR", &header)?;
+    chunk(out, b"IDAT", compressed)?;
+    chunk(out, b"IEND", &[])
 }
 
-fn crc32(bytes: &[u8]) -> u32 {
+fn chunk(out: &mut impl Write, kind: &[u8; 4], data: &[u8]) -> io::Result<()> {
+    let crc = crc32(kind.iter().chain(data).copied());
+    out.write_all(&(data.len() as u32).to_be_bytes())?;
+    out.write_all(kind)?;
+    out.write_all(data)?;
+    out.write_all(&crc.to_be_bytes())
+}
+
+fn crc32(bytes: impl IntoIterator<Item = u8>) -> u32 {
     let mut crc = !0u32;
-    for &b in bytes {
+    for b in bytes {
         crc ^= u32::from(b);
         for _ in 0..8 {
             crc = (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg());
@@ -900,6 +906,18 @@ pub(crate) fn recent_levels() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn png_chunk_writes_the_type_and_payload_crc() {
+        // A filter byte and one RGB pixel, encoded as a zlib stream.
+        let compressed = b"\x78\x5e\x63\x10\x54\x32\x06\x00\x00\xae\x00\x67";
+        let mut bytes = Vec::new();
+        super::chunk(&mut bytes, b"IDAT", compressed).unwrap();
+        assert_eq!(
+            bytes.as_slice(),
+            b"\x00\x00\x00\x0cIDAT\x78\x5e\x63\x10\x54\x32\x06\x00\x00\xae\x00\x67\xec\xdb\x34\xee"
+        );
+    }
+
+    #[test]
     fn half_classifies_special_and_finite_values() {
         use super::half;
 
@@ -951,7 +969,7 @@ mod tests {
 
     #[test]
     fn crc_matches_the_png_check_value() {
-        assert_eq!(super::crc32(b"IEND"), 0xae42_6082);
+        assert_eq!(super::crc32(*b"IEND"), 0xae42_6082);
     }
 
     /// R16G16B16A16_UNORM is integers, not half floats; 89 is 10:10:10:2,
