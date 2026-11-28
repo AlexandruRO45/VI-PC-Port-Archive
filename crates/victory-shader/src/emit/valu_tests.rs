@@ -1099,6 +1099,109 @@ fn bfe_signed_and_unsigned_match_rdna2() {
     });
 }
 
+/// 64-bit integer compares order by the high dword (signed for i64), then
+/// by the low one. AMD's D3D12 compiler orders an i64 `icmp` wrong when the
+/// two operands share a dword (RX 7900 XT; RX 9070 and gfx1036 in upstream
+/// PR #1599), so the lowering compares the dwords. The values are picked so
+/// that the two dword orders disagree. The operands are register pairs
+/// (apart, and sharing a register), a scalar pair beside a copy of its high
+/// dword, inline constants and a literal.
+#[test]
+fn v_cmp_u64_and_i64_order_by_the_high_dword() {
+    type Order = fn(u64, u64) -> bool;
+    let ops: [(u16, &str, Order); 12] = [
+        (0x0a1, "v_cmp_lt_i64", |a, b| (a as i64) < (b as i64)),
+        (0x0a2, "v_cmp_eq_i64", |a, b| a == b),
+        (0x0a3, "v_cmp_le_i64", |a, b| (a as i64) <= (b as i64)),
+        (0x0a4, "v_cmp_gt_i64", |a, b| (a as i64) > (b as i64)),
+        (0x0a5, "v_cmp_ne_i64", |a, b| a != b),
+        (0x0a6, "v_cmp_ge_i64", |a, b| (a as i64) >= (b as i64)),
+        (0x0e1, "v_cmp_lt_u64", |a, b| a < b),
+        (0x0e2, "v_cmp_eq_u64", |a, b| a == b),
+        (0x0e3, "v_cmp_le_u64", |a, b| a <= b),
+        (0x0e4, "v_cmp_gt_u64", |a, b| a > b),
+        (0x0e5, "v_cmp_ne_u64", |a, b| a != b),
+        (0x0e6, "v_cmp_ge_u64", |a, b| a >= b),
+    ];
+    let values: [u64; 10] = [
+        0,
+        1,
+        0xFFFF_FFFF,
+        0x1_0000_0000,
+        0x1_FFFF_FFFF,
+        0x0000_0040_C010_FBFF,
+        0x0001_8000_0000_0040,
+        0x7FFF_FFFF_FFFF_FFFF,
+        0x8000_0000_0000_0001,
+        0xFFFF_FFFF_0000_0000,
+    ];
+    let pairs: Vec<[u32; 4]> = values
+        .iter()
+        .flat_map(|&a| values.iter().map(move |&b| (a, b)))
+        .map(|(a, b)| [a as u32, (a >> 32) as u32, b as u32, (b >> 32) as u32])
+        .collect();
+    // Values on both sides of the constants below.
+    let close: [u64; 10] = [
+        63,
+        64,
+        65,
+        0x1234_5677,
+        0x1234_5678,
+        0x1234_5679,
+        0x1_1234_5678,
+        0xFFFF_FFFF_1234_5678,
+        u64::MAX - 1,
+        u64::MAX,
+    ];
+    let near: Vec<[u32; 4]> = values
+        .iter()
+        .chain(&close)
+        .map(|&a| [a as u32, (a >> 32) as u32, 0, 0])
+        .collect();
+    // The inputs k and k + 1 as one 64-bit value (s0..s3 and v1..v4 hold
+    // the four inputs).
+    let dwords = |inp: [u32; 4], k: usize| u64::from(inp[k]) | u64::from(inp[k + 1]) << 32;
+    // v_cndmask_b32_e64 v0, 0, 1, s20 after each compare.
+    let select = vop3(0x101, 0, 0x80, 0x81, sgpr(20));
+    for (op, name, order) in ops {
+        // op s20, v[1:2], v[3:4]; op s20, v[1:2], v[2:3], sharing v2; and
+        // op s20, s[0:1], v[2:3], where v2 is the copy of s1.
+        let forms = [
+            ("v[1:2], v[3:4]", vgpr(1), vgpr(3), 2),
+            ("v[1:2], v[2:3]", vgpr(1), vgpr(2), 1),
+            ("s[0:1], v[2:3]", sgpr(0), vgpr(2), 1),
+        ];
+        for (form, src0, src1, second) in forms {
+            let mut body = vop3(op, 20, src0, src1, 0x80).to_vec();
+            body.extend_from_slice(&select);
+            let shader = build_valu_cs(&body);
+            run_cases(&shader, &pairs, |backend, _, inp, got| {
+                let (a, b) = (dwords(inp, 0), dwords(inp, second));
+                let want = u32::from(order(a, b));
+                assert_eq!(got, want, "{backend}: {name} {form} ({a:#018x}, {b:#018x})");
+            });
+        }
+        // op s20, v[1:2], c: the inline constants -1 and 64 sign-extend to 64
+        // bits; a literal below 2^31 reads the same zero- or sign-extended.
+        let constants = [
+            (0xC1, None, u64::MAX),
+            (0xC0, None, 64),
+            (0xFF, Some(0x1234_5678), 0x1234_5678),
+        ];
+        for (code, literal, c) in constants {
+            let mut body = vop3(op, 20, vgpr(1), code, 0x80).to_vec();
+            body.extend(literal);
+            body.extend_from_slice(&select);
+            let shader = build_valu_cs(&body);
+            run_cases(&shader, &near, |backend, _, inp, got| {
+                let a = dwords(inp, 0);
+                let want = u32::from(order(a, c));
+                assert_eq!(got, want, "{backend}: {name} v[1:2], {c:#x} ({a:#018x})");
+            });
+        }
+    }
+}
+
 #[test]
 fn f16_omod_applies_before_clamp() {
     // VOP3 v_add_f16 (0x132 = 0x100 + VOP2 0x32): v0 = (v1 + v2) * omod [clamp]
