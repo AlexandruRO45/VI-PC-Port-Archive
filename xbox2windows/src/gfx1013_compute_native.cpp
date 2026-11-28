@@ -672,7 +672,7 @@ State transfer(const Inst &i, State s, bool wave64, bool graphics, bool heap_win
             if (auto lane = guest_spill_lane(i, wave64)) {
                 const auto key = std::make_pair(i.dst, *lane);
                 const auto value = source(i, i.src[0], s);
-                if (i.src[0] <= 105 && identity_spill(value))
+                if (i.src[0] <= 107 && identity_spill(value))
                     s.lane_spills[key] = value;
                 else
                     s.lane_spills.erase(key);

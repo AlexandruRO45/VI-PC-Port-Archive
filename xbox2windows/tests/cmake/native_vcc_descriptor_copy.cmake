@@ -1,0 +1,21 @@
+if(TARGET compile_dxil AND EXISTS "${INTAKE_PYTHON}" AND EXISTS "${DXC_BIN_DIR}/dxc.exe" AND
+   EXISTS "${DXC_BIN_DIR}/dxcompiler.dll" AND EXISTS "${DXC_BIN_DIR}/dxil.dll")
+    set(checker "${CMAKE_CURRENT_SOURCE_DIR}/tests/native_vcc_descriptor_copy_check.py")
+    add_test(NAME native_vcc_descriptor_copy_controls COMMAND "${INTAKE_PYTHON}" -B
+        "${checker}" controls "$<TARGET_FILE:compile_dxil>" "${DXC_BIN_DIR}")
+    set_tests_properties(native_vcc_descriptor_copy_controls PROPERTIES TIMEOUT 120)
+    foreach(case IN ITEMS smem_store smem_mask smem_range spill_image spill_mask)
+        add_test(NAME native_vcc_descriptor_copy_${case} COMMAND "${INTAKE_PYTHON}" -B
+            "${checker}" ${case} "$<TARGET_FILE:compile_dxil>" "${DXC_BIN_DIR}")
+        set_tests_properties(native_vcc_descriptor_copy_${case} PROPERTIES TIMEOUT 120)
+    endforeach()
+    if(TARGET offscreen_check)
+        foreach(adapter IN ITEMS warp hardware)
+            add_test(NAME native_vcc_descriptor_copy_${adapter} COMMAND "${INTAKE_PYTHON}" -B
+                "${checker}" hardware "$<TARGET_FILE:compile_dxil>" "${DXC_BIN_DIR}"
+                "$<TARGET_FILE:offscreen_check>" ${adapter})
+            set_tests_properties(native_vcc_descriptor_copy_${adapter} PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
+        endforeach()
+    endif()
+    unset(checker)
+endif()

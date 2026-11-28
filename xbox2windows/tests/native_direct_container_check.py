@@ -548,9 +548,8 @@ def main():
         check("address-vs", "gfx1013-container-vs", root_vs)
         check("address-cs", cs, compute(words(*root_load, end), root_descriptor=True))
         check("wave64-smem-symbolic-vcc-dst", cs,
-              compute(words(0xbe810380, 0xf4080000 | 104 << 6, 125 << 25, end),
-                      threads=64, table=True, wave32=False),
-              "symbolic scalar memory destination overlaps wave64 VCC")
+              compute(words(0xbe810380, 0xf40c0000 | 100 << 6, 125 << 25, end),
+                      threads=64, table=True, wave32=False))
         check("wave32-smem-cross-vcc", cs,
               compute(words(0xf40c0000 | 104 << 6, 125 << 25, end), root_descriptor=True),
               "unsupported scalar memory destination range")

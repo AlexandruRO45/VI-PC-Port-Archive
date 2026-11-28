@@ -40,10 +40,8 @@ PROGRAMS = {
     "scc_clobbered": (SELECT + [ADD_LO, 0xBF070808, ADD_HI] + LOAD + END, HIGH_WORD),
     # s_add_u32 s10, s5, 0x40: a constant offset is not a GPU selection; the heap table is used as a number
     "constant": (SELECT + [0x800AFF05, 0x40, ADD_HI] + LOAD + END, "unbound numeric SGPR s5"),
-    # Wave64, s_load_dwordx4 s[104:107], s[10:11], 0x0: the slot index would be written into VCC, which the wave64
-    # model keeps as mask data, so the overlap refusal comes before the heap contract.
-    "wave64_vcc_dst": (SELECT + [ADD_LO, ADD_HI, 0xF4081A05, 0xFA000000] + END,
-                       "symbolic scalar memory destination overlaps wave64 VCC", 64),
+    # Wave64, s_load_dwordx4 s[104:107], s[10:11], 0x0 also reaches the heap contract check.
+    "wave64_vcc_dst": (SELECT + [ADD_LO, ADD_HI, 0xF4081A05, 0xFA000000] + END, HEAP_CONTRACT, 64),
 }
 
 
