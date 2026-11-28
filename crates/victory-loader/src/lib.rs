@@ -28,6 +28,11 @@ mod crash;
 // every host; only the Windows crash handler consults them.
 #[cfg(any(windows, test))]
 mod crash_page;
+
+// Portable name validation, unit-tested on every host; only the Windows
+// loader consults it.
+#[cfg(any(windows, test))]
+mod dll_name;
 pub mod prepare;
 pub mod resolve;
 #[cfg(all(windows, feature = "diagnostics"))]

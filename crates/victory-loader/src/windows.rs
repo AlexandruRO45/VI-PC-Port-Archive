@@ -13,6 +13,7 @@ use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW};
 use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
 
+use crate::dll_name::title_dll_path;
 use crate::thunks::{ImportSite, ThunkBlock, UnimplementedPolicy};
 use crate::{
     DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH, ImportResolver, PreparedImage, Provenance, Resolution,
@@ -147,7 +148,12 @@ fn map_dll(
     loaded: &mut Vec<(String, LoadedImage)>,
 ) -> Result<()> {
     let name = name.to_ascii_lowercase();
-    let path = dirs.0.join(&name);
+    // The import name comes from the title image; never join it to the title
+    // directory unless it is a plain file name.
+    let Some(path) = title_dll_path(&name, dirs.0) else {
+        tracing::info!(%name, "import name is not a plain file name; not loaded");
+        return Ok(());
+    };
     if !seen.insert(name.clone()) || !wanted(&name) || !path.is_file() {
         return Ok(());
     }
