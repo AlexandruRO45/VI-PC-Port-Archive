@@ -315,6 +315,13 @@ extern "system" fn check_feature_support(
             // shortcut: every use of every format; answer from the host
             // device once there is one.
             q[1] = 0x7fff_ffff;
+            // The input assembler uses unsigned 16- or 32-bit indices.
+            const IA_INDEX_BUFFER: u32 = 0x4;
+            const R32_UINT: u32 = 42;
+            const R16_UINT: u32 = 57;
+            if !matches!(q[0], R32_UINT | R16_UINT) {
+                q[1] &= !IA_INDEX_BUFFER;
+            }
             q[2] = 0xffff;
             S_OK
         }
@@ -548,6 +555,33 @@ mod tests {
         let heap = Box::new(0u8);
         assert!((config.lowest..=config.highest).contains(&(&raw const *heap as u64)));
         assert_eq!(configure_virtual_memory(std::ptr::null_mut()), E_INVALIDARG);
+    }
+
+    #[test]
+    fn format_support_reports_only_unsigned_16_and_32_bit_indices() {
+        const IA_INDEX_BUFFER: u32 = 0x4;
+        type Check = extern "system" fn(This, u32, *mut c_void, u32) -> HRESULT;
+        let device = device();
+        let check = slot::<Check>(device, 0x68);
+        // The two index formats and controls of different types and sizes.
+        for (format, supported) in [
+            (42, true),  // R32_UINT
+            (57, true),  // R16_UINT
+            (0, false),  // UNKNOWN
+            (62, false), // R8_UINT
+            (59, false), // R16_SINT
+            (43, false), // R32_SINT
+            (41, false), // R32_FLOAT
+            (53, false), // R16_TYPELESS
+            (28, false), // R8G8B8A8_UNORM
+            (40, false), // D32_FLOAT
+            (71, false), // BC1_UNORM
+        ] {
+            let mut query = [format, u32::MAX, u32::MAX];
+            assert_eq!(check(device, 3, query.as_mut_ptr().cast(), 12), S_OK);
+            assert_eq!(query[0], format);
+            assert_eq!(query[1] & IA_INDEX_BUFFER != 0, supported, "format {format}");
+        }
     }
 
     #[test]
