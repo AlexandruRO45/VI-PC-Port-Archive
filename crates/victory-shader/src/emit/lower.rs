@@ -8130,7 +8130,8 @@ impl<'a> Lower<'a> {
             None => channel(self, attribute.row, attribute.channel)?,
             Some(pack2) => {
                 // 16-bit values: one in the low half of each dword, or two
-                // per dword (`packed_half`); the host's are 32-bit floats.
+                // per dword (`packed_half`); float16 inputs are 32-bit floats
+                // on the host, while 16-bit integer inputs are 32-bit ints.
                 let half = |l: &mut Self, h: u8| -> Result<Option<V>, Why> {
                     let src = if pack2 {
                         packed_half(&l.s.inputs, attribute.row, h)
@@ -8141,8 +8142,16 @@ impl<'a> Lower<'a> {
                         return Ok(None);
                     };
                     let x = channel(l, row, ch)?;
-                    let f = l.as_float(x);
-                    Ok(Some(l.narrow16(f)))
+                    let float = l
+                        .find_input(row, ch)
+                        .is_some_and(|(id, _)| l.s.inputs[id].comp == 9);
+                    if float {
+                        let f = l.as_float(x);
+                        Ok(Some(l.narrow16(f)))
+                    } else {
+                        let mask = l.s.m.i32(0xFFFF);
+                        Ok(Some(l.s.m.bin(l.cur, Bin::And, x, mask)))
+                    }
                 };
                 let h = 2 * attribute.channel;
                 let c = self.cur;
@@ -10047,18 +10056,39 @@ impl<'a> Lower<'a> {
         };
         for (id, col, value, half) in stores {
             let mut x = self.i32_of(value)?;
+            let comp = elements(self, primitive)[id].comp;
             if let Some(high) = half {
-                // An f16 half, declared a 32-bit float on the host.
                 let c = self.cur;
-                if high {
-                    let k16 = self.s.m.i32(16);
-                    x = self.s.m.bin(c, Bin::LShr, x, k16);
+                let k16 = self.s.m.i32(16);
+                match comp {
+                    // An f16 half, declared a 32-bit float on the host.
+                    9 => {
+                        if high {
+                            x = self.s.m.bin(c, Bin::LShr, x, k16);
+                        }
+                        let f32t = self.s.t.f32;
+                        let f = self
+                            .s
+                            .op(c, "legacyF16ToF32", Attr::ReadNone, f32t, 131, &[x]);
+                        x = self.as_int(f);
+                    }
+                    // A 16-bit signed integer half, sign-extended to 32 bits.
+                    4 => {
+                        if !high {
+                            x = self.s.m.bin(c, Bin::Shl, x, k16);
+                        }
+                        x = self.s.m.bin(c, Bin::AShr, x, k16);
+                    }
+                    // A 16-bit unsigned integer half, zero-extended to 32 bits.
+                    _ => {
+                        if high {
+                            x = self.s.m.bin(c, Bin::LShr, x, k16);
+                        } else {
+                            let mask = self.s.m.i32(0xFFFF);
+                            x = self.s.m.bin(c, Bin::And, x, mask);
+                        }
+                    }
                 }
-                let f32t = self.s.t.f32;
-                let f = self
-                    .s
-                    .op(c, "legacyF16ToF32", Attr::ReadNone, f32t, 131, &[x]);
-                x = self.as_int(f);
             }
             let el = &mut elements(self, primitive)[id];
             el.usage |= 1 << col;

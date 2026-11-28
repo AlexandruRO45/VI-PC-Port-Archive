@@ -1027,3 +1027,234 @@ fn pops_wait_loop_exits_immediately_for_inactive_lanes() {
     // never spinning to LOOP_LIMIT (1 << 20).
     assert_eq!(pixels, vec![[0.0; 4], [0.0; 4], [1.0; 4], [1.0; 4]]);
 }
+
+#[test]
+fn sixteen_bit_integer_stage_io_preserves_bits_and_signs() {
+    use super::container::SigElement;
+    use super::host::Draw;
+    use crate::native::{PsInput, Usage, VsInput, VsOutput};
+
+    let build = |stage: HwStage,
+                 words: &[u32],
+                 io_stage: StageIo,
+                 inputs: Vec<SigElement>,
+                 outputs: Vec<SigElement>|
+     -> HostShader {
+        let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let native = NativeProgram {
+            stage,
+            wave64: false,
+            vgprs: 32,
+            layout: vec![],
+            used: vec![],
+            io: io_stage,
+            code,
+        };
+        let p = ir::build(&native.code, false, native.vgprs).unwrap();
+        let st = structure::structure(&p).unwrap();
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
+        let raised = io::raise(&p, &native).unwrap();
+        let mut lowered = lower::lower(&lower::Parts {
+            native: &native,
+            p: &p,
+            st: &st,
+            io: &raised,
+            res: &res,
+            inputs,
+            outputs,
+            prims: vec![],
+            mesh_stride: 0,
+            view_marks: false,
+        })
+        .unwrap();
+        if let Ok(mut v) =
+            validator::Validator::load(validator::Validator::default_path().as_deref())
+        {
+            v.validate(&mut lowered.dxil).unwrap();
+        }
+        HostShader {
+            stage,
+            dxil: lowered.dxil,
+            user_data: lowered.user_data,
+            samplers: lowered.samplers,
+            static_samplers: Vec::new(),
+            root_cbvs: lowered.root_cbvs,
+            root_srvs: lowered.root_srvs,
+            root_uavs: lowered.root_uavs,
+            memory: lowered.memory,
+            memory_writes: lowered.memory_writes,
+            view_addresses: lowered.view_addresses,
+            heap: lowered.heap,
+            heap_writes: lowered.heap_writes,
+            view_marks: lowered.view_marks,
+        }
+    };
+
+    let elem =
+        |name: &str, kind: u8, comp: u8, interp: u8, row: u32, cols: u8, half: bool| SigElement {
+            name: name.into(),
+            index: row,
+            kind,
+            comp,
+            interp,
+            row: Some(row),
+            col: 0,
+            cols,
+            usage: 0,
+            half,
+        };
+    let pos_el = |row: u32| SigElement {
+        name: "SV_Position".into(),
+        index: 0,
+        kind: 3,
+        comp: 9,
+        interp: 4,
+        row: Some(row),
+        col: 0,
+        cols: 4,
+        usage: 0,
+        half: false,
+    };
+    let target_el = SigElement {
+        name: "SV_Target".into(),
+        index: 0,
+        kind: 16,
+        comp: 9,
+        interp: 0,
+        row: Some(0),
+        col: 0,
+        cols: 4,
+        usage: 0,
+        half: false,
+    };
+
+    let vop2 = |op: u32, dst: u32, src0: u32, vsrc1: u32| -> u32 {
+        (op << 25) | ((dst & 0xFF) << 17) | ((vsrc1 & 0xFF) << 9) | (src0 & 0x1FF)
+    };
+    let vop1 = |op: u32, dst: u32, src0: u32| -> u32 {
+        (0x3F << 25) | ((dst & 0xFF) << 17) | ((op & 0xFF) << 9) | (src0 & 0x1FF)
+    };
+
+    // VS: pass SV_Position from v4..v7 (`POSITION` attribute) and pack
+    // uint16x2 (65535, 3), sint16x2 (-16, -24), and float16 (1.0) into param0.
+    let vs_words = [
+        0x7E10_02FF,
+        0x0003_FFFF, // v_mov_b32 v8, 0x0003_FFFF (u16: 65535, 3)
+        0x7E12_02FF,
+        0xFFE8_FFF0, // v_mov_b32 v9, 0xFFE8_FFF0 (i16: -16, -24)
+        0x7E14_02FF,
+        0x0000_3C00, // v_mov_b32 v10, 0x0000_3C00 (f16: 1.0)
+        0xF800_0207,
+        0x000A_0908, // exp param0, v8, v9, v10, off
+        0xF800_08CF,
+        0x0706_0504, // exp pos0, v4, v5, v6, v7 done
+        0xBF81_0000, // s_endpgm
+    ];
+    let shared_sig = vec![
+        elem("TEXCOORD", 0, 5, 1, 0, 2, true), // uint16x2
+        elem("TEXCOORD", 0, 4, 1, 1, 2, true), // sint16x2
+        elem("TEXCOORD", 0, 9, 2, 2, 1, true), // float16
+        pos_el(3),
+    ];
+    let vs = build(
+        HwStage::Vs,
+        &vs_words,
+        StageIo::Vs {
+            inputs: vec![VsInput {
+                usage: Usage::Other(0),
+                row: 0,
+                mask: 0xF,
+                vgpr: 4,
+            }],
+            outputs: vec![VsOutput {
+                usage: Usage::Generic,
+                row: 0,
+                param: 0,
+                fp16: true,
+                pack2: true,
+            }],
+        },
+        vec![elem("POSITION", 0, 9, 0, 0, 4, false)],
+        shared_sig.clone(),
+    );
+
+    // PS: flat-read packed param0 dwords (attr0.x, attr0.y, attr0.z),
+    // unpack each 16-bit lane, and export [u0, u1, s0, s1 + f16] as f32.
+    let ps_words = [
+        0xC802_0002, // v_interp_mov_f32 v0, p0, attr0.x (uint16x2)
+        0xC806_0102, // v_interp_mov_f32 v1, p0, attr0.y (sint16x2)
+        0xC80A_0202, // v_interp_mov_f32 v2, p0, attr0.z (float16)
+        vop2(0x1B, 3, 0xFF, 0),
+        0xFFFF,                   // v_and_b32 v3, 0xFFFF, v0
+        vop1(0x06, 10, 0x103),    // v_cvt_f32_u32 v10, v3 -> 65535.0
+        vop2(0x16, 4, 0x90, 0),   // v_lshrrev_b32 v4, 16, v0
+        vop1(0x06, 11, 0x104),    // v_cvt_f32_u32 v11, v4 -> 3.0
+        vop2(0x1A, 5, 0x90, 1),   // v_lshlrev_b32 v5, 16, v1
+        vop2(0x18, 5, 0x90, 5),   // v_ashrrev_i32 v5, 16, v5
+        vop1(0x05, 12, 0x105),    // v_cvt_f32_i32 v12, v5 -> -16.0
+        vop2(0x18, 6, 0x90, 1),   // v_ashrrev_i32 v6, 16, v1
+        vop1(0x05, 7, 0x106),     // v_cvt_f32_i32 v7, v6 -> -24.0
+        vop1(0x0B, 8, 0x102),     // v_cvt_f32_f16 v8, v2 -> 1.0
+        vop2(0x03, 13, 0x107, 8), // v_add_f32 v13, v7, v8 -> -23.0
+        0xF800_180F,
+        0x0D0C_0B0A, // exp mrt0, v10, v11, v12, v13 done vm
+        0xBF81_0000, // s_endpgm
+    ];
+    let ps = build(
+        HwStage::Ps,
+        &ps_words,
+        StageIo::Ps {
+            inputs: vec![PsInput {
+                usage: Usage::Generic,
+                row: 0,
+                mask: 0x7,
+                attr: 0,
+                flat: true,
+                fp16: true,
+                pack2: true,
+                row2: 1,
+            }],
+            input_addr: 0,
+            db_shader_control: 0,
+            patches: vec![],
+        },
+        shared_sig,
+        vec![target_el],
+    );
+
+    let _one = super::valu_tests::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let vertices = [
+        -1.0f32, -1.0, 0.0, 1.0, //
+        3.0, -1.0, 0.0, 1.0, //
+        -1.0, 3.0, 0.0, 1.0,
+    ];
+    let mut ran = 0;
+    for (label, warp) in [("hardware", false), ("warp", true)] {
+        let Ok(host) = Host::new(warp) else {
+            continue;
+        };
+        let (root, pso) = host
+            .pipeline(&vs, &ps)
+            .unwrap_or_else(|e| panic!("{label}: pipeline: {e}"));
+        let out = host
+            .draw(
+                &root,
+                &pso,
+                &Draw {
+                    roots: vec![],
+                    textures: &[],
+                    samplers: &[],
+                    vertices: &vertices,
+                    stride: 16,
+                    size: (2, 2),
+                    mesh_groups: 0,
+                },
+            )
+            .unwrap_or_else(|e| panic!("{label}: draw: {e}"));
+        ran += 1;
+        assert_eq!(out[0], [65535.0, 3.0, -16.0, -23.0], "{label}");
+    }
+    assert!(ran > 0, "no D3D12 device");
+}
