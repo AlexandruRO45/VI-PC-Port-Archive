@@ -511,6 +511,21 @@ fn scalar_constant(operand: Operand) -> Option<u32> {
     }
 }
 
+/// Fold a finite literal whose half result is zero or normal.
+fn literal_f16_toward_zero(word: u32) -> Option<u32> {
+    let sign = (word >> 16) & 0x8000;
+    let magnitude = word & 0x7FFF_FFFF;
+    let half = match magnitude {
+        0 => 0,
+        // Rebase the normal exponent and drop the excess significand bits.
+        // A finite overflow rounds towards the largest finite half.
+        0x3880_0000..=0x7F7F_FFFF => ((magnitude >> 13) - ((127 - 15) << 10)).min(0x7BFF),
+        // Leave subnormals, infinities and NaNs to the host conversion.
+        _ => return None,
+    };
+    Some(sign | half)
+}
+
 /// The dwords an `s_load_dword*` reads.
 fn smem_dwords(name: &str) -> Option<u32> {
     match name.strip_prefix("s_load_dword")? {
@@ -6495,8 +6510,23 @@ impl<'a> Lower<'a> {
             }
             "v_cvt_pkrtz_f16_f32" => {
                 let (a, bb) = (f(self, 0)?, f(self, 1)?);
-                let lo = self.f16_toward_zero(a);
-                let hi = self.f16_toward_zero(bb);
+                let convert = |l: &mut Self, k: usize, source| {
+                    if v.sdwa.is_none()
+                        && l.src0.is_none()
+                        && (v.abs | v.neg) >> k & 1 == 0
+                        && let Some(half) = v
+                            .src
+                            .get(k)
+                            .copied()
+                            .and_then(scalar_constant)
+                            .and_then(literal_f16_toward_zero)
+                    {
+                        return l.s.m.i32(half);
+                    }
+                    l.f16_toward_zero(source)
+                };
+                let lo = convert(self, 0, a);
+                let hi = convert(self, 1, bb);
                 let sh = self.s.m.i32(16);
                 let hi = self.s.m.bin(c, Bin::Shl, hi, sh);
                 let r = self.s.m.bin(c, Bin::Or, lo, hi);
@@ -10927,6 +10957,24 @@ mod tests {
     use crate::{io, ir, resource, structure};
 
     const S_ENDPGM: u32 = 0xBF81_0000;
+
+    #[test]
+    fn packed_rtz_literals_keep_sign_and_truncate_toward_zero() {
+        for (word, wanted) in [
+            (0, Some(0x0000)),
+            (0x8000_0000, Some(0x8000)),
+            (0x3880_0000, Some(0x0400)),
+            (0x3F80_1FFF, Some(0x3C00)),
+            (0xBF80_2000, Some(0xBC01)),
+            (0x477F_FFFF, Some(0x7BFF)),
+            (0xFF7F_FFFF, Some(0xFBFF)),
+            (0x387F_FFFF, None),
+            (0x7F80_0000, None),
+            (0x7FC0_0001, None),
+        ] {
+            assert_eq!(super::literal_f16_toward_zero(word), wanted, "{word:08x}");
+        }
+    }
 
     /// A program's constant table starts after its instructions, unless a
     /// load at a fixed offset reads below that.
