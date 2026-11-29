@@ -15445,7 +15445,7 @@ public:
             decltype(storage_planes_) planes;
             D3D12_RESOURCE_DESC plane_desc = desc_;
             plane_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-            // D16 copies through a buffer as raw UNORM bits. R16_UINT lets an Xbox UAV read/write those bits.
+            // D16 copies through a buffer as raw UNORM bits. R16_TYPELESS lets an Xbox UAV view those bits as R16_UNORM or R16_UINT.
             const bool widened = narrow_stencil && format_ != VK_FORMAT_D16_UNORM_S8_UINT;
             std::unique_ptr<Resource> conversion;
             if (widened) {
@@ -15462,7 +15462,7 @@ public:
                 const HRESULT hr = conversion->create_texture(device_.texture_format(intermediate));
                 if (FAILED(hr)) return hr;
             }
-            const auto depth_format = widened ? DXGI_FORMAT_R16_TYPELESS : depth16 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_FLOAT;
+            const auto depth_format = depth16 ? DXGI_FORMAT_R16_TYPELESS : DXGI_FORMAT_R32_FLOAT;
             const DXGI_FORMAT formats[] = {depth_format, DXGI_FORMAT_R8_UINT};
             const UINT plane_count = depth16 && !narrow_stencil ? 1 : 2;
             for (UINT plane = 0; plane < plane_count; ++plane) {
@@ -26857,10 +26857,10 @@ public:
                 return;
             }
             const Resource* storage = r->depth_stencil_uav(view.plane);
-            const bool raw_narrow = storage && (r->desc().Format == xbox_d16s8 || r->console_d16s8()) && view.plane == 0 &&
-                                    (view.format == DXGI_FORMAT_R16_UINT ||
-                                     (storage->desc().Format == DXGI_FORMAT_R16_TYPELESS && view.format == DXGI_FORMAT_R16_UNORM));
-            if (!storage || (!raw_narrow && view.format != storage->desc().Format)) {
+            const bool valid_format = storage && (storage->desc().Format == DXGI_FORMAT_R16_TYPELESS
+                ? (view.format == DXGI_FORMAT_R16_UINT || view.format == DXGI_FORMAT_R16_UNORM)
+                : view.format == storage->desc().Format);
+            if (!valid_format) {
                 log_once("unsupported Xbox depth-stencil UAV plane or format; format", int(view.format));
                 return;
             }
@@ -26871,6 +26871,11 @@ public:
         // B8G8R8X8 has no typed UAV, so no format of its family gives an unordered-access view.
         if (alpha_unused(r->desc().Format) || alpha_unused(view.format)) {
             log_once("unordered-access view of a B8G8R8X8 format; format", int(view.format));
+            return;
+        }
+        // A texture UAV must name a typed format; a typeless view format is only valid for raw buffer UAVs.
+        if (vulkan_format(view.format, false).typeless) {
+            log_once("unordered-access view of a texture with a typeless format; format", int(view.format));
             return;
         }
         write_image_descriptor(*r, view, destination, ImageViewUse::storage);
