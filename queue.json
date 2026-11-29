@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T06:57:17Z",
+  "generated_at": "2026-11-29T07:00:48Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 404,
-    "needing_tests": 155,
+    "gate_passing_candidates": 405,
+    "needing_tests": 156,
     "ready_to_merge": 46,
-    "llm_cached": 155,
-    "llm_calls_this_run": 0
+    "llm_cached": 156,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2236,6 +2236,37 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3299,
+      "title": "D3D12.X: a title's barrier groups (#146) move its textures between states",
+      "url": "https://github.com/xcl-dev/xcl/pull/3299",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "fb72af55960d621dbf6c93e73d18200fb1bbe4cd",
+      "updated_at": "2026-11-29T06:51:18Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_BARRIER_GROUPS on and off, confirm render targets are decompressed before sampling and depth buffers read as textures are expanded. Confirm an illegal barrier fails Close with E_INVALIDARG and the world renders ",
+      "red_flags": [
+        "Diff is truncated mid-function in barrier_groups.rs, so the rest of transitions_of and the list_x/real.rs wiring cannot be reviewed",
+        "Commit message is cut off mid-sentence ('without that commit's'), so the omitted part of the port is unclear",
+        "state_of treats access bit 0x8000_0000 as a read flag, the same value as SYNC_SPLIT; possible constant conflation"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
