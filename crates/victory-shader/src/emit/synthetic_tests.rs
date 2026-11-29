@@ -399,17 +399,29 @@ fn run_permute_cs(wave64: bool, body: &[u32], want: &[u32]) {
     let _one = super::valu_tests::ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    // Opt-in regression gate: a Wave64 test on hardware must execute, not
+    // silently pass because creation of the D3D12 device or pipeline failed.
+    let require_wave64 = wave64
+        && std::env::var("VICTORY_REQUIRE_WAVE64_TEST").as_deref() == Ok("1");
     for (label, warp) in [("hardware", false), ("warp", true)] {
-        let Ok(host) = Host::new(warp) else {
-            eprintln!("no SM 6.6 {label} device; skipped");
-            continue;
+        let host = match Host::new(warp) {
+            Ok(host) => host,
+            Err(e) => {
+                assert!(!require_wave64 || warp, "{label}: Wave64 device required: {e:?}");
+                eprintln!("no SM 6.6 {label} device; skipped");
+                continue;
+            }
         };
         // Fixed WaveSize pipelines are refused by WARP, and WaveSize(64) by
-        // 32-lane hardware adapters.
-        let Ok((root, pso)) = host.compute_pipeline(&shader) else {
-            assert!(warp || wave64, "{label}: no pipeline for a wave of 32");
-            eprintln!("{label}: no pipeline for a wave of {wave}; skipped");
-            continue;
+        // 32-lane hardware adapters unless an equivalent lowering is used.
+        let (root, pso) = match host.compute_pipeline(&shader) {
+            Ok(pipeline) => pipeline,
+            Err(e) => {
+                assert!(!require_wave64 || warp, "{label}: Wave64 pipeline required: {e}");
+                assert!(warp || wave64, "{label}: no pipeline for a wave of 32");
+                eprintln!("{label}: no pipeline for a wave of {wave}; skipped");
+                continue;
+            }
         };
         let ud = vec![0u32; shader.user_data_dwords().max(1) as usize];
         let out = host
