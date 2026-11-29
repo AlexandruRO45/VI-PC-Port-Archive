@@ -124,7 +124,13 @@ class FallbackBuildsTheHarnesses(unittest.TestCase):
         )
         lines = [line for line in self.body.splitlines() if "/Fe:gta6rt.exe" in line]
         self.assertEqual(len(lines), 1)
-        self.assertRegex(lines[0], rf"/Fe:gta6rt\.exe /link (\S+ )*/STACK:{reserve}( |$)")
+        _, separator, flags = lines[0].partition(" /link ")
+        self.assertEqual(separator, " /link ")
+        self.assertEqual(
+            [option[1:].upper() for option in flags.split()
+             if option.upper().startswith(("/STACK:", "-STACK:"))],
+            [f"STACK:{reserve}"],
+        )
         shim = (ROOT / "runtime" / "shims" / "process_shim.h").read_text(encoding="utf-8")
         megabytes = re.search(r"run_entry\(void\* entry, std::size_t stack_bytes = (\d+)u << 20\);", shim).group(1)
         self.assertEqual(int(megabytes) << 20, int(reserve))
