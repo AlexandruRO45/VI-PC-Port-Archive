@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T12:33:13Z",
+  "generated_at": "2026-11-29T13:15:41Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 383,
+    "gate_passing_candidates": 384,
     "needing_tests": 161,
-    "ready_to_merge": 33,
+    "ready_to_merge": 35,
     "llm_cached": 161,
     "llm_calls_this_run": 4
   },
@@ -760,72 +760,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3179,
-      "title": "D3D12.X: remap superseded targets bound through descriptor tables",
-      "url": "https://github.com/xcl-dev/xcl/pull/3179",
-      "author": "Lakanya",
-      "base": "main",
-      "head_sha": "2c2bce36504a83b36ceece2abb8826855e2f9892",
-      "updated_at": "2026-11-29T11:15:08Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that a UAV target superseded by a same-VA R9G9B9E5 alias is remapped on descriptor-table bind and that its writes persist (not reading back as 0). Confirm no added per-draw latency when superseded targets exist.",
-      "red_flags": [
-        "note_superseded_in_tables scans up to 256 descriptor slots per table on every bind while any target is superseded; cost and hot-path impact ",
-        "same_texels uses hardcoded DXGI format ranges (0, 5..=8, 66, 68..=84, 94..=99) with no named constants or source reference",
-        "Description is truncated mid-sentence in the unit tests bullet, and the superseded_target_remaps_on_use_again test does not exercise the des"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3040,
-      "title": "Recompiler: add exact wave-local eligibility analysis for wave64 compute",
-      "url": "https://github.com/xcl-dev/xcl/pull/3040",
-      "author": "coolpersonnn",
-      "base": "main",
-      "head_sha": "c56cfcdd3b11ed13d894bdc4eff0edbf34ae2781",
-      "updated_at": "2026-11-29T00:21:53Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:docs-ci",
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the wave_local CPU unit tests and fixtures, and confirm wave64 compute programs with DPP16 row masks, SDWA SGPR pairs, and cross-half ops get the expected NoCrossHalf, SingleWave, or Reject result.",
-      "red_flags": [
-        "Very dense one-line control flow in analyze() and partial_blocks() makes the eligibility proof hard to review; split into named helpers befo",
-        "File header carries a future-dated adaptation stamp (2026-11-27) and a copyright line that names upstream projects; verify attribution and d",
-        "Several rejects return pc 0 (empty program, LDS, analyzer errors), which weakens diagnostics for the census and tests."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2791,
       "title": "Tests: add AMD vs NVIDIA D3D12 tiling, budget, and pipeline memory parity suite",
       "url": "https://github.com/xcl-dev/xcl/pull/2791",
@@ -884,39 +818,6 @@
       "red_flags": [
         "The new test reads the overlay copy without asserting it was created by open_decision; verify the copy is materialized on open, not assumed ",
         "MAXIMUM_ALLOWED requests all rights, so read-only opens that request it will now trigger copy-on-write, which may add overlay churn and disk"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2341,
-      "title": "recomp: cap per-lane compute size so giant shaders use compact DXIL (#2203)",
-      "url": "https://github.com/xcl-dev/xcl/pull/2341",
-      "author": "zondy1i",
-      "base": "main",
-      "head_sha": "45dbd47ccdfc6cc7daf14e30700b440c07cb77ef",
-      "updated_at": "2026-11-29T11:15:10Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the crate unit tests, including compute_with_refuses_giant_programs_for_compact_fallback. Confirm that normal per-lane compute shaders still lower under the 1 MiB DXIL cap and that oversized programs return the compa",
-      "red_flags": [
-        "The 1 MiB DXIL cap is only exercised through the check_dxil_size helper; no real oversized program is tested end to end.",
-        "The PR description is truncated mid-sentence in the Impact section, so the claimed sweep timing and results cannot be fully verified.",
-        "Cache invalidation relies on bumping XCL_PER_LANE_SOURCE_ID automatically on edits to lower_dxil.rs, which is not visible in this diff."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1783,6 +1684,99 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3393,
+      "title": "D3D12.X: track exact per-query byte sizes in ResolveQueryData",
+      "url": "https://github.com/xcl-dev/xcl/pull/3393",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "d65aa8963719370f639f3774373306d167a73547",
+      "updated_at": "2026-11-29T13:02:20Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the isolated resolve_query_data_x size test and confirm recorded write spans match per-type byte sizes (e.g. PIPELINE_STATISTICS1 = 112 B/query, SO_STATISTICS = 16 B/query). Then run a D3D12.X smoke pass that uses oc",
+      "red_flags": [
+        "SO_STATISTICS and VIDEO_DECODE sizes change from 8 to 16/32 bytes, which alters copy-tracking ranges for existing workloads; the wider span ",
+        "The test re-execs the test binary as a child process with env vars and a fake COM vtable of 70 entries; PC_RESOLVE_QUERY_DATA must stay belo",
+        "VIDEO_DECODE size is hardcoded as 32 instead of size_of of the struct, so it can silently drift from the real layout."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3390,
+      "title": "D3D12.X: extend CheckFeatureSupport sizes and sanitize NodeIndex and MSAA flags",
+      "url": "https://github.com/xcl-dev/xcl/pull/3390",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "e5e72570345d7250916405b0192c91acb85bdf6b",
+      "updated_at": "2026-11-29T12:44:47Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify CheckFeatureSupport succeeds for OPTIONS14+ and placed-resource queries with oversized buffers (trailing bytes zeroed), and that NodeIndex and MSAA Flags are restored after queries on a WARP or PC device.",
+      "red_flags": [
+        "Console-side NodeIndex and Flags are written back after the PC call even when hr is an error, so error paths restore unconfirmed values",
+        "MSAA flag stripping applies to every MULTISAMPLE_QUALITY_LEVELS query, and the WARP test assumes 4x support with NumQualityLevels >= 1",
+        "Test references crate::gpu::recomp::runner::skip_test and the new windows-crate feature structs, which may not exist in this crate version"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3387,
+      "title": "D3D12.X: clamp single-adapter NodeMask on CreateRootSignature",
+      "url": "https://github.com/xcl-dev/xcl/pull/3387",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "bbb55ad2e725b0ebdb4a5f7d3b28bcf0bc1b6a31",
+      "updated_at": "2026-11-29T12:26:36Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new root_signature_tests unit test on a WARP-capable Windows host, then a D3D12.X smoke run. Confirm root signature creation with NodeMask 2 and 0xff succeeds on real and fallback paths.",
+      "red_flags": [
+        "Clamps NodeMask to 1 unconditionally, with no check that the device is single-adapter; multi-node devices would also be affected.",
+        "New test depends on WARP and on the PC runtime rejecting NodeMask 2, so it may be brittle across driver and OS versions.",
+        "Only real.rs is changed, and the test calls the hooked dev_create_root_signature directly, so behavior outside the unit test is not covered."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3386,
       "title": "D3D12.X: strip console-only fence flags on CreateFence",
       "url": "https://github.com/xcl-dev/xcl/pull/3386",
@@ -1881,7 +1875,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "3ba7da0f6d5991b6193e4c4203a10e6ba9b2e8e9",
-      "updated_at": "2026-11-29T11:31:08Z",
+      "updated_at": "2026-11-29T12:35:54Z",
       "goal": false,
       "gpu_targets": [
         "nvidia"
@@ -1942,7 +1936,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "c77051198204cb16e953f6e409df2746302f5938",
-      "updated_at": "2026-11-29T10:55:10Z",
+      "updated_at": "2026-11-29T12:57:17Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2193,7 +2187,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "c5a9a05614d0666a61564221577cedc96b58e4e4",
-      "updated_at": "2026-11-29T09:27:06Z",
+      "updated_at": "2026-11-29T12:57:05Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3130,6 +3124,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3241,
+      "title": "Recompiler: the DXIL cache key leaves out comments and indentation",
+      "url": "https://github.com/xcl-dev/xcl/pull/3241",
+      "author": "KOLESNiii",
+      "base": "main",
+      "head_sha": "65d6bbccf4ed3050e45cb87f6c6712ae92712581",
+      "updated_at": "2026-11-29T12:36:47Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that comment- and whitespace-only variants of generated HLSL share one DXIL cache entry, while __LINE__, #line, backslash splices, and debug-hook sources keep full-text keys. Confirm DXIL output is unchanged.",
+      "red_flags": [
+        "Diff is truncated; the new cache_key test's remaining assertions and the pso.rs/shaders.rs changes could not be reviewed",
+        "Changing key derivation alters existing cache file names and may leave stale or orphaned entries; confirm invalidation and migration behavio"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3236,
       "title": "D3D12.X: clear illegal PC split-barrier flags on UAV and aliasing barriers",
       "url": "https://github.com/xcl-dev/xcl/pull/3236",
@@ -3313,40 +3338,6 @@
         "The warm_replay.rs hunk is truncated mid-line (a stray '-t'), so the v3 receipt index and pass-role logic cannot be reviewed.",
         "Old graphics receipts are revalidated rather than dropped; migration and revalidation behavior needs direct testing.",
         "Switch-form retry now discards receipts via checkpoint and discard_since; a missed discard could let stale files satisfy the retry."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3038,
-      "title": "Recompiler: watertight ray/triangle test for BVH triangle nodes, behind XCL_BVH_WATERTIGHT",
-      "url": "https://github.com/xcl-dev/xcl/pull/3038",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "c9f14cf4abb4403b7a40e86fbbed1c8af75e2aa0",
-      "updated_at": "2026-11-29T12:07:45Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_BVH_WATERTIGHT unset, confirm BVH shader output and DXC cache keys match main. With =1, check that a ray through a shared triangle edge hits at least one triangle and that programs without bvh_intersect are unch",
-      "red_flags": [
-        "Off-branch DXIL lowering bytes are not proven equal to main by any test",
-        "Watertight tie behavior on exact-zero edge functions is unknown, so shared-edge hits may differ from the target console",
-        "Ported GPL-3.0-or-later code with a 'changed 2026-11-27' note needs license and provenance review; the test body in the diff is truncated"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5118,6 +5109,16 @@
       ]
     },
     {
+      "number": 2341,
+      "title": "recomp: cap per-lane compute size so giant shaders use compact DXIL (#2203)",
+      "url": "https://github.com/xcl-dev/xcl/pull/2341",
+      "head_sha": "45dbd47ccdfc6cc7daf14e30700b440c07cb77ef",
+      "checked_by": [
+        "throny",
+        "tiagonleal"
+      ]
+    },
+    {
       "number": 2369,
       "title": "D3D12.X: deduplicate concurrent stand-in creation and harden shell COM methods",
       "url": "https://github.com/xcl-dev/xcl/pull/2369",
@@ -5205,6 +5206,16 @@
       "checked_by": [
         "Kalmarv",
         "throny"
+      ]
+    },
+    {
+      "number": 3179,
+      "title": "D3D12.X: remap superseded targets bound through descriptor tables",
+      "url": "https://github.com/xcl-dev/xcl/pull/3179",
+      "head_sha": "2c2bce36504a83b36ceece2abb8826855e2f9892",
+      "checked_by": [
+        "throny",
+        "tiagonleal"
       ]
     },
     {
