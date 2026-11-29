@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T16:55:37Z",
+  "generated_at": "2026-11-29T16:56:59Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 370,
-    "needing_tests": 162,
+    "gate_passing_candidates": 371,
+    "needing_tests": 163,
     "ready_to_merge": 9,
-    "llm_cached": 162,
-    "llm_calls_this_run": 0
+    "llm_cached": 163,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -721,6 +721,40 @@
         "Dead-store elision and far-jump veneer stripping change emitted shader code on large programs; a missed live read would cause silent renderi",
         "Diff also adds DEFINE_ABBREV bitstream encoding and relaxes an emit debug_assert, which the summary does not mention",
         "Stacked on #3250 and depends on code from #2604; cannot be validated in isolation"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3250,
+      "title": "Recompiler: encode direct DXIL with bitcode abbreviations",
+      "url": "https://github.com/xcl-dev/xcl/pull/3250",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "e13ccd7fff4d29f7382e56d0df44a65154710a5f",
+      "updated_at": "2026-11-29T16:45:59Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the bitreader and recompiler unit tests, including the new abbreviated-record decode test. Confirm the DXIL validator accepts modules from the abbreviated writer and that the decoded operands match the unabbreviated ",
+      "red_flags": [
+        "Diff is truncated before module.rs and compact.rs, so the abbreviation definitions and const_data_i32 paths could not be fully reviewed.",
+        "BitWriter::emit debug_assert was relaxed to allow width 32 with no stated reason in the diff.",
+        "Abbreviated output has no shown validator run in the PR; the unit test only checks the internal reader's decoding, not acceptance by the DXI"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

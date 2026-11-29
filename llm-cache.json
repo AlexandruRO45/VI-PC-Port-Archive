@@ -1143,6 +1143,20 @@
       "test_tier": 2,
       "testing_hint": "Verify that ClearRenderTargetView with NumRects==u32::MAX and null pRects is skipped without crashing, and that the render target keeps its prior colour. Run the WARP child test and a short D3D12.X smoke run."
     },
+    "3250:e13ccd7fff4d29f7382e56d0df44a65154710a5f": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated before module.rs and compact.rs, so the abbreviation definitions and const_data_i32 paths could not be fully reviewed.",
+        "BitWriter::emit debug_assert was relaxed to allow width 32 with no stated reason in the diff.",
+        "Abbreviated output has no shown validator run in the PR; the unit test only checks the internal reader's decoding, not acceptance by the DXI"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the bitreader and recompiler unit tests, including the new abbreviated-record decode test. Confirm the DXIL validator accepts modules from the abbreviated writer and that the decoded operands match the unabbreviated "
+    },
     "3251:29871ad6869ee67eb042e66a3fac1531e6a7c4a3": {
       "gpu_targets": [
         "nvidia",
