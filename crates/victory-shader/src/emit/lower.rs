@@ -264,6 +264,10 @@ struct Lower<'a> {
     /// own value as a number (an opaque mask keyed by a dword it shares
     /// with another) would otherwise recurse until the stack overflows.
     balloting: HashSet<Value>,
+    /// SCC values whose mask nonzero test is being built: through a loop,
+    /// a mask's lanes can depend on the SCC of a later operation on the
+    /// mask itself ([`Lower::mask_scc`]).
+    sccing: HashSet<Value>,
     /// Block writing each value.
     def_block: HashMap<Value, usize>,
     /// IR block being lowered.
@@ -705,6 +709,7 @@ impl<'a> Lower<'a> {
             mask_ok: false,
             ballots: HashMap::new(),
             balloting: HashSet::new(),
+            sccing: HashSet::new(),
             def_block: p
                 .blocks
                 .iter()
@@ -1640,7 +1645,14 @@ impl<'a> Lower<'a> {
             Some(&Val::Missing(_)) | None if self.mask_ok && is_mask => {
                 return self.mask_dword(v).map(Val::I32);
             }
-            Some(&Val::Missing(w)) => return Err(w),
+            Some(&Val::Missing(w)) => {
+                // The SCC of an instruction writing a lane mask is whether
+                // the mask is nonzero: materialize it on demand.
+                if let Some(r) = self.mask_scc(v) {
+                    return r;
+                }
+                return Err(w);
+            }
             Some(&val) => return Ok(val),
             None => {}
         }
@@ -1968,6 +1980,73 @@ impl<'a> Lower<'a> {
             };
         }
         Ok((out[0], out[1]))
+    }
+
+    /// The SCC value `v` of a scalar instruction whose result is a lane
+    /// mask, as data: whether the mask the instruction leaves is nonzero
+    /// (the hardware's SCC for the mask operations), taken as the ballot of
+    /// the lanes' bits where the mask is written. None when `v` is not the
+    /// SCC write of such an instruction.
+    ///
+    /// The mask the SCC tests is the one written to EXEC when the
+    /// instruction writes it (`s_and*_saveexec`, `s_and*_wrexec`: the new
+    /// EXEC), else the destination's. For `wrexec` both are the same mask,
+    /// and the EXEC write is the one structurisation certifies as `active`:
+    /// the lanes it holds reach the writing block (they are the ones still
+    /// in the loop the operation is in), so a ballot there is exact.
+    fn mask_scc(&mut self, v: Value) -> Option<Result<Val, Why>> {
+        let &b = self.def_block.get(&v)?;
+        let inst = self.x.p.blocks[b]
+            .insts
+            .iter()
+            .find(|i| i.writes.iter().any(|w| w.1 == v))?;
+        if inst.write(Reg::Scc) != Some(v) || !matches!(inst.fields, Fields::Sop { .. }) {
+            return None;
+        }
+        let lo = match inst.write(Reg::S(EXEC)) {
+            Some(e) => e,
+            None => {
+                let Fields::Sop {
+                    dst: Some(Operand::Scalar { code, .. }),
+                    ..
+                } = &inst.fields
+                else {
+                    return None;
+                };
+                inst.write(Reg::S(*code))?
+            }
+        };
+        if !self.x.st.masks.contains_key(&lo) && !self.x.st.highs.contains_key(&lo) {
+            return None;
+        }
+        if !self.sccing.insert(v) {
+            return Some(Err("a lane mask's SCC depending on its own value"));
+        }
+        let r = self.mask_nonzero(lo);
+        self.sccing.remove(&v);
+        // The value is computed where the mask is written, so it is in
+        // scope everywhere the instruction's SCC is; keep it for the
+        // reads to come.
+        if let Ok(val) = r {
+            self.vals.insert(v, val);
+        }
+        Some(r)
+    }
+
+    /// Whether the lane mask whose low dword is `lo` has any lane's bit
+    /// set, as a uniform boolean where the mask is written.
+    fn mask_nonzero(&mut self, lo: Value) -> Result<Val, Why> {
+        self.mask_dword(lo)?;
+        let &(x, y) = self.ballots.get(&lo).ok_or(LANE_MASK)?;
+        let at = match self.def_block.get(&lo) {
+            // Program inputs (EXEC on entry).
+            None => self.s.entry,
+            Some(&b) if b == self.cur_ir => self.cur,
+            Some(&b) => self.tail[b].ok_or("a lane mask written after its use")?,
+        };
+        let xy = self.s.m.bin(at, Bin::Or, x, y);
+        let zero = self.s.m.i32(0);
+        Ok(Val::Bit(self.s.m.cmp(at, pred::NE, xy, zero)))
     }
 
     // ---- operands ----
