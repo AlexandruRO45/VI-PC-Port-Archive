@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T06:52:35Z",
+  "generated_at": "2026-11-29T06:55:53Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 405,
-    "needing_tests": 155,
+    "gate_passing_candidates": 406,
+    "needing_tests": 157,
     "ready_to_merge": 46,
     "llm_cached": 155,
     "llm_calls_this_run": 0
@@ -1376,6 +1376,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2167,
+      "title": "Tests: expand low_va integration tests for PE header and directory invariants",
+      "url": "https://github.com/xcl-dev/xcl/pull/2167",
+      "author": "heditrigui",
+      "base": "main",
+      "head_sha": "fa26aa785d51878afc6b95087fefd5253c0d58af",
+      "updated_at": "2026-11-29T01:02:21Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the low_va integration tests and confirm xcl.exe reports x64 machine type, LARGE_ADDRESS_AWARE, CUI subsystem, and non-empty TLS and exception directories. Confirm the xcl::pe API used compiles.",
+      "red_flags": [
+        "Second test depends on an xcl::pe API (Pe::parse, Layout, dir, DIR_TLS, DIR_EXCEPTION) that is not shown in the diff; verify it exists",
+        "Raw-offset parsing duplicates the logic of the Pe-based test; the two tests could diverge",
+        "Requires a fresh xcl build; the TLS and exception directory assertions fail if the linker config changes"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2148,
       "title": "Recompiler: fix trivial phi collapse, 0-pred phis, and chains in recomp::ssa",
       "url": "https://github.com/xcl-dev/xcl/pull/2148",
@@ -1986,6 +2016,36 @@
         "Suspend/resume of peer threads around raw pointer writes risks deadlock or inconsistent TEB state if a suspended thread holds loader lock",
         "Diff is truncated; unverified that phase-2 restore handles threads that exited between phases",
         "Stale MOVED pruning relies on WaitForSingleObject liveness; TID reuse and handle lifetime need verification"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1030,
+      "title": "XAudio2: vectorize XMA2 ImdctPlan::imdct_half with runtime AVX2+FMA",
+      "url": "https://github.com/xcl-dev/xcl/pull/1030",
+      "author": "real-alponzo",
+      "base": "main",
+      "head_sha": "cdf2078e9bbccc5fd40caa7da167bd5be0c4cad5",
+      "updated_at": "2026-11-28T15:17:12Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the new avx2_imdct_matches_scalar_for_all_xma_sizes test and confirm AVX2+FMA output matches scalar for N=64..512 within 1e-5. Also confirm the scalar fallback is used when AVX2 or FMA is unavailable.",
+      "red_flags": [
+        "Large unsafe AVX2 block uses raw pointer writes and get_unchecked with no bounds checks in release builds",
+        "Diff truncated before the half=4 and later passes and post-rotation, so their correctness is unverified in the visible portion",
+        "Speedup figures come from a single-machine benchmark and are not reproduced by the test suite"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
