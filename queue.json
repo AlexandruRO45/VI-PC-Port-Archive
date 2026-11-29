@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T19:15:43Z",
+  "generated_at": "2026-11-29T19:27:58Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 379,
-    "needing_tests": 178,
+    "gate_passing_candidates": 380,
+    "needing_tests": 179,
     "ready_to_merge": 10,
-    "llm_cached": 178,
+    "llm_cached": 179,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -3974,6 +3974,37 @@
         "Summary text is truncated mid-sentence (\"this \") and omits the XCL_STALL_TRACE overlap explanation",
         "PresentRecord timer spans several early-return paths; confirm each drops the timer without skewing the recorded duration",
         "PresentSwap may double-report with the XCL_STALL_TRACE present timing; verify the two reports are not summed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2858,
+      "title": "D3D12.X: the depth bias of a 16-bit depth buffer is in 24-bit units",
+      "url": "https://github.com/xcl-dev/xcl/pull/2858",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "c3467c18e0cccebd224e0ee3c260d3fa3bead52f",
+      "updated_at": "2026-11-29T19:17:36Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that constant depth bias on a depth buffer from console format 118 shows about 256x the previous offset, while other formats are unchanged. Check that pipeline switches and RSSetDepthBias resync the bias correctly",
+      "red_flags": [
+        "Diff is truncated, so the full change to on_set_pipeline_state and the rest of the list-state sync cannot be fully reviewed.",
+        "The on_create_with_backing edit leaves an empty `if` body after removing the state assignment, which is dead code and should be cleaned up.",
+        "Changing the DSVFormat of all graphics PSOs to the PC format alters rendering output across every title using format 118, so it needs visual"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

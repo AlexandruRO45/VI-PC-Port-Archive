@@ -1041,6 +1041,20 @@
       "test_tier": 2,
       "testing_hint": "Run with XCL_ADAPTER set to each vendor's adapter and confirm the adapter, tier, and DXGI budget output is reported, and that WARP or no-GPU hosts skip cleanly. Check the tiling and memory snapshots are plausible."
     },
+    "2858:c3467c18e0cccebd224e0ee3c260d3fa3bead52f": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated, so the full change to on_set_pipeline_state and the rest of the list-state sync cannot be fully reviewed.",
+        "The on_create_with_backing edit leaves an empty `if` body after removing the state assignment, which is dead code and should be cleaned up.",
+        "Changing the DSVFormat of all graphics PSOs to the PC format alters rendering output across every title using format 118, so it needs visual"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that constant depth bias on a depth buffer from console format 118 shows about 256x the previous offset, while other formats are unchanged. Check that pipeline switches and RSSetDepthBias resync the bias correctly"
+    },
     "2955:80e2ee45f65a5c988a48c7a85985da28856b52b2": {
       "gpu_targets": [
         "nvidia",
