@@ -153,9 +153,9 @@ fn lowered_for(native: &NativeProgram, target: super::WaveTarget) -> Result<lowe
     }, target)
 }
 
-// Temporary safety gate, until the equivalent Wave64 lowering is implemented.
+// Local permutations are supported; guest-wide lane reads remain refused.
 #[test]
-fn wave_target_refuses_pending_emulation() {
+fn wave_target_accepts_local_permutations_and_refuses_cross_lane_reads() {
     use super::WaveTarget::{Native, Wave32Only};
     let words = [
         0xBE84_0300, 0xBE85_0380, 0xF408_0A02, 0xFA00_0040,
@@ -166,8 +166,18 @@ fn wave_target_refuses_pending_emulation() {
     ];
     assert!(build_wave_for(&words, true, Native).is_ok());
     assert!(build_wave_for(&words, false, Wave32Only).is_ok());
-    assert!(matches!(build_wave_for(&words, true, Wave32Only),
-        Err(crate::ShaderError::Unsupported { what: "Wave64 emulation required but not implemented", .. })
+    assert!(build_wave_for(&words, true, Wave32Only).is_ok());
+
+    // v_readlane_b32 is not guaranteed to stay in the current host wave.
+    let mut cross_lane = words.to_vec();
+    cross_lane.splice(4..4, [0xD760_0002, 0x0001_0700]);
+
+    assert!(matches!(
+        build_wave_for(&cross_lane, true, Wave32Only),
+        Err(crate::ShaderError::Unsupported {
+            what: "Wave64 emulation required but not implemented",
+            ..
+        })
     ));
 }
 
@@ -409,7 +419,15 @@ fn run_permute_cs(wave64: bool, body: &[u32], want: &[u32]) {
         0x800A_0310, // buffer_store_dword v3, v16, s[40:43], 0 offen
         0xBF81_0000, // s_endpgm
     ]);
-    let shader = build_wave(&words, wave64).expect("lower");
+    let target = if wave64
+        && std::env::var("VICTORY_TEST_WAVE32_ONLY").as_deref() == Ok("1")
+    {
+        super::WaveTarget::Wave32Only
+    } else {
+        super::WaveTarget::Native
+    };
+    let shader = build_wave_for(&words, wave64, target)
+        .unwrap_or_else(|e| panic!("lower {target:?}: {e:?}"));
     if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
         v.validate(&mut shader.dxil.clone())
             .expect("DXIL validation failed");
@@ -433,7 +451,7 @@ fn run_permute_cs(wave64: bool, body: &[u32], want: &[u32]) {
         let host = match Host::new(warp) {
             Ok(host) => host,
             Err(e) => {
-                assert!(!require_wave64 || warp, "{label}: Wave64 device required: {e:?}");
+                assert!(warp || (!require_wave64 && std::env::var("VICTORY_REQUIRE_HARDWARE_TEST").as_deref() != Ok("1")), "{label}: hardware device required: {e:?}");
                 eprintln!("no SM 6.6 {label} device; skipped");
                 continue;
             }
@@ -443,7 +461,7 @@ fn run_permute_cs(wave64: bool, body: &[u32], want: &[u32]) {
         let (root, pso) = match host.compute_pipeline(&shader) {
             Ok(pipeline) => pipeline,
             Err(e) => {
-                assert!(!require_wave64 || warp, "{label}: Wave64 pipeline required: {e}");
+                assert!(warp || (!require_wave64 && std::env::var("VICTORY_REQUIRE_HARDWARE_TEST").as_deref() != Ok("1")), "{label}: hardware pipeline required: {e}");
                 assert!(warp || wave64, "{label}: no pipeline for a wave of 32");
                 eprintln!("{label}: no pipeline for a wave of {wave}; skipped");
                 continue;
@@ -463,6 +481,7 @@ fn run_permute_cs(wave64: bool, body: &[u32], want: &[u32]) {
             )
             .unwrap_or_else(|e| panic!("{label}: dispatch failed: {e}"));
         assert_eq!(out[0], want, "{label}");
+        eprintln!("{label}: dispatch verified ({target:?}, guest wave {wave})");
     }
 }
 

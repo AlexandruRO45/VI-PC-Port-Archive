@@ -105,14 +105,22 @@ pub(crate) fn lower_for_target(
 ) -> Result<Lowered, ShaderError> {
     let mut bad = HashMap::new();
     loop {
-        let lower = Lower::new(parts, &bad);
-        // Until an equivalent Wave64 lowering exists, do not lie in the
-        // DXIL metadata or silently change the guest's lane semantics.
+        let mut lower = Lower::new(parts, &bad);
         if target == super::WaveTarget::Wave32Only && lower.s.wave_size == Some(64) {
-            return Err(ShaderError::Unsupported {
-                offset: 0,
-                what: "Wave64 emulation required but not implemented",
-            });
+            // Only admit the restricted half-wave permutation subset.
+            if !supports_split_wave64(&lower) {
+                return Err(ShaderError::Unsupported {
+                    offset: 0,
+                    what: "Wave64 emulation required but not implemented",
+                });
+            }
+
+            // Physical host width, not the guest ISA width.
+            // Keep the original Wave64 program and its per-lane guards.
+            lower.s.wave_size = Some(32);
+
+            // Do not materialise guest-wide masks from physical ballots.
+            lower.mask_data = MaskData::None;
         }
         match lower.run() {
             Ok(l) => return Ok(l),
@@ -127,6 +135,73 @@ pub(crate) fn lower_for_target(
             Err(Stop::Fail(e)) => return Err(e),
         }
     }
+}
+
+/// Experimental subset whose permutations remain in each 32-lane half.
+/// Reject control flow, LDS and instructions with guest-wide dependencies.
+fn supports_split_wave64(lower: &Lower<'_>) -> bool {
+    let x = lower.x;
+
+    if !x.native.wave64
+        || x.native.stage != HwStage::Cs
+        || lower.s.threads != Some([64, 1, 1])
+        || lower.s.lds_dwords != 0
+        || x.p.blocks.len() != 1
+        || !x.st.discards.is_empty()
+    {
+        return false;
+    }
+
+    let block = &x.p.blocks[0];
+
+    if block.exit != Exit::End || !block.phis.is_empty() {
+        return false;
+    }
+
+    // Only lane-local predicates are supported.
+    if !x.st.guards.iter().flatten().flatten().all(|&g| {
+        x.st.bools.support(g).iter().all(|a| matches!(a, Atom::Lane(_)))
+    }) {
+        return false;
+    }
+
+    let mut has_permute = false;
+
+    for inst in &block.insts {
+        let name = inst.name();
+
+        if matches!(&inst.fields, Fields::Valu(v) if v.dpp.is_some()) {
+            return false;
+        }
+
+        if inst.reads.iter().any(|&(r, _)| r == Reg::Scc) {
+            return false;
+        }
+
+        match name {
+            "ds_bpermute_b32" => {
+                has_permute = true;
+            }
+            "s_and_saveexec_b64" | "s_mov_b64"
+                if inst.write(Reg::S(EXEC)).is_some() => {}
+            "s_mov_b32"
+            | "s_load_dwordx4"
+            | "s_waitcnt"
+            | "s_endpgm"
+            | "v_add_nc_u32"
+            | "v_and_b32"
+            | "v_lshlrev_b32"
+            | "v_cmp_gt_u32"
+            | "buffer_store_dword" => {
+                if reads_mask_as_data(x.st, inst) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+
+    has_permute
 }
 
 const TWO_PI: f32 = std::f32::consts::TAU;
@@ -3267,7 +3342,9 @@ impl<'a> Lower<'a> {
             let at = self.s.m.bin(c, Bin::Add, a, o);
             let lane = self.s.m.bin(c, Bin::LShr, at, two);
             let within_half = self.s.m.bin(c, Bin::And, lane, mask31);
-            let lane = if self.x.native.wave64 {
+            // A native Wave64 needs its half's base lane. On a physical
+            // Wave32, the hardware lane index is already half-local.
+            let lane = if self.x.native.wave64 && self.s.wave_size == Some(64) {
                 let me = self.lane_index();
                 let not31 = k(self, !31);
                 let base = self.s.m.bin(c, Bin::And, me, not31);
