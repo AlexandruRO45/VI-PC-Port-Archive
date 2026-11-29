@@ -1820,6 +1820,20 @@
       "test_tier": 2,
       "testing_hint": "Run the unit test page_owners_counts_the_pages_a_texture_holds_by_level, then a smoke run with XCL_TEXTURE_LEVEL_PAGES=1 and confirm the 'pages by level' MB figure is nonzero and the log line is otherwise unchanged."
     },
+    "3312:cb660cdd7f5ccac17a369579c3440010d3186e54": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-statement in prelude.rs (`let ` with no continuation), so the fallback/scaling logic is incomplete as shown.",
+        "emit.rs change is listed as modified but its diff is not included, so the HLSL path cannot be reviewed.",
+        "The fix alters emitted code for every f32 division, so it has broad rendering impact beyond the unit test."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Run div_fixup_f32_and_f16_special_and_overflow_cases_on_gpu on both direct DXIL and HLSL backends, and confirm normal finite divisions still pass through unchanged."
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",
