@@ -175,6 +175,9 @@ step_prefix() {
     WINEDLLOVERRIDES='mscoree,mshtml=d;winemenubuilder.exe=d' WINESERVER="$WINESERVER_BIN" "$WINE_BIN" wineboot -u
     "$WINESERVER_BIN" -w
   fi
+  # Through hidraw, PlayStation and Switch pads are raw HID only; through SDL they reach XInput, all VIctory reads.
+  WINESERVER="$WINESERVER_BIN" "$WINE_BIN" reg add 'HKLM\System\CurrentControlSet\Services\winebus' /v DisableHidraw /t REG_DWORD /d 1 /f >/dev/null
+  "$WINESERVER_BIN" -w
   mkdir -p "$sys"
   x86_64-w64-mingw32-strip -o "$sys/d3d12.dll" "$deps/vkd3d/build/libs/d3d12/d3d12.dll"
   x86_64-w64-mingw32-strip -o "$sys/d3d12core.dll" "$deps/vkd3d/build/libs/d3d12core/d3d12core.dll"
