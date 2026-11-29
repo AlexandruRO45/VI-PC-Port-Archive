@@ -922,3 +922,52 @@ the card's own 55 ms.
   The tour's 546 recorded frames had no one-frame fault: the nine flagged are the camera swinging round the player,
   whose clothes (the bake's own output) were right in every frame. So the list threads' waits for the bake do not
   reach the frame here, and the switch stays off.
+
+- **The card waits for what draws read over the bus.** A read-only look at where the card's 55 ms go
+  (2026-11-29) found it 96 % busy at 72 of 165 W and each draw more costing the frame some 2 us at either resolution:
+  waiting, not working. Lists' scratch memory (constant buffers of tables made afresh, some 23,000 a frame; root
+  constant buffers not on 256 bytes; the batch pass's job table) was upload memory in the PC's: each draw's chain on
+  the card began with a read across the bus. `LEONIDA_SCRATCH_CARD` puts it in the card's own memory, which the CPU
+  maps through the resizable BAR (`D3D12_HEAP_TYPE_GPU_UPLOAD`; the same bytes at the same offsets, only written by
+  the CPU). The A/B phase lines now give the card's busy time and the submitting thread's work a frame beside the
+  frame's (`ab.rs`, `ab_eff.py`), since the frame stands at whichever wall is longer. In turns of 4 s with the three
+  ports below: moving (133 phases) the card's busy time -1.70 +-0.41 ms a frame; standing (95 phases in 23 views)
+  -0.92 +-0.44, the frame's median -0.91 +-0.63 and mean -1.47 +-0.65. On by default where the card's budget is
+  9 GiB or more. Less than the bus could have explained, so the card's wait is mostly elsewhere.
+- **Three submitting-thread ports from ReZOnGithub/VIctory-lap**, measured in the same runs (standing, the
+  submitting thread's work a frame): a list's fronts found once at its close (`LEONIDA_LIST_FRONTS`, 0ced255)
+  -0.81 +-0.27 ms; joined without a table of their copies and let go on the reaper (`LEONIDA_FRONTS_LEAN`, 91ca3fd
+  with 9ea4cac's single-list join) -0.68 +-0.27; a submission's own bytes copied beside the recording of their list
+  (`LEONIDA_SEND_TAKE_BESIDE`, 003e55a) -0.54 +-0.33. Their check modes, moving, found the old way's answers exactly:
+  78,426 fronts and 21,883 takes (49.6 GB) compared, 0 that differed. A fourth, the threads that translate what the
+  submitting thread waits for raised and taken first (`LEONIDA_HURRY`, ac97e48), never fired here (the line never
+  stood at a recording not translated yet). All four are on, as there.
+
+- **The BC7 textures DirectStorage unpacks were wrong in 73 % of their blocks.** trustno1-coder/VIctory-NVIDIA
+  f9de61c5 reads the BC7 dictionary's entries with all 32 index slots in order (the word after an entry's widths,
+  the widths again, is pixel 0's index), where this decoder skipped that word. Each reading passes its own unit test,
+  so it was settled against Microsoft's decoder (`BCPack.dll` of the local GDK, used on this PC only and never in the
+  repository): blocks made from each dictionary entry and packed by the DLL's own compressor never use the dictionary
+  (its references reach the dictionary only before a stream's first 255 blocks), so the title's own streams were
+  saved as DirectStorage hands them over (`LEONIDA_BCPACK_DUMP=<folder>`, local only) and unpacked both ways. Of
+  381 BC7 streams (2,866,176 blocks) every one had blocks unlike the DLL's (2,101,646 in all: a block predicted from
+  a wrong entry is wrong, and so is every block predicted from it) with the word skipped, and none with it read.
+  BC1 (400 streams), BC3, BC5 (120) and BC6 were alike already.
+- **Three picture fixes measured free and turned on (2026-11-29).** Picked writes (`LEONIDA_PICKED_WRITES`, aki's
+  fix for skinned characters' torn and flashing triangles; off since the runtime was taken over, never measured here):
+  standing in turns of 4 s (87 phases in 19 views) the frame's median -0.02 +-0.75 ms, the card's busy time +0.06
+  +-0.45, the submitting thread +0.08 +-0.47; 60 of the 575 buffers the heap shows unordered views of were found
+  written through picked views, and a recorded tour of 598 frames had no fault. A partly mapped texture read again
+  the frame after a write (`LEONIDA_PARTIAL_WRITTEN`, trustno1 dbba4ad7): moving in turns of 4 s (89 phases) the
+  frame's median -0.45 +-1.58 ms, the card -0.47 +-0.44, the submitting thread +0.05 +-0.38. Textures painted
+  through another view looked at every 8 frames for good (`LEONIDA_PAINTED_EVERY`, trustno1 cbf5d68d and 76db3ec3)
+  ran on through all of these with no fault (a look reads 48 KiB). And from VIctory-lap 2a31a14, whether a copy is
+  asked about ahead is noted when its list closes (`Fronts::watched`) instead of asked of every copy at every
+  submission.
+- **The approximate forms shaded the player wrong in sunlight.** Of the 34 compute programs the chain gives an
+  approximate form on 32-lane hosts (each half-wave its own results; listed above), eight are now in the launcher's
+  `LEONIDA_PAIRED_FOR` beside its three: the four opaque temporal resolves, the sun's two shadow masks and the
+  lights' two cluster passes. Two recorded tours of one build from the same save, these approximate against paired
+  (runs d33, d34, the standard tour, aligned to within a few frames): in sunlight the player's cap (a light grey
+  front, a dark brim) came out black as if in shadow with the approximate forms and lit with the paired ones, the
+  shirt and arms evenly lit; indoors both were alike. What the paired forms cost the card is being timed.

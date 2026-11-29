@@ -1823,6 +1823,64 @@ fn recheck_every() -> u64 {
     })
 }
 
+/// The look count of a slot a look found changed with nothing told of it
+/// ([`painted_every`]): looked at again every so many frames for good, not by
+/// [`RECHECK_FRAMES`].
+const PAINTED: u8 = u8::MAX;
+
+/// How many frames apart a texture picked by index is looked at once a look
+/// found it changed with nothing to tell of it (`LEONIDA_PAINTED_EVERY=<frames>`,
+/// 8 unless said, at most 120; 0: as before, by [`RECHECK_FRAMES`] and then
+/// [`recheck_every`]).
+///
+/// Such a texture is one the title paints through another view of its pages
+/// (all of 191 in a run on an RTX 3080 Ti had blocks shown elsewhere): changed
+/// again and again 13 to 53 frames after its upload, the schedule's looks,
+/// and between looks shown as it was up to 40 frames before. Here the look
+/// after a change comes in the next frame ([`recheck_soon`]), and then the
+/// schedule began again: 4, 12, 40 frames on. A look reads 48 KiB. After
+/// trustno1-coder/VIctory-NVIDIA cbf5d68d and 76db3ec3 (Chris James, GPL-3.0,
+/// as this), where it is off unless given a number of frames.
+fn painted_every() -> u64 {
+    static EVERY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *EVERY.get_or_init(|| {
+        std::env::var("LEONIDA_PAINTED_EVERY").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(8).min(120)
+    })
+}
+
+/// The memory (start addresses) of textures a look found painted, with
+/// [`painted_every`]: one uploaded there again starts at that pace, under
+/// whatever slot, and not by [`RECHECK_FRAMES`] (the mark was a slot's, and a
+/// slot written again lost it: such textures were found changed for the first
+/// time 56 and 176 frames after their upload there). At most
+/// [`PAINTED_AT_MOST`] addresses; memory used again for another texture costs
+/// that one a look every few frames.
+static PAINTED_AT: std::sync::Mutex<Option<std::collections::HashSet<u64>>> = std::sync::Mutex::new(None);
+
+const PAINTED_AT_MOST: usize = 4096;
+
+/// `at` holds a texture a look found painted ([`PAINTED_AT`]).
+fn painted_at(at: u64) {
+    let mut set = PAINTED_AT.lock().unwrap_or_else(|e| e.into_inner());
+    let set = set.get_or_insert_with(Default::default);
+    if set.len() >= PAINTED_AT_MOST {
+        set.clear();
+    }
+    set.insert(at);
+}
+
+/// The wait and look count of an upload's first look: at [`painted_every`]'s
+/// pace for memory found painted before ([`PAINTED_AT`]), else as given.
+fn first_look(at: u64, wait: u64, looks: u8) -> (u64, u8) {
+    if painted_every() > 0
+        && PAINTED_AT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|set| set.contains(&at))
+    {
+        (wait.min(painted_every()), PAINTED)
+    } else {
+        (wait, looks)
+    }
+}
+
 /// Looks at uploaded textures picked by index that found the memory as it
 /// was, and that found it changed (uploaded again), since the start.
 pub(crate) static HEAP_TEXTURES_RECHECKED: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -3945,6 +4003,8 @@ impl State {
             // (all their blocks are shown at other addresses too), and each
             // was shown four frames late, over and over.
             let mut again_in = RECHECK_FRAMES[0];
+            // The look count the upload's first look starts from ([`PAINTED`]).
+            let mut looks_next = 0;
             if let Some((at, len, print, looks, uploaded)) = host.texture_slot_checked(index) {
                 let now = crate::texture::fingerprint(at, len);
                 // Leonida: a change the look's three windows did not see
@@ -3965,9 +4025,15 @@ impl State {
                 }
                 if now == print {
                     HEAP_TEXTURES_RECHECKED[0].fetch_add(1, Ordering::Relaxed);
-                    match (RECHECK_FRAMES.get(usize::from(looks) + 1), recheck_every()) {
-                        (Some(wait), _) => {
-                            host.texture_slot_recheck(index, write, frame + wait, (at, len), print, looks + 1, uploaded)
+                    // A texture found painted keeps its pace for good ([`painted_every`]).
+                    let next = if looks == PAINTED && painted_every() > 0 {
+                        Some((painted_every(), PAINTED))
+                    } else {
+                        RECHECK_FRAMES.get(usize::from(looks) + 1).map(|&wait| (wait, looks + 1))
+                    };
+                    match (next, recheck_every()) {
+                        (Some((wait, looks)), _) => {
+                            host.texture_slot_recheck(index, write, frame + wait, (at, len), print, looks, uploaded)
                         }
                         // Past the schedule: on a slow beat for as long as
                         // the slot shows this texture (`recheck_every`).
@@ -3995,6 +4061,13 @@ impl State {
                 }
                 if recheck_soon() {
                     again_in = 1;
+                }
+                // Painted through another view: looked at on a steady beat from now on, at that
+                // memory under any slot ([`painted_every`]; the next look still comes at once).
+                if painted_every() > 0 {
+                    looks_next = PAINTED;
+                    again_in = again_in.min(painted_every());
+                    painted_at(at);
                 }
                 let n = HEAP_TEXTURES_RECHECKED[1].fetch_add(1, Ordering::Relaxed);
                 if n < 200 || n.is_multiple_of(1000) {
@@ -4209,7 +4282,8 @@ impl State {
                 match memory {
                     Some((at, len)) => {
                         let print = crate::texture::fingerprint(at, len);
-                        host.texture_slot_recheck(index, write, frame + again_in, (at, len), print, 0, frame);
+                        let (wait, looks) = first_look(at, again_in, looks_next);
+                        host.texture_slot_recheck(index, write, frame + wait, (at, len), print, looks, frame);
                     }
                     None => host.texture_slot_done(index, write, again),
                 }
@@ -4340,7 +4414,8 @@ impl State {
                 // Whole and uploaded: looked at again (see above).
                 Some((at, len)) => {
                     let print = crate::texture::fingerprint(at, len);
-                    host.texture_slot_recheck(index, write, frame + again_in, (at, len), print, 0, frame);
+                    let (wait, looks) = first_look(at, again_in, looks_next);
+                    host.texture_slot_recheck(index, write, frame + wait, (at, len), print, looks, frame);
                 }
                 None => host.texture_slot_done(index, write, again),
             }
