@@ -26,8 +26,8 @@ keeps the views in a tree by base address instead (a one-commit change to
 `server/mapping.c` on top of 11.22). @Anzymanz measured the stock server at about eight
 times the world frame time on their machine (see AMD specifics);
 [CachyOS/wine-cachyos#50](https://github.com/CachyOS/wine-cachyos/pull/50) is the same
-idea, and per their note GE-Proton's tree carries an equivalent since `d3b6ae7`, so a
-GE-Proton release after 11-14 that includes it needs no local build.
+idea, and GE-Proton11-15 and later carry it (per @Anzymanz), so with those releases
+there is nothing to build.
 
 ## Building on Linux
 
@@ -149,12 +149,10 @@ Contributed by @Anzymanz from their own measurements; we have not run AMD hardwa
 One machine: RX 9070 XT (16 GB), Ryzen 9 5950X (two CCDs of eight cores), CachyOS,
 Mesa 26.3.1 RADV, GE-Proton11-14, vkd3d-proton master; Series X profile at 4K, ray tracing on.
 The runs used forks of VIctory, not this repository's `main`; these points do not depend on the tree.
-Full notes: https://github.com/Anzymanz/VIctory-ox/blob/main/docs/linux-findings.md
 
 * **wineserver.** A median world frame of 8,442 ms with the stock server, against
-  1,041-1,061 ms with the views kept in a tree (see the note under What we test with).
-  [LooperSalty/AnyXboxX#261](https://github.com/LooperSalty/AnyXboxX/pull/261) builds that
-  server for GE-Proton11-14.
+  1,041-1,061 ms with the views kept in a tree (their own build of that server; see the note
+  under What we test with). GE-Proton11-15 and later carry this; nothing to build.
 * **Leave `power_dpm_force_performance_level` on `auto`.** Forced to `high`, the RX 9070 XT
   stayed at 2.4 GHz against 3.4 GHz on `auto`, and GPU time per frame tripled.
 * **Check the GPU clock.** Under VIctory's bursty submissions the driver can read the load
