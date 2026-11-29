@@ -1101,6 +1101,35 @@ impl Host {
         })
     }
 
+    /// Whether the host runs 64-lane waves (`WaveSize(64)` is accepted);
+    /// logged once.
+    pub(crate) fn wave64(&self) -> bool {
+        static WAVE64: OnceLock<bool> = OnceLock::new();
+        *WAVE64.get_or_init(|| {
+            let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS1::default();
+            // SAFETY: the query writes its own structure of the given size.
+            let ok = unsafe {
+                self.device
+                    .CheckFeatureSupport(
+                        D3D12_FEATURE_D3D12_OPTIONS1,
+                        (&raw mut options).cast(),
+                        size_of_val(&options) as u32,
+                    )
+                    .is_ok()
+            };
+            let wave64 = ok
+                && options.WaveOps.as_bool()
+                && (options.WaveLaneCountMin..=options.WaveLaneCountMax).contains(&64);
+            tracing::info!(
+                wave64,
+                min = options.WaveLaneCountMin,
+                max = options.WaveLaneCountMax,
+                "host wave lanes"
+            );
+            wave64
+        })
+    }
+
     /// A new list, open for recording.
     pub(crate) fn new_list(&self) -> windows::core::Result<HostList> {
         // SAFETY: plain object creation.

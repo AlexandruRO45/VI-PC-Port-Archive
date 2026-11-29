@@ -87,6 +87,8 @@ pub(crate) struct Parts<'a> {
     pub mesh_stride: u32,
     /// Writes through buffer views mark their pages (`emit`, "Write marks").
     pub view_marks: bool,
+    /// See [`super::Options::wave64_host`].
+    pub wave64_host: bool,
 }
 
 enum Stop {
@@ -600,7 +602,8 @@ impl<'a> Lower<'a> {
             };
             let wave = if x.native.wave64 { 64 } else { 32 };
             let one_wave = cs.threads.iter().product::<u32>() <= wave;
-            if console_lanes || one_wave && s.lds_dwords > 0 {
+            let halves_reorder = x.wave64_host && x.native.wave64 && writes_uavs;
+            if console_lanes || one_wave && s.lds_dwords > 0 || halves_reorder {
                 s.wave_size = Some(wave);
             }
         }
@@ -10953,6 +10956,90 @@ mod tests {
         assert_eq!(code_table_start(&p, &[&fixed_after], 12), 12);
     }
 
+    /// A wave64 compute program of 256 threads without lane reads that
+    /// stores to a raw UAV (lane n writes its thread id at byte n): its
+    /// `PSV0` wave-size range, lowered for a host with or without 64-lane
+    /// waves.
+    fn uav_writer_wave_range(wave64_host: bool) -> (u32, u32) {
+        let words = [
+            0xBE84_0300u32, // s_mov_b32 s4, s0
+            0xBE85_0380,    // s_mov_b32 s5, 0
+            0xF408_0A02,
+            0xFA00_0040, // s_load_dwordx4 s[40:43], s[4:5], 0x40
+            0xBF8C_C07F, // s_waitcnt lgkmcnt(0)
+            0xE070_1000,
+            0x800A_0000, // buffer_store_dword v0, v0, s[40:43], 0 offen
+            S_ENDPGM,
+        ];
+        let range = |kind, table_offset_dwords, dwords| UsedResource {
+            kind,
+            root: RootType::Table,
+            table_offset_dwords,
+            lower_bound: 0,
+            stride: 0,
+            dwords,
+            user_data: 0,
+            slot: 0,
+        };
+        let native = NativeProgram {
+            stage: HwStage::Cs,
+            wave64: true,
+            vgprs: 32,
+            layout: vec![RootParam {
+                root: RootType::Table,
+                table_offset_dwords: 0,
+                sgprs: 1,
+                base_register: 0,
+                user_data: 0,
+                slot: 0,
+            }],
+            used: vec![range(ResourceType::Uav, 16, 4)],
+            io: StageIo::Cs(ComputeIo {
+                rsrc2: 1 << 1,
+                threads: [256, 1, 1],
+            }),
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        };
+        let p = ir::build(&native.code, true, native.vgprs).unwrap();
+        let st = structure::structure(&p).unwrap();
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
+        let io = io::raise(&p, &native).unwrap();
+        let l = lower(&Parts {
+            native: &native,
+            p: &p,
+            st: &st,
+            io: &io,
+            res: &res,
+            inputs: vec![],
+            outputs: vec![],
+            prims: vec![],
+            mesh_stride: 0,
+            view_marks: false,
+            wave64_host,
+        })
+        .unwrap();
+        let c = crate::dxbc::Container::parse(&l.dxil).unwrap();
+        let psv = c.part(crate::dxbc::FourCC::PSV0).unwrap().data;
+        // A size dword, then the runtime info: the wave-size range at 16.
+        let at = |o: usize| u32::from_le_bytes(psv[4 + o..8 + o].try_into().unwrap());
+        (at(16), at(20))
+    }
+
+    /// #3766: a driver may run a wave64 program without `WaveSize` as two
+    /// 32-lane waves (RDNA1 does), and then a lane reads a view dword before
+    /// a lane of the other half has written it, where the console's single
+    /// wave saw the write.
+    #[test]
+    fn a_wave64_uav_writer_keeps_its_wave_on_a_64_lane_host() {
+        // Given a wave64 compute program without lane reads that writes a UAV
+        // When it is lowered for a host that runs 64-lane waves
+        // Then it declares WaveSize(64), so its lanes stay in one wave in console order
+        assert_eq!(uav_writer_wave_range(true), (64, 64));
+        // When it is lowered for a 32-lane-only host
+        // Then it declares no wave size, as before, so that host still accepts it
+        assert_eq!(uav_writer_wave_range(false), (0, u32::MAX));
+    }
+
     /// Whether a synthetic compute program translates with these input registers.
     fn lowers(words: &[u32], rsrc2: u32) -> Result<(), crate::ShaderError> {
         let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
@@ -10983,6 +11070,7 @@ mod tests {
             prims: vec![],
             mesh_stride: 0,
             view_marks: false,
+            wave64_host: false,
         })
         .map(|_| ())
     }
@@ -11034,6 +11122,7 @@ mod tests {
             prims: vec![],
             mesh_stride: 0,
             view_marks: false,
+            wave64_host: false,
         })
     }
 
@@ -11254,6 +11343,7 @@ mod tests {
             prims: vec![],
             mesh_stride: 0,
             view_marks: false,
+            wave64_host: false,
         })
         .unwrap();
 
@@ -12176,6 +12266,7 @@ mod tests {
                 prims: vec![],
                 mesh_stride: 0,
                 view_marks: false,
+                wave64_host: false,
             })
             .unwrap();
             assert!(lowered.wave_ops);

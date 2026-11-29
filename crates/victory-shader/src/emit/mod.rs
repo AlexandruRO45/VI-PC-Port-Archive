@@ -375,6 +375,11 @@ pub struct Options {
     /// "Write marks"); the host must then bind the view-mark table and the
     /// bitmap ([`HostShader::view_marks`]).
     pub view_marks: bool,
+    /// The host runs 64-lane waves: a wave64 compute program that writes
+    /// views declares `WaveSize(64)`, so its lanes keep the console's order
+    /// of view accesses (a driver may otherwise run it as two 32-lane waves,
+    /// and a lane then misses what a lane of the other half wrote, #3766).
+    pub wave64_host: bool,
 }
 
 /// Translates the vertex, pixel, compute or mesh program of a console
@@ -499,6 +504,7 @@ pub fn emit_with(
         prims: prims.clone(),
         mesh_stride,
         view_marks: options.view_marks,
+        wave64_host: options.wave64_host,
     };
     let l = match lower::lower(&parts(st, res)) {
         // Discarded lanes kept on as helpers can read what no surviving

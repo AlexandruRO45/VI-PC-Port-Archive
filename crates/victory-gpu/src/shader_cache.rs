@@ -71,6 +71,16 @@ fn build() -> &'static [u8; 32] {
 /// This file, whose `encode` and `decode` define the entries.
 const ENCODING: &[u8] = include_bytes!("shader_cache.rs");
 
+/// The entry key's build part for a translation made with `options`: the
+/// same host wave width shares entries; a host that cannot run 64-lane
+/// waves keeps the key it had.
+fn with_options(build: &[u8; 32], options: victory_shader::emit::Options) -> [u8; 32] {
+    if !options.wave64_host {
+        return *build;
+    }
+    *blake3::Hasher::new().update(build).update(b"wave64 host").finalize().as_bytes()
+}
+
 fn key(translator: &str, encoding: &[u8], limit: u32) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
     h.update(translator.as_bytes());
@@ -84,10 +94,13 @@ fn key(translator: &str, encoding: &[u8], limit: u32) -> [u8; 32] {
 pub fn host_shader(container: &[u8]) -> (Result<HostShader, String>, bool) {
     // Writes through views mark their pages: copy-backs compare only those
     // (`crate::shadow::copy_back_marks`).
-    let options = victory_shader::emit::Options { view_marks: true };
+    let options = victory_shader::emit::Options {
+        view_marks: true,
+        wave64_host: crate::host::host().is_some_and(crate::host::Host::wave64),
+    };
     let translate = |c: &[u8]| victory_shader::emit::translate_with(c, options).map_err(|e| e.to_string());
     match CACHE.get() {
-        Some(cache) => cached(cache, build(), container, translate),
+        Some(cache) => cached(cache, &with_options(build(), options), container, translate),
         None => (translate(container), false),
     }
 }
@@ -478,6 +491,17 @@ mod tests {
     /// The key's parts: a change to any of them (the translator's sources,
     /// this file's encoding, the loop limit) makes another key, so no entry
     /// written before it is read.
+    #[test]
+    fn a_64_lane_host_has_entries_of_its_own() {
+        // Given the same build, translated for hosts with and without 64-lane waves
+        let build = [7; 32];
+        let options = |wave64_host| victory_shader::emit::Options { view_marks: true, wave64_host };
+        // When the entry keys are made
+        // Then a 32-lane host keeps the key it had and a 64-lane host gets another, so neither reads the other's WaveSize
+        assert_eq!(with_options(&build, options(false)), build);
+        assert_ne!(with_options(&build, options(true)), build);
+    }
+
     #[test]
     fn the_key_covers_translator_encoding_and_settings() {
         let k = key("0123456789abcdef", b"encoding", 1 << 20);
