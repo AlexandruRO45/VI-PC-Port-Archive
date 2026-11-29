@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T07:00:48Z",
+  "generated_at": "2026-11-29T07:02:11Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 405,
-    "needing_tests": 156,
+    "gate_passing_candidates": 406,
+    "needing_tests": 157,
     "ready_to_merge": 46,
-    "llm_cached": 156,
+    "llm_cached": 157,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -2236,6 +2236,37 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3304,
+      "title": "xcl run: XCL_RAM_MB caps the RAM the process holds",
+      "url": "https://github.com/xcl-dev/xcl/pull/3304",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "06f7542727b73ac0a45c69112403d12b3bc622c0",
+      "updated_at": "2026-11-29T06:51:35Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_RAM_MB unset, confirm no working-set change and no budget log line. With a fixed value or auto, confirm the working set stays near the maximum over a 60s smoke run and that available RAM holds near XCL_RAM_FREE_",
+      "red_flags": [
+        "Diff is truncated mid-test (the last assertion in an_automatic_maximum_follows_the_ram_available is unfinished), so the tests may not compil",
+        "Fixed XCL_RAM_MB values below 4096 MB are silently raised to 4096 MB, which a user could read as the setting being ignored.",
+        "The auto budget thread has no shutdown path and returns only if SetProcessWorkingSetSizeEx fails; the preparation-worker bound from the upst"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
