@@ -181,6 +181,12 @@ $settings = @{
     # (Jason's house, guard on and off by turns of 3 s in one run, rf2-rab1/rab2, 2026-11-28). It only ran since the
     # guard follows the indirect dispatch the title uses for that program (draw.rs).
     LEONIDA_REFLECT_MOST = '0.5'
+    # Leonida: the light of glass, particles and the dust in a room's air no more than 4 times the light around
+    # (ambient.rs, after CS_SpatialFilterAlpha; KyleS98/VIctory-Neo a6e85c6). Without rays the title's volume for it
+    # holds the open sky everywhere: white specks all over every room. Inside Jason's house, on and off by turns of 3 s
+    # while standing (run lv1-live, 2026-11-28): specks everywhere without it, none with it, nothing else changed; on
+    # the balcony the same either way (al1-aab1..3).
+    LEONIDA_AMBIENT_ALPHA = '4'
     # Leonida: the samplers the tonemap's programs (PS_Composite*) carry in their code filter linearly where they
     # would point-sample. Without it the colour grading came out in bands (a 2000s camera look): the tonemap reads
     # its 33^3 identity grading tables at a log-encoded colour, and read unfiltered they hand back 33 steps over 14

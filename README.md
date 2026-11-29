@@ -124,9 +124,10 @@ It has not been measured by the maintainer.
 ## Known problems
 
 - **The frame rate**: 12 to 14 rendered frames a second at the default settings on an RTX 4060 Ti (above).
-- **The picture**, reported and being worked on: flashes, ghosting behind moving things, blocky patches, plants
-  that flicker in and out, and bright specks in the air indoors. (Eyes that glowed white and wooden floors with an
-  oily white sheen are fixed since 2026-11-28: reflections are held to half the room's light, `LEONIDA_REFLECT_MOST`.)
+- **The picture**, reported and being worked on: flashes, ghosting and blocky smears when the camera turns, and
+  plants that flicker in and out. Fixed on 2026-11-28: eyes that glowed white and wooden floors with an oily white
+  sheen (reflections are held to half the room's light, `LEONIDA_REFLECT_MOST`), and white specks all over rooms
+  (the light of particles and dust is held to the light around, `LEONIDA_AMBIENT_ALPHA`).
 - **Ray-traced light is stood in for** (with ray tracing off, every ray of the game misses): its stand-in estimates
   the light that bounces from what is on screen. Rooms lit mostly by bounced light (Jason's house, most interiors)
   were nearly black from 2026-11-27 because that stand-in had stopped running; it runs again since 2026-11-28
