@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T05:12:30Z",
+  "generated_at": "2026-11-29T05:17:12Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 399,
-    "needing_tests": 151,
+    "gate_passing_candidates": 400,
+    "needing_tests": 152,
     "ready_to_merge": 42,
-    "llm_cached": 151,
-    "llm_calls_this_run": 0
+    "llm_cached": 152,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2303,6 +2303,37 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3287,
+      "title": "D3D12.X: translate list #146 enhanced barrier groups into legacy texture transitions",
+      "url": "https://github.com/xcl-dev/xcl/pull/3287",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "2b75212ddce9892d2ff4e5f9bfecc89cdae0e93d",
+      "updated_at": "2026-11-29T05:08:37Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that render targets and depth buffers read as textures after barrier-group transitions sample correctly, and that Close() no longer returns E_INVALIDARG. Confirm XCL_BARRIER_GROUPS=0 falls back to the UAV barrier ",
+      "red_flags": [
+        "Diff is truncated mid-function in transitions_of; list_x.rs, real.rs, depth_uav.rs and mod.rs changes are not visible, so the full change ca",
+        "state_of's read closure tests 0x8000_0000 as an access bit, the same value as SYNC_SPLIT; this looks like a constant conflation and may add ",
+        "Referenced helpers (unknown_layout, Sharded, moved/last callbacks, depth_uav::kept) are not defined in the visible portion."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

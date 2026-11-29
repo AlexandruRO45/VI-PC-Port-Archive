@@ -1656,6 +1656,20 @@
       "test_tier": 2,
       "testing_hint": "With XCL_PAIR_PAGES unset, confirm placement and retire paths match main. With XCL_PAIR_PAGES=1, check that an R9G9B9E5 view placed over a 1280x720 R32_UINT target reads non-zero, then run the D3D12.X smoke test."
     },
+    "3287:2b75212ddce9892d2ff4e5f9bfecc89cdae0e93d": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-function in transitions_of; list_x.rs, real.rs, depth_uav.rs and mod.rs changes are not visible, so the full change ca",
+        "state_of's read closure tests 0x8000_0000 as an access bit, the same value as SYNC_SPLIT; this looks like a constant conflation and may add ",
+        "Referenced helpers (unknown_layout, Sharded, moved/last callbacks, depth_uav::kept) are not defined in the visible portion."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that render targets and depth buffers read as textures after barrier-group transitions sample correctly, and that Close() no longer returns E_INVALIDARG. Confirm XCL_BARRIER_GROUPS=0 falls back to the UAV barrier "
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",
