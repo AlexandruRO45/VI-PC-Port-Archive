@@ -236,6 +236,47 @@ fn run_cases(
 }
 
 #[test]
+fn pack_b32_f16_matches_every_half_modifier() {
+    // Words whose halves differ, with signs, NaN/infinity patterns and
+    // high bits that only op_sel may read.
+    let words = [
+        0x0000_0000,
+        0xFFFF_FFFF,
+        0x8000_7FFF,
+        0x7C00_FC00,
+        0x3C00_BC00,
+        0x1234_ABCD,
+        0xFE01_7E01,
+        0x0001_8000,
+    ];
+    for modifiers in 0..64u32 {
+        let (opsel, abs, neg) = (modifiers & 3, modifiers >> 2 & 3, modifiers >> 4 & 3);
+        let mut words3 = vop3(0x311, 0, vgpr(1), vgpr(2), 0);
+        words3[0] |= opsel << 11 | abs << 8;
+        words3[1] |= neg << 29;
+        let shader = build_valu_cs(&words3);
+        let mut cases = Vec::new();
+        for &a in &words {
+            for &b in &words {
+                cases.push([a, b, 0, 0]);
+            }
+        }
+        run_cases(&shader, &cases, |backend, _, [a, b, ..], got| {
+            let half = |x: u32, k: u32| {
+                let x = if opsel >> k & 1 != 0 { x >> 16 } else { x } & 0xFFFF;
+                let x = if abs >> k & 1 != 0 { x & 0x7FFF } else { x };
+                if neg >> k & 1 != 0 { x ^ 0x8000 } else { x }
+            };
+            let want = half(a, 0) | half(b, 1) << 16;
+            assert_eq!(
+                got, want,
+                "{backend}: v_pack_b32_f16({a:#x}, {b:#x}) op_sel {opsel} abs {abs} neg {neg}"
+            );
+        });
+    }
+}
+
+#[test]
 fn scalar_quad_masks_pack_nibbles_and_set_scc() {
     let pack_words = |opcode: u32| {
         [

@@ -60,6 +60,9 @@ pub(crate) struct Lowered {
     /// Heap handles written.
     #[cfg(test)]
     pub heap_handles: u32,
+    /// Instructions written to the DXIL function body.
+    #[cfg(test)]
+    pub instructions: usize,
     /// Whether the program uses wave operations.
     #[cfg(test)]
     pub wave_ops: bool,
@@ -1404,6 +1407,8 @@ impl<'a> Lower<'a> {
             nonuniform_handles: self.s.nonuniform_handles,
             #[cfg(test)]
             heap_handles: self.s.m.written_calls("dx.op.createHandleFromHeap") as u32,
+            #[cfg(test)]
+            instructions: self.s.m.written_instructions(),
             #[cfg(test)]
             wave_ops: self.s.flags & flags::WAVE_OPS != 0,
             #[cfg(test)]
@@ -6504,7 +6509,10 @@ impl<'a> Lower<'a> {
             }
             "v_pack_b32_f16" => {
                 // Two f16 sources (op_sel: their high halves; abs and neg on
-                // the sign bit) into the low and high half.
+                // the sign bit) into the low and high half. Only each
+                // value's low 16 bits reach the result: Bfi keeps the low
+                // half of the first and inserts the second above it, so
+                // neither needs a mask unless abs clears its sign bit.
                 let mut halves = Vec::new();
                 for k in 0..2 {
                     let op = v.src.get(k).ok_or("a missing operand")?;
@@ -6513,9 +6521,10 @@ impl<'a> Lower<'a> {
                         let k16 = self.s.m.i32(16);
                         x = self.s.m.bin(c, Bin::LShr, x, k16);
                     }
-                    let mask = if v.abs >> k & 1 != 0 { 0x7FFF } else { 0xFFFF };
-                    let mask = self.s.m.i32(mask);
-                    x = self.s.m.bin(c, Bin::And, x, mask);
+                    if v.abs >> k & 1 != 0 {
+                        let mask = self.s.m.i32(0x7FFF);
+                        x = self.s.m.bin(c, Bin::And, x, mask);
+                    }
                     if v.neg >> k & 1 != 0 {
                         let sign = self.s.m.i32(0x8000);
                         x = self.s.m.bin(c, Bin::Xor, x, sign);
@@ -6523,8 +6532,14 @@ impl<'a> Lower<'a> {
                     halves.push(x);
                 }
                 let k16 = self.s.m.i32(16);
-                let hi = self.s.m.bin(c, Bin::Shl, halves[1], k16);
-                let r = self.s.m.bin(c, Bin::Or, halves[0], hi);
+                let r = self.s.op(
+                    c,
+                    "quaternary.i32",
+                    Attr::ReadNone,
+                    self.s.t.i32,
+                    53,
+                    &[k16, k16, halves[1], halves[0]],
+                );
                 int(self, r)
             }
             "v_cndmask_b32" => {
@@ -11089,6 +11104,20 @@ mod tests {
 
     fn lowers_valu(body: &[u32]) -> Result<(), crate::ShaderError> {
         lower_valu(body).map(|_| ())
+    }
+
+    #[test]
+    fn pack_b32_f16_inserts_the_high_half_with_one_bfi() {
+        // v_pack_b32_f16 v0, v1, v2, then with op_sel:[1,1] and with
+        // abs/neg on both sources: two runtime inputs, result to a UAV.
+        let plain = [0xD711_0000, 0x101 | 0x102 << 9];
+        let high = [0xD711_1800, 0x101 | 0x102 << 9];
+        let signs = [0xD711_0300, 0x101 | 0x102 << 9 | 3 << 29];
+        let count = |words: &[u32]| lower_valu(words).unwrap().instructions;
+        // Was 20, 22 and 22: a mask on each half, a shift and an Or.
+        assert_eq!(count(&plain), 17, "plain v_pack_b32_f16");
+        assert_eq!(count(&high), 19, "op_sel:[1,1] v_pack_b32_f16");
+        assert_eq!(count(&signs), 21, "abs/neg v_pack_b32_f16");
     }
 
     #[test]
