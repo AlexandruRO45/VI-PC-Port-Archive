@@ -103,9 +103,17 @@ static void compile_source(x2w::ShaderDxilCompiler& compiler,const std::string& 
     publish_atomic(destination, dxil.data(), dxil.size());
 }
 
-static x2w::MeshStageLayout read_mesh_layout(const fs::path& path) {
+struct RawMeshLayout {
+    x2w::MeshStageLayout entry{};
+    bool guest_root{};
+
+    bool needs_root() const { return guest_root || !entry.root_inputs.empty(); }
+};
+
+static RawMeshLayout read_mesh_layout(const fs::path& path) {
     std::ifstream meta(path);
-    x2w::MeshStageLayout layout{};
+    RawMeshLayout raw;
+    auto& layout = raw.entry;
     std::string version, extra;
     unsigned wave=0;
     if (!(meta>>version>>layout.threads>>layout.max_vertices>>layout.max_primitives>>layout.topology>>
@@ -121,6 +129,16 @@ static x2w::MeshStageLayout read_mesh_layout(const fs::path& path) {
             layout.validate_uint_heap_reads=true;
             continue;
         }
+        if (extra=="guest_root") {
+            if (raw.guest_root)
+                throw std::runtime_error("duplicate guest_root");
+            if (!layout.root_inputs.empty() || layout.resource_heap_sgpr)
+                throw std::runtime_error("guest_root excludes explicit root mapping lines");
+            raw.guest_root=true;
+            continue;
+        }
+        if (raw.guest_root && (extra=="table" || extra=="constants" || extra=="root_address" || extra=="resource_heap"))
+            throw std::runtime_error("guest_root excludes explicit root mapping lines");
         if (extra=="resource_heap") {
             unsigned sgpr;
             if (layout.resource_heap_sgpr || !(meta>>sgpr)) throw std::runtime_error("invalid mesh resource heap");
@@ -134,18 +152,24 @@ static x2w::MeshStageLayout read_mesh_layout(const fs::path& path) {
             throw std::runtime_error("invalid mesh entry root mapping");
         layout.root_inputs.push_back(input);
     }
-    return layout;
+    return raw;
 }
 
 static x2w::NativeComputeShader translate_raw_mesh(const std::string& source,
-                                                  const x2w::MeshStageLayout& layout, std::string_view root) {
-    if (layout.root_inputs.empty())
+                                                  RawMeshLayout raw, std::string_view root) {
+    auto& layout = raw.entry;
+    if (!raw.needs_root())
         return x2w::translate_mesh_program(source, layout);
     Microsoft::WRL::ComPtr<ID3D12VersionedRootSignatureDeserializer> signature;
     const D3D12_VERSIONED_ROOT_SIGNATURE_DESC *desc=nullptr;
     if (FAILED(D3D12CreateVersionedRootSignatureDeserializer(root.data(),root.size(),IID_PPV_ARGS(&signature))) ||
         FAILED(signature->GetRootSignatureDescAtVersion(D3D_ROOT_SIGNATURE_VERSION_1_1,&desc)))
         throw std::runtime_error("invalid raw mesh root signature");
+    if (raw.guest_root) {
+        auto mapping = x2w::derive_mesh_root_mapping(desc->Desc_1_1);
+        layout.root_inputs = std::move(mapping.inputs);
+        layout.resource_heap_sgpr = mapping.resource_heap_sgpr;
+    }
     return x2w::translate_mesh_program(source,layout,desc->Desc_1_1);
 }
 
@@ -232,10 +256,10 @@ static std::optional<std::string> compile_one(x2w::ShaderDxilCompiler& compiler,
         };
         if(profile!=L"gfx1013-raw-ms") source=mesh_ir(x2w::translate_mesh_container(source,profile==L"gfx1013-container-ms-uint-heap"));
         else {
-            const auto layout=read_mesh_layout(fs::path(input_path).replace_extension(L".mslayout"));
-            const auto root=layout.root_inputs.empty() ? std::string{} :
-                x2w::read_shader_container_bytes(fs::path(input_path).replace_extension(L".root"));
-            source=mesh_ir(translate_raw_mesh(source,layout,root));
+            auto layout=read_mesh_layout(fs::path(input_path).replace_extension(L".mslayout"));
+            const auto root=layout.needs_root() ?
+                x2w::read_shader_container_bytes(fs::path(input_path).replace_extension(L".root")) : std::string{};
+            source=mesh_ir(translate_raw_mesh(source,std::move(layout),root));
         }
         profile=L"ms_6_6";
     } else if (mesh_pixel) {

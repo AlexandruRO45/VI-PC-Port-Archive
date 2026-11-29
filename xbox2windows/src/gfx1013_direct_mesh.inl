@@ -106,6 +106,8 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         const auto it=alu.graphics_registers.find(r);
         if (it!=alu.graphics_registers.end() && !it->second.empty()) uniform_values.insert(it->second);
     };
+    for (const auto &block : emitter.result.constants)
+        for (unsigned j=0;j<block.count;++j) remember_scalar(block.first_sgpr+j);
     std::set<string> wave_bases, low_group, low_lane, whole_lane, linear_threads;
     std::set<unsigned> partial_writes;
     bool full_exec = true, allocated = false, position = false, indices = false;
@@ -909,6 +911,13 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 const auto before=lane_active;
                 if (i.name=="s_and_b64" && (i.src[0]==126 || i.src[1]==126))
                     before_narrowing[before]=save_edge();
+                // Adding lanes exposes raw narrowed writes in lanes that did not execute them.
+                if (!((i.name=="s_and_b64" && (i.src[0]==126 || i.src[1]==126)) ||
+                      (i.name=="s_andn2_b64" && i.src[0]==126) ||
+                      (i.name=="s_or_b64" && i.src[0]==126 && i.src[1]==126))) {
+                    for (auto r : partial_writes) alu.write(r,{});
+                    partial_writes.clear();
+                }
                 full_exec=false;
                 lane_active=alu.cmp("ne",bit,"0");
                 if (i.name!="s_or_b64" && (i.src[0]==126 || (i.name=="s_and_b64" && i.src[1]==126))) mask_parent[lane_active]=before;
@@ -933,7 +942,10 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                       ir.binary("or",old,bit));
         } else if (i.name=="s_bitcmp0_b32" || i.name=="s_bitcmp1_b32" || i.name=="s_cmp_lt_u32" ||
                    i.name=="s_mulk_i32" || i.name=="s_addk_i32" || i.name=="s_mul_i32" || i.name=="s_add_u32" || i.name=="s_add_i32" || i.name=="s_max_u32" ||
+                   i.name=="s_sub_i32" || i.name=="s_mul_hi_u32" ||
                    i.name=="s_cmp_gt_i32" || i.name=="s_cmp_lt_i32" || i.name=="s_cmp_ge_i32" || i.name=="s_cmp_eq_u32" || i.name=="s_cmp_eq_i32" || i.name=="s_cmp_lg_u32" || i.name=="s_cmp_ge_u32" || i.name=="s_cmp_lg_i32" || i.name=="s_cmp_gt_u32" || i.name=="s_cselect_b32") {
+            if (i.dst==126 || i.dst==127) refuse(pc,"mesh scalar write to EXEC");
+            if (i.dst==106 || i.dst==107) refuse(pc,"mesh scalar write to VCC");
             alu.arithmetic(i,state);
         } else if (raw==0xbefe04c1) {
             full_exec=true;
@@ -1050,6 +1062,8 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             alu.write(i.dst,sum);
             alu.write(128,ir.value("zext i1 "+alu.cmp("ne",sum,"0")+" to i32"));
         } else if (i.name=="s_bfe_u32" || i.name=="s_min_u32") {
+            if (i.dst==126 || i.dst==127) refuse(pc,"mesh scalar write to EXEC");
+            if (i.dst==106 || i.dst==107) refuse(pc,"mesh scalar write to VCC");
             alu.arithmetic(i,state);
         } else if (i.name=="v_readfirstlane_b32" && i.dst<106 && i.src[0]==261 && !exchanged_group.empty() && full_exec) {
             alu.write(i.dst,exchanged_group);
@@ -1057,6 +1071,8 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                    !uniform(alu.read(i.src[0])).empty()) {
             alu.write(i.dst,uniform(alu.read(i.src[0])));
         } else if (i.name=="s_pack_ll_b32_b16" || i.name=="s_pack_hh_b32_b16") {
+            if (i.dst==126 || i.dst==127) refuse(pc,"mesh scalar write to EXEC");
+            if (i.dst==106 || i.dst==107) refuse(pc,"mesh scalar write to VCC");
             const auto a=alu.operand32(i,i.src[0]),b=alu.operand32(i,i.src[1]);
             const bool high=i.name=="s_pack_hh_b32_b16";
             alu.write(i.dst,ir.binary("or",high ? ir.binary("lshr",a,"16") : ir.binary("and",a,"65535"),
@@ -1140,11 +1156,44 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             const bool flat=i.name=="v_lshl_add_u32" && alu.operand32(i,i.src[0])==wave_number &&
                             constant32(i,i.src[1])==(layout.wave32 ? 5u : 6u) &&
                             whole_lane.count(alu.operand32(i,i.src[2]));
+            const bool pair=i.name=="v_lshrrev_b64" || i.name=="v_lshlrev_b64";
+            const bool accumulator=i.name=="v_mac_f32" || i.name=="v_fmac_f32";
+            const auto rule=alu_rules.find(i.name);
+            const unsigned sources=accumulator || i.name=="v_fmaak_f32" ? 2 :
+                rule!=alu_rules.end() ? rule->second.arity :
+                i.name=="v_mad_legacy_f32" || i.name=="v_mad_u32_u24" || i.name=="v_add3_u32" ? 3 :
+                pair || i.name=="v_mul_legacy_f32" ? 2 :
+                i.name=="v_trunc_f32" || i.name=="v_fract_f32" || i.name=="v_cos_f32" ||
+                i.name.substr(0,15)=="v_cvt_f32_ubyte" ? 1 : 0;
+            const auto uniform_source=[&](unsigned r) {
+                if (r==106 || r==107 || r==126 || r==127 || r==251 || r==252) return false;
+                if (constant32(i,r)) return true;
+                const auto it=alu.graphics_registers.find(r==253 ? 128 : r);
+                if (it==alu.graphics_registers.end()) return false;
+                const auto &v=it->second;
+                // The shared ALU consumes the reaching value, so an alternate
+                // expression valid only under the active mask cannot prove it.
+                return !v.empty() && uniform(v)==v && v!=thread && v!=wave_lane &&
+                    !low_lane.count(v) && !whole_lane.count(v) && !low_group.count(v) && !linear_threads.count(v);
+            };
+            const unsigned pair_src=i.src[1];
+            const bool register_pair=pair_src<=104 || (pair_src>=256 && pair_src<511);
+            // Under a partial EXEC the destination becomes a select with the
+            // old value, so only full-EXEC writes can prove a uniform result.
+            const bool uniform_result=full_exec && sources && i.dst>=256 && i.dst<512 && !i.dpp_control && !i.subword &&
+                std::all_of(i.src.begin(),i.src.begin()+sources,uniform_source) &&
+                (!accumulator || uniform_source(i.dst)) && (!pair || !register_pair || uniform_source(pair_src+1));
             alu.arithmetic(i,state);
             if (flat) linear_threads.insert(alu.read(i.dst));
+            // Proofs belong to reaching SSA values. A later VGPR write
+            // replaces the value read by readfirstlane.
+            if (uniform_result) {
+                uniform_values.insert(alu.read(i.dst));
+                if (pair) uniform_values.insert(alu.read(i.dst+1));
+            }
             if (!full_exec) {
                 partial_writes.insert(i.dst);
-                if (i.name=="v_lshrrev_b64" || i.name=="v_lshlrev_b64") partial_writes.insert(i.dst+1);
+                if (pair) partial_writes.insert(i.dst+1);
             }
         } else {
             if (raw==0xbefe0481)

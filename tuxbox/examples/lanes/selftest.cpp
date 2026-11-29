@@ -2859,6 +2859,62 @@ void ray_tracing_guest_memory(ID3D12Device* device) {
     if (found[0].instance != 0 || std::fabs(found[0].distance - 5.f) > 1e-3f || found[1].instance != ~0u)
         throw std::runtime_error("a scene over an update of a structure without storage missed its triangle");
 
+    // Evict the BLAS from a disposable queue whose list & allocator are then
+    // destroyed, then reopen `earlier` (dropping its retained build refs) and
+    // re-trace the live scene without rebuilding it: the TLAS-pinned BLAS
+    // snapshot must still keep the triangle hittable until `scene_storage` is rebuilt.
+    {
+        Queue overwrite(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
+        build.SourceAccelerationStructureData = 0;
+        build.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_NONE;
+        build.DestAccelerationStructureData =
+            base + bottom_offset - D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT;
+        builder.entry<Builder::Build>(3)(builder.object, overwrite.list.Get(), &build, 0, nullptr);
+        overwrite.write64(label.address(), 26);
+        overwrite.submit();
+        overwrite.finish("overwrite evicting a BLAS while a live scene still references it");
+        expect_value(label, 0, 26, "write after overwriting queue finishes");
+    }
+
+    earlier.reopen();
+    compute_fixture::transition(first_list, hits.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    query.trace(first_list, scene_storage->GetGPUVirtualAddress(), hits->GetGPUVirtualAddress(),
+                probe_buffer->GetGPUVirtualAddress(), 2);
+    compute_fixture::transition(first_list, hits.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                D3D12_RESOURCE_STATE_COPY_SOURCE);
+    first_list->CopyBufferRegion(hits_readback.Get(), 0, hits.Get(), 0, sizeof(RayQuery::Hit) * 2);
+    earlier.write64(label.address(), 27);
+    earlier.submit();
+    earlier.finish("tracing a live scene whose BLAS was evicted after all prior build lists were dropped");
+    expect_value(label, 0, 27, "write after tracing live scene with evicted BLAS");
+    check(hits_readback->Map(0, &hit_range, &hit_data), "map the TLAS-pinned ray results");
+    std::memcpy(found, hit_data, sizeof(found));
+    hits_readback->Unmap(0, &empty);
+    if (found[0].instance != 0 || std::fabs(found[0].distance - 5.f) > 1e-3f || found[1].instance != ~0u)
+        throw std::runtime_error("TLAS-pinned BLAS snapshot did not survive overwriting queue destruction");
+
+    // Rebuilding the scene retires the old snapshot and observes the withdrawn BLAS as inactive.
+    earlier.reopen();
+    compute_fixture::transition(first_list, hits.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    builder.entry<Builder::Build>(3)(builder.object, first_list, &scene, 0, nullptr);
+    unordered_barrier(first_list);
+    query.trace(first_list, scene_storage->GetGPUVirtualAddress(), hits->GetGPUVirtualAddress(),
+                probe_buffer->GetGPUVirtualAddress(), 2);
+    compute_fixture::transition(first_list, hits.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                D3D12_RESOURCE_STATE_COPY_SOURCE);
+    first_list->CopyBufferRegion(hits_readback.Get(), 0, hits.Get(), 0, sizeof(RayQuery::Hit) * 2);
+    earlier.write64(label.address(), 28);
+    earlier.submit();
+    earlier.finish("rebuilding scene after TLAS-pinned BLAS eviction");
+    expect_value(label, 0, 28, "write after rebuilt scene");
+    check(hits_readback->Map(0, &hit_range, &hit_data), "map the rebuilt scene ray results");
+    std::memcpy(found, hit_data, sizeof(found));
+    hits_readback->Unmap(0, &empty);
+    if (found[0].instance != ~0u || found[1].instance != ~0u)
+        throw std::runtime_error("rebuilt scene still hit an evicted BLAS");
+
     // A copy of a structure that was never built, over the one just built. The
     // host has nothing to copy, so the copy must not reach it: at the source's
     // address its own buffers can hold anything. The destination is written
@@ -5070,6 +5126,49 @@ void table_store(ID3D12Device* device, const unsigned char* program, size_t prog
     }
 }
 
+// The heap-texture program stores one word to the texture at heap slot 100,
+// an index it computes itself, and to no other. A second UAV texture sits at
+// slot 101. The provider cannot tell from the program which slot it stores
+// through, so the translation records it, and the provider must publish the
+// first texture and leave the second's title memory alone: the dispatch waits
+// for a label while the title rewrites the second texture's pages, and a
+// write-back after the dispatch would replace the title's new words.
+void bindless_heap_slot(ID3D12Device* device) {
+    constexpr UINT after = 0x22222222, elsewhere = bindless_store_texture + 1;
+    HeapTexture scene(device, bindless_texture_store_shader, sizeof(bindless_texture_store_shader));
+    GuestWords other(device, DXGI_FORMAT_R32_UINT, HeapTexture::before);
+    D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
+    view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+    view.Format = DXGI_FORMAT_R32_UINT;
+    device->CreateUnorderedAccessView(other.texture.Get(), nullptr, &view, scene.at(elsewhere));
+    Memory label(65536);
+    Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
+    Queue compute(device, D3D12_COMMAND_LIST_TYPE_COMPUTE);
+    direct.wait64(label.address(), 1);
+    scene.dispatch(direct.list.Get());
+    direct.submit();
+    // The dispatch is held. The title now owns the second texture's pages again.
+    other.fill(after);
+    compute.write64(label.address(), 1);
+    compute.submit();
+    compute.finish("compute queue releasing the heap slot store");
+    direct.finish("direct-indexed store to one heap slot");
+    char message[200];
+    const size_t published = scene.count(bindless_store_expected), untouched = scene.count(HeapTexture::before);
+    if (published != 1 || untouched != HeapTexture::words - 1) {
+        std::snprintf(message, sizeof(message),
+                      "title memory holds the stored word %zu times and its old word %zu times of %zu: "
+                      "the store was not published exactly", published, untouched, HeapTexture::words);
+        throw std::runtime_error(message);
+    }
+    if (const size_t kept = other.count(after); kept != GuestWords::words) {
+        std::snprintf(message, sizeof(message),
+                      "the provider wrote back the texture at another heap slot: %zu of %zu title words replaced",
+                      GuestWords::words - kept, GuestWords::words);
+        throw std::runtime_error(message);
+    }
+}
+
 void bindless_table_store(ID3D12Device* device) {
     table_store(device, bindless_table_store_shader, sizeof(bindless_table_store_shader), false);
 }
@@ -5135,6 +5234,7 @@ constexpr Scenario scenarios[] = {
     {L"bindless-heap-read", bindless_heap_read},
     {L"bindless-texture-store", bindless_texture_store},
     {L"bindless-table-store", bindless_table_store},
+    {L"bindless-heap-slot", bindless_heap_slot},
     {L"bindless-table-compare", bindless_table_compare},
     {L"bindless-table-select", bindless_table_select},
     {L"bindless-table-compute", bindless_table_compute},
@@ -5204,7 +5304,7 @@ const wchar_t* const selftest_scenarios[] = {L"labels",            L"cross-queue
                                              L"mesh-samplers", L"mesh-sampler-single", L"mesh-sampler-rootless",
                                              L"compute-root-recovery", L"compute-root-srv", L"bindless-compute",
                                              L"bindless-sampler", L"bindless-heap-read", L"bindless-texture-store",
-                                             L"bindless-table-store", L"bindless-table-compare",
+                                             L"bindless-table-store", L"bindless-heap-slot", L"bindless-table-compare",
                                              L"bindless-table-select", L"bindless-table-compute",
                                              L"bindless-raw-copy", L"bindless-raw-copy-reused",
                                              L"raster-heap-stride", L"large-dispatch",

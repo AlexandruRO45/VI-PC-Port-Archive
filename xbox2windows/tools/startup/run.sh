@@ -14,6 +14,7 @@
 #   WINE             the wine binary (default: $PROTON/bin/wine when PROTON is set, else wine)
 #   X2W_FXC          the FXC the shader watcher runs under --translate (docs/startup-runtime.md);
 #                    a host path is passed in its Z: spelling
+#   X2W_NATIVE_SHADERS  optional host or Wine path to the DXC DLLs
 #   WINEDLLOVERRIDES, WINEFSYNC, WINEDEBUG  default to the docs/wine.md values when unset
 #   X2W_HOST_PYTHON  the host python that compares the shader cache with the translator (default: python3)
 # Paths may be host paths or drive paths such as 'G:\'. The debugger and the watcher get them as
@@ -103,6 +104,7 @@ for dll in xmem d3d12_xs AcpHal XCRDAPI chad xapu xg_xs GameInput; do
     cp -f "$build_dir/$dll.dll" "$run_dir/" || exit 1
 done
 export X2W_AUDIO_PERMISSIVE=1 X2W_D3D12_DEVICE_NOOP=1 X2W_D3D12_LIST_NOOP=1
+export X2W_XAPU_TYPED_COMPLETIONS=${X2W_XAPU_TYPED_COMPLETIONS-1}
 export X2W_D3D12_PERMISSIVE=1 X2W_XMEM_PERMISSIVE=1 X2W_RUNTIME_PROXY=1
 # Under Wine, one section and view per page did not get past start-up (docs/wine.md).
 export X2W_XMEM_SHARED_VIEWS=${X2W_XMEM_SHARED_VIEWS:-1}
@@ -160,6 +162,21 @@ if [ -n "$render" ]; then
     export X2W_D3D12_RENDER=1 X2W_DRAW_NULL_IDENTITY=1
     X2W_SHADER_CACHE=$(win_path "$shader_cache")
     export X2W_SHADER_CACHE
+    if [ -z "$translate" ]; then
+        native_shaders=${X2W_NATIVE_SHADERS:-}
+        if [ -z "$native_shaders" ] && [ -f "$build_dir/x2w-dxc-dir.txt" ]; then
+            native_shaders=$(tr -d '\r\n' < "$build_dir/x2w-dxc-dir.txt")
+        fi
+        if [ -z "$native_shaders" ] || [ ! -f "$(host_path "$native_shaders")/dxcompiler.dll" ] ||
+            [ ! -f "$(host_path "$native_shaders")/dxil.dll" ]; then
+            echo "run.sh: set X2W_NATIVE_SHADERS to the DXC directory containing dxcompiler.dll and dxil.dll" >&2
+            exit 1
+        fi
+        X2W_NATIVE_SHADERS=$(win_path "$native_shaders")
+        export X2W_NATIVE_SHADERS X2W_NATIVE_SHADERS_ONLY=1
+    else
+        export X2W_NATIVE_SHADERS_ONLY=0
+    fi
 fi
 # A trailing separator would put the summary inside the log folder as ".out".
 while [[ ${#log} -gt 1 && $log =~ [^:][/\\]$ ]]; do log=${log%?}; done

@@ -55,14 +55,14 @@ def put_mesh_request(directory, words, pixel, root, *, layout=None, wrong_key=Fa
 
 def check_mesh_report(parsed, report, translated, refusals, caller_layout=None):
     mesh = parsed["mesh57"]
-    assert mesh["examined"] == 4, mesh
-    assert mesh["no_refusal"] == translated and mesh["refused"] == 4 - translated, mesh
+    assert mesh["examined"] == 7, mesh
+    assert mesh["no_refusal"] == translated and mesh["refused"] == 7 - translated, mesh
     assert {row["reason"]: row["count"] for row in mesh["reasons"]} == refusals, mesh
     mesh_text = report.split("Mesh requests (device slot 57)\n", 1)[1].splitlines()
     assert mesh_text == [
-        "Mesh requests examined: 4",
+        "Mesh requests examined: 7",
         f"No refusal recorded (not compiled): {translated}",
-        f"Refused: {4 - translated}",
+        f"Refused: {7 - translated}",
         "Count\tReason",
         *(f"{row['count']}\t{row['reason']}" for row in mesh["reasons"]),
     ], mesh_text
@@ -186,6 +186,15 @@ def main(argv: list[str]) -> int:
         layout = "mesh1 128 3 1 2 128 64\n"
         m_ok = put_mesh_request(req_dir, triangle(), ps_words(4), g_root, layout=layout)
         m_root = put_mesh_request(req_dir, [0xF4080308, 0xFA000B20] + triangle(), b"", g_root, layout=layout)
+        # Load a descriptor from the table at s16 and export the fetched word.
+        mesh_with_root = triangle()
+        mesh_with_root[7] = 0x7E020C0C  # v_cvt_f32_u32 v1,s12
+        table_load = [0xBE980310, 0xBE990380, 0xF408080C, 0xFA000000, 0xF4200310, 0xFA000004]
+        put_mesh_request(req_dir, table_load + mesh_with_root, b"", g_root, layout=layout + "guest_root\n")
+        # An explicit root mapping line before guest_root is refused.
+        put_mesh_request(req_dir, table_load + mesh_with_root, ps_words(4), g_root, layout=layout + "constants 21 0 1\nguest_root\n")
+        # A second guest_root line is refused.
+        put_mesh_request(req_dir, [0xF4080308, 0xFA000B20] + triangle(), ps_words(4), g_root, layout=layout + "guest_root\nguest_root\n")
         m_no_layout = put_mesh_request(req_dir, triangle(), b"", g_root)
         m_bad_key = put_mesh_request(req_dir, triangle(), ps_words(4), g_root, layout=layout, wrong_key=True)
         caller_layout = work / "caller mesh.mslayout"
@@ -228,13 +237,15 @@ def main(argv: list[str]) -> int:
         assert r1.stdout == r2.stdout, (r1.stdout, r2.stdout)
         parsed = json.loads(r1.stdout)
         mesh_refusals = {
+            "guest_root excludes explicit root mapping lines": 1,
+            "duplicate guest_root": 1,
             "mesh scalar memory needs a verified guest root mapping: s_load_dwordx4": 1,
             "mesh request has no entry layout": 1,
             "mesh request key does not match its files": 1,
         }
-        check_mesh_report(parsed, r_text.stdout, 1, mesh_refusals)
+        check_mesh_report(parsed, r_text.stdout, 2, mesh_refusals)
         del mesh_refusals["mesh request has no entry layout"]
-        check_mesh_report(json.loads(r_layout.stdout), r_layout_text.stdout, 2, mesh_refusals, caller_layout)
+        check_mesh_report(json.loads(r_layout.stdout), r_layout_text.stdout, 3, mesh_refusals, caller_layout)
         assert parsed["graphics"]["examined"] == 6, parsed
         assert parsed["graphics"]["no_refusal"] == 1, parsed
         assert parsed["graphics"]["refused"] == 5, parsed

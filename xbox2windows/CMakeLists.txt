@@ -584,12 +584,22 @@ endforeach()
 target_link_libraries(startup_stub_xg_xs PRIVATE d3d12 dxguid)
 target_link_libraries(startup_stub_gameinput PRIVATE user32 psapi)
 target_link_libraries(startup_stub_xapu PRIVATE winmm)
-# Optional XApu packet decoding (docs/startup-runtime.md). Off by default: the default configure and CI
-# do not need libopus. When on, find_package(Opus) must find an installed libopus built with the static
-# MSVC runtime, because the stand-ins link it statically. Tested with libopus 1.5.2.
-option(X2W_WITH_OPUS "Decode XApu Opus packets with an installed libopus" OFF)
+# XApu packet decoding uses static libopus with the same MSVC runtime as the stand-ins.
+option(X2W_WITH_OPUS "Decode XApu Opus packets" ${WIN32})
 if(X2W_WITH_OPUS)
-    find_package(Opus CONFIG REQUIRED)
+    find_package(Opus CONFIG QUIET)
+    if(NOT TARGET Opus::opus)
+        include(FetchContent)
+        set(OPUS_STATIC_RUNTIME ON)
+        if(POLICY CMP0135)
+            cmake_policy(SET CMP0135 NEW)
+        endif()
+        FetchContent_Declare(opus
+            URL https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
+            URL_HASH SHA256=65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1
+            TIMEOUT 120)
+        FetchContent_MakeAvailable(opus)
+    endif()
     target_link_libraries(startup_stub_xapu PRIVATE Opus::opus)
     target_compile_definitions(startup_stub_xapu PRIVATE X2W_HAVE_OPUS=1)
 endif()
@@ -1926,6 +1936,7 @@ foreach(backend IN ITEMS warp hardware)
         ENVIRONMENT "X2W_MESH86_FIXTURE_XMEM=$<TARGET_FILE:xmem_shim>")
 endforeach()
 get_filename_component(DXC_BIN_DIR "${DXC_EXECUTABLE}" DIRECTORY)
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/x2w-dxc-dir.txt" CONTENT "${DXC_BIN_DIR}\n")
 
 if(TARGET compile_dxil AND EXISTS "${DXC_BIN_DIR}/dxcompiler.dll" AND EXISTS "${DXC_BIN_DIR}/dxil.dll")
     foreach(backend warp hardware)

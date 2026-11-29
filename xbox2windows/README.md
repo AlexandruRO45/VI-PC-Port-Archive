@@ -47,6 +47,9 @@ Both Windows jobs on `main` must pass before CI publishes a new chart. The image
 
 ## First build
 
+Windows builds enable Opus decoding by default. CMake uses an installed static libopus if available and otherwise
+fetches and builds pinned libopus 1.5.2. Use `-DX2W_WITH_OPUS=OFF` when configuring a build without the decoder.
+
 On x64 Windows, install Python 3.11 or newer and Visual Studio's **Desktop development with C++** workload, including x64 MSVC, CMake, Ninja, and the Windows SDK with DXC. Windows CI uses Python 3.12.
 
 Use Windows SDK 10.0.26100 for new installations. A contributor using SDK 10.0.22621.0, MSVC 19.44 and the bundled DXC 1.6.2112.16 [completed `cmake --build --preset dev`](https://github.com/R0Y00/Xbox2Windows/pull/1369). In that run, `dxc_compile_time_gvn` failed because DXC reported `-ftime-report` as an unknown argument. The test now [returns 77 for that diagnostic](https://github.com/R0Y00/Xbox2Windows/pull/1393), so CTest reports it as skipped. See [Windows build notes](#windows-build-notes) to select a different DXC.

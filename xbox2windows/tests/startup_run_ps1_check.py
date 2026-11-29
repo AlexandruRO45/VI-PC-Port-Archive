@@ -33,7 +33,8 @@ import time
 from pathlib import Path
 
 record = [sys.argv[1:], os.environ.get("X2W_TRACE_API"), os.environ.get("X2W_NATIVE_SHADERS"),
-          os.environ.get("X2W_TITLE_ID"), os.environ.get("X2W_STORAGE_MB")]
+          os.environ.get("X2W_TITLE_ID"), os.environ.get("X2W_STORAGE_MB"),
+          os.environ.get("X2W_NATIVE_SHADERS_ONLY"), os.environ.get("X2W_XAPU_TYPED_COMPLETIONS")]
 Path(__file__).with_name("debugger.json").write_text(json.dumps(record), encoding="utf-8")
 # Under -Translate, wait until the watcher stub has started so run.ps1 cannot stop it before then.
 watch = Path(__file__).with_name("watch.json")
@@ -197,6 +198,8 @@ def run_case(shell, script, code, work, translate=False, switches=(), passed=(),
     env["NO_COLOR"] = "1"
     env.pop("X2W_FAKE_USER", None)
     env.pop("X2W_NATIVE_SHADERS", None)
+    env.pop("X2W_NATIVE_SHADERS_ONLY", None)
+    env.pop("X2W_XAPU_TYPED_COMPLETIONS", None)
     if trace_api_env is None:
         env.pop("X2W_TRACE_API", None)
     else:
@@ -215,9 +218,13 @@ def run_case(shell, script, code, work, translate=False, switches=(), passed=(),
                "-Exe", str(exe), "-DataDir", str(data), "-LogDir", str(log),
                "-BuildDir", build_arg,
                "-Seconds", "9", "-MemoryGiB", "3", "-ContinueAsserts", "4", "-AssertSites", "2", *switches]
-    sdk = root / "dxc"
-    if native:
+    sdk = root / "dxc [sdk]"
+    if native or "-Render" in switches:
         sdk.mkdir()
+        for dll in ("dxcompiler.dll", "dxil.dll"):
+            (sdk / dll).touch()
+        (build / "x2w-dxc-dir.txt").write_text(str(sdk) + "\n", encoding="utf-8")
+    if native:
         command += ["-Render", "-NativeShaders", str(sdk), "-ShaderCache", "cache"]
     if translate:
         command += ["-Render", "-Translate", "-ShaderCache", "cache"]
@@ -275,10 +282,12 @@ def run_case(shell, script, code, work, translate=False, switches=(), passed=(),
             "--trace-files", "1", "--continue-asserts", "4", "--assert-sites", "2", *passed]
     record = startup / "debugger.json"
     got = json.loads(record.read_text(encoding="utf-8")) if record.is_file() else None
+    native_default = (native or "-Render" in switches) and not translate
     expected = [want, "1" if "-TraceApi" in switches else trace_api_env,
-                str(sdk) if native else None,
+                str(sdk) if native_default else None,
                 "1234" if manifest in ("normal", "bracket") else None,
-                "42" if manifest in ("normal", "bracket") else None]
+                "42" if manifest in ("normal", "bracket") else None,
+                "1" if native_default else "0" if translate else None, "1"]
     if got != expected:
         found.append(f"stub exit {code}: debugger [argv, trace, native shaders, title ID, storage MB] was {got}, expected {expected}")
     watch = startup / "watch.json"
@@ -329,6 +338,7 @@ def run_problems(shell, script, work, first_only):
     found += run_case(shell, script, 0, work, switches=["-TraceApi"], trace_api_env="0")
     found += run_case(shell, script, 0, work, trace_api_env="1")
     found += run_case(shell, script, 0, work, native=True)
+    found += run_case(shell, script, 0, work, switches=["-Render"])
     if found and first_only:
         return found
     found += run_case(shell, script, 7, work, translate=True)

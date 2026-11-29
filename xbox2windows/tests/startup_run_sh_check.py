@@ -30,7 +30,8 @@ CHECKED = PERMISSIVE + [
     "X2W_FAKE_USER", "X2W_XMEM_GPU_MIRROR", "X2W_HOST_CPU", "X2W_XMEM_STARTUP_BELOW_40", "X2W_HIDE_TITLE_WINDOW",
     "X2W_D3D12_RENDER", "X2W_DRAW_NULL_IDENTITY", "X2W_SHADER_CACHE", "X2W_TITLE_ID", "X2W_STORAGE_MB",
     "X2W_STORAGE_PATH", "X2W_INPUT_SCRIPT", "X2W_XMEM_SHARED_VIEWS", "X2W_XMEM_JOIN_CALLS", "WINEDLLOVERRIDES",
-    "WINEFSYNC", "WINEDEBUG", "WINEPREFIX", "XDG_RUNTIME_DIR", "PULSE_SERVER", "X2W_FXC"]
+    "WINEFSYNC", "WINEDEBUG", "WINEPREFIX", "XDG_RUNTIME_DIR", "PULSE_SERVER", "X2W_FXC",
+    "X2W_NATIVE_SHADERS", "X2W_NATIVE_SHADERS_ONLY", "X2W_XAPU_TYPED_COMPLETIONS"]
 GAME_OVERRIDES = "d3d12,d3d12core,dxgi,d3d11=n"  # docs/wine.md
 FAKE_USER_WARNING = ("WARNING: Without --fake-user, user API calls go to the host gaming runtime "
                      "(docs/startup-runtime.md).")
@@ -193,6 +194,11 @@ def run_case(script, code, work, switches=(), passed=(), env_extra=None, drive_d
     (root / "bld").mkdir()
     for dll in DLLS:
         (root / "bld" / f"{dll}.dll").write_bytes(b"")
+    sdk = root / "native dxc"
+    sdk.mkdir()
+    for dll in ("dxcompiler.dll", "dxil.dll"):
+        (sdk / dll).touch()
+    (root / "bld" / "x2w-dxc-dir.txt").write_text(str(sdk) + "\n", encoding="utf-8")
     exe, data, log, prefix = root / "run" / "t.exe", root / "data", root / "log", root / "prefix"
     exe.parent.mkdir()
     exe.write_bytes(b"")
@@ -298,11 +304,14 @@ def run_case(script, code, work, switches=(), passed=(), env_extra=None, drive_d
         found.append(f"{label}: the debugger received {got}, expected {want}")
     seen = read_json(startup / "env.json") or {}
     expected = {name: "1" for name in PERMISSIVE}
+    expected["X2W_XAPU_TYPED_COMPLETIONS"] = "1"
     expected.update(X2W_XMEM_SHARED_VIEWS="1", X2W_XMEM_JOIN_CALLS="1", X2W_TITLE_ID="X2WTEST", X2W_STORAGE_MB="123",
                     WINEDLLOVERRIDES=GAME_OVERRIDES, WINEFSYNC="1", WINEDEBUG="-all", WINEPREFIX=str(prefix))
     if translate:
         expected.update(X2W_D3D12_RENDER="1", X2W_DRAW_NULL_IDENTITY="1", X2W_SHADER_CACHE=win(root / "cache"),
-                        X2W_FXC=win(root / "sdk" / "fxc.exe"))
+                        X2W_FXC=win(root / "sdk" / "fxc.exe"), X2W_NATIVE_SHADERS_ONLY="0")
+    elif "--render" in switches:
+        expected.update(X2W_NATIVE_SHADERS=win(sdk), X2W_NATIVE_SHADERS_ONLY="1")
     # A callable expectation is computed from this case's scratch root.
     expected.update({k: v(root) if callable(v) else v for k, v in (expect_env or {}).items()})
     for name in CHECKED:

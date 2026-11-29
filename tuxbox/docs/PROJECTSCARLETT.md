@@ -166,8 +166,14 @@ shaders or building pipelines. It shows how many translations are being waited
 on and pipelines are being built, how many distinct shaders the game has received
 in compiled form (and how many of those were translated during this run), how
 many were unsupported or timed out, and how many pipelines were built, failed or
-given an empty stand-in. It appears during that work, stays for four seconds
-afterwards, and then hides. It is drawn by the runtime itself with GDI
+given an empty stand-in. Its last line counts the compute pipelines the driver is
+still compiling or that wait for a large-compile slot, with the program hash and
+age of the longest one. The game draws with a stand-in for such a pipeline until
+its compile finishes, so a run that still shows any has not yet seen those
+pipelines; compare frame times and images only once it reads "no pipeline
+compiles pending". The `--overlay` panel shows the same count on its last line.
+The panel appears during that work, stays for four seconds afterwards, and then
+hides. It is drawn by the runtime itself with GDI
 and one D3D12 copy, so it needs no overlay software and works on Windows and
 Linux. It never modifies the game's own image.
 
@@ -287,6 +293,19 @@ ended on its own breakpoint. In a second, traced run, every draw that had starte
 and not finished used the distant lights shaders. Which access faults isn't
 known. The picture hasn't been compared with a console's.
 [Run record](../evidence/projectscarlett-world-run.json)
+
+On November 29 an offline run on a GeForce RTX 3080 Ti with 12 GB drew the same
+opening scene, a dark night scene of buildings and lights, about 3.5 minutes after
+launch, then showed the story's first title card. Twenty seconds later the kernel
+logged Xid 109 (`CTX SWITCH TIMEOUT`). The GPU fault trace left two commands
+unfinished: a 32-lane compute dispatch and a compacting acceleration structure
+copy whose source had lost its storage earlier in the run.
+[Run record](../evidence/projectscarlett-world-run-rtx3080ti.json)
+
+An earlier run on the same card, with the package's own `XboxBvhBuilder.dll`,
+stayed behind the loading art for 1 h 58 min with no kernel fault, its process
+holding about 22 GB with no swap use on a 96 GB machine.
+[Run record](../evidence/projectscarlett-intro-run-rtx3080ti.json)
 
 - **Memory.** A run still needs much more than the console's. Near the world scene
   the process had committed about 17 GB, beside about 12 GB of video memory, on a

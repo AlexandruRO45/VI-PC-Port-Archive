@@ -28,8 +28,8 @@ param(
     [switch]$FakeUser,                         # answer the user API for one local user
     [switch]$GpuMirror,                        # map CPU-view pages into the paired GPU-view reservation
     [switch]$HostCpu,                          # rewrite instructions the host processor lacks (X2W_HOST_CPU)
-    [switch]$Translate,                        # with -Render: translate new shader requests during the run (gfx2hlsl.py --watch)
-    [string]$NativeShaders = "",               # with -Render: the directory of dxcompiler.dll and dxil.dll; compute requests are translated in the stand-in (X2W_NATIVE_SHADERS)
+    [switch]$Translate,                        # opt in to the legacy Python watcher with -Render
+    [string]$NativeShaders = "",               # override the DXC directory recorded by the build
     [switch]$FreshShaderCache,                 # with -Render: move a shader cache that is not empty aside first
     [switch]$StartupBelow40,                   # place the 0x283 large-page startup blocks below 2^40 (X2W_XMEM_STARTUP_BELOW_40)
     [switch]$LowAddresses,                     # start the title with bottom-up ASLR off, so its own allocations stay below 2^40 (X2W_LOW_ADDRESSES, #1758)
@@ -47,6 +47,7 @@ foreach ($dll in "xmem", "d3d12_xs", "AcpHal", "XCRDAPI", "chad", "xapu", "xg_xs
     Copy-Item -LiteralPath (Join-Path $buildRoot "$dll.dll") -Destination $runDir -Force
 }
 $env:X2W_AUDIO_PERMISSIVE = "1"; $env:X2W_D3D12_DEVICE_NOOP = "1"; $env:X2W_D3D12_LIST_NOOP = "1"
+if (-not (Test-Path Env:X2W_XAPU_TYPED_COMPLETIONS)) { $env:X2W_XAPU_TYPED_COMPLETIONS = "1" }
 $env:X2W_D3D12_PERMISSIVE = "1"; $env:X2W_XMEM_PERMISSIVE = "1"; $env:X2W_RUNTIME_PROXY = "1"
 $config = Join-Path $DataDir "MicrosoftGame.config"
 if (Test-Path -LiteralPath $config) {
@@ -80,7 +81,26 @@ if ($Render) {
     New-Item -ItemType Directory -Force $ShaderCache | Out-Null
     $env:X2W_D3D12_RENDER = "1"; $env:X2W_DRAW_NULL_IDENTITY = "1"
     $env:X2W_SHADER_CACHE = (Resolve-Path $ShaderCache).Path
-    if ($NativeShaders) { $env:X2W_NATIVE_SHADERS = (Resolve-Path $NativeShaders).Path }
+    if (-not $Translate) {
+        if (-not $NativeShaders) { $NativeShaders = $env:X2W_NATIVE_SHADERS }
+        $dxcDirFile = Join-Path $buildRoot "x2w-dxc-dir.txt"
+        if (-not $NativeShaders -and (Test-Path -LiteralPath $dxcDirFile)) {
+            $NativeShaders = (Get-Content -LiteralPath $dxcDirFile -Raw).Trim()
+        }
+        if (-not $NativeShaders) {
+            $dxc = Get-Command dxc.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($dxc) { $NativeShaders = Split-Path -Parent $dxc.Source }
+        }
+        if (-not $NativeShaders -or
+            -not (Test-Path -LiteralPath (Join-Path $NativeShaders "dxcompiler.dll") -PathType Leaf) -or
+            -not (Test-Path -LiteralPath (Join-Path $NativeShaders "dxil.dll") -PathType Leaf)) {
+            throw "Set -NativeShaders to the DXC directory containing dxcompiler.dll and dxil.dll."
+        }
+        $env:X2W_NATIVE_SHADERS_ONLY = "1"
+    } else {
+        $env:X2W_NATIVE_SHADERS_ONLY = "0"
+    }
+    if ($NativeShaders) { $env:X2W_NATIVE_SHADERS = (Resolve-Path -LiteralPath $NativeShaders).Path }
 }
 if ($NativeShaders -and -not $Render) { Write-Warning "-NativeShaders needs -Render (no shader requests without it); ignored" }
 New-Item -ItemType Directory -Force $LogDir | Out-Null

@@ -6,6 +6,8 @@ For an independently supplied raw pixel stage, `compile_dxil SDK CACHE gfx1013-r
 
 The source-built fixture creates a fixed pipeline with guest MS and PS instructions. The stand-in translates both to DXIL using its C++ shader library, creates a desktop mesh PSO and submits a guest command-list slot 61 indirect command. A GPU compute pass supplies the dispatch arguments. The tested interface uses an empty guest root, one to eight single-sample color attachments, explicit rasterizer, blend, depth and stencil state, and an MS with no resource bindings. The PS exports a constant to color target zero.
 
+For offline `gfx1013-raw-ms` and `--refusals`, add `guest_root` to the `.mslayout` to derive descriptor-table, root-constant, root-SRV and directly indexed resource-heap SGPRs from a serialized root signature, read as version 1.1, in the request's sibling `.root` file. A root that denies mesh shader access is refused. The walk starts at s16 and mirrors the register advancement rule in `read_raw_graphics`. Every parameter consumes its register slots in signature order. Only supported parameters visible to all stages or mesh shaders are mapped. Root CBVs and UAVs consume two slots each and remain unmapped. Explicit `table`, `constants`, `root_address` and `resource_heap` lines are mutually exclusive with `guest_root`. The caller still supplies the mesh dimensions, topology, group stride, wave size and any packed-parameter or heap-read validation options. Runtime preparation continues to use the reviewed profile.
+
 From the x64 Windows build environment:
 
 ```powershell

@@ -208,6 +208,11 @@ struct MeshRootInput {
     unsigned sgpr, root_parameter, constant_count; // Zero words denotes a table unless root_address is set.
     bool root_address{};
 };
+struct MeshRootMapping {
+    std::vector<MeshRootInput> inputs;
+    std::optional<unsigned> resource_heap_sgpr;
+};
+MeshRootMapping derive_mesh_root_mapping(const D3D12_ROOT_SIGNATURE_DESC1 &root);
 struct MeshStageLayout {
     unsigned threads, max_vertices, max_primitives, topology, group_stride;
     bool wave32;

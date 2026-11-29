@@ -120,6 +120,54 @@ def main():
         text = run('v-mul-hi-u32', program[:5] + program[6:7] + mul_hi + program[7:])
         assert 'mul i32' in text
         assert_position_x(text, r'add i32')
+        # A VALU write changes only active lanes; other lanes keep their earlier value.
+        nested_or_widen = [
+            0x7d880080, 0x7da40480, 0xbe96047e,  # Clear VCC, narrow to lanes 0 and 1, save EXEC.
+            0x02140281, 0x7da40280, 0x02140282,  # Write v10, narrow to lane 0, write v10 again.
+            0x88fe167e, 0x7d841482,              # Widen to lanes 0 and 1 and read v10.
+            0xbefe04c1, 0x02020285,
+        ]
+        run('nested-or-widen', program[:7] + nested_or_widen + program[7:],
+            '+0x38: graphics register undefined on an incoming path: 266')
+        else_arm_widen = [
+            0x7d880080, 0xbe96047e, 0x7da40280,  # Clear VCC, save EXEC, narrow to even lanes.
+            0x02140281, 0x8afe7e16, 0x02140282,  # Write v10 in even lanes, then in odd lanes.
+            0x88fe167e, 0x7d841482,              # Widen to all lanes and read v10.
+            0xbefe04c1, 0x02020285,
+        ]
+        run('else-arm-widen', program[:7] + else_arm_widen + program[7:],
+            '+0x38: graphics register undefined on an incoming path: 266')
+        merged_or_widen = nested_or_widen[:1] + [0x02140283] + nested_or_widen[1:]  # Full-EXEC v10 write.
+        assert 'select i1' in run('merged-or-widen', program[:7] + merged_or_widen + program[7:])
+        # A plain scalar write to either EXEC word would leave the CMPX predicate stale.
+        scalar_exec_prefix = [
+            0x7d880080, 0x02140283,  # Clear VCC and set v10 to 3 under full EXEC.
+            0x7da40480, 0x02140281,  # Narrow to lanes 0 and 1 and set v10 to 1 there.
+        ]
+        scalar_exec_suffix = [
+            0x7d841483, 0xbefe04c1,  # Compare v10 with 3 under current EXEC, then restore full EXEC.
+            0x02020285,              # v1 = VCC ? v1 : 5.
+        ]
+        for scalar_exec_case, scalar_exec_word in (
+            ('scalar-exec-pack-ll-lo', 0x997ec1c1),
+            ('scalar-exec-pack-hh-hi', 0x9a7fc1c1),
+            ('scalar-exec-max-lo', 0x84fe80c1),
+            ('scalar-exec-max-hi', 0x84ff80c1),
+            ('scalar-exec-min-lo', 0x83fec1c1),
+        ):
+            run(scalar_exec_case,
+                program[:7] + scalar_exec_prefix + [scalar_exec_word] + scalar_exec_suffix + program[7:],
+                '+0x2c: mesh scalar write to EXEC')
+        run('scalar-exec-nop',
+            program[:7] + scalar_exec_prefix + [0xbf800000] + scalar_exec_suffix + program[7:])
+        for scalar_vcc_case, scalar_vcc_word in (
+            ('scalar-vcc-pack-ll-lo', 0x996a8085),
+            ('scalar-vcc-max-hi', 0x84eb80c1),
+            ('scalar-vcc-min-lo', 0x83ea8585),
+        ):
+            run(scalar_vcc_case,
+                program[:7] + [0x7d880080, scalar_vcc_word, 0x02020285] + program[7:],
+                '+0x20: mesh scalar write to VCC')
         # The three primitive slots are 9-bit indices with the edge flag in
         # bit 9. 0x20280600 encodes (0,1,2) with all three edge flags set.
         edge = program.copy()
@@ -137,8 +185,10 @@ def main():
         # Runtime root constants select an actual scalar diamond. Each path
         # defines s20, consumed by a vertex export after the join.
         rs = root / 'fixture.hlsl'
+        root_signature = raw.with_suffix('.root')
         rs.write_text('#define RS "RootConstants(num32BitConstants=1,b0),DescriptorTable(SRV(t0))"')
-        subprocess.run([sdk/'dxc.exe','-T','rootsig_1_1','-E','RS','-Fo',raw.with_suffix('.root'),rs], check=True)
+        subprocess.run([sdk/'dxc.exe','-T','rootsig_1_1','-E','RS','-Fo',root_signature,rs], check=True)
+        branch_root = root_signature.read_bytes()
         layout.write_text('mesh1 128 3 1 2 128 64\nconstants 21 0 1\ntable 16 1')
         controlled = program.copy()
         controlled[7] = 0x7e020c14  # read joined s20
@@ -298,6 +348,85 @@ def main():
                        0x7e020282]  # v_mov_b32_e32 v1, 2
         lane_skip('nested-exec-restore', nested_exec)
 
+
+        # Read the table and root SRV, use the first constant to select a
+        # heap descriptor, and include the second constant in a vertex output.
+        mapped = [
+            0xbe980310, 0xbe990380,             # table s16 -> s24:s25
+            0xf408080c, 0xfa000000,             # s_load_dwordx4 s[32:35], s[24:25], 0
+            0xf4200310, 0xfa000004,             # s_buffer_load_dword s12, s[32:35], 4
+            0xbe9a0311, 0xbe9b0312,             # root SRV s17:s18 -> s26:s27
+            0xbe9c03ff, 128, 0xbe9d03ff, 0x31016fac,
+            0xf420034d, 0xfa000004,             # s_buffer_load_dword s13, s[26:29], 4
+            0x880c0d0c, 0x880c140c,             # s12 |= s13 | s20
+            0xbe9e0315, 0xbe9f0380,             # heap s21 -> s30:s31
+            0x8716ff13, 31, 0x8f168516,         # s22 = (s19 & 31) * 32
+            0xf408080f, 0x2c000000,             # heap descriptor into s32:s35
+            0x7e020280, 0xe0002000, 0x80080a01, # formatted uint load into v10
+        ]
+        mapped_export = exported.copy()
+        mapped_export[8] = 0x7e040c0c  # v_cvt_f32_u32 v2,s12
+        mapped += mapped_export
+
+        table = 'DescriptorTable(SRV(t0), visibility=SHADER_VISIBILITY_MESH)'
+        srv = 'SRV(t1)'
+        constants = 'RootConstants(num32BitConstants=2,b0)'
+
+        def write_mesh_root(*params, root_flags='CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED'):
+            rs.write_text('#define RS "' + ','.join((f'RootFlags({root_flags})', *params)) + '"')
+            subprocess.run([sdk/'dxc.exe', '-T', 'rootsig_1_1', '-E', 'RS',
+                            '-Fo', root_signature, rs], check=True)
+
+        base_layout = 'mesh1 128 3 1 2 128 64\nvalidate_uint_heap_reads\n'
+        explicit = 'table 16 0\nroot_address 17 1\nconstants 19 2 2\nresource_heap 21\n'
+        write_mesh_root(table, srv, constants)
+        layout.write_text(base_layout + explicit)
+        text = run('explicit-mesh-root', mapped)
+        for marker in ('cbufferLoadLegacy', 'rawBufferLoad', 'createHandleFromHeap'):
+            assert marker in text, marker
+        layout.write_text(base_layout + 'guest_root\n')
+        run('derived-mesh-root', mapped)
+        assert (root/'derived-mesh-root.dxil').read_bytes() == (root/'explicit-mesh-root.dxil').read_bytes()
+
+        write_mesh_root(table, srv, constants,
+                        root_flags='CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | DENY_MESH_SHADER_ROOT_ACCESS')
+        run('deny-mesh-root-access', mapped, 'guest root denies mesh shader root access')
+
+        write_mesh_root(srv, constants)
+        run('shifted-mesh-root', mapped, 'verified guest root mapping')
+        write_mesh_root('DescriptorTable(SRV(t0), visibility=SHADER_VISIBILITY_PIXEL)', srv, constants)
+        run('pixel-only-mesh-root', mapped, 'verified guest root mapping')
+        write_mesh_root('DescriptorTable(SRV(t2), visibility=SHADER_VISIBILITY_PIXEL)', table, srv, constants)
+        # The pixel-only table occupies s16, so the mesh table starts at s17.
+        shifted_table_load = [0xbe980311] + mapped[1:6]
+        root_export = program.copy()
+        root_export[7] = 0x7e020c0c  # export the value in s12
+        assert 'rawBufferLoad' in run('skip-pixel-mesh-root', shifted_table_load + root_export)
+        run('unmapped-pixel-mesh-root', mapped[:6] + root_export,
+            'native compute +0x8: mesh scalar memory needs a verified guest root mapping: s_load_dwordx4')
+
+        # Each root descriptor occupies s17:s18 between the table and root SRV.
+        srv_export = program.copy()
+        srv_export[7] = 0x7e020c0d  # export the value in s13
+        for name, descriptor in (('cbv', 'CBV(b1)'), ('uav', 'UAV(u0)')):
+            write_mesh_root(table, descriptor, srv, constants)
+            shifted_srv_load = [0xbe9a0313, 0xbe9b0314] + mapped[8:14]
+            text = run(f'shifted-mesh-root-{name}', shifted_srv_load + srv_export)
+            assert 'rawBufferLoad' in text, text
+            # Use the same load with the reserved, unmapped CBV/UAV pair.
+            run(f'unmapped-mesh-root-{name}', mapped[6:14] + srv_export,
+                'native compute +0x18: unproven resource descriptor s26')
+
+        write_mesh_root(table, srv, constants)
+        layout.write_text(base_layout + 'guest_root\nguest_root\n')
+        run('duplicate-mesh-root', mapped, 'duplicate guest_root')
+        for i, line in enumerate(explicit.splitlines()):
+            for j, mapping in enumerate((f'guest_root\n{line}', f'{line}\nguest_root')):
+                layout.write_text(base_layout + mapping)
+                run(f'conflicting-mesh-root-{i}-{j}', mapped, 'guest_root excludes explicit root mapping lines')
+
+        root_signature.write_bytes(branch_root)
+        layout.write_text('mesh1 128 3 1 2 128 64\nconstants 21 0 1')
         # Three incoming scalar edges share one join. Distinct reaching
         # values of s20 must all be linked to the post-join mesh position.
         nested = [0xbf0c8015,0xbf840006,0xbf0c8115,0xbf840002,
@@ -429,6 +558,70 @@ def main():
         layout.write_text('mesh1 128 3 1 2 128 64\ntable 16 1')
         run('indexed-root-table', [words[1], 0x00000000]+program,
             'indexed mesh descriptor table lacks a binding contract')
+        layout.write_text('mesh1 128 3 1 2 128 64\nconstants 21 0 1')
+        reciprocal = [
+            0x7e0c0c15,              # v_cvt_f32_u32 v6, s21
+            0x7e0c5506,              # v_rcp_f32 v6, v6
+            0x100c0cff, 0x4f7ffffe,  # v_mul_f32 v6, 0x4f7ffffe, v6
+            0x7e0c0f06,              # v_cvt_u32_f32 v6, v6
+        ]
+        refine = [
+            0x7e240506,  # v_readfirstlane_b32 s18, v6
+            0x93131512,  # s_mul_i32 s19, s18, s21
+            0x81931380,  # s_sub_i32 s19, 0, s19
+            0x9a931312,  # s_mul_hi_u32 s19, s18, s19
+        ]
+        tail = program[5:]
+        tail[2] = 0x7e020c13  # v_cvt_f32_u32 v1, s19 feeds POS0.x
+        text = run('uniform-udiv',program[:5]+reciprocal+refine+tail)
+        assert 'storeVertexOutput.f32' in text
+        varying_reciprocal = reciprocal.copy()
+        varying_reciprocal[0] = 0x7e0c0d00  # v_cvt_f32_u32 v6, v0 (lane index saturated at 32)
+        readfirstlane_error = 'unsupported mesh instruction or EXEC state: v_readfirstlane_b32'
+        run('varying-udiv',program[:5]+varying_reciprocal+refine+tail,readfirstlane_error)
+        overwrite = [0x7e0c0300]  # v_mov_b32 v6, v0
+        run('overwritten-udiv',program[:5]+reciprocal+overwrite+refine+tail,readfirstlane_error)
+
+        guard_tail = refine[:1] + reads_group[5:]  # Read v6 into s18 and export it.
+        varying_accumulator = [
+            0x7e0c0d00,  # v_cvt_f32_u32 v6, v0 (lane-varying accumulator)
+            movv(7,242),  # v_mov_b32 v7, 1.0
+            0x560c0ef2,  # v_fmac_f32 v6, 1.0, v7 (also reads old v6)
+        ]
+        run('varying-accumulator', program[:5]+varying_accumulator+guard_tail,
+            'native compute +0x20: '+readfirstlane_error)
+
+        varying_pair_high = [
+            movv(8,128),             # v_mov_b32 v8, 0 (uniform low word)
+            movv(9,256),             # v_mov_b32 v9, v0 (lane-varying high word)
+            0xd7000006, 0x000210a0,  # v_lshrrev_b64 v[6:7], 32, v[8:9]
+        ]
+        run('varying-pair-high', program[:5]+varying_pair_high+guard_tail,
+            'native compute +0x24: '+readfirstlane_error)
+
+        sdwa_source = [
+            movv(7,21),              # v_mov_b32 v7, s21 (uniform root constant)
+            0x360c0ef9, 0x06000607,  # v_and_b32 v6, v7, v7 SDWA (src0 BYTE_0, src1 and dst DWORD)
+        ]
+        run('sdwa-uniform-source', program[:5]+sdwa_source+guard_tail,
+            'native compute +0x20: '+readfirstlane_error)
+
+        # DPP cannot prove a uniform result even when both inputs are uniform.
+        dpp_source = [movv(7,21), 0x360c0efa, 0xff00e407]
+        run('dpp-uniform-source', program[:5]+dpp_source+guard_tail,
+            'native compute +0x20: '+readfirstlane_error)
+
+        partial_write = [
+            0xbe96047e,  # s_mov_b64 s[22:23], exec (save EXEC)
+            0x7da40085,  # v_cmpx_eq_u32 5, v0 (lane 5 only)
+            0xbf880002,  # s_cbranch_execz to the saved EXEC restore
+            0x7e0c0c15,  # v_cvt_f32_u32 v6, s21 (lane 5 only)
+            0x7e240506,  # v_readfirstlane_b32 s18, v6 (inside the lane-skip block)
+            0xbefe0416,  # s_mov_b64 exec, s[22:23] (restore EXEC at the branch target)
+            0xbefe04c1,  # s_mov_b64 exec, -1 (enable all lanes)
+        ]
+        run('partial-exec-write', program[:5]+partial_write+reads_group[5:],
+            'native compute +0x24: '+readfirstlane_error)
     print('mesh allocation, indexed outputs, group exchange and negative controls passed')
 
 

@@ -2136,6 +2136,45 @@ static bool raw_center_inputs(unsigned enable_mask) {
     constexpr unsigned position_inputs = (0xfu << 8) | (1u << 15);
     return (enable_mask & ~position_inputs) == 2;
 }
+template<class AddInput>
+static void walk_raw_graphics_root(const D3D12_ROOT_SIGNATURE_DESC1 &layout,
+                                  D3D12_SHADER_VISIBILITY visibility, AddInput add_input) {
+    const bool mesh = visibility == D3D12_SHADER_VISIBILITY_MESH;
+    unsigned sgpr = mesh ? 16 : 8;
+    for (unsigned j=0; j<layout.NumParameters; ++j) {
+        const auto &p=layout.pParameters[j];
+        const bool visible=p.ShaderVisibility==D3D12_SHADER_VISIBILITY_ALL || p.ShaderVisibility==visibility;
+        // Every parameter reserves register space regardless of stage visibility.
+        const bool table=p.ParameterType==D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        const bool constants=p.ParameterType==D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        const unsigned count=table ? 1 : constants ? p.Constants.Num32BitValues : 2;
+        if (!count || count>106-sgpr || j>=16) refuse(0,"raw graphics user data exceeds register range");
+        if (visible && (!mesh || table || constants || p.ParameterType==D3D12_ROOT_PARAMETER_TYPE_SRV))
+            add_input(table ? 3u : constants ? 0u : 1u, count, sgpr, j);
+        sgpr+=count;
+    }
+    if (layout.Flags & D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED) {
+        if (sgpr >= 106) refuse(0, "resource heap outside graphics user data");
+        add_input(5, 1, sgpr++, 0);
+    }
+    if (!mesh && (layout.Flags & D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED)) {
+        if (sgpr >= 106) refuse(0, "sampler heap outside graphics user data");
+        add_input(6, 1, sgpr, 0);
+    }
+}
+
+x2w::MeshRootMapping x2w::derive_mesh_root_mapping(const D3D12_ROOT_SIGNATURE_DESC1 &root) {
+    if (root.Flags & D3D12_ROOT_SIGNATURE_FLAG_DENY_MESH_SHADER_ROOT_ACCESS)
+        throw UnsupportedComputeShader("guest root denies mesh shader root access");
+    MeshRootMapping mapping;
+    walk_raw_graphics_root(root, D3D12_SHADER_VISIBILITY_MESH,
+        [&](unsigned type, unsigned count, unsigned sgpr, unsigned root_parameter) {
+            if (type == 5) mapping.resource_heap_sgpr = sgpr;
+            else mapping.inputs.push_back({sgpr, root_parameter, type == 0 ? count : 0, type == 1});
+        });
+    return mapping;
+}
+
 static GuestShaderStage read_raw_graphics(std::string_view bytes, const D3D12_ROOT_SIGNATURE_DESC1 &layout,
                                          unsigned enable_mask, unsigned address_mask, bool mesh_pixel = false) {
     if (bytes.empty() || bytes.size() % 4 || bytes.size() > (1u << 20))
@@ -2219,26 +2258,10 @@ static GuestShaderStage read_raw_graphics(std::string_view bytes, const D3D12_RO
         }
     }
     // Same fixed-descriptor user data layout as the legacy graphics path.
-    unsigned sgpr = 8;
-    for (unsigned j=0; j<layout.NumParameters; ++j) {
-        const auto &p=layout.pParameters[j];
-        const bool table=p.ParameterType==D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        const bool constants=p.ParameterType==D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        const unsigned count=table ? 1 : constants ? p.Constants.Num32BitValues : 2;
-        if (!count || count>106-sgpr || j>=16) refuse(0,"raw graphics user data exceeds register range");
-        if (p.ShaderVisibility==D3D12_SHADER_VISIBILITY_ALL ||
-            p.ShaderVisibility==(position ? D3D12_SHADER_VISIBILITY_VERTEX : D3D12_SHADER_VISIBILITY_PIXEL))
-            stage.inputs.push_back({table ? 3u : constants ? 0u : 1u,0,count,0,uint8_t(sgpr),uint8_t(j)});
-        sgpr+=count;
-    }
-    if (layout.Flags & D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED) {
-        if (sgpr >= 106) refuse(0, "resource heap outside graphics user data");
-        stage.inputs.push_back({5,0,1,0,uint8_t(sgpr++),0});
-    }
-    if (layout.Flags & D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED) {
-        if (sgpr >= 106) refuse(0, "sampler heap outside graphics user data");
-        stage.inputs.push_back({6,0,1,0,uint8_t(sgpr),0});
-    }
+    walk_raw_graphics_root(layout, position ? D3D12_SHADER_VISIBILITY_VERTEX : D3D12_SHADER_VISIBILITY_PIXEL,
+        [&](unsigned type, unsigned count, unsigned sgpr, unsigned root_parameter) {
+            stage.inputs.push_back({type,0,count,0,uint8_t(sgpr),uint8_t(root_parameter)});
+        });
     return stage;
 }
 
