@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T22:45:19Z",
+  "generated_at": "2026-11-29T22:47:09Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 387,
-    "needing_tests": 172,
+    "gate_passing_candidates": 388,
+    "needing_tests": 174,
     "ready_to_merge": 11,
     "llm_cached": 172,
     "llm_calls_this_run": 0
@@ -650,6 +650,35 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2694,
+      "title": "VFS: route MAXIMUM_ALLOWED opens through the overlay",
+      "url": "https://github.com/xcl-dev/xcl/pull/2694",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "c4d013199b705fcc6dcff070e2dd687834af0ada",
+      "updated_at": "2026-11-28T14:12:25Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the xcl VFS unit tests. Confirm a MAXIMUM_ALLOWED open of an existing game file resolves to the overlay path and that the original file bytes are unchanged afterward.",
+      "red_flags": [
+        "The new test reads the overlay copy without asserting it was created by open_decision; verify the copy is materialized on open, not assumed ",
+        "MAXIMUM_ALLOWED requests all rights, so read-only opens that request it will now trigger copy-on-write, which may add overlay churn and disk"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2533,
       "title": "D3D12.X: the per-draw mirror sync writes only mirror pages whose bytes differ",
       "url": "https://github.com/xcl-dev/xcl/pull/2533",
@@ -1078,6 +1107,36 @@
       "red_flags": [
         "The unit test uses a hand-written mock of WinHttpQueryOption, so real WinHTTP behavior for long URLs is not exercised.",
         "The buffer grows to whatever length WinHTTP reports with no upper bound."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1287,
+      "title": "XAudio2: an XMA voice keeps the decoder's channels beyond 8",
+      "url": "https://github.com/xcl-dev/xcl/pull/1287",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "fe5b1f3b81b1ef64242c7ad1a8ef5f075b68d74a",
+      "updated_at": "2026-11-28T14:12:27Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the pcm16 and XMA voice unit tests; confirm a 10-channel XMA2 voice reports 10 PCM16 channels and an undecodable buffer submits. Check that the voice test actually runs on a device.",
+      "red_flags": [
+        "The XMA voice test returns early with a skip message when no audio device exists, so it can pass without exercising anything.",
+        "The clamp change to 64 applies to every caller of pcm16_for_rate, not only the XMA branch; other channel-count paths may be affected.",
+        "The 64-channel limit and Windows acceptance behavior come from one machine's observation and are asserted in code comments as fact."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3496,7 +3555,7 @@
       "author": "thisguyStan",
       "base": "main",
       "head_sha": "2aeec61c045fe315ae3f0ed6e6d4f1e03b05417b",
-      "updated_at": "2026-11-29T22:42:30Z",
+      "updated_at": "2026-11-29T22:45:54Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
