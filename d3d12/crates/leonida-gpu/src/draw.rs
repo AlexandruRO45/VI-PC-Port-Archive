@@ -4252,9 +4252,9 @@ impl State {
         if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
             && crate::ambient::on()
         {
-            if role == crate::ambient::Role::Reflect {
+            if matches!(role, crate::ambient::Role::Reflect | crate::ambient::Role::Alpha) {
                 static SAID: std::sync::Once = std::sync::Once::new();
-                SAID.call_once(|| tracing::info!("the reflections' history is dispatched directly"));
+                SAID.call_once(|| tracing::info!(?role, "a stand-in's program is dispatched directly"));
             }
             let recorded = self.ambient(list, p, role);
             // Its passes set a compute root signature and pipeline of their own.
@@ -4269,7 +4269,7 @@ impl State {
     /// The stand-in for the indirect light after a dispatch of `p`
     /// (`crate::ambient`). Whether it recorded anything.
     fn ambient(&self, list: &HostList, p: &HostPipeline, role: crate::ambient::Role) -> bool {
-        use crate::ambient::{AIR, DEPTH, LIGHT, RADIANCE, REFLECTIONS, Role, TRUE_DEPTH, Views};
+        use crate::ambient::{AIR, ALPHA, DEPTH, LIGHT, RADIANCE, REFLECTIONS, Role, TRUE_DEPTH, Views};
         let Some(t) = p.stages.first().map(|s| s.translated()) else {
             return false;
         };
@@ -4310,6 +4310,7 @@ impl State {
             Role::Radiance => RADIANCE,
             Role::Air => AIR,
             Role::Reflect => REFLECTIONS,
+            Role::Alpha => ALPHA,
         };
         let Some((of, image)) = entry(ResourceType::Uav, at) else {
             once!(?role, "no stand-in for the indirect light: missing image UAV");
@@ -4369,12 +4370,12 @@ impl State {
                 }
                 Some(depth)
             }
-            Role::Radiance | Role::Air | Role::Reflect => None,
+            Role::Radiance | Role::Air | Role::Reflect | Role::Alpha => None,
         };
         // (R32_UINT holding R9G9B9E5; R11G11B10_FLOAT.)
         let format = if matches!(role, Role::Resolve | Role::Reflect) { 42 } else { 26 };
         let volume = of.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
-        if of.Format.0 != format || volume != (role == Role::Air) {
+        if of.Format.0 != format || volume != matches!(role, Role::Air | Role::Alpha) {
             once!(?role, format = of.Format.0, "no stand-in for the indirect light: another image");
             return false;
         }
@@ -5872,11 +5873,14 @@ impl State {
             // direct dispatches alone it never ran (no line of it in any log), whatever
             // `LEONIDA_REFLECT_MOST` said: the sky every missed ray holds stayed on eyes
             // and glossy floors. The other roles keep to their direct dispatches.
-            if let Some(role @ crate::ambient::Role::Reflect) = p.stages.first().and_then(|s| s.shader.ambient)
+            if let Some(role @ (crate::ambient::Role::Reflect | crate::ambient::Role::Alpha)) =
+                p.stages.first().and_then(|s| s.shader.ambient)
                 && crate::ambient::on()
             {
+                // (The bound of the transparent surfaces' light, `Role::Alpha`, follows its
+                // program here too, as KyleS98/VIctory-Neo a6e85c6 has it.)
                 static SAID: std::sync::Once = std::sync::Once::new();
-                SAID.call_once(|| tracing::info!("the reflections' history is dispatched indirectly: the guard follows it there"));
+                SAID.call_once(|| tracing::info!(?role, "a stand-in's program is dispatched indirectly: the pass follows it there"));
                 let recorded = self.ambient(list, p, role);
                 self.cache.side_changed(true);
                 if recorded {
