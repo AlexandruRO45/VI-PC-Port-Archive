@@ -312,9 +312,22 @@ class _Module:
 
 
 def _float_literal_bits(text):
+    """The bits of an OpConstant %float literal: a decimal, or the SPIRV-Tools hex-float spelling (an infinity or a NaN
+    with its payload at exponent +128) that tools/rdna2spirv.py's float_literal writes."""
+    import re
     import struct
     try:
-        return struct.unpack("<I", struct.pack("<f", float(text)))[0]
+        m = re.fullmatch(r"([+-]?)0[xX]([0-9a-fA-F]*)\.?([0-9a-fA-F]*)[pP]([+-]?\d+)", text)
+        if m is None:
+            return struct.unpack("<I", struct.pack("<f", float(text)))[0]
+        sign, ipart, fpart, exp = m.groups()
+        sig = int(ipart + fpart or "0", 16)
+        top = sig.bit_length() - 1
+        if sig and int(exp) - 4 * len(fpart) + top == 128:
+            frac = sig & ((1 << top) - 1)
+            mant = frac << (23 - top) if top <= 23 else frac >> (top - 23)
+            return (0x80000000 if sign == "-" else 0) | 0x7F800000 | mant
+        return struct.unpack("<I", struct.pack("<f", float.fromhex(text)))[0]
     except (OverflowError, ValueError):
         raise UnsupportedConstruct(f"float literal {text!r}") from None
 
@@ -710,11 +723,6 @@ class _Wave:
                         raise UnsupportedConstruct(f"psb access chain into {k[0]}")
                 lane.pointers[res] = ("psb", addr, ty)
                 return None
-            if p[0] == "psb":
-                if m.size(p[2]) != 4:
-                    raise UnsupportedConstruct("psb load wider than one word")
-                v = self.memory.get(p[1], 0)
-                return F(v) if m.types[p[2]][0] == "float" else v & MASK
             if p[0] == "pc":
                 off, ty = p[1], p[2]
                 for x in a[2:]:
@@ -749,6 +757,11 @@ class _Wave:
             p = lane.pointers.get(a[1])
             if p is None:
                 raise UnsupportedConstruct(f"OpLoad from {a[1]}, which is not a pointer")
+            if p[0] == "psb":
+                if m.size(p[2]) != 4:
+                    raise UnsupportedConstruct("psb load wider than one word")
+                v = self.memory.get(p[1], 0)
+                return F(v) if m.types[p[2]][0] == "float" else v & MASK
             if p[0] == "pc":
                 if m.size(p[2]) != 4:
                     raise UnsupportedConstruct("push-constant load wider than one word")
@@ -811,6 +824,15 @@ class _Wave:
                 raise UnsupportedConstruct("nested OpCompositeInsert")
             v[int(a[3])] = self.raw(lane, a[1])
             return tuple(v)
+        if op == "OpBitcast" and a[0] in m.ptr_types:
+            # A (low, high) uint pair bitcast to a buffer pointer (rdna2spirv.lower_addr64): the address
+            # OpConvertUToPtr of the 64-bit value would give.
+            cls, pointee = m.ptr_types[a[0]]
+            if cls != "PhysicalStorageBuffer":
+                raise UnsupportedConstruct(f"OpBitcast to storage class {cls}")
+            lo, hi = (int(x) for x in self.val(lane, a[1]))
+            lane.pointers[res] = ("psb", (lo & 0xFFFFFFFF) | ((hi & 0xFFFFFFFF) << 32), pointee)
+            return None
         if op == "OpBitcast":
             k, v = m.types[a[0]], self.val(lane, a[1])
             if k[0] == "float" and isinstance(v, int) and not isinstance(v, bool):
