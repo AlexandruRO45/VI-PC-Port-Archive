@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T22:08:50Z",
+  "generated_at": "2026-11-29T22:09:57Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 393,
-    "needing_tests": 185,
+    "needing_tests": 186,
     "ready_to_merge": 11,
-    "llm_cached": 185,
-    "llm_calls_this_run": 0
+    "llm_cached": 186,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -981,7 +981,7 @@
       "author": "mokkamokacaffe",
       "base": "main",
       "head_sha": "a477b388b4fe6733267ec8cc2758f13cb5d5d98f",
-      "updated_at": "2026-11-29T22:07:26Z",
+      "updated_at": "2026-11-29T22:07:42Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4886,7 +4886,7 @@
       "author": "mokkamokacaffe",
       "base": "main",
       "head_sha": "7f108b8d0378be39cfa6b546d87c5fe465743056",
-      "updated_at": "2026-11-29T20:05:36Z",
+      "updated_at": "2026-11-29T22:08:06Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4918,7 +4918,7 @@
       "author": "mokkamokacaffe",
       "base": "main",
       "head_sha": "b8b9044b3fbbd83caf291d42be5029a8eb06a4aa",
-      "updated_at": "2026-11-29T20:39:40Z",
+      "updated_at": "2026-11-29T22:08:15Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5246,6 +5246,34 @@
       "red_flags": [
         "sgpr_uses uses a name prefix match (starts_with S_CMOV), which is broader than the listed opcodes; confirm no other S_CMOV* variant is miscl",
         "mesh_wave test asserts fixed instruction-offset indices (e.g. [12]) that depend on encoding lengths and are fragile to encoder changes"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2125,
+      "title": "Docs: explain the NVIDIA driver-blob workaround under Wine",
+      "url": "https://github.com/xcl-dev/xcl/pull/2125",
+      "author": "mokkamokacaffe",
+      "base": "main",
+      "head_sha": "468faa47a2af45678fc2ea6c18793a8b3b17f434",
+      "updated_at": "2026-11-29T22:07:39Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm XCL_PSO_DISK_CACHE=0 is a real setting that disables cached driver blobs, and that the Wine/NVIDIA steps and linked #2003 comparison runs match the README text.",
+      "red_flags": [
+        "Docs claim a fix for the vkCreateGraphicsPipelines crash based on one reporter's RTX 3080 Ti result; no reproduction or validation is includ",
+        "The RTX 5090 vkCreateComputePipelines failure persists with caches disabled, so the workaround does not cover all reported cases.",
+        "The changed-files list is README.md only, so the env var's implementation behavior is not verified by this PR."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
