@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T11:10:38Z",
+  "generated_at": "2026-11-29T11:12:03Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 405,
     "needing_tests": 153,
     "ready_to_merge": 58,
-    "llm_cached": 152,
-    "llm_calls_this_run": 0
+    "llm_cached": 153,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2125,6 +2125,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3317,
+      "title": "D3D12.X: keep the first indirect scaling pipeline per device",
+      "url": "https://github.com/xcl-dev/xcl/pull/3317",
+      "author": "KDenKC",
+      "base": "main",
+      "head_sha": "d848cc4c66905558fa33d017b93d393a1b920d94",
+      "updated_at": "2026-11-29T11:10:35Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that concurrent first-time calls to scale_indirect_pipeline on one device return the same pipeline pair, and that ExecuteIndirect two-pass scaling dispatches correctly on both vendors.",
+      "red_flags": [
+        "The test's last-wins check runs against a local map, not the production cache path, so it does not exercise the real race.",
+        "The test is single-threaded and simulates the race via a nested call; it does not prove behavior under true concurrent misses.",
+        "The PR description is truncated mid-sentence in the test summary."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3315,
       "title": "D3D12.X: apply buffer_delta on console_list copies and guard null/sampler records",
       "url": "https://github.com/xcl-dev/xcl/pull/3315",
@@ -3281,34 +3312,6 @@
         "Diff is truncated mid-test, so the GPU test body and its ManuallyDrop/COM teardown cannot be fully reviewed",
         "readback_possible uses u64::MAX and 0 as sentinels for failed GetCopyableFootprints, which is implicit and fragile",
         "Non-composited path now dumps the swap chain buffer instead of src, so dump size and format may differ from earlier output"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2702,
-      "title": "BCPack: replace bit-packing loops with compile-time LUTs and precomputed masks in victory",
-      "url": "https://github.com/xcl-dev/xcl/pull/2702",
-      "author": "Decodere",
-      "base": "main",
-      "head_sha": "d4baa281541c058cda6cd4553d5c0f9f26249918",
-      "updated_at": "2026-11-26T07:14:03Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:directstorage"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm decompressed output is bit-identical to the previous implementation for BCPack BC1, BC3, BC4, BC5, BC6H, and BC7 blocks, including the zigzag and index-residual edge cases.",
-      "red_flags": [
-        "Diff is truncated; the Bits::put u128 widening and the BC6H/BC7 anchor bitmask changes cannot be reviewed.",
-        "Bits::put uses a 64-bit mask before widening; verify shifts of 64 or more cannot occur.",
-        "pairs() zips against as_chunks_mut and silently truncates on length mismatch; no assertion guards the input length."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
