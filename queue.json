@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T05:52:39Z",
+  "generated_at": "2026-11-29T06:01:10Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 402,
-    "needing_tests": 154,
+    "gate_passing_candidates": 403,
+    "needing_tests": 155,
     "ready_to_merge": 42,
-    "llm_cached": 154,
-    "llm_calls_this_run": 0
+    "llm_cached": 155,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2307,13 +2307,44 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3290,
+      "title": "D3D12.X: depth UAV twins on by default, stencil twins copied with the plane",
+      "url": "https://github.com/xcl-dev/xcl/pull/3290",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "3370d35f36a8138acdb473b8acde435fbd9b2f45",
+      "updated_at": "2026-11-29T05:51:22Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Compare rendering with XCL_DEPTH_UAV_TWIN unset versus =0 on a lighting-heavy scene, checking depth EQUAL results and stencil round-trips through the twin buffer. Confirm a debug build does not panic when subresource cou",
+      "red_flags": [
+        "Default-on flips behaviour for every title, but the doc says layout-naming titles depend on barrier_groups (#146), which is a separate unmer",
+        "Stencil copies run only on direct lists; compute and copy lists log a warning and skip, so the stencil twin can silently diverge there.",
+        "Format IDs 19 and 44 are bare magic numbers in the stencil check; `kept()` also changes from test-only to production code."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3288,
       "title": "Recompiler: add BVH box-grow ULP, ray NaN/Inf inactivation, and triangle mode 0",
       "url": "https://github.com/xcl-dev/xcl/pull/3288",
       "author": "Foniass",
       "base": "main",
       "head_sha": "a173b472930ab5b109eb8dff9f1c5a21563363a6",
-      "updated_at": "2026-11-29T05:37:39Z",
+      "updated_at": "2026-11-29T05:54:28Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",

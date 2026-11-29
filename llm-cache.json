@@ -1698,6 +1698,20 @@
       "test_tier": 3,
       "testing_hint": "Verify that rays grazing box edges hit only when box-grow is nonzero, that NaN or Inf-origin rays miss cleanly, and that triangle mode 0 outputs (t, det, id+type, hit) match mode 1 layout expectations. Confirm default mo"
     },
+    "3290:3370d35f36a8138acdb473b8acde435fbd9b2f45": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Default-on flips behaviour for every title, but the doc says layout-naming titles depend on barrier_groups (#146), which is a separate unmer",
+        "Stencil copies run only on direct lists; compute and copy lists log a warning and skip, so the stencil twin can silently diverge there.",
+        "Format IDs 19 and 44 are bare magic numbers in the stencil check; `kept()` also changes from test-only to production code."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Compare rendering with XCL_DEPTH_UAV_TWIN unset versus =0 on a lighting-heavy scene, checking depth EQUAL results and stencil round-trips through the twin buffer. Confirm a debug build does not panic when subresource cou"
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",
