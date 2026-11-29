@@ -8,6 +8,27 @@ the platform underneath it and converts the title's data, ahead of time where
 it can (shaders and pipelines too, see Getting started) and on first use
 otherwise. See [docs/architecture.md](docs/architecture.md).
 
+> **Usage & Legitimate Software Notice:** By following the build and execution
+> steps below, you acknowledge that this compatibility layer is intended solely
+> for use with lawfully obtained, user-supplied software that you own and are
+> authorized to run. This project does not provide, facilitate, or endorse the
+> use of unauthorized copies or proprietary third-party assets.
+>
+> This project is not affiliated with, endorsed by, or sponsored by the title's
+> developer or publisher, Microsoft/Xbox, or any graphics vendor. It contains
+> no game files, code, or assets. The software is provided "as is", without
+> warranty of any kind. This is not legal advice. See
+> [docs/asset-policy.md](docs/asset-policy.md).
+>
+> **Third-Party Repacks and Unofficial Distributions:** This project has no
+> affiliation, partnership, or association with third-party groups or
+> individuals that bundle, repackage, or distribute compiled builds of this
+> software alongside copyrighted game files, dumps, or unauthorized installers.
+> Official releases consist solely of source code and standalone tooling
+> distributed through this repository; any pre-packaged bundles distributed
+> elsewhere are unauthorized third-party derivatives outside the project's
+> control and scope.
+
 ## Status (2026-11-25)
 
 **Not playable yet, because of the framerate: about 1 frame per second in the
@@ -54,6 +75,10 @@ What each part does today and what it still needs:
 | Series S mode | Menus, loading and the world run with the PC upscaler (`VICTORY_FIDELITYFX_DIR`, about 1 s a frame) | The title's own upscaler DLLs: six of their passes are untranslated, so their picture is wrong |
 
 ## Getting started
+
+> 🟥 **Legally obtained software only.** *(EL usuario se compromete a ejecutar
+> solo código conseguido de forma legítima.)* See the Usage & Legitimate
+> Software Notice above.
 
 Requirements: Windows 10/11 x64, a CPU with AVX2, a Direct3D 12 GPU with
 shader model 6.6 (and mesh shaders for the world), Rust (pinned in
