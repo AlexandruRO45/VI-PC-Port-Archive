@@ -26,7 +26,7 @@ using namespace leonida;
 using Kind = VulkanQueue::QueueKind;
 
 constexpr std::uint32_t kGroups = 64;  // 64 x 64 invocations a dispatch
-constexpr std::uint32_t kHeavyTurns = 20000, kLightTurns = 300, kVertexTurns = 4000;
+constexpr std::uint32_t kHeavyTurns = 40000, kLightTurns = 300, kVertexTurns = 4000;
 constexpr std::uint32_t kVertices = 3 * 2048;
 constexpr std::uintptr_t kHeavy = 0x1001, kLight = 0x1002, kDraw = 0x2001;
 
