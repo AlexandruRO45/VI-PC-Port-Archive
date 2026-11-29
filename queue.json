@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T03:04:20Z",
+  "generated_at": "2026-11-29T03:05:37Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 393,
-    "needing_tests": 142,
+    "gate_passing_candidates": 394,
+    "needing_tests": 143,
     "ready_to_merge": 41,
-    "llm_cached": 142,
-    "llm_calls_this_run": 0
+    "llm_cached": 143,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1934,6 +1934,38 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3271,
+      "title": "Shaders: prepare post-present pipeline history",
+      "url": "https://github.com/xcl-dev/xcl/pull/3271",
+      "author": "bmjask",
+      "base": "main",
+      "head_sha": "8f075e85c0abc85dad432c608cbe7f0b2c21a548",
+      "updated_at": "2026-11-29T03:03:29Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:docs-ci",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify XCL_PREPARE_HISTORY_PRESENT=tail prepares only pipelines first requested after the final present, and that scheduler-only settings don't change the warm identity. Check indirect-chain preparation uses at most two ",
+      "red_flags": [
+        "pso_corpus.rs is listed as changed but its diff is not shown",
+        "milestone.rs diff is truncated, so tail selection logic is not fully reviewable",
+        "New scoped threads call the driver concurrently in make_chain_pieces_required; thread safety of make_required is unverified"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

@@ -1530,6 +1530,20 @@
       "test_tier": 3,
       "testing_hint": "Verify translated shaders still validate and render identically with the new optimizer loop, including the new passes and the XCL_DXIL_NO_OPT toggles. Also run the three new opt tests and the movrel test, checking NaN or"
     },
+    "3271:8f075e85c0abc85dad432c608cbe7f0b2c21a548": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "pso_corpus.rs is listed as changed but its diff is not shown",
+        "milestone.rs diff is truncated, so tail selection logic is not fully reviewable",
+        "New scoped threads call the driver concurrently in make_chain_pieces_required; thread safety of make_required is unverified"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify XCL_PREPARE_HISTORY_PRESENT=tail prepares only pipelines first requested after the final present, and that scheduler-only settings don't change the warm identity. Check indirect-chain preparation uses at most two "
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",
