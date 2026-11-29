@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T16:56:59Z",
+  "generated_at": "2026-11-29T16:58:18Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 371,
-    "needing_tests": 163,
+    "gate_passing_candidates": 373,
+    "needing_tests": 165,
     "ready_to_merge": 9,
-    "llm_cached": 163,
-    "llm_calls_this_run": 1
+    "llm_cached": 165,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -2670,6 +2670,69 @@
         "Diff is truncated mid-function (inside pso_desc setup), so the PSO creation, dispatch loop, and shutdown paths cannot be reviewed.",
         "Heartbeat shader runs a 400,000-iteration loop per thread; its GPU cost and any impact on title frame time should be measured, not assumed.",
         "STARTED OnceLock and global STOP flag are process-wide while the device is per-instance; behavior on device recreation or removal is unclear"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3302,
+      "title": "xcl run: XCL_RT_LEAVE_OUT leaves out a title's ray-tracing programs",
+      "url": "https://github.com/xcl-dev/xcl/pull/3302",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "0ab2fb4d03e7f91f9dae314633685a8882b57d27",
+      "updated_at": "2026-11-29T16:46:08Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_RT_LEAVE_OUT unset, behavior should be unchanged. With a fragment set, verify matching compute PSOs get the dummy program, precompile reports the skipped count, and the warning fires once when a watched structur",
+      "red_flags": [
+        "Diff is truncated mid-way through the unit tests, so test coverage of the new module cannot be confirmed",
+        "check_structures reads title memory through a raw pointer derived from guest-supplied addresses; safety relies on the readable() probe",
+        "Skipping dispatches for matched programs can silently change rendering if the fragment set is wrong or the title later builds structures"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3301,
+      "title": "kernelx: PAGE_GRAPHICS_NOACCESS memory is not GPU-visible title memory",
+      "url": "https://github.com/xcl-dev/xcl/pull/3301",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "cbb821ba064f060503a23a6b242022999b01ce01",
+      "updated_at": "2026-11-29T16:46:04Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that PAGE_GRAPHICS_NOACCESS-only commits no longer enter the coherent window or write-watched reservations, while READONLY, READWRITE, COHERENT, and NOCACHE commits still do. Check peak commit and GPU heap content",
+      "red_flags": [
+        "NOACCESS commits now fall to plain memory, which may change peak commit and memory footprint with no XMemVirtualAlloc flag decoding in this ",
+        "Unit test covers only the gpu_visible_fallback predicate; the coherent-window route change has no direct runtime check"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
