@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T07:03:38Z",
+  "generated_at": "2026-11-29T07:05:02Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 408,
-    "needing_tests": 159,
+    "gate_passing_candidates": 409,
+    "needing_tests": 160,
     "ready_to_merge": 46,
-    "llm_cached": 159,
-    "llm_calls_this_run": 2
+    "llm_cached": 160,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2269,6 +2269,39 @@
         "Diff is truncated mid-sentence in the pso_async.rs hunk (park/top_up logic), so the full scheduling change cannot be reviewed.",
         "Depends on unmerged stacked PR #3306 (Slots::wanted_waiting, ParkedWorker::top_up); it may not build or behave correctly on its own.",
         "Helper threads each run builds and consume commit; the default of 2x compile threads (up to 512) risks memory exhaustion if the 3 GB commit "
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3305,
+      "title": "D3D12.X: a long PC call pauses the GPU wait watchdog only up to a cap",
+      "url": "https://github.com/xcl-dev/xcl/pull/3305",
+      "author": "grahamster2",
+      "base": "main",
+      "head_sha": "a0519dfdc862c79d6921cb71dffa76a81c72f9b7",
+      "updated_at": "2026-11-29T06:54:48Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm a GPU wait held only by a long PC call expires about 25 s after the cap (default 20 s), that XCL_HELD_WAIT_CAP_MS=0 disables the cap, and that a pipeline-build hold still pauses the watchdog indefinitely.",
+      "red_flags": [
+        "The 20 s default cap is untuned by the PR's own admission; a long driver-side compile in a submission could still expire a legitimate wait.",
+        "Diff is truncated; the test updates and any new tests for wait_expired_at are not fully visible to verify.",
+        "Expiry after the cap stops the title unless XCL_WAIT_TIMEOUT_CONTINUE=1, so a false expiry is user-visible."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

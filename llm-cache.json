@@ -1751,6 +1751,20 @@
       "test_tier": 2,
       "testing_hint": "With XCL_RAM_MB unset, confirm no working-set change and no budget log line. With a fixed value or auto, confirm the working set stays near the maximum over a 60s smoke run and that available RAM holds near XCL_RAM_FREE_"
     },
+    "3305:a0519dfdc862c79d6921cb71dffa76a81c72f9b7": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The 20 s default cap is untuned by the PR's own admission; a long driver-side compile in a submission could still expire a legitimate wait.",
+        "Diff is truncated; the test updates and any new tests for wait_expired_at are not fully visible to verify.",
+        "Expiry after the cap stops the title unless XCL_WAIT_TIMEOUT_CONTINUE=1, so a false expiry is user-visible."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Confirm a GPU wait held only by a long PC call expires about 25 s after the cap (default 20 s), that XCL_HELD_WAIT_CAP_MS=0 disables the cap, and that a pipeline-build hold still pauses the watchdog indefinitely."
+    },
     "3307:8d89ba9e36ae5a069c54791ce2fbd763e6b954ee": {
       "gpu_targets": [
         "nvidia",
