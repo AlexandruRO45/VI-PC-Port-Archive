@@ -499,7 +499,8 @@ class Gen:
         self.atomic_volume_tsharps = set()  # SGPR descriptor groups also used for 3D atomics
         self.reads_store_views = False  # reserved for compatibility with main
         self.coherent_images = False    # a glc image_load/image_store: the storage views are decorated Coherent
-        self.uses_vmm = False           # glc/dlc buffer/global/scalar access: VulkanMemoryModel + DeviceScope
+        self.uses_vmm = False           # glc/dlc or intra-workgroup barrier coherency: VulkanMemoryModel + DeviceScope
+        self.uses_barrier = False       # s_barrier or wave64-emulate ordering barrier executed in cs/ms
         self.reads_glc_buffer = False   # glc/dlc buffer/global/scalar load: runtime pre-dispatch barrier hint
         self.writes_depth = False
         self.uses_smul = False
@@ -6283,6 +6284,7 @@ class Gen:
 
     def x_order_barrier(self):
         """Order pending memory/LDS accesses across both halves of an emulated wave64."""
+        self.uses_barrier = True
         if self.emulate_inline:
             self.emit(f"OpControlBarrier {self.cu(2)} {self.cu(2)} {self.cu(0x948)}")
             self.x_dirty = set()
@@ -9679,6 +9681,7 @@ class Gen:
             # = 0x6948 under VulkanMemoryModel, upgraded in assemble() too if a later glc/dlc op enables VMM).
             if self.stage not in ("cs", "ms"):
                 raise Unsupported("s_barrier outside compute")
+            self.uses_barrier = True
             bar_sem = 0x6948 if self.uses_vmm else 0x948
             if self.emulate_inline:
                 self.emit(f"OpControlBarrier {self.cu(2)} {self.cu(2)} {self.cu(bar_sem)}")
@@ -17512,6 +17515,141 @@ def ms_serial_epilogue(gen, lines, exports):
     return out
 
 
+def _detect_barrier_coherency(gen):
+    """Detect whether a compute/mesh shader with s_barrier (or wave64-emulate ordering barriers)
+    requires VulkanMemoryModel intra-workgroup memory coherency for PSB buffers or storage images.
+
+    Returns `(bar_psb_coh, bar_img_coh)`:
+      - `bar_psb_coh`: barrier + at least one PhysicalStorageBuffer write (`OpStore` or writing `OpAtomic*`)
+        AND at least one PSB read (`OpLoad` or reading `OpAtomic*`) AND at least one plain PSB `OpLoad`/`OpStore`.
+      - `bar_img_coh`: barrier + at least one storage image write (`OpImageWrite` or `OpImageTexelPointer`)
+        AND at least one storage image read (`OpImageRead` or `OpImageTexelPointer`) AND at least one plain
+        `OpImageRead`/`OpImageWrite`.
+
+    Under GLSL450, `OpControlBarrier 2 2 0x948` (`UniformMemory|ImageMemory`) orders only `Coherent` memory,
+    so RADV/ACO omits per-CU GL0 cache invalidation; under VulkanMemoryModel, plain PSB/storage-image ops
+    without `NonPrivatePointer`/`NonPrivateTexel` are invocation-private and still unordered across CUs.
+    """
+    if gen.stage not in ("cs", "ms") or not (gen.uses_barrier or gen.bar_rounds or gen.emulate):
+        return False, False
+    seqs = [gen.body]
+    seqs.extend(b for b in gen.blocks if b is not None)
+    seqs.extend(gen.x_segs.values())
+    seqs.extend(gen.sbuf_slow_fns.values())
+
+    psb_ptrs = set()
+    for seq in seqs:
+        for line in seq:
+            s = line.strip()
+            if " = Op" in s and "%_ptr_PSB_" in s:
+                parts = s.split()
+                if len(parts) >= 4 and parts[1] == "=" and parts[3].startswith("%_ptr_PSB_"):
+                    psb_ptrs.add(parts[0])
+
+    psb_plain_read = psb_plain_write = False
+    psb_atomic_read = psb_atomic_write = False
+    img_plain_read = img_plain_write = img_atomic = False
+    for seq in seqs:
+        for line in seq:
+            s = line.strip()
+            if " = OpLoad " in s:
+                if psb_ptrs:
+                    parts = s.split()
+                    if len(parts) >= 5 and parts[2] == "OpLoad" and parts[4] in psb_ptrs:
+                        psb_plain_read = True
+            elif s.startswith("OpStore "):
+                if psb_ptrs:
+                    parts = s.split()
+                    if len(parts) >= 3 and parts[1] in psb_ptrs:
+                        psb_plain_write = True
+            elif " = OpAtomic" in s:
+                if psb_ptrs:
+                    parts = s.split()
+                    if len(parts) >= 5 and parts[2].startswith("OpAtomic") and parts[4] in psb_ptrs:
+                        if parts[2] == "OpAtomicLoad":
+                            psb_atomic_read = True
+                        else:
+                            psb_atomic_read = True
+                            psb_atomic_write = True
+            elif s.startswith("OpAtomicStore "):
+                if psb_ptrs:
+                    parts = s.split()
+                    if len(parts) >= 2 and parts[1] in psb_ptrs:
+                        psb_atomic_write = True
+            elif " = OpImageRead " in s:
+                img_plain_read = True
+            elif s.startswith("OpImageWrite "):
+                img_plain_write = True
+            elif " = OpImageTexelPointer " in s:
+                img_atomic = True
+
+    bar_psb_coh = (
+        (psb_plain_write or psb_atomic_write)
+        and (psb_plain_read or psb_atomic_read)
+        and (psb_plain_write or psb_plain_read)
+    )
+    bar_img_coh = (
+        (img_plain_write or img_atomic)
+        and (img_plain_read or img_atomic)
+        and (img_plain_write or img_plain_read)
+    )
+    return bar_psb_coh, bar_img_coh
+
+
+def _add_non_private_psb(line, psb_ptrs):
+    """Ensure a PhysicalStorageBuffer OpLoad/OpStore carries NonPrivatePointer without touching
+    non-PSB ops or already-decorated VMM ops (NonPrivatePointer has no extra operand word)."""
+    s = line.strip()
+    if " = OpLoad " in s:
+        parts = s.split()
+        if len(parts) >= 5 and parts[2] == "OpLoad" and parts[4] in psb_ptrs:
+            if len(parts) == 5:
+                return line + " NonPrivatePointer"
+            mask = parts[5]
+            if "NonPrivatePointer" not in mask.split("|"):
+                parts[5] = "NonPrivatePointer" if mask == "None" else f"{mask}|NonPrivatePointer"
+                indent = line[:len(line) - len(line.lstrip())]
+                return indent + " ".join(parts)
+    elif s.startswith("OpStore "):
+        parts = s.split()
+        if len(parts) >= 3 and parts[1] in psb_ptrs:
+            if len(parts) == 3:
+                return line + " NonPrivatePointer"
+            mask = parts[3]
+            if "NonPrivatePointer" not in mask.split("|"):
+                parts[3] = "NonPrivatePointer" if mask == "None" else f"{mask}|NonPrivatePointer"
+                indent = line[:len(line) - len(line.lstrip())]
+                return indent + " ".join(parts)
+    return line
+
+
+def _add_non_private_texel(line):
+    """Ensure a storage OpImageRead/OpImageWrite carries NonPrivateTexel without double-decorating
+    already-VMM ops (NonPrivateTexel has no extra operand word, preserving operand bit order)."""
+    s = line.strip()
+    if " = OpImageRead " in s:
+        parts = s.split()
+        if len(parts) >= 6 and parts[2] == "OpImageRead":
+            if len(parts) == 6:
+                return line + " NonPrivateTexel"
+            mask = parts[6]
+            if "NonPrivateTexel" not in mask.split("|"):
+                parts[6] = "NonPrivateTexel" if mask == "None" else f"{mask}|NonPrivateTexel"
+                indent = line[:len(line) - len(line.lstrip())]
+                return indent + " ".join(parts)
+    elif s.startswith("OpImageWrite "):
+        parts = s.split()
+        if len(parts) >= 4:
+            if len(parts) == 4:
+                return line + " NonPrivateTexel"
+            mask = parts[4]
+            if "NonPrivateTexel" not in mask.split("|"):
+                parts[4] = "NonPrivateTexel" if mask == "None" else f"{mask}|NonPrivateTexel"
+                indent = line[:len(line) - len(line.lstrip())]
+                return indent + " ".join(parts)
+    return line
+
+
 def assemble(gen):
     store_dims = gen.uses_store_views | gen.uses_store_reads
     vs = gen.stage == "vs"
@@ -17519,6 +17657,11 @@ def assemble(gen):
     ms = gen.stage == "ms"
     gsx = gen.stage == "gs"
     msc = ms and MESH_COMPUTE
+    bar_psb_coh, bar_img_coh = _detect_barrier_coherency(gen)
+    if bar_psb_coh or bar_img_coh:
+        # Intra-workgroup barrier coherency across CUs (Navi31 GL0 cache): enable VulkanMemoryModel
+        # before bar_sem / OpMemoryModel / Coherent decisions, without setting reads_glc_buffer.
+        gen.uses_vmm = True
     # --f16-interp-fallback, mesh: the params whose decoded halves fit clear of this shader's params (Gen.f16_halves_of)
     if ms and not msc and F16_HALVES:
         for n in sorted(gen.ms_params):
@@ -18752,6 +18895,28 @@ def assemble(gen):
             return line
         out = [_vmm_texel(l) for l in out]
         gen.body = [_vmm_texel(l) for l in gen.body]
+    if bar_psb_coh:
+        # Under VulkanMemoryModel, plain PSB OpLoad/OpStore without NonPrivatePointer are invocation-private
+        # and are not ordered by OpControlBarrier 0x6948 (RADV/ACO omits GL0 invalidation / glc).
+        psb_ptr_types = {
+            s.split()[0] for l in out
+            if " = OpTypePointer PhysicalStorageBuffer " in (s := l.strip())
+        }
+        psb_ptrs = set()
+        for seq in (out, gen.body):
+            for l in seq:
+                s = l.strip()
+                if " = Op" in s:
+                    parts = s.split()
+                    if len(parts) >= 4 and parts[1] == "=" and parts[3] in psb_ptr_types:
+                        psb_ptrs.add(parts[0])
+        out = [_add_non_private_psb(l, psb_ptrs) for l in out]
+        gen.body = [_add_non_private_psb(l, psb_ptrs) for l in gen.body]
+    if bar_img_coh:
+        # Plain storage OpImageRead/OpImageWrite across s_barrier need NonPrivateTexel so
+        # OpControlBarrier 0x6948 (MakeAvailable|MakeVisible|ImageMemory) orders texel writes/reads.
+        out = [_add_non_private_texel(l) for l in out]
+        gen.body = [_add_non_private_texel(l) for l in gen.body]
     if gen.uses_vmm and 0x948 in gen.consts and 2 in gen.consts:
         # Under VulkanMemoryModel, OpControlBarrier needs MakeAvailable|MakeVisible (0x6000) to order
         # UniformMemory/ImageMemory writes across invocations in the workgroup.
