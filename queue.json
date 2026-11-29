@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T11:33:49Z",
+  "generated_at": "2026-11-29T11:35:00Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 404,
-    "needing_tests": 155,
-    "ready_to_merge": 59,
-    "llm_cached": 155,
-    "llm_calls_this_run": 1
+    "gate_passing_candidates": 402,
+    "needing_tests": 154,
+    "ready_to_merge": 58,
+    "llm_cached": 154,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -4234,37 +4234,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2506,
-      "title": "D3D12.X: a same-list write drops a later wait only when its value meets it",
-      "url": "https://github.com/xcl-dev/xcl/pull/2506",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "9953ecd6b53e5e07f92bc1ce7356f0600fa1cf0e",
-      "updated_at": "2026-11-28T18:36:53Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that a same-list Write64 of 0 followed by a Wait64 for >=1 is recorded as a pending wait, while a wait the list's own last write meets is still dropped, including after a mid-list split. Run the D3D12.X memory and",
-      "red_flags": [
-        "When MAX_WRITTEN_VALUES is reached, the retain removes the old entry but the push is skipped, so own_write_meets returns true and a wait tha",
-        "The Write64 fallback path (SplitAfterWrite64) has no dedicated test, and the new unit test's body is truncated in the diff, so its coverage ",
-        "is_none_or requires a recent Rust toolchain; confirm the MSRV supports it."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2471,
       "title": "Scripts: keep launcher streams in smoke artifacts",
       "url": "https://github.com/xcl-dev/xcl/pull/2471",
@@ -4945,16 +4914,6 @@
       "head_sha": "00b5eef722359d70fd2549a12a5f87edb9b154f5",
       "checked_by": [
         "thehollowedone",
-        "throny"
-      ]
-    },
-    {
-      "number": 2128,
-      "title": "Recompiler: fix per-lane cross-lane mask lowering bugs",
-      "url": "https://github.com/xcl-dev/xcl/pull/2128",
-      "head_sha": "9e08a5a82b408f3272f7e340f56795946ba249ac",
-      "checked_by": [
-        "Kalmarv",
         "throny"
       ]
     },
