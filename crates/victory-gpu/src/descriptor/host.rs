@@ -147,6 +147,14 @@ enum AheadView<'a> {
 
 impl Drop for HostHeap {
     fn drop(&mut self) {
+        // Its slots give up the own copies they show.
+        if OWN_COPY_COUNT.load(std::sync::atomic::Ordering::Acquire) != 0 {
+            let kept = self.kept.get_mut().unwrap_or_else(|e| e.into_inner());
+            let mut own = own_copies();
+            for buffer in kept.iter().flatten() {
+                own.give_up(raw_of(buffer));
+            }
+        }
         if let Some(slots) = self.sparse_slots.get_mut() {
             let slots = slots.get_mut().unwrap_or_else(|e| e.into_inner());
             if !slots.kept.is_empty() {
@@ -2139,6 +2147,9 @@ impl HostHeap {
                     .filter_map(Option::take)
                     .collect();
                 drop(kept);
+                for resource in &resources {
+                    forget_own_copy(resource);
+                }
                 if !resources.is_empty() {
                     crate::host::retire(resources);
                 }
@@ -2199,6 +2210,7 @@ impl HostHeap {
             // A running submission may still read the old resource through
             // this slot.
             if let Some(old) = std::mem::replace(slot, resource) {
+                forget_own_copy(&old);
                 crate::host::retire(old);
             }
         }
@@ -2632,6 +2644,16 @@ impl HostHeap {
         Some(windows::core::Interface::as_raw(shown) == windows::core::Interface::as_raw(buffer))
     }
 
+    /// Whether host slot `index` shows an own copy ([`own_copy_srv`]) that
+    /// is filled from `shadow`.
+    pub(crate) fn shows_own_copy_of(&self, index: u32, shadow: &Arc<crate::shadow::Shadow>) -> bool {
+        let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        kept.get(index as usize)
+            .and_then(Option::as_ref)
+            .and_then(own_copy_source)
+            .is_some_and(|source| Arc::ptr_eq(&source, shadow))
+    }
+
     /// An unchanged title descriptor can acquire a different backing buffer
     /// when the title creates or releases an overlapping allocation.
     pub(crate) fn buffer_owner_current(&self, index: u32, view: &View) -> bool {
@@ -2646,7 +2668,7 @@ impl HostHeap {
         let Some((address, width)) = buffer_extent(view) else { return true };
         let Some(shadow) = crate::shadow::find(address, width) else { return false };
         if let Some(current) = self.shows(index, &shadow.buffer) {
-            return current;
+            return current || self.shows_own_copy_of(index, &shadow);
         }
         // The previous owner may have forced a null SRV because its offset
         // could not represent the first element. Retry if the new backing
@@ -3071,6 +3093,249 @@ fn rebase_srv(desc: &mut D3D12_SHADER_RESOURCE_VIEW_DESC, offset: u64, width: u6
     }
 }
 
+/// A buffer of its own that typed shader views of title buffers read when
+/// Direct3D cannot begin them where the buffers' bytes lie in their host
+/// copies ([`own_copy_srv`]): one per stretch of a copy's bytes, whatever
+/// slots show it (a title slot, and the dynamic slots of every table made
+/// afresh with it).
+struct OwnCopy {
+    buffer: ID3D12Resource,
+    /// Not held: a copy the host lets go of takes its own copies' bytes
+    /// with it (their slots are made again from the new owner).
+    source: std::sync::Weak<crate::shadow::Shadow>,
+    /// The source's buffer is in an upload heap: readable in the state it
+    /// was made in, and never moved to another.
+    upload: bool,
+    /// The heap slots that show it.
+    slots: u32,
+}
+
+/// The own copies heap slots show, by the copy they are filled from (its
+/// number), their first byte there and their bytes; and the key of each by
+/// its buffer's address. A slot that shows another resource gives its own
+/// copy up ([`HostHeap::keep_sparse`], [`HostHeap::release`]), and so does
+/// each slot of a heap that goes.
+#[derive(Default)]
+struct OwnCopies {
+    copies: HashMap<(u64, u64, u64), OwnCopy>,
+    keys: HashMap<usize, (u64, u64, u64)>,
+    /// The card's memory their buffers take ([`held`]).
+    bytes: u64,
+}
+
+impl OwnCopies {
+    /// One slot less shows the buffer at `raw`, if it is an own copy's;
+    /// with the last one, the own copy goes.
+    fn give_up(&mut self, raw: usize) {
+        let Some(&key) = self.keys.get(&raw) else { return };
+        if let Some(copy) = self.copies.get_mut(&key) {
+            copy.slots = copy.slots.saturating_sub(1);
+            if copy.slots != 0 {
+                return;
+            }
+            self.copies.remove(&key);
+            self.bytes = self.bytes.saturating_sub(held(key.2));
+        }
+        self.keys.remove(&raw);
+        OWN_COPY_COUNT.store(self.copies.len(), std::sync::atomic::Ordering::Release);
+    }
+}
+
+static OWN_COPIES: std::sync::LazyLock<Mutex<OwnCopies>> = std::sync::LazyLock::new(Default::default);
+/// How many own copies there are, read without the lock where slots change.
+static OWN_COPY_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The most bytes an own copy holds, and the most of the card's memory all
+/// of them take: each submission copies every one, and each buffer takes
+/// 64 KiB or more ([`held`]). So at most 256 of them.
+const OWN_COPY_MOST: u64 = 64 << 10;
+const OWN_COPIES_MOST: u64 = 16 << 20;
+
+/// What a buffer of `bytes` bytes takes of the card's memory: whole 64 KiB.
+fn held(bytes: u64) -> u64 {
+    bytes.max(1).next_multiple_of(64 << 10)
+}
+
+/// `VICTORY_OWN_COPIES=0`: typed views that cannot begin where their
+/// buffers lie in their host copies are left null, as before.
+fn own_copies_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_OWN_COPIES").is_none_or(|v| v != "0"))
+}
+
+fn own_copies() -> std::sync::MutexGuard<'static, OwnCopies> {
+    OWN_COPIES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn raw_of(resource: &ID3D12Resource) -> usize {
+    windows::core::Interface::as_raw(resource) as usize
+}
+
+/// What a typed view of `count` elements of `element` bytes from element
+/// `first` reads of a host copy of `width` bytes that its buffer begins
+/// `offset` bytes into: the first byte and the bytes, cut to the elements
+/// inside the copy (as [`elements_inside`] cuts a view made there). Only a
+/// view whose bytes begin on a dword of the copy: the views left null that
+/// begin on none were at addresses 0x7 to 0xb, not in a title buffer.
+fn own_copy_range(offset: u64, first: u64, count: u32, element: u64, width: u64) -> Option<(u64, u64)> {
+    if element == 0 {
+        return None;
+    }
+    let start = first.checked_mul(element)?.checked_add(offset)?;
+    let inside = width.checked_sub(start)? / element;
+    let bytes = u64::from(count).min(inside) * element;
+    (start % 4 == 0 && bytes > 0 && bytes <= OWN_COPY_MOST).then_some((start, bytes))
+}
+
+/// The own copy of `bytes` bytes from `at` of `shadow`'s buffer, for one
+/// slot more: the one there is, or a new one.
+fn own_copy_for(shadow: &Arc<crate::shadow::Shadow>, at: u64, bytes: u64) -> Option<ID3D12Resource> {
+    let key = (shadow.id(), at, bytes);
+    let room = |own: &mut OwnCopies| -> Result<Option<ID3D12Resource>, ()> {
+        if let Some(copy) = own.copies.get_mut(&key) {
+            copy.slots += 1;
+            return Ok(Some(copy.buffer.clone()));
+        }
+        if own.bytes + held(bytes) > OWN_COPIES_MOST {
+            static FULL: std::sync::Once = std::sync::Once::new();
+            FULL.call_once(|| tracing::warn!(live = own.copies.len(), "typed buffer views that do not begin on an element of their host copy: no room for more copies of their own (the views are left null)"));
+            return Err(());
+        }
+        Ok(None)
+    };
+    if let Some(buffer) = room(&mut own_copies()).ok()? {
+        return Some(buffer);
+    }
+    let mut heap = D3D12_HEAP_PROPERTIES::default();
+    // SAFETY: a plain query of a live buffer.
+    unsafe { shadow.buffer.GetHeapProperties(Some(&mut heap), None) }.ok()?;
+    if heap.Type == D3D12_HEAP_TYPE_READBACK {
+        return None;
+    }
+    // Made without the lock: other slots are made meanwhile.
+    let buffer = host()?.uav_buffer(bytes)?;
+    crate::host::name(&buffer, || format!("own copy of typed views: {bytes} bytes from {at:#x} of a title buffer's copy"));
+    let mut own = own_copies();
+    // Another thread may have made one of the same bytes meanwhile: that one.
+    if let Some(theirs) = room(&mut own).ok()? {
+        return Some(theirs);
+    }
+    own.keys.insert(raw_of(&buffer), key);
+    let upload = heap.Type == D3D12_HEAP_TYPE_UPLOAD;
+    own.copies.insert(key, OwnCopy { buffer: buffer.clone(), source: Arc::downgrade(shadow), upload, slots: 1 });
+    own.bytes += held(bytes);
+    let live = own.copies.len();
+    OWN_COPY_COUNT.store(live, std::sync::atomic::Ordering::Release);
+    drop(own);
+    static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if made.is_power_of_two() {
+        tracing::info!(made, live, bytes, at, "typed buffer views that do not begin on an element of their host copy read copies of their own");
+    }
+    Some(buffer)
+}
+
+/// The title's typed view `desc` of a buffer that begins `offset` bytes
+/// into `shadow`'s buffer (`width` bytes), on a buffer of its own: a typed
+/// view begins on a whole element of the buffer it views (`FirstElement`),
+/// and a small title buffer placed inside a larger one with a copy of its
+/// own may begin on none (R32G32B32 views 8 bytes past an element of a
+/// 174 MB copy, 16 of them in four minutes, runs on an RX 7900 XT of
+/// 2026-11-29). Left null, such a view read zeros. The buffer holds the
+/// view's bytes, which each submission copies from `shadow` before its
+/// lists run (`crate::host`, [`own_copy_feeds`]).
+/// shortcut: an own copy shows the bytes as the submission finds them;
+/// what that submission's own shaders write there it shows from the next
+/// (bytes the card rewrites each frame are a frame late). A view left null
+/// for want of room stays null until the title writes its slot again.
+fn own_copy_srv(
+    shadow: &Arc<crate::shadow::Shadow>,
+    offset: u64,
+    width: u64,
+    mut desc: D3D12_SHADER_RESOURCE_VIEW_DESC,
+    at: D3D12_CPU_DESCRIPTOR_HANDLE,
+) -> Option<Kept> {
+    if !own_copies_on() {
+        return None;
+    }
+    // SAFETY: a buffer view's union member.
+    let view = unsafe { desc.Anonymous.Buffer };
+    let raw = view.Flags.0 & D3D12_BUFFER_SRV_FLAG_RAW.0 != 0;
+    if desc.Format == DXGI_FORMAT_UNKNOWN || raw || view.StructureByteStride != 0 {
+        return None;
+    }
+    let element = element_size(&desc);
+    let (start, bytes) = own_copy_range(offset, view.FirstElement, view.NumElements, element, width)?;
+    let count = u32::try_from(bytes / element).ok()?;
+    if !buffer_view_ok(desc.Format, 0, count, 0, false, bytes) {
+        return None;
+    }
+    let host = host()?;
+    // The slot takes it (`HostHeap::keep_sparse`) from here on.
+    let buffer = own_copy_for(shadow, start, bytes)?;
+    desc.Anonymous.Buffer = D3D12_BUFFER_SRV {
+        FirstElement: 0,
+        NumElements: count,
+        StructureByteStride: 0,
+        Flags: D3D12_BUFFER_SRV_FLAG_NONE,
+    };
+    // The console has no component mapping (as in `buffer_srv`).
+    desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    // SAFETY: a live buffer of the view's bytes and a slot of our heap.
+    unsafe { host.device.CreateShaderResourceView(&buffer, Some(&desc), at) };
+    Some(Some(buffer))
+}
+
+/// One slot less shows `buffer`, if it is an own copy's.
+fn forget_own_copy(buffer: &ID3D12Resource) {
+    if OWN_COPY_COUNT.load(std::sync::atomic::Ordering::Acquire) == 0 {
+        return;
+    }
+    own_copies().give_up(raw_of(buffer));
+}
+
+/// The copy the own copy `buffer` is filled from, if it is one.
+fn own_copy_source(buffer: &ID3D12Resource) -> Option<Arc<crate::shadow::Shadow>> {
+    if OWN_COPY_COUNT.load(std::sync::atomic::Ordering::Acquire) == 0 {
+        return None;
+    }
+    let own = own_copies();
+    let key = own.keys.get(&raw_of(buffer))?;
+    own.copies.get(key)?.source.upgrade()
+}
+
+/// A copy a submission makes before its lists run: into an own copy, from
+/// the copy it is filled from.
+pub(crate) struct Feed {
+    pub(crate) own: ID3D12Resource,
+    pub(crate) source: ID3D12Resource,
+    /// The first byte in `source`, and the bytes.
+    pub(crate) at: u64,
+    pub(crate) bytes: u64,
+    /// `source` is in an upload heap: it is not moved to another state.
+    pub(crate) upload: bool,
+}
+
+/// The copies into every own copy some slot shows whose source the host
+/// still has.
+pub(crate) fn own_copy_feeds() -> Vec<Feed> {
+    if OWN_COPY_COUNT.load(std::sync::atomic::Ordering::Acquire) == 0 {
+        return Vec::new();
+    }
+    let own = own_copies();
+    own.copies
+        .iter()
+        .filter_map(|(&(_, at, bytes), copy)| {
+            Some(Feed {
+                own: copy.buffer.clone(),
+                source: copy.source.upgrade()?.buffer.clone(),
+                at,
+                bytes,
+                upload: copy.upload,
+            })
+        })
+        .collect()
+}
+
 fn buffer_srv(
     address: u64,
     len: u64,
@@ -3081,10 +3346,16 @@ fn buffer_srv(
     let offset = shadow.offset(address);
     // SAFETY: a live buffer.
     let width = unsafe { shadow.buffer.GetDesc() }.Width;
+    let title = desc;
     if let Err(reason) = rebase_srv(&mut desc, offset, width) {
         let element = element_size(&desc);
         // SAFETY: a buffer view's union member.
         let buffer = unsafe { desc.Anonymous.Buffer };
+        if matches!(reason, SrvError::Alignment)
+            && let Some(kept) = own_copy_srv(&shadow, offset, width, title, at)
+        {
+            return Some(kept);
+        }
         if matches!(reason, SrvError::Alignment) {
             let sampled = left_null("not on an element of their host copy", false, address, len, element, buffer.FirstElement);
             if sampled && element == 12 {
@@ -4060,8 +4331,74 @@ mod tests {
         crate::shadow::unregister(1, start);
     }
 
+    /// The own copies (first byte, bytes) filled from `source`'s buffer.
+    fn own_copies_of(source: &crate::shadow::Shadow) -> Vec<(u64, u64)> {
+        let mut found: Vec<(u64, u64)> = own_copy_feeds()
+            .into_iter()
+            .filter(|feed| raw_of(&feed.source) == raw_of(&source.buffer))
+            .map(|feed| (feed.at, feed.bytes))
+            .collect();
+        found.sort_unstable();
+        found
+    }
+
+    /// How many slots show each own copy filled from `source`'s buffer.
+    fn own_copy_slots(source: &crate::shadow::Shadow) -> Vec<u32> {
+        own_copies()
+            .copies
+            .values()
+            .filter(|copy| copy.source.upgrade().is_some_and(|from| raw_of(&from.buffer) == raw_of(&source.buffer)))
+            .map(|copy| copy.slots)
+            .collect()
+    }
+
     #[test]
-    fn null_typed_srv_rebinds_when_a_new_owner_places_it_on_an_element() {
+    fn slots_that_show_one_view_share_its_own_copy_while_any_shows_it() {
+        host().expect("D3D12 test device");
+        #[repr(align(256))]
+        struct Aligned([u8; 1024]);
+        static DATA: Aligned = Aligned([0; 1024]);
+        let start = DATA.0.as_ptr() as u64;
+        let address = start + 260; // 8 bytes beyond a whole RGB32 element
+        let heap = HostHeap::new(false, 1).unwrap();
+        let mut record = [0u64; 4];
+        let handle = record.as_mut_ptr() as u64;
+        let mut resource = [0; 14];
+        resource[0] = 1;
+        resource[4] = 480;
+        let mut desc = [0; 16];
+        desc[0] = DXGI_FORMAT_R32G32B32_FLOAT.0 as u32;
+        desc[1] = 1;
+        desc[6] = 40;
+        desc[10] = address as u32;
+        desc[11] = (address >> 32) as u32;
+        super::super::create_placed_srv(std::ptr::null(), &resource, &desc, handle);
+        let view = super::super::view(handle).unwrap();
+        crate::shadow::register(0x6f77_6e02, start, 1024);
+        let outer = crate::shadow::find(address, 480).unwrap();
+        heap.mirror(0, handle, true).unwrap();
+        // Two dynamic slots of a table made afresh with the same view: the
+        // same own copy, not one per slot.
+        let first = heap.dynamic(2).unwrap();
+        heap.make_at(first, &view);
+        heap.make_at(first + 1, &view);
+        assert_eq!(own_copies_of(&outer), [(260, 480)]);
+        assert_eq!(own_copy_slots(&outer), [3]);
+        // A slot made again with the same view: one more, then one less.
+        heap.make_at(first + 1, &view);
+        assert_eq!(own_copy_slots(&outer), [3]);
+        // A list discarded under texture pressure gives its slots back.
+        heap.texture_pressure.store(true, std::sync::atomic::Ordering::Relaxed);
+        heap.release(first, 2, true);
+        assert_eq!(own_copy_slots(&outer), [1]);
+        // No slot shows it any more: it goes.
+        heap.make_null(0);
+        assert!(own_copies_of(&outer).is_empty());
+        crate::shadow::unregister(0x6f77_6e02, start);
+    }
+
+    #[test]
+    fn a_typed_view_off_the_elements_of_its_copy_reads_an_own_copy_until_an_owner_places_it_on_one() {
         host().expect("D3D12 test device");
         #[repr(align(256))]
         struct Aligned([u8; 1024]);
@@ -4085,20 +4422,158 @@ mod tests {
         crate::shadow::register(3, start, 1024);
         let outer = crate::shadow::find(address, 720).unwrap();
         heap.mirror(0, handle, true).unwrap();
-        assert_eq!(heap.shows(0, &outer.buffer), None);
+        // Not the outer copy (its view would begin past element 21), but a
+        // buffer of the view's own, filled from the outer copy's byte 256.
+        assert_eq!(heap.shows(0, &outer.buffer), Some(false));
+        assert_eq!(own_copies_of(&outer), [(256, 720)]);
         assert!(heap.buffer_owner_current(0, &view));
+        // A copy of the title buffer itself: the view begins on its element 0.
         crate::shadow::register(4, address, 720);
         let inner = crate::shadow::find(address, 720).unwrap();
         assert!(!heap.buffer_owner_current(0, &view));
         heap.mirror(0, handle, true).unwrap();
         assert_eq!(heap.shows(0, &inner.buffer), Some(true));
+        assert!(own_copies_of(&outer).is_empty(), "a slot that shows another resource forgets its own copy");
         crate::shadow::unregister(4, address);
         heap.mirror(0, handle, true).unwrap();
-        assert_eq!(heap.shows(0, &outer.buffer), None);
+        assert_eq!(heap.shows(0, &outer.buffer), Some(false));
+        assert_eq!(own_copies_of(&outer), [(256, 720)]);
         assert!(heap.buffer_owner_current(0, &view));
+        drop(heap);
+        assert!(own_copies_of(&outer).is_empty(), "a heap that goes forgets the own copies of its slots");
         crate::shadow::unregister(3, start);
     }
 
+    #[test]
+    fn an_own_copy_holds_the_elements_of_the_view_inside_the_host_copy() {
+        // 44 elements of 12 bytes, 22,205,600 bytes into a copy of
+        // 182,452,224 (one of the views a run on the RX 7900 XT left null).
+        assert_eq!(own_copy_range(22_205_600, 0, 44, 12, 182_452_224), Some((22_205_600, 528)));
+        // The title's first element counts from its buffer's start.
+        assert_eq!(own_copy_range(260, 2, 10, 12, 1024), Some((284, 120)));
+        // Cut to the elements inside the copy, and none without one.
+        assert_eq!(own_copy_range(1000, 0, 60, 12, 1024), Some((1000, 24)));
+        assert_eq!(own_copy_range(1020, 0, 60, 12, 1024), None);
+        assert_eq!(own_copy_range(2000, 0, 1, 12, 1024), None);
+        assert_eq!(own_copy_range(4, 0, 0, 12, 1024), None);
+        assert_eq!(own_copy_range(4, 0, 1, 0, 1024), None);
+        // Only bytes that begin on a dword of the copy.
+        assert_eq!(own_copy_range(9, 0, 16, 4, 1024), None);
+        assert_eq!(own_copy_range(258, 0, 10, 2, 1024), None);
+        assert_eq!(own_copy_range(256, 1, 10, 2, 1024), None);
+        assert_eq!(own_copy_range(256, 2, 10, 2, 1024), Some((260, 20)));
+        // At most OWN_COPY_MOST bytes: each submission copies them.
+        assert_eq!(own_copy_range(4, 0, 5_461, 12, 1 << 30), Some((4, 65_532)));
+        assert_eq!(own_copy_range(4, 0, 5_462, 12, 1 << 30), None);
+    }
+
+    /// What a shader reads through typed views that cannot begin on an
+    /// element of their host copy is the title's bytes there (it was zeros:
+    /// the views were left null). Two views of one copy: two own copies
+    /// filled from the same source.
+    #[test]
+    fn a_shader_reads_the_title_bytes_of_a_typed_view_off_the_elements_of_its_copy() {
+        use windows::core::s;
+        let Some(host) = host() else {
+            assert!(std::env::var_os("VICTORY_D3D12_WARP").is_none(), "WARP device unavailable");
+            return;
+        };
+        #[repr(align(256))]
+        struct Aligned([u8; 1024]);
+        let data: &'static mut Aligned = Box::leak(Box::new(Aligned([0; 1024])));
+        // Each 8 bytes beyond a whole RGB32 element of the copy (as in the run).
+        const VIEWS: [(usize, usize); 2] = [(260, 40), (812, 16)];
+        let floats = |view: usize, i: usize| (100 * view + i) as f32 + 0.5;
+        for (v, &(at, elements)) in VIEWS.iter().enumerate() {
+            for (i, word) in data.0[at..at + 12 * elements].chunks_exact_mut(4).enumerate() {
+                word.copy_from_slice(&floats(v, i).to_le_bytes());
+            }
+        }
+        let start = data.0.as_ptr() as u64;
+        crate::shadow::register(0x6f77_6e01, start, 1024);
+        let outer = crate::shadow::find(start + 260, 480).unwrap();
+        let heap = HostHeap::new(false, 2).unwrap();
+        let mut records = [0u64; 8];
+        let handle = records.as_mut_ptr() as u64;
+        for (v, &(at, elements)) in VIEWS.iter().enumerate() {
+            let address = start + at as u64;
+            let mut resource = [0; 14];
+            resource[0] = 1;
+            resource[4] = 12 * elements as u32;
+            let mut desc = [0; 16];
+            desc[0] = DXGI_FORMAT_R32G32B32_FLOAT.0 as u32;
+            desc[1] = 1;
+            desc[6] = elements as u32;
+            desc[10] = address as u32;
+            desc[11] = (address >> 32) as u32;
+            super::super::create_placed_srv(std::ptr::null(), &resource, &desc, handle + 32 * v as u64);
+            heap.mirror(v as u32, handle + 32 * v as u64, true).unwrap();
+        }
+        assert_eq!(own_copies_of(&outer), [(260, 480), (812, 192)]);
+        // SAFETY: plain compilation and object creation.
+        let (root, pso) = unsafe {
+            let code = crate::host::compile(
+                r#"
+                Buffer<float3> first : register(t0);
+                Buffer<float3> second : register(t1);
+                RWByteAddressBuffer dst : register(u0);
+                [RootSignature("DescriptorTable(SRV(t0, numDescriptors = 2)), UAV(u0)")] [numthreads(64,1,1)]
+                void main(uint i : SV_DispatchThreadID) {
+                    if (i < 40) dst.Store3(12 * i, asuint(first[i]));
+                    if (i < 16) dst.Store3(480 + 12 * i, asuint(second[i]));
+                }
+                "#,
+                s!("main"),
+                s!("cs_5_1"),
+            )
+            .unwrap();
+            let root: ID3D12RootSignature = host.device.CreateRootSignature(0, &code).unwrap();
+            let pso: ID3D12PipelineState = host
+                .device
+                .CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                    pRootSignature: std::mem::transmute_copy(&root),
+                    CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+                    ..Default::default()
+                })
+                .unwrap();
+            (root, pso)
+        };
+        let bytes = 12 * 56;
+        let output = host.uav_buffer(bytes).unwrap();
+        let readback = host.read_back_buffer(bytes).unwrap();
+        let list = host.new_list().unwrap();
+        // As the heap pass does for the views of the heap.
+        outer.refresh(&list, start, 1024);
+        // SAFETY: an open list, live objects, the ranges inside the buffers.
+        unsafe {
+            list.list.SetDescriptorHeaps(&[Some(heap.heap.clone())]);
+            list.list.SetComputeRootSignature(&root);
+            list.list.SetPipelineState(&pso);
+            list.list.SetComputeRootDescriptorTable(0, heap.gpu_handle(0));
+            list.list.SetComputeRootUnorderedAccessView(1, output.GetGPUVirtualAddress());
+            list.list.Dispatch(1, 1, 1);
+            list.list.ResourceBarrier(&[crate::host::transition(
+                &output,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_COPY_SOURCE,
+            )]);
+            list.list.CopyBufferRegion(&readback, 0, &output, 0, bytes);
+        }
+        list.close();
+        host.execute(&[&list]);
+        // SAFETY: the read-back buffer's whole range, after the submission.
+        let read: Vec<f32> = unsafe {
+            let mut mapped = std::ptr::null_mut();
+            readback.Map(0, Some(&D3D12_RANGE { Begin: 0, End: bytes as usize }), Some(&mut mapped)).unwrap();
+            let read = std::slice::from_raw_parts(mapped.cast::<f32>(), 3 * 56).to_vec();
+            readback.Unmap(0, Some(&D3D12_RANGE::default()));
+            read
+        };
+        let want: Vec<f32> = (0..3 * 40).map(|i| floats(0, i)).chain((0..3 * 16).map(|i| floats(1, i))).collect();
+        assert_eq!(read, want);
+        drop(heap);
+        crate::shadow::unregister(0x6f77_6e01, start);
+    }
     /// A null texture UAV keeps the title's dimension (3D for the world's
     /// wind field), and is 2D when the title names none.
     #[test]

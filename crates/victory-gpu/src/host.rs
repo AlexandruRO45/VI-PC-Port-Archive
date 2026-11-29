@@ -1002,10 +1002,37 @@ fn record_transitions(list: &ID3D12GraphicsCommandList, transitions: &[PreludeTr
 
 struct PlannedPrelude {
     commands: Prelude,
+    /// The copies into own copies of typed views (the first list's only).
+    feeds: Vec<crate::descriptor::host::Feed>,
     to_copy: Vec<PreludeTransition>,
     syncs: Vec<(std::sync::Arc<crate::resource::HostTexture>, std::sync::Arc<crate::resource::Twin>, bool)>,
     uploads: Vec<crate::texture::StagedCopy>,
     barriers: Vec<PreludeTransition>,
+}
+
+/// The copies into the own copies of typed views that cannot begin where
+/// their buffers lie in their host copies (`descriptor::host::own_copy_feeds`),
+/// first in a submission, and both sides back to the common state after:
+/// every buffer is in it when a submission begins (Direct3D returns buffers
+/// to it when one ends), the copies promote them, and the lists after this
+/// one promote them again as they use them, the own copies as views.
+fn record_feeds(list: &ID3D12GraphicsCommandList, feeds: &[crate::descriptor::host::Feed]) {
+    if feeds.is_empty() {
+        return;
+    }
+    let mut barriers = Vec::with_capacity(2 * feeds.len());
+    let mut sources = std::collections::HashSet::new();
+    for feed in feeds {
+        // SAFETY: an open list; live buffers (the first list keeps them),
+        // the range inside both.
+        unsafe { list.CopyBufferRegion(&feed.own, 0, &feed.source, feed.at, feed.bytes) };
+        barriers.push(transition(&feed.own, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON));
+        if !feed.upload && sources.insert(feed.source.as_raw() as usize) {
+            barriers.push(transition(&feed.source, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON));
+        }
+    }
+    // SAFETY: an open list; the states are those the copies promoted to.
+    unsafe { list.ResourceBarrier(&barriers) };
 }
 
 impl PlannedPrelude {
@@ -1016,6 +1043,7 @@ impl PlannedPrelude {
         let recorded = unsafe {
             allocator.Reset().and_then(|()| {
                 list.Reset(&allocator, None)?;
+                record_feeds(&list, &self.feeds);
                 for upload in &self.uploads {
                     upload.activate(&list);
                 }
@@ -5502,6 +5530,11 @@ impl Host {
         let mut replay_preludes = Vec::new();
         let mut seen_preludes = std::collections::HashSet::new();
         let mut sparse_limit = None;
+        // Typed views that cannot begin where their buffers lie in their
+        // host copies read buffers of their own: the first list's prelude
+        // fills them from the copies (`record_feeds`), which this loop's
+        // refreshes and the card's prelude bring up to date before it runs.
+        let mut feeds = crate::descriptor::host::own_copy_feeds();
         for list in runs {
             let mut uploads = list.run_deferred(&mut batch);
             uploads.retain_mut(|upload| {
@@ -5514,7 +5547,7 @@ impl Host {
             firsts.push(lists.len());
             let key = std::ptr::from_ref(*list);
             let replay = seen_preludes.contains(&key);
-            if let Some(plan) = list.plan_prelude(uploads, replay) {
+            if let Some(plan) = list.plan_prelude(uploads, replay, std::mem::take(&mut feeds)) {
                 seen_preludes.insert(key);
                 if replay {
                     replay_preludes.push(plan.commands.clone());
@@ -6400,7 +6433,12 @@ impl HostList {
     /// states become those the list ends with. For depth textures with a
     /// colour twin it first copies the side the list uses as it finds it
     /// from the other, if a list submitted earlier left it behind.
-    fn plan_prelude(&self, uploads: Vec<crate::texture::StagedCopy>, replay: bool) -> Option<PlannedPrelude> {
+    fn plan_prelude(
+        &self,
+        uploads: Vec<crate::texture::StagedCopy>,
+        replay: bool,
+        feeds: Vec<crate::descriptor::host::Feed>,
+    ) -> Option<PlannedPrelude> {
         const COPY_DEST: u32 = 0x400;
         const COPY_SOURCE: u32 = 0x800;
         let states = self.states.lock().unwrap_or_else(|e| e.into_inner());
@@ -6466,8 +6504,13 @@ impl HostList {
             (real != *first)
                 .then(|| PreludeTransition(copy.texture.clone(), real, *first))
         }));
-        if barriers.is_empty() && syncs.is_empty() && uploads.is_empty() {
+        if barriers.is_empty() && syncs.is_empty() && uploads.is_empty() && feeds.is_empty() {
             return None;
+        }
+        // Both sides of each copy live until the list is reset.
+        for feed in &feeds {
+            self.keep(&feed.own);
+            self.keep(&feed.source);
         }
         // A cached prelude can appear only once in a submission. A repeat
         // may have different transitions and uploads after intervening work.
@@ -6476,7 +6519,7 @@ impl HostList {
         } else {
             self.prelude.get_or_init(|| host().and_then(|h| h.make_prelude())).clone()
         }.unwrap_or_else(|| fail(format_args!("no host list for a state prelude")));
-        Some(PlannedPrelude { commands, to_copy, syncs, uploads, barriers })
+        Some(PlannedPrelude { commands, feeds, to_copy, syncs, uploads, barriers })
     }
 
     /// Notes what the command about to be recorded does, as a marker
