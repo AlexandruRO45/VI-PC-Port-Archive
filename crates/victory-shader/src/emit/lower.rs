@@ -327,6 +327,9 @@ struct Lower<'a> {
     /// Loop headers' iteration counters (see [`LOOP_LIMIT`]): the phi by
     /// IR block, and its incoming (value, DXIL block) pairs.
     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
+    /// IR blocks inside a loop: each back edge's header, its latch and the
+    /// blocks that reach the latch without passing the header.
+    in_loop: HashSet<usize>,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
 }
@@ -470,6 +473,38 @@ pub(super) fn needs_every_lane(what: &str) -> bool {
 /// (its "... where not every lane runs" refusals), which it forgets.
 pub(super) fn take_needs() -> Vec<usize> {
     NEEDS.take()
+}
+
+/// Whether `v`, or a value scalar instructions or joins make of it, is read
+/// by a scalar memory instruction (as an address or an offset, say).
+fn feeds_scalar_memory(p: &Program, v: Value) -> bool {
+    let (mut seen, mut work) = (HashSet::new(), vec![v]);
+    while let Some(x) = work.pop() {
+        if !seen.insert(x) {
+            continue;
+        }
+        for block in &p.blocks {
+            work.extend(
+                block
+                    .phis
+                    .iter()
+                    .filter(|f| f.args.contains(&x))
+                    .map(|f| f.value),
+            );
+            for inst in block
+                .insts
+                .iter()
+                .filter(|i| i.reads.iter().any(|&(_, r)| r == x))
+            {
+                match inst.fields {
+                    Fields::Smem { .. } => return true,
+                    Fields::Sop { .. } => work.extend(inst.writes.iter().map(|&(_, w)| w)),
+                    _ => {}
+                }
+            }
+        }
+    }
+    false
 }
 
 fn need(block: usize) {
@@ -1609,6 +1644,7 @@ impl<'a> Lower<'a> {
             section_out: HashSet::new(),
             code_table: None,
             counters: HashMap::new(),
+            in_loop: HashSet::new(),
             abort: None,
         }
     }
@@ -2222,6 +2258,24 @@ impl<'a> Lower<'a> {
                 let blk = self.block[b].expect("reachable");
                 let phi = self.s.m.phi(blk, self.s.t.i32);
                 self.counters.insert(b, (phi, Vec::new()));
+            }
+        }
+        for &h in &order {
+            for &q in &p.blocks[h].preds {
+                if self.block[q].is_none() || self.rpo[h] > self.rpo[q] {
+                    continue;
+                }
+                let (mut seen, mut work) = (HashSet::new(), vec![q]);
+                while let Some(x) = work.pop() {
+                    if !seen.insert(x) {
+                        continue;
+                    }
+                    self.in_loop.insert(x);
+                    if x != h {
+                        let preds = p.blocks[x].preds.iter();
+                        work.extend(preds.filter(|&&y| self.block[y].is_some()));
+                    }
+                }
             }
         }
         self.cur = self.s.entry;
@@ -4432,6 +4486,52 @@ impl<'a> Lower<'a> {
             r = self.s.m.select(c, is, read, r);
         }
         r
+    }
+
+    /// `v_readfirstlane_b32`'s result `first` of `own` in a pixel shader:
+    /// inside a loop, a helper lane takes its own value instead.
+    ///
+    /// On the console, whole-quad mode puts helper lanes in EXEC, so a loop
+    /// over the lanes' values (read the first lane's, run the lanes holding
+    /// it, take them out of EXEC) serves helper lanes too, each in the pass
+    /// that reads its value. The host's wave operations leave helper lanes
+    /// out (DXIL without `WaveOpsIncludeHelperLanes`), and on WARP and an
+    /// RX 7900 XT helpers left such a loop with what they held before it:
+    /// on WARP those whose value no other lane held, on the RX 7900 XT those
+    /// sharing their quad's value too. Their quads then read those values
+    /// after the loop. With its own value a helper
+    /// matches in its first pass and leaves with the value it leaves with
+    /// on the console; what it computes only feeds its quad's derivatives
+    /// and quad reads (it stores nothing).
+    ///
+    /// Outside loops the read stays as it is: the host's first-lane value
+    /// reaches the helpers there, every quad holding one value, as on the
+    /// console. So does a read (`written`, its value) that scalar memory
+    /// reads take an address or offset from, such as a waterfall over a
+    /// table offset that `resource::Waterfall` did not prove: the host loads
+    /// there with one index for all lanes, which a helper's own value would
+    /// make differ between lanes. The narrower rule, a helper's own value
+    /// only once no other lane is left, is not used: on the RX 7900 XT no
+    /// test made inside the loop told a helper so (an any-lane test of the
+    /// other lanes, a first-lane read of the pass count, a bound counted on
+    /// entry), and its helpers still left with what they held before.
+    // shortcut: a helper runs the loop's body in its first pass, not in the
+    // pass of its value; a body whose lanes of a quad read each other in
+    // that pass (a quad read, an implicit derivative) gets nothing from the
+    // helper there. In a loop that is not such a loop (a value read each
+    // pass), helpers take their own value too.
+    fn helper_reads_own(&mut self, own: V, first: V, written: Option<Value>) -> V {
+        if !self.s.pixel || !self.in_loop.contains(&self.cur_ir) {
+            return first;
+        }
+        if written.is_some_and(|w| feeds_scalar_memory(self.x.p, w)) {
+            return first;
+        }
+        let c = self.cur;
+        let helper = self
+            .s
+            .op(c, "isHelperLane.i1", Attr::ReadOnly, self.s.t.i1, 221, &[]);
+        self.s.m.select(c, helper, own, first)
     }
 
     /// `x` in the first lane of this host wave where `guard` holds, and whether it has such a
@@ -7710,6 +7810,8 @@ impl<'a> Lower<'a> {
                 } else {
                     mine
                 };
+                let written = inst.writes.first().map(|&(_, w)| w);
+                let r = self.helper_reads_own(a, r, written);
                 int(self, r)
             }
             _ => {

@@ -243,6 +243,33 @@ fn buffer_cache_invalidations_lower_as_no_ops() {
     assert!(lowers(&[0xE1C8_0000, 0, S_ENDPGM], 0).is_ok(), "buffer_gl1_inv");
 }
 
+/// A first-lane read whose value a scalar load takes as its offset (here
+/// shifted first) is told from one only a compare reads: a pixel loop's
+/// helper keeps the first lane's value for the former.
+#[test]
+fn a_first_lane_read_feeding_a_scalar_load_is_found() {
+    let feeds = |words: &[u32]| {
+        let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let p = ir::build(&code, false, 256).unwrap();
+        let read = p.blocks[0].insts[0].writes[0].1;
+        super::feeds_scalar_memory(&p, read)
+    };
+    let load = [
+        0x7E2A_0506, // v_readfirstlane_b32 s21, v6
+        0x8F16_8215, // s_lshl_b32 s22, s21, 2
+        0xF400_05C0,
+        0x2C00_0000, // s_load_dword s23, s[0:1], s22
+        S_ENDPGM,
+    ];
+    let compare = [
+        0x7E2A_0506, // v_readfirstlane_b32 s21, v6
+        0x7D84_0C15, // v_cmp_eq_u32 vcc_lo, s21, v6
+        S_ENDPGM,
+    ];
+    assert!(feeds(&load));
+    assert!(!feeds(&compare));
+}
+
 #[test]
 fn a_scalar_carry_chain_reaches_the_select() {
     // The high dword of a 64-bit add or subtract, then a select on the
