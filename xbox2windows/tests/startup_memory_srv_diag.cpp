@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 using Word = std::uint64_t;
@@ -85,5 +86,28 @@ int draw_memory_srv_diagnostics(ID3D12Device* desktop, void* guest, void* list)
     x2w_d3d12_census_report(report.data(), report.size());
     std::printf("census report begin\n%scensus report end\n", report.data());
     std::fflush(stdout);
+    if (!control) {
+        const auto has_report_prefix = [&](const char* expected_prefix) {
+            const auto report_length = x2w_d3d12_census_report(report.data(), report.size());
+            const auto prefix_length = std::strlen(expected_prefix);
+            if (report_length < report.size() && report_length >= prefix_length &&
+                std::memcmp(report.data(), expected_prefix, prefix_length) == 0) return true;
+            std::fprintf(stderr, "Expected census prefix: %s\nActual census report (%zu bytes):\n%s",
+                         expected_prefix, report_length, report.data());
+            return false;
+        };
+
+        invoke(guest, 70, ptr(&r8), ptr(&v), 0);
+        if (!has_report_prefix("x2w-d3d12 memory SRV refusals (slot 70): total 10; "
+                               "null_destination 1, unreadable_resource 0, unreadable_view 0,")) return 53;
+
+        invoke(guest, 70, 0, ptr(&v), cpu);
+        if (!has_report_prefix("x2w-d3d12 memory SRV refusals (slot 70): total 11; "
+                               "null_destination 1, unreadable_resource 1, unreadable_view 0,")) return 54;
+
+        invoke(guest, 70, ptr(&r8), 0, cpu);
+        if (!has_report_prefix("x2w-d3d12 memory SRV refusals (slot 70): total 12; "
+                               "null_destination 1, unreadable_resource 1, unreadable_view 1,")) return 55;
+    }
     return 0;
 }

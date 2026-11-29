@@ -5,8 +5,10 @@
 // outputs, `uav <i> bufhalf table <param> <byte> bytes <stride>` for typed half stores, or
 // `uav <i> packed_d16_x table <param> <byte>` for a one-component packed D16 store)
 // named by hardware buffer descriptors or 64-bit root SRV addresses, and textures
-// (`srv <i> tex1d|tex2d|tex2da|tex3d table <param> <byte>` inputs, `uav <i> tex1d/tex2d/tex2da/tex3d float table <param> <byte> channels <n>` outputs) named
-// by the token of a view the title created (device slots 18 and 19). `smp`, `smpl` and `smpc` lines become static samplers. Entry
+// (`srv <i> tex1d|tex2d|tex2da|tex3d|texcubearr table <param> <byte>` inputs, `uav <i> tex1d/tex2d/tex2da/tex3d float table <param> <byte> channels <n>` outputs) named
+// by the token of a view the title created (device slots 18 and 19). An indexed buffer atomic
+// (`uav <i> atomic table <param> <byte>`) is bound only from a slot-19 token view: the view's {stride, count}
+// are bound as root constants at b(u + 1), matching the native compute pipeline. `smp`, `smpl` and `smpc` lines become static samplers. Entry
 // values come from the compute root constants of slots 37 and 39, or from the descriptor a buffer input or output is
 // bound from: its stride and word 3 (`stride`, `descword3`), and word 3, the upper half of word 1 and the record
 // count of an output (`uav_descword3`, `uav_stride`, `uav_numrecords`). Any other manifest line makes the translation
@@ -43,6 +45,7 @@ struct ComputeTranslation {
         bool packed_d16_x = false;
         unsigned scalar_window = 0;
         bool atomic_uint_texture = false;
+        bool atomic = false;  // an indexed atomic UAV: {stride, count} root constants at b(u + 1)
         unsigned channels = 4;
         D3D12_SRV_DIMENSION srv_dimension = D3D12_SRV_DIMENSION_UNKNOWN;
         unsigned half_buffer_bytes = 0;
@@ -150,13 +153,34 @@ std::unordered_map<u64, ComputeTranslation>& compute_translations() { static std
 LONG compute_dispatches_translated, compute_dispatches_refused, compute_dispatches_untranslated, compute_dispatches_unmodelled;
 LONG compute_inputs_gpu_copied, compute_inputs_snapshot, compute_inputs_snapshot_kib;  // inputs by path: this list's GPU copy, a title snapshot
 
+// Whether the adapter runs 32-lane waves: 1 yes, 0 no, -1 the capability query failed.
+int adapter_32_lane_waves()
+{
+    D3D12_FEATURE_DATA_D3D12_OPTIONS1 waves{};
+    if (FAILED(device_of(the_device)->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &waves, sizeof(waves))))
+        return -1;
+    return waves.WaveOps && waves.WaveLaneCountMin <= 32 && waves.WaveLaneCountMax >= 32;
+}
+
+bool adapter_reports_shader_model_below_6_6()
+{
+    D3D12_FEATURE_DATA_SHADER_MODEL model{D3D_SHADER_MODEL_6_6};
+    return SUCCEEDED(device_of(the_device)->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &model, sizeof(model))) &&
+           model.HighestShaderModel < D3D_SHADER_MODEL_6_6;
+}
+
 // The root signature and pipeline of a translation whose entry values and views are filled in. Returns why it is
 // unavailable, or null when it is ready.
 const char* create_compute_pipeline(ComputeTranslation& tr, const void* code, std::size_t bytes)
 {
     // Parameter 0 keeps one constant for a program without entry values: a constants parameter cannot be empty.
+    // One 32-bit-constants parameter per indexed atomic UAV follows the view table, in UAV order.
+    std::vector<UINT> atomic_registers;
+    for (UINT i = 0; i < tr.uavs.size(); ++i)
+        if (tr.uavs[i].atomic) atomic_registers.push_back(i);
     if (FAILED(x2w_startup::create_translated_root(device_of(the_device), static_cast<UINT>(tr.uds.empty() ? 1 : tr.uds.size()),
-            static_cast<UINT>(tr.srvs.size()), tr.samplers, &tr.root, static_cast<UINT>(tr.uavs.size()), false, tr.heap_srvs)))
+            static_cast<UINT>(tr.srvs.size()), tr.samplers, &tr.root, static_cast<UINT>(tr.uavs.size()), false, tr.heap_srvs,
+            static_cast<UINT>(atomic_registers.size()), atomic_registers.data())))
         return "root signature creation failed";
     D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
     desc.pRootSignature = tr.root.Get();
@@ -236,6 +260,8 @@ const char* load_compute_translation(ComputeTranslation& tr)
             if (!std::strcmp(name, "tex2d")) return D3D12_SRV_DIMENSION_TEXTURE2D;
             if (!std::strcmp(name, "tex2da")) return D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
             if (!std::strcmp(name, "tex3d")) return D3D12_SRV_DIMENSION_TEXTURE3D;
+            // The program declares a TextureCubeArray; the title's TEXTURECUBE view is bound as a one-cube array.
+            if (!std::strcmp(name, "texcubearr")) return D3D12_SRV_DIMENSION_TEXTURECUBE;
             return D3D12_SRV_DIMENSION_UNKNOWN;
         };
         if (line.empty() || (std::sscanf(line.c_str(), "group %u %u %u%n", &x, &y, &z, &used) == 3 && whole())) continue;
@@ -268,6 +294,11 @@ const char* load_compute_translation(ComputeTranslation& tr)
             tr.srvs.push_back({c, d, false, true, a, b, x, y});
         else if (std::sscanf(line.c_str(), "uav %u table %d %d%n", &i, &a, &b, &used) == 3 && whole() && i == tr.uavs.size())
             tr.uavs.push_back({a, b});
+        else if (std::sscanf(line.c_str(), "uav %u atomic table %d %d%n", &i, &a, &b, &used) == 3 && whole() &&
+                 i == tr.uavs.size()) {
+            tr.uavs.push_back({a, b});
+            tr.uavs.back().atomic = true;
+        }
         else if (std::sscanf(line.c_str(), "uav %u bufhalf table %d %d bytes %u%n", &i, &a, &b, &x, &used) == 4 &&
                  whole() && i == tr.uavs.size() && x2w::native_half_buffer_format(x) != DXGI_FORMAT_UNKNOWN) {
             tr.uavs.push_back({a, b});
@@ -310,7 +341,7 @@ const char* load_compute_translation(ComputeTranslation& tr)
                   std::sscanf(line.c_str(), "smpc %u %x %x %x %x%n", &i, &x, &y, &z, &w, &used) == 5) && whole() &&
                  i == tr.samplers.statics.size())
             tr.samplers.read_manifest_line(line.c_str());
-        else return line.rfind("srv", 0) == 0 ? "a resource that is not a raw table buffer or a 1D/2D/2D-array/3D texture"
+        else return line.rfind("srv", 0) == 0 ? "a resource that is not a raw table buffer or a 1D/2D/2D-array/3D/cube texture"
                   : line.rfind("uav", 0) == 0 ? "an unsupported compute output view"
                   : line.rfind("udsrc", 0) == 0 ? "an entry value that is not a root constant or a buffer descriptor word"
                   : line.rfind("smp", 0) == 0 ? "a sampler that is not a plain static one" : "an unknown manifest line";
@@ -325,7 +356,17 @@ const char* load_compute_translation(ComputeTranslation& tr)
     }
     x2w_startup::ComPtr<ID3DBlob> code;
     if (!cache_path(path, L"", tr.key, L".cs.cso") || FAILED(D3DReadFileToBlob(path, &code))) return "no compiled program";
-    if (const char* failure = create_compute_pipeline(tr, code->GetBufferPointer(), code->GetBufferSize())) return failure;
+    if (const char* failure = create_compute_pipeline(tr, code->GetBufferPointer(), code->GetBufferSize())) {
+        // The manifest does not declare a wave size. Report the adapter capability alongside the PSO failure.
+        if (!std::strcmp(failure, "pipeline creation failed")) {
+            const int waves = adapter_32_lane_waves();
+            if (waves < 0) return "pipeline creation failed (adapter wave capability query failed)";
+            if (!waves) return "pipeline creation failed (adapter has no 32-lane waves)";
+            if (adapter_reports_shader_model_below_6_6())
+                return "pipeline creation failed (adapter shader model below 6.6)";
+        }
+        return failure;
+    }
     log("x2w-draw compute pipeline %016llx translated: %zu entry values, %zu inputs, %zu outputs", tr.key, tr.uds.size(),
         tr.srvs.size(), tr.uavs.size());
     return nullptr;
@@ -333,9 +374,8 @@ const char* load_compute_translation(ComputeTranslation& tr)
 
 // X2W_NATIVE_SHADERS=<directory of dxcompiler.dll and dxil.dll>: the first Dispatch of a slot 67 request translates
 // it in this process with the C++ compiler (src/gfx1013_compute_native.cpp), before a published <key>.txt is read
-// and with no offline translator running. The dispatch path below binds the result, so a program is accepted only
-// with root constants, raw table buffers and exact-width typed texture outputs. The constant sampler words the
-// compiler resolved become static samplers.
+// and with no offline translator running. The dispatch path below binds root constants and supported table views.
+// The constant sampler words the compiler resolved become static samplers.
 // A refusal is logged and leaves the key to the published translations. draw_lock held. Returns whether tr is ready.
 bool translate_compute_natively(ComputeTranslation& tr)
 {
@@ -391,38 +431,48 @@ bool translate_compute_natively(ComputeTranslation& tr)
         std::sort(program.bindings.begin(), program.bindings.end(),
                   [](const auto& a, const auto& b) { return a.shader_register < b.shader_register; });
         for (const auto& view : program.bindings) {
+            using Kind = x2w::ComputeViewKind;
             const unsigned channels = x2w::exact_texture_uav_channels(view.kind);
-            const bool packed_x = view.kind == x2w::ComputeViewKind::packed_d16_x_uav;
-            const bool half_typed = packed_x || view.kind == x2w::ComputeViewKind::half_buffer_uav;
+            const bool four_channel = view.kind == Kind::texture_uav || view.kind == Kind::half4_texture_uav;
+            const bool texture_output = four_channel || channels;
+            const bool packed_x = view.kind == Kind::packed_d16_x_uav;
+            const bool half_typed = packed_x || view.kind == Kind::half_buffer_uav;
             // A comparison sample reads its 2D texture through the same kind of view as a plain one.
-            const bool texture_input = (view.kind == x2w::ComputeViewKind::texture_srv ||
-                                        view.kind == x2w::ComputeViewKind::comparison_texture_srv) &&
+            const bool texture_input = (view.kind == Kind::texture_srv || view.kind == Kind::comparison_texture_srv) &&
                                        view.image_dimension == 1;
-            const bool volume = view.kind == x2w::ComputeViewKind::texture_uav && view.image_dimension == 2;
-            const bool output = view.kind == x2w::ComputeViewKind::raw_buffer_uav || half_typed || volume || channels;
+            const bool atomic = view.kind == Kind::indexed_atomic_uav;
+            const bool output = texture_output || view.kind == Kind::raw_buffer_uav || half_typed || atomic;
+            auto dimension = D3D12_UAV_DIMENSION_UNKNOWN;
+            if (texture_output) {
+                switch (view.image_dimension) {
+                case 0: if (four_channel) dimension = D3D12_UAV_DIMENSION_TEXTURE1D; break;
+                case 1: dimension = D3D12_UAV_DIMENSION_TEXTURE2D; break;
+                case 2: dimension = D3D12_UAV_DIMENSION_TEXTURE3D; break;
+                case 5: dimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY; break;
+                }
+            }
             auto& slots = output ? tr.uavs : tr.srvs;
-            if ((!output && !texture_input && view.kind != x2w::ComputeViewKind::raw_vector_srv && !x2w::accepts_cbv_window(view.kind)) || view.array_count != 1 ||
+            const bool supported = view.kind == Kind::raw_buffer_uav || half_typed || view.kind == Kind::raw_vector_srv ||
+                                   x2w::accepts_cbv_window(view.kind) || texture_input || atomic ||
+                                   dimension != D3D12_UAV_DIMENSION_UNKNOWN;
+            if (!supported || view.array_count != 1 ||
                 view.root_parameter >= 16 || view.shader_register != slots.size())
                 throw std::runtime_error("view kind " + std::to_string(static_cast<unsigned>(view.kind)) +
                                          " is not bound for a natively translated program");
-            slots.push_back({static_cast<int>(view.root_parameter), static_cast<int>(view.byte_offset), volume || texture_input});
-            if (volume) slots.back().uav_dimension = D3D12_UAV_DIMENSION_TEXTURE3D;
-            // The dispatch path takes an input of any other dimension for a described 1D, 2D-array or 3D view.
-            if (texture_input) slots.back().srv_dimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-            slots.back().half_typed_bytes = half_typed ? view.required_bytes : 0;
-            slots.back().packed_d16_x = packed_x;
-            // An MTBUF byte window needs identity channel order, as on the published route (identity_dst_sel).
-            slots.back().requires_identity_dst_sel = view.requires_identity_dst_sel;
-            if (x2w::accepts_cbv_window(view.kind))
-                slots.back().scalar_window = view.required_bytes;
-            if (channels) {
-                auto& slot = slots.back();
-                slot.texture = true;
+            slots.push_back({static_cast<int>(view.root_parameter), static_cast<int>(view.byte_offset),
+                             texture_input || texture_output});
+            auto& slot = slots.back();
+            slot.uav_dimension = dimension;
+            if (texture_input) slot.srv_dimension = D3D12_SRV_DIMENSION_TEXTURE2D;  // the only input dimension bound here
+            if (channels)
                 slot.channels = channels;
-                slot.uav_dimension = view.image_dimension == 2 ? D3D12_UAV_DIMENSION_TEXTURE3D :
-                                     view.image_dimension == 5 ? D3D12_UAV_DIMENSION_TEXTURE2DARRAY :
-                                                                 D3D12_UAV_DIMENSION_TEXTURE2D;
-            }
+            slot.half_typed_bytes = half_typed ? view.required_bytes : 0;
+            slot.packed_d16_x = packed_x;
+            slot.atomic = atomic;
+            // An MTBUF byte window needs identity channel order, as on the published route (identity_dst_sel).
+            slot.requires_identity_dst_sel = view.requires_identity_dst_sel;
+            if (x2w::accepts_cbv_window(view.kind))
+                slot.scalar_window = view.required_bytes;
         }
         // Static samplers in register order, flagged as the manifest writer names them: smpc, else smpl, else smp.
         // The compiler has already refused sampler words that are not constants (a sampler read from memory).
@@ -433,11 +483,11 @@ bool translate_compute_natively(ComputeTranslation& tr)
         }
         if (tr.uds.size() > 32 || tr.srvs.size() > 32 || tr.uavs.size() > 8)
             throw std::runtime_error("more entry values, inputs or outputs than the dispatch path binds");
-        // A direct module declares wave size 32 (src/dxil_module.h): without it the pipeline cannot be created.
-        D3D12_FEATURE_DATA_D3D12_OPTIONS1 waves{};
-        if (FAILED(device_of(the_device)->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &waves, sizeof(waves))) ||
-            !waves.WaveOps || waves.WaveLaneCountMin > 32 || waves.WaveLaneCountMax < 32)
+        // Direct modules use shader model 6.6 with WaveSize(32).
+        if (adapter_32_lane_waves() != 1)
             throw std::runtime_error("the adapter has no 32-lane waves");
+        if (adapter_reports_shader_model_below_6_6())
+            throw std::runtime_error("the adapter reports shader model below 6.6");
         // Never released: a static destructor would release DXC after its module may have detached.
         static x2w::ShaderDxilCompiler* const compiler =
             new x2w::ShaderDxilCompiler(x2w::ShaderDxilCompiler::runtime_worker(sdk));
@@ -644,6 +694,9 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
         Wrapper* wrapper;
         std::uint32_t words[8];  // a buffer's descriptor words as it was bound from (a content token is 8), and its stride
         UINT stride;
+        // An indexed atomic UAV: the {stride, count} root constants bound at parameter 2 + its UAV index.
+        UINT atomic_stride = 0, atomic_count = 0;
+        bool atomic = false;
     };
     static_assert(sizeof(D3D12_SHADER_RESOURCE_VIEW_DESC) >= ViewRecord::srv_desc_bytes);
     static_assert(sizeof(D3D12_UNORDERED_ACCESS_VIEW_DESC) >= ViewRecord::uav_desc_bytes);
@@ -763,19 +816,35 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
                 else if (!texture || (resource.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE))
                     reason = "an input texture has no desktop texture to sample";
                 else if (slot.srv_dimension != D3D12_SRV_DIMENSION_TEXTURE2D) {
-                    // 1D, 2D array and 3D: only the title's own described view of that dimension, inside its texture.
+                    // 1D, 2D array, 3D and cube: only the title's own described view of that dimension, inside its texture.
                     const bool one = slot.srv_dimension == D3D12_SRV_DIMENSION_TEXTURE1D;
                     const bool array = slot.srv_dimension == D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+                    const bool cube = slot.srv_dimension == D3D12_SRV_DIMENSION_TEXTURECUBE;
                     if (!described)
                         reason = one ? "an input 1D texture has no recorded view description"
                             : array ? "an input 2D array texture has no recorded view description"
+                            : cube ? "an input cube texture has no recorded view description"
                             : "an input 3D texture has no recorded view description";
                     else if (desc.ViewDimension != slot.srv_dimension)
                         reason = one ? "an input texture view is not 1D" : array ? "an input texture view is not 2D array"
-                            : "an input texture view is not 3D";
+                            : cube ? "an input texture view is not cube" : "an input texture view is not 3D";
                     else if (!x2w_startup::address_view_fits(resource, desc))
                         reason = "an input texture view does not fit its texture";
                     else if (x2w_startup::packed_target_format(desc.Format)) reason = "an input texture view has a packed format";
+                    else if (cube) {
+                        // The program declares a TextureCubeArray (manifest `texcubearr`), and a view must match the declared
+                        // dimension: the title's cube becomes a one-cube array of the same mips and format. The fit check
+                        // above ran on the title's view, which only a TEXTURECUBE of exactly six slices passes.
+                        // The two views share a union: the mips are read before the rewrite, and First2DArrayFace takes the
+                        // place of TextureCube.ResourceMinLODClamp, which the fit check already required to be 0.
+                        const UINT most_detailed = desc.TextureCube.MostDetailedMip, levels = desc.TextureCube.MipLevels;
+                        desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
+                        desc.TextureCubeArray.MostDetailedMip = most_detailed;
+                        desc.TextureCubeArray.MipLevels = levels;
+                        desc.TextureCubeArray.First2DArrayFace = 0;
+                        desc.TextureCubeArray.NumCubes = 1;
+                        desc.TextureCubeArray.ResourceMinLODClamp = 0.0f;
+                    }
                 }
                 else if (described ? desc.ViewDimension != D3D12_SRV_DIMENSION_TEXTURE2D
                                    : resource.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || resource.DepthOrArraySize != 1)
@@ -924,6 +993,17 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
                 if (views[input].resource == token.resource) reason = "an output buffer is also an input";
             if (!reason && !retain_with_recording(self, x2w_startup::ComPtr<ID3D12Resource>(token.resource)))
                 reason = "an output token's backing could not be retained with the recording";
+            // An indexed atomic UAV reads its {stride, count} from root constants at b(u + 1). The shared
+            // store-view check derives them from the token's view and rewrites it to the raw R32 view the
+            // atomic operates on; any other shape is refused by that check's name.
+            x2w::IndexedAtomicView atomic_shape{};
+            D3D12_UNORDERED_ACCESS_VIEW_DESC atomic_view{};
+            if (!reason && slot.atomic) {
+                const x2w::ComputeViewBinding binding{x2w::ComputeViewKind::indexed_atomic_uav, 0, 0, 0, 4};
+                atomic_view = token.view;
+                if (!x2w::native_buffer_store_view(binding, atomic_view, token.backing.Width, &atomic_shape))
+                    reason = "an indexed atomic output view has an unsupported stride or range";
+            }
             if (!tr->logged_token_output || (!reason && !tr->logged_bound_token_output)) {
                 tr->logged_token_output = true;
                 if (!reason) tr->logged_bound_token_output = true;
@@ -941,7 +1021,18 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
                 views[i].described = true;
                 views[i].desc.uav = token.view;
             }
+            if (!reason && slot.atomic) {
+                views[i].described = true;
+                views[i].desc.uav = atomic_view;
+                views[i].atomic = true;
+                views[i].atomic_stride = atomic_shape.stride;
+                views[i].atomic_count = atomic_shape.count;
+            }
             continue;
+        }
+        if (slot.atomic) {
+            reason = "an indexed atomic output needs a slot-19 token view";
+            break;
         }
         if (slot.half_typed_bytes) {
             reason = "formatted D16 write needs the original typed buffer view";
@@ -1129,6 +1220,14 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
     list->SetComputeRootSignature(tr->root.Get());
     if (!tr->uds.empty()) list->SetComputeRoot32BitConstants(0, static_cast<UINT>(tr->uds.size()), values, 0);
     if (n) list->SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE{draw_heap->GetGPUDescriptorHandleForHeapStart().ptr + u64{first} * draw_heap_increment});
+    // Indexed atomic UAVs: one {stride, count} pair per atomic output, at parameter 2 + its UAV index,
+    // matching the root signature create_compute_pipeline built.
+    UINT atomic_parameter = 2;
+    for (std::size_t i = inputs; i < count; ++i) {
+        if (!views[i].atomic) continue;
+        const UINT pair[2] = {views[i].atomic_stride, views[i].atomic_count};
+        list->SetComputeRoot32BitConstants(atomic_parameter++, 2, pair, 0);
+    }
     if (dispatch.signature) {
         require_state(self, dispatch.argument, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
         list->ExecuteIndirect(dispatch.signature, 1, dispatch.argument, dispatch.offset, nullptr, 0);

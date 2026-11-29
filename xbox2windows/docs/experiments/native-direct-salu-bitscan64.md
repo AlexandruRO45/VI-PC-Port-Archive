@@ -6,7 +6,8 @@ using 32-bit DXIL `unaryBits.i32` (`31` `Countbits`, `32` `FirstbitLo`, `33` `Fi
 `tools/startup/gfx2hlsl.py`:
 
 - **Destination:** general 32-bit SGPR (`s0..s105`), leaving `s[dst + 1]` untouched.
-- **Source `S0`:** aligned SGPR pair (`s0..s104` even), EXEC (`exec_lo`/`exec_hi`, both words, in wave32 and wave64), inline integer (`-16..64`, sign-extended when negative), or
+- **Source `S0`:** aligned SGPR pair (`s0..s104` even), VCC (`vcc_lo`/`vcc_hi`, both words, in wave32 and wave64),
+  EXEC (`exec_lo`/`exec_hi`, both words, in wave32 and wave64), inline integer (`-16..64`, sign-extended when negative), or
   32-bit literal (sign-extended for `s_flbit_i32_i64`, zero-extended for `_b64`).
 - **Semantics & `SCC`:** `s_bcnt0_i32_b64` and `s_bcnt1_i32_b64` sum 32-bit `Countbits` over both halves and write
   `SCC = (D != 0)`. `s_ff0_i32_b64`, `s_ff1_i32_b64`, `s_flbit_i32_b64` and `s_flbit_i32_i64` preserve `SCC` and return
@@ -23,8 +24,16 @@ Encodings were verified with LLVM 15.0.7 (`clang -cc1as -triple amdgcn -target-c
 
 - **Controls:** compiles all 6 ops and checks `dxc.exe -dumpbin` for `@dx.op.unaryBits.i32` opcodes `31`, `32`, `33`
   with no `i64` shifts; tests `s_ff1_i32_b64 s31, s[22:23]` right below `s[32:35]` to verify `s32` stays intact;
-  checks 6 invalid destination/source refusals (`vcc`/`exec` dst, odd/`vcc`/`exec_hi`/float `S0`; since EXEC became a valid `S0`, the source control uses the odd `exec_hi`); checks 6 mutant
+  checks 6 invalid destination/source refusals (`vcc`/`exec`/`m0` dst, odd/`m0`/`exec_hi`/float `S0`; since EXEC and VCC
+  became valid `S0` values, the source controls use `m0` and the odd `exec_hi`); checks 6 mutant
   references differ.
+- **VCC as `S0`:** `tests/native_salu_bitscan64_vcc_check.py controls|hardware`
+  (`ctest --preset dev --no-tests=error -R '^native_salu_bitscan64_vcc_' -V`). Runs all 6 ops with `S0 = VCC` in wave32
+  and wave64, populating VCC both with explicit `s_mov_b32 vcc_lo`/`vcc_hi` pairs (zero, all-ones, low-half-only,
+  high-half-only, sign-bit, bit 32) and with lane comparisons (`v_cmp_lt_u32` against 16 and `v_cmp_eq_u32` against 0);
+  verifies exact result words and `SCC` (counts update `SCC = (D != 0)`, scans preserve `SCC`), plus `M0`/odd-SGPR/
+  invalid-destination refusals. The `vcc`-source refusals this replaces
+  (`s_bcnt1_i32_b64` in `tests/native_wave64_exec_salu_check.py`, `s_flbit_i32_b64` here) now use `M0`.
 - **EXEC as `S0`:** read back with `s_bcnt1_i32_b64` by `tests/native_wave64_exec_salu_check.py`, including masks that
   span both host halves of a wave64 (`ctest --preset dev --no-tests=error -R '^native_wave64_exec_salu_hardware$' -V`).
   The other five ops accept EXEC through the same source check but are not run with it.

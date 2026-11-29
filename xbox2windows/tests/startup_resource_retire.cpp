@@ -555,6 +555,9 @@ bool in_flight(Context& c, bool on, Res& R, Res& D, Res& Dout, GuestList& L, Gue
     else if (!SUCCEEDED(c.reset_list(L, type))) return false;
     if (!c.stays("in flight", fail)) return false;
     if (!require(invoke(gate.Get(), 10, UINT64{1}), "gate signal") || !c.sync(queue)) return false;
+    // The releases above signalled a release-time fence on every queue, and the drains never wait for the GPU: let all
+    // four pass before settle(), as the other stages do (#3426).
+    if (!c.sync(c.direct) || !c.sync(c.other) || !c.sync(c.gated) || !c.sync(c.copy)) return false;
     if (on) R.freed = D.freed = true;
     if (!c.settle("in flight passed", "resources kept after their submission passed")) return false;
     return c.holds(Dout.guest.Get(), seed_source, "output of the held submission");

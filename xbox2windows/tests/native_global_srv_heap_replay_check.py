@@ -264,6 +264,12 @@ with tempfile.TemporaryDirectory(prefix="x2w_global_srv_") as scratch:
     # The branch word sits at after_wait + 1; its target is next pc + 4 * simm16, here the s_lshl_b32 at word lshl.
     loop_around_load = window(prefix=(0xbf071010, 0xbf850000 | ((lshl - (after_wait + 2)) & 0xFFFF)))
     shapes = {
+        # s_buffer_load_dwordx4 s[20:23], s[2:5], s17
+        "heap_scalar_buffer": (words_list[:heap_load] + [0xf4280501, 0x22000000] + words_list[heap_load + 2:],
+                               "scalar buffer load from the descriptor heap is not translated"),
+        # s_load_dwordx4 s[20:23], s[2:3], 0x0
+        "heap_no_sgpr": (words_list[:heap_load] + [0xf4080501, 0xfa000000] + words_list[heap_load + 2:],
+                         "heap descriptor load needs a GPU-selected index (SGPR offset)"),
         # s_mov_b32 s17, 64 instead of the GPU-derived s_lshl_b32 s17, s16, 5
         "constant_index": (words_list[:lshl] + [0xbe9103c0] + words_list[lshl + 1:],
                            "heap descriptor index is a constant; the captured selection must come from GPU data"),
@@ -454,6 +460,12 @@ with tempfile.TemporaryDirectory(prefix="x2w_global_srv_") as scratch:
         "added_mov_high": (added(hi=0xbe990380), high_word),
         # s_cmp_lg_u32 s16, s16 between the adds: SCC is no longer the carry
         "added_scc_clobbered": (added(between=(0xbf071010,)), high_word),
+        # s_load_dwordx2 through the same carry-proven address.
+        "added_x2": (added(load_words=[0xf404050c, 0xfa000000]),
+                     "heap descriptor address must load one descriptor with s_load_dwordx4"),
+        # s_load_dwordx4 through the added address with s17 as a second offset.
+        "added_second_sgpr": (added(load_words=[0xf408050c, 0x22000000]),
+                              "heap descriptor address with a second offset register"),
         # s_load_dwordx4 s[20:23], s[24:25], 0x20
         "added_immediate": (added(load_words=[0xf408050c, 0xfa000020]),
                             "heap descriptor load with an immediate offset addresses another slot than the captured selection"),
@@ -533,6 +545,9 @@ with tempfile.TemporaryDirectory(prefix="x2w_global_srv_") as scratch:
 
     # Refused shapes and metadata, compile_dxil, no .cso.
     typed_negatives = {
+        # s_bfe_u32 s24, s21, 0xe0010 reads the typed descriptor's stride.
+        "typed_stride_read": (TYPED[:after_wait] + [0x9398ff15, 0x000e0010] + TYPED[after_wait:], typed_views,
+                              "a GPU-selected heap slot stride read is not translated with a view contract"),
         # buffer_load_format_xy v[2:3], v0, s[20:23], 0 idxen
         "typed_xy": (typed_program((0xe0042000, 0x80050200)), typed_views, "typed heap load reads one channel only"),
         "typed_raw_program": (list(words_list), typed_views, TYPED_ONLY),

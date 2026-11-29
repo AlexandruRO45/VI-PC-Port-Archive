@@ -286,7 +286,8 @@ Fill the reusable DXIL cache ahead of a run with the read-only package wrapper. 
   to skip startup preparation, or `XCL_PREPARE_GRAPHICS=0` to skip optional graphics history.
   Under Series S (`lockhart`) the usage manifests and graphics history use `-lockhart` file names.
   `XCL_PREPARE_HISTORY_PRESENT=N` instead prepares at most 500 compute and exact graphics/mesh
-  pipelines used through present `N` in the previous `XCL_PSO_MANIFEST=1` recording. Graphics
+  pipelines used through present `N` in the previous `XCL_PSO_MANIFEST=1` recording; use `tail`
+  to prepare up to 4,096 pipelines first requested after its last present. Graphics
   recipes need a recording made by a build that writes their exact identity; older recordings
   still select compute pipelines. XCL checks the time budget between pipelines
   (`XCL_PREPARE_HISTORY_SECONDS`, 15 by default); one driver call cannot be interrupted.
@@ -362,6 +363,8 @@ Fill the reusable DXIL cache ahead of a run with the read-only package wrapper. 
   after the bounded in-memory blob cache fills. This is off by default on AMD;
   `XCL_PSO_DISK_CACHE=1` forces it on, and `XCL_PSO_DISK_CACHE=0` disables it elsewhere.
   Compute blobs with different ordered static-sampler root signatures use separate entries.
+  Pipelines used by an earlier run are dequeued for preload before never-used speculative
+  pipelines resume building ahead; demanded pipelines still overtake either kind.
 - Direct compute dispatches can split large programs into pipelines built in parallel.
   `XCL_DIRECT_SPLIT_INSTRUCTIONS` sets the target instructions per piece (default 12500,
   zero disables splitting). Loops stay in one piece. A strongly connected component over the

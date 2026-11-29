@@ -270,13 +270,14 @@ def module_name(raw):
     return name if "." in name.replace("/", "\\").rpartition("\\")[2] else name + ".dll"
 
 
-def import_tables(pe, path):
+def import_tables(pe, path, *, typed_symbols=False):
     """Read import descriptors and lookup tables as stored.
 
     pefile skips lookup entries whose names fall outside its function-name character set and
     entries for ordinal 0, drops a descriptor left empty by either, and names ordinal imports
     from a few system DLLs. The inventory keeps every entry exactly as the image requests it,
-    with each module under the file name the loader looks for.
+    with each module under the file name the loader looks for. With typed_symbols,
+    ordinals are integers and names remain strings.
     """
     wide = pe.OPTIONAL_HEADER.Magic == 0x20B
     width, by_ordinal = (8, 1 << 63) if wide else (4, 1 << 31)
@@ -304,7 +305,8 @@ def import_tables(pe, path):
             while value := int.from_bytes(read_rva(pe, entry, width), "little"):
                 entry += width
                 if value & by_ordinal:
-                    symbol = f"#{value & 0xFFFF}"
+                    ordinal = value & 0xFFFF
+                    symbol = ordinal if typed_symbols else f"#{ordinal}"
                 else:
                     target_rva = value - base
                     if wide and (target_rva > 0x7FFFFFFF or target_rva < 0):

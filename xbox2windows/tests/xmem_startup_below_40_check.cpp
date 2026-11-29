@@ -14,7 +14,8 @@
 //
 // The low range is exhausted deterministically: every free region below 2^40 in this process is
 // reserved (VirtualQuery walk + MEM_RESERVE), optionally leaving one 4 MiB window that ends exactly
-// at 2^40. No placement by the OS is assumed for unconstrained allocations.
+// at 2^40 and a few lower ranges too small for the checked blocks. No placement by the OS is assumed
+// for unconstrained allocations.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -27,6 +28,7 @@
 #include <map>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -160,7 +162,8 @@ struct LowRangeBlockers {
     std::vector<void*> blocks;
     bool complete = true;
 
-    LowRangeBlockers(ULONG_PTR hole, SIZE_T hole_bytes)
+    // holes: [start, end) ranges left free, sorted by address.
+    explicit LowRangeBlockers(const std::vector<std::pair<ULONG_PTR, ULONG_PTR>>& holes = {})
     {
         constexpr ULONG_PTR granularity = 64 * kib;
         ULONG_PTR at = 0;
@@ -175,8 +178,12 @@ struct LowRangeBlockers {
             ULONG_PTR start = (region + granularity - 1) & ~(granularity - 1);
             if (start < granularity) start = granularity;
             const ULONG_PTR stop = region_end < limit ? region_end : limit;
-            reserve(start, hole_bytes && hole < stop ? (hole > start ? hole : start) : stop);
-            if (hole_bytes) reserve(hole + hole_bytes > start ? hole + hole_bytes : start, stop);
+            for (const auto& [hole, hole_end] : holes) {
+                if (hole_end <= start || hole >= stop) continue;
+                reserve(start, hole);
+                start = hole_end;
+            }
+            reserve(start, stop);
         }
     }
     void reserve(ULONG_PTR start, ULONG_PTR stop)
@@ -304,7 +311,7 @@ void check_exhausted()
     set_config(true);
     constexpr SIZE_T bytes = 6 * mib;
     {
-        LowRangeBlockers blockers(0, 0);
+        LowRangeBlockers blockers;
         std::printf("exhausted: %zu blocker reservation(s)\n", blockers.blocks.size());
         if (!record(blockers.complete && low_range_exhausted(), "exhausted_setup")) return;
         expect_refused(bytes, "exhausted", "exhausted_null", "exhausted_host_refusal", "exhausted_no_leak");
@@ -326,8 +333,22 @@ void check_exhausted()
     }
 }
 
-// Only [2^40 - 4 MiB, 2^40) is free below 2^40: 4 MiB + 64 KiB does not fit and is refused; 4 MiB
-// lands exactly there and its last byte is 2^40 - 1.
+// count ranges of 4 MiB - 64 KiB directly below end, each followed by 64 KiB that the blockers reserve, so
+// no two of them (nor the last and the window at end) merge. None can hold a 2 MiB-aligned block of 4 MiB
+// or more. A thread the system starts while the window is set up gets its stack from an upward search
+// that begins below 2^40 (#3426: without these ranges it lands at the window's base and the 4 MiB call
+// fails with error 8); these ranges come first.
+std::vector<std::pair<ULONG_PTR, ULONG_PTR>> decoys_below(ULONG_PTR end, unsigned count)
+{
+    constexpr ULONG_PTR granularity = 64 * kib, slot = 4 * mib;
+    std::vector<std::pair<ULONG_PTR, ULONG_PTR>> decoys;
+    for (unsigned k = count; k; --k) decoys.push_back({end - k * slot, end - (k - 1) * slot - granularity});
+    return decoys;
+}
+
+// Below 2^40 only [2^40 - 4 MiB, 2^40) and the decoys (decoys_below) are free, and only the window can hold
+// 4 MiB: 4 MiB + 64 KiB does not fit and is refused; 4 MiB lands exactly in the window and its last byte is
+// 2^40 - 1.
 void check_boundary()
 {
     set_config(true);
@@ -339,7 +360,9 @@ void check_boundary()
                     reinterpret_cast<ULONG_PTR>(info.BaseAddress) + info.RegionSize >= limit,
                 "boundary_window_free"))
         return;
-    LowRangeBlockers blockers(hole, window);
+    auto holes = decoys_below(hole, 8);
+    holes.push_back({hole, limit});
+    LowRangeBlockers blockers(holes);
     std::printf("boundary: %zu blocker reservation(s), window %p-%p\n", blockers.blocks.size(),
                 reinterpret_cast<void*>(hole), reinterpret_cast<void*>(limit - 1));
     if (!record(blockers.complete, "boundary_setup")) return;

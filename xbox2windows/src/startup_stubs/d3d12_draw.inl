@@ -10,6 +10,12 @@
 // upload ring / a private descriptor heap.
 
 #include "startup_stubs/typed_uav_load.h"
+#include "startup_stubs/input_view_token.h"
+
+static_assert(D3D12_SRV_DIMENSION_BUFFER == 1, "input view token facts use 1 for a buffer SRV");
+static_assert(static_cast<unsigned>(Placement::none) == 0, "input view token facts use 0 for no placement");
+static_assert(static_cast<unsigned>(Placement::aliased_buffer) == 1, "input view token facts use 1 for an aliased buffer");
+static_assert(static_cast<unsigned>(Placement::copied_buffer) == 2, "input view token facts use 2 for a copied buffer");
 
 // A pixel-stage image store (#1996 item F, #2742): tools/startup/gfx2hlsl.py writes 'uav N tex2d|tex2da table P O'
 // for the RWTexture2D<float4> or RWTexture2DArray<float4> at u<N>, whose descriptor is at byte O of the title's
@@ -2551,21 +2557,38 @@ IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* wor
     if (why) *why = nullptr;
     if (words[0] == view_token_magic) {
         ViewRecord record{};
-        token_view(words, record);
+        const bool known = token_view(words, record);
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+        const bool described = known && record.slot == 18 && record.desc_bytes >= 40;
+        if (described) std::memcpy(&view, record.desc, 40);
+        Wrapper* const token_owner = described ? as_wrapper(reinterpret_cast<const void*>(record.resource)) : nullptr;
+        const bool token_resource = token_owner && token_owner->own().kind == resource_kind;
+        const ResourceInfo* token_info = token_resource ? resource_info(token_owner) : nullptr;
+        InputViewTokenSource source;
+        source.known = known;
+        source.slot = record.slot;
+        source.desc_bytes = record.desc_bytes;
+        source.view_dimension = described ? static_cast<std::uint32_t>(view.ViewDimension) : 0;
+        source.resource_pointer = record.resource != 0;
+        source.owner_is_wrapper = token_owner != nullptr;
+        source.owner_is_resource = token_resource;
+        source.desktop = token_resource && token_owner->own().real != nullptr;
+        source.placement = token_info ? static_cast<std::uint32_t>(token_info->placement) : 0;
+        const InputViewTokenFacts facts = input_view_token_facts(source);
+        // A byte-window load asks for identity mapping before the token's shape is named. The flag is
+        // off for every other caller, so the token table is unchanged for them.
+        if (described && requires_identity_dst_sel &&
+            view.Shader4ComponentMapping != D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING)
+            return refuse("an MTBUF byte window requires identity component mapping");
+        if (const char* token_reason = input_view_token_refusal(facts)) return refuse(token_reason);
         if (record.slot == 17 && record.desc_bytes >= 12) {
             if (requires_identity_dst_sel) return refuse("an MTBUF byte window requires a buffer SRV");
             UINT size = 0;
             std::memcpy(&address, record.desc, 8);
             std::memcpy(&size, record.desc + 8, 4);
             bytes = size;
-        } else if (record.slot == 18 && record.desc_bytes >= 40) {
-            D3D12_SHADER_RESOURCE_VIEW_DESC view{};
-            std::memcpy(&view, record.desc, 40);
-            if (requires_identity_dst_sel && view.Shader4ComponentMapping != D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING)
-                return refuse("an MTBUF byte window requires identity component mapping");
-            owner = as_wrapper(reinterpret_cast<const void*>(record.resource));
-            if (!owner || owner->own().kind != resource_kind || !owner->own().real ||
-                view.ViewDimension != D3D12_SRV_DIMENSION_BUFFER) return refuse("an input view token is not a buffer view of a desktop resource");
+        } else if (record.slot == 18 && record.desc_bytes >= 40 && view.ViewDimension == D3D12_SRV_DIMENSION_BUFFER) {
+            owner = token_owner;
             const bool raw = view.Buffer.Flags == D3D12_BUFFER_SRV_FLAG_RAW && !view.Buffer.StructureByteStride &&
                 view.Format == DXGI_FORMAT_R32_TYPELESS;
             const bool structured = view.Buffer.Flags == D3D12_BUFFER_SRV_FLAG_NONE && view.Buffer.StructureByteStride &&
@@ -2590,7 +2613,7 @@ IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* wor
                 if (!own_memory) address = base + offset;
             }
         } else {
-            return refuse("an input view token is not a buffer view of a desktop resource");
+            return refuse("an input view token has an unrecognized slot");
         }
     } else {
         if (requires_identity_dst_sel && (words[3] & 0xfffu) != 0xfacu)
@@ -2615,6 +2638,7 @@ IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* wor
         : "an input buffer range exceeds the D3D12 raw SRV limit or is not whole dwords");
     ID3D12Resource* native = nullptr;
     bool upload = false;
+    bool reject_heap = false;
     int input_source = 0;
     Wrapper* device = self->own().list_device;
     if (address) {
@@ -2674,8 +2698,9 @@ IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* wor
         D3D12_HEAP_FLAGS flags{};
         if (FAILED(native->GetHeapProperties(&props, &flags)) ||
             (props.Type != D3D12_HEAP_TYPE_DEFAULT && props.Type != D3D12_HEAP_TYPE_UPLOAD))
-            return refuse("an input buffer view token's resource is not on a default or upload heap");
-        upload = props.Type == D3D12_HEAP_TYPE_UPLOAD;
+            reject_heap = true;  // after the desktop range check: a range past the resource wins
+        else
+            upload = props.Type == D3D12_HEAP_TYPE_UPLOAD;
     }
     if (!native) return refuse("an input buffer descriptor has a null address");
     if (offset % alignment) return refuse(alignment == 4 ? "typed input range is not dword aligned" :
@@ -2688,6 +2713,12 @@ IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* wor
     if (FAILED(native->GetDevice(IID_PPV_ARGS(native_device.GetAddressOf()))) || native_device.Get() != device_of(device))
         return refuse("an input buffer's resource is on another device");
     const auto desc = native->GetDesc();
+    // A view recorded without a desktop descriptor still names this resource. Its byte range is decided
+    // before the heap type, so a range past the end is not reported as the wrong kind of heap.
+    if (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && !(desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) &&
+        (offset > desc.Width || bytes > desc.Width - offset))
+        return refuse("an input range is outside its desktop buffer");
+    if (reject_heap) return refuse("an input buffer view token's resource is not on a default or upload heap");
     if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || (desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) ||
         offset > desc.Width || bytes > desc.Width - offset) return refuse("an input range is outside its desktop buffer");
     trace_compute_output_use(self, OutputUse::shader_gpu_read, "raw-SRV-range-resolved", owner, 0, offset, bytes);

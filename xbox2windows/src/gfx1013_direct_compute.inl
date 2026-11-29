@@ -4224,7 +4224,7 @@ struct DirectCompute {
             if (i.dst > 105)
                 refuse(i.pc, "invalid " + string(n) + " destination");
             const unsigned s0 = i.src[0];
-            const bool s0_pair = (s0 <= 104 && !(s0 & 1)) || s0 == 126;
+            const bool s0_pair = (s0 <= 104 && !(s0 & 1)) || s0 == 106 || s0 == 126;
             const bool s0_int = s0 >= 128 && s0 <= 208;
             if (!(s0_pair || s0_int || s0 == 255))
                 refuse(i.pc, "invalid " + string(n) + " source");

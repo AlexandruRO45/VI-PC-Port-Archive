@@ -164,6 +164,88 @@ fn split_lds_reads_meet_after_writes() {
 }
 
 #[test]
+fn ps_32bit_rt_export_patches_pkrtz_in_both_backends() {
+    use crate::gpu::dxbc::SigElement as S;
+    use crate::gpu::recomp::{translate, Mode, Options, PsInterface};
+    let el = |name: &str, index: u32, sv: u32, ct: u32, reg: u32, mask: u8| S {
+        name: name.into(), index, system_value: sv, component_type: ct, register: reg, mask, rw_mask: mask, stream: 0,
+    };
+    const V: u64 = 256;
+    let code = prog(&[
+        ("V_MOV_B32", "ENC_VOP1", &[("VDST", 2), ("SRC0", 242)], None), // 1.0f
+        ("V_MOV_B32", "ENC_VOP1", &[("VDST", 3), ("SRC0", 128)], None), // 0
+        ("V_MOV_B32", "ENC_VOP1", &[("VDST", 6), ("SRC0", 255)], Some(0x781d_3718)),
+        ("V_CVT_PKRTZ_F16_F32", "ENC_VOP2", &[("VDST", 0), ("SRC0", V + 2), ("VSRC1", 3)], None),
+        ("V_CVT_PKRTZ_F16_F32", "ENC_VOP2", &[("VDST", 1), ("SRC0", V + 3), ("VSRC1", 2)], None),
+        ("EXP", "ENC_EXP", &[("TGT", 0), ("EN", 0xF), ("COMPR", 1), ("VSRC0", 0), ("VSRC1", 1), ("VSRC2", 0), ("VSRC3", 0)], None),
+        ("V_CVT_PKRTZ_F16_F32", "ENC_VOP2", &[("VDST", 6), ("SRC0", V + 6), ("VSRC1", 6)], None),
+        ("EXP", "ENC_EXP", &[("TGT", 1), ("EN", 0x3), ("COMPR", 1), ("DONE", 1), ("VM", 1), ("VSRC0", 6), ("VSRC1", 0), ("VSRC2", 0), ("VSRC3", 0)], None),
+    ]);
+    let psi = PsInterface {
+        inputs: vec![el("SV_Position", 0, 1, 3, 0, 0xF)],
+        outputs: vec![
+            el("SV_Target", 0, 64, 3, 0, 0xF),
+            el("SV_Target", 1, 64, 1, 1, 0x1),
+        ],
+        input_ena: 0x2,
+        attrs: None,
+    };
+
+    let unpatched = translate(&code, &Options { mode: Mode::Pixel(psi.clone()), wave64: false, ..Default::default() }).unwrap();
+    assert!(unpatched.hlsl.contains("xo.t1[0] = (v6 & 0xFFFFu);"), "unpatched HLSL:\n{}", unpatched.hlsl);
+
+    let patched = translate(&code, &Options { mode: Mode::Pixel(psi.clone()), wave64: false, ps_rt32_mask: 1 << 1, ..Default::default() }).unwrap();
+    assert!(patched.hlsl.contains("xo.t0[0] = f16tof32("), "RT0 must remain compressed:\n{}", patched.hlsl);
+    assert!(patched.hlsl.contains("xo.t1[0] = v6;"), "RT1 must export raw 32-bit v6:\n{}", patched.hlsl);
+    assert!(!patched.hlsl.contains("v6 = f16_rtz("), "RT1 pkrtz must be NOPed so v6 keeps its bits:\n{}", patched.hlsl);
+
+    let ko = KernelOptions { wave64: false, split: false, mem_windows: 1, sampler_base: 0 };
+    let k = super::kernel::translate_pixel_rt32(&code, ko, &psi, 1 << 1)
+        .unwrap_or_else(|e| panic!("direct DXIL PS rt32 failed: {}", &e[..e.len().min(800)]));
+    super::validate::validate(&k.dxil).expect("valid direct DXIL for rt32 PS");
+    let dis = super::validate::disassemble(&k.dxil).expect("disassemble direct DXIL");
+    assert!(dis.contains("2015180568"), "direct DXIL must store literal 0x781d3718 (2015180568) to RT1:\n{dis}");
+}
+
+#[test]
+fn ps_32bit_rt_export_declines_patch_when_aliased_pkrtz_dst_is_live_after_exp() {
+    use crate::gpu::dxbc::SigElement as S;
+    use crate::gpu::recomp::{translate, Mode, Options, PsInterface};
+    let el = |name: &str, index: u32, sv: u32, ct: u32, reg: u32, mask: u8| S {
+        name: name.into(), index, system_value: sv, component_type: ct, register: reg, mask, rw_mask: mask, stream: 0,
+    };
+    const V: u64 = 256;
+    // v6 is overwritten in-place by v_cvt_pkrtz_f16_f32 and then read again AFTER the MRT1 export.
+    let code = prog(&[
+        ("V_MOV_B32", "ENC_VOP1", &[("VDST", 6), ("SRC0", 255)], Some(0x781d_3718)),
+        ("V_CVT_PKRTZ_F16_F32", "ENC_VOP2", &[("VDST", 6), ("SRC0", V + 6), ("VSRC1", 6)], None),
+        ("EXP", "ENC_EXP", &[("TGT", 1), ("EN", 0x3), ("COMPR", 1), ("VSRC0", 6), ("VSRC1", 0), ("VSRC2", 0), ("VSRC3", 0)], None),
+        ("V_MOV_B32", "ENC_VOP1", &[("VDST", 7), ("SRC0", V + 6)], None),
+        ("EXP", "ENC_EXP", &[("TGT", 0), ("EN", 0x3), ("COMPR", 1), ("DONE", 1), ("VM", 1), ("VSRC0", 7), ("VSRC1", 0), ("VSRC2", 0), ("VSRC3", 0)], None),
+    ]);
+    let psi = PsInterface {
+        inputs: vec![el("SV_Position", 0, 1, 3, 0, 0xF)],
+        outputs: vec![
+            el("SV_Target", 0, 64, 3, 0, 0xF),
+            el("SV_Target", 1, 64, 1, 1, 0x1),
+        ],
+        input_ena: 0x2,
+        attrs: None,
+    };
+
+    let res = translate(&code, &Options { mode: Mode::Pixel(psi.clone()), wave64: false, ps_rt32_mask: 1 << 1, ..Default::default() }).unwrap();
+    assert!(res.hlsl.contains("f16_rtz(asfloat(v6))"), "pkrtz must be preserved when v6 is live after EXP:\n{}", res.hlsl);
+    assert!(res.hlsl.contains("xo.t1[0] = (v6 & 0xFFFFu);"), "RT1 patch must be declined when aliased pkrtz dst is live:\n{}", res.hlsl);
+
+    let ko = KernelOptions { wave64: false, split: false, mem_windows: 1, sampler_base: 0 };
+    let k = super::kernel::translate_pixel_rt32(&code, ko, &psi, 1 << 1)
+        .unwrap_or_else(|e| panic!("direct DXIL PS rt32 live-alias failed: {}", &e[..e.len().min(800)]));
+    super::validate::validate(&k.dxil).expect("valid direct DXIL when patch is declined");
+    let dis = super::validate::disassemble(&k.dxil).expect("disassemble direct DXIL");
+    assert!(!dis.contains("storeOutput.i32(i32 105, i32 1, i32 0, i8 0, i32 2015180568)"), "direct DXIL must not store raw literal 0x781d3718 to RT1 when patch is declined:\n{dis}");
+}
+
+#[test]
 fn straight_line_and_loop_kernels_validate() {
     let code = prog(&[
         ("S_MOV_B32", "ENC_SOP1", &[("SDST", 0), ("SSRC0", 128)], None),
@@ -1466,5 +1548,23 @@ fn raw_loads_in_root_windows_respect_exec_and_bounds() {
             assert_eq!(r.vgpr[l][24], 0x3000_0000 | l as u32, "{label} lane {l}: buffer_load_dword from window 3");
             assert_eq!(r.vgpr[l][25], 0xF000 | (l as u32 + 1), "{label} lane {l}: buffer_load_format_x unaligned from window 2");
         }
+    }
+}
+
+#[test]
+fn raw_buffer_oob_check_guards_32bit_wraparound() {
+    let ko = KernelOptions { wave64: false, split: false, mem_windows: 2, sampler_base: 0 };
+    // Non-zero OFFSET + OFFEN on a raw buffer load/atomic must emit unsigned wraparound checks
+    // (`icmp uge`) for both `voff + OFFSET` and `off + bytes` (#1893).
+    let code = prog(&[
+        ("BUFFER_LOAD_DWORD", "ENC_MUBUF", &[("VDATA", 3), ("VADDR", 0), ("SRSRC", 0), ("SOFFSET", 128), ("OFFEN", 1), ("OFFSET", 16)], None),
+        // another offset than the load's: with the same one, CSE shares the load's checks
+        ("BUFFER_ATOMIC_ADD", "ENC_MUBUF", &[("VDATA", 4), ("VADDR", 0), ("SRSRC", 0), ("SOFFSET", 128), ("OFFEN", 1), ("OFFSET", 20)], None),
+    ]);
+    let dxil = translate(&code, ko).expect("mubuf + atomic translates");
+    super::validate::validate(&dxil).expect("validates");
+    if let Ok(dis) = super::validate::disassemble(&dxil) {
+        let uge = dis.matches("icmp uge i32").count();
+        assert!(uge >= 4, "expected wraparound icmp uge checks for load and atomic (got {uge}):\n{dis}");
     }
 }

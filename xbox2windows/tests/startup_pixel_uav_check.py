@@ -73,6 +73,16 @@ LINES = (
     ('a.channels-field', 'uav 0 tex2d table 0 0 channels 4', None,
      'uav line refused (unexpected field after the table offset)'),
     ('a.second-view', 'uav 1 tex2d table 0 0', None, 'uav line refused (view index out of order)'),
+    ('a.missing-offset', 'uav 0 tex2d table 0', None,
+     'uav line refused (missing table parameter or offset): uav 0 tex2d table 0; translation not used'),
+    ('a.non-table-source', 'uav 0 tex2d root 0 0', None,
+     'uav line refused (view source is not a table): uav 0 tex2d root 0 0; translation not used'),
+    ('a.legacy-untyped', 'uav 0 table 0 0', None,
+     'uav line refused (legacy untyped buffer view is not bound): uav 0 table 0 0; translation not used'),
+    ('a.missing-kind', 'uav 0', None,
+     'uav line refused (missing view kind): uav 0; translation not used'),
+    ('a.malformed-index', 'uav x tex2d table 0 0', None,
+     'uav line refused (malformed view index): uav x tex2d table 0 0; translation not used'),
 )
 
 

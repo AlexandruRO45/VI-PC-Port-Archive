@@ -13,6 +13,7 @@ from native_scalar_lds_check import scalar, sop1, vmove
 BCNT0_64, BCNT1_64, FF0_64, FF1_64, FLBIT_B64, FLBIT_I64 = 0x0E, 0x10, 0x12, 0x14, 0x16, 0x18
 CSELECT32 = 0x0A
 ZERO, ONE, NEG_ONE, VCC, EXEC, FLOAT_ONE, LITERAL = 128, 129, 193, 106, 126, 242, 255
+M0 = 124
 OLD_PAIR = (0xCAFEBABE, 0xDEADBEEF)
 LITERAL_VALUE = 0x80000001
 MASK32 = (1 << 32) - 1
@@ -181,7 +182,7 @@ def controls(cli, sdk, work, root):
         ([sop1(BCNT1_64, VCC, 22), 0xBF810000], 'invalid s_bcnt1_i32_b64 destination'),
         ([sop1(FF1_64, EXEC, 22), 0xBF810000], 'invalid s_ff1_i32_b64 destination'),
         ([sop1(FF0_64, 24, 23), 0xBF810000], 'invalid s_ff0_i32_b64 source'),
-        ([sop1(FLBIT_B64, 24, VCC), 0xBF810000], 'invalid s_flbit_i32_b64 source'),
+        ([sop1(FLBIT_B64, 24, M0), 0xBF810000], 'invalid s_flbit_i32_b64 source'),
         ([sop1(BCNT0_64, 24, EXEC + 1), 0xBF810000], 'invalid s_bcnt0_i32_b64 source'),
         ([sop1(FLBIT_I64, 24, FLOAT_ONE), 0xBF810000], 'invalid s_flbit_i32_i64 source'),
     )

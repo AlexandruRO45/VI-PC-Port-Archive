@@ -87,9 +87,6 @@ def controls(cli, sdk, work, root):
     for code, threads, diagnostic in (
         (wrexec_program(dst=29), 32, "unsupported wave64 scalar operation"),
         (count_program(src=107), 64, "invalid s_bcnt1_i32_b64 source"),
-        # VCC stays refused as a 64-bit count source.
-        (count_program(), 64, "invalid s_bcnt1_i32_b64 source"),
-        (count_program(), 32, "invalid s_bcnt1_i32_b64 source"),
     ):
         compile_case(cli, sdk, work, request(work, root, threads, code), diagnostic)
     print("64-bit scalar mask DXIL and refusal diagnostics matched")

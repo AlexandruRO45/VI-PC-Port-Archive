@@ -975,6 +975,11 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
                                                            : "tex2da";
                 srv_lines << "srv " << b.shader_register << ' ' << tex << " table " << b.root_parameter << ' '
                           << b.byte_offset << '\n';
+            } else if (b.kind == ComputeViewKind::cube_sample_srv && b.array_count == 1 && b.image_dimension == 3) {
+                // The program declares a TextureCubeArray (resource kind 9); the runtime binds the title's cube view
+                // as a one-cube array. `texcube` keeps its draw meaning (TextureCube).
+                srv_lines << "srv " << b.shader_register << " texcubearr table " << b.root_parameter << ' '
+                          << b.byte_offset << '\n';
             } else {
                 return refuse(view_shape("SRV", b));
             }
@@ -1001,10 +1006,24 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
                 const char *dimension = b.image_dimension == 2 ? "tex3d" : b.image_dimension == 5 ? "tex2da" : "tex2d";
                 uav_lines << "uav " << b.shader_register << ' ' << dimension << " float table " << b.root_parameter
                           << ' ' << b.byte_offset << " channels " << channels << '\n';
+            } else if (b.kind == ComputeViewKind::indexed_atomic_uav && b.array_count == 1 &&
+                       b.required_bytes == 4) {
+                // One indexed atomic UAV: the runtime binds it from a slot-19 token view and fills the
+                // {stride, count} root constants the translated program reads at b(register + 1). Any other
+                // shape stays refused by name below.
+                uav_lines << "uav " << b.shader_register << " atomic table " << b.root_parameter << ' '
+                          << b.byte_offset << '\n';
             } else if ((b.kind == ComputeViewKind::texture_uav || b.kind == ComputeViewKind::half4_texture_uav) &&
-                       (b.image_dimension == 1 || b.image_dimension == 5 ||
-                        (b.kind == ComputeViewKind::texture_uav && b.image_dimension == 2)) && b.array_count == 1) {
-                uav_lines << "uav " << b.shader_register << (b.image_dimension == 5 ? " tex2da" : b.image_dimension == 2 ? " tex3d" : " tex2d")
+                       b.array_count == 1) {
+                const char *tex;
+                switch (b.image_dimension) {
+                case 0: tex = "tex1d"; break;
+                case 1: tex = "tex2d"; break;
+                case 2: tex = "tex3d"; break;
+                case 5: tex = "tex2da"; break;
+                default: return refuse(view_shape("UAV", b));
+                }
+                uav_lines << "uav " << b.shader_register << ' ' << tex
                           << " float table " << b.root_parameter << ' ' << b.byte_offset << " channels 4\n";
             } else {
                 return refuse(view_shape("UAV", b));

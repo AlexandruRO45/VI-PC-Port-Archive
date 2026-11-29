@@ -5,7 +5,7 @@ import subprocess
 import sys
 import tempfile
 
-from native_direct_container_check import compute, words
+from native_direct_container_check import compute, patched_pixel, words
 from native_dpp_mirror_check import vop2
 from native_image_atomic_check import TEXELS, WIDTH, render
 from native_scalar_lds_check import sop1
@@ -66,7 +66,23 @@ def controls(cli, sdk, work):
         assert run.returncode and not output.exists(), (name, run.stdout, run.stderr)
         assert re.search(rf'native compute \+0x[0-9a-f]+: {REFUSAL}$', run.stderr,
                          re.MULTILINE), (name, run.stdout, run.stderr)
-    print('A16 RGBA32 textureStore coordinates and both refusal diagnostics matched')
+
+    # Graphics stages still refuse A16 stores with 32-bit data.
+    code = [0x7E000280,  # v_mov_b32 v0, 0
+            0xBE810380, 0xF40C0200, 0xFA000000, 0xBF8CC07F,
+            vop2(0x25, 8, 255, 0), 1 << 16]
+    for reg, base in enumerate(CHANNEL_BASES, start=14):
+        code += [vop2(0x25, reg, 255, 0), base]
+    code += [0xF0001F00 | (8 << 18) | (1 << 3), 0x40020E08]
+    source = work / 'pixel-store-2d.ps'
+    output = source.with_suffix('.cso')
+    source.write_bytes(patched_pixel(len(code), code, True))
+    run = subprocess.run([cli, sdk, work / 'cache', 'gfx1013-container-ps', source, output],
+                         capture_output=True, text=True, timeout=30)
+    assert run.returncode and not output.exists(), (run.stdout, run.stderr)
+    assert re.search(rf'native compute \+0x[0-9a-f]+: {REFUSAL}$', run.stderr,
+                     re.MULTILINE), (run.stdout, run.stderr)
+    print('A16 RGBA32 textureStore coordinates and the three refusal diagnostics matched')
 
 
 def hardware(cli, sdk, work, renderer, adapter):

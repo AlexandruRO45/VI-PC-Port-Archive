@@ -11,6 +11,7 @@ Commands:
 """
 
 import argparse
+from dataclasses import dataclass
 import json
 import re
 import sys
@@ -34,39 +35,75 @@ def is_data(name):
     return name.startswith(DATA_PREFIXES)
 
 
-def read_def(path):
+@dataclass(frozen=True)
+class DefExport:
+    name: str
+    target: str
+    ordinal: int | None
+    data: bool
+    noname: bool
+    line: int
+
+
+_DEF_EXPORT = re.compile(
+    r"(?P<name>[^\s=;]+)(?:\s*=\s*(?P<target>[^\s=;]+))?"
+    r"(?:\s+@(?P<ordinal>[0-9]+))?"
+    r"(?P<flags>(?:\s+(?:DATA|NONAME|PRIVATE))*)",
+    re.IGNORECASE,
+)
+
+
+def read_def_exports(path):
+    """Read the repository DEF export syntax with explicit ordinal metadata."""
+    exports = []
     names = set()
-    ordinals = {}
-    data = set()
-    for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
-        text = line.strip()
-        if not text or text.startswith(";") or text.upper().startswith("LIBRARY"):
+    ordinals = set()
+    export_section = False
+    for line, raw in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
+        text = raw.partition(";")[0].strip()
+        if not text:
             continue
-        if text.upper() == "EXPORTS":
-            continue
-        fields = text.split("=", 1)[0].split()
-        if not fields:
-            continue
-        name = fields[0]
-        ordinal = None
-        match = re.fullmatch(r"(.+)@(\d+)", name)
-        if match:
-            name, ordinal_text = match.groups()
-            ordinal = int(ordinal_text)
+        if not export_section:
+            if re.fullmatch(r"LIBRARY\s+\S+", text, re.IGNORECASE):
+                continue
+            if text.upper() == "EXPORTS":
+                export_section = True
+                continue
         else:
-            for token in text.split():
-                match = re.fullmatch(r"@(\d+)", token)
-                if match:
-                    ordinal = int(match.group(1))
-                    break
-        if not name or name == "PRIVATE":
-            continue
-        if "DATA" in text.split():
-            data.add(name)
-        names.add(name)
-        if ordinal is not None:
-            ordinals[name] = ordinal
-    return {"names": names, "ordinals": ordinals, "data": data}
+            match = _DEF_EXPORT.fullmatch(text)
+            if match:
+                name, target, ordinal_text, flag_text = match.groups()
+                attached = re.fullmatch(r"(.+)@([0-9]+)", name)
+                if attached:
+                    if ordinal_text is not None:
+                        raise ValueError(f"{path}:{line}: multiple DEF ordinals: {text}")
+                    name, ordinal_text = attached.groups()
+                flags = flag_text.upper().split()
+                ordinal = int(ordinal_text) if ordinal_text else None
+                noname = "NONAME" in flags
+                if (name not in names and name.upper() not in {"DATA", "NONAME", "PRIVATE", "EXPORTS"}
+                        and len(flags) == len(set(flags))
+                        and (not noname or ordinal is not None)
+                        and (ordinal is None or 1 <= ordinal <= 65535 and ordinal not in ordinals)):
+                    exports.append(DefExport(name, target or name, ordinal, "DATA" in flags, noname, line))
+                    names.add(name)
+                    if ordinal is not None:
+                        ordinals.add(ordinal)
+                    continue
+        raise ValueError(f"{path}:{line}: malformed or duplicate DEF entry: {text}")
+    if not exports:
+        raise ValueError(f"{path}: missing or empty EXPORTS section")
+    return exports
+
+
+def read_def(path):
+    # The GDK matrix inventories declarations, including labels for NONAME exports.
+    exports = read_def_exports(path)
+    return {
+        "names": {export.name for export in exports},
+        "ordinals": {export.name: export.ordinal for export in exports if export.ordinal is not None},
+        "data": {export.name for export in exports if export.data},
+    }
 
 
 def normalize_module(name):

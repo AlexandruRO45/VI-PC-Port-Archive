@@ -8,6 +8,7 @@ from collections.abc import MutableMapping
 
 POLICY_VERSION = 2
 ROUTE_KIND = "candidate"
+# Runtime loader resolution remains unchecked even when a caller adds static evidence.
 RESOLUTION = "not_checked"
 ROUTES = ("hle", "windows", "stub", "unsupported")
 

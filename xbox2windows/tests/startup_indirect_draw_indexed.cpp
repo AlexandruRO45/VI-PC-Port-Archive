@@ -2298,6 +2298,80 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
     std::printf("native fixed mesh profile lookups %ld, opens %ld (2 profiles, 2000 other cache files)\n", lookups, opens);
     if (lookups != 66 || opens != 2)
         return 1;
+    // Reuse the indexed profile filename with the original descriptor after checking lookup counts.
+    fields[15] = 0;
+    const auto profile_path = cache / name;
+    std::vector<char> original_profile(std::filesystem::file_size(profile_path));
+    {
+        std::ifstream file(profile_path, std::ios::binary);
+        if (!file.read(original_profile.data(), original_profile.size()))
+            return 1;
+    }
+    const auto log_file = std::filesystem::path(log_path);
+    const auto write_profile = [&](const char* data, size_t size) {
+        std::ofstream file(profile_path, std::ios::binary | std::ios::trunc);
+        file.write(data, size);
+        file.close();
+        return static_cast<bool>(file);
+    };
+    const auto check_profile_refusal = [&](const char* data, size_t size, const char* reason) {
+        const auto log_offset = std::filesystem::file_size(log_file);
+        if (!write_profile(data, size)) {
+            write_profile(original_profile.data(), original_profile.size());
+            std::fprintf(stderr, "could not write malformed fixed mesh profile\n");
+            return false;
+        }
+        create();
+        if (!write_profile(original_profile.data(), original_profile.size())) {
+            std::fprintf(stderr, "could not restore original fixed mesh profile\n");
+            return false;
+        }
+
+        char expected[160];
+        std::snprintf(expected, sizeof(expected),
+                      "x2w-render native slot57 mesh %016llx refused: %s", key, reason);
+        std::ifstream log(log_file, std::ios::binary);
+        log.seekg(static_cast<std::streamoff>(log_offset));
+        std::string line;
+        while (std::getline(log, line)) {
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            if (line == expected)
+                return true;
+        }
+        std::fprintf(stderr, "malformed fixed mesh profile: missing appended log line '%s'\n", expected);
+        return false;
+    };
+    if (!check_profile_refusal(original_profile.data(), sizeof(profile) - 1, "invalid profile header"))
+        return 1;
+    const bool constants_only = constants && !buffers;
+    if (constants_only &&
+        !check_profile_refusal(original_profile.data(), sizeof(profile), "truncated fixed pixel entry"))
+        return 1;
+    {
+        auto unknown_version = original_profile;
+        std::memcpy(unknown_version.data(), "X2WM579", 8);
+        if (!check_profile_refusal(unknown_version.data(), unknown_version.size(), "unknown fixed profile version"))
+            return 1;
+    }
+    if (constants_only) {
+        auto empty_mapping = original_profile;
+        const size_t mapping_offset = sizeof(profile) + sizeof(x2w_startup::Mesh57PixelEntry);
+        x2w_startup::Mesh57ConstantEntry mapping;
+        std::memcpy(&mapping, empty_mapping.data() + mapping_offset, sizeof(mapping));
+        mapping.count = 0;
+        std::memcpy(empty_mapping.data() + mapping_offset, &mapping, sizeof(mapping));
+        if (!check_profile_refusal(empty_mapping.data(), empty_mapping.size(),
+                                   "invalid MS constant mapping or guest root is not deferred"))
+            return 1;
+    }
+    if (constants_only) {
+        auto unmapped_version = original_profile;
+        std::memcpy(unmapped_version.data(), "X2WM572", 8);
+        if (!check_profile_refusal(unmapped_version.data(), unmapped_version.size(),
+                                   "fixed mesh profile lacks guest root mapping"))
+            return 1;
+    }
     const auto expect_profile_refusal = [&](const char* reason) {
         char expected[160];
         std::snprintf(expected, sizeof(expected),
@@ -2311,9 +2385,6 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
         std::fprintf(stderr, "malformed fixed mesh profile: missing log line '%s'\n", expected);
         return false;
     };
-    // Reuse the indexed profile filename with the original descriptor after checking lookup counts.
-    fields[15] = 0;
-    const auto profile_path = cache / name;
     auto wrong_length = profile;
     ++wrong_length.lengths[0];
     {

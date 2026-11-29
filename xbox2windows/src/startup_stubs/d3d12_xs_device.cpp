@@ -6601,6 +6601,20 @@ struct ViewStoreProbe {
     unsigned long long records, materialized, ids, records_capacity, materialized_capacity;
     unsigned shadow, view_refs, retire_when_idle;
 };
+// Fixture only (dispatch-input-token-past). Records a buffer shader-resource view without calling
+// CreateShaderResourceView. Slot 18 still forwards every shader-resource view to the desktop,
+// including one whose range runs past the resource; that desktop call can remove the device.
+extern "C" __declspec(dllexport) BOOL x2w_d3d12_record_uncreated_buffer_srv(void* resource, const void* desc,
+                                                                           UINT desc_bytes, UINT64 title_cpu)
+{
+    if (!resource || !desc || desc_bytes < ViewRecord::srv_desc_bytes || !title_cpu) return FALSE;
+    if (!x2w_local::readable(desc, ViewRecord::srv_desc_bytes)) return FALSE;
+    const u64 desktop = desktop_cpu_handle(title_cpu);
+    if (!desktop || desktop == title_cpu) return FALSE;
+    note_view(18, reinterpret_cast<u64>(resource), 0, desc, ViewRecord::srv_desc_bytes, title_cpu, desktop, false);
+    return TRUE;
+}
+
 extern "C" __declspec(dllexport) void x2w_d3d12_view_probe(unsigned long long title_handle, void* resource, ViewStoreProbe* out)
 {
     *out = {};

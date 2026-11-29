@@ -67,7 +67,28 @@ int main() {
              p.bindings[0].kind = K::texture_srv;
              p.bindings[0].array_count = 4;
          }},
+        {"SRV kind cube_comparison_srv cube", [](auto &p) {
+             p.bindings[0].kind = K::cube_comparison_srv;
+             p.bindings[0].image_dimension = 3;
+         }},
+        {"SRV kind cube_sample_srv cube array", [](auto &p) {
+             p.bindings[0].kind = K::cube_sample_srv;
+             p.bindings[0].image_dimension = 3;
+             p.bindings[0].array_count = 2;
+         }},
+        {"SRV kind cube_sample_srv 2d", [](auto &p) {
+             p.bindings[0].kind = K::cube_sample_srv;
+             p.bindings[0].image_dimension = 1;
+         }},
         {"UAV kind typed_buffer_uav", [](auto &p) { p.bindings[1].kind = K::typed_buffer_uav; }},
+        {"UAV kind indexed_atomic_uav array", [](auto &p) {
+             p.bindings[1].kind = K::indexed_atomic_uav;
+             p.bindings[1].array_count = 2;
+         }},
+        {"UAV kind indexed_atomic_uav", [](auto &p) {
+             p.bindings[1].kind = K::indexed_atomic_uav;
+             p.bindings[1].required_bytes = 8;
+         }},
         {"UAV kind packed_d16_x_uav", [](auto &p) {
              p.bindings[1].kind = K::packed_d16_x_uav;
              p.bindings[1].required_bytes = 4;
@@ -97,26 +118,52 @@ int main() {
                     ok ? "" : manifest ? "a manifest" : reason.c_str());
         failures += !ok;
     }
-    // A texture SRV is published under the name of its dimension: the line the runtime's reader takes.
+    // Texture bindings are published under the dimension names the runtime's reader takes. A cube sample names
+    // `texcubearr`: the program declares a TextureCubeArray (`texcube` stays the draw route's TextureCube).
     const struct {
+        unsigned binding;
+        K kind;
         unsigned image_dimension;
         const char *line;
     } published[] = {
-        {0, "srv 0 tex1d table 1 64\n"},
-        {1, "srv 0 tex2d table 1 64\n"},
-        {2, "srv 0 tex3d table 1 64\n"},
-        {5, "srv 0 tex2da table 1 64\n"},
+        {0, K::texture_srv, 0, "srv 0 tex1d table 1 64\n"},
+        {0, K::texture_srv, 1, "srv 0 tex2d table 1 64\n"},
+        {0, K::texture_srv, 2, "srv 0 tex3d table 1 64\n"},
+        {0, K::texture_srv, 5, "srv 0 tex2da table 1 64\n"},
+        {0, K::cube_sample_srv, 3, "srv 0 texcubearr table 1 64\n"},
+        {1, K::texture_uav, 0, "uav 0 tex1d float table 1 32 channels 4\n"},
+        {1, K::texture_uav, 1, "uav 0 tex2d float table 1 32 channels 4\n"},
+        {1, K::texture_uav, 2, "uav 0 tex3d float table 1 32 channels 4\n"},
+        {1, K::texture_uav, 5, "uav 0 tex2da float table 1 32 channels 4\n"},
     };
     for (const auto &c : published) {
         auto program = base();
-        program.bindings[0].kind = K::texture_srv;
-        program.bindings[0].image_dimension = c.image_dimension;
+        auto &binding = program.bindings[c.binding];
+        binding.kind = c.kind;
+        binding.image_dimension = c.image_dimension;
+        reason = "unset";
+        const auto manifest = format_compute_runtime_manifest(program, &reason);
+        const char *buffer_line = c.binding == 0 ? "srv 0 buf table 1 64\n" : "uav 0 table 1 32\n";
+        std::string wanted = expected;
+        wanted.replace(wanted.find(buffer_line), std::strlen(buffer_line), c.line);
+        const bool ok = manifest && *manifest == wanted && reason == "unset";
+        std::printf("%s publishes %s", ok ? "ok  " : "FAIL", c.line);
+        if (!ok)
+            std::printf(" | got: %s\n", manifest ? manifest->c_str() : reason.c_str());
+        failures += !ok;
+    }
+    // An indexed atomic UAV is published only as a single 4-byte view.
+    {
+        auto program = base();
+        program.bindings[1].kind = K::indexed_atomic_uav;
+        program.bindings[1].required_bytes = 4;
         reason = "unset";
         const auto manifest = format_compute_runtime_manifest(program, &reason);
         std::string wanted = expected;
-        wanted.replace(wanted.find("srv 0 buf table 1 64\n"), std::strlen("srv 0 buf table 1 64\n"), c.line);
+        wanted.replace(wanted.find("uav 0 table 1 32\n"), std::strlen("uav 0 table 1 32\n"),
+                       "uav 0 atomic table 1 32\n");
         const bool ok = manifest && *manifest == wanted && reason == "unset";
-        std::printf("%s publishes %s", ok ? "ok  " : "FAIL", c.line);
+        std::printf("%s publishes uav 0 atomic table 1 32\n", ok ? "ok  " : "FAIL");
         if (!ok)
             std::printf(" | got: %s\n", manifest ? manifest->c_str() : reason.c_str());
         failures += !ok;
@@ -136,6 +183,6 @@ int main() {
             std::printf(" | got: %s\n", manifest ? manifest->c_str() : reason.c_str());
         failures += !ok;
     }
-    std::printf("%d of %zu manifest reasons wrong\n", failures, std::size(cases) + std::size(published) + 2);
+    std::printf("%d of %zu manifest reasons wrong\n", failures, std::size(cases) + std::size(published) + 3);
     return failures ? 1 : 0;
 }

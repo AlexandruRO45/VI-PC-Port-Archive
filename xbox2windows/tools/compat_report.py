@@ -18,14 +18,17 @@ import pefile
 
 from import_routing import POLICY_VERSION, RESOLUTION, ROUTES, ROUTE_KIND, annotate
 from pe_inventory import import_tables
+from standin_exports import STATUSES, export_coverage, load_catalogs
 
 
 SCHEMA = "xbox2windows.report/1"
-TOOL_VERSION = 1
+TOOL_VERSION = 2
+EXPORT_COVERAGE_VERSION = 1
 AMD64 = 0x8664
 SCOPE = (
-    "Candidate module routes from PE import module names. "
-    "The report does not resolve exports or prove a provider, and does not load or execute the image."
+    "Candidate module routes and static source coverage for the repository stand-in profile. "
+    "Runtime loader resolution, provider selection, ABI compatibility and call success are unchecked. "
+    "The image is read as PE directory data without loading or execution."
 )
 
 KIND_ORDER = {"normal": 0, "delay": 1}
@@ -93,35 +96,42 @@ def build_report(image_bytes, image_name):
             raise ValueError(
                 f"unsupported machine {name} ({hex(machine)}); "
                 "expected IMAGE_FILE_MACHINE_AMD64")
-        imports = import_tables(pe, image_name)
+        imports = import_tables(pe, image_name, typed_symbols=True)
         features = image_features(pe, machine)
 
+    catalogs = load_catalogs(module for _, module, _ in imports)
     rows = []
     for kind, module, symbol in imports:
-        rows.append(annotate({
+        row = annotate({
             "image": image_name,
             "kind": kind,
             "module": module,
-            "symbol": symbol,
-        }))
+            "symbol": f"#{symbol}" if isinstance(symbol, int) else symbol,
+        })
+        row.update(export_coverage(catalogs, module, symbol))
+        rows.append(row)
     rows.sort(key=_row_key)
     unknown = [dict(row) for row in rows if row["route"] == "unsupported"]
 
     route_counts = {route: 0 for route in ROUTES}
+    export_status_counts = dict.fromkeys(STATUSES, 0)
     for row in rows:
         route_counts[row["route"]] += 1
+        export_status_counts[row["export_status"]] += 1
 
     summary = {
         "images": 1,
         "imports": len(rows),
         "normal": sum(row["kind"] == "normal" for row in rows),
         "delay": sum(row["kind"] == "delay" for row in rows),
-        "by_ordinal": sum(row["symbol"].startswith("#") and row["symbol"][1:].isdigit() for row in rows),
+        "by_ordinal": sum(isinstance(symbol, int) for _, _, symbol in imports),
         "routes": route_counts,
         "route_kind": ROUTE_KIND,
         "resolution": RESOLUTION,
         "stub_rows": sum(row["stub"] for row in rows),
-        "stub_providers": 0,
+        "stub_providers": len({row["standin_module"] for row in rows if row["export_status"] == "trap"}),
+        "export_status_counts": export_status_counts,
+        "imports_resolved_and_implemented": export_status_counts["implemented"],
         "unknown": len(unknown),
     }
 
@@ -137,6 +147,7 @@ def build_report(image_bytes, image_name):
             "import_routing": {
                 "scope": SCOPE,
                 "policy_version": POLICY_VERSION,
+                "export_coverage_version": EXPORT_COVERAGE_VERSION,
                 "summary": summary,
                 "features": {image_name: features},
                 "imports": rows,
@@ -166,7 +177,8 @@ def markdown_report(report):
         "",
         "The image is read as PE directory data. It is not loaded or executed.",
         "",
-        "Resolution: not checked. Route labels are candidate module routes and do not prove that an import resolves. Stub providers: 0.",
+        "Resolution: not checked.",
+        routing["scope"],
         "",
         "## Summary",
         "",
@@ -182,6 +194,11 @@ def markdown_report(report):
         f"| Stub rows | {routing['summary']['stub_rows']} |",
         f"| Stub providers | {routing['summary']['stub_providers']} |",
     ]
+    for status in STATUSES:
+        lines.append(f"| Export {status} | {routing['summary']['export_status_counts'][status]} |")
+    lines.append(
+        f"| Imports resolved and implemented (static) | {routing['summary']['imports_resolved_and_implemented']} |"
+    )
     for route in ROUTES:
         lines.append(f"| Route {route} | {routing['summary']['routes'][route]} |")
     lines.extend([
@@ -210,12 +227,12 @@ def markdown_report(report):
     ])
     if routing["imports"]:
         lines.extend([
-            "| Image | Kind | Module | Symbol | Route | Resolution | Stub | Reason |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- |",
+            "| Image | Kind | Module | Symbol | Route | Resolution | Stub | Reason | Export status |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
         ])
         for row in routing["imports"]:
             lines.append(
-                "| {} | {} | {} | {} | {} | {} | {} | {} |".format(
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} |".format(
                     _md_cell(row["image"]),
                     _md_cell(row["kind"]),
                     _md_cell(row["module"]),
@@ -224,6 +241,7 @@ def markdown_report(report):
                     _md_cell(row["resolution"]),
                     "yes" if row["stub"] else "no",
                     _md_cell(row["reason"]),
+                    row["export_status"],
                 )
             )
     else:
@@ -235,18 +253,19 @@ def markdown_report(report):
     ])
     if routing["unknown"]:
         lines.extend([
-            "| Image | Kind | Module | Symbol | Resolution | Reason |",
-            "| --- | --- | --- | --- | --- | --- |",
+            "| Image | Kind | Module | Symbol | Resolution | Reason | Export status |",
+            "| --- | --- | --- | --- | --- | --- | --- |",
         ])
         for row in routing["unknown"]:
             lines.append(
-                "| {} | {} | {} | {} | {} | {} |".format(
+                "| {} | {} | {} | {} | {} | {} | {} |".format(
                     _md_cell(row["image"]),
                     _md_cell(row["kind"]),
                     _md_cell(row["module"]),
                     _md_cell(row["symbol"]),
                     _md_cell(row["resolution"]),
                     _md_cell(row["reason"]),
+                    row["export_status"],
                 )
             )
     else:

@@ -14,13 +14,15 @@ cache and no offline translator, and compares all 320 output words with a CPU re
 3. The entry values and views fill the same `ComputeTranslation` a published `<key>.txt` fills. The existing
    dispatch path then resolves the table descriptors, sets the resource states and records the Dispatch.
 
-Accepted: root constants, a raw table buffer loaded per lane and a raw table buffer stored to. These are the
-bindings the fixture runs; a later step samples a 2D texture through constant samplers
-([note](startup-compute-native-samplers.md)). Refused: every other view kind (a scalar buffer load included),
-a sampler read from memory, more than
-32 entry values or inputs or 8 outputs, an adapter without 32-lane waves, and whatever the frontend refuses. The
-stand-in logs the first 16 refusals of a process with their reason. A refused key is left to a published
-translation. The in-process translation is tried once per key and before a published `<key>.txt`.
+Accepted bindings include root constants, scalar and per-lane raw table buffer inputs, raw buffer outputs,
+supported half-buffer outputs, 2D texture inputs, four-channel float and packed half4 texture outputs
+(1D, 2D, 2D-array and 3D), and exact-width float texture outputs (2D, 2D-array and 3D).
+The native route samples 2D textures through constant samplers, including comparison samplers
+([note](startup-compute-native-samplers.md)). The stand-in refuses samplers read from memory, indexed views,
+other unsupported view shapes, more than 32 entry values or inputs or 8 outputs, and adapters that lack wave32
+or report a shader model below 6.6. It logs the first 16 refusals of a process
+with their reason. A refused key is left to a published translation. The in-process translation is tried
+once per key and before a published `<key>.txt`.
 
 `NativeRecording` and `NativeDispatchStates` are not used. The dispatch path already allocates the descriptors
 and tracks the states of these buffers.
@@ -46,7 +48,7 @@ decoder, and the consumer's `dispatch-records32` mode writes the table with the 
 5. Order: the first program runs again with its published translation in the cache. The log still names the
    native translation, and all 320 words match.
 
-Without 32-lane waves, step 1 instead checks that the native translation is refused by that name with every word
+Without wave32 or shader model 6.6, step 1 instead checks the named capability refusal with every word
 untouched. Step 2 is left out, steps 3 and 4 run, step 5 runs the first program through its published
 translation, and the check exits 77.
 
@@ -82,13 +84,33 @@ ctest --preset dev --no-tests=error -V -R '^(startup_compute_dispatch(_.*)?|star
 ## Limits
 
 - Compute only. Graphics pipelines are not translated in-process.
-- A scalar buffer load, a sampler read from memory and the typed, half and indexed views are refused. This is the
-  in-process route. The published-manifest route (`<key>.txt` from `compile_dxil --requests`) binds a
+- The published-manifest route (`<key>.txt` from `compile_dxil --requests`) also binds a
   title's 1D, 2D, 2D-array and 3D texture SRV (`srv N tex1d|tex2d|tex2da|tex3d table R B`). For 1D, 2D-array
   and 3D the title's view must be described, have the manifest's dimension and fit its texture, otherwise the
   Dispatch is refused (on a dimension mismatch the draw path binds a null view instead). "Fits" is
   `address_view_fits`: the view format is the storage format or a member of its typeless family, the mip and
-  slice range lie inside the texture, and ResourceMinLODClamp is 0. Cube texture SRVs are not published.
+  slice range lie inside the texture, and ResourceMinLODClamp is 0.
+- A cube sample or gather (`image_sample*` or `image_gather4*` with the cube dimension) is published as
+  `srv N texcubearr table R B`, because the translator declares a TextureCubeArray (DXIL resource kind 9; the layer is `face >> 3`). The title's view must be a
+  described TEXTURECUBE of a six-slice 2D texture: a view of another dimension (a TEXTURECUBEARRAY or TEXTURE2DARRAY
+  view included) is refused as "an input texture view is not cube", a missing description as "an input cube texture
+  has no recorded view description", and a view that does not fit as for the other dimensions. The Dispatch then
+  creates the view as a TEXTURECUBEARRAY of one cube (First2DArrayFace 0, NumCubes 1, the title's mips and format).
+  A face id of 8 or more addresses layer `face >> 3` of that one-cube view, which is not tested here; cube arrays
+  in the program, cube comparison samples and descriptor arrays stay refused by name at publication. `image_load`
+  on a cube does not reach publication: the translator refuses it first (`unsupported cube or multisample
+  operation`), and a dimension-3 `texture_srv` comes only from the size query. `gfx2hlsl.py` still refuses a cube
+  in a compute program.
+  This binding is read only on the published route. With the launchers' default `X2W_NATIVE_SHADERS_ONLY=1`
+  (no `-Translate`), `load_compute_translation` returns before it reads `<key>.txt`, and the in-process route
+  refuses `cube_sample_srv` ("view kind ... is not bound for a natively translated program"). The cube binding
+  therefore applies only with `-Translate` or `X2W_NATIVE_SHADERS_ONLY=0`.
+  The fixture is `startup_compute_dispatch_cube_check.py`: 24 texels (6 faces of 2x2) sampled at face coordinates
+  (+-0.5, +-0.5) against a D3D face mapping written in the test. On hardware the translator's DXIL runs; WARP cannot
+  create its `[WaveSize(32)]` shader, so on WARP the test substitutes an HLSL equivalent for the compiled shader and
+  covers the manifest and the reader only. Gather on a cube is published the same way but not run by the fixture.
+  The TEXTURECUBEARRAY rewrite follows the declared resource kind; with it removed, WARP and hardware gave the same
+  words and no debug-layer message, so no run here tells the two apart.
 - One descriptor shape was dispatched: stride 4 and 320 records, for the input and for the output.
 - An indirect Dispatch of a natively translated program was not run.
 - A captured request starts with a 36-byte prefix of `v_nop` words before `s_inst_prefetch`. The route passes

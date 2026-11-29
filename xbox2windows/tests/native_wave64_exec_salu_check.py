@@ -100,7 +100,7 @@ def main(cli, replay, sdk):
             positives.append((wave_size, threads, op, marker))
 
         for instruction, error in (
-            (sop1(BCNT1_B64, 24, VCC), COUNT_ERROR),
+            (sop1(BCNT1_B64, 24, M0), COUNT_ERROR),
             (scalar(BFM_B64, M0, ZERO + 16, ZERO), BFM_ERROR),
             (scalar(BFM_B64, 23, ZERO + 16, ZERO), BFM_ERROR),
             (sop1(BCNT1_B64, 24, 23), COUNT_ERROR),

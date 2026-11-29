@@ -120,6 +120,58 @@ int main()
     const PsoRecipeParseResult corrupted = parse_pso_recipe_file(replace_state_key(text));
     expect(corrupted.recipes.empty() && corrupted.rejected == 1, "corrupt state key is rejected");
 
+    {
+        std::string malformed = text;
+        const std::size_t begin = malformed.find("\nstate ") + 1;
+        const std::size_t end = malformed.find('\n', begin);
+        malformed.replace(begin, end - begin, "state invalid");
+        const PsoRecipeParseResult refusal = parse_pso_recipe_file(malformed);
+        expect(refusal.recipes.empty() && refusal.rejected == 1 && refusal.error == "malformed state line",
+               "State");
+    }
+
+    {
+        std::string malformed = text;
+        const std::size_t begin = malformed.find("\ntranslation ") + 1;
+        const std::size_t end = malformed.find('\n', begin);
+        malformed.replace(begin, end - begin, "translation invalid");
+        const PsoRecipeParseResult refusal = parse_pso_recipe_file(malformed);
+        expect(refusal.recipes.empty() && refusal.rejected == 1 && refusal.error == "malformed translation line",
+               "Translation");
+    }
+
+    {
+        std::string malformed = text;
+        const std::size_t count = malformed.find("\ntargets ") + sizeof("\ntargets ") - 1;
+        const std::size_t begin = count;
+        const std::size_t end = malformed.find(' ', begin);
+        malformed.replace(begin, end - begin, "9");
+        const PsoRecipeParseResult refusal = parse_pso_recipe_file(malformed);
+        expect(refusal.recipes.empty() && refusal.rejected == 1 && refusal.error == "malformed targets line",
+               "Target count");
+    }
+
+    {
+        std::string malformed = text;
+        const std::size_t count = malformed.find("\ntargets ") + sizeof("\ntargets ") - 1;
+        const std::size_t begin = malformed.find(' ', count) + 1;
+        const std::size_t end = malformed.find(' ', begin);
+        malformed.replace(begin, end - begin, "invalid");
+        const PsoRecipeParseResult refusal = parse_pso_recipe_file(malformed);
+        expect(refusal.recipes.empty() && refusal.rejected == 1 && refusal.error == "malformed target format",
+               "Target format");
+    }
+
+    {
+        std::string malformed = text;
+        const std::size_t begin = malformed.find("\ndsv ") + 1;
+        const std::size_t end = malformed.find('\n', begin);
+        malformed.replace(begin, end - begin, "dsv 65536");
+        const PsoRecipeParseResult refusal = parse_pso_recipe_file(malformed);
+        expect(refusal.recipes.empty() && refusal.rejected == 1 && refusal.error == "malformed dsv line",
+               "DSV");
+    }
+
     std::string unknown = text;
     unknown.replace(0, std::strlen("x2w-pso-recipe 1"), "x2w-pso-recipe 2");
     const PsoRecipeParseResult future = parse_pso_recipe_file(unknown);

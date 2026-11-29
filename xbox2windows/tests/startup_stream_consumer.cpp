@@ -28,6 +28,8 @@ __declspec(dllexport) const char* D3D12SDKPath = ".\\D3D12\\";
 using Microsoft::WRL::ComPtr;
 extern "C" __declspec(dllimport) HRESULT WINAPI D3D12XboxCreateDevice(IUnknown*, const void*, REFIID, void**);
 extern "C" __declspec(dllimport) void x2w_d3d12_compute_census();
+extern "C" __declspec(dllimport) BOOL x2w_d3d12_record_uncreated_buffer_srv(void* resource, const void* desc,
+                                                                           UINT desc_bytes, UINT64 title_cpu);
 
 // A slot-55 patch is a tagged union with room for the full eight-target blend state.
 struct Patch { UINT tag; D3D12_BLEND_DESC blend; };
@@ -232,6 +234,13 @@ static void* make_committed(void* device, D3D12_HEAP_TYPE type, const D3D12_RESO
 // the two buffers, dispatch-input-copied a third buffer placed there at an offset the desktop cannot alias, and
 // dispatch-input-null (all four words zero, an unbound buffer) is not refused and reads zeros;
 // dispatch-input-token writes the token of a texture view where the input descriptor was.
+// dispatch-input-token-typed and -raw replace it with a buffer view of the aliased input buffer (R32_UINT, or a raw
+// R32_TYPELESS view). dispatch-input-token-past records that typed view four elements past a custom-heap
+// buffer without calling slot 18, and the range is checked against the buffer's width.
+// dispatch-input-token-copied is a typed view of the buffer placed where the desktop cannot alias it.
+// dispatch-input-token-unknown writes a token id no view record has. dispatch-input-token-uav writes an
+// unordered-access token in the input slot. dispatch-input-token-sampler records a sampler in its own sampler
+// heap (a sampler descriptor is not valid in the compute view heap) and copies that token over the input.
 // Output descriptors the dispatch refuses, one reason each: dispatch-output-texture-token, -unplaced and -copied do
 // to the output what dispatch-input-token, -unplaced and -copied do to the input, dispatch-output-unaligned starts
 // the output 8 bytes into its buffer and dispatch-output-state places the output buffer in the unordered access state.
@@ -328,11 +337,11 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
     // exist only in title memory (the desktop copy of a buffer that does not alias holds zeros); dispatch-input-copied
     // leaves that memory zero.
     if (mode == "dispatch-input-snapshot" || long_run) std::memcpy(reinterpret_cast<void*>(between), input, sizeof(input));
+    void* copied = nullptr;
     if (mode == "dispatch-input-copied" || mode == "dispatch-input-snapshot" || long_run || mode == "dispatch-root-srv-copied" ||
-        mode == "dispatch-output-copied") {
+        mode == "dispatch-output-copied" || mode == "dispatch-input-token-copied") {
         const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, long_run ? long_records * sizeof(UINT) : words * sizeof(UINT), 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0},
             D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
-        void* copied = nullptr;
         if (FAILED(static_cast<HRESULT>(invoke(device, 133, word(reinterpret_cast<void*>(between)), word(&desc), D3D12_RESOURCE_STATE_COMMON, 0,
                 word(&__uuidof(ID3D12Resource)), word(&copied))))) return 71;
     }
@@ -409,7 +418,7 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
         std::memcpy(reinterpret_cast<void*>(cpu + 64), window, sizeof(window));
         std::memcpy(reinterpret_cast<void*>(cpu + 32), descriptors[1], sizeof(descriptors[1]));
     }
-    if (mode == "dispatch-records32" || typed_output_offset || shared_uav) {  // output at byte 32, none at byte 16
+    if (mode == "dispatch-records32" || typed_output_offset || shared_uav || mode.rfind("dispatch-cube", 0) == 0) {  // output at byte 32, none at byte 16
         std::memset(reinterpret_cast<void*>(cpu + sizeof(descriptors[0])), 0, sizeof(descriptors[1]));
         std::memcpy(reinterpret_cast<void*>(cpu + 32), descriptors[1], sizeof(descriptors[1]));
     }
@@ -626,6 +635,48 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
         }
         invoke(device, 18, word(texture), control == "undescribed" ? 0 : word(&view), cpu + 64);
     }
+    if (mode.rfind("dispatch-cube", 0) == 0) {
+        // dispatch-cube[-array|-undescribed|-twelve]: records of 32 bytes (the output at byte 32, as dispatch-records32); the
+        // sampled input is a described R32_FLOAT cube texture in the SRV at table byte 64: 2x2 texels, six slices (the cube faces, +X -X +Y -Y +Z -Z), texel (x + 2 y) of slice f holding
+        // 100 + 4 f + x + 2 y. Each slice is uploaded by its own copy. The view is a TEXTURECUBE of mip 0. -array views the
+        // same six slices as a TEXTURE2DARRAY, -undescribed creates the view without a description, -twelve makes the
+        // texture twelve slices deep (slices 6 to 11 hold 100 + 4 slice + x + 2 y too) under a TEXTURECUBE view.
+        const std::string control = mode.substr(13);
+        if (!control.empty() && control != "-array" && control != "-undescribed" && control != "-twelve") return 2;
+        constexpr DXGI_FORMAT format = DXGI_FORMAT_R32_FLOAT;
+        const UINT slices = control == "-twelve" ? 12 : 6;
+        const D3D12_RESOURCE_DESC texture_desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 2, 2, static_cast<UINT16>(slices), 1, format, {1, 0}};
+        constexpr UINT pitch = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT, slice_bytes = D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT;
+        const D3D12_RESOURCE_DESC upload_desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, 8192, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0},
+            D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+        void* const texture = make_committed(device, D3D12_HEAP_TYPE_DEFAULT, texture_desc, D3D12_RESOURCE_STATE_COMMON);
+        void* const upload = make_committed(device, D3D12_HEAP_TYPE_UPLOAD, upload_desc, D3D12_RESOURCE_STATE_GENERIC_READ);
+        void* texel = nullptr;
+        if (!texture || !upload || FAILED(static_cast<HRESULT>(invoke(upload, 8, 0, 0, word(&texel)))) || !texel) return 80;
+        std::memset(texel, 0, 8192);
+        for (UINT slice = 0; slice < slices; ++slice)
+            for (UINT y = 0; y < 2; ++y)
+                for (UINT x = 0; x < 2; ++x) {
+                    const float value = static_cast<float>(100 + 4 * slice + x + 2 * y);
+                    std::memcpy(static_cast<char*>(texel) + slice * slice_bytes + y * pitch + x * 4, &value, sizeof(value));
+                }
+        invoke(upload, 9, 0, 0);
+        for (UINT slice = 0; slice < slices; ++slice) {
+            D3D12_TEXTURE_COPY_LOCATION image{static_cast<ID3D12Resource*>(texture), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+            image.SubresourceIndex = slice;
+            D3D12_TEXTURE_COPY_LOCATION source{static_cast<ID3D12Resource*>(upload), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+            source.PlacedFootprint = {UINT64{slice} * slice_bytes, {format, 2, 2, 1, pitch}};
+            invoke(list, 16, word(&image), 0, 0, 0, word(&source), 0);
+        }
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{format, D3D12_SRV_DIMENSION_TEXTURECUBE, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+        if (control == "-array") {
+            view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+            view.Texture2DArray = {0, 1, 0, 6, 0, 0.0f};
+        } else {
+            view.TextureCube = {0, 1, 0.0f};
+        }
+        invoke(device, 18, word(texture), control == "-undescribed" ? 0 : word(&view), cpu + 64);
+    }
     if (mode == "dispatch-input-committed-token") {
         // The input is a raw buffer view (device slot 18) of a committed buffer: it has title memory but no placement.
         const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, words * sizeof(UINT), 1, 1, 1, DXGI_FORMAT_UNKNOWN,
@@ -657,6 +708,99 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
         // The token is wider than a table descriptor: the output descriptor after it is written again.
         std::memcpy(reinterpret_cast<void*>(cpu + sizeof(descriptors[0])), descriptors[1], sizeof(descriptors[1]));
         std::memcpy(unplaced + 4, buffers[0], words * sizeof(UINT));
+    }
+    const auto restore_output_descriptor = [&] {
+        std::memcpy(reinterpret_cast<void*>(cpu + sizeof(descriptors[0])), descriptors[1], sizeof(descriptors[1]));
+    };
+    if (mode == "dispatch-input-token-past") {
+        // Slot 18 would ask the desktop to create this view, and a range past the buffer removes the device.
+        // The description is recorded instead. A placed buffer refuses that range before the desktop width is
+        // checked, so the buffer is committed on a custom heap and has no placed address.
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_CUSTOM;
+        heap.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
+        heap.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
+        heap.CreationNodeMask = 1;
+        heap.VisibleNodeMask = 1;
+        const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, words * sizeof(UINT), 1, 1, 1, DXGI_FORMAT_UNKNOWN,
+            {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+        using Create = HRESULT(WINAPI*)(void*, const D3D12_HEAP_PROPERTIES*, UINT, const D3D12_RESOURCE_DESC*, UINT,
+                                        const void*, void*, UINT, const void*, const GUID*, void**);
+        void* resource = nullptr;
+        if (FAILED(reinterpret_cast<Create>((*static_cast<void***>(device))[127])(
+                device, &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, nullptr, 0, nullptr,
+                &__uuidof(ID3D12Resource), &resource)) || !resource)
+            return 71;
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+        view.Format = DXGI_FORMAT_R32_UINT;
+        view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        view.Buffer.NumElements = words + 4;
+        if (!x2w_d3d12_record_uncreated_buffer_srv(resource, &view, sizeof(view), cpu)) return 82;
+        constexpr UINT token_magic = 0x56573258;  // "X2WV"
+        if (*reinterpret_cast<const UINT*>(cpu) != token_magic) return 82;
+        restore_output_descriptor();
+    }
+    if (mode == "dispatch-input-token-typed" || mode == "dispatch-input-token-raw" ||
+        mode == "dispatch-input-token-copied") {
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+        view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        view.Buffer.FirstElement = 0;
+        view.Buffer.NumElements = words;
+        if (mode == "dispatch-input-token-raw") {
+            view.Format = DXGI_FORMAT_R32_TYPELESS;
+            view.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+        } else {
+            view.Format = DXGI_FORMAT_R32_UINT;
+        }
+        void* const resource = mode == "dispatch-input-token-copied" ? copied : placed[0];
+        if (!resource) return 71;
+        invoke(device, 18, word(resource), word(&view), cpu);
+        restore_output_descriptor();
+    }
+    if (mode == "dispatch-input-token-unknown") {
+        constexpr UINT token_magic = 0x56573258;  // "X2WV"
+        const UINT token[4] = {token_magic, 0x00ffffffu, 18, 0};
+        std::memcpy(reinterpret_cast<void*>(cpu), token, sizeof(token));
+    }
+    if (mode == "dispatch-input-token-uav") {
+        D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
+        view.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+        view.Format = DXGI_FORMAT_R32_TYPELESS;
+        view.Buffer.NumElements = words;
+        view.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+        invoke(device, 19, word(placed[1]), 0, word(&view), cpu);
+        restore_output_descriptor();
+    }
+    if (mode == "dispatch-input-token-sampler") {
+        // Slot 22 writes a sampler descriptor. The compute table is a CBV/SRV/UAV heap, and a sampler
+        // descriptor there faults in the desktop runtime, so the sampler is created in a one-entry sampler
+        // heap whose title memory receives the token. Those 16 bytes then replace the input descriptor.
+        constexpr UINT sampler_stride = 16;
+        auto* const backing = static_cast<unsigned char*>(VirtualAlloc(nullptr, sampler_stride, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (!backing) return 70;
+        const struct {
+            D3D12_DESCRIPTOR_HEAP_DESC desc;
+            UINT64 address, bytes;
+        } sampler_heap{{D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE},
+                       reinterpret_cast<UINT64>(backing), sampler_stride};
+        void* sampler_slots = nullptr;
+        if (FAILED(static_cast<HRESULT>(invoke(device, 14, word(&sampler_heap), word(&__uuidof(ID3D12DescriptorHeap)),
+                                               word(&sampler_slots)))) || !sampler_slots)
+            return 72;
+        const StreamWord sampler_cpu = invoke(sampler_slots, 9);
+        if (!sampler_cpu) return 73;
+        D3D12_SAMPLER_DESC sampler{};
+        sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
+        sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        sampler.MaxAnisotropy = 1;
+        sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+        sampler.MaxLOD = D3D12_FLOAT32_MAX;
+        invoke(device, 22, word(&sampler), sampler_cpu);
+        constexpr UINT token_magic = 0x56573258;  // "X2WV"
+        if (reinterpret_cast<const UINT*>(backing)[0] != token_magic) return 82;
+        std::memcpy(reinterpret_cast<void*>(cpu), backing, sampler_stride);
     }
     if (root_srv && mode != "dispatch-root-srv-unset") {
         UINT64 addr0 = reinterpret_cast<UINT64>(buffers[0]);
@@ -808,7 +952,9 @@ static int texture_slot67(IDXGIAdapter* adapter, void* device, const std::string
     // texture-volume-native-sampled: the volume store, plus a 2x1 R32_FLOAT texture (a format a comparison sample
     // reads) with a 1x1 second mip, whose shader resource view token is copied to table byte 32.
     const bool sampled = mode == "texture-volume-native-sampled";
-    const bool volume = sampled || mode == "texture-volume" || mode == "texture-volume-bad-w" ||
+    const bool zero_w = mode == "texture-volume-native-zero-w";
+    const bool native_inputs = mode == "texture-volume-native-inputs" || zero_w;
+    const bool volume = sampled || native_inputs || mode == "texture-volume" || mode == "texture-volume-bad-w" ||
                         mode == "texture-exact-volume";
     const bool line = mode == "texture-line" || mode == "texture-line-bad-mip";
     const UINT first_mip = volume || line ? 1 : 0;
@@ -889,10 +1035,15 @@ static int texture_slot67(IDXGIAdapter* adapter, void* device, const std::string
         for (UINT i = 0; i < bytes / 2; ++i) static_cast<UINT16*>(memory)[i] = static_cast<UINT16>(0x5000 + i);
     }
     invoke(upload, 9, 0, 0);
+    constexpr StreamWord record_bytes = 32;
+    const StreamWord increment = invoke(device, 15, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    const UINT descriptor_count = dual ? 5 : 4;
+    // On wider heaps, reserve a separate region for the shader's packed guest table.
+    const UINT table_slot = increment == record_bytes ? 0 : descriptor_count;
     const struct {
         D3D12_DESCRIPTOR_HEAP_DESC desc;
         UINT64 backing, bytes;
-    } heap_desc{{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, dual ? 5u : 4u, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE}, 0, 0};
+    } heap_desc{{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, table_slot + descriptor_count, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE}, 0, 0};
     void *heap = nullptr, *queue = nullptr, *allocator = nullptr, *list = nullptr, *fence = nullptr;
     const D3D12_COMMAND_QUEUE_DESC queue_desc{};
     const UINT list_desc[]{D3D12_COMMAND_LIST_TYPE_DIRECT, 2, 1, 0};
@@ -902,12 +1053,37 @@ static int texture_slot67(IDXGIAdapter* adapter, void* device, const std::string
         FAILED(static_cast<HRESULT>(invoke(device, 73, word(list_desc), word(allocator), 0, word(&__uuidof(ID3D12GraphicsCommandList)), word(&list)))) ||
         FAILED(static_cast<HRESULT>(invoke(device, 36, 0, 0, word(&__uuidof(ID3D12Fence)), word(&fence))))) return 72;
     const StreamWord cpu = invoke(heap, 9), gpu = invoke(heap, 10);
-    if (!cpu || !gpu) return 73;
+    if (!cpu || !gpu || increment < record_bytes) return 73;
+    const StreamWord table_cpu = cpu + table_slot * increment;
+    const StreamWord uav_handle = cpu + 2 * increment;
+    void* input_texture = nullptr;
+    if (native_inputs) {
+        // A hardware buffer descriptor in record 0 and a 2D SRV token in record 1.
+        auto* input = static_cast<UINT*>(VirtualAlloc(nullptr, 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (!input) return 70;
+        input[0] = 0x3f200000u; // 0.625f, not a value the store fixture writes
+        void* placed = nullptr;
+        const D3D12_RESOURCE_DESC input_buffer{D3D12_RESOURCE_DIMENSION_BUFFER, 0, sizeof(UINT), 1, 1, 1,
+            DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+        if (FAILED(static_cast<HRESULT>(invoke(device, 133, word(input), word(&input_buffer), D3D12_RESOURCE_STATE_COMMON,
+                0, word(&__uuidof(ID3D12Resource)), word(&placed))))) return 71;
+        const auto address = reinterpret_cast<UINT64>(input);
+        const UINT descriptor[4] = {static_cast<UINT>(address), static_cast<UINT>(address >> 32) | (4u << 16), 1, 0};
+        std::memcpy(reinterpret_cast<void*>(table_cpu), descriptor, sizeof(descriptor));
+        const D3D12_RESOURCE_DESC input_desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 1, 1, 1, 1, format, {1, 0}};
+        input_texture = make(D3D12_HEAP_TYPE_DEFAULT, input_desc, D3D12_RESOURCE_STATE_COMMON);
+        if (!input_texture) return 71;
+        D3D12_SHADER_RESOURCE_VIEW_DESC input_view{format, D3D12_SRV_DIMENSION_TEXTURE2D,
+            D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+        input_view.Texture2D.MipLevels = 1;
+        invoke(device, 18, word(input_texture), word(&input_view), cpu + 1 * increment);
+    }
     D3D12_UNORDERED_ACCESS_VIEW_DESC view{format, D3D12_UAV_DIMENSION_TEXTURE2D};
     if (volume) {
         view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
         // At mip 1 the depth is six. The bad count fits only if the binder uses the base mip's depth.
         view.Texture3D = {first_mip, 1, mode == "texture-volume-bad-w" ? layers : ~0u};
+        if (zero_w) view.Texture3D.WSize = 0;
     } else if (line) {
         view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE1D;
         view.Texture1D.MipSlice = mode == "texture-line-bad-mip" ? first_mip + 1 : first_mip;
@@ -917,33 +1093,32 @@ static int texture_slot67(IDXGIAdapter* adapter, void* device, const std::string
     } else {
         view.Texture2D.MipSlice = swapped ? 1 : 0;
     }
-    if (mode != "texture-store-copied") invoke(device, 19, word(texture), 0, word(&view), cpu + 64);
+    if (mode != "texture-store-copied") invoke(device, 19, word(texture), 0, word(&view), uav_handle);
     if (mode == "texture-store-copied") {
         // The view is created at another handle and its token copied into this slot by memcpy, as a title does; a
         // refused creation at this slot then keeps that copied token.
         invoke(device, 19, word(texture), 0, word(&view), cpu);
-        std::memcpy(reinterpret_cast<void*>(cpu + 64), reinterpret_cast<void*>(cpu), 32);
+        std::memcpy(reinterpret_cast<void*>(uav_handle), reinterpret_cast<void*>(cpu), record_bytes);
         D3D12_RESOURCE_DESC plain = texture_desc;
         plain.Flags = D3D12_RESOURCE_FLAG_NONE;
         void* const other = make(D3D12_HEAP_TYPE_DEFAULT, plain, D3D12_RESOURCE_STATE_COMMON);
         if (!other) return 79;
-        invoke(device, 19, word(other), 0, word(&view), cpu + 64);
+        invoke(device, 19, word(other), 0, word(&view), uav_handle);
     } else if (mode == "texture-store-occupied") {
         // A second creation at the same handle, over a texture without unordered access, is refused and leaves the first view.
         D3D12_RESOURCE_DESC plain = texture_desc;
         plain.Flags = D3D12_RESOURCE_FLAG_NONE;
         void* const other = make(D3D12_HEAP_TYPE_DEFAULT, plain, D3D12_RESOURCE_STATE_COMMON);
         if (!other) return 79;
-        invoke(device, 19, word(other), 0, word(&view), cpu + 64);
+        invoke(device, 19, word(other), 0, word(&view), uav_handle);
     }
     if (dual) {
         view.Texture2D.MipSlice = swapped ? 0 : 1;
-        invoke(device, 19, word(texture), 0, word(&view), cpu + 128);
+        invoke(device, 19, word(texture), 0, word(&view), cpu + 4 * increment);
     }
     D3D12_SHADER_RESOURCE_VIEW_DESC read{format, D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
     read.Texture2D.MipLevels = 1;
     if (mode == "texture-store-self") invoke(device, 18, word(texture), word(&read), cpu);
-    void* input_texture = nullptr;
     if (sampled) {
         const D3D12_RESOURCE_DESC input_desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 2, 1, 1, 2, DXGI_FORMAT_R32_FLOAT, {1, 0}};
         input_texture = make(D3D12_HEAP_TYPE_DEFAULT, input_desc, D3D12_RESOURCE_STATE_COMMON);
@@ -951,9 +1126,19 @@ static int texture_slot67(IDXGIAdapter* adapter, void* device, const std::string
         D3D12_SHADER_RESOURCE_VIEW_DESC input_view{DXGI_FORMAT_R32_FLOAT, D3D12_SRV_DIMENSION_TEXTURE2D,
             D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
         input_view.Texture2D.MipLevels = 2;
-        // Created at handle 0 and copied to table byte 32, which is not a handle where the increment is above 32.
-        invoke(device, 18, word(input_texture), word(&input_view), cpu);
-        std::memcpy(reinterpret_cast<void*>(cpu + 32), reinterpret_cast<void*>(cpu), 32);
+        invoke(device, 18, word(input_texture), word(&input_view), cpu + increment);
+    }
+    if (table_slot) {
+        // Creation writes 32-byte tokens at the stride-aligned CPU handles. The translated
+        // Dispatch reads them from packed 32-byte records in the bound guest table.
+        const auto copy_token = [&](UINT slot) {
+            std::memcpy(reinterpret_cast<void*>(table_cpu + slot * record_bytes),
+                        reinterpret_cast<const void*>(cpu + slot * increment), record_bytes);
+        };
+        if (native_inputs || sampled) copy_token(1);
+        if (mode == "texture-store-self") copy_token(0);
+        copy_token(2);
+        if (dual) copy_token(4);
     }
     const auto transfer = [&](void* buffer, bool to_texture) {
         for (UINT layer = 0; layer < subresources; ++layer)
@@ -969,20 +1154,22 @@ static int texture_slot67(IDXGIAdapter* adapter, void* device, const std::string
     if (FAILED(static_cast<HRESULT>(invoke(list, 139, word(allocator))))) return 74;
     invoke(list, 32, 1, word(&heap));
     // Mip 0 takes the first two sentinel words of the upload, mip 1 the word at byte 512 (word 128).
-    for (UINT mip = 0; input_texture && mip < 2; ++mip) {
+    for (UINT mip = 0; input_texture && mip < (sampled ? 2u : 1u); ++mip) {
         D3D12_TEXTURE_COPY_LOCATION input_image{static_cast<ID3D12Resource*>(input_texture),
             D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
         input_image.SubresourceIndex = mip;
         D3D12_TEXTURE_COPY_LOCATION input_source{static_cast<ID3D12Resource*>(upload),
             D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
-        input_source.PlacedFootprint = {mip * 512u, {DXGI_FORMAT_R32_FLOAT, 2u >> mip, 1, 1, pitch}};
+        input_source.PlacedFootprint = sampled
+            ? D3D12_PLACED_SUBRESOURCE_FOOTPRINT{mip * 512u, {DXGI_FORMAT_R32_FLOAT, 2u >> mip, 1, 1, pitch}}
+            : D3D12_PLACED_SUBRESOURCE_FOOTPRINT{0, {format, 1, 1, 1, pitch}};
         invoke(list, 16, word(&input_image), 0, 0, 0, word(&input_source), 0);
     }
     transfer(upload, true);
     invoke(list, 25, word(slot67_pipeline));
     invoke(list, 33, word(slot67_root));
     invoke(list, 39, 0, 3, word(constants), 0);
-    invoke(list, 35, 1, gpu);
+    invoke(list, 35, 1, gpu + table_slot * increment);
     if (mode != "texture-store-none") invoke(list, 14, 2, 1, 1);
     transfer(readback, false);
     if (FAILED(static_cast<HRESULT>(invoke(list, 9)))) return 75;

@@ -118,11 +118,15 @@ inline std::vector<D3D12_STATIC_SAMPLER_DESC> decode_statics(const TranslatedSam
 inline UINT sampler_root_parameter(UINT views) { return views ? 2u : 1u; }
 
 // Parameter 1, when there are views, is one table: SRVs t0.. first, then UAVs u0.., then bounded resheap SRVs (space 2).
+// `atomic` names the UAV registers (one per indexed atomic UAV, in UAV order) that each get a 32-bit-constants
+// parameter after the view table: the translated program reads the view's {stride, count} from b(register + 1),
+// as NativeComputePipeline binds it. The sampler-heap table, when present, follows those parameters.
 inline HRESULT create_translated_root(ID3D12Device* device, UINT constants, UINT srvs,
                                       const TranslatedSamplers& samplers, ID3D12RootSignature** out, UINT uavs = 0,
-                                      bool input_assembler = false, UINT heap_srvs = 0)
+                                      bool input_assembler = false, UINT heap_srvs = 0, UINT atomic = 0,
+                                      const UINT *atomic_registers = nullptr)
 {
-    D3D12_ROOT_PARAMETER parameters[3]{};
+    D3D12_ROOT_PARAMETER parameters[11]{};
     parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     parameters[0].Constants.Num32BitValues = constants;
     // A compute program's outputs (u0..) follow its resources in the same table; bounded heap SRVs follow in space 2.
@@ -139,6 +143,13 @@ inline HRESULT create_translated_root(ID3D12Device* device, UINT constants, UINT
     const D3D12_DESCRIPTOR_RANGE sampler_range{
         D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, translated_sampler_count, 0, translated_sampler_space, 0};
     UINT count = sampler_root_parameter(srvs + uavs + heap_srvs);
+    for (UINT i = 0; i < atomic; ++i) {
+        auto &param = parameters[count++];
+        param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        param.Constants.ShaderRegister = atomic_registers[i] + 1;
+        param.Constants.RegisterSpace = 0;
+        param.Constants.Num32BitValues = 2;
+    }
     if (samplers.heap) {
         parameters[count].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         parameters[count].DescriptorTable = {1, &sampler_range};

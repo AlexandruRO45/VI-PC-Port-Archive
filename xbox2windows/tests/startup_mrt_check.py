@@ -71,6 +71,8 @@ def check(work, consumer, backend, kind, dxc, fxc):
         root, output = cache / 'root', cache / 'pixels'
         env = dict(os.environ, X2W_D3D12_PERMISSIVE='1', X2W_D3D12_LIST_NOOP='1', X2W_D3D12_RENDER='1',
                    X2W_D3D12_DEBUG='1', X2W_SHADER_CACHE=str(cache), X2W_FXC=fxc if kind == 'fxc' else '')
+        env.pop('X2W_NATIVE_SHADERS', None)
+        env.pop('X2W_NATIVE_SHADERS_ONLY', None)
         args = [consumer, vs, ps, root, backend, output]
 
         def draw(fmt, word=0, wanted_draw=True):
@@ -212,13 +214,35 @@ def check(work, consumer, backend, kind, dxc, fxc):
         print(f'{kind} {backend} narrow format {fmt} MRT0={rgba}; UNORM MRT1=ff0000ff')
 
     ps.write_bytes(pixel(FLOAT_WORDS))
-    key, _ = request(2, (2,))
+    key, float_cleared = request(2, (2,))
     assert compile_pair(key) == {'0': 'float'}
     exact = struct.pack('<4I', *FLOAT_WORDS)
     pixels, _ = draw(2)
     assert pixels == exact, pixels.hex()
     manifest = cache / f'{key}.txt'
     original = manifest.read_text()
+
+    def check_manifest_refusal(fixture, diagnostic):
+        try:
+            manifest.write_text(fixture)
+            refused_pixels, refusal_log = draw(2, wanted_draw=False)
+            assert diagnostic in refusal_log, refusal_log
+            assert refused_pixels == float_cleared, refused_pixels.hex()
+        finally:
+            manifest.write_text(original)
+
+    assert not re.search(r'^wmask 0\s', original, re.M), original
+    check_manifest_refusal(original.rstrip('\n') + '\nwmask 0 0x0\n',
+                           f'x2w-draw invalid write mask manifest line for {key}: wmask 0 0x0')
+
+    rtv_records = original.splitlines(keepends=True)
+    without_rtv = [record for record in rtv_records if not record.startswith('rtv1 ')]
+    assert len(rtv_records) - len(without_rtv) == 1, original
+    check_manifest_refusal(''.join(without_rtv), f'x2w-draw RTV manifest missing for {key}')
+
+    check_manifest_refusal(original.rstrip('\n') + '\nsmpheap 0 0\n',
+                           f'x2w-draw invalid sampler heap manifest for {key}')
+
     assert re.search(r'udsrc \d+ mrtbits', original)
     manifest.write_text(re.sub(r'mrtbits', 'rootconst 0 0', original))
     word = 0x00800000

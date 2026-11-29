@@ -1071,19 +1071,25 @@ pipelines, and the cache can start empty: the request files the stand-in wrote a
 against their key, translated and compiled to DXIL in the process. The compiler's own cache goes to
 `<shader cache>\native`. Nothing is published as `<key>.txt`.
 
-The existing dispatch path records the result, and a program is accepted only with the bindings a
-fixture has run through it: root constants, raw table buffers loaded per lane (`buffer_load_dword`)
-and raw table buffers stored to, with their descriptors in 32-byte table records. A 2D texture can be
-sampled through samplers whose four words are constants: they become static samplers with the
-descriptor's MIN_LOD and MAX_LOD, or comparison samplers
-([fixture and results](experiments/startup-compute-native-samplers.md)). Anything else (a
-scalar buffer load, a sampler read from memory, a typed or indexed view, an instruction the compiler does
-not lower) is refused. Programs published as `<key>.txt` also bind 1D, 2D, 2D-array and 3D texture SRVs
-(`srv N tex1d|tex2d|tex2da|tex3d table R B`) from the title's described view of that dimension, or are
-refused by name; cube texture SRVs are not published. The first 16 refusals of a process are logged as
+The dispatch path binds root constants and views in 32-byte table records. Buffer views include
+scalar SRVs, per-lane raw SRVs, raw UAVs and supported half-buffer UAVs. Texture views include 2D
+SRVs, four-channel float and packed half4 UAVs (1D, 2D, 2D-array and 3D), and exact-width float UAVs
+(2D, 2D-array and 3D). The in-process path binds samplers whose four words are constants as static
+samplers with the descriptor's MIN_LOD and MAX_LOD, or as comparison samplers
+([fixture and results](experiments/startup-compute-native-samplers.md)). It refuses samplers read from
+memory, indexed views, and unsupported view shapes or instructions. Programs published as `<key>.txt` also bind root buffer SRVs and 1D, 2D,
+2D-array and 3D texture SRVs (`srv N tex1d|tex2d|tex2da|tex3d table R B`) from the title's described view
+of that dimension, or are refused by name. A cube sample is published as `srv N texcubearr table R B` (the
+program declares a TextureCubeArray) and bound from the title's described TEXTURECUBE view of a six-slice
+texture, created as a one-cube TEXTURECUBEARRAY. Cube comparison and cube arrays are not published;
+`image_load` on a cube is refused earlier by the translator (`unsupported cube or multisample operation`).
+This binding is read only on the published route (`-Translate` or `X2W_NATIVE_SHADERS_ONLY=0`): with the
+launchers' default `X2W_NATIVE_SHADERS_ONLY=1`, `load_compute_translation` returns before it reads
+`<key>.txt`, and the in-process route still refuses `cube_sample_srv`. The first 16
+refusals of a process are logged as
 `compute pipeline <key> not translated natively: <reason>`. A refused key is left to the
-published translations, so `-Translate` can run beside it for those pipelines. A direct module declares
-wave size 32, so an adapter without 32-lane waves refuses every program by that name. The in-process
+published translations, so `-Translate` can run beside it for those pipelines. A direct module requires
+shader model 6.6 and wave32. The in-process
 translation is tried once per key and before a published `<key>.txt`. It covers compute only; graphics
 pipelines still need a published translation.
 
@@ -1097,6 +1103,15 @@ pick up a rebuilt output (by the code path; no test covers the reload). Compute 
 Check with `ctest --preset dev -R '^startup_compute_dispatch_native_(warp|hardware)$' -V`
 ([`tests/startup_compute_dispatch_native_check.py`](../tests/startup_compute_dispatch_native_check.py);
 [route, controls and results](experiments/startup-compute-native-dispatch.md)).
+The #2958/#2993 fixture reads back a 3D float store fed by a scalar buffer SRV and a 2D texture SRV.
+The consumer creates the views with the adapter's descriptor increment and copies their tokens
+into a packed guest table when the increment exceeds 32 bytes. A zero-size W range must translate
+natively, be refused at Dispatch, and leave all 6,144 volume words untouched.
+Targeted in-process readbacks also check a mip-one 1D float store, a 2D-array float store into
+relative slice 1 (physical slice 2), and a packed D16 store into an RGBA16_FLOAT texture with
+round-to-nearest-even input conversion. Each case checks every output value, including sentinels
+outside the store region. On adapters without wave32 or shader model 6.6 the cases check the named refusal
+and untouched output before the test returns 77.
 
 ### Compute pipeline requests
 
@@ -4150,3 +4165,21 @@ before any desktop copy, leaving a sentinel-filled readback buffer unchanged. On
 list refuses boxes with an unaligned right or bottom edge, copies the aligned 4x4 block, and reads back
 all eight block bytes with the next byte unchanged. Reproduce the portable and wrapped-list checks with
 `ctest --preset dev --no-tests=error -R '^startup_list_copy_texture' -V`.
+
+### Offline compute manifests for 3D and 1D UAVs
+
+For offline compute requests, the C++ formatter emits `uav N tex3d float table P OFF channels 4` and
+`uav N tex1d float table P OFF channels 4`. The stand-in validates UAV view
+dimensions and mip levels, including the W-slice range within the selected 3D mip.
+
+The native offline fixture compiles 1D, 3D and 3D NSA programs, checks the published DXIL and
+manifest, and compares every mip-one word after Dispatch. It also checks that mismatched views,
+an invalid 3D W range and an invalid 1D mip leave the output unchanged. An adapter without
+wave32 or shader model 6.6 can verify the native manifests before returning a capability skip for Dispatch.
+After a published PSO creation failure, the runtime keeps PSO creation as the reason and appends
+the adapter observation when available: `(adapter has no 32-lane waves)`, `(adapter wave capability query failed)`, or
+`(adapter shader model below 6.6)`. A published manifest carries no wave size. The native fixture uses the
+reported wave32 and shader model limits for its capability skips. The separate texture dispatch
+fixture exercises the existing portable Python-published path.
+
+`ctest --preset dev --no-tests=error -R '^startup_compute_dispatch_texture_(native_)?(warp|hardware)$' -V`

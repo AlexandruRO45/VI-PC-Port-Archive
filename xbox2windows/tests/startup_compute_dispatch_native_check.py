@@ -25,12 +25,13 @@ that case's CPU expectation.
    comparison results. Every volume word is compared with a CPU model of the sampler words. Control: with the first
    sampler's words loaded from memory (the table) instead, the C++ compiler refuses the program and the volume
    keeps its words.
+6. Table views: a scalar buffer read and a 2D image load feed a 3D image store. A sample through a table-loaded
+   sampler and a zero-size UAV W range each leave the volume untouched.
+7. Texture outputs: 1D float, 2D-array float, and 2D packed D16 stores match CPU references.
 
-A direct compute module declares wave size 32. On an adapter without 32-lane waves, steps 1 and 5 instead check that
-the native translation is refused by that name with the output untouched (the memory sampler control runs as
-written), steps 2 and 3 run as written, step 4 runs the
-first program through its published translation, and the check exits 77. Exit 77 also when the adapter is not
-available.
+A direct compute module requires shader model 6.6 and wave32. Without these, steps 1 and 5 through 7 check that the
+native translation is refused by that name with the output untouched. The memory sampler controls and steps 2 and 3
+run as written, step 4 uses the published translation, and the check exits 77. Exit 77 also when the adapter is unavailable.
 """
 import os
 from pathlib import Path
@@ -42,6 +43,7 @@ import tempfile
 import startup_gfx2hlsl_compute_check as C
 import startup_compute_dispatch_texture_check as T
 import startup_compute_image_store_check as A
+import startup_compute_image_store_d16_check as D
 import startup_gfx2hlsl_image_store_3d1d_check as V
 from startup_compute_dispatch_check import dispatch, lines, prepare_case
 from startup_compute_translate_check import state_a
@@ -50,7 +52,6 @@ from startup_stream_check import gfx2hlsl as G
 LOAD_X8 = bytes.fromhex('05030cf4' '000000fa')
 LOADS_X4 = bytes.fromhex('050308f4' '000000fa' '050408f4' '200000fa')
 RECORD_LOADS = ['s_load_dwordx4 s[12:15], s[10:11], 0x0', 's_load_dwordx4 s[16:19], s[10:11], 0x20']
-NO_WAVES = 'not translated natively: the adapter has no 32-lane waves'
 # Step 5. Sampler words [address, LOD limits, filter, border] in register order: U address mode in bits 2:0 over
 # clamp V, MIN_LOD and MAX_LOD as 4.8 fixed point in bits 11:0 and 23:12 of word 1, point filters.
 WRAP, MIRROR, CLAMP, POINT_MIP = 0, 1, 2, 1 << 26
@@ -76,6 +77,12 @@ SAMPLED_PROGRAM = [
 ]
 MEMORY_SAMPLER = 's_load_dwordx4 s[40:43], s[12:13], 0x60'
 MEMORY_SAMPLER_REFUSAL = 'nonconstant sampler'
+CAPABILITY_REFUSALS = (
+    'not translated natively: the adapter has no 32-lane waves',
+    'not translated natively: the adapter reports shader model below 6.6',
+)
+TEXTURE_DISPATCH = 'Dispatch(2, 1, 1)'
+ZERO_W_REFUSAL = 'an output 3D texture W range is outside the mip'
 
 
 def mismatch(got, expected, result):
@@ -107,7 +114,7 @@ def scalar_window_case(consumer, dxc_dir, adapter):
             source.write_bytes(struct.pack(f'<{C.WORDS}I', *data))
             expected = [value] * 288 + [C.SENTINEL] * 32
             got, result = dispatch(directory, consumer, env, 'dispatch-scalar-window')
-            if lines(result, NO_WAVES):
+            if any(lines(result, reason) for reason in CAPABILITY_REFUSALS):
                 assert got == [C.SENTINEL] * C.WORDS
                 return
             assert not mismatch(got, expected, result), mismatch(got, expected, result)
@@ -161,18 +168,10 @@ def sampled_reference(x, mips):
     return texel(0, 0), texel(1, 1.25), texel(2, 0), 0x3f800000 if passed else 0
 
 
-def sampled_views(directory, consumer, dxc_dir, adapter, no_waves):
+def sampled_views(directory, consumer, dxc_dir, adapter, capability_refusal):
     cache, env = prepare_case(directory, adapter)
     env['X2W_NATIVE_SHADERS'] = dxc_dir
-    # The guest table: two SRV records (the texture is record 1), then one UAV in record 2.
-    blob = bytearray(C.root_blob(3, table_range=True)[:-24])
-    blob.extend(struct.pack('<12I', 0, 2, 0, 0, 0, 0, 1, 1, 0, 0, 0, 2))
-    payload = 44  # DXBC header, part offset, and RTS0 part header
-    struct.pack_into('<I', blob, 24, len(blob))
-    struct.pack_into('<I', blob, 40, len(blob) - payload)
-    struct.pack_into('<I', blob, payload + 16, len(blob) - payload)  # static sampler offset
-    struct.pack_into('<I', blob, payload + 60, 2)  # descriptor table range count
-    Path(env['X2W_TEST_COMPUTE_ROOT']).write_bytes(blob)
+    write_two_srv_root(Path(env['X2W_TEST_COMPUTE_ROOT']))
     group = V.group('volume')
     (directory / 'state').write_bytes(state_a(group, A.RSRC2))
     plane = 32 * 8 * 4
@@ -190,10 +189,10 @@ def sampled_views(directory, consumer, dxc_dir, adapter, no_waves):
     for memory_sampler in (False, True):
         (directory / 'program').write_bytes(sampled_program(memory_sampler))
         got, result = T.run(directory, consumer, env, 'texture-volume-native-sampled', '<%dI' % len(initial))
-        if memory_sampler or no_waves:
+        if memory_sampler or capability_refusal:
             reason = lines(result, 'not translated natively: ')
-            want = MEMORY_SAMPLER_REFUSAL if memory_sampler else NO_WAVES.split(': ')[1]
-            assert len(reason) == 1 and want in reason[0], result.stderr[-3000:]
+            want = MEMORY_SAMPLER_REFUSAL if memory_sampler else capability_refusal
+            assert len(reason) == 1 and reason[0].endswith(want), result.stderr[-3000:]
             assert len(lines(result, 'Dispatch(2, 1, 1) refused: no translation')) == 1, result.stderr[-3000:]
             assert got == initial, 'a refused Dispatch wrote the volume'
             continue
@@ -205,6 +204,141 @@ def sampled_views(directory, consumer, dxc_dir, adapter, no_waves):
         print('constant samplers: all %d volume words match the CPU model (wrap, mirror with MAX_LOD, clamp with '
               'MIN_LOD, LESS comparison); debug layer: %s' % (len(got), T.clean(result)))
     assert all(p.name.startswith('req_') or p.name in ('native', 'revision.txt') for p in cache.iterdir())
+
+
+def write_two_srv_root(path):
+    # Two SRVs in records 0 and 1, followed by one UAV in record 2.
+    blob = bytearray(C.root_blob(3, table_range=True)[:-24])
+    blob.extend(struct.pack('<12I', 0, 2, 0, 0, 0, 0, 1, 1, 0, 0, 0, 2))
+    payload = 44  # DXBC header, part offset, and RTS0 part header
+    struct.pack_into('<I', blob, 24, len(blob))
+    struct.pack_into('<I', blob, 40, len(blob) - payload)
+    struct.pack_into('<I', blob, payload + 16, len(blob) - payload)  # static sampler offset
+    struct.pack_into('<I', blob, payload + 60, 2)  # descriptor table range count
+    path.write_bytes(blob)
+
+
+def table_program(sample):
+    # Keep the volume fixture's table pointer, UAV descriptor, coordinates, and final store.
+    wait = bytes.fromhex('7fc08cbf')
+    prologue, _, tail = V.program('volume').partition(wait)
+    loads = bytes.fromhex(
+        '060808f4000000fa'  # s_load_dwordx4 s[32:35], s[12:13], 0x0
+        '06060cf4200000fa'  # s_load_dwordx8 s[24:31], s[12:13], 0x20
+    )
+    values = bytes.fromhex(
+        '100920f4000000fa'  # s_buffer_load_dword s36, s[32:35], 0x0
+    ) + wait + bytes.fromhex(
+        '2402107e'  # v_mov_b32 v8, s36
+        '80020c7e'  # v_mov_b32 v6, 0
+        '80020e7e'  # v_mov_b32 v7, 0
+    )
+    if sample:
+        sampler_load = bytes.fromhex('060a08f4600000fa')  # s_load_dwordx4 s[40:43], s[12:13], 0x60
+        image = sampler_load + wait + bytes.fromhex(
+            '08019cf006094601'  # image_sample_lz v9, v[6:7], s[24:31], s[40:43], dmask:1, 2D
+        )
+    else:
+        image = bytes.fromhex('080100f006090600')  # image_load v9, v[6:7], s[24:31], dmask:1, 2D
+    # The new reads replace the first two literal moves (two dwords each).
+    return prologue + loads + wait + values + image + bytes.fromhex('700f8cbf') + tail[16:]
+
+
+def table_views(directory, consumer, dxc_dir, adapter, capability_refusal):
+    cache, env = prepare_case(directory, adapter)
+    env['X2W_NATIVE_SHADERS'] = dxc_dir
+    write_two_srv_root(Path(env['X2W_TEST_COMPUTE_ROOT']))
+    group = V.group('volume')
+    (directory / 'state').write_bytes(state_a(group, A.RSRC2))
+    plane = 32 * 8 * 4
+    initial = [0xbf000000 | (z << 12) | i for z in range(6) for i in range(plane)]
+    expected = initial.copy()
+    for y in range(group[1]):
+        start = 2 * plane + y * 32 * 4  # view FirstWSlice 1, shader Z 1
+        expected[start:start + 32] = (0x3f200000, initial[0], *V.VALUES[2:]) * 8
+
+    for mode, sample, zero_w in (
+            ('texture-volume-native-inputs', False, False),
+            ('texture-volume-native-inputs', True, False),
+            ('texture-volume-native-zero-w', False, True)):
+        (directory / 'program').write_bytes(table_program(sample))
+        got, result = T.run(directory, consumer, env, mode, '<%dI' % len(initial))
+        if sample or capability_refusal:
+            reason = MEMORY_SAMPLER_REFUSAL if sample else capability_refusal
+            refusal = lines(result, 'not translated natively: ')
+            assert len(refusal) == 1 and refusal[0].endswith(reason), result.stderr[-3000:]
+            assert len(lines(result, 'Dispatch(2, 1, 1) refused: no translation')) == 1, result.stderr[-3000:]
+            assert got == initial, 'a refused Dispatch wrote the volume'
+        else:
+            assert len(lines(result, 'translated natively: 3 entry values, 2 inputs, 1 outputs')) == 1, result.stderr[-3000:]
+            if zero_w:
+                refusal = lines(result, f'{TEXTURE_DISPATCH} refused:')
+                assert len(refusal) == 1 and refusal[0].endswith(ZERO_W_REFUSAL), result.stderr[-3000:]
+                assert not lines(result, f'{TEXTURE_DISPATCH} translated'), result.stderr[-3000:]
+                assert got == initial, 'the zero WSize Dispatch changed the volume'
+                continue
+            assert len(lines(result, 'Dispatch(2, 1, 1) translated')) == 1, result.stderr[-3000:]
+            assert got == expected, 'native table views changed %d unexpected words\n%s' % (
+                sum(a != b for a, b in zip(got, expected)), result.stderr[-3000:])
+            T.clean(result)
+    published = sorted(p.name for p in cache.iterdir()
+                       if not p.name.startswith('req_') and p.name not in ('native', 'revision.txt'))
+    assert not published, published
+    if not capability_refusal:
+        print('native table views: volume words match, and the sampler and zero WSize controls leave them untouched')
+
+
+def half4_program(f32_words):
+    moves = b''.join(struct.pack('<2I', 0x7e0002ff | reg << 17, bits)
+                     for reg, bits in enumerate(f32_words, 10))
+    # v_cvt_f16_f32 vN, vN, followed by v_pack_b32_f16 v[14:15] from pairs in v[10:13].
+    converts = b''.join(struct.pack('<I', 0x7e001500 | reg << 17 | reg) for reg in range(10, 14))
+    packs = b''.join(struct.pack('<2I', 0xd7110000 | dest, (256 + low) | (257 + low) << 9)
+                     for dest, low in ((14, 10), (15, 12)))
+    return A.ARRAY_PROLOGUE + bytes.fromhex('7fc08cbf') + moves + converts + packs + D.STORE + A.ARRAY_END
+
+
+def texture_outputs(directory, consumer, dxc_dir, adapter, capability_refusal):
+    cache, env = prepare_case(directory, adapter)
+    env['X2W_NATIVE_SHADERS'] = dxc_dir
+    # One UAV at guest record 2, with the same root layout as the volume store fixture.
+    Path(env['X2W_TEST_COMPUTE_ROOT']).write_bytes(
+        C.root_blob(3, table_range=True)[:-24] + struct.pack('<6I', 1, 1, 0, 0, 0, 2))
+    # Include ties on both sides of the even-half rule and values just above/below a midpoint.
+    f32_words = (0x3f801000, 0xbf803000, 0x3e801001, 0xc0000fff)
+    floats = struct.unpack('<4f', struct.pack('<4I', *f32_words))
+    half_values = struct.unpack('<4H', struct.pack('<4e', *floats))
+    cases = (
+        ('texture-line', V.program('line'), V.group('line'), 1, 1, 0, 'I', V.VALUES),
+        ('texture-array', A.array_program(1), A.fixture.GROUP, 8, 6, 2, 'I', A.ARRAY_VALUES),
+        ('texture-store', half4_program(f32_words), D.fixture.GROUP, 8, 1, 0, 'H', half_values),
+    )
+    for mode, program, group, height, layers, target_layer, unit, values in cases:
+        (directory / 'program').write_bytes(program)
+        (directory / 'state').write_bytes(state_a(group, A.RSRC2))
+        row = 32 * 4
+        plane = row * height
+        initial = ([0x5000 + i for i in range(plane)] if unit == 'H' else
+                   [0xbf000000 | (z << 12) | i for z in range(layers) for i in range(plane)])
+        expected = initial.copy()
+        for y in range(group[1]):
+            start = target_layer * plane + y * row
+            expected[start:start + 32] = values * 8  # 2 groups of 4 threads in X
+
+        got, result = T.run(directory, consumer, env, mode, f'<{len(initial)}{unit}')
+        if capability_refusal:
+            assert len(lines(result, capability_refusal)) == 1, result.stderr[-3000:]
+            assert len(lines(result, f'{TEXTURE_DISPATCH} refused: no translation')) == 1, result.stderr[-3000:]
+            assert got == initial, f'{mode}: a refused Dispatch wrote the output'
+        else:
+            assert len(lines(result, 'translated natively: 3 entry values, 0 inputs, 1 outputs')) == 1, result.stderr[-3000:]
+            assert len(lines(result, f'{TEXTURE_DISPATCH} translated')) == 1, result.stderr[-3000:]
+            assert got == expected, (mode, sum(a != b for a, b in zip(got, expected)), result.stderr[-3000:])
+            T.clean(result)
+            print(f'native {mode}: all {len(got)} output values match the CPU reference')
+    published = sorted(p.name for p in cache.iterdir()
+                       if not p.name.startswith('req_') and p.name not in ('native', 'revision.txt'))
+    assert not published, published
 
 
 def main(consumer, dxc_dir, adapter):
@@ -222,9 +356,9 @@ def main(consumer, dxc_dir, adapter):
         got, result = dispatch(directory, consumer, env, 'dispatch-records32')
         print(result.stdout, end='')
         key32 = int(lines(result, 'x2w-draw compute request')[0].split()[3], 16)
-        no_waves = bool(lines(result, NO_WAVES))
-        if no_waves:
-            assert got == untouched, 'a Dispatch without 32-lane waves wrote the output'
+        capability_refusal = next((reason for reason in CAPABILITY_REFUSALS if lines(result, reason)), None)
+        if capability_refusal:
+            assert got == untouched, 'a refused Dispatch wrote the output'
             assert len(lines(result, 'Dispatch(3, 2, 2) refused: no translation')) == 1, result.stderr[-3000:]
         else:
             assert not mismatch(got, expected, result), mismatch(got, expected, result)
@@ -263,14 +397,17 @@ def main(consumer, dxc_dir, adapter):
         (directory / 'program').write_bytes(records32)
         got, result = dispatch(directory, consumer, env, 'dispatch-records32')
         assert not mismatch(got, expected, result), mismatch(got, expected, result)
-        assert bool(lines(result, f'{key32:016x} translated natively')) != no_waves, result.stderr[-3000:]
+        assert bool(lines(result, f'{key32:016x} translated natively')) == (capability_refusal is None), (
+            result.stderr[-3000:])
         assert len(lines(result, 'Dispatch(3, 2, 2) translated')) == 1, result.stderr[-3000:]
 
-        sampled_views(directory / 'sampled', consumer, dxc_dir, adapter, no_waves)
+        sampled_views(directory / 'sampled', consumer, dxc_dir, adapter, capability_refusal)
+        table_views(directory / 'table-views', consumer, dxc_dir, adapter, capability_refusal)
+        texture_outputs(directory / 'texture-outputs', consumer, dxc_dir, adapter, capability_refusal)
         controls = ('the C++ compiler refuses case A with every word untouched, and a published translation then runs '
                     'it')
-        if no_waves:
-            print(f'startup_compute_dispatch_native: SKIP on {adapter}: the adapter has no 32-lane waves. Checked: the '
+        if capability_refusal:
+            print(f'startup_compute_dispatch_native: SKIP on {adapter} ({capability_refusal}). Checked: the '
                   f'native translation is refused by that name with every word untouched; {controls}; the first '
                   f'program matches all {C.WORDS} words through its published translation')
             sys.exit(77)

@@ -1,6 +1,7 @@
 """Synthetic PE controls for the offline import-routing report."""
 
 import json
+import re
 from pathlib import Path
 import struct
 import subprocess
@@ -10,7 +11,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "tools" / "compat_report.py"
 sys.path.insert(0, str(ROOT / "tools"))
+from gdk_shim_coverage import DefExport, read_def, read_def_exports  # noqa: E402
 from import_routing import POLICY_VERSION, classify  # noqa: E402
+from standin_exports import _BEHAVIOR, _reviewed_sources  # noqa: E402
 
 
 SECTION_RVA = 0x1000
@@ -23,7 +26,7 @@ POSITIVE_IMPORTS = [
     ("normal", "winhttp.dll", "WinHttpOpen"),
     ("normal", "xmem.dll", "XMemAlloc"),
     ("normal", "xmem.dll", 7),
-    # Synthetic ordinal: no checked-in xmem export table is consulted.
+    # Synthetic ordinal outside the checked-in xmem export table.
     ("normal", "xmem.dll", 65535),
     # Synthetic API-set name: the prefix alone selects the candidate route.
     ("normal", "api-ms-win-fixture-l1-1-0.dll", "FabricatedApi"),
@@ -198,7 +201,7 @@ def check_positive():
         assert report["schema"] == "xbox2windows.report/1"
         assert set(report) == {"schema", "generated_by", "inputs", "sections", "attachments"}
         assert set(report["sections"]) == {"import_routing"}
-        assert report["generated_by"] == {"tool": "compat_report", "version": 1}
+        assert report["generated_by"] == {"tool": "compat_report", "version": 2}
         assert report["inputs"]["image"] == "positive.exe"
         assert report["attachments"] == []
         json_bytes = json1.read_bytes()
@@ -211,8 +214,9 @@ def check_positive():
         routing = report["sections"]["import_routing"]
         assert routing["policy_version"] == POLICY_VERSION
         assert "candidate" in routing["scope"].lower()
-        assert "does not resolve" in routing["scope"].lower()
-        assert "prove a provider" in routing["scope"].lower()
+        assert "static source coverage" in routing["scope"]
+        assert "Runtime loader resolution" in routing["scope"]
+        assert routing["export_coverage_version"] == 1
         assert routing["summary"] == {
             "images": 1,
             "imports": 8,
@@ -224,6 +228,8 @@ def check_positive():
             "resolution": "not_checked",
             "stub_rows": 2,
             "stub_providers": 0,
+            "export_status_counts": {"implemented": 3, "trap": 0, "absent": 1, "unmeasured": 4},
+            "imports_resolved_and_implemented": 3,
             "unknown": 0,
         }
         rows = [(row["kind"], row["module"], row["symbol"], row["route"])
@@ -239,6 +245,11 @@ def check_positive():
             ("delay", "xgameruntime.dll", "XUserGetId", "stub"),
         ]
         assert routing["unknown"] == []
+        assert [row["export_status"] for row in routing["imports"]] == [
+            "unmeasured", "unmeasured", "unmeasured", "implemented", "absent",
+            "implemented", "unmeasured", "implemented",
+        ]
+        assert routing["imports"][-1]["standin_kind"] == "fixture_only"
 
         for row in routing["imports"]:
             assert row["route_kind"] == "candidate"
@@ -279,7 +290,7 @@ def check_positive():
         assert "## Unknown imports" in markdown
         assert "None." in markdown
         assert "Resolution: not checked" in markdown
-        assert "Stub providers: 0" in markdown
+        assert "| Stub providers | 0 |" in markdown
         assert "| Stub rows | 2 |" in markdown
         assert str(root) not in markdown
 
@@ -287,6 +298,138 @@ def check_positive():
         assert second.returncode == 0, second.stderr
         assert json1.read_bytes() == json2.read_bytes()
         assert markdown1.read_bytes() == markdown2.read_bytes()
+
+
+def check_reviewed_sources():
+    for groups in _BEHAVIOR.values():
+        for path, _, names in groups:
+            lines = (ROOT / path).read_text(encoding="utf-8-sig").splitlines()
+            sources = _reviewed_sources(path, names)
+            assert sources.keys() == names
+            for name, source in sources.items():
+                source_path, line = source.rsplit(":", 1)
+                assert source_path == path, source
+                assert 1 <= int(line) <= len(lines) and name in lines[int(line) - 1], (name, source)
+
+    path = "src/xmem_shim.cpp"
+    name = "GameInputCreate"
+    try:
+        _reviewed_sources(path, {name})
+    except ValueError as exc:
+        assert path in str(exc) and name in str(exc), exc
+    else:
+        raise AssertionError(f"{path}: accepted missing reviewed export {name}")
+
+
+def direct_export_source(path, name):
+    definition = re.compile(r'^\s*extern "C" __declspec\(dllexport\)\s+[\w:\s*]+\s+'
+                            + re.escape(name) + r'\(')
+    lines = (ROOT / path).read_text(encoding="utf-8-sig").splitlines()
+    line, = (number for number, text in enumerate(lines, 1)
+             if definition.match(text) and not text.rstrip().endswith("\\"))
+    return f"{path}:{line}"
+
+
+def def_export_source(path, name=None):
+    exports = read_def_exports(ROOT / path)
+    if name is None:
+        # The catalog cites the first export entry as evidence of absence.
+        return f"{path}:{exports[0].line}"
+    export, = (entry for entry in exports if entry.name == name)
+    return f"{path}:{export.line}"
+
+
+def check_standin_exports():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        image = root / "standin.exe"
+        image.write_bytes(build_image([
+            ("normal", "d3d12_xs.dll", "x2w_d3d12_compute_census"),
+            ("normal", "XMem.DLL", 5),
+            ("normal", "xmem.dll", "XMemTransferMemory"),
+            ("delay", "xg_xs.dll", "XGSuggestSwizzleMode"),
+            ("normal", "xmem.dll", 65535),
+        ]))
+        process, json_path, markdown_path = run_tool(image, root / "out", "standin")
+        assert process.returncode == 0, process.stderr
+
+        routing = json.loads(json_path.read_text(encoding="utf-8"))["sections"]["import_routing"]
+        summary = routing["summary"]
+        assert summary["imports"] == 5
+        assert summary["by_ordinal"] == 2
+        assert summary["export_status_counts"] == {
+            "implemented": 1, "trap": 1, "absent": 1, "unmeasured": 2,
+        }
+        assert summary["imports_resolved_and_implemented"] == 1
+        assert summary["stub_providers"] == 1
+        assert summary["stub_rows"] == 1
+        assert routing["unknown"] == []
+
+        fields = ("kind", "symbol", "export_status", "standin_module", "standin_kind",
+                  "export_source", "behavior_source")
+        assert [tuple(row[field] for field in fields) for row in routing["imports"]] == [
+            ("normal", "x2w_d3d12_compute_census", "unmeasured", "d3d12_xs.dll", "shim",
+             direct_export_source("src/startup_stubs/d3d12_compute_dispatch.inl",
+                                  "x2w_d3d12_compute_census"), None),
+            ("normal", "#5", "implemented", "xmem.dll", "shim",
+             def_export_source("src/xmem_shim.def", "XMemAllocDefault"),
+             _reviewed_sources("src/xmem_shim.cpp", {"XMemAlloc"})["XMemAlloc"]),
+            ("normal", "#65535", "absent", "xmem.dll", "shim",
+             def_export_source("src/xmem_shim.def"), None),
+            ("normal", "XMemTransferMemory", "unmeasured", "xmem.dll", "shim",
+             def_export_source("src/xmem_shim.def", "XMemTransferMemory"), None),
+            ("delay", "XGSuggestSwizzleMode", "trap", "xg_xs.dll", "startup",
+             def_export_source("src/startup_stubs/xg_xs.def", "XGSuggestSwizzleMode"),
+             _reviewed_sources("src/startup_stubs/xg_xs.cpp",
+                               {"XGSuggestSwizzleMode"})["XGSuggestSwizzleMode"]),
+        ]
+
+        markdown = markdown_path.read_text(encoding="utf-8")
+        for status, count in summary["export_status_counts"].items():
+            assert f"| Export {status} | {count} |" in markdown
+        assert "| Stub providers | 1 |" in markdown
+        assert "| Imports resolved and implemented (static) | 1 |" in markdown
+        assert any(line.startswith("| standin.exe | delay | xg_xs.dll | XGSuggestSwizzleMode |")
+                   and line.endswith("| trap |") for line in markdown.splitlines())
+
+
+def check_def_exports():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "test.def"
+        path.write_text("LIBRARY test\nEXPORTS\nFoo@4\nHidden=Target @5 NONAME PRIVATE DATA\n",
+                        encoding="utf-8")
+        assert read_def_exports(path) == [
+            DefExport("Foo", "Foo", 4, False, False, 3),
+            DefExport("Hidden", "Target", 5, True, True, 4),
+        ]
+        assert read_def(path) == {
+            "names": {"Foo", "Hidden"},
+            "ordinals": {"Foo": 4, "Hidden": 5},
+            "data": {"Hidden"},
+        }
+
+
+def check_def_export_errors():
+    cases = (
+        ("multiple-ordinals.def", "EXPORTS\nFoo@4 @5\n", 2),
+        ("malformed.def", "EXPORTS\nFoo\nBar =\n", 3),
+        ("duplicate-name.def", "EXPORTS\nFoo @4\nFoo @5\n", 3),
+        ("duplicate-ordinal.def", "EXPORTS\nFoo @4\nBar @4\n", 3),
+        ("missing-exports.def", "LIBRARY test\n", None),
+        ("empty-exports.def", "LIBRARY test\nEXPORTS\n; no exports\n", None),
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for filename, contents, line in cases:
+            path = root / filename
+            path.write_text(contents, encoding="utf-8")
+            location = str(path) if line is None else f"{path}:{line}"
+            try:
+                read_def_exports(path)
+            except ValueError as exc:
+                assert str(exc).startswith(f"{location}: "), (location, exc)
+            else:
+                raise AssertionError(f"{path}: expected a DEF parsing error")
 
 
 def check_negative():
@@ -315,6 +458,11 @@ def check_negative():
             "provider": None,
             "stub": False,
             "candidate_provider": None,
+            "export_status": "unmeasured",
+            "standin_module": None,
+            "standin_kind": None,
+            "export_source": None,
+            "behavior_source": None,
         }
         assert markdown_path.exists()
         assert "mystery.dll" in markdown_path.read_text(encoding="utf-8")
@@ -356,6 +504,10 @@ def check_machine_scope():
 
 def main():
     check_policy()
+    check_def_exports()
+    check_def_export_errors()
+    check_reviewed_sources()
+    check_standin_exports()
     check_positive()
     check_negative()
     check_read_errors()
