@@ -400,6 +400,20 @@
       "test_tier": 3,
       "testing_hint": "Run gpu_buffer_add_tid_indexes_by_lane, then confirm a shader with ADD_TID clear and a shader with IDXEN set produce unchanged buffer results. Check that DXIL lowering for loads, stores, D16, and atomics matches the emit"
     },
+    "2070:80e866b6da44f8bec387eafb8801995229e6f553": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-expression in measure_pso, so the final call-site change cannot be reviewed.",
+        "preparation.rs uses .expect() on thread spawn in the launch path, so a spawn failure would panic instead of falling back.",
+        "The 64 MB stack is a virtual reservation, and on_worker_threads spawns n of them at once, so memory and commit behaviour under Wine/RADV is "
+      ],
+      "test_tier": 3,
+      "testing_hint": "Run the new worker_stack_tests and confirm `xcl shaders --measure-pso` and `--precompile --pipelines` complete on a deep compute program without stack overflow. Also check that `xcl run` launch preparation still starts a"
+    },
     "2112:36e1c89959d237dc7ea753a42d6c6edaebc1471b": {
       "gpu_targets": [
         "nvidia",

@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T20:50:32Z",
+  "generated_at": "2026-11-29T20:52:00Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 392,
-    "needing_tests": 184,
+    "gate_passing_candidates": 393,
+    "needing_tests": 185,
     "ready_to_merge": 11,
-    "llm_cached": 184,
-    "llm_calls_this_run": 0
+    "llm_cached": 185,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -140,6 +140,38 @@
       "red_flags": [
         "Diff ends mid-function ('A resource re'), so the forget_pages and remap_if_unmapped changes cannot be fully reviewed.",
         "Budget thresholds depend on QueryVideoMemoryInfo polled at most every 100 ms, so mip clamping may vary between runs."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2070,
+      "title": "Shaders: offline pipeline builds use the runtime workers' 64 MB stack",
+      "url": "https://github.com/xcl-dev/xcl/pull/2070",
+      "author": "thisguyStan",
+      "base": "main",
+      "head_sha": "80e866b6da44f8bec387eafb8801995229e6f553",
+      "updated_at": "2026-11-29T20:49:52Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new worker_stack_tests and confirm `xcl shaders --measure-pso` and `--precompile --pipelines` complete on a deep compute program without stack overflow. Also check that `xcl run` launch preparation still starts a",
+      "red_flags": [
+        "Diff is truncated mid-expression in measure_pso, so the final call-site change cannot be reviewed.",
+        "preparation.rs uses .expect() on thread spawn in the launch path, so a spawn failure would panic instead of falling back.",
+        "The 64 MB stack is a virtual reservation, and on_worker_threads spawns n of them at once, so memory and commit behaviour under Wine/RADV is "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
