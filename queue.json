@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T00:20:56Z",
+  "generated_at": "2026-11-29T00:23:52Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 378,
-    "needing_tests": 136,
-    "ready_to_merge": 38,
-    "llm_cached": 79,
+    "needing_tests": 135,
+    "ready_to_merge": 37,
+    "llm_cached": 99,
     "llm_calls_this_run": 20
   },
   "items": [
@@ -55,12 +55,11 @@
       "updated_at": "2026-11-28T14:31:47Z",
       "goal": true,
       "gpu_targets": [
-        "nvidia",
-        "amd"
+        "nvidia"
       ],
       "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
+      "needs_amd": false,
+      "test_tier": 1,
       "areas": [
         "area:recompiler",
         "area:tests"
@@ -71,9 +70,13 @@
         "throny"
       ],
       "disagrees": true,
-      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [recompiler, tests; NVIDIA/AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the recompiler unit suite, including split_wave64_readlane_batching_rules, and confirm batched v_readfirstlane/v_readlane results match the unbatched path across SGPR/EXEC dependencies and the per-wave slot cap.",
+      "red_flags": [
+        "Test file diff is truncated, so the full batching assertions could not be reviewed",
+        "may_use_lds pre-scan heuristic (DS op classification, GDS check) gates batching; a miss could expand XCL_X_SLOT into LDS",
+        "Single first_lane(exec) call is shared across the batch; correctness depends on no batched instruction writing EXEC"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2349,
@@ -527,6 +530,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3040,
+      "title": "Recompiler: add exact wave-local eligibility analysis for wave64 compute",
+      "url": "https://github.com/xcl-dev/xcl/pull/3040",
+      "author": "coolpersonnn",
+      "base": "main",
+      "head_sha": "c56cfcdd3b11ed13d894bdc4eff0edbf34ae2781",
+      "updated_at": "2026-11-29T00:14:21Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:docs-ci",
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the wave_local CPU unit tests and fixtures, and confirm wave64 compute programs with DPP16 row masks, SDWA SGPR pairs, and cross-half ops get the expected NoCrossHalf, SingleWave, or Reject result.",
+      "red_flags": [
+        "Very dense one-line control flow in analyze() and partial_blocks() makes the eligibility proof hard to review; split into named helpers befo",
+        "File header carries a future-dated adaptation stamp (2026-11-27) and a copyright line that names upstream projects; verify attribution and d",
+        "Several rejects return pc 0 (empty program, LDS, analyzer errors), which weakens diagnostics for the census and tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2791,
       "title": "Tests: add AMD vs NVIDIA D3D12 tiling, budget, and pipeline memory parity suite",
       "url": "https://github.com/xcl-dev/xcl/pull/2791",
@@ -677,9 +713,13 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [d3d12; NVIDIA/AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Verify single-plane PresentX frames with a sub-rect uv_rect scale to fill the target, full-rect 1-plane frames still take the CopyResource path, and invalid-plane inputs fall back to plane-0 copy without leaking root_sig",
+      "red_flags": [
+        "Single-plane sub-rect frames now route through the compositor, changing the presentation path for all dynamic-resolution frames",
+        "Test asserts Windows D3D12 and vkd3d-proton behavior for blend on R8G8B8A8_UINT without verification; commit text is truncated",
+        "Tests use a shared static lock and unsafe raw vtable refcount transmutes that depend on a singleton WARP device"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2341,
@@ -758,7 +798,7 @@
       ],
       "needs_nvidia": false,
       "needs_amd": true,
-      "test_tier": 1,
+      "test_tier": 3,
       "areas": [
         "area:recompiler"
       ],
@@ -768,9 +808,13 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler; NVIDIA/AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Verify UINT and SINT pixel-shader inputs are converted to float for v_interp_p2_f32 and p2_f16 (lo and hi), while v_interp_mov_f32 keeps raw bits. Confirm direct DXIL output matches HLSL on the GPU draw test.",
+      "red_flags": [
+        "IR assertions in the CPU test are skipped when DXC is unavailable, so the cast checks may not run in some environments",
+        "Cast checks rely on substring matches of disassembled IR (\"uitofp i32\"), which may be fragile across DXC versions",
+        "Diff is truncated; the GPU test's full expected values and HLSL comparison path could not be fully reviewed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2058,
@@ -780,35 +824,6 @@
       "base": "main",
       "head_sha": "30457b210086c924df4be115feaded0128cfcc2e",
       "updated_at": "2026-11-28T17:10:41Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler, tests; AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
-    },
-    {
-      "number": 1920,
-      "title": "Direct DXIL: sign-extend D16 image_store halves for SINT textures",
-      "url": "https://github.com/xcl-dev/xcl/pull/1920",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "a1e0ee891c99b353c1d9ffabcdc8d6fa196e711f",
-      "updated_at": "2026-11-28T21:37:08Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -827,9 +842,45 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler, tests; NVIDIA/AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the two new recompiler tests and confirm abs/neg on src0-2 of v_lshl_add_u32, v_add_lshl_u32, v_alignbit_b32 and v_alignbyte_b32 act on bit 31 in both the emit and DXIL lowering paths.",
+      "red_flags": [
+        "New tests return early when gpu_ready() is false, so they can pass without exercising any GPU path.",
+        "Rule is validated only on gfx1036 and gfx1201 via external measurements; no in-repo oracle data is cited for other integer VOP3 ops left unc"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1920,
+      "title": "Direct DXIL: sign-extend D16 image_store halves for SINT textures",
+      "url": "https://github.com/xcl-dev/xcl/pull/1920",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "a1e0ee891c99b353c1d9ffabcdc8d6fa196e711f",
+      "updated_at": "2026-11-28T21:37:08Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run gpu_direct_image_store_d16_sint_sign_extends on a GPU host with DXC and wave64 support, and confirm -1, -100, 42, -32768 are stored unchanged in a 16_16_16_16_SINT texture. Also confirm a D16 image_store on a UNORM o",
+      "red_flags": [
+        "Only the D16 SINT path is changed; non-D16 SINT image_store behavior is not covered by the new test",
+        "Test hardcodes T# word layout and format 70 via raw SGPR packing, which is brittle to encoding changes"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 1872,
@@ -840,9 +891,12 @@
       "head_sha": "a477b388b4fe6733267ec8cc2758f13cb5d5d98f",
       "updated_at": "2026-11-28T21:37:09Z",
       "goal": false,
-      "gpu_targets": [],
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
       "needs_nvidia": false,
-      "needs_amd": false,
+      "needs_amd": true,
       "test_tier": 1,
       "areas": [],
       "safe_checks": 1,
@@ -851,9 +905,13 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [general; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run two test binaries concurrently and confirm each uses a distinct xcl_unit_data_<pid>_<nonce> folder under %TEMP%. Confirm a backdated folder with a dead PID is removed and one with a live PID is kept.",
+      "red_flags": [
+        "Name nonce is taken from SystemTime at first data_dir() call, not the process creation time as the summary states.",
+        "Staleness uses directory mtime, which may not reflect activity in nested files; PID check is the only real guard.",
+        "windows_sys imports rely on a Cargo.toml feature change that is not in the changed-file list."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 1753,
@@ -936,9 +994,12 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run get_thread_name_sizing_truncation_and_errors and confirm a null handle yields ERROR_INVALID_HANDLE from both GetThreadName and SetThreadName. Check that an HRESULT_FROM_WIN32 failure still maps to its original Win32 ",
+      "red_flags": [
+        "NT branch matches any HRESULT with bit 0x1000_0000 set, without checking the severity or facility, so unrelated HRESULTs could be sent to Rt",
+        "Only the null-handle NT case is tested; no test covers the no-access path or other NT statuses"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 1682,
@@ -962,9 +1023,12 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Load an executable image as a library and confirm it maps without running its entry point. Also confirm real DLLs still receive DllMain PROCESS_ATTACH and that a second load returns the same module.",
+      "red_flags": [
+        "The new test infers the entry point was skipped only from a 0 return value; it does not assert the call count directly",
+        "Gating on m.is_dll also changes behavior for any non-DLL image that reaches init_dll; confirm no main-image path depends on this call"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 1681,
@@ -1017,9 +1081,12 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12; NVIDIA/AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the new null_alloc_info_and_footprints_guard_null_and_overflow test and confirm null descs with n>=2 do not fault and a 1 GiB buffer reports RowPitch 1<<30 rather than 0. Check the D3D12.X smoke run for regressions.",
+      "red_flags": [
+        "RowPitch is clamped to u32::MAX & !255 but row_sizes still reports unclamped row_bytes, so the two outputs disagree for large widths",
+        "Saturating fetch_add on the fake GPU VA bump allocator can wrap or hand out overlapping addresses once the counter nears u64::MAX"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 1350,
@@ -1324,6 +1391,7 @@
       "updated_at": "2026-11-28T17:10:44Z",
       "goal": false,
       "gpu_targets": [
+        "nvidia",
         "amd"
       ],
       "needs_nvidia": false,
@@ -1339,9 +1407,13 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler, tests; AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run gpu_abs_neg_on_move_select_and_conversions with a GPU present, and confirm NaN payloads, -0 and denormals pass bit-exact through VOP3 v_mov_b32, v_cndmask_b32 and the f16/f64 converts.",
+      "red_flags": [
+        "New test returns early when gpu_ready() is false, so CI without a GPU silently skips all coverage of the change.",
+        "DXIL lowering changes in lower_valu.rs and lower_wide.rs have no DXIL-level test; only the recomp emitter is exercised.",
+        "Modifiers are now applied to v_mov_fed_b32 too, which shares the v_mov_b32 arm; its behavior is not separately tested."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 706,
@@ -1357,7 +1429,7 @@
       ],
       "needs_nvidia": false,
       "needs_amd": true,
-      "test_tier": 3,
+      "test_tier": 1,
       "areas": [
         "area:recompiler"
       ],
@@ -1367,9 +1439,13 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [recompiler; AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the xcl unit tests for EXP and VINTRP text (exp_text_matches_llvm, vintrp_attribute_and_channel) and confirm `xcl disasm` output for the example words. Expect one DXIL cache miss from the HLSL comment change.",
+      "red_flags": [
+        "The vop3_source_and_output_modifiers test is truncated: its body is empty after the comment, so the file as shown will not compile.",
+        "exp_text_matches_llvm reads tests/data/llvm-amdgpu/gfx10_exp.txt, which is not in the changed-file list; the test fails if the corpus is mis",
+        "The diff adds VOP3/VOP3P modifier formatting beyond the stated EXP/VINTRP scope, widening review and regression surface."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 687,
@@ -1385,7 +1461,7 @@
       ],
       "needs_nvidia": false,
       "needs_amd": true,
-      "test_tier": 3,
+      "test_tier": 1,
       "areas": [
         "area:recompiler"
       ],
@@ -1395,9 +1471,13 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [recompiler; AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run xcl unit tests for VOP3/VOP3P modifier formatting and the LLVM gfx10 corpus comparison, confirming zero differences. Check that disassembly output changes don't cause unexpected DXIL cache misses.",
+      "red_flags": [
+        "Test module diff is cut off mid-expression, so the corpus comparison body is not fully reviewable",
+        "Disassembly text is embedded in translated HLSL comments, so output changes invalidate DXIL cache entries",
+        "Corpus test depends on external tests/data/llvm-amdgpu files and a heuristic word filter that skips W64 lines"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 672,
@@ -1702,9 +1782,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12, docs-ci, memory; NVIDIA/AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Verify that CPU Map of sparse console buffers after CopyBufferRegion, CopyResource, and UAV clears returns the GPU-written bytes, and that XCL_MAP_SYNC=1 forces synchronous readback with identical results.",
+      "red_flags": [
+        "Clean-page skip depends on a one-time probe; GPU writes not routed through note_copy_into could go undetected and yield stale CPU data.",
+        "note_copy_into now records sparse writes even when the buffer is not shadowed, widening the tracked path beyond the original scope.",
+        "Diff is truncated; the GPU test coverage for pending async overlap and untracked writes cannot be fully confirmed from the provided text."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 3216,
@@ -1716,10 +1800,11 @@
       "updated_at": "2026-11-28T21:11:53Z",
       "goal": false,
       "gpu_targets": [
-        "nvidia"
+        "nvidia",
+        "amd"
       ],
       "needs_nvidia": true,
-      "needs_amd": false,
+      "needs_amd": true,
       "test_tier": 3,
       "areas": [
         "area:d3d12",
@@ -1732,9 +1817,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [d3d12, memory, recompiler; NVIDIA]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Verify the new 2-D group direct-route test matches the HLSL path under thread limits (wave32 and wave64, with and without barrier), and that unmap_levels lowers the resident texel count after map_levels.",
+      "red_flags": [
+        "The list_x.rs test diff is truncated mid-doc-comment, so its body cannot be reviewed.",
+        "The new HEAP_FENCES test mutates a process-global map and may race with other tests that touch it.",
+        "Dead-code removals (submit_eager, title_textures::refresh, batch hash-plan cap) rely on caller analysis that the diff does not show."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 3193,
@@ -1824,37 +1913,6 @@
         "The warm_replay.rs hunk is truncated mid-line (a stray '-t'), so the v3 receipt index and pass-role logic cannot be reviewed.",
         "Old graphics receipts are revalidated rather than dropped; migration and revalidation behavior needs direct testing.",
         "Switch-form retry now discards receipts via checkpoint and discard_since; a missed discard could let stale files satisfy the retry."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3040,
-      "title": "Recompiler: add exact wave-local eligibility analysis for wave64 compute",
-      "url": "https://github.com/xcl-dev/xcl/pull/3040",
-      "author": "coolpersonnn",
-      "base": "main",
-      "head_sha": "c56cfcdd3b11ed13d894bdc4eff0edbf34ae2781",
-      "updated_at": "2026-11-29T00:14:21Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:docs-ci",
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the wave_local CPU unit tests and fixtures, and confirm wave64 compute programs with DPP16 row masks, SDWA SGPR pairs, and cross-half ops get the expected NoCrossHalf, SingleWave, or Reject result.",
-      "red_flags": [
-        "Very dense one-line control flow in analyze() and partial_blocks() makes the eligibility proof hard to review; split into named helpers befo",
-        "File header carries a future-dated adaptation stamp (2026-11-27) and a copyright line that names upstream projects; verify attribution and d",
-        "Several rejects return pc 0 (empty program, LDS, analyzer errors), which weakens diagnostics for the census and tests."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1963,7 +2021,7 @@
       ],
       "needs_nvidia": true,
       "needs_amd": true,
-      "test_tier": 2,
+      "test_tier": 3,
       "areas": [
         "area:d3d12"
       ],
@@ -1971,9 +2029,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12; NVIDIA/AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "On a device reporting OutputMergerLogicOp, confirm slot-0 logic ops survive only when all bound RTs are UINT, and BlendEnable stays cleared. Check that SINT, float, or mixed sets drop the logic op, with a single warning ",
+      "red_flags": [
+        "Diff ends mid-test (logic_op_dropped_without_output_merger_logic_op body is truncated), so the new tests cannot be verified as submitted.",
+        "Logic op drops on non-UINT sets log no warning; the warning fires only when all targets are UINT, so the drop is silent in the SINT/float ca",
+        "Logic-op capability is cached in a global probed at device creation; PSO paths that run before probe_logic_op returns see logic ops cleared."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2769,
@@ -2989,9 +3051,12 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12; NVIDIA/AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Verify that setting the same root signature again keeps previously bound root arguments for compute and graphics, while a different signature, Reset, and ClearState still zero them. Also confirm that console list replay ",
+      "red_flags": [
+        "The console list replay path in close() changed clearing behavior, but the new unit test only exercises the bind.rs entry points, so replay ",
+        "Arc::ptr_eq identity check depends on each root signature object getting a distinct layout Arc; a regression there would silently keep stale"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2501,
@@ -3253,12 +3318,11 @@
       "updated_at": "2026-11-28T20:18:53Z",
       "goal": false,
       "gpu_targets": [
-        "nvidia",
-        "amd"
+        "nvidia"
       ],
       "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
+      "needs_amd": false,
+      "test_tier": 1,
       "areas": [
         "area:recompiler"
       ],
@@ -3266,9 +3330,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [recompiler; NVIDIA/AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the mesh_wave unit tests and the recompiler suite. Confirm the new mask_scc_branches and geometry_wave32_hazards cases pass, and that existing SCC, SAVEEXEC, and V_CMP mask-taint results are unchanged.",
+      "red_flags": [
+        "Diff is truncated; the special-mask test block and any remaining test assertions could not be reviewed",
+        "Four separate soundness changes in one PR increase regression risk and make bisecting failures harder",
+        "Direct indexing of state.sgpr[124] and fixed slots [106,107,126,127] assumes the array is at least 128 entries"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2136,
@@ -3318,9 +3386,12 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler; AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the gpu::rdna2 tests, including the three new rmw_* tests, plus the partition and mesh_wave suites. Confirm the RMW ops keep LANE_ID and mask taint, and that V_WRITELANE_B32 and plain MOV/MOVK ops do not gain VDST or",
+      "red_flags": [
+        "sgpr_uses uses a name prefix match (starts_with S_CMOV), which is broader than the listed opcodes; confirm no other S_CMOV* variant is miscl",
+        "mesh_wave test asserts fixed instruction-offset indices (e.g. [12]) that depend on encoding lengths and are fragile to encoder changes"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2128,
@@ -3345,9 +3416,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler; NVIDIA/AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the recompiler unit tests for mbcnt_hi with a low-half mask, wave32 _B64 mask counts with a mixed SGPR pair, and readlane/readfirstlane on a mask SGPR. Confirm the stale-SCC partial-block case is still refused.",
+      "red_flags": [
+        "PR summary is truncated mid-item (third fix reads 'Bo'), so the readfirstlane/readlane change is not fully described",
+        "GPU-vs-HLSL equivalence test is skipped without a 32-lane-wave GPU and DXC, so hardware agreement is unverified",
+        "Unrelated-looking change from ssa.write(Var::Scc) to write_scc in the mask-count path; intent is not explained"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2122,
@@ -3359,10 +3434,10 @@
       "updated_at": "2026-11-28T20:18:47Z",
       "goal": false,
       "gpu_targets": [
-        "nvidia"
+        "amd"
       ],
-      "needs_nvidia": true,
-      "needs_amd": false,
+      "needs_nvidia": false,
+      "needs_amd": true,
       "test_tier": 1,
       "areas": [
         "area:recompiler"
@@ -3371,9 +3446,12 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler; NVIDIA]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the partition.rs unit tests, especially the new lane_mask_taint test. Confirm VOP2/VOP3 v_cndmask and carry-op SRC2 decoding (EXEC, M0, null, constants) and WREXEC classification behave as described.",
+      "red_flags": [
+        "lane_src wide case now rejects SGPR 127 (previously accepted), a behavior change not described in the summary",
+        "Diff is truncated mid-test, so the full added test coverage cannot be verified from the review"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2066,
@@ -3481,33 +3559,6 @@
       "checked_by": [],
       "disagrees": false,
       "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler, tests; NVIDIA/AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
-    },
-    {
-      "number": 1509,
-      "title": "D3D12.X: guard mip shift overflow and zero dimensions in tiling::Chain and image_chain",
-      "url": "https://github.com/xcl-dev/xcl/pull/1509",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "a0178fce33f76bb767a461a04f12867e4c4f1f05",
-      "updated_at": "2026-11-27T16:12:35Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12; NVIDIA/AMD]",
       "red_flags": [],
       "triaged_by": "deterministic"
     },
@@ -3919,16 +3970,6 @@
       "checked_by": [
         "oni-swr",
         "thehollowedone"
-      ]
-    },
-    {
-      "number": 1447,
-      "title": "Memory: fix Arena::take alignment/overflow and Uma::free pool validation",
-      "url": "https://github.com/xcl-dev/xcl/pull/1447",
-      "head_sha": "f3d3344728450ff48bdfc0dc78d097a4e7d08382",
-      "checked_by": [
-        "KOLESNiii",
-        "throny"
       ]
     },
     {
