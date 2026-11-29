@@ -6815,6 +6815,17 @@ impl<'a> Lower<'a> {
             }
             return Ok(());
         }
+        // A subtract on group-shared memory, `ds_sub_u32` or an add of `0 - x`, is a compare-exchange loop
+        // ([`Lower::lds_int_sub`]).
+        if let Some(x) = rmw.and_then(|op| self.lds_subtrahend(op, v0)) {
+            let at = self.begin_guarded(guard);
+            let r = self.lds_int_sub(p, x);
+            let r = self.end_guarded(at, &[(r, outside)])[0];
+            if let Some(reg) = dst_reg {
+                self.write(inst, Reg::V(reg), r, None);
+            }
+            return Ok(());
+        }
         let at = self.begin_guarded(guard);
         let r = match rmw {
             Some(op) => self.s.m.atomic(self.cur, op, p, v0),
@@ -6829,6 +6840,40 @@ impl<'a> Lower<'a> {
             self.write(inst, Reg::V(reg), r, None);
         }
         Ok(())
+    }
+
+    /// What an LDS atomic `op` with the value `v` takes away from the dword, if it is a subtract: `v` itself for
+    /// `ds_sub_u32`, `x` for an add of `0 - x`. NVIDIA's compiler refuses an atomic subtract on group-shared memory
+    /// in any spelling (driver 621.40: an assertion in nvgpucomp64.dll, then "not enough memory resources" for the
+    /// pipeline of the rain's particles, `weatherParticle:CS_BeginUpdate` 7f61193d2c0e5f22), while the same add to a
+    /// buffer, or of `5 - x`, is made. From voidopcode/vilocity 5c8149f (GPL-3.0-or-later).
+    pub(super) fn lds_subtrahend(&self, op: super::bitcode::Rmw, v: V) -> Option<V> {
+        use super::bitcode::Rmw;
+        match op {
+            Rmw::Sub => Some(v),
+            Rmw::Add => self.s.m.negated(v),
+            _ => None,
+        }
+    }
+
+    /// `ds_sub_u32` on the LDS dword at `p` with `data`, as a compare-exchange loop
+    /// ([`Lower::lds_subtrahend`]): the dword less `data`, wrapping, and the old value back, as the atomic
+    /// gives them.
+    pub(super) fn lds_int_sub(&mut self, p: V, data: V) -> V {
+        let pre = self.cur;
+        let init = self.s.m.load(pre, p);
+        let (lp, exit) = (self.s.m.new_block(), self.s.m.new_block());
+        self.s.m.terminate(pre, Term::Br(lp));
+        let i32t = self.s.t.i32;
+        let old = self.s.m.phi(lp, i32t);
+        self.cur = lp;
+        let new = self.s.m.bin(lp, Bin::Sub, old, data);
+        let prev = self.s.m.cmpxchg(lp, p, old, new);
+        let done = self.s.m.cmp(lp, pred::EQ, prev, old);
+        self.s.m.set_phi(old, vec![(init, pre), (prev, lp)]);
+        self.s.m.terminate(lp, Term::CondBr(done, exit, lp));
+        self.cur = exit;
+        old
     }
 
     /// `ds_max_f32` (`max`) or `ds_min_f32` on the LDS dword at `p` with
