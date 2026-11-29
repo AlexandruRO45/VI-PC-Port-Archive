@@ -91,6 +91,9 @@
 .PARAMETER DryRun
     Print the environment and the command line, check the paths, launch nothing.
 
+.PARAMETER CrashDump
+    Run under the native Windows crash monitor. A crash dump and stack go into a fresh private folder under -OutDir.
+
 .PARAMETER DigestOnly
     Launch nothing; write the summary and digest again from an earlier run's files (-Name, -OutDir).
 
@@ -120,6 +123,7 @@ param(
     [string]$Stacks = "",
     [hashtable]$SetEnv = @{},
     [switch]$NoCapture,
+    [switch]$CrashDump,
     [switch]$NoInput,
     [string[]]$ExtraArgs = @(),
     [switch]$FirstRunUi,
@@ -213,6 +217,12 @@ if (Test-InsideFolder $OutDir $RepoRoot) { $problems.Add("-OutDir $OutDir is ins
 if (-not (Test-Path -LiteralPath $Runtime -PathType Leaf)) { $problems.Add("no gta6rt.exe at $Runtime (build it, or pass -Runtime / set GTA6RT)") }
 elseif (-not (Test-Path -LiteralPath (Join-Path $RuntimeDir "gta6rt_tls_host.dll") -PathType Leaf)) {
     $problems.Add("gta6rt_tls_host.dll is missing beside $Runtime (build the gta6rt target; without it the title exits at once)")
+}
+if ($CrashDump) {
+    $monitor = Join-Path $RuntimeDir "gta6rt_crash_monitor.exe"
+    if (-not (Test-Path -LiteralPath $monitor -PathType Leaf)) {
+        $problems.Add("-CrashDump needs the gta6rt_crash_monitor build target beside the runtime")
+    }
 }
 if (-not $GameDir) { $problems.Add("no game folder: pass -GameDir or set LEONIDA_GAME_DIR") }
 elseif (-not (Test-Path -LiteralPath (Join-Path $GameDir "MicrosoftGame.Config") -PathType Leaf)) {
@@ -420,11 +430,30 @@ if (-not $DigestOnly) {
 
         # ------------------------------------------------------------------------------------------- the boot
         $started = Get-Date
-        $proc = Start-Process -FilePath $Runtime -ArgumentList $argLine -WorkingDirectory $RepoRoot -NoNewWindow -PassThru `
+        $launchFile = $Runtime
+        $launchArgs = $argLine
+        if ($CrashDump) {
+            $crashDir = Join-Path $OutDir ("{0}-crash-{1}" -f $Name, [guid]::NewGuid().ToString("N"))
+            $runtimePath = (Get-Item -LiteralPath $Runtime).FullName
+            $childCommand = "$(ConvertTo-ProcessArgument $runtimePath) $argLine"
+            $launchFile = $monitor
+            $launchArgs = (@($RepoRoot, $crashDir, $Seconds, $runtimePath, $childCommand) |
+                ForEach-Object { ConvertTo-ProcessArgument ([string]$_) }) -join " "
+        }
+        $proc = Start-Process -FilePath $launchFile -ArgumentList $launchArgs -WorkingDirectory $RepoRoot -NoNewWindow -PassThru `
             -RedirectStandardError $LogFile -RedirectStandardOutput $StdoutFile
         $handle = $proc.Handle   # keeps the exit code readable after the process ends
         $stopped = $false
-        if (-not $proc.WaitForExit($Seconds * 1000)) {
+        if ($CrashDump) {
+            # The monitor owns the deadline so a dump already in progress can finish.
+            $proc.WaitForExit()
+            $stopped = Test-Path -LiteralPath (Join-Path $crashDir "timed-out")
+            if (Test-Path -LiteralPath (Join-Path $crashDir "crash.dmp")) {
+                Write-Output "[boot] private crash diagnostics: $crashDir"
+            } elseif ($proc.ExitCode -ne 0) {
+                Write-Warning "No crash dump was saved. See the monitor diagnostics in $LogFile"
+            }
+        } elseif (-not $proc.WaitForExit($Seconds * 1000)) {
             $stopped = $true
             try { Stop-Process -Id $proc.Id -Force -Confirm:$false } catch { }
             [void]$proc.WaitForExit(20000)
@@ -462,10 +491,31 @@ $valRx = [regex]'0x([0-9a-f]+)=([0-9a-f?]+)'
 $states = New-Object System.Collections.Generic.List[string]
 $lastPeek = ""; $prevPair = ""
 $presentOk = 0; $presentFailed = 0; $presses = 0
-$shaderLine = ""; $faults = New-Object System.Collections.Generic.List[string]
+$shaderLine = ""
+$deviceLost = $false
+# VkDeviceFaultAddressTypeEXT, in enum order. Keep only counters, including one bucket for newer types.
+$faultNames = @("NONE", "READ_INVALID", "WRITE_INVALID", "EXECUTE_INVALID", "INSTRUCTION_POINTER_UNKNOWN",
+                "INSTRUCTION_POINTER_INVALID", "INSTRUCTION_POINTER_FAULT", "OTHER")
+$faultCounts = New-Object 'long[]' $faultNames.Length
+$faultAddressRx = [regex]'^\s*\[rt\] device-fault: address\[\d+\] type=(-?\d+)\s+address='
 $wrapped = 0
 if (Test-Path -LiteralPath $LogFile) {
     foreach ($line in [System.IO.File]::ReadLines($LogFile)) {
+        if ($line.Contains("[rt] device-fault:")) {
+            if ($line.Contains("[rt] device-fault: VK_ERROR_DEVICE_LOST from ")) { $deviceLost = $true }
+            $m = $faultAddressRx.Match($line)
+            if ($m.Success) {
+                $type = 0
+                if (-not [int]::TryParse($m.Groups[1].Value, [ref]$type) -or $type -lt 0 -or $type -ge ($faultNames.Length - 1)) {
+                    $type = $faultNames.Length - 1
+                }
+                $faultCounts[$type]++
+            }
+            continue
+        }
+        if ($line.Contains("[rt] vulkan: the device was lost (") -or $line.Contains("VK_ERROR_DEVICE_LOST")) {
+            $deviceLost = $true
+        }
         if ($line.Contains("XboxPresentation::PresentX")) {
             if ($line.EndsWith(" ok")) { $presentOk++ } elseif ($line.EndsWith(" failed")) { $presentFailed++ }
             continue
@@ -493,8 +543,6 @@ if (Test-Path -LiteralPath $LogFile) {
             if ($line -notmatch 'gameinput: press [lr]s') { $presses++ }
             continue
         }
-        if ($line.Contains("[rt] device-fault:") -and -not $line.Contains("device-fault: enabled")) { if ($faults.Count -lt 8) { $faults.Add($line.Trim()) }; continue }
-        if ($line.Contains("VK_ERROR_DEVICE_LOST") -and $faults.Count -lt 8) { $faults.Add($line.Trim()); continue }
         if (-not $shaderLine -and $line.Contains(" translated shaders (")) { $shaderLine = $line.Substring([Math]::Max(0, $line.IndexOf("[rt]"))).Trim() }
         if ($line.Contains("wrapped V#")) { $wrapped++ }
     }
@@ -526,8 +574,16 @@ $digest.Add("shaders:  $(if ($shaderLine) { $shaderLine } else { 'no translated-
 $digest.Add("states:   $(if ($states.Count) { $states -join ' | ' } else { 'no peek lines' })")
 $digest.Add("presents: PresentX ok $presentOk, failed $presentFailed")
 $digest.Add("input:    $presses presses logged")
-$digest.Add("faults:   $(if ($faults.Count) { $faults.Count.ToString() + ' device-fault lines' } else { 'none' })")
-foreach ($f in $faults) { $digest.Add("          $f") }
+$faultClasses = @(for ($i = 0; $i -lt $faultNames.Length; $i++) {
+    if ($faultCounts[$i]) { "$($faultNames[$i])=$($faultCounts[$i])" }
+})
+$faultText = "none"
+if ($deviceLost -or $faultClasses.Count) {
+    $loss = if ($deviceLost) { "device loss reported" } else { "no device-loss marker" }
+    $records = if ($faultClasses.Count) { $faultClasses -join ", " } else { "none" }
+    $faultText = "$loss, address records: $records"
+}
+$digest.Add("faults:   $faultText")
 if ($wrapped) { $digest.Add("wrapped:  $wrapped lines mention wrapped V#s") }
 $digest.Add("frames:   $capText")
 $digest.Add("files:    $LogFile, $TraceFile, $SummaryFile")

@@ -9,6 +9,16 @@ It grew from the VIctory runtime: Marvisak/VIctory, through trustno1-coder/VIcto
 its own work on top; everything below this section is trustno1-coder/VIctory-NVIDIA's README as it came, with the
 project name changed where it named the program.
 
+## Where it stands (2026-11-28)
+
+On a Ryzen 5 7600X with a GeForce RTX 4060 Ti 16 GB, the Series X profile rendering 2560x1440 (the default of
+`scripts/play-d3d12.ps1`) runs **12 to 14 frames a second** standing at the test save's spot (median frame 72 to
+81 ms in four starts). The graphics card is the limit; `-Resolution 1080` is about 15% faster. A steady 30 rendered
+frames a second is not reached yet. On RTX 40 and 50 cards, DLSS frame generation is on by default when NVIDIA's
+files are there (`Get-NVIDIA-DLSS.cmd`): it shows twice the frames, held to 28 a second by Reflex
+(`LEONIDA_FG_LIMIT_FPS`) with presents paced evenly (`LEONIDA_PRESENT_SMOOTH`); `-NoFrameGen` turns it off. The
+measurements and what is still wrong in the picture are in the [top-level README](../README.md#project-status).
+
 ## Leonida's picture fixes
 
 | What it fixes | Setting (default) | Where | Credit |
@@ -18,7 +28,12 @@ project name changed where it named the program.
 | Black skin, faces and clothes | `LEONIDA_PAGE_WRITES` (bits 1, 2 and 8): textures picked by index that were uploaded before DirectStorage or a plain read filled them are uploaded again | `crates/leonida-gpu/src/watch.rs` | fxceless/victory-fork `e4245f3` |
 | Skin that turns black later and stays so | `LEONIDA_HEAP_RECHECK_EVERY` (300 frames; 0 off): uploaded textures picked by index are looked at again on a slow beat after the first five looks | `crates/leonida-gpu/src/draw.rs` | fxceless/victory-fork, after RyanCase94 `920423a9` |
 | Black pixels where a NaN or infinity was scrubbed | `v_mac_legacy_f32` / `v_mad_legacy_f32` fused with flushed sources, as RDNA 2 runs them: a subnormal factor is a zero, so subnormal times infinity is no longer infinity (test `mad_legacy_takes_a_subnormal_factor_as_a_zero`) | `crates/leonida-shader/src/emit/lower.rs` | fxceless/victory-fork `f6a09d3` |
-| White glitter on floors, glowing windows and eyes | `LEONIDA_REFLECT_MOST` (off unless set since the renderer merged at `00698e1e8`, where it is unproven; 3 was the default before. It is not what posterizes some runs: those come out so with it off too): after `CS_UpdateHistory`, reflections are capped at a multiple of the room's light and colours far from grey pulled towards it; without rays they hold the sky of every miss | `crates/leonida-gpu/src/ambient.rs` | Leonida's own pass; the program and its view from lepotane/VIctory-leonida |
+| White glitter on floors, glowing windows and eyes (an oily white sheen on wooden floors indoors) | `LEONIDA_REFLECT_MOST` (0.5 in `scripts/play-nvidia.ps1` since 2026-11-28; off unless set from the renderer merge at `00698e1e8` until then, and it did not run at all on that renderer, which dispatches `CS_UpdateHistory` indirectly: the guard follows indirect dispatches too now. In Jason's house, on and off by turns in one run, the floors are wood and the eyes plain with it, and outdoors nothing changes. It is not what posterizes some runs: those come out so with it off too): after `CS_UpdateHistory`, reflections are capped at a multiple of the room's light and colours far from grey pulled towards it; without rays they hold the sky of every miss | `crates/leonida-gpu/src/ambient.rs` | Leonida's own pass; the program and its view from lepotane/VIctory-leonida |
+| Interiors nearly black (Jason's house, rooms lit by bounced light) | Always, 2026-11-28: the resolve of the title's diffuse light binds its depth's stencil plane where the stand-in looked for the depth, so the stand-in for the indirect light had not run since 2026-11-27 (the log said "missing depth SRV"); the depth plane of the same texture the dispatch reads elsewhere is taken now. `LEONIDA_AMBIENT_FLOOR=<level>` (off) also holds the estimate at least at a warm fill | `crates/leonida-gpu/src/draw.rs`, `crates/leonida-gpu/src/ambient.rs` | TaynanGT's `292adb5a8` in Fayberr/Victory-United; the floor from DoubleGhosty/cool_fox `98c3333` |
+| White specks all over rooms (the dust in the air) | `LEONIDA_AMBIENT_ALPHA` (4 in `scripts/play-nvidia.ps1` since 2026-11-28; unset or 0 off): the title lights glass, particles and the air's dust from a volume its own rays fill (`CS_GatherAlphaVBuffer` ... `CS_SpatialFilterAlpha`); with every ray missing it holds the open sky everywhere. Right after `CS_SpatialFilterAlpha` it is bounded by 4 times the light around, by the pass that bounds the air's light. Inside Jason's house, on and off by turns in one view: specks without, none with; outdoors the same either way | `crates/leonida-gpu/src/ambient.rs`, `crates/leonida-gpu/src/draw.rs` | KyleS98/VIctory-Neo `a6e85c6` |
+| Ghosting and blocky smears when the camera turns | The title's motion blur is left out unless `-MotionBlur` (`scripts/play-nvidia.ps1` adds its first pass, the downsample `CS_MotionBlurDownSample*`, four variants, to `LEONIDA_SKIP_PIPELINES`). It blurs by one frame's movement, so at 12-14 frames a second its smears are twice as long as at 30, and its tiles show as blocks of an older picture. Camera turns recorded at the waterside save: with it, smears at the end of every turn and blocky streaks on trees; without it, none and no stale blocks. Leaving out a later pass pastes stale tiles instead | `scripts/play-nvidia.ps1` | voidopcode/vilocity `a0aa988` |
+| Objects fading between levels of detail drawn twice (a likely cause of plants that flicker) | `LEONIDA_SAMPLE_MASK` (on; 0 ignores it as before): the title fades between an object's levels of detail with `OMSetSampleMaskX` (command list slot 142), the two levels drawn with complementary 2x2 masks; the slot was ignored, so both drew every pixel. Draws under a mask that leaves pixels out take a masked twin of their pipeline, whose pixel program discards at entry the pixels whose quad bit is clear (`USER_PIXEL_MASK`, a root constant) and loses early depth; the twin is made on first use. Unlike the fork, the masked program reads the position from the row the vertex or mesh stage writes it in (the fork's layout was refused by the RTX 4060 Ti). Two starts at the waterside save: masked pipelines made and used, no more refused pipelines than without it, nothing broken in the picture; that it ends the flicker is not confirmed yet | `crates/leonida-gpu/src/list.rs`, `draw.rs`, `pipeline/*.rs`, `crates/leonida-shader/src/emit/*.rs` | trustno1-coder/VIctory-NVIDIA `0938dd9` |
+| The interface ghosting and smearing in generated frames | `LEONIDA_FG_HUDLESS` (on while frame generation makes frames; 0 off): on Series X the title presents one plane with its interface drawn into it. Right before the title's draw that lays the interface on (one triangle of its interface composite pipeline), the plane is copied into one of two textures of ours, and the present after that list's submission tags the copy as the picture without the interface (Streamline `kBufferTypeHUDLessColor`), so frame generation keeps the interface out of what it moves. Costs one copy of the presented picture a frame and two textures of its size (about 30 MB at 2560x1440); nothing while frame generation is off. Built and unit-tested, not yet tried in the running title: the log's "the picture without the interface" lines count copies and tagged presents | `crates/leonida-gpu/src/fg.rs`, `draw.rs`, `host.rs` | trustno1-coder/VIctory-NVIDIA `1d0fa87` |
 | No trainer menu | `LEONIDA_MENU` (on; 0 off): F4 (or RB + d-pad Left) opens an in-game menu beside the F1 settings and the F3 panel; arrows or numpad 8/2/4/6 move, Enter or 5 selects, Backspace or 0 goes back; `LEONIDA_MENU_OPEN=1` starts it open. DLSS sharpness, the frame-rate cap and the FPS panel (the renderer's own settings, shared with the F1 menu), screenshots, frame recording and the title's clock rate work; script features (god mode, vehicles, weather, ...) wait for the title's natives. Built and unit-tested, not yet tried in the running title (`docs/mod-menu.md`) | `crates/leonida-menu`, `crates/leonida-gpu/src/host/trainer.rs` | Leonida's own; the classic single-player trainer layout, no code or art from one |
 | No Lua mods | `LEONIDA_LUA` (on; 0 off, no thread): Lua 5.4 mods in `mods\<name>\` (`mod.json` with `"script": "main.lua"`, `LEONIDA_MODS` names the folder) run in a sandbox on a thread of their own, with the `leonida` API (version 1): frame, key and menu events, an overlay, the live settings (frame cap, DLSS sharpness, panel), pages in the F4 menu under Mods (and Reload Lua mods), keys held for the title, and checked reads, writes and pattern scans of the title's memory; a failing mod is switched off alone. `mods\example_lua` ships disabled. Not the title's own script functions (god mode, vehicles, weather: none can be called). Built and unit-tested, not yet tried in the running title (`docs/lua-modding.md`) | `crates/leonida-lua`, `crates/leonida-menu/src/{overlay,mods}.rs`, `crates/leonida-gpu/src/host/trainer.rs` | Leonida's own; Lua 5.4 through the `mlua` crate (MIT) |
 
@@ -361,6 +376,16 @@ scripts\play-nvidia.ps1 -Exe <path of your copy's executable>
 The first start builds the layer by itself (`scripts\build-nvidia.ps1`: the
 `diag` profile with `diagnostics`).
 
+**On Windows 10, run `Get-D3D12.cmd` once.** Windows 10's own Direct3D 12 stops
+at shader model 6.5 and refuses every translated pipeline. `Get-D3D12.cmd`
+downloads Microsoft's newer runtime (the D3D12 Agility SDK 1.614.1, about 22
+MB, from nuget.org, checked against its SHA-256 and Microsoft's signature) into
+`target\diag\D3D12\`, and `leonida.exe` asks Windows for it
+(`apps\leonida\src\agility.rs`: it exports `D3D12SDKVersion`, set to the version
+of the `D3D12Core.dll` there, and `D3D12SDKPath`). Windows 11 needs nothing:
+where no such folder is there, the exe asks for Windows' own runtime.
+`scripts\play-nvidia.ps1` stops with this hint on Windows 10 without the folder.
+
 **For DLSS and DLSS frame generation, run `Get-NVIDIA-DLSS.cmd` once** (double
 click it, or `Get-NVIDIA-DLSS.cmd -NoStreamline` for DLSS alone). It downloads
 the few NVIDIA files they need, about 70 MB, from NVIDIA's own GitHub
@@ -382,6 +407,48 @@ NVIDIA App. `-NoSmoothMotion` runs `leonida.exe` itself; `-SeriesX` uses the
 Series X profile (sharper, much slower; DLSS there with `-Dlss`); `-Quality` gives fewer
 stretched bodies, slower; `-RayTracing` turns the title's real ray tracing on.
 The fork's own `scripts\play.ps1` is still there for AMD cards.
+
+### Keyboard and mouse
+
+The game itself only knows an Xbox controller, so the keyboard and mouse press that controller's buttons for you,
+laid out as in Grand Theft Auto V on PC. Click in the game's window once to give it the mouse (that click is not a
+shot); Esc pauses and frees the mouse again.
+
+| | on foot | in a vehicle |
+|---|---|---|
+| W A S D | move | W accelerate, S brake and reverse, A D steer |
+| mouse | look around | look around |
+| left mouse button | shoot | shoot from the vehicle |
+| right mouse button | aim | (nothing yet) |
+| Space | jump, climb | handbrake |
+| Left Shift | run | lean forward on a bike (also Num 8) |
+| Left Ctrl | crouch | lean back on a bike (also Num 5) |
+| F | get into a vehicle | get out |
+| E | interact | horn |
+| Q | take cover | radio |
+| R | reload, melee | (the same button) |
+| X, H | | duck, headlights |
+| Tab | weapon wheel (hold) | weapon wheel |
+| C | look behind | look behind |
+| M | map | map |
+| Esc or P | pause | pause |
+| arrow keys | phone (up) and its menus; down, left and right are the HUD, the radio and the partner menu | the same |
+| Enter, Backspace | accept, back (phone and menus) | the same |
+| Z | HUD and objective | the same |
+
+A key you were holding when you got in or out counts again once you have let it go and pressed it again: W held
+while climbing in does not drive off by itself, and a held mouse button does not start to fire.
+
+The runtime reads from the game whether you are in a vehicle. Where it cannot (another version of the game), the
+keys stay the on-foot ones and **Caps Lock** is the switch: press it once you sit in a vehicle for the driving keys,
+and again, or F to get out, for the on-foot keys. Without it a vehicle still drives the old way: left mouse button
+accelerates, right mouse button brakes. Should the runtime get it wrong, `-More @{LEONIDA_PLAYER_VEHICLE_AT='off'}`
+stops it reading and leaves the switch to Caps Lock.
+
+Not bound, because it is not known yet which controller button does it in this game: V (camera), G (grenade), the
+number keys and the mouse wheel (weapons), aiming from a vehicle. A controller keeps working beside the keyboard at
+all times. `LEONIDA_KBM=classic` (with `-More @{LEONIDA_KBM='classic'}`) brings back the keys of before; the
+details, the mouse settings and the other switches are in [docs/gameinput.md](../docs/gameinput.md).
 
 ### Picking a resolution
 

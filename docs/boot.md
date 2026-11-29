@@ -28,8 +28,15 @@ DllMain/TLS results, exceptions with their stack frames, the exit, and the D3D12
 per method. When `XboxPresentation` logs its teardown `[rt] present: pacing summary ...` line (BL-6), the D3D12
 summary also reports the frame count, interval count, target interval, mean and drift against target, `p50`/`p95`/`p99`
 frame times, and `p50`/`p95`/`p99` origin-to-present latencies (and includes the numeric `frame_pacing` object in
-`--json` and `--counts-only`). The remaining `[rt]` lines in the same stderr log carry the device parameters, feature
-ids and warnings; the summary leaves them as a count, so grep `^\[rt\]` for those.
+`--json` and `--counts-only`).
+
+The same report counts shader translation lookup failures by stage. For builds with `LEONIDA_STUB_PIPELINES`,
+the highest logged creation milestone gives a lower bound on stub pipelines created. The runtime can create a
+pipeline without ever drawing with it. If the presenter logged capture measurements, the report counts black and
+nonblack readbacks. On older builds, a positive mean establishes color, while three rounded zero means leave the
+capture inconclusive. A successful `PresentX` call alone gives no pixel measurement. To share just the counters,
+run `python -I tools/boot_trace.py --d3d12 d3d12.log --counts-only`. For device parameters, feature IDs and other
+warnings, inspect the original stderr locally.
 
 For `xmem_physical_pages`, the shim records the first request for each distinct attribute word. The text and
 JSON summaries list the API, raw attribute word, requested page count and caller for the first `--limit`
@@ -264,7 +271,7 @@ order. It maps each question to the event to look for; it does not answer them.
 | 11 | `CheckFeatureSupport` answers | the call's `ok`/`failed` and the `[rt]` feature-id line; the answer itself is not logged yet |
 | 12 | Async compute / copy queues | queue creation and cross-queue fences |
 | 13 | 144-byte push constants | device creation `[rt]` line; `push_constants_need_fallback` when the device reports fewer |
-| 14 | Two code-base stages in one PSO | PSO creation log; the index metadata (`uses_code_base`) |
+| 14 | Two code-base stages in one PSO | answered without a trace: the pipeline library pairs the stages, and `tools/pso_code_base_pairs.py` counts 0 of 25,471 (`uses_code_base` per stage comes from the index metadata) |
 | 15 | `ExecuteIndirect` signatures | `CreateCommandSignature` and `ExecuteIndirect` calls |
 | 16 | UAV counters and typed buffer formats | UAV descs and V# format logs; formats outside `Gen.FORMATS` read 0 |
 | 17 | Upload/readback resources reaching shaders | `CreateCommittedResource` heap types and the VB/IB/descriptor that points at one |
