@@ -897,7 +897,10 @@ static const char *view_kind_name(ComputeViewKind kind) {
         "heap_stride_srv", "raw_buffer_uav", "typed_buffer_uav", "half_buffer_uav", "root_buffer_srv",
         "comparison_texture_srv", "half2_texture_uav", "half4_texture_uav", "cube_sample_srv", "cube_comparison_srv",
         "indexed_atomic_uav", "d16_sample_srv", "byte_window_srv", "heap_buffer_srv", "heap_sampler",
-        "uint_texture_uav", "float_texture_uav", "float2_texture_uav", "float3_texture_uav"};
+        "uint_texture_uav", "float_texture_uav", "float2_texture_uav", "float3_texture_uav", "packed_d16_x_uav",
+        "indexed_raw_srv"};
+    // ponytail: catches a renamed last kind, not one appended after it; extend both together.
+    static_assert(std::size(names) == static_cast<size_t>(ComputeViewKind::indexed_raw_srv) + 1);
     const auto index = static_cast<size_t>(kind);
     return index < std::size(names) ? names[index] : "unknown";
 }
@@ -985,6 +988,9 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
                        (b.required_bytes == 2 || b.required_bytes == 4 || b.required_bytes == 8)) {
                 uav_lines << "uav " << b.shader_register << " bufhalf table " << b.root_parameter << ' '
                           << b.byte_offset << " bytes " << b.required_bytes << '\n';
+            } else if (b.kind == ComputeViewKind::packed_d16_x_uav && b.array_count == 1 && b.required_bytes == 2) {
+                uav_lines << "uav " << b.shader_register << " packed_d16_x table " << b.root_parameter << ' '
+                          << b.byte_offset << '\n';
             } else if (b.kind == ComputeViewKind::uint_texture_uav && b.array_count == 1 &&
                        (b.image_dimension == 1 || b.image_dimension == 2)) {
                 uav_lines << "uav " << b.shader_register << (b.image_dimension == 2 ? " tex3d" : " tex2d")

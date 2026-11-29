@@ -75,7 +75,11 @@ def publish(compile_dxil, sdk, cache, key, stride):
     manifest = cache / f'{key}.txt'
     assert result.returncode == 0 and manifest.is_file(), (result.stdout, result.stderr)
     text = manifest.read_text()
-    assert f'uav 0 bufhalf table 1 32 bytes {stride}' in text.splitlines(), text
+    # One component is packed_d16_x_uav. Wider D16 stores stay on the half-buffer line.
+    line = 'uav 0 packed_d16_x table 1 32' if stride == 2 else f'uav 0 bufhalf table 1 32 bytes {stride}'
+    assert line in text.splitlines(), text
+    if stride == 2:
+        assert f'uav 0 bufhalf table 1 32 bytes {stride}' not in text.splitlines(), text
     assert not (cache / f'{key}.cs.hlsl').exists(), 'expected native publication'
 
 

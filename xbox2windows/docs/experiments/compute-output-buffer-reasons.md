@@ -110,7 +110,11 @@ byte 32, as a title copies descriptors.
 A native slot 67 request with a `half_buffer_uav` now publishes
 `uav <register> bufhalf table <parameter> <byte> bytes <stride>`. The
 stride selects a typed buffer view of `R16_FLOAT`, `R16G16_FLOAT` or
-`R16G16B16A16_FLOAT` for 2, 4 or 8 bytes respectively. The runtime
+`R16G16B16A16_FLOAT` for 2, 4 or 8 bytes respectively. A one-component
+D16 store is `packed_d16_x_uav` instead: it publishes
+`uav <register> packed_d16_x table <parameter> <byte>`, and the runtime
+binds `R16_FLOAT` and `R16_UINT` as `R16_UINT` and `R32_UINT` as
+`R32_UINT`. The half view
 requires the matching gfx10 buffer format, identity selects over the
 written components and structured out-of-bounds mode. It binds the
 descriptor's record count and element-aligned offset into an aliased

@@ -275,7 +275,8 @@ if(WIN32 AND LEONIDA_BUILD_WINDOWS_RUNTIME)
   # /MAP writes gta6rt.map next to the exe (link.exe and lld-link): gta6rt_no_tls_callbacks names each TLS callback from
   # it, to tell the C++ runtime's __dyn_tls_init (tlsdyn.obj) and __dyn_tls_dtor (tlsdtor.obj) from Rust std's own
   # callback. It does not change the exe.
-  target_link_options(gta6rt PRIVATE /OPT:NOREF ${GTA6RT_HOST_BASE} /STACK:${GTA6RT_STACK} /MAP)
+  # /STACK goes last: tests/test_build_runtime_fallback.py reads the reserve at the end of this line.
+  target_link_options(gta6rt PRIVATE /OPT:NOREF ${GTA6RT_HOST_BASE} /MAP /STACK:${GTA6RT_STACK})
   target_link_libraries(gta6rt PRIVATE gta6rt_bcpack gta6rt_d3d12_xs_rootsig gta6rt_xtaskqueue psapi)
 
   # Root-signature forwarding test: needs a real PC d3d12.lib to serialize the synthetic descriptors.
@@ -3300,6 +3301,8 @@ if(TARGET Vulkan::Headers)
       set_tests_properties(d3d12_indirect_group_budget PROPERTIES SKIP_RETURN_CODE 77
         ENVIRONMENT "LEONIDA_INDIRECT_GROUP_BUDGET=2")
       set_tests_properties(d3d12_indirect_dispatch_count PROPERTIES SKIP_RETURN_CODE 77)
+      add_test(NAME d3d12_bundle_indirect_dispatch COMMAND d3d12_indirect_dispatch_count_test --bundle)
+      set_tests_properties(d3d12_bundle_indirect_dispatch PROPERTIES SKIP_RETURN_CODE 77)
 
       # A single ordinary compute PSO and direct dispatch for cold/warm production journal comparisons;
       # only the authored two-counter shader is shared with the indirect test.
@@ -4948,6 +4951,13 @@ if(TARGET Vulkan::Headers)
     add_executable(replay_uav_clear_offset_test test/replay_uav_clear_offset_test.cpp)
     target_link_libraries(replay_uav_clear_offset_test PRIVATE Vulkan::Headers)
     add_test(NAME replay_uav_clear_offset COMMAND replay_uav_clear_offset_test)
+    # GPU replay helpers: cached device proc lookups, BAR-aware memory fallback, and failure cleanup (no GPU).
+    add_executable(vk_helper_proc_cache_test test/vk_helper_proc_cache_test.cpp)
+    target_link_libraries(vk_helper_proc_cache_test PRIVATE Vulkan::Headers)
+    if(WIN32)
+      target_compile_definitions(vk_helper_proc_cache_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    endif()
+    add_test(NAME vk_helper_proc_cache COMMAND vk_helper_proc_cache_test)
     # ResolveQueryData suspends conditional rendering around un-ended vkCmdFillBuffer runs as well as dispatches (D3D-148).
     add_executable(replay_query_predication_test test/replay_query_predication_test.cpp)
     target_link_libraries(replay_query_predication_test PRIVATE Vulkan::Headers)

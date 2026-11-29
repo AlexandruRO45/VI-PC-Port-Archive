@@ -4303,10 +4303,12 @@ int check_list_values() {
     raw(lv, 14, 1, 1, 1);
     EXPECT(hr_of(raw(lv, 9)) == S_OK);
     g_queue_call_count = 0;
-    const ULONGLONG started = GetTickCount64();
+    // steady_clock, not GetTickCount64: its 15.6 ms steps can report 15 ms for a 30 ms wait
+    const auto started = std::chrono::steady_clock::now();
     EXPECT(submit(qb, lv) == 0);
     EXPECT(g_queue_call_count == 2 && queue_call_is(0, qb_mock, 15, word(b_gate), 2));
-    EXPECT(xs::list_values_idle(3000) && fence_completed(b_gate) == 2 && GetTickCount64() - started >= 20);
+    EXPECT(xs::list_values_idle(3000) && fence_completed(b_gate) == 2 &&
+           std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(20));
     stats = xs::list_value_stats();
     EXPECT(stats.gates_timed_out == 1 && stats.waits_met_at_submit >= 1);
     xs::set_list_value_wait_timeout_ms(5000);

@@ -68,6 +68,10 @@ int main() {
              p.bindings[0].array_count = 4;
          }},
         {"UAV kind typed_buffer_uav", [](auto &p) { p.bindings[1].kind = K::typed_buffer_uav; }},
+        {"UAV kind packed_d16_x_uav", [](auto &p) {
+             p.bindings[1].kind = K::packed_d16_x_uav;
+             p.bindings[1].required_bytes = 4;
+         }},
         {"UAV kind texture_uav cube", [](auto &p) {
              p.bindings[1].kind = K::texture_uav;
              p.bindings[1].image_dimension = 3;
@@ -117,6 +121,21 @@ int main() {
             std::printf(" | got: %s\n", manifest ? manifest->c_str() : reason.c_str());
         failures += !ok;
     }
-    std::printf("%d of %zu manifest reasons wrong\n", failures, std::size(cases) + std::size(published) + 1);
+    {
+        auto program = base();
+        program.bindings[1].kind = K::packed_d16_x_uav;
+        program.bindings[1].required_bytes = 2;
+        reason = "unset";
+        const auto manifest = format_compute_runtime_manifest(program, &reason);
+        const char *line = "uav 0 packed_d16_x table 1 32\n";
+        std::string wanted = expected;
+        wanted.replace(wanted.find("uav 0 table 1 32\n"), std::strlen("uav 0 table 1 32\n"), line);
+        const bool ok = manifest && *manifest == wanted && reason == "unset";
+        std::printf("%s publishes %s", ok ? "ok  " : "FAIL", line);
+        if (!ok)
+            std::printf(" | got: %s\n", manifest ? manifest->c_str() : reason.c_str());
+        failures += !ok;
+    }
+    std::printf("%d of %zu manifest reasons wrong\n", failures, std::size(cases) + std::size(published) + 2);
     return failures ? 1 : 0;
 }
