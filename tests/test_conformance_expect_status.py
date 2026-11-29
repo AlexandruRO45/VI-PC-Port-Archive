@@ -2,6 +2,7 @@
 import contextlib
 import importlib.util
 import io
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -45,6 +46,30 @@ class ExpectStatusTest(unittest.TestCase):
                 if expected == 2:
                     self.assertIn("image problem", output.getvalue())
                     self.assertIn("different", output.getvalue())
+
+    @unittest.skipUnless(os.name == "posix" and sys.getfilesystemencoding().lower() == "utf-8",
+                         "needs POSIX UTF-8 filename encoding")
+    def test_unencodable_png_name_is_scene_local_and_other_scenes_still_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            good = root / "good.png"
+            C.write_png(str(good), C.make_solid_raster(1, 1, 2, (10, 20, 30), "synthetic"))
+            scenes = [
+                {"name": "surrogate", "png": "bad\ud800.png",
+                 "checks": [{"x": 0, "y": 0, "r": 10, "g": 20, "b": 30, "a": 255}]},
+                {"name": "good", "png": good.name,
+                 "checks": [{"x": 0, "y": 0, "r": 10, "g": 20, "b": 30, "a": 255}]},
+            ]
+            manifest = root / "manifest.json"
+            C.write_selftest_manifest(str(manifest), "synthetic", "CPU", scenes)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+                result = C.main(["expect", "--manifest", str(manifest)])
+            self.assertEqual(result, 2, output.getvalue())
+            text = output.getvalue()
+            self.assertIn("bad\\ud800.png", text)
+            self.assertIn("image problem", text)
+            self.assertIn("PASS  good", text)
 
 
 if __name__ == "__main__":

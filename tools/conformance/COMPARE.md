@@ -400,7 +400,8 @@ here rather than silently rewritten above:
 
 - **Input errors use exit code 2.** `expect` reports each unreadable or missing image at scene level,
   finishes the remaining scene checks, and exits **2**. Pixel mismatches in readable images exit **1**.
-  `diff` also exits **2** when its inputs cannot be compared.
+  `diff` also exits **2** when its inputs cannot be compared. An unexpected failure exits **2** with a
+  traceback whose checkout paths are shortened; set `LEONIDA_COMPARE_RAW_TRACEBACK=1` for the raw traceback.
 - **The whole-frame mean does not separate "small area failing hard" from "large area failing softly".**
   One pixel off by 255 and 255 pixels off by 1 give the same mean. Read the mean together with
   `differing` and `max`.
