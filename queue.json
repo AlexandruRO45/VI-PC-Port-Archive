@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T14:06:24Z",
+  "generated_at": "2026-11-29T14:08:45Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 362,
-    "needing_tests": 149,
+    "needing_tests": 150,
     "ready_to_merge": 9,
-    "llm_cached": 149,
-    "llm_calls_this_run": 0
+    "llm_cached": 150,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -232,6 +232,36 @@
         "lazy::mark visibility widened from pub(crate) to pub, expanding the crate's exported API surface",
         "ensure_segments issues a ReadProcessMemory syscall per segment entry on hot file I/O paths, with lazy-lock overhead on every call",
         "Hooks add a shared-lock ensure on every ReadFileEx/WriteFile call, including non-lazy buffers, so the cost on normal I/O is unmeasured"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3304,
+      "title": "xcl run: XCL_RAM_MB caps the RAM the process holds",
+      "url": "https://github.com/xcl-dev/xcl/pull/3304",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "06f7542727b73ac0a45c69112403d12b3bc622c0",
+      "updated_at": "2026-11-29T14:07:39Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "tiagonleal"
+      ],
+      "disagrees": true,
+      "testing_hint": "With XCL_RAM_MB set (fixed and auto), confirm the logged working-set maximum applies and the working set stays near it under load. Unset, confirm no budget log appears and behaviour is unchanged.",
+      "red_flags": [
+        "Diff is truncated mid-test, so the final unit test assertions and compile status cannot be verified from the submitted text",
+        "Auto-mode worker thread has no stop path; it exits only if SetProcessWorkingSetSizeEx is refused",
+        "Values below 4096 MB are silently raised to the floor, with only an info-level log of the effective cap"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
