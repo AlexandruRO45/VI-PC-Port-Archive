@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T14:39:35Z",
+  "generated_at": "2026-11-29T14:40:55Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 362,
     "needing_tests": 152,
     "ready_to_merge": 9,
-    "llm_cached": 151,
-    "llm_calls_this_run": 0
+    "llm_cached": 152,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -619,6 +619,40 @@
         "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
         "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
         "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3411,
+      "title": "Tests: fix 4 geometry tests broken on main by split-ES safe-barrier and no-store epilogue merges",
+      "url": "https://github.com/xcl-dev/xcl/pull/3411",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "468190c23ff1ea19b9c606b3296d3c59bb77fda3",
+      "updated_at": "2026-11-29T14:33:15Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 0,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the four geometry unit tests on both wave32 and wave64-capable hosts, confirming Direct DXIL and HLSL agree and the split-ES refusal message matches safe_barrier_wanted(). Check that main passes again.",
+      "red_flags": [
+        "msg_gs_done_emits_in_dxil now matches the string '(i32 119, i32 0,' on one disassembly line, which is fragile against codegen or formatting ",
+        "geometry_export_rejected accepts either of two error strings depending on safe_barrier_wanted(), so the split-ES path is no longer asserted ",
+        "Dropping the ES prefix and changing gs_iface(mvc, 4) to gs_iface(mvc, 0) means the split-ES geometry path is no longer exercised by these te"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1514,36 +1548,6 @@
         "Test module diff is cut off mid-expression, so the corpus comparison body is not fully reviewable",
         "Disassembly text is embedded in translated HLSL comments, so output changes invalidate DXIL cache entries",
         "Corpus test depends on external tests/data/llvm-amdgpu files and a heuristic word filter that skips W64 lines"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 571,
-      "title": "Console CPU instructions: leave CLWB intact while single stepping",
-      "url": "https://github.com/xcl-dev/xcl/pull/571",
-      "author": "Prime1997",
-      "base": "main",
-      "head_sha": "ff37edccb1dabb9e39985b51ecf33a5e352c699a",
-      "updated_at": "2026-11-28T21:12:50Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the xcl crate unit tests, focusing on clwb_single_step_keeps_code_and_normal_faults_still_patch. Confirm TF-set visits leave the 4/5/6-byte CLWB bytes unchanged, and that TF-clear visits still NOP-patch and restore P",
-      "red_flags": [
-        "Only the 4-, 5- and 6-byte CLWB forms are covered, with no TF-set coverage for other console-only instruction arms in the same handler.",
-        "Overlaps the same handler arm as #321; merge conflicts or a changed patch mechanism could invalidate the TF guard.",
-        "Test allocates and registers mapped modules with hardcoded names and relies on Drop cleanup; check for interference when tests run in parall"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

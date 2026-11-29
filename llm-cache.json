@@ -1734,6 +1734,20 @@
       "test_tier": 2,
       "testing_hint": "Run the new CPU test and the capability-guarded GPU test on a compute list. Confirm skipped ExecuteIndirect dispatches keep the list's root signature and PSO, and that a later dispatch still succeeds."
     },
+    "3411:468190c23ff1ea19b9c606b3296d3c59bb77fda3": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "msg_gs_done_emits_in_dxil now matches the string '(i32 119, i32 0,' on one disassembly line, which is fragile against codegen or formatting ",
+        "geometry_export_rejected accepts either of two error strings depending on safe_barrier_wanted(), so the split-ES path is no longer asserted ",
+        "Dropping the ES prefix and changing gs_iface(mvc, 4) to gs_iface(mvc, 0) means the split-ES geometry path is no longer exercised by these te"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run the four geometry unit tests on both wave32 and wave64-capable hosts, confirming Direct DXIL and HLSL agree and the split-ES refusal message matches safe_barrier_wanted(). Check that main passes again."
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",
