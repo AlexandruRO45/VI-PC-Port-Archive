@@ -522,6 +522,19 @@
       "test_tier": 3,
       "testing_hint": "Verify bit-exact GPU output parity for split native wave32 compute dispatches across [8,4,1], [4,4,2], [8,8,1], and [128,1,1], including slabbed dispatch_split_by, and confirm dxil.dll validation passes for each split pi"
     },
+    "2385:acad90b01b24a0ece58dc641f776bf820bd4adbe": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff ends mid-function ('A resource re'), so the forget_pages and remap_if_unmapped changes cannot be fully reviewed.",
+        "Budget thresholds depend on QueryVideoMemoryInfo polled at most every 100 ms, so mip clamping may vary between runs."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Under simulated VRAM pressure (75/85/92% thresholds), confirm new sampled textures clamp to the first resident mip and sharpen when budget frees. Confirm no clamping below 75% and that tiled tier 2 reads zero."
+    },
     "2437:1de6652ef26f357f7831e3dd6525a0cbe04c6f57": {
       "gpu_targets": [
         "nvidia",
