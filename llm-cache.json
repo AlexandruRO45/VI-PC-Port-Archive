@@ -1656,19 +1656,6 @@
       "test_tier": 2,
       "testing_hint": "With XCL_PAIR_PAGES unset, confirm placement and retire paths match main. With XCL_PAIR_PAGES=1, check that an R9G9B9E5 view placed over a 1280x720 R32_UINT target reads non-zero, then run the D3D12.X smoke test."
     },
-    "3284:4dc371bd5b29c83e53a31d535263972e64cb5c0b": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "ahead_room() now scans the whole job map under the queue lock on each call; cost with thousands of queued jobs is unmeasured",
-        "If a ranked preload stays queued indefinitely, unknown build-ahead is starved with no timeout or fallback"
-      ],
-      "test_tier": 3,
-      "testing_hint": "On a run with a populated earlier-use cache, confirm ranked preloads build before unknown build-ahead starts, and that build-ahead resumes once the ranked queue drains. Also confirm demanded pipelines are not delayed."
-    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",

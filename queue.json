@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T04:58:08Z",
+  "generated_at": "2026-11-29T05:01:43Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 400,
-    "needing_tests": 152,
+    "gate_passing_candidates": 399,
+    "needing_tests": 151,
     "ready_to_merge": 42,
-    "llm_cached": 152,
-    "llm_calls_this_run": 1
+    "llm_cached": 151,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -2307,38 +2307,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3284,
-      "title": "D3D12.X: prioritize ranked pipeline preloads",
-      "url": "https://github.com/xcl-dev/xcl/pull/3284",
-      "author": "bmjask",
-      "base": "main",
-      "head_sha": "4dc371bd5b29c83e53a31d535263972e64cb5c0b",
-      "updated_at": "2026-11-29T04:51:30Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "On a run with a populated earlier-use cache, confirm ranked preloads build before unknown build-ahead starts, and that build-ahead resumes once the ranked queue drains. Also confirm demanded pipelines are not delayed.",
-      "red_flags": [
-        "ahead_room() now scans the whole job map under the queue lock on each call; cost with thousands of queued jobs is unmeasured",
-        "If a ranked preload stays queued indefinitely, unknown build-ahead is starved with no timeout or fallback"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3282,
       "title": "D3D12.X: XCL_PAIR_PAGES=1 puts a GPU-owned texture on pages at an address its layout allows",
       "url": "https://github.com/xcl-dev/xcl/pull/3282",
@@ -2410,7 +2378,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "035b2b290ed1853cae4ae74f14b46babd027bc32",
-      "updated_at": "2026-11-29T03:42:03Z",
+      "updated_at": "2026-11-29T04:59:00Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
