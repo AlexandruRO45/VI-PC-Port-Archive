@@ -145,6 +145,63 @@ pub const LIMITER_ON: usize = 0x7453ec9;
 /// 50 ms): +0 and +4 times, +0xc the step in seconds, +0x10 in milliseconds.
 pub const TIMERS: [usize; 7] = [0xa943788, 0x856c6b4, 0xabbef40, 0xa958358, 0xa958380, 0x74fa558, 0xa943768];
 
+/// Where the title keeps its graphics settings (the object whose +0x210 is
+/// the frame rate): its getter +0x504c1c0 reads the pointer at
+/// [`SETTINGS_ROOT`], takes the object at +8 of it, calls that object's
+/// method at vtable slot [`SETTINGS_SLOT`] (normally +0x5073a10, which
+/// returns the object + 0x848) and adds 0x450. The caller of +0x22434a0
+/// (+0x1d7138b) adds the sum, 0xc98, to the same object.
+pub const SETTINGS_ROOT: usize = 0xaad3ce0;
+pub const SETTINGS_SLOT: usize = 0x48;
+pub const SETTINGS_METHOD: usize = 0x5073a10;
+pub const SETTINGS_OFFSET: usize = 0xc98;
+/// Bytes of the settings object worth dumping (the frame rate at +0x210 and
+/// the other fields the two settings functions read lie below 0x400).
+pub const SETTINGS_BYTES: usize = 0x400;
+
+/// The title's graphics settings as they are now: their address and
+/// [`SETTINGS_BYTES`] bytes, or `None` while the objects are not set up (or
+/// the method is not the expected one, another build). Read with
+/// `ReadProcessMemory`, which fails rather than faults on memory not there.
+///
+/// # Safety
+/// `base` and `size` are the title image's, mapped.
+#[cfg(windows)]
+pub unsafe fn settings_snapshot(base: usize, size: usize) -> Option<(usize, Vec<u8>)> {
+    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    if SETTINGS_ROOT + 8 > size {
+        return None;
+    }
+    let read = |at: usize, len: usize| -> Option<Vec<u8>> {
+        let mut out = vec![0u8; len];
+        let mut got = 0usize;
+        // SAFETY: reads into `out`, of `len` bytes; the kernel checks `at`.
+        let ok = unsafe { ReadProcessMemory(GetCurrentProcess(), at as *const _, out.as_mut_ptr().cast(), len, &mut got) };
+        (ok != 0 && got == len).then_some(out)
+    };
+    let u64_at = |at: usize| read(at, 8).map(|b| u64::from_le_bytes(b.try_into().unwrap_or([0; 8])) as usize);
+    let root = u64_at(base + SETTINGS_ROOT).filter(|&p| p != 0)?;
+    let object = u64_at(root + 8).filter(|&p| p != 0)?;
+    let vtable = u64_at(object).filter(|&p| p != 0)?;
+    if u64_at(vtable + SETTINGS_SLOT)? != base + SETTINGS_METHOD {
+        return None;
+    }
+    let at = object + SETTINGS_OFFSET;
+    Some((at, read(at, SETTINGS_BYTES)?))
+}
+
+/// One dump of the settings as text: a header line, then 16 bytes a line,
+/// offset first, hexadecimal.
+pub fn settings_text(label: &str, at: usize, bytes: &[u8]) -> String {
+    let mut s = format!("# {label} at {at:#x}\n");
+    for (i, row) in bytes.chunks(16).enumerate() {
+        let hex: Vec<String> = row.iter().map(|b| format!("{b:02x}")).collect();
+        s.push_str(&format!("{:04x}: {}\n", i * 16, hex.join(" ")));
+    }
+    s
+}
+
 /// What goes at a site of `kind` for `rate`.
 pub fn replacement(kind: Kind, rate: u32) -> Vec<u8> {
     match kind {

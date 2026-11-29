@@ -322,6 +322,15 @@ static TITLE_MARKERS_ALL: AtomicU64 = AtomicU64::new(0);
 /// was switched on last ([`frames_to_generate`]).
 static FG_FRAMES_ASKED: AtomicU32 = AtomicU32::new(0);
 
+/// Frame generation is to be switched on again with more generated frames:
+/// when it was switched on, the most it could make was not known yet
+/// (`slDLSSGGetState` said 1 before the feature had run), and a later state
+/// says more, up to what `VICTORY_FRAMEGEN_FRAMES` asks. Without this, 3x or
+/// 4x picked in the launcher while frame generation had been off gave 2x
+/// (user report, 2026-11-28: it only applied when chosen with the game open
+/// and restarted).
+static FG_RAISE: AtomicBool = AtomicBool::new(false);
+
 /// Frames shown for each rendered one with frame generation
 /// (`VICTORY_FRAMEGEN_FRAMES`, 2 to 4; 2 when unset): 3 and 4 are DLSS
 /// Multi Frame Generation, which RTX 50 cards offer. Asked for as frames to
@@ -1583,7 +1592,9 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
         }
         false
     };
-    if on != calls.framegen_on {
+    // (Switched on again with more generated frames: [`FG_RAISE`].)
+    let raise = on && calls.framegen_on && FG_RAISE.swap(false, Relaxed);
+    if on != calls.framegen_on || raise {
         let mut options = abi::DlssgOptions::new(if on { abi::DLSSG_ON } else { abi::DLSSG_OFF });
         if on {
             // How many it can make (1 without Multi Frame Generation).
@@ -1611,7 +1622,7 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
         options.on_error_callback = Some(present_error);
         // SAFETY: filled options for viewport 0, on the presenting thread.
         let code = unsafe { set_options(&viewport, &options) };
-        tracing::info!(frame, on, code, result = abi::result_name(code), "DLSS Frame Generation switched");
+        tracing::info!(frame, on, raise, code, result = abi::result_name(code), "DLSS Frame Generation switched");
         if code == 0 {
             calls.framegen_on = on;
         }
@@ -1711,6 +1722,12 @@ pub(crate) fn present_ends(presenting: Option<Presenting>) {
         if code == 0 {
             FG_SHOWN.fetch_add(u64::from(state.num_frames_actually_presented), Relaxed);
             FG_SHOWN_ALL.fetch_add(u64::from(state.num_frames_actually_presented), Relaxed);
+            // More generated frames possible than were asked for when it was
+            // switched on, and more wanted: asked for at the next present.
+            let generating = FG_FRAMES_ASKED.load(Relaxed);
+            if generating > 0 && generating < frames_to_generate(u32::MAX) && state.num_frames_to_generate_max > generating {
+                FG_RAISE.store(true, Relaxed);
+            }
             let before = FG_STATUS.swap(state.status, Relaxed);
             if state.status != before {
                 tracing::warn!(

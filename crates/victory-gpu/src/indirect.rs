@@ -2697,7 +2697,12 @@ void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {
             }
             sig.unwrap()
         };
-        // Three records of 65,535 x 16 groups: about half the budget each.
+        // Three records of 32,768 x 32 groups: half the budget each, to the
+        // thread. Two fill it; the third does not fit and takes nothing (a
+        // record that does not fit takes the rest only with
+        // `VICTORY_INDIRECT_REST=1`: with records of 65,535 x 16 groups,
+        // 2,048 threads short of the budget, the small record below still
+        // ran, and this test failed from the day that became the default).
         let Some((big, big_ptr)) = host.shared_buffer(3 * u64::from(STRIDE)) else {
             return;
         };
@@ -2710,7 +2715,7 @@ void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {
         // SAFETY: mapped buffers of these sizes; nothing runs yet.
         unsafe {
             for i in 0..3 {
-                let words = [65535u32, 16, 1];
+                let words = [32768u32, 32, 1];
                 std::ptr::copy_nonoverlapping(
                     words.as_ptr().cast::<u8>(),
                     big_ptr.add(i * STRIDE as usize),
@@ -3193,7 +3198,12 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_DispatchThreadID) {
             };
             assert_eq!(out.iter().filter(|&&v| v == 1 << 22).count(), filled, "{times} times {records}: {out:?}");
             assert!(out.iter().all(|&v| v == 0 || v == 1 << 22));
-            assert_eq!(spent, BUDGET.min((1 << 26) * times * records as u32));
+            // What fitted is charged, each execution of it; a record that
+            // does not fit takes nothing (`VICTORY_INDIRECT_REST=1`: the
+            // rest, which this line took for granted until it became off by
+            // default: three executions of one record left 0, not the budget).
+            assert!((1u64 << 26) * u64::from(times) * filled as u64 <= u64::from(BUDGET));
+            assert_eq!(spent, (1 << 26) * times * filled as u32);
         }
     }
 

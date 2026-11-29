@@ -28,7 +28,16 @@ Start
    programs yourself from the source instead (see the repository's README).
 3. First start: choose the folder that holds your copy of the title. This is
    asked once. A shortcut "Foxhound" is put on the desktop.
+   "Cache folder" (optional): where the translated shaders and compiled
+   pipelines are kept (several GB). The default is on drive C:; choose a
+   folder on another drive if C: is short of room. They are made again
+   there on the next start.
 4. Choose your settings and press Play.
+   "Recommended settings" (top right) checks this PC: graphics card and
+   its memory, monitor resolution and refresh rate, RAM, processor threads
+   and Windows' GPU scheduling. It shows what it found and what it would
+   set, and sets it only if you agree. Measured on one PC (RTX 4070 SUPER
+   12 GB, 1440p); for other hardware its choices are rules, not tests.
    - First time, and after an update of Foxhound: the title's shaders are
      translated behind a loading screen (2 to 5 minutes).
    - Every time: the pipelines earlier runs asked for are compiled (seconds;

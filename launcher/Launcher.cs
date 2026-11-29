@@ -36,8 +36,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Settings and start for the foxhound layer")]
 [assembly: AssemblyCompany("readmet3xt-lab")]
 [assembly: AssemblyCopyright("GPL-3.0-or-later")]
-[assembly: AssemblyVersion("0.2.3.0")]
-[assembly: AssemblyFileVersion("0.2.3.0")]
+[assembly: AssemblyVersion("0.8.0.0")]
+[assembly: AssemblyFileVersion("0.8.0.0")]
 
 namespace Foxhound
 {
@@ -215,6 +215,13 @@ namespace Foxhound
         // RAM and page file at least, in GB.
         const double Needed = 52;
 
+        // The PC's RAM in GB (0: not known).
+        public static double RamGb()
+        {
+            Status s = new Status();
+            return GlobalMemoryStatusEx(s) ? s.TotalPhys / 1073741824.0 : 0;
+        }
+
         // Null when there is enough, else the warning's text.
         public static string Warning()
         {
@@ -222,7 +229,8 @@ namespace Foxhound
             if (!GlobalMemoryStatusEx(s)) return null;
             double ram = s.TotalPhys / 1073741824.0;
             double most = MostPageFileGb();
-            if (most < 0 || ram + most >= Needed) return null;
+            if (most < 0) return ManagedWarning(s, ram);
+            if (ram + most >= Needed) return null;
             string file = most == 0 ? "no page file" : string.Format("a page file of at most {0:0} GB", most);
             return string.Format(
                 "Windows can give programs at most {0:0} GB of memory on this PC: {1:0} GB of RAM and {2}.\n\n" +
@@ -232,31 +240,103 @@ namespace Foxhound
                 ram + most, ram, file, Math.Ceiling(Needed - ram) * 1024);
         }
 
-        // The most the page files may grow to, in GB: -1 when Windows manages a size (it grows as
-        // needed) or the setting cannot be read.
-        static double MostPageFileGb()
+        // For a page file whose size Windows manages: null when it can grow far enough, else the
+        // warning's text. Windows grows such a file only as far as the drive's free space and its own
+        // cap (three times the RAM or 4 GB, at most an eighth of the drive) let it. Issue #9: a PC with
+        // 32 GB of RAM stood at a limit of 35 GB, 3.3 GB of it left, when the title stopped with
+        // "Failed to allocate upload buffer" as its world loaded.
+        static string ManagedWarning(Status s, double ram)
+        {
+            // (The commit limit less the RAM: the page files' present size.)
+            return ManagedWarning(PagingFiles(), ram, Math.Max(0, (s.TotalPageFile - s.TotalPhys) / 1073741824.0), DriveGb);
+        }
+
+        // A drive's free space and size in GB, null when they cannot be read.
+        static double[] DriveGb(string drive)
+        {
+            try
+            {
+                DriveInfo info = new DriveInfo(drive);
+                return new double[] { info.AvailableFreeSpace / 1073741824.0, info.TotalSize / 1073741824.0 };
+            }
+            catch (Exception) { return null; }
+        }
+
+        // ManagedWarning for the page file entries `files`, `ram` and `now` GB of RAM and page files,
+        // and drives as `readDrive` reads them (free space, size).
+        static string ManagedWarning(string[] files, double ram, double now, Func<string, double[]> readDrive)
+        {
+            if (files == null) return null;
+            List<string> drives = new List<string>();
+            foreach (string f in files)
+            {
+                string[] p = f.Trim().Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                if (p.Length == 0) continue;
+                long min = 0, max = 0;
+                bool managed = p[0].StartsWith("?") || p.Length < 3
+                    || (long.TryParse(p[1], out min) && long.TryParse(p[2], out max) && min == 0 && max == 0);
+                if (!managed) return null;                                  // fixed and managed together: not judged
+                if (!p[0].StartsWith("?") && (p[0].Length < 2 || p[0][1] != ':')) return null;
+                string drive = p[0].StartsWith("?") ? (Environment.GetEnvironmentVariable("SystemDrive") ?? "C:") : p[0].Substring(0, 2);
+                if (!drives.Contains(drive.ToUpperInvariant())) drives.Add(drive.ToUpperInvariant());
+            }
+            if (drives.Count == 0) return null;
+            double free = 0, cap = 0;
+            foreach (string d in drives)
+            {
+                double[] gb = readDrive(d);
+                if (gb == null) return null;
+                free += gb[0];
+                cap += Math.Min(Math.Max(3 * ram, 4), gb[1] / 8);
+            }
+            double reach = ram + Math.Min(now + free, cap);
+            if (reach >= Needed) return null;
+            string where = string.Join(", ", drives.ToArray());
+            // (Space freed helps only while Windows' own cap is far enough off.)
+            bool byDisk = now + free < cap && ram + cap >= Needed;
+            return string.Format(
+                "Windows manages the page file's size, but it can grow only so far: Windows can give programs at most about {0:0} GB of memory on this PC ({1:0} GB of RAM, a page file of {2:0} GB now on {3}, {4}).\n\n" +
+                "While the game runs, the test PC uses about 48 GB of it. When Windows runs out, the game stops, often with \"Failed to allocate\".\n\n" +
+                "Fix: {5}, then restart Windows.\n\n" +
+                "Play anyway?",
+                reach, ram, now, where,
+                byDisk ? string.Format("{0:0} GB free there", free) : string.Format("Windows grows it to at most {0:0} GB there", cap),
+                byDisk
+                    ? string.Format("free at least {0:0} GB on {1}, or put the page file on a drive with more free space (Start, type \"View advanced system settings\", then Performance: Settings, Advanced, Virtual memory: Change)", Math.Ceiling(Needed - reach), where)
+                    : string.Format("set a page file of a fixed size instead (Start, type \"View advanced system settings\", then Performance: Settings, Advanced, Virtual memory: Change; untick \"Automatically manage\", choose \"Custom size\" with a maximum of at least {0:0} MB)", Math.Ceiling(Needed - ram) * 1024));
+        }
+
+        // The registry's page file entries ("path min max" in MB), null when they cannot be read.
+        static string[] PagingFiles()
         {
             try
             {
                 using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management"))
                 {
-                    string[] files = k == null ? null : k.GetValue("PagingFiles") as string[];
-                    if (files == null) return -1;
-                    double sum = 0;
-                    foreach (string f in files)
-                    {
-                        string[] p = f.Trim().Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-                        if (p.Length == 0) continue;
-                        if (p[0].StartsWith("?") || p.Length < 3) return -1;    // managed by Windows
-                        long min, max;
-                        if (!long.TryParse(p[1], out min) || !long.TryParse(p[2], out max)) return -1;
-                        if (min == 0 && max == 0) return -1;                    // "System managed size"
-                        sum += max / 1024.0;
-                    }
-                    return sum;                                                 // 0: no page file
+                    return k == null ? null : k.GetValue("PagingFiles") as string[];
                 }
             }
-            catch (Exception) { return -1; }
+            catch (Exception) { return null; }
+        }
+
+        // The most the page files may grow to, in GB: -1 when Windows manages a size (it grows as
+        // needed, ManagedWarning) or the setting cannot be read.
+        static double MostPageFileGb()
+        {
+            string[] files = PagingFiles();
+            if (files == null) return -1;
+            double sum = 0;
+            foreach (string f in files)
+            {
+                string[] p = f.Trim().Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                if (p.Length == 0) continue;
+                if (p[0].StartsWith("?") || p.Length < 3) return -1;    // managed by Windows
+                long min, max;
+                if (!long.TryParse(p[1], out min) || !long.TryParse(p[2], out max)) return -1;
+                if (min == 0 && max == 0) return -1;                    // "System managed size"
+                sum += max / 1024.0;
+            }
+            return sum;                                                 // 0: no page file
         }
     }
 
@@ -379,7 +459,7 @@ namespace Foxhound
                     card.Rtx50
                         ? new string[] { "Off", "2x (needs DLSS)", "3x (Multi Frame Generation, untested)", "4x (Multi Frame Generation, untested)" }
                         : new string[] { "Off", "On (RTX 40 or later, needs DLSS)" },
-                    "DLSS Frame Generation: frames between the title's are made by the card (smoother, not more responsive; best from 30 fps up). Needs DLSS on and hardware-accelerated GPU scheduling in Windows. 3x and 4x (RTX 50 only) are DLSS Multi Frame Generation, not tested here. Experimental: reports of the title stopping at its first loading with DLSS on and the 60 fps frame rate (RTX 4090, RTX 5070 Ti); with 30 fps none so far."),
+                    "DLSS Frame Generation: frames between the title's are made by the card (smoother, not more responsive; best from 30 fps up). Needs DLSS on and hardware-accelerated GPU scheduling in Windows. 3x and 4x (RTX 50 only) are DLSS Multi Frame Generation, not tested here. Experimental: reports of the title stopping at its first loading with DLSS on: with the 60 fps frame rate (RTX 4090, RTX 5070 Ti), and with 30 fps on a PC whose memory for programs (RAM and page file) was nearly used up (RTX 5070, issue #9)."),
                 new Opt("display", "Display", false, "fullscreen",
                     new string[] { "fullscreen", "borderless", "windowed" },
                     new string[] { "Fullscreen (borderless, fills the monitor)", "Borderless window", "Window with a title bar (shows fps)" },
@@ -398,8 +478,8 @@ namespace Foxhound
                     "Ray tracing is off: an estimate stands in for the light that reaches rooms and shadows indirectly. This is the share of that estimate that is used; a higher value lifts dark rooms and shadows."),
                 new Opt("fps", "Frame rate", false, "title",
                     new string[] { "title", "40", "60" },
-                    new string[] { "30 fps (the title's own)", "40 fps", "60 fps" },
-                    "The rate the title is told to run at (its own setting is 30; its frame time, its limiter and its simulation step follow, so the game is not faster, only smoother). The layer needs about 26 ms a frame in gameplay on the tested PC, so 40 is near what it reaches and 60 is not reached yet; frames then come as fast as they are made. Frame Generation doubles what is shown. Experimental: with 60 fps and DLSS two runs stopped where the world first loads (\"Failed to allocate upload buffer\", issue #9); the log now names what was refused."),
+                    new string[] { "30 fps (the title's own)", "40 fps (experimental)", "60 fps (experimental: can stall)" },
+                    "The rate the title is told to run at (its own setting is 30; its frame time, its limiter and its simulation step follow, so the game is not faster, only smoother). The layer needs about 26 ms a frame in gameplay on the tested PC, so 40 is near what it reaches and 60 is not reached yet; frames then come as fast as they are made. Frame Generation doubles what is shown. Experimental: with 60 fps and DLSS two runs stopped where the world first loads (\"Failed to allocate upload buffer\", issue #9); at 30 fps one PC did too, with its memory for programs (RAM and page file) nearly used up."),
                 new Opt("profile", "Profile", false, "1",
                     new string[] { "1", "2", "3", "4" },
                     new string[] { "Profile 1 (the saves so far)", "Profile 2", "Profile 3", "Profile 4" },
@@ -433,6 +513,10 @@ namespace Foxhound
             // Write faults open guarded blocks without the guards' lock (issue #8): the title's threads
             // waited 13-17 ms a frame for it; frame time 2-3 % lower (runs mem5/mem6).
             "VICTORY_FAULT_UNLOCKED=1",
+            // Stores of the title's into guarded memory done beside the guard, and blocks written again and again
+            // left open for 50 ms (session opt1, 2026-11-28, 34 A/B phases: waits for the guards 8.7 -> 2.5 ms a
+            // frame, changes of protection 14.3 -> 8.7 ms; on in every short launch after it, no fault seen).
+            "VICTORY_STORE_BESIDE=1", "VICTORY_GUARD_HOT=50",
             "VICTORY_HEAP_SYNC_FIRST=1", "VICTORY_SYNC_IN_PLACE=1", "VICTORY_SPANS_QUICK=1", "VICTORY_SYNC_FINE=1",
             "VICTORY_HEAP_SYNC_AT_SUBMIT=1", "VICTORY_HELPER_PRIORITY=1", "VICTORY_AMBIENT=0.8", "VICTORY_AMBIENT_AIR=1.5",
             "VICTORY_AMBIENT_SPECULAR=1", "VICTORY_EARLY_DEPTH=1", "VICTORY_LEAVE_OUT=02384a60fda6f2d0,731a39171b568298",
@@ -460,6 +544,16 @@ namespace Foxhound
         {
             string dir = s.Get("streamline_dir", "");
             return dir.Length > 0 && File.Exists(Path.Combine(dir, "sl.interposer.dll")) ? dir : "";
+        }
+
+        // Where the layer keeps its caches unless told otherwise (victory-core's default).
+        public static readonly string DefaultCacheDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "victory", "cache");
+
+        // The cache folder chosen in the launcher, if it is still there ("": the default).
+        public static string CacheDir(Store s)
+        {
+            string dir = s.Get("cache_dir", "");
+            return dir.Length > 0 && Directory.Exists(dir) ? dir : "";
         }
 
         public static bool DlssUsable(Store s, Card card)
@@ -498,6 +592,7 @@ namespace Foxhound
             env["VICTORY_LAUNCHER_KEYS"] = "1";
             if (!File.Exists(ControlSet.FilePath)) new ControlSet().Save();
             env["VICTORY_CONTROLS_FILE"] = ControlSet.FilePath;
+            if (CacheDir(s).Length > 0) env["VICTORY_CACHE_DIR"] = CacheDir(s);
             string fps = s.Get("fps", "title");
             if (fps == "40") env["VICTORY_FRAME_INTERVAL_MS"] = "25";
             else if (fps == "60") env["VICTORY_FRAME_INTERVAL_MS"] = "16.667";
@@ -552,6 +647,173 @@ namespace Foxhound
             foreach (string e in exes)
                 if (Path.GetFileName(e).StartsWith("game", StringComparison.OrdinalIgnoreCase)) { game = e; games++; }
             return games == 1 ? game : null;
+        }
+    }
+
+    // The "Recommended settings" button: looks at the graphics card (model, memory), the monitor (pixels, refresh
+    // rate), the RAM, the processor's threads and Windows' GPU scheduling, and picks the lists' values for the
+    // highest frame rate that keeps the picture. Measured on one PC only (RTX 4070 SUPER 12 GB, 1440p, 32 GB,
+    // 16 threads): what is chosen for other hardware follows the rules below, not tests, and the window says so.
+    static class Recommended
+    {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct DevMode
+        {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+            public short SpecVersion, DriverVersion, Size, DriverExtra;
+            public int Fields, PositionX, PositionY, DisplayOrientation, DisplayFixedOutput;
+            public short Color, Duplex, YResolution, TTOption, Collate;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string FormName;
+            public short LogPixels;
+            public int BitsPerPel, PelsWidth, PelsHeight, DisplayFlags, DisplayFrequency;
+            public int ICMMethod, ICMIntent, MediaType, DitherType, Reserved1, Reserved2, PanningWidth, PanningHeight;
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettingsW(string device, int mode, ref DevMode dm);
+
+        // The primary monitor's mode in real pixels (whatever Windows' scaling is) and its refresh rate; zeros: not known.
+        public static void Monitor(out int width, out int height, out int hz)
+        {
+            width = height = hz = 0;
+            try
+            {
+                DevMode dm = new DevMode();
+                dm.Size = (short)Marshal.SizeOf(typeof(DevMode));
+                if (EnumDisplaySettingsW(null, -1, ref dm)) { width = dm.PelsWidth; height = dm.PelsHeight; hz = dm.DisplayFrequency; }
+            }
+            catch (Exception) { }
+        }
+
+        // 20, 30, 40, 50 for a GeForce RTX card of that series; 0: another card.
+        static int RtxSeries(Card card)
+        {
+            if (!card.Nvidia) return 0;
+            System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(card.Name, @"RTX\s*(\d\d)\d\d");
+            return m.Success ? int.Parse(m.Groups[1].Value) : 0;
+        }
+
+        // Windows' hardware-accelerated GPU scheduling, which DLSS Frame Generation needs: 1 on, 0 off, -1 not known.
+        static int GpuScheduling()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\GraphicsDrivers"))
+                {
+                    object v = k == null ? null : k.GetValue("HwSchMode");
+                    if (v == null) return -1;
+                    return Convert.ToInt32(v) == 2 ? 1 : 0;
+                }
+            }
+            catch (Exception) { return -1; }
+        }
+
+        // What was found, the values to set (list key, value) in the lists' order, and what the user should know.
+        public static List<KeyValuePair<string, string>> For(Store store, Card card, out string found, List<string> notes)
+        {
+            int width, height, hz;
+            Monitor(out width, out height, out hz);
+            double ram = MemoryCheck.RamGb();
+            int threads = Environment.ProcessorCount;
+            found = string.Format("Graphics card: {0}\nMonitor: {1}\nRAM: {2}\nProcessor: {3} threads",
+                card.Gb > 0 ? string.Format("{0}, {1:0.#} GB", card.Name, card.Gb) : "not found",
+                width > 0 ? string.Format("{0} x {1}{2}", width, height, hz > 1 ? ", " + hz + " Hz" : "") : "not found",
+                // (Windows reports a little less than is installed: 31.2 of 32 GB.)
+                ram > 0 ? string.Format("{0:0} GB", Math.Ceiling(ram)) : "not found",
+                threads);
+            List<KeyValuePair<string, string>> picks = new List<KeyValuePair<string, string>>();
+            // The console profile and the output: by the card's memory, then by the monitor.
+            string res = store.Get("resolution", "1440");
+            if (card.Gb <= 0) notes.Add("No graphics card was found: the resolution is left as it is.");
+            else if (card.Gb < 11)
+            {
+                res = "1080";
+                notes.Add("Under 11 GB of card memory: the Series S profile (the Series X profile uses about 11.6 GB at 1440p).");
+            }
+            else if (card.Gb >= 15.5 && height >= 2160)
+            {
+                res = "4k";
+                notes.Add("4K monitor and 16 GB or more of card memory: 4K output with DLSS Performance (scene at 1080p). Not tested on the development PC, which has a 1440p monitor.");
+            }
+            else
+            {
+                res = "1440";
+                if (height > 0 && height < 1440) notes.Add(string.Format("The monitor is {0} x {1}: the 1440p picture is scaled to it.", width, height));
+                else if (height >= 2160) notes.Add("4K monitor, but under 16 GB of card memory: 1440p, scaled to the monitor.");
+            }
+            picks.Add(new KeyValuePair<string, string>("resolution", res));
+            // DLSS: the scene's size. The processor is the limit on the tested PC, so the sharper modes cost little.
+            bool usable = Settings.DlssUsable(store, card);
+            int series = RtxSeries(card);
+            bool generate = false;
+            if (usable)
+            {
+                picks.Add(new KeyValuePair<string, string>("dlss", res == "4k" ? "performance" : card.Gb > 0 && card.Gb < 8 ? "balanced" : "quality"));
+                // Frame Generation: RTX 40 and later, with memory to spare and GPU scheduling on.
+                if (series >= 40)
+                {
+                    int scheduling = GpuScheduling();
+                    if (card.Gb < 10) notes.Add("Frame Generation is left off under 10 GB of card memory: it needs memory of its own.");
+                    else if (scheduling == 0) notes.Add("Frame Generation is left off: turn on \"Hardware-accelerated GPU scheduling\" in Windows (Settings, System, Display, Graphics, Default graphics settings), restart Windows, then press this button again.");
+                    else
+                    {
+                        generate = true;
+                        if (hz > 1 && hz < 60) notes.Add(string.Format("The monitor runs at {0} Hz: of Frame Generation's 60 frames a second it shows {0}.", hz));
+                    }
+                }
+                picks.Add(new KeyValuePair<string, string>("framegen", generate ? "1" : "0"));
+            }
+            else if (card.Nvidia && series >= 20 && Settings.StreamlineDir(store).Length == 0)
+                notes.Add("DLSS is not set up: choose the Streamline folder above, then press this button again.");
+            // 30 is the rate the layer holds; 40 and 60 are experimental (60 can stall).
+            picks.Add(new KeyValuePair<string, string>("fps", "title"));
+            picks.Add(new KeyValuePair<string, string>("vram", "auto"));
+            picks.Add(new KeyValuePair<string, string>("textures", "auto"));
+            picks.Add(new KeyValuePair<string, string>("ambient", "0.8"));
+            if (generate) notes.Add("Frame rate 30 with Frame Generation: 60 frames a second are shown.");
+            if (ram > 0 && ram < 30) notes.Add(string.Format("{0:0} GB of RAM: the tested PC has 32 GB, and the game uses about 48 GB of memory in all. The page file must cover the rest (Play warns when it cannot).", ram));
+            if (threads < 12) notes.Add(string.Format("{0} processor threads (tested: 16): the processor is the limit in busy scenes, expect under 30 fps there.", threads));
+            return picks;
+        }
+
+        // Shows what was found and what would change, and sets it if the user agrees. Whether anything was set.
+        // `quiet`: nothing is shown when the settings are the recommended ones already (the first start's look).
+        public static bool Ask(IWin32Window owner, Store store, Card card, bool quiet)
+        {
+            string found;
+            List<string> notes = new List<string>();
+            List<KeyValuePair<string, string>> picks = For(store, card, out found, notes);
+            Opt[] options = Settings.Options(card);
+            StringBuilder text = new StringBuilder();
+            text.Append("Found on this PC\n").Append(found).Append("\n\nRecommended\n");
+            int changes = 0;
+            foreach (KeyValuePair<string, string> pick in picks)
+            {
+                Opt o = Array.Find(options, delegate(Opt x) { return x.Key == pick.Key; });
+                if (o == null) continue;
+                int to = Array.IndexOf(o.Values, pick.Value), from = Array.IndexOf(o.Values, store.Get(o.Key, o.Otherwise));
+                if (to < 0) continue;
+                text.Append(o.Label).Append(": ").Append(o.Names[to]);
+                if (from != to) { changes++; text.Append("   (now: ").Append(from < 0 ? "?" : o.Names[from]).Append(")"); }
+                text.Append("\n");
+            }
+            if (notes.Count > 0)
+            {
+                text.Append("\nNotes\n");
+                foreach (string note in notes) text.Append("- ").Append(note).Append("\n");
+            }
+            text.Append("\nMeasured on one PC (RTX 4070 SUPER 12 GB, 1440p). For other hardware these are rules, not test results.");
+            if (changes == 0)
+            {
+                if (quiet) return false;
+                MessageBox.Show(owner, text + "\n\nThe settings are these already.", "Recommended settings", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return false;
+            }
+            if (MessageBox.Show(owner, text + string.Format("\n\nSet {0}?", changes == 1 ? "this 1 setting" : "these " + changes + " settings"),
+                    "Recommended settings", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                return false;
+            foreach (KeyValuePair<string, string> pick in picks) store.Set(pick.Key, pick.Value);
+            store.Save();
+            return true;
         }
     }
 
@@ -1067,7 +1329,7 @@ namespace Foxhound
         readonly Store store = Store.Load();
         readonly Card card = Card.Detect();
         readonly string here = Path.GetDirectoryName(Application.ExecutablePath);
-        readonly TextBox gameBox, streamlineBox, extraBox;
+        readonly TextBox gameBox, streamlineBox, cacheBox, extraBox;
         readonly Label status;
         readonly OptionsPanel panel;
         readonly System.Windows.Forms.Timer watch = new System.Windows.Forms.Timer();
@@ -1119,6 +1381,8 @@ namespace Foxhound
             gameBox = PathRow("Game folder", x, y, w, PickGame);
             y += 34;
             streamlineBox = PathRow("Streamline folder", x, y, w, PickStreamline);
+            y += 34;
+            cacheBox = PathRow("Cache folder", x, y, w, PickCache);
             y += 42;
             if (!store.Has("resolution") && card.Gb > 0 && card.Gb < 11) store.Set("resolution", "1080");
             if (!store.Has("dlss") && Settings.StreamlineDir(store).Length == 0) FindStreamline();
@@ -1155,7 +1419,15 @@ namespace Foxhound
             Button quit = Theme.Button("Close", false);
             quit.Location = new Point(x + 532, y + 3); quit.Width = 68;
             quit.Click += delegate { Close(); };
-            Controls.AddRange(new Control[] { head, sub, panel, extraLabel, extraBox, status, play, keys, shortcut, logs, quit });
+            // Looks at the card, the monitor, the RAM and the processor, and sets the lists (after asking).
+            Button recommend = Theme.Button("Recommended settings", false);
+            recommend.Location = new Point(x + w - 176, 22); recommend.Size = new Size(176, 30);
+            recommend.Enter += delegate { panel.Hint.Text = "Checks this PC (graphics card and its memory, monitor resolution and refresh rate, RAM, processor threads, Windows' GPU scheduling) and proposes the settings for the highest frame rate that keeps the picture. Nothing changes before you agree."; };
+            recommend.Click += delegate
+            {
+                if (Recommended.Ask(this, store, card, false)) { panel.Fill(); status.Text = "The recommended settings are set."; }
+            };
+            Controls.AddRange(new Control[] { head, sub, recommend, panel, extraLabel, extraBox, status, play, keys, shortcut, logs, quit });
             ClientSize = new Size(w + 2 * x, y + 62);
             AcceptButton = play;
             watch.Interval = 40;
@@ -1192,6 +1464,8 @@ namespace Foxhound
             gameBox.Text = exe.Length > 0 ? Path.GetDirectoryName(exe) : "(not set)";
             string sl = Settings.StreamlineDir(store);
             streamlineBox.Text = sl.Length > 0 ? sl : "(not set: no DLSS)";
+            string cache = Settings.CacheDir(store);
+            cacheBox.Text = cache.Length > 0 ? cache : "(default: " + Settings.DefaultCacheDir + ")";
         }
 
         void FirstStart()
@@ -1212,6 +1486,14 @@ namespace Foxhound
                 if (MakeShortcut()) status.Text = "A shortcut to this launcher was put on the desktop.";
                 store.Set("shortcut_made", "1");
                 store.Save();
+            }
+            // Once, at the first start that has a game folder: this PC is looked at and settings are proposed
+            // (not when a shortcut starts the game at once).
+            if (!playAtOnce && store.Get("recommended_asked", "0") != "1" && File.Exists(store.Get("game_exe", "")))
+            {
+                store.Set("recommended_asked", "1");
+                store.Save();
+                if (Recommended.Ask(this, store, card, true)) { panel.Fill(); status.Text = "The recommended settings are set."; }
             }
             if (playAtOnce && File.Exists(store.Get("game_exe", ""))) Play();
         }
@@ -1270,6 +1552,22 @@ namespace Foxhound
                 if (found != null) { store.Set("streamline_dir", found); return; }
             }
             if (!store.Has("dlss")) store.Set("dlss", "off");
+        }
+
+        // The folder of the translated shaders and pipelines (several GB): another drive when C: is full.
+        void PickCache()
+        {
+            using (FolderBrowserDialog d = new FolderBrowserDialog())
+            {
+                d.Description = "A folder for Foxhound's caches (translated shaders, pipelines: several GB). They are made again there on the next start (once). The old folder (" + Settings.DefaultCacheDir + " unless changed before) can then be deleted by hand. Choose the default folder to go back.";
+                d.ShowNewFolderButton = true;
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                string chosen = Path.GetFullPath(d.SelectedPath);
+                bool isDefault = string.Equals(chosen.TrimEnd(Path.DirectorySeparatorChar), Settings.DefaultCacheDir.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
+                store.Set("cache_dir", isDefault ? "" : chosen);
+                store.Save();
+                ShowPaths();
+            }
         }
 
         void PickStreamline()
@@ -1500,6 +1798,9 @@ namespace Foxhound
                 string[] old = Directory.GetFiles(Store.LogDir, "foxhound-*.log");
                 Array.Sort(old, StringComparer.Ordinal);
                 for (int n = 0; n < old.Length - 7; n++) { try { File.Delete(old[n]); } catch (IOException) { } }
+                // A capture trigger left by an earlier run (the layer watches the file and does not remove it) would
+                // capture this run's first frame, and a run takes one capture: F2 then did nothing (2026-11-29).
+                try { File.Delete(Path.Combine(Settings.CaptureDir, "go")); } catch (IOException) { } catch (UnauthorizedAccessException) { }
                 logPath = Path.Combine(Store.LogDir, "foxhound-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
                 log = new StreamWriter(logPath, false, new UTF8Encoding(false));
                 log.AutoFlush = true;

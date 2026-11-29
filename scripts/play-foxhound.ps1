@@ -54,6 +54,9 @@ $settings = @{
     VICTORY_TEXSPK_PASS_MS = '8'; VICTORY_PASSES_HOT = '1'
     # Write faults without the guards' lock (issue #8): title threads waited 13-17 ms a frame; 2-3 % faster
     VICTORY_FAULT_UNLOCKED = '1'
+    # Stores into guarded memory done beside the guard; blocks written again and again left open for 50 ms
+    # (2026-11-28: waits for the guards 8.7 -> 2.5 ms a frame, changes of protection 14.3 -> 8.7 ms)
+    VICTORY_STORE_BESIDE = '1'; VICTORY_GUARD_HOT = '50'
     # Descriptor heaps' records
     VICTORY_HEAP_SYNC_FIRST = '1'; VICTORY_SYNC_IN_PLACE = '1'; VICTORY_SPANS_QUICK = '1'; VICTORY_SYNC_FINE = '1'
     VICTORY_HEAP_SYNC_AT_SUBMIT = '1'

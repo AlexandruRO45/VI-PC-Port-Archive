@@ -98,6 +98,10 @@ diagnostics runs): opening cutscenes 36.0 ms mean (pre.3: 36.3), the first minut
 committed memory about 0.8 GB lower at the same point, no difference in the pictures. pre.5 was tested in
 short runs (6 to 10 minutes): no change in frame time on the Series X profile; on the Series S profile with a 6 GB
 limit, DLSS Quality and Frame Generation, median 27.9 fps with dips to 16 to 22 in the heaviest opening shots.
+v0.8 (the release after 0.2.0-pre.5) was tested in 80-second runs from the same point of the opening (Series X, DLSS Quality), with a new line
+that logs every frame's time: before the first scene cut every frame at 33.3 ms (p95 under 34 ms); from the cut on,
+150 of 2,487 frames over 50 ms and 18 over 100 ms, the cut itself one frame of 3.3 s. Frame time over the whole
+run matched pre.5's within the runs' scatter.
 
 DLSS mode against cutscene frame time (same run, before the last fix; gameplay is 33.3 ms in all three):
 
@@ -129,6 +133,10 @@ What is known to be wrong:
   at night (both may have been the memory leak fixed below; tell us if they still show); objects that show or
   vanish for an instant; pixelated faces in some cutscenes; black patches on water around floating objects
   (first public build).
+- **Phone screens are black** where the title shows a video on them (the first such scene is in the opening).
+  Traced in a captured frame: the screen's draw samples the right picture, but at the brightness the title gives
+  it and the exposure the title fixes for that sunlit scene it comes out black. Which value differs from the
+  console is not found yet.
 - **Left out:** the heat-haze / in-scattering pass (it smears blocks of pixels, also on water) and the decal
   heap's defragmentation (5.6 ms of GPU a frame). `VICTORY_LEAVE_OUT` names them.
 - **Frame rate:** see above. The launcher's 40 and 60 fps settings tell the title to run faster; the layer does
@@ -140,6 +148,59 @@ What is known to be wrong:
   (Lossless Scaling) see uneven frame times and look unstable.
 
 Fixed since the first public build:
+
+- **TV, phone-call and in-world radio sound was silent, reverb dry** (issue #24): the title sends that sound
+  through the console's audio DSP, whose convolution streams gave zeros. Mono 1024-frame convolutions are
+  computed now (port of Yve's work in [VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA) `eca45ac`;
+  `VICTORY_DSP_CONVOLVE=0` turns it off, `VICTORY_DSP_GAIN` sets the level, 2 by default). Stereo and 512-frame
+  streams still give zeros. Not yet heard in a long session here.
+- **Device hangs and "out of VRAM" near the card's budget** (issues #27, #29): the texture queue counted free
+  space inside its texture blocks as room, so it kept making textures with the card at 99-100 % of its budget.
+  Now there is no room while the memory in use is within 256 MB of the budget (`VICTORY_ROOM_REAL=0`: as before).
+  On the 12 GB test card frame times did not change; whether it ends the hangs on the reporters' PCs is not known.
+- **Crashes with "Failed to allocate upload buffer" as the world loads** (issue #9): the launcher warned only for
+  a page file of a fixed size. It now also warns when a page file that Windows manages cannot grow far enough
+  (free space on its drive, or Windows' own cap of three times the RAM), and says what to change.
+- **Speed work from [VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA)** and its contributors,
+  each built, tested and run here: the refresh compares on AVX2, a lock-free check for pending card writes, the
+  write watch's askings holding only their own pages, a shorter hold of the texture queue's lock, fewer
+  allocations per draw, a pool for card-compare buffers, the pipeline library not saved again in the middle of a
+  burst of new pipelines (a stutter on PCs with 32 GB), and NaN-safe light probes. On the test PC the frame time
+  did not measurably change; their own measurements were on 6- and 8-core CPUs.
+- **A frame-time line in the log** (`victory_gpu::frame_times`): median, p95, p99, longest frame and frames over
+  50 and 100 ms each second, so a report can show stutter that an average hides (port of shawn's change).
+
+- **Single long frames while the card's work comes back**: the thread that tells the title the card is done also
+  released every object the layer had let go (a million slot references a second, and at a scene's start some
+  4,700 objects whose memory is freed with them). A thread of its own does that now (`VICTORY_BURY_ASIDE=0`: as
+  before). In the same 60 frames of a scene's start that stage went from 533 ms with twelve stalls of 10 to 27 ms
+  to about 100 ms with none or one; frames over 60 ms from 6 to 3 and from 4 to 1.
+- **Slow heavy scenes: textures uploaded again every frame**: single-channel textures of one level (what a video's
+  frames are, but also masks and tables of the world) were uploaded again by every draw list, every frame, changed
+  or not. They are uploaded when their bytes changed (`VICTORY_PLANE_SAME=0`: as before; a video still goes up
+  every frame). In a heavy world cutscene that work fell from 21 % to 2 % of the submitting thread, and the
+  frames there from about 48-69 ms to about 33-43 ms.
+- **Cutscene stutter: the title's threads in the write-fault handler**: a write to a block that another thread
+  was opening asked Windows whether the address was writable yet (`VirtualQuery`), 35 to 46 times a frame at 0.3
+  to 0.4 ms each on the title's threads. The opening thread now says so with a bit and the write is made again
+  (`VICTORY_FAULT_ASK=1`: as before). In a cutscene the handler's time fell from 29-30 ms to 7 ms a frame (summed
+  over the title's threads), and frames over 40 ms in 60 frames from 3-14 to 1.
+- **Cutscene stutter: plane uploads waiting for the title's remapping**: uploads of textures the CPU writes took
+  the lock the runtime holds while the title remaps memory (85 to 375 times a frame while a scene streams in),
+  19 waits and 4.9 ms a frame of the submitting thread. They read without it first (`VICTORY_PLANE_PIN=1`: as
+  before); that wait is gone.
+- **Stores into guarded memory** (`VICTORY_STORE_BESIDE=1`, `VICTORY_GUARD_HOT=50`, on in the launcher): waits for
+  the guards 8.7 to 2.5 ms a frame, changes of page protection 14.3 to 8.7 ms (34 phases switched in one run).
+- **Frame Generation 3x / 4x chosen while it was off gave 2x** (user report): the number of generated frames is
+  asked for again once Frame Generation runs and says it can make more. Not verified here (needs an RTX 50).
+- **Textures in the PC's memory stay there**: they are let go once the card has room again and made in the
+  card's memory at their next use (`VICTORY_TEXTURES_BACK=0`: they stay). Seen to move a few hundred in a
+  20-minute session; on a card that stays full nothing moves.
+- **Launcher**: a "Cache folder" row (the caches are several GB; `VICTORY_CACHE_DIR`), and the 40 and 60 fps
+  settings are named experimental (60 can stall: issue #20). A "Recommended settings" button looks at the PC
+  (graphics card and its memory, monitor resolution and refresh rate, RAM, processor threads, Windows' GPU
+  scheduling), shows what it would set and sets it after a yes; it is offered once at the first start. Measured on
+  one PC only (RTX 4070 SUPER 12 GB, 1440p): for other hardware its choices are rules, not test results.
 
 - **8 GB cards: black faces and black or missing textures** (issues #5, #15, #19): the launcher's "Auto" texture
   loading took detail levels on demand under 11 GB; on a full card those stayed blurry or missing (a test with a
@@ -403,7 +464,22 @@ Every `VICTORY_...` switch is described in a comment where the code reads it. Th
 | `VICTORY_HELPER_PRIORITY` | `1` | the layer's threads that a frame waits for run above normal priority (`0`: normal) |
 | `VICTORY_PRELUDE_UPLOADS`, `VICTORY_SHOW_NEW_LATER`, `VICTORY_TABLED_REREAD` | on | texture upload order and slot changes (flicker, device losses) |
 | `VICTORY_SYNC_IN_PLACE`, `VICTORY_SPANS_QUICK`, `VICTORY_HEAP_SYNC_AT_SUBMIT` | on | cheaper descriptor-heap bookkeeping |
-| `VICTORY_PORT_CONSTANTS` | off | the title's constants heap read in place: less CPU, but on a 12 GB card the GPU then waits (slower overall) |
+| `VICTORY_PORT_CONSTANTS` | off | the title's constants heap read in place: less CPU, but on a 12 GB card the GPU then waits (slower overall; measured again 2026-11-28: constant fills 4,693 to 68 a frame, the submitting thread 31.5 to 27.5 ms, the frame 34.3 to 37.2 ms) |
+| `VICTORY_BURY_ASIDE` | on (in the code) | objects the layer let go are released by a thread of their own, not by the thread that tells the title the card is done (`0`: as before) |
+| `VICTORY_PLANE_SAME` | on (in the code) | single-channel one-level textures are uploaded again only when their bytes changed (`0`: by every list, every frame) |
+| `VICTORY_FAULT_ASK` | off | `1`: a write fault on a block another thread is opening asks Windows whether it is writable, as before (slow in cutscenes) |
+| `VICTORY_PLANE_PIN` | off | `1`: uploads of CPU-written planes always take the runtime's mapping lock, as before |
+| `VICTORY_STORE_BESIDE`, `VICTORY_GUARD_HOT` | launcher: `1`, `50` | the title's single stores into guarded memory are done beside the guard; a block written again and again is left open for that many ms |
+| `VICTORY_TEXTURES_BACK` | on (in the code) | textures made in the PC's memory are made in the card's again once it has room (`0`: they stay) |
+| `VICTORY_ALLOCATOR` | mimalloc (in the code) | the allocator of the layer's own code (`system`: the Windows heap, as before); the title's and the driver's memory are not touched |
+| `VICTORY_ROOM_REAL` | on (in the code) | no room for new textures while the card's memory in use is within 256 MB of its budget, whatever lies free inside texture blocks (`0`: as before) |
+| `VICTORY_DSP_CONVOLVE`, `VICTORY_DSP_GAIN` | on, `2` | the audio DSP's mono convolutions (TVs, phone calls, reverb); `0` turns them off, the gain sets their level |
+| `VICTORY_ASK_HOLD_ALL` | off | `1`: a write-watch asking holds all memory, as before |
+| `VICTORY_SCRATCH_WB` | on (in the code) | the lists' scratch memory is write-back memory the card reads (`0`: write-combined, as before) |
+| `VICTORY_EXACT_POOL_MB` | 256-320 | buffers for card compares kept for reuse (`0`: none) |
+| `VICTORY_LIBRARY_SAVE_BUSY_S` | `180` | how often the pipeline library may be saved while new pipelines keep coming (20: as before) |
+| `VICTORY_SETTINGS_DUMP`, `VICTORY_SETTINGS_SET` | not set | diagnostics: the title's graphics settings written to a file when they change; single fields of them set (hex `offset:value`) |
+| `VICTORY_WC_BAR`, `VICTORY_COPY_BESIDE` | off | measured 2026-11-28 and left off: the first flickers and breaks faces, the second makes textures load late |
 | `VICTORY_FRAME_INTERVAL_MS` | off | experimental: the title's own 30 fps setting patched to a higher rate |
 | `VICTORY_BVH_BUILDER` | off | the title's ray tracing (slow, broken) |
 
@@ -442,6 +518,10 @@ before it is in the projects named here, whose authors wrote most of this code.
   dropped from the light estimate (Ahyildiz, after Belobug), raw buffer views kept inside their buffer
   (lichenlang89, by way of CuteBooty/victory-8gb), dynamic descriptor slots given back only to their own heap
   (fxceless/victory-fork#1324), statistics kept out of release builds (LucaruluDev).
+- **[trustno1-coder/VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA)** and the authors of the
+  commits ported from it in v0.8, named in each commit: Yve (audio DSP convolution), qlfu, Ethan Anderson,
+  Wiktorxd-1, 0xkn0wh3r3, harrisotiropoulos-jpg, mint17, BE29ZZ (with ToolxMaster, Miquella135, adrianmjim and
+  Robotniq), Capt-Speed, henriazz10 and shawn.
 - **[FQY55kai/ZJOU-VICTORY](https://github.com/FQY55kai/ZJOU-VICTORY)**, **[myokex/victory-amd](https://github.com/myokex/victory-amd)**
   (with Spexivus, joroyt and tightfall), Joshua Odom, **Geckomacabre** and **cxy0072019-sketch**.
 - **[XCL](https://github.com/ivall/xcl)** (GPL-2.0-only) was read for how the same title behaves under another

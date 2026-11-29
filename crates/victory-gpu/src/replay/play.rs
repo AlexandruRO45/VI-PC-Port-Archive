@@ -637,7 +637,13 @@ impl Player {
         step("pipelines", &mut at);
         player.make_descriptors()?;
         step("descriptors", &mut at);
-        player.load_contents()?;
+        if let Err(e) = player.load_contents() {
+            // (The report that lists them is never reached.)
+            if let Some(q) = &player.info {
+                debug_messages(q).iter().for_each(|m| eprintln!("{m}"));
+            }
+            return Err(e);
+        }
         step("contents", &mut at);
         player.make_masters(options.buffers, options.restore)?;
         step("copies to restore from", &mut at);
@@ -756,8 +762,11 @@ impl Player {
                 _ => gpu::to_props(p),
             }
         };
-        // Flags a replay has no use for: sharing, display, not zeroed.
-        const DROP: i32 = 0x1 | 0x8 | 0x20 | 0x1000;
+        // Flags a replay has no use for: sharing, display, not zeroed; and not resident (0x800), which
+        // the host layer makes its bigger resources with and then makes resident: here nothing would,
+        // and the first copy into one hung the card (a timeout, device removed; every capture taken
+        // since the layer made them so, found 2026-11-29).
+        const DROP: i32 = 0x1 | 0x8 | 0x20 | 0x800 | 0x1000;
         let used_by_buffers_only: HashSet<u32> = {
             let mut textures = HashSet::new();
             for r in &self.frame.resources {
@@ -1401,6 +1410,9 @@ impl Player {
 
     /// Reads parts of files into upload memory and has `copy` record what
     /// is done with each.
+    /// In place of a part's place in the file ([`ZERO`] is another): bytes of 0xff.
+    const WHITE: u64 = u64::MAX - 1;
+
     fn upload<T: Sync>(
         &mut self,
         parts: &[(T, u64, u64)],
@@ -1457,6 +1469,8 @@ impl Player {
                             };
                             if *from == ZERO {
                                 to.fill(0);
+                            } else if *from == Self::WHITE {
+                                to.fill(0xff);
                             } else if let Err(e) = read_at(file, to, *from) {
                                 failed
                                     .lock()
@@ -1513,13 +1527,20 @@ impl Player {
             let text = std::fs::read_to_string(f).ok()?;
             Some(text.split(|c: char| !c.is_ascii_digit()).filter_map(|w| w.parse().ok()).collect())
         });
+        // `VICTORY_REPLAY_WHITE=<file>`: the resources whose numbers the file lists hold bytes of
+        // 0xff in place of their contents (which texture does a draw that comes out black read?
+        // The one that lights it up when white).
+        let white: Option<HashSet<u32>> = std::env::var_os("VICTORY_REPLAY_WHITE").and_then(|f| {
+            let text = std::fs::read_to_string(f).ok()?;
+            Some(text.split(|c: char| !c.is_ascii_digit()).filter_map(|w| w.parse().ok()).collect())
+        });
         let textures: Vec<(Content, u64, u64)> = self
             .frame
             .contents
             .iter()
             .filter(|c| self.objects.contains_key(&c.res))
             .filter(|c| keep.as_ref().is_none_or(|k| k.contains(&c.res)))
-            .map(|c| (c.clone(), c.len, c.file))
+            .map(|c| (c.clone(), c.len, if white.as_ref().is_some_and(|w| w.contains(&c.res)) { Self::WHITE } else { c.file }))
             .collect();
         let missing = self.frame.contents.len() - textures.len();
         // `VICTORY_REPLAY_STEPS=<n>`: the state changes in lists of n, each waited for and
@@ -2107,13 +2128,16 @@ impl Player {
         let (mut skipped, mut hashed, mut uavs, mut merged) = (0, 0, 0, 0);
         let mut place = 0;
         let mut out = Vec::new();
+        // `VICTORY_REPLAY_SKIP=<list>,<list>`: these lists run their barriers alone, so what
+        // they draw keeps the contents it had at the frame's start (or `VICTORY_REPLAY_WHITE`).
+        let skip: HashSet<u32> = std::env::var("VICTORY_REPLAY_SKIP").map(|v| v.split(',').filter_map(|n| n.trim().parse().ok()).collect()).unwrap_or_default();
         for s in &self.frame.submits {
             let mut lists = Vec::new();
             for &l in s.lists.iter().filter(|&&l| l != MISSING) {
                 let mut cmds = self.commands[l as usize].clone();
                 let here = place;
                 place += 1;
-                if o.only.is_some_and(|(from, to)| here < from || here > to) {
+                if skip.contains(&here) || o.only.is_some_and(|(from, to)| here < from || here > to) {
                     lists.push(edit::barriers_only(cmds));
                     continue;
                 }

@@ -303,7 +303,7 @@ pub(crate) fn run(r: Replay) -> Result<()> {
             .split_once(':')
             .and_then(|(l, c)| Some((l.parse().ok()?, c.parse().ok()?)))
             .with_context(|| format!("--slots {text}: not <list>:<command>"))?;
-        let player = play::Player::load(&r.folder, &options)?;
+        let mut player = play::Player::load(&r.folder, &options)?;
         return player.slots(list, command, &mut |line| println!("{line}"));
     }
     if let Some(folder) = &r.images {

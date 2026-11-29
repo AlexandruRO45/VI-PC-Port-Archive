@@ -343,6 +343,8 @@ pub fn run(
     victory_loader::report_crashes();
     victory_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     victory_hle::runtime::use_console_timers();
+    #[cfg(windows)]
+    settings_dump(image.base(), image.info().size_of_image as usize);
     #[cfg(feature = "diagnostics")]
     diagnostics(&image, &cfg);
     let late = LateDlls {
@@ -458,6 +460,80 @@ fn timers(base: usize, size: usize) {
                 victory_hle::frames_begun(),
                 timers.join(" | ")
             );
+        }
+    });
+}
+
+/// Debugging aid (every build): `VICTORY_SETTINGS_DUMP=<file>` appends the title's
+/// graphics settings object (`victory_loader::frame_rate::settings_snapshot`)
+/// to the file each time it changes, checked every 2 s, with the console
+/// profile in the header. Runs on the Series S and the Series X profile
+/// side by side show which of its fields are the quality the title picks
+/// per console.
+///
+/// `VICTORY_SETTINGS_SET=<offset>:<value>[,<offset>:<value>..]` (hex; a
+/// 32-bit value at that offset of the object, below 0x400) writes those
+/// fields whenever they hold something else (checked every 2 ms in the first
+/// minute, then every 2 s): for trying a
+/// field the dumps show (a Series S value on the Series X profile). The
+/// title reads some fields only when it applies its settings; nothing here
+/// makes it do so. With either variable alone the other part is left out.
+#[cfg(windows)]
+fn settings_dump(base: usize, size: usize) {
+    use victory_loader::frame_rate::{SETTINGS_BYTES, settings_snapshot, settings_text};
+    let file = std::env::var("VICTORY_SETTINGS_DUMP").ok();
+    let hex = |s: &str| u64::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok();
+    let sets: Vec<(usize, u32)> = std::env::var("VICTORY_SETTINGS_SET")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|p| p.split_once(':'))
+        .filter_map(|(at, value)| Some((hex(at)? as usize, u32::try_from(hex(value)?).ok()?)))
+        .filter(|&(at, _)| at + 4 <= SETTINGS_BYTES)
+        .collect();
+    if file.is_none() && sets.is_empty() {
+        return;
+    }
+    let console = victory_hle::console::current().name();
+    std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        let mut last: Option<Vec<u8>> = None;
+        loop {
+            // With fields to set: every 2 ms for the first minute, so that
+            // they are written within milliseconds of the title making its
+            // settings (it sizes what it makes by them soon after); then,
+            // and without any, every 2 s.
+            let soon = !sets.is_empty() && start.elapsed().as_secs() < 60;
+            std::thread::sleep(std::time::Duration::from_millis(if soon { 2 } else { 2000 }));
+            // SAFETY: the title's image, mapped for the life of the process.
+            let Some((at, mut bytes)) = (unsafe { settings_snapshot(base, size) }) else {
+                continue;
+            };
+            for &(field, value) in &sets {
+                let now = u32::from_le_bytes([bytes[field], bytes[field + 1], bytes[field + 2], bytes[field + 3]]);
+                if now != value {
+                    // SAFETY: inside the settings object just read (title
+                    // data, writable: the title stores its settings there).
+                    unsafe { ((at + field) as *mut u32).write_unaligned(value) };
+                    bytes[field..field + 4].copy_from_slice(&value.to_le_bytes());
+                    eprintln!("VIctory: VICTORY_SETTINGS_SET: +{field:#x} was {now:#x}, now {value:#x}");
+                }
+            }
+            let Some(file) = &file else {
+                continue;
+            };
+            if last.as_ref() == Some(&bytes) {
+                continue;
+            }
+            let label = format!("{console} settings, {} s in, frame {}", start.elapsed().as_secs(), victory_hle::frames_begun());
+            let text = settings_text(&label, at, &bytes);
+            use std::io::Write;
+            match std::fs::OpenOptions::new().create(true).append(true).open(file) {
+                Ok(mut f) => {
+                    let _ = f.write_all(text.as_bytes());
+                }
+                Err(e) => eprintln!("VIctory: VICTORY_SETTINGS_DUMP={file}: {e}"),
+            }
+            last = Some(bytes);
         }
     });
 }
