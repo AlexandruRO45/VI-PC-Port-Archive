@@ -373,20 +373,6 @@
       "test_tier": 3,
       "testing_hint": "Run gpu_buffer_add_tid_indexes_by_lane, then confirm a shader with ADD_TID clear and a shader with IDXEN set produce unchanged buffer results. Check that DXIL lowering for loads, stores, D16, and atomics matches the emit"
     },
-    "2070:b6b6ad5d7c2b43376c1b27f6cf2361d6ee40974f": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-line in the pipeline-piece spawn, so the final closure and its join handling cannot be verified.",
-        "Test `deferred_pipeline_jobs_build_on_the_workers_stack` calls `run_pipeline_jobs`, which is not in the shown diff; confirm it exists with t",
-        "Stack-reserve tests use a Windows-only API (GetCurrentThreadStackLimits) without visible cfg gating; confirm they are gated or run only on W"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run `xcl shaders --measure-pso` and `--precompile --pipelines` on the largest compute programs, and confirm they complete without stack overflow and that `xcl run` launch preparation starts normally. Check the named thre"
-    },
     "2112:36e1c89959d237dc7ea753a42d6c6edaebc1471b": {
       "gpu_targets": [
         "nvidia",
@@ -450,19 +436,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the upper_lanes unit tests, especially the new NULL-dst EXEC preservation, B32 SAVEEXEC special-source, and MIMG TFE/LWE fifth-VGPR cases. Confirm vgpr_writes doesn't panic on an empty operand list."
-    },
-    "2147:a614d310d5fdfe14df504f63d0a9ab7e04008913": {
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated; the special-mask test block and any remaining test assertions could not be reviewed",
-        "Four separate soundness changes in one PR increase regression risk and make bisecting failures harder",
-        "Direct indexing of state.sgpr[124] and fixed slots [106,107,126,127] assumes the array is at least 128 entries"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the mesh_wave unit tests and the recompiler suite. Confirm the new mask_scc_branches and geometry_wave32_hazards cases pass, and that existing SCC, SAVEEXEC, and V_CMP mask-taint results are unchanged."
     },
     "2148:a7f059b9972bda022a825b6bf3e079b143082b50": {
       "gpu_targets": [

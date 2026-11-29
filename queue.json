@@ -1,16 +1,49 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T07:47:50Z",
+  "generated_at": "2026-11-29T07:51:55Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 403,
-    "needing_tests": 164,
+    "gate_passing_candidates": 401,
+    "needing_tests": 162,
     "ready_to_merge": 46,
-    "llm_cached": 164,
+    "llm_cached": 162,
     "llm_calls_this_run": 0
   },
   "items": [
+    {
+      "number": 2349,
+      "title": "Recompiler: split native wave32 compute groups beyond [32, 1, 1]",
+      "url": "https://github.com/xcl-dev/xcl/pull/2349",
+      "author": "saintwolf",
+      "base": "main",
+      "head_sha": "ec6b695409e66eda2a2a9af1dcaee6bd944ac038",
+      "updated_at": "2026-11-29T07:50:42Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": true,
+      "testing_hint": "Verify bit-exact GPU output parity for split native wave32 compute dispatches across [8,4,1], [4,4,2], [8,8,1], and [128,1,1], including slabbed dispatch_split_by, and confirm dxil.dll validation passes for each split pi",
+      "red_flags": [
+        "Scope spans lanes, kernel, and split modules; single-wave 2D/3D path removes @xcl_wt and barriers, so race or ordering regressions are possi",
+        "Diff is truncated; the feature-recompute and heap-indexing loop changes cannot be fully reviewed",
+        "Guest barrier and shared-memory declines rely on has_xs gating; incorrect gating could silently miscompile multi-wave groups"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
     {
       "number": 2038,
       "title": "D3D12.X: drop conservative rasterization where the GPU has none",
@@ -75,73 +108,6 @@
         "Test file diff is truncated, so the full batching assertions could not be reviewed",
         "may_use_lds pre-scan heuristic (DS op classification, GDS check) gates batching; a miss could expand XCL_X_SLOT into LDS",
         "Single first_lane(exec) call is shared across the batch; correctness depends on no batched instruction writing EXEC"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2349,
-      "title": "Recompiler: split native wave32 compute groups beyond [32, 1, 1]",
-      "url": "https://github.com/xcl-dev/xcl/pull/2349",
-      "author": "saintwolf",
-      "base": "main",
-      "head_sha": "ec6b695409e66eda2a2a9af1dcaee6bd944ac038",
-      "updated_at": "2026-11-29T07:28:58Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify bit-exact GPU output parity for split native wave32 compute dispatches across [8,4,1], [4,4,2], [8,8,1], and [128,1,1], including slabbed dispatch_split_by, and confirm dxil.dll validation passes for each split pi",
-      "red_flags": [
-        "Scope spans lanes, kernel, and split modules; single-wave 2D/3D path removes @xcl_wt and barriers, so race or ordering regressions are possi",
-        "Diff is truncated; the feature-recompute and heap-indexing loop changes cannot be fully reviewed",
-        "Guest barrier and shared-memory declines rely on has_xs gating; incorrect gating could silently miscompile multi-wave groups"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2070,
-      "title": "Shaders: offline pipeline builds use the runtime workers' 64 MB stack",
-      "url": "https://github.com/xcl-dev/xcl/pull/2070",
-      "author": "thisguyStan",
-      "base": "main",
-      "head_sha": "b6b6ad5d7c2b43376c1b27f6cf2361d6ee40974f",
-      "updated_at": "2026-11-29T01:15:26Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run `xcl shaders --measure-pso` and `--precompile --pipelines` on the largest compute programs, and confirm they complete without stack overflow and that `xcl run` launch preparation starts normally. Check the named thre",
-      "red_flags": [
-        "Diff is truncated mid-line in the pipeline-piece spawn, so the final closure and its join handling cannot be verified.",
-        "Test `deferred_pipeline_jobs_build_on_the_workers_stack` calls `run_pipeline_jobs`, which is not in the shown diff; confirm it exists with t",
-        "Stack-reserve tests use a Windows-only API (GetCurrentThreadStackLimits) without visible cfg gating; confirm they are gated or run only on W"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1257,7 +1223,7 @@
       "author": "Decodere",
       "base": "main",
       "head_sha": "bd58663616a18dd2dca7fb1850f0ab41d528a180",
-      "updated_at": "2026-11-29T03:56:54Z",
+      "updated_at": "2026-11-29T07:50:45Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1404,38 +1370,6 @@
       "red_flags": [
         "read() is restructured into an iterative chain walk with new undef and write-back behavior on 0-pred and cyclic 1-pred blocks; this changes ",
         "PR description and test module appear truncated mid-sentence, so the full 0-pred fix rationale and final test assertions could not be verifi"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2147,
-      "title": "Recompiler: close four mask-taint soundness holes in mesh_wave::transfer",
-      "url": "https://github.com/xcl-dev/xcl/pull/2147",
-      "author": "Decodere",
-      "base": "main",
-      "head_sha": "a614d310d5fdfe14df504f63d0a9ab7e04008913",
-      "updated_at": "2026-11-29T00:42:05Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the mesh_wave unit tests and the recompiler suite. Confirm the new mask_scc_branches and geometry_wave32_hazards cases pass, and that existing SCC, SAVEEXEC, and V_CMP mask-taint results are unchanged.",
-      "red_flags": [
-        "Diff is truncated; the special-mask test block and any remaining test assertions could not be reviewed",
-        "Four separate soundness changes in one PR increase regression risk and make bisecting failures harder",
-        "Direct indexing of state.sgpr[124] and fixed slots [106,107,126,127] assumes the array is at least 128 entries"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2026,7 +1960,7 @@
       "author": "real-alponzo",
       "base": "main",
       "head_sha": "9a1e18804c8903c77f2de6251b855ee41e8dce57",
-      "updated_at": "2026-11-29T00:48:38Z",
+      "updated_at": "2026-11-29T07:50:33Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
