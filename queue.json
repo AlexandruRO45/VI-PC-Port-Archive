@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T19:44:05Z",
+  "generated_at": "2026-11-29T19:48:19Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 385,
-    "needing_tests": 183,
+    "needing_tests": 184,
     "ready_to_merge": 10,
-    "llm_cached": 183,
+    "llm_cached": 184,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -571,7 +571,7 @@
       "author": "emirduran707",
       "base": "main",
       "head_sha": "3755c18e492f3f1e4bf473a6e1cfcddf3480d46d",
-      "updated_at": "2026-11-29T06:24:26Z",
+      "updated_at": "2026-11-29T19:47:16Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -581,9 +581,10 @@
         "area:hle",
         "area:tests"
       ],
-      "safe_checks": 1,
+      "safe_checks": 2,
       "not_yet_checks": 1,
       "checked_by": [
+        "KOLESNiii",
         "throny"
       ],
       "disagrees": true,
@@ -5314,6 +5315,38 @@
       "red_flags": [
         "lane_src wide case now rejects SGPR 127 (previously accepted), a behavior change not described in the summary",
         "Diff is truncated mid-test, so the full added test coverage cannot be verified from the review"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1827,
+      "title": "D3D12.X: isolate rendering artifacts by shader hash",
+      "url": "https://github.com/xcl-dev/xcl/pull/1827",
+      "author": "mokkamokacaffe",
+      "base": "main",
+      "head_sha": "cea3f4fa1ae79e7a956cea6394c0495d1e9f2cfe",
+      "updated_at": "2026-11-29T19:39:57Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Set XCL_DEBUG_SKIP_SHADERS to a VS or PS hash from XCL_TRACE_FRAME output. Confirm matching direct, indexed and ExecuteIndirect draws are skipped, compute is unchanged, xcl.log counts the skips, and an unset variable cha",
+      "red_flags": [
+        "graphics_bound returns None on skip before trace_ui_draw; check that callers and pending state stay consistent when a draw is dropped",
+        "Per-draw pso_async::resolve and pso_shaders lookups run whenever the variable is set; no test covers the skip path, only the hash parser",
+        "Malformed or 0x-prefixed hash entries are silently dropped with no warning, so a typo can look like a no-op bisect step"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

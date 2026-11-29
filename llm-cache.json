@@ -307,6 +307,20 @@
       "test_tier": 2,
       "testing_hint": "Run one title session with XCL_PSO_JOURNAL on, then `xcl pipelines --shard k/n` with 1 and 4 shards; confirm the same cache entries result and no torn or duplicated journal frames appear."
     },
+    "1827:cea3f4fa1ae79e7a956cea6394c0495d1e9f2cfe": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "graphics_bound returns None on skip before trace_ui_draw; check that callers and pending state stay consistent when a draw is dropped",
+        "Per-draw pso_async::resolve and pso_shaders lookups run whenever the variable is set; no test covers the skip path, only the hash parser",
+        "Malformed or 0x-prefixed hash entries are silently dropped with no warning, so a typo can look like a no-op bisect step"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Set XCL_DEBUG_SKIP_SHADERS to a VS or PS hash from XCL_TRACE_FRAME output. Confirm matching direct, indexed and ExecuteIndirect draws are skipped, compute is unchanged, xcl.log counts the skips, and an unset variable cha"
+    },
     "1872:a477b388b4fe6733267ec8cc2758f13cb5d5d98f": {
       "gpu_targets": [
         "nvidia",
