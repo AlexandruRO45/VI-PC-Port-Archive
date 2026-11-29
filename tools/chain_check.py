@@ -140,7 +140,7 @@ def load_json(path: str):
         return None
 
 
-def read_text(path: str) -> str | None:
+def read_utf8(path: str) -> str | None:
     try:
         with open(path, encoding="utf-8-sig", errors="replace") as f:
             return f.read().strip()
@@ -227,7 +227,7 @@ def repo_translation_digest(root: str = ROOT) -> str | None:
 
 
 def translator_default_table(root: str = ROOT) -> str | None:
-    text = read_text(os.path.join(root, "tools", "rdna2spirv.py")) or ""
+    text = read_utf8(os.path.join(root, "tools", "rdna2spirv.py")) or ""
     m = DEFAULT_TABLE.search(text)
     return m.group(1) if m else None
 
@@ -422,7 +422,7 @@ def tools_block(work: str, probe: bool) -> dict:
     done = load_json(os.path.join(sh, "dxbc", "disasm.done"))
     if isinstance(done, dict) and isinstance(done.get("llvm"), str):
         records["game"] = parse_llvm(done["llvm"])
-    translator = {"game": read_text(os.path.join(sh, "spirv", "translation_sources.sha256"))}
+    translator = {"game": read_utf8(os.path.join(sh, "spirv", "translation_sources.sha256"))}
     for key, _, _, spirv_sub, settings in FAMILIES:
         if not settings:
             continue
@@ -621,7 +621,7 @@ def runtime_block(path: str, families: list[dict]) -> dict:
         for line in _safe_lines(stem + ".stdout.log"):
             if m := EXITED.search(line):
                 exit_code = int(m.group(1))
-    digest = read_text(stem + ".digest.txt")
+    digest = read_utf8(stem + ".digest.txt")
     ending = None
     if digest:
         first = digest.splitlines()[0]
