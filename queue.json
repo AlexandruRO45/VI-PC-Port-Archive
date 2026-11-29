@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T00:44:20Z",
+  "generated_at": "2026-11-29T00:48:30Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 381,
-    "needing_tests": 136,
+    "needing_tests": 135,
     "ready_to_merge": 37,
-    "llm_cached": 136,
+    "llm_cached": 134,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -758,7 +758,7 @@
       "author": "zondy1i",
       "base": "main",
       "head_sha": "45dbd47ccdfc6cc7daf14e30700b440c07cb77ef",
-      "updated_at": "2026-11-29T00:11:40Z",
+      "updated_at": "2026-11-29T00:47:02Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2271,37 +2271,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2769,
-      "title": "Recompiler: enforce LOOP_BUDGET at loop headers in per-lane lowering",
-      "url": "https://github.com/xcl-dev/xcl/pull/2769",
-      "author": "Saksukella",
-      "base": "main",
-      "head_sha": "a68bf237e5d02a72df1f1311b40897c1aa432c57",
-      "updated_at": "2026-11-29T00:30:11Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the four new loop-budget regression tests and the XCL_PER_LANE=1 recompiler suite. Confirm that loops within budget still complete and that exhausted lanes exit from the loop header without changing output.",
-      "red_flags": [
-        "Diff is truncated; the full exit-path and per-region budget logic cannot be fully reviewed from the excerpt",
-        "Budget enforcement changes control flow for every loop, so legitimate long loops may now exit early and alter results",
-        "Kernel-only per-region budgets diverge from compute/graphics handling, which depends on an external compiler-crash workaround (#2874)"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2722,
       "title": "Stubs: record R8/R9 argument registers of stub calls in the report",
       "url": "https://github.com/xcl-dev/xcl/pull/2722",
@@ -3430,6 +3399,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2447,
+      "title": "D3D12.X: strip console-only root-signature flags in D3D12SerializeRootSignature",
+      "url": "https://github.com/xcl-dev/xcl/pull/2447",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "bd58663616a18dd2dca7fb1850f0ab41d528a180",
+      "updated_at": "2026-11-26T09:29:33Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that both serializers strip console-only flag bits (e.g. 0x3000000) while preserving PC flags, leave the caller's descriptor unchanged, and handle NULL and non-NULL error pointers. Confirm the truncated test modul",
+      "red_flags": [
+        "Diff is truncated mid-test (ends at 'uns'), so the new test module may not compile as submitted",
+        "Test depends on the host d3d12.dll deserializer and loosely accepts error-blob text, so results may vary across Windows/Agility runtimes",
+        "Caller's *err is now zeroed before forwarding, a behavior change for the 1.0 serializer that previously passed err through unmodified"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2443,
       "title": "Tests: the GPU-wait watchdog releases a bridged Wait64 whose producer was never submitted",
       "url": "https://github.com/xcl-dev/xcl/pull/2443",
@@ -3519,34 +3519,6 @@
       "red_flags": [
         "core_tests bfe_lowers_to_dxil_intrinsics returns early without DXC, so the opcode disassembly checks are skipped on machines lacking it",
         "Lowering changes shader codegen for all V_BFE paths; the n=1 synthetic shader grows by 20 bytes, so the size tradeoff should be checked"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2167,
-      "title": "Tests: expand low_va integration tests for PE header and directory invariants",
-      "url": "https://github.com/xcl-dev/xcl/pull/2167",
-      "author": "heditrigui",
-      "base": "main",
-      "head_sha": "fa26aa785d51878afc6b95087fefd5253c0d58af",
-      "updated_at": "2026-11-27T10:03:47Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run `cargo test -p xcl --test low_va` on Windows x64 and confirm all three tests pass. Check that the new PE checks read the built xcl.exe correctly and that the TLS and exception directory assertions hold for that build",
-      "red_flags": [
-        "Second test relies on xcl::pe::Pe, Layout, IMAGE_FILE_MACHINE_AMD64, and DIR_* items that are not shown in the diff; confirm they exist and ",
-        "TLS and exception directory presence assertions depend on linker output and may be fragile across toolchain or LTO settings.",
-        "Machine, characteristics, and subsystem are checked both by raw offsets in one test and by parsed fields in another, duplicating coverage."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
