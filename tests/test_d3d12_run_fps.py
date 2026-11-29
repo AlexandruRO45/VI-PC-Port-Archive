@@ -45,10 +45,10 @@ def frame_line(fps, draws, colour=False, **fields):
     return f"{STAMP}  INFO leonida_gpu::host: {text}"
 
 
-def write_log(folder, name, lines, encoding="utf-8"):
+def write_log(folder, name, lines, encoding="utf-8", end="\n"):
     path = os.path.join(folder, name)
     with open(path, "wb") as f:
-        f.write(("\n".join(lines) + "\n").encode(encoding))
+        f.write(("\n".join(lines) + end).encode(encoding))
     return path
 
 
@@ -82,6 +82,39 @@ class ReadSamples(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             samples = run_fps.read_samples(write_log(tmp, "a.log", lines))
         self.assertEqual([(s["fps"], s["draws"]) for s in samples], [(30.0, 12), (18.0, 6000)])
+
+    def test_a_frame_line_counts_only_where_the_logger_wrote_it(self):
+        text = frame_text(20.0, 4000)
+        lines = [
+            f"{STAMP}  INFO leonida_gpu::host: {frame_text(21.0, 4100)}",       # the runtime's own message
+            frame_text(22.0, 4200),                                             # the message alone
+            f"{STAMP}  INFO victory_gpu::host: {frame_text(23.0, 4300)}",       # the forks this runtime came from
+            f"{STAMP}  INFO leonida_hle: the title says: {text}",               # the same words in another message
+            f"{STAMP}  INFO leonida_gpu::host: before it, {text}",              # not at the message's start
+            f"{STAMP}  WARN leonida_gpu::host: {text}",                         # not the INFO line
+            f"{STAMP}  INFO leonida_gpu::hostile: {text}",                      # another target
+            "  " + text,                                                        # not at the line's start
+            f"{SECRET} {text}",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            samples = run_fps.read_samples(write_log(tmp, "a.log", lines))
+        self.assertEqual([(s["fps"], s["draws"]) for s in samples], [(21.0, 4100), (22.0, 4200), (23.0, 4300)])
+
+    def test_a_last_line_without_its_end_is_skipped(self):
+        first, last = frame_line(20.0, 4000), frame_line(15.0, 9000)
+        after_draws = last[:last.index(" draws/frame") + len(" draws/frame")]   # the cut falls after the draw count
+        with tempfile.TemporaryDirectory() as tmp:
+            cut = run_fps.read_samples(write_log(tmp, "a.log", [first, after_draws], end=""))
+            cut_with_end = run_fps.read_samples(write_log(tmp, "b.log", [first, after_draws]))
+            whole_no_end = run_fps.read_samples(write_log(tmp, "c.log", [first, last], end=""))
+            whole = run_fps.read_samples(write_log(tmp, "d.log", [first, last]))
+            wide = run_fps.read_samples(write_log(tmp, "e.log", [first, last], encoding="utf-16", end=""))
+        only_first = [(20.0, 4000)]
+        self.assertEqual([(s["fps"], s["draws"]) for s in cut], only_first)
+        self.assertEqual([(s["fps"], s["draws"]) for s in cut_with_end], only_first)    # ends before ", dropped"
+        self.assertEqual([(s["fps"], s["draws"]) for s in whole_no_end], only_first)    # whole, but not finished
+        self.assertEqual([(s["fps"], s["draws"]) for s in wide], only_first)
+        self.assertEqual([(s["fps"], s["draws"]) for s in whole], only_first + [(15.0, 9000)])
 
     def test_a_utf16_log_reads_the_same(self):
         lines = [frame_line(20.0, 4000), frame_line(10.0, 9500)]
@@ -160,10 +193,10 @@ class Summarize(unittest.TestCase):
 class OneRun(unittest.TestCase):
     LINES = (
         [frame_line(30.0, 13)]
-        + [frame_line(f, 4000, preparing=30.0, copies_ms=12.0, copies_mb=50.0, textures_ms=2.0, gpu=0.5, back_ms=5.0)
-           for f in (24.0, 26.0, 28.0)]
-        + [frame_line(12.0, 9500, preparing=44.0, copies_ms=20.0, copies_mb=80.0, textures_ms=3.0, gpu=1.5,
-                      back_ms=7.0)]
+        + [frame_line(f, 4000, preparing=30.0, copies_ms=12.0, copies_mb=50.0, textures_ms=2.0, textures_mb=6.0,
+                      gpu=0.5, back_ms=5.0, back_mb=0.7) for f in (24.0, 26.0, 28.0)]
+        + [frame_line(12.0, 9500, preparing=44.0, copies_ms=20.0, copies_mb=80.0, textures_ms=3.0, textures_mb=9.0,
+                      gpu=1.5, back_ms=7.0, back_mb=1.1)]
         + [f"{STAMP}  INFO leonida_hle: {SECRET}"]
     )
 
@@ -174,8 +207,8 @@ class OneRun(unittest.TestCase):
         self.assertEqual(text, (
             "5 frame lines, 4 in the world (1000+ draws a frame)\n"
             "frame rate: median 25.0 fps, slowest tenth 12.0, fastest tenth 28.0\n"
-            "a frame (medians): 40.1 ms; preparing 30.0 ms (copies 12.0 ms, 50.0 MB; textures 2.0 ms); waiting on "
-            "the GPU 0.5 ms; copying back 5.0 ms; 4000 draws\n"
+            "a frame (medians): 40.1 ms; preparing 30.0 ms (copies 12.0 ms, 50.0 MB; textures 2.0 ms, 6.0 MB); "
+            "waiting on the GPU 0.5 ms; copying back 5.0 ms, 0.7 MB; 4000 draws\n"
             "by draws a frame:\n"
             "    1000-2999      - fps  (0 samples)\n"
             "    3000-4999   26.0 fps  (3 samples)\n"
@@ -198,6 +231,10 @@ class OneRun(unittest.TestCase):
         self.assertEqual(data["a"]["fps"], {"median": 26.0, "slowest_tenth": 12.0, "fastest_tenth": 30.0})
         self.assertEqual(data["a"]["buckets"], [{"draws": "0-4999", "samples": 4, "median_fps": 27.0},
                                                 {"draws": "5000+", "samples": 1, "median_fps": 12.0}])
+        # The text gives every median the JSON gives.
+        self.assertEqual(sorted(data["a"]["medians"]), sorted(f for f in run_fps.FIELDS if f != "fps"))
+        self.assertIn("textures 2.0 ms, 6.0 MB", text)
+        self.assertIn("copying back 5.0 ms, 0.7 MB", text)
         for out in (text, as_json):
             self.assertNotIn(SECRET, out)
             self.assertNotIn(tmp, out)
@@ -298,8 +335,30 @@ class CommandLine(unittest.TestCase):
             self.assertIn("ascending", self.fails(log, "--edges=-5,1000"))
             self.assertIn("whole numbers", self.fails(log, "--edges", "1000,many"))
             self.assertIn("whole numbers", self.fails(log, "--edges", ""))
-            self.assertIn("--min-samples must be 1 or more", self.fails(log, "--compare", log, "--min-samples", "0"))
+            self.assertIn("a whole number, 1 or more", self.fails(log, "--compare", log, "--min-samples", "0"))
+            self.assertIn("a whole number, 1 or more", self.fails(log, "--compare", log, "--min-samples=-2"))
             self.assertIn("--min-samples needs --compare", self.fails(log, "--min-samples", "3"))
+
+    def test_no_error_gives_back_what_was_typed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = write_log(tmp, "a.log", [frame_line(20.0, 4000)])
+            other = write_log(tmp, "other.log", [frame_line(21.0, 4000)])
+            errors = [
+                self.fails(log, other),                                  # the second log without --compare
+                self.fails(log, other, os.path.join(tmp, "third.log")),
+                self.fails(log, "--compare", other, "--min-samples", other),
+                self.fails(log, "--edges", other),
+                self.fails(log, "--unknown", other),
+                self.fails(log, "--comp", other),                        # no abbreviations: not --compare
+            ]
+        self.assertIn("1 argument not understood: one log, and a second after --compare", errors[0])
+        self.assertIn("2 arguments not understood", errors[1])
+        self.assertIn("argument --min-samples: a whole number, 1 or more", errors[2])
+        self.assertIn("argument --edges: whole numbers separated by commas", errors[3])
+        for err in errors:
+            self.assertNotIn(tmp, err)
+            self.assertNotIn("other.log", err)
+            self.assertNotIn("third.log", err)
 
 
 if __name__ == "__main__":

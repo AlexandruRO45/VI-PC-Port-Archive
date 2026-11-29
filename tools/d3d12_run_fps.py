@@ -6,7 +6,7 @@ Reads the frame line the D3D12 runtime logs every few seconds (d3d12/crates/leon
 launchers keep (`play-<stamp>.log`, d3d12/scripts/play-nvidia.ps1):
 
     <fps> fps, <ms> ms/frame (<ms> preparing: copies <ms> ms <MB> MB, textures <ms> ms <MB> MB; <ms> on the GPU;
-    <ms> copying back <MB> MB), <n> draws/frame, ...
+    <ms> copying back <MB> MB), <n> draws/frame, dropped ...
 
 and prints, for the samples in the world, how many there are, the frame rate (median, slowest tenth, fastest
 tenth), the medians of a frame's time, of the time preparing, of the copies and of the time waiting on the GPU, and
@@ -19,12 +19,17 @@ changed. `--compare` puts a second run beside the first, bucket by bucket, and g
 with at least `--min-samples` samples (5 by default) in both runs: the comparison of an A and a B that a game-run
 test asks for (two `RUN` blocks, docs/agent_collaboration.md).
 
-It never prints a log line, nor the path of a log. The log can quote what the title prints, so it stays on the
-machine that made it: share these numbers in issues and pull requests, not the file (AGENTS.md, "No game data").
+It never prints a log line, nor the path of a log, nor an argument it was given: an error names the kind of
+mistake only. The log can quote what the title prints, so it stays on the machine that made it: share these numbers
+in issues and pull requests, not the file (AGENTS.md, "No game data").
+
+A frame line counts only where the runtime's logger wrote it: at the start of a line, or after the time stamp,
+level and target of the `leonida_gpu::host` message (`victory_gpu::host` in the forks this runtime came from). The
+same words inside another message are not read. A last line the writer did not finish (no line end: the shape a
+crash leaves) is skipped.
 
 Standard library only; reads files, never runs them. The log may be UTF-8 or UTF-16 with a byte-order mark (what a
-PowerShell redirection writes) and may carry terminal colour codes; a truncated last line (the shape a crash
-leaves) is skipped.
+PowerShell redirection writes) and may carry terminal colour codes.
 """
 
 from __future__ import annotations
@@ -36,13 +41,13 @@ import statistics
 import sys
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
-# What the runtime's `{:.1}` and `{:.0}` print. The lengths are bounded and the first number must not continue a
-# word, a sign or another number, so that no other text in a log reads as a frame line or costs time to refuse.
+# What the runtime's `{:.1}` and `{:.0}` print, with bounded lengths.
 NUMBER = r"(\d{1,12}(?:\.\d{1,3})?)"
 FRAME_LINE = re.compile(
-    rf"(?<![\w.+-]){NUMBER} fps, {NUMBER} ms/frame \({NUMBER} preparing: copies {NUMBER} ms {NUMBER} MB, "
+    r"(?:\S+\s+INFO\s+(?:leonida|victory)_gpu::host:\s+)?"
+    rf"{NUMBER} fps, {NUMBER} ms/frame \({NUMBER} preparing: copies {NUMBER} ms {NUMBER} MB, "
     rf"textures {NUMBER} ms {NUMBER} MB; {NUMBER} on the GPU; {NUMBER} copying back {NUMBER} MB\), "
-    r"(\d{1,12}) draws/frame"
+    r"(\d{1,12}) draws/frame, dropped "
 )
 FIELDS = ("fps", "frame_ms", "preparing_ms", "copies_ms", "copies_mb", "textures_ms", "textures_mb", "gpu_wait_ms",
           "copy_back_ms", "copy_back_mb", "draws")
@@ -62,7 +67,9 @@ def read_samples(path) -> list[dict]:
     """One dict per frame line of the log, in the order logged."""
     samples = []
     for line in _lines(path):
-        m = FRAME_LINE.search(ANSI.sub("", line))
+        if not line.endswith("\n"):  # the last line, cut short: not a whole frame line whatever it holds
+            continue
+        m = FRAME_LINE.match(ANSI.sub("", line))
         if m:
             sample = {name: float(value) for name, value in zip(FIELDS, m.groups())}
             sample["draws"] = int(m.group(len(FIELDS)))
@@ -129,8 +136,9 @@ def render_run(s: dict, label: str = "") -> str:
     out.append(f"frame rate: median {s['fps']['median']:.1f} fps, slowest tenth {s['fps']['slowest_tenth']:.1f}, "
                f"fastest tenth {s['fps']['fastest_tenth']:.1f}")
     out.append(f"a frame (medians): {m['frame_ms']:.1f} ms; preparing {m['preparing_ms']:.1f} ms (copies "
-               f"{m['copies_ms']:.1f} ms, {m['copies_mb']:.1f} MB; textures {m['textures_ms']:.1f} ms); waiting on "
-               f"the GPU {m['gpu_wait_ms']:.1f} ms; copying back {m['copy_back_ms']:.1f} ms; {m['draws']:.0f} draws")
+               f"{m['copies_ms']:.1f} ms, {m['copies_mb']:.1f} MB; textures {m['textures_ms']:.1f} ms, "
+               f"{m['textures_mb']:.1f} MB); waiting on the GPU {m['gpu_wait_ms']:.1f} ms; copying back "
+               f"{m['copy_back_ms']:.1f} ms, {m['copy_back_mb']:.1f} MB; {m['draws']:.0f} draws")
     out.append("by draws a frame:")
     for b in s["buckets"]:
         out.append(f"  {b['draws']:>11}  {_fps(b['median_fps']):>5} fps  ({_count(b['samples'], 'sample')})")
@@ -148,6 +156,8 @@ def render_compare(c: dict) -> str:
     return "\n".join(out) + "\n"
 
 
+# The two argument types say what is wrong without the text given: argparse's own message for a bad `type=int`
+# quotes it, and a path typed in the wrong place must not come back in an error.
 def _edges(text: str) -> tuple[int, ...]:
     try:
         edges = tuple(int(part) for part in text.split(","))
@@ -158,8 +168,19 @@ def _edges(text: str) -> tuple[int, ...]:
     return edges
 
 
+def _samples(text: str) -> int:
+    try:
+        n = int(text)
+    except ValueError:
+        n = 0
+    if n < 1:
+        raise argparse.ArgumentTypeError("a whole number, 1 or more")
+    return n
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
+        allow_abbrev=False,
         description="Frame rate of a D3D12-runtime run from the frame lines of its log, overall and by draws a "
                     "frame, so that two runs compare like for like. It never prints a log line: the log can quote "
                     "what the title prints and stays local; share these numbers, not the file.")
@@ -168,14 +189,14 @@ def main(argv=None) -> int:
     parser.add_argument("--edges", type=_edges, default=DEFAULT_EDGES,
                         help="the buckets' lower bounds in draws a frame; samples under the first are left out "
                              "(default 1000,3000,5000,7000,9000)")
-    parser.add_argument("--min-samples", type=int,
+    parser.add_argument("--min-samples", type=_samples,
                         help="with --compare, the samples a bucket needs in both runs (default 5)")
     parser.add_argument("--json", action="store_true", help="print the numbers as JSON")
-    args = parser.parse_args(argv)
+    args, unknown = parser.parse_known_args(argv)
+    if unknown:  # argparse would quote them, and one of them may be a path
+        parser.error(f"{_count(len(unknown), 'argument')} not understood: one log, and a second after --compare")
     if args.min_samples is not None and not args.compare:
         parser.error("--min-samples needs --compare")
-    if args.min_samples is not None and args.min_samples < 1:
-        parser.error("--min-samples must be 1 or more")
     runs = []
     for which, path in (("the log", args.log), ("the second log", args.compare)):
         if path is None:
