@@ -1838,6 +1838,17 @@
       "test_tier": 3,
       "testing_hint": "Run the new gradient comparison tests on the GPU runner and confirm each draw selects the expected mip, including infinite and NaN gradient cases. Confirm draw_on_multi and the shared-queue path still pass."
     },
+    "570:723da7410c0f1e7b9580fdde737acabda3a63068": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Dual-stack bind to :: is narrowed to ::1, so IPv4 loopback clients stop reaching the socket. This is a behavior change that needs confirmati",
+        "The IPv6 test function an_ipv6_bind_stays_on_loopback is cut off mid-body in the diff, so its assertions cannot be reviewed.",
+        "Hook table now depends on ordinal and array-size bookkeeping (20 entries, O_BIND placed under the existing doc comment); a mismatch would br"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Verify a bind to 0.0.0.0 or :: with XCL_NETWORK=0 succeeds on the same port, lands on 127.0.0.1 or ::1, receives loopback traffic, and raises no firewall prompt. Confirm the 24-byte sockaddr_in6 bind still returns WSAEFA"
+    },
     "571:ff37edccb1dabb9e39985b51ecf33a5e352c699a": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
