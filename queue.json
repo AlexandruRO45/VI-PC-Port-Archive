@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T01:48:09Z",
+  "generated_at": "2026-11-29T01:49:49Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 388,
     "needing_tests": 136,
     "ready_to_merge": 40,
     "llm_cached": 136,
-    "llm_calls_this_run": 2
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -555,6 +555,40 @@
       "red_flags": [
         "Runs are written sequentially, so a mid-run failure (e.g. a read-only page after earlier runs) leaves partial writes; the 'fail closed' word",
         "The write_changed_pages test calls VirtualProtect and leaves pages in modified protection states until VirtualFree, and it does not assert t"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3229,
+      "title": "D3D12.X: report UMA DXGI backing and D3D12 heap commit without allocating UMA",
+      "url": "https://github.com/xcl-dev/xcl/pull/3229",
+      "author": "lnqigr",
+      "base": "main",
+      "head_sha": "0ba1060ca196d0a937087307cfb750bb2c1e11ed",
+      "updated_at": "2026-11-29T01:48:16Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm a fresh process's memory snapshot does not allocate the UMA window, and that 'D3D12 heaps' and the DXGI 'UMA window' parts appear without double counting in driver CUSTOM, mixed:, and shadowed open_uma modes.",
+      "red_flags": [
+        "Diff is truncated; the open_uma changes in real.rs (watched_regions split into non-local/local) are not fully visible for review",
+        "UMA_DXGI_BYTES stores a single device tuple, so a second device would overwrite the first's coherent UMA byte counts",
+        "Non-local vs local split is inferred from watched_regions lengths rather than DXGI-reported usage, so the subtraction in heap_charge may not"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2107,38 +2141,6 @@
         "Runtime mapping of newer #126/#127 onto PC #124/#125 is not verified against a real newer-layout vtable; a wrong mapping could misroute exis",
         "Unit test hardcodes remap targets (PC #77/#78) and a fake 80-entry pc table, so it does not validate the real remap contents.",
         "newer_list_target returns None silently when neither handler nor remap exists, so a missing entry skips the slot without any warning."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3229,
-      "title": "D3D12.X: report UMA DXGI backing and D3D12 heap commit without allocating UMA",
-      "url": "https://github.com/xcl-dev/xcl/pull/3229",
-      "author": "lnqigr",
-      "base": "main",
-      "head_sha": "0ba1060ca196d0a937087307cfb750bb2c1e11ed",
-      "updated_at": "2026-11-29T01:20:58Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm a fresh process's memory snapshot does not allocate the UMA window, and that 'D3D12 heaps' and the DXGI 'UMA window' parts appear without double counting in driver CUSTOM, mixed:, and shadowed open_uma modes.",
-      "red_flags": [
-        "Diff is truncated; the open_uma changes in real.rs (watched_regions split into non-local/local) are not fully visible for review",
-        "UMA_DXGI_BYTES stores a single device tuple, so a second device would overwrite the first's coherent UMA byte counts",
-        "Non-local vs local split is inferred from watched_regions lengths rather than DXGI-reported usage, so the subtraction in heap_charge may not"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
