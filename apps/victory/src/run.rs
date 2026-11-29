@@ -4,6 +4,10 @@ use anyhow::{Context, Result};
 
 use crate::{Console, Unimplemented};
 
+#[cfg(windows)]
+#[path = "series_s.rs"]
+mod series_s;
+
 #[cfg(any(windows, test))]
 const SKIP_CPU_CHECK_ENV: &str = "VICTORY_SKIP_CPU_CHECK";
 
@@ -58,10 +62,15 @@ pub fn run(
         victory_hle::modules::xmem::low_guards::install();
     }
     let cfg = victory_core::Config::load()?;
+    let temporal = execute
+        && matches!(console, Console::SeriesS)
+        && std::env::var_os("VICTORY_SERIES_S_TEMPORAL").is_some_and(|value| value == "1");
     // Before the import registry is first used: it holds the module only
     // when the host's FidelityFX serves.
-    victory_hle::modules::fidelityfx::use_host_dir(cfg.fidelityfx_dir.as_deref());
-    let prepared = victory_loader::prepare(
+    if !temporal {
+        victory_hle::modules::fidelityfx::use_host_dir(cfg.fidelityfx_dir.as_deref());
+    }
+    let mut prepared = victory_loader::prepare(
         &std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?,
     )?;
     let hash = prepared.original_hash.to_hex();
@@ -76,7 +85,13 @@ pub fn run(
         None => println!("build          unknown ({hash})"),
     }
 
-    let images = cfg.cache_subdir("images")?;
+    let images = if temporal {
+        series_s::select_temporal_resolve(&mut prepared)?;
+        println!("display        Series S temporal resolve (VICTORY_SERIES_S_TEMPORAL=1)");
+        cfg.cache_subdir("images/series-s-temporal")?
+    } else {
+        cfg.cache_subdir("images")?
+    };
     victory_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
     let image = victory_loader::load(&prepared, &images)?;
     // Mapped: the patched bytes (the exe's size, 114 MB) are not needed.

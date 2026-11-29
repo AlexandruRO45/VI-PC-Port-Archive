@@ -120,6 +120,10 @@ and point `VICTORY_FIDELITYFX_DIR` (or `[paths].fidelityfx_dir`) at its
 `amd_fidelityfx_upscaler_dx12.dll`. Without it, or if that DLL offers no
 upscaler for your GPU (the log says so), the title's own DLLs run.
 
+For the Series 1.0.2.1 executable, `VICTORY_SERIES_S_TEMPORAL=1` selects
+the title's temporal resolve on `--console series-s` and skips the host
+FidelityFX bridge. The title still uses its standard Series S render scale.
+
 The window caption shows the framerate. Saves, settings and `crashes.log`
 are kept under the data folder (default `%LOCALAPPDATA%\victory\data`), derived
 data under the cache folder.
