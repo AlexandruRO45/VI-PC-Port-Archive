@@ -496,6 +496,18 @@
       "test_tier": 0,
       "testing_hint": "Confirm the new P:\\ disk-space, file-attribute, and GetFileAttributesEx size assertions pass, including the 123 B and 456 B sizes and ERROR_FILE_NOT_FOUND on the missing file."
     },
+    "2228:f3f292295195d96f3e245733562145cf4a7b2475": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Each ds_permute_b32 is unrolled into 32 read_lane_half selects per receiver, which may bloat DXIL size and compile time.",
+        "The refusal test matches an error substring, so wording changes to the refusal message would break it without a behavior change."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Confirm the direct DXIL and HLSL ds_permute_b32 paths return identical lane results in wave32, native wave64 and split wave64. Confirm a wave64 VS/PS with split is refused and translates without split."
+    },
     "2349:ec6b695409e66eda2a2a9af1dcaee6bd944ac038": {
       "gpu_targets": [
         "nvidia",

@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T18:51:36Z",
+  "generated_at": "2026-11-29T18:59:32Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 378,
-    "needing_tests": 175,
+    "gate_passing_candidates": 379,
+    "needing_tests": 176,
     "ready_to_merge": 10,
-    "llm_cached": 175,
-    "llm_calls_this_run": 0
+    "llm_cached": 176,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -4985,6 +4985,36 @@
         "Diff and test text are truncated mid-sentence, so the second test's coverage cannot be confirmed",
         "PR text names copy_committed_region and ReadProcessMemory, but the code calls copy_committed_pages and copy_committed_region_keeping; the na",
         "sync_activity returns [u64; 10] while SYNC_COUNTS holds 9 entries, so the trailing element logic needs review"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2228,
+      "title": "Direct DXIL: translate ds_permute_b32 as the HLSL path does",
+      "url": "https://github.com/xcl-dev/xcl/pull/2228",
+      "author": "NWProgramming00",
+      "base": "main",
+      "head_sha": "f3f292295195d96f3e245733562145cf4a7b2475",
+      "updated_at": "2026-11-29T18:57:59Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm the direct DXIL and HLSL ds_permute_b32 paths return identical lane results in wave32, native wave64 and split wave64. Confirm a wave64 VS/PS with split is refused and translates without split.",
+      "red_flags": [
+        "Each ds_permute_b32 is unrolled into 32 read_lane_half selects per receiver, which may bloat DXIL size and compile time.",
+        "The refusal test matches an error substring, so wording changes to the refusal message would break it without a behavior change."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
