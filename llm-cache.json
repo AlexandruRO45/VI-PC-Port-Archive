@@ -1390,6 +1390,19 @@
       "test_tier": 2,
       "testing_hint": "Run the unit test, then launch a D3D12.X title with XCL_FRAME_DUMP set to 0, false, off, and empty (no frame_<n>.bmp should appear), and to 1 and 4 (dumps at every 120th and 4th frame)."
     },
+    "3248:5a3a97c94a484d2a5a4c16b6596715f86e3cdd61": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Border colours other than opaque black/white are encoded as transparent black (type 0), silently losing arbitrary border colour values",
+        "The WARP test body is truncated in the provided diff, so its assertions could not be reviewed",
+        "Anisotropic filters force mag/min to 3 and the LOD and bias saturation paths depend on encoding limits that need runtime validation"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the new sampler_desc_encodes_and_decodes_back unit test and the WARP dev_create_sampler_writes_ssharp test, then smoke-test a scene that uses gather4_lod samplers to confirm wrap, LOD clamp, and border behaviour."
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",

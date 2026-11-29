@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T00:35:05Z",
+  "generated_at": "2026-11-29T00:37:37Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 378,
-    "needing_tests": 133,
+    "gate_passing_candidates": 379,
+    "needing_tests": 134,
     "ready_to_merge": 37,
-    "llm_cached": 133,
-    "llm_calls_this_run": 0
+    "llm_cached": 134,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1679,6 +1679,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3248,
+      "title": "D3D12.X: encode full RDNA2 S# words in dev_create_sampler_x",
+      "url": "https://github.com/xcl-dev/xcl/pull/3248",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "5a3a97c94a484d2a5a4c16b6596715f86e3cdd61",
+      "updated_at": "2026-11-29T00:25:53Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new sampler_desc_encodes_and_decodes_back unit test and the WARP dev_create_sampler_writes_ssharp test, then smoke-test a scene that uses gather4_lod samplers to confirm wrap, LOD clamp, and border behaviour.",
+      "red_flags": [
+        "Border colours other than opaque black/white are encoded as transparent black (type 0), silently losing arbitrary border colour values",
+        "The WARP test body is truncated in the provided diff, so its assertions could not be reviewed",
+        "Anisotropic filters force mag/min to 3 and the LOD and bias saturation paths depend on encoding limits that need runtime validation"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3247,
       "title": "D3D12.X: honor XCL_FRAME_DUMP=0 to disable periodic frame dumps",
       "url": "https://github.com/xcl-dev/xcl/pull/3247",
@@ -1870,7 +1900,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "b6c449087b80499088bdce247d041d532ffea17e",
-      "updated_at": "2026-11-29T00:31:06Z",
+      "updated_at": "2026-11-29T00:34:09Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3518,7 +3548,7 @@
       "author": "Decodere",
       "base": "main",
       "head_sha": "9e08a5a82b408f3272f7e340f56795946ba249ac",
-      "updated_at": "2026-11-29T00:33:54Z",
+      "updated_at": "2026-11-29T00:34:04Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
