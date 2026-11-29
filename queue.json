@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T03:18:14Z",
+  "generated_at": "2026-11-29T03:22:03Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 392,
-    "needing_tests": 146,
+    "gate_passing_candidates": 393,
+    "needing_tests": 147,
     "ready_to_merge": 41,
-    "llm_cached": 146,
+    "llm_cached": 147,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -142,6 +142,39 @@
         "Diff is truncated mid-line in the pipeline-piece spawn, so the final closure and its join handling cannot be verified.",
         "Test `deferred_pipeline_jobs_build_on_the_workers_stack` calls `run_pipeline_jobs`, which is not in the shown diff; confirm it exists with t",
         "Stack-reserve tests use a Windows-only API (GetCurrentThreadStackLimits) without visible cfg gating; confirm they are gated or run only on W"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2018,
+      "title": "Recompiler: XCL_COMPACT_NEST=auto nests programs of 512 cases or more",
+      "url": "https://github.com/xcl-dev/xcl/pull/2018",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "1c747ab6f8b54a36be23f9d61d70a381f4a061d7",
+      "updated_at": "2026-11-29T03:18:35Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify XCL_COMPACT_NEST=auto nests compact programs with 512+ distinct cases and stays flat below, and that compute PSO creation succeeds with matching output on both NVIDIA and RADV.",
+      "red_flags": [
+        "Diff and description are truncated mid-statement, including the note on turning auto on by default.",
+        "Notes say ~700-case programs built up to 28% slower nested on RADV, yet the 512-case threshold includes them.",
+        "MAX_TABLE_WORDS fallback to translate needs coverage, since the table-size limit was tied to a driver OOM."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

@@ -329,6 +329,20 @@
       "test_tier": 0,
       "testing_hint": "Run scripts/test_pr_check.py and confirm pasted v1 blocks still parse. Run smoke.ps1 with and without report.json and check the new draws, video memory and pipeline lines show values or n/a."
     },
+    "2018:1c747ab6f8b54a36be23f9d61d70a381f4a061d7": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff and description are truncated mid-statement, including the note on turning auto on by default.",
+        "Notes say ~700-case programs built up to 28% slower nested on RADV, yet the 512-case threshold includes them.",
+        "MAX_TABLE_WORDS fallback to translate needs coverage, since the table-size limit was tied to a driver OOM."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify XCL_COMPACT_NEST=auto nests compact programs with 512+ distinct cases and stays flat below, and that compute PSO creation succeeds with matching output on both NVIDIA and RADV."
+    },
     "2038:ba5a1207830b11a9ae2a79c58a1d84f958ab3c11": {
       "gpu_targets": [
         "nvidia",
