@@ -9,6 +9,7 @@ mod prebuild;
 mod run;
 mod shader;
 mod translate;
+mod watchdog;
 
 use std::num::NonZeroUsize;
 use std::path::PathBuf;

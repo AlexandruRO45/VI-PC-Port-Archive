@@ -221,6 +221,13 @@ The on/off switches below (`...=1`) are off when unset or set to `0`.
 Every build appends unhandled exceptions, panics, and host GPU failures to
 `crashes.log` in the title's data folder.
 
+A run that ends with a write to `0x0` about 30 s after a stall (Series
+1.0.2.1: at `+0x23cf683`, from `+0x2215c35`) was ended by the title's own
+hang watchdog, not by a fault. `VICTORY_NO_WATCHDOG=1` (every build) finds
+the watchdog's quit flag in the title's code and sets it, so slow phases
+(a cold pipeline cache, a long load) run on. A real hang then hangs
+instead of ending.
+
 For a startup breakpoint (`0x80000003`), run the diagnostics build with
 `VICTORY_CRASH_BREAKPOINTS=1`. Keep the console output along with the new
 `crashes.log` entries. A host DLL refusal includes the caller stack in the
