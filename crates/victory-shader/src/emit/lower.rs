@@ -6831,9 +6831,19 @@ impl<'a> Lower<'a> {
             }
         }
         if let Some((rows, banks)) = masks {
-            // Row (16 lanes) and bank (4 lanes of a row) write masks.
+            // Row (16 lanes) and bank (4 lanes of a row) write masks, by the
+            // console's lane: a console wave64 program in host waves of 32
+            // (`halves`) has its rows 2 and 3 in the second host wave, as
+            // that wave's lanes 0 to 31. Banks lie inside a host wave.
             let (four, two, three) = (k(self, 4), k(self, 2), k(self, 3));
-            let ri = self.s.m.bin(c, Bin::LShr, lane, four);
+            let at = if self.halves.is_some() {
+                let thread = self.console_thread();
+                let k63 = k(self, 63);
+                self.s.m.bin(c, Bin::And, thread, k63)
+            } else {
+                lane
+            };
+            let ri = self.s.m.bin(c, Bin::LShr, at, four);
             let ri = self.s.m.bin(c, Bin::And, ri, three);
             let bi = self.s.m.bin(c, Bin::LShr, lane, two);
             let bi = self.s.m.bin(c, Bin::And, bi, three);

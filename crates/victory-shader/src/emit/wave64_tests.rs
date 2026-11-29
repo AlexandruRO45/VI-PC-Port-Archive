@@ -135,6 +135,56 @@ fn lowered_for_dispatch(native: &NativeProgram, p: &ir::Program, wide: &HashSet<
     })
 }
 
+/// DPP16's row mask names the console's rows of 16 lanes. A console wave64 program in host waves
+/// of 32 has its rows 2 and 3 in the second host wave, as that wave's lanes 0 to 31: each lane
+/// takes its quad partner's v0 where its console row is in the mask and keeps its own v1 elsewhere.
+#[test]
+fn dpp_row_masks_name_the_consoles_rows_in_host_waves_of_32() {
+    for row_mask in [0x3u32, 0xC, 0x5, 0x9] {
+        let native = native(&[
+            0x3802_00FF,
+            0xDEAD_0000, // v_or_b32 v1, 0xdead0000, v0
+            0x7E02_02FA,
+            row_mask << 28 | 0x0F00_B100, // v_mov_b32_dpp v1, v0 quad_perm:[1,0,3,2] row_mask bank_mask:0xf
+            0x3404_0082, // v_lshlrev_b32 v2, 2, v0
+            0xE070_1000,
+            0x8002_0102, // buffer_store_dword v1, v2, s[8:11], 0 offen
+        ]);
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        let shader = lowered(&native, &p, &HashSet::new()).expect("lower");
+        if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
+            v.validate(&mut shader.dxil.clone()).expect("DXIL validation failed");
+        }
+        let _one = super::valu_tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(host) = Host::new(false) else {
+            eprintln!("no SM 6.6 hardware device; not run");
+            return;
+        };
+        let (root, pso) = match host.compute_pipeline(&shader) {
+            Ok(x) => x,
+            Err(e) => {
+                eprintln!("the hardware device does not take this program (waves of 32?): {e}; not run");
+                return;
+            }
+        };
+        let ud = vec![0u32; shader.user_data_dwords().max(1) as usize];
+        let out = host
+            .dispatch(&root, &pso, &Dispatch {
+                roots: vec![(0, Root::Constants(ud))],
+                views: &[View::RawUav(64)],
+                samplers: &[],
+                groups: [1, 1, 1],
+            })
+            .unwrap_or_else(|e| panic!("dispatch failed: {e}"));
+        let wrong: Vec<u32> = (0..64u32)
+            .filter(|&lane| {
+                let want = if row_mask >> (lane >> 4) & 1 != 0 { lane ^ 1 } else { 0xDEAD_0000 | lane };
+                out[0][lane as usize] != want
+            })
+            .collect();
+        assert!(wrong.is_empty(), "row_mask {row_mask:#x}: lanes {wrong:?} wrong, the first of them got {:#x}", wrong.first().map_or(0, |&l| out[0][l as usize]));
+    }
+}
 #[test]
 fn partial_thread_dispatch_masks_the_final_groups_memory_writes() {
     // Each active thread increments counter[local X]. With two groups the
