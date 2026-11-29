@@ -12,7 +12,10 @@ use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, REC
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Graphics::GdiPlus::*;
-use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+use windows_sys::Win32::System::Console::{
+    FreeConsole, GetConsoleProcessList, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    SetStdHandle,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::EM_SETCUEBANNER;
 use windows_sys::Win32::UI::Controls::Dialogs::{
@@ -688,8 +691,11 @@ pub(super) fn run() -> Result<()> {
     // ours alone, and not needed. GDI+ for the life of the process.
     unsafe {
         if GetConsoleProcessList(processes.as_mut_ptr(), processes.len() as u32) == 1 {
-            FreeConsole();
-        }
+         SetStdHandle(STD_INPUT_HANDLE, null_mut());
+         SetStdHandle(STD_OUTPUT_HANDLE, null_mut());
+         SetStdHandle(STD_ERROR_HANDLE, null_mut());
+         FreeConsole();
+		}
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
         DPI.store(GetDpiForSystem().max(96), Ordering::Relaxed);
         anyhow::ensure!(GdiplusStartup(&mut token, &startup, null_mut()) == Ok, "GDI+ could not be started");
