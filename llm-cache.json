@@ -708,6 +708,20 @@
       "test_tier": 1,
       "testing_hint": "Run valu_carry_ops_avoid_i64_and_match_gpu, then the recompiler suite. On a wave32 device, confirm the 32 boundary cases match for all three opcodes, including the carry/borrow-out masks."
     },
+    "2566:7f108b8d0378be39cfa6b546d87c5fe465743056": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "XCL_PIX=1 alone now enables the DRED label tracking path, coupling the two diagnostics and changing DRED state under PIX-only runs",
+        "Marker-text test only checks the local helper with a hardcoded string; the real label path and PIX capture visibility are untested",
+        "Unexplained extra text.clone() and rewrapped doc comment in dred.rs; the new marker path is not validated against NVIDIA/AMD marker recordin"
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_PIX=1, confirm a PIX capture shows 'xcl <stage> <hash>' markers matching XCL shader dumps, and that XCL_DRED fault attribution and breadcrumb indices are unchanged."
+    },
     "2568:4094ff9cb9c3eea2af33f2556dae05a28987bb05": {
       "gpu_targets": [
         "nvidia",

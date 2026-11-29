@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T19:49:58Z",
+  "generated_at": "2026-11-29T19:54:53Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 391,
-    "needing_tests": 190,
+    "gate_passing_candidates": 392,
+    "needing_tests": 191,
     "ready_to_merge": 10,
-    "llm_cached": 190,
-    "llm_calls_this_run": 6
+    "llm_cached": 191,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -5126,6 +5126,38 @@
         "Rounding-tie check for V_CVT_RPI relies on an f32 add being exact; the guard may not hold for all large inputs.",
         "sin/cos use a loose 4e-3 absolute tolerance, so moderate precision regressions may pass unnoticed.",
         "Denormal lanes are skipped rather than checked, so denormal-mode behavior is untested."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2566,
+      "title": "Diagnostics: label translated pipelines in PIX captures",
+      "url": "https://github.com/xcl-dev/xcl/pull/2566",
+      "author": "mokkamokacaffe",
+      "base": "main",
+      "head_sha": "7f108b8d0378be39cfa6b546d87c5fe465743056",
+      "updated_at": "2026-11-29T19:52:45Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_PIX=1, confirm a PIX capture shows 'xcl <stage> <hash>' markers matching XCL shader dumps, and that XCL_DRED fault attribution and breadcrumb indices are unchanged.",
+      "red_flags": [
+        "XCL_PIX=1 alone now enables the DRED label tracking path, coupling the two diagnostics and changing DRED state under PIX-only runs",
+        "Marker-text test only checks the local helper with a hardcoded string; the real label path and PIX capture visibility are untested",
+        "Unexplained extra text.clone() and rewrapped doc comment in dred.rs; the new marker path is not validated against NVIDIA/AMD marker recordin"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
