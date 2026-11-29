@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T00:39:00Z",
+  "generated_at": "2026-11-29T00:42:46Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 379,
-    "needing_tests": 134,
+    "gate_passing_candidates": 381,
+    "needing_tests": 136,
     "ready_to_merge": 37,
-    "llm_cached": 134,
-    "llm_calls_this_run": 0
+    "llm_cached": 136,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -846,13 +846,45 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2147,
+      "title": "Recompiler: close four mask-taint soundness holes in mesh_wave::transfer",
+      "url": "https://github.com/xcl-dev/xcl/pull/2147",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "a614d310d5fdfe14df504f63d0a9ab7e04008913",
+      "updated_at": "2026-11-29T00:37:58Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the mesh_wave unit tests and the recompiler suite. Confirm the new mask_scc_branches and geometry_wave32_hazards cases pass, and that existing SCC, SAVEEXEC, and V_CMP mask-taint results are unchanged.",
+      "red_flags": [
+        "Diff is truncated; the special-mask test block and any remaining test assertions could not be reviewed",
+        "Four separate soundness changes in one PR increase regression risk and make bisecting failures harder",
+        "Direct indexing of state.sgpr[124] and fixed slots [106,107,126,127] assumes the array is at least 128 entries"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2128,
       "title": "Recompiler: fix per-lane cross-lane mask lowering bugs",
       "url": "https://github.com/xcl-dev/xcl/pull/2128",
       "author": "Decodere",
       "base": "main",
       "head_sha": "9e08a5a82b408f3272f7e340f56795946ba249ac",
-      "updated_at": "2026-11-29T00:37:39Z",
+      "updated_at": "2026-11-29T00:37:51Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1827,6 +1859,67 @@
       "red_flags": [
         "Runs are written sequentially, so a mid-run failure (e.g. a read-only page after earlier runs) leaves partial writes; the 'fail closed' word",
         "The write_changed_pages test calls VirtualProtect and leaves pages in modified protection states until VirtualFree, and it does not assert t"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3236,
+      "title": "D3D12.X: clear illegal PC split-barrier flags on UAV and aliasing barriers",
+      "url": "https://github.com/xcl-dev/xcl/pull/3236",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "0dffe8a003611c70f96726e287d7ca18d0d3e075",
+      "updated_at": "2026-11-29T00:38:39Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that ResourceBarrier calls with BEGIN_ONLY/END_ONLY on UAV and aliasing barriers reach the PC driver with Flags==0, while transition barriers keep their split flags. Run the d3d12x unit tests and a smoke run.",
+      "red_flags": [
+        "Dropping split flags on UAV barriers removes the console's split-sync hint, so the change relies on a full barrier being safe there.",
+        "The new asserts only cover the captured output of the barrier filter, not runtime sync or rendering results."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3234,
+      "title": "D3D12.X: map newer-layout RSSetShadingRate/Image (#126/#127) and stop #127 misrouting to DispatchMesh",
+      "url": "https://github.com/xcl-dev/xcl/pull/3234",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "dfc05ff3f06c63f5fff72a73163e1e8b0d909350",
+      "updated_at": "2026-11-29T00:38:39Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify newer-layout command lists route slot #126 and #127 to RSSetShadingRate and RSSetShadingRateImage, and that #129 still reaches DispatchMesh. Run queue_tests and a D3D12 smoke test.",
+      "red_flags": [
+        "Runtime mapping of newer #126/#127 onto PC #124/#125 is not verified against a real newer-layout vtable; a wrong mapping could misroute exis",
+        "Unit test hardcodes remap targets (PC #77/#78) and a fake 80-entry pc table, so it does not validate the real remap contents.",
+        "newer_list_target returns None silently when neither handler nor remap exists, so a missing entry skips the slot without any warning."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3482,36 +3575,6 @@
       "red_flags": [
         "Test file is truncated in the diff, so the full test bodies and the remaining mocked subprocess cases could not be reviewed.",
         "The s_and_b32 and s_mov regexes changed from trailing \\s to (?:\\s|$), which can alter which listings match and should be checked against rea"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2147,
-      "title": "Recompiler: close four mask-taint soundness holes in mesh_wave::transfer",
-      "url": "https://github.com/xcl-dev/xcl/pull/2147",
-      "author": "Decodere",
-      "base": "main",
-      "head_sha": "a614d310d5fdfe14df504f63d0a9ab7e04008913",
-      "updated_at": "2026-11-29T00:37:47Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the mesh_wave unit tests and the recompiler suite. Confirm the new mask_scc_branches and geometry_wave32_hazards cases pass, and that existing SCC, SAVEEXEC, and V_CMP mask-taint results are unchanged.",
-      "red_flags": [
-        "Diff is truncated; the special-mask test block and any remaining test assertions could not be reviewed",
-        "Four separate soundness changes in one PR increase regression risk and make bisecting failures harder",
-        "Direct indexing of state.sgpr[124] and fixed slots [106,107,126,127] assumes the array is at least 128 entries"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
