@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T16:21:32Z",
+  "generated_at": "2026-11-29T16:22:44Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 367,
-    "needing_tests": 164,
-    "ready_to_merge": 12,
-    "llm_cached": 164,
-    "llm_calls_this_run": 3
+    "needing_tests": 159,
+    "ready_to_merge": 9,
+    "llm_cached": 159,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -206,38 +206,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1380,
-      "title": "Recompiler: big compute programs read their memory windows without a switch",
-      "url": "https://github.com/xcl-dev/xcl/pull/1380",
-      "author": "wondercrash",
-      "base": "main",
-      "head_sha": "7d43a468169f01a189a29fc01fe86aa17f674bbf",
-      "updated_at": "2026-11-29T14:50:11Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that large compute programs (>=1 MiB HLSL) with multiple memory windows return identical load values to the switch form, including 0 for out-of-range xcl_w, and that VS/PS HLSL and cache keys are unchanged.",
-      "red_flags": [
-        "Flat loads read every window, including unselected ones at offset 0; correctness depends on all windows being bound, which the open_uma path",
-        "Non-selected window loads may hit unbound or unmapped descriptors on some GPUs, risking device-removed errors or undefined reads.",
-        "Test file diff is truncated mid-assertion, so the full memory-window test coverage cannot be confirmed from the submitted diff."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1355,
       "title": "VFS: ReadFileEx, WriteFile and scatter/gather commit lazy pages first",
       "url": "https://github.com/xcl-dev/xcl/pull/1355",
@@ -264,39 +232,6 @@
         "lazy::mark visibility widened from pub(crate) to pub, expanding the crate's exported API surface",
         "ensure_segments issues a ReadProcessMemory syscall per segment entry on hot file I/O paths, with lazy-lock overhead on every call",
         "Hooks add a shared-lock ensure on every ReadFileEx/WriteFile call, including non-lazy buffers, so the cost on normal I/O is unmeasured"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 768,
-      "title": "D3D12.X: copy from the backing pages of GPU-only views",
-      "url": "https://github.com/xcl-dev/xcl/pull/768",
-      "author": "philip-roy-jones",
-      "base": "main",
-      "head_sha": "953f9ee0ce38eabc12bb21b1c29fa95b14ad287f",
-      "updated_at": "2026-11-26T08:56:50Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:hle",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify CopyMemoryToMemoryX from CPU-backed source into a GPU-only destination yields correct bytes, including split lists and KickoffX. Confirm no stall or lost copy when the source is written late on another queue.",
-      "red_flags": [
-        "Diff is truncated mid-expression in copy_buffers_submitted, so the signal-failure path and mark handling cannot be fully verified",
-        "PendingUpload::fill reads the source on the submitting thread at submit time, so late GPU-visible writes to the source may be missed",
-        "Reaper thread drops upload buffers outside the cache lock and may run a resource Release that re-enters XCL; lifetime and reentrancy need re"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1515,40 +1450,6 @@
         "No test covers the new channel-count filter or the stream-change cap; both need a live IMFTransform to exercise",
         "If the MFT offers only mismatched channel counts, configure_output may now fail where it previously succeeded. Confirm that error path is ha",
         "The cap of 4 stream changes is a new hard failure; legitimate multi-step reconfiguration would now abort playback"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 802,
-      "title": "Recompiler: apply ABS / NEG on v_mov_b32, v_cndmask_b32 and two cvts",
-      "url": "https://github.com/xcl-dev/xcl/pull/802",
-      "author": "upipibi",
-      "base": "main",
-      "head_sha": "fed16e7da66f8fbd563146123485168fd759fb96",
-      "updated_at": "2026-11-28T17:10:44Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the new gpu_abs_neg_on_move_select_and_conversions test and the recompiler suite. Confirm NEG/ABS on VOP3 v_mov_b32, v_cndmask_b32, v_cvt_f32_f16 and v_cvt_f64_f32 flip or clear only the sign bit, with NaN payloads a",
-      "red_flags": [
-        "v_mov_fed_b32 shares the v_mov_b32 arm and now also takes sign modifiers; confirm that encoding actually accepts ABS/NEG.",
-        "Commit summary is truncated, so SDWA and DPP16 coverage of the claimed modifier paths is not verifiable from the diff alone.",
-        "The v_cvt_f64_f32 emit line in emit.rs is not wrapped to the crate's formatting style."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4923,81 +4824,9 @@
         "Default-path behavior depends on the DXIL translator and recompiler both being updated; a divergence between them would reintroduce the fail"
       ],
       "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 711,
-      "title": "D3D12.X: drain present queue after Present before ResizeBuffers",
-      "url": "https://github.com/xcl-dev/xcl/pull/711",
-      "author": "RandomGithub12309",
-      "base": "main",
-      "head_sha": "f98dc204d358723e497259e6fd3c8203f4aa146c",
-      "updated_at": "2026-11-29T07:42:00Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that resizing the window and switching present queues mid-session do not raise D3D12 error 921 and that frames keep presenting. Confirm a timed-out drain keeps the old presenter alive.",
-      "red_flags": [
-        "Diff text is truncated mid-edit in the frame_dump_tests hunk (FRAME_DUMP_TEST_LOCK.lock cut off), so the test change cannot be verified.",
-        "ensure_swapchain's drain_queue uses a 2000 ms timeout on the resize path; a timeout returns false without setting disabled, so resize may be",
-        "Summary says drain failures retain the old presenter for non-Removed errors, but the drain_queue error path leaves p.copy_source and p.dumps"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 667,
-      "title": "D3D12.X: cache per-list ABI bindings and lock-free UMA VAs",
-      "url": "https://github.com/xcl-dev/xcl/pull/667",
-      "author": "RandomGithub12309",
-      "base": "main",
-      "head_sha": "3d60ee94bd4ae5d37bba44347ff2ce599a7fa5c6",
-      "updated_at": "2026-11-26T16:50:35Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify consecutive draws and dispatches still bind the correct PSO and root signature, and that reset, ClearState, ExecuteBundle, ExecuteIndirect, and native root-signature setters force a rebind. Confirm UMA window VAs ",
-      "red_flags": [
-        "Diff is truncated mid-statement inside bind_abi, so the lock-held section and its return path cannot be fully reviewed.",
-        "set_pipeline_state now stores the value returned by real::bind_pipeline as bound_pso, changing that function's contract; the return path is ",
-        "Lock-free UMA VA publication (uma_window_vas_fast) is a concurrency-sensitive change with no visible memory-ordering justification."
-      ],
-      "triaged_by": "claude-haiku-5-5"
     }
   ],
   "ready_to_merge": [
-    {
-      "number": 608,
-      "title": "kernelx: keep physical page release local to the page ID",
-      "url": "https://github.com/xcl-dev/xcl/pull/608",
-      "head_sha": "2a3c7f4c09ee70667f6dcb39ebef77f38d3ecec3",
-      "checked_by": [
-        "throny",
-        "tiagonleal"
-      ]
-    },
     {
       "number": 1082,
       "title": "Shaders: console containers are walked without decoding instructions",
@@ -5006,16 +4835,6 @@
       "checked_by": [
         "KOLESNiii",
         "throny"
-      ]
-    },
-    {
-      "number": 1111,
-      "title": "Recompiler: propagate split-wave64 lane-local masks through 64-bit bitwise SALU ops",
-      "url": "https://github.com/xcl-dev/xcl/pull/1111",
-      "head_sha": "c29bbad8cafbbfddbb72bb32e93a7e3165aa5d88",
-      "checked_by": [
-        "fromthemoonx",
-        "thehollowedone"
       ]
     },
     {
@@ -5036,16 +4855,6 @@
       "checked_by": [
         "oni-swr",
         "thehollowedone"
-      ]
-    },
-    {
-      "number": 1447,
-      "title": "Memory: fix Arena::take alignment/overflow and Uma::free pool validation",
-      "url": "https://github.com/xcl-dev/xcl/pull/1447",
-      "head_sha": "f3d3344728450ff48bdfc0dc78d097a4e7d08382",
-      "checked_by": [
-        "KOLESNiii",
-        "throny"
       ]
     },
     {

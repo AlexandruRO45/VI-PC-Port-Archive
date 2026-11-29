@@ -214,20 +214,6 @@
       "test_tier": 2,
       "testing_hint": "Run the lazy_file_io tests on Windows: ReadFileEx into a reserved lazy page should complete with data, WriteFile from one should succeed, and scatter/gather with an invalid segment pointer should return the kernel error "
     },
-    "1380:7d43a468169f01a189a29fc01fe86aa17f674bbf": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Flat loads read every window, including unselected ones at offset 0; correctness depends on all windows being bound, which the open_uma path",
-        "Non-selected window loads may hit unbound or unmapped descriptors on some GPUs, risking device-removed errors or undefined reads.",
-        "Test file diff is truncated mid-assertion, so the full memory-window test coverage cannot be confirmed from the submitted diff."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify that large compute programs (>=1 MiB HLSL) with multiple memory windows return identical load values to the switch form, including 0 for out-of-range xcl_w, and that VS/PS HLSL and cache keys are unchanged."
-    },
     "1681:c53eed33ef1625568c739ca854e4eb34db8d1775": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -1898,20 +1884,6 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl crate unit tests, focusing on clwb_single_step_keeps_code_and_normal_faults_still_patch. Confirm TF-set visits leave the 4/5/6-byte CLWB bytes unchanged, and that TF-clear visits still NOP-patch and restore P"
     },
-    "667:3d60ee94bd4ae5d37bba44347ff2ce599a7fa5c6": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-statement inside bind_abi, so the lock-held section and its return path cannot be fully reviewed.",
-        "set_pipeline_state now stores the value returned by real::bind_pipeline as bound_pso, changing that function's contract; the return path is ",
-        "Lock-free UMA VA publication (uma_window_vas_fast) is a concurrency-sensitive change with no visible memory-ordering justification."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify consecutive draws and dispatches still bind the correct PSO and root signature, and that reset, ClearState, ExecuteBundle, ExecuteIndirect, and native root-signature setters force a rebind. Confirm UMA window VAs "
-    },
     "687:ae103e776e5c765f04a5276add86354980be0433": {
       "gpu_targets": [
         "amd"
@@ -1937,48 +1909,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests for EXP and VINTRP text (exp_text_matches_llvm, vintrp_attribute_and_channel) and confirm `xcl disasm` output for the example words. Expect one DXIL cache miss from the HLSL comment change."
-    },
-    "711:f98dc204d358723e497259e6fd3c8203f4aa146c": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff text is truncated mid-edit in the frame_dump_tests hunk (FRAME_DUMP_TEST_LOCK.lock cut off), so the test change cannot be verified.",
-        "ensure_swapchain's drain_queue uses a 2000 ms timeout on the resize path; a timeout returns false without setting disabled, so resize may be",
-        "Summary says drain failures retain the old presenter for non-Removed errors, but the drain_queue error path leaves p.copy_source and p.dumps"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify that resizing the window and switching present queues mid-session do not raise D3D12 error 921 and that frames keep presenting. Confirm a timed-out drain keeps the old presenter alive."
-    },
-    "768:953f9ee0ce38eabc12bb21b1c29fa95b14ad287f": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-expression in copy_buffers_submitted, so the signal-failure path and mark handling cannot be fully verified",
-        "PendingUpload::fill reads the source on the submitting thread at submit time, so late GPU-visible writes to the source may be missed",
-        "Reaper thread drops upload buffers outside the cache lock and may run a resource Release that re-enters XCL; lifetime and reentrancy need re"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify CopyMemoryToMemoryX from CPU-backed source into a GPU-only destination yields correct bytes, including split lists and KickoffX. Confirm no stall or lost copy when the source is written late on another queue."
-    },
-    "802:fed16e7da66f8fbd563146123485168fd759fb96": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "v_mov_fed_b32 shares the v_mov_b32 arm and now also takes sign modifiers; confirm that encoding actually accepts ABS/NEG.",
-        "Commit summary is truncated, so SDWA and DPP16 coverage of the claimed modifier paths is not verifiable from the diff alone.",
-        "The v_cvt_f64_f32 emit line in emit.rs is not wrapped to the crate's formatting style."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the new gpu_abs_neg_on_move_select_and_conversions test and the recompiler suite. Confirm NEG/ABS on VOP3 v_mov_b32, v_cndmask_b32, v_cvt_f32_f16 and v_cvt_f64_f32 flip or clear only the sign bit, with NaN payloads a"
     },
     "842:86c32c314c0dfff72500893ed776357ab414e8ed": {
       "gpu_targets": [
