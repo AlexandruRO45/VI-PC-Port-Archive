@@ -41,6 +41,11 @@ body  UTF-8 JSON, CRLF between blocks:
 Both samples have 38 code and 44 script blocks. `tools/saves.py verify` rebuilds them byte for byte from the parsed
 blocks, which confirms the framing, padding and offsets. The JSAV carries no checksum of its own.
 
+A body or a block nested deeper than 512 JSON levels is rejected as malformed (`JSON_NESTING_LIMIT` in
+`tools/saves.py`, one error line and exit 2). The limit is the tool's, not the interpreter's: Python 3.14's JSON
+decoder is iterative and no longer raises `RecursionError` on a deeply nested document, while real saves nest a few
+levels.
+
 Block conventions:
 - Each block is `{"$0x<group>":{"$0x<hash>":{...}}}`, with one group hash for code blocks and one for script blocks. The inner hash equals the index entry's hash. **confirmed**
 - Keys are 32-bit hashes written as `"$0x%08x"`: the **case-sensitive** joaat (seed 0, no lower-casing) of the engine or script name, the same rule as the member hashes in [world_names.md](world_names.md). **confirmed**, see [Key names](#key-names).
@@ -131,9 +136,16 @@ without it only the plain payload is imported.
 Checked earlier with the shim of the open #279, which used the same layout: four imported blobs (2 KB to 1.2 MB)
 read back byte-identical through its `XGameSaveReadBlobData`.
 
-**VERIFY:** the title's real container and blob names. The default is container = slot name and blob = payload file
-name, and `--map` overrides it. Confirm or fix them from the executable's `XGameSaveCreateContainer` and
-`XGameSaveSubmitBlobWrite` calls.
+**Measured on the executable** (its code and import table, no game data): a container holds two blobs with fixed
+names. `XGameSaveSubmitBlobWrite` is called with `"Save Game Header"` first, a 296-byte header the title builds, then
+`"Save Game Data"` with the payload, and the read path matches exactly those two names and keeps the header only if
+its size is `0x128`. So `saves.py import` writes the payload as `Save Game Data` — `local-user/<container>/Save%20Game%20Data`
+on disk, since a space is %-encoded — and it does not create a header blob: that one is the title's own, and a
+container built only from an import has none until the title writes one.
+
+**Not measured:** the container names. Neither `XGameSaveCreateContainer` call passes a literal; both take
+`[state + 0x288] + index * 0x2c + 2`, a table the title fills at run time, so what it puts there is unread from the
+file. The import's default is still the ASAV slot name, and `--map` overrides container and blob.
 
 ## Key names
 

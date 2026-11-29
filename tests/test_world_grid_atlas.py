@@ -177,6 +177,87 @@ class PlainLogicTest(unittest.TestCase):
             self.assertEqual(recs[0]["name"], "watersystemheightmap")
 
 
+class ValidationHardeningTest(unittest.TestCase):
+    """Stdlib-only regression tests for geometry, cell_box, fill_by_order, align, linear_fit, manifests, and JSON."""
+
+    def test_geometry_rejects_nonpositive_bool_nonfinite_and_negative_z(self):
+        bad_docs = (
+            {**DOC, "width": 0},
+            {**DOC, "height": -512},
+            {**DOC, "tileSize": True},
+            {**DOC, "width": False},
+            {**DOC, "zInflation": -1.0},
+            {**DOC, "zInflation": float("nan")},
+            {**DOC, "zInflation": True},
+            {**DOC, "origin": (0.0, float("inf"), 0.0)},
+            {**DOC, "origin": (0.0, 0.0)},
+        )
+        for doc in bad_docs:
+            with self.subTest(doc=doc), self.assertRaises(ValueError):
+                wga.geometry(doc)
+
+    def test_cell_box_rejects_bool_float_and_degenerate_grid(self):
+        g = wga.geometry(DOC)
+        for bad in (True, False, 1.5, -1):
+            with self.subTest(cell=bad), self.assertRaises(ValueError):
+                wga.cell_box(g, bad)
+        with self.assertRaises(ValueError):
+            wga.cell_box({**g, "columns": 0}, 0)
+
+    def test_fill_by_order_validates_tiles_anchors_and_order(self):
+        with self.assertRaises(ValueError):
+            wga.fill_by_order(-1, {}, [0, 1])
+        with self.assertRaises(ValueError):
+            wga.fill_by_order(True, {}, [0, 1])
+        with self.assertRaises(ValueError):
+            wga.fill_by_order(2, {0: 99}, [0, 1])
+        with self.assertRaises(ValueError):
+            wga.fill_by_order(2, {-1: 0}, [0, 1])
+        with self.assertRaises(ValueError):
+            wga.fill_by_order(2, {2: 0}, [0, 1])
+        with self.assertRaises(ValueError):
+            wga.fill_by_order(2, {0: 0}, [0, 0, 1])
+
+    def test_align_rejects_ragged_nonfinite_and_unalignable_scores(self):
+        bad_matrices = (
+            [[1.0, 2.0], [3.0]],
+            [[1.0, 2.0], [3.0, 4.0, 5.0]],
+            [[float("-inf"), 1.0], [1.0, 2.0]],
+            [[float("nan"), 1.0], [1.0, 2.0]],
+            [[float("inf"), 1.0], [1.0, 2.0]],
+            [[True, 1.0], [1.0, 2.0]],
+        )
+        for scores in bad_matrices:
+            with self.subTest(scores=scores), self.assertRaises(ValueError):
+                wga.align(scores)
+
+    def test_linear_fit_rejects_length_mismatch_and_nonfinite_values(self):
+        with self.assertRaises(ValueError):
+            wga.linear_fit([1.0, 2.0, 3.0], [1.0, 2.0])
+        with self.assertRaises(ValueError):
+            wga.linear_fit([1.0, float("nan")], [1.0, 2.0])
+        with self.assertRaises(ValueError):
+            wga.linear_fit([1.0, 2.0], [1.0, float("inf")])
+        with self.assertRaises(ValueError):
+            wga.linear_fit([True, 2.0], [1.0, 2.0])
+
+    def test_load_manifests_rejects_non_object_manifest_json(self):
+        with tempfile.TemporaryDirectory() as td:
+            tex_dir = os.path.join(td, "assets", "levels", "textures")
+            os.makedirs(tex_dir)
+            with open(os.path.join(tex_dir, "manifest.json"), "w", encoding="utf-8", newline="\n") as f:
+                f.write("[1, 2, 3]\n")
+            with self.assertRaises(ValueError):
+                wga.load_manifests(td)
+
+    def test_write_json_rejects_nan_and_leaves_no_temp_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, "grid.json")
+            with self.assertRaises(ValueError):
+                wga.write_json(out, {"bad": float("nan")})
+            self.assertEqual(os.listdir(td), [])
+
+
 # ---- synthetic work folder and carve ---------------------------------------------------------------------------
 
 def dds(width, height, dxgi, payload, bpp):
@@ -197,7 +278,14 @@ def bgra_dds(rgba):
     return dds(rgba.shape[1], rgba.shape[0], 87, rgba[..., [2, 1, 0, 3]].astype(np.uint8).tobytes(), 4)
 
 
-def grid_xml(name, suffix, fallback):
+def shoreline_tile():
+    tile = np.zeros((2, 2, 4))
+    tile[..., 3] = 255
+    tile[0, 0, :3] = (255, 128, 64)
+    return tile
+
+
+def grid_xml(name, suffix, fallback, *, width=4096, height=6144):
     return (f'<?xml version="1.0" encoding="UTF-8"?>\n<GridAtlasInfo>\n'
             f'\t<type>GS_TYPE_2D_TEXTURE_ATLAS</type>\n\t<clientSystemName>{name}</clientSystemName>\n'
             f'\t<tileTextureNamePrefix>{name}-</tileTextureNamePrefix>\n'
@@ -205,7 +293,7 @@ def grid_xml(name, suffix, fallback):
             f'\t<hasOwnGlobalFallback value="true"/>\n'
             f'\t<globalFallbackTextureName>{fallback}</globalFallbackTextureName>\n'
             f'\t<useGlobalFallback value="true" />\n\t<origin x="0.0" y="0.0" z="0.0" />\n'
-            f'\t<width value="4096" />\n\t<height value="6144" />\n\t<tileSize value="512" />\n'
+            f'\t<width value="{width}" />\n\t<height value="{height}" />\n\t<tileSize value="512" />\n'
             f'\t<streamRadius value="512.0" />\n\t<zInflation value="1000.0" />\n'
             f'\t<sectorOverrides>\n\t\t<Item>\n\t\t\t<sectorName>mapswap_test</sectorName>\n'
             f'\t\t\t<sectorOverrideGlobalFallbackName>{fallback}_tblux</sectorOverrideGlobalFallbackName>\n'
@@ -257,7 +345,7 @@ class WriteJsonTest(unittest.TestCase):
 
     def test_failed_replace_keeps_the_old_file_and_no_temp(self):
         out = os.path.join(self.root, "grid.json")
-        with open(out, "w", encoding="utf-8") as f:
+        with open(out, "w", encoding="utf-8", newline="\n") as f:
             f.write("old")
         with mock.patch.object(wga.os, "replace", side_effect=OSError("replace denied")):
             with self.assertRaises(OSError):
@@ -269,7 +357,7 @@ class WriteJsonTest(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "POSIX permission bits")
     def test_keeps_the_replaced_file_mode(self):
         out = os.path.join(self.root, "grid.json")
-        with open(out, "w", encoding="utf-8") as f:
+        with open(out, "w", encoding="utf-8", newline="\n") as f:
             f.write("old")
         os.chmod(out, 0o640)
         wga.write_json(out, [1, 2])
@@ -320,9 +408,10 @@ class ForwardCheckTest(unittest.TestCase):
             with open(path, "wb") as f:
                 f.write(data)
         for archive, items in self.items.items():
-            with open(os.path.join(self.work, "assets", archive, "textures", "manifest.json"), "w") as f:
+            manifest = os.path.join(self.work, "assets", archive, "textures", "manifest.json")
+            with open(manifest, "w", encoding="utf-8", newline="\n") as f:
                 json.dump({"src": archive, "Count": len(items), "Scan": {}, "Items": items}, f)
-        with open(os.path.join(self.carve, "index.json"), "w", encoding="utf-8") as f:
+        with open(os.path.join(self.carve, "index.json"), "w", encoding="utf-8", newline="\n") as f:
             json.dump({"summary": {"archive": "synthetic", "files": len(self.rows)}, "files": self.rows}, f)
 
     def run_tool(self, *extra):
@@ -421,6 +510,44 @@ class ForwardCheckTest(unittest.TestCase):
         return [it["Offset"] for it in self.items[archive] if it["Textures"][0]["Name"] == name]
 
     # -- tests --
+    def test_match_mask_requires_two_cells(self):
+        tile = shoreline_tile()
+        for rows, columns in ((1, 1), (0, 1), (1, 0)):
+            with self.subTest(rows=rows, columns=columns):
+                geom = {"rows": rows, "columns": columns}
+                fallback = tile[:2 * rows, :2 * columns].copy()
+                with self.assertRaisesRegex(ValueError, "^a grid needs at least two cells to rank a match$"):
+                    wga.match_mask([tile], fallback, geom)
+
+    def test_match_mask_places_tile_in_a_two_cell_grid(self):
+        tile = shoreline_tile()
+        blank = tile.copy()
+        blank[..., :3] = 0
+        fallback = np.concatenate((blank, tile), axis=1)
+        geom = wga.geometry({**DOC, "width": 1024, "height": 512})
+        self.assertEqual(wga.match_mask([tile], fallback, geom), {
+            "background": [0, 0, 0, 255],
+            "clear": {0: 1},
+            "placed": {0: 1},
+            "featureless_tiles": 0,
+            "unplaced_with_features": 0,
+            "anchors_moved_by_alignment": 0,
+            "feature_cells": 1,
+            "overlap_median": 1.0,
+        })
+
+    def test_cli_reports_a_one_cell_shoreline_grid_in_one_line(self):
+        image = bgra_dds(shoreline_tile())
+        self.add_dict("levels", [("shore", "B8G8R8A8_UNORM", image, 2, 2)])
+        self.add_dict("levels", [("shore_gfb", "B8G8R8A8_UNORM", image, 2, 2)])
+        self.add_stream(grid_xml("shoreline", "shore", "shore_gfb", width=512, height=512))
+        self.finish()
+
+        p, _ = self.run_tool()
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertEqual(p.stdout, "")
+        self.assertEqual(p.stderr, "world_grid_atlas: a grid needs at least two cells to rank a match\n")
+
     def test_every_tile_returns_to_its_cell(self):
         truth = self.build()
         p, data = self.run_tool()
@@ -548,7 +675,7 @@ class ForwardCheckTest(unittest.TestCase):
     def test_reports_bad_inputs_in_one_line(self):
         self.build()
         blocker = os.path.join(self.root, "file")
-        with open(blocker, "w") as f:
+        with open(blocker, "w", encoding="utf-8", newline="\n") as f:
             f.write("x")
         cases = [
             [os.path.join(self.root, "nowork"), "--carve", self.carve],
@@ -575,6 +702,41 @@ class ForwardCheckTest(unittest.TestCase):
         p, _ = self.run_tool()
         self.assertEqual(p.returncode, 2)
         self.assertIn("mosaic", p.stderr)
+
+    def test_read_image_rejects_truncated_dx10_r16_header_as_value_error(self):
+        path = os.path.join(self.root, "short.dds")
+        short = bytearray(100)
+        short[:4] = b"DDS "
+        short[84:88] = b"DX10"
+        with open(path, "wb") as f:
+            f.write(short)
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            wga.read_image({"path": path, "format": "R16_UNORM", "width": 4, "height": 4})
+
+    def test_water_fit_skips_degenerate_zero_span_mhiu_bounds(self):
+        import warnings
+        fb = np.full((8, 8), 40000.0)
+        geom = wga.geometry(DOC)
+        bad_payload = {
+            "type": "MHIU",
+            "offset_hex": "0x1000",
+            "header": {"width": 4, "height": 4, "bounds": {"min": [0.0, 0.0, 0.0], "max": [0.0, 100.0, 10.0]}},
+            "_grid": bytes(16),
+        }
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            rows, metres = wga.water_fit(fb, geom, [bad_payload])
+        self.assertEqual(rows, [{"heightmap": "MHIU 0x1000", "north_up": None, "south_up": None}])
+        self.assertIsNone(metres)
+
+    def test_split_cells_and_tile_step_reject_zero_dimensions(self):
+        arr = np.zeros((4, 4))
+        with self.assertRaises(ValueError):
+            wga.split_cells(arr, {"rows": 0, "columns": 2})
+        with self.assertRaises(ValueError):
+            wga.split_cells(arr, {"rows": 2, "columns": 0})
+        with self.assertRaises(ValueError):
+            wga.tile_step(arr, 0)
 
 
 if __name__ == "__main__":

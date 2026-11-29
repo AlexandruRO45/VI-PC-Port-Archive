@@ -362,9 +362,15 @@ main { flex: 1; position: relative; overflow: hidden; display: flex; }
 }
 
 </style>
-<script src="/vendor/three.min.js" onerror="this.onerror=null;this.src='https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js'"></script>
-<script src="/vendor/OrbitControls.js" onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js'"></script>
-<script src="/vendor/GLTFLoader.js" onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js'"></script>
+<!-- three.js r128: a copy in /vendor/ if there is one, else the CDN, pinned to an exact version. The same integrity
+     hash covers both, so a copy in /vendor/ must be the same r128 file (cdnjs and jsdelivr serve identical bytes).
+     The fallback is written in with document.write so it still runs before the scripts below: setting src on a
+     script that already failed does not fetch again.
+     Bumping the version means updating every URL and hash (openssl dgst -sha384 -binary FILE | openssl base64 -A);
+     tests/test_viewer_cdn_integrity.py checks the pairing. -->
+<script src="/vendor/three.min.js" integrity="sha384-CI3ELBVUz9XQO+97x6nwMDPosPR5XvsxW2ua7N1Xeygeh1IxtgqtCkGfQY9WWdHu" crossorigin="anonymous" onerror="document.write('<script src=\x22https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js\x22 integrity=\x22'+this.integrity+'\x22 crossorigin=\x22anonymous\x22><\/script>')"></script>
+<script src="/vendor/OrbitControls.js" integrity="sha384-wagZhIFgY4hD+7awjQjR4e2E294y6J2HSnd8eTNc15ZubTeQeVRZwhQJ+W6hnBsf" crossorigin="anonymous" onerror="document.write('<script src=\x22https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js\x22 integrity=\x22'+this.integrity+'\x22 crossorigin=\x22anonymous\x22><\/script>')"></script>
+<script src="/vendor/GLTFLoader.js" integrity="sha384-fljlqkjWlmSFjkESkQvm77heIZpoWmXEOzlCA7kOpGUH+95Zk0yGfQieWM2q136E" crossorigin="anonymous" onerror="document.write('<script src=\x22https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js\x22 integrity=\x22'+this.integrity+'\x22 crossorigin=\x22anonymous\x22><\/script>')"></script>
 </head>
 <body>
 
@@ -558,6 +564,7 @@ function applyTranslations() {
 
 let allModels = [];
 let selectedModel = null;
+let shownModel = null;
 const modelPages = new Map();
 let allTextures = [];
 let activeCategory = 'ALL';
@@ -728,6 +735,7 @@ function disposeModel(root) {
 
 function loadModel(url, name, category, size) {
   const loadId = ++modelLoadId;
+  const requested = selectedModel;
   const bar = document.getElementById('loading-bar');
   bar.style.transform = 'scaleX(0.4)';
 
@@ -735,13 +743,16 @@ function loadModel(url, name, category, size) {
   loader.load(url, (gltf) => {
     if (loadId !== modelLoadId) return;
     bar.style.transform = 'scaleX(1)';
-    setTimeout(() => { bar.style.transform = 'scaleX(0)'; }, 250);
+    setTimeout(() => {
+      if (loadId === modelLoadId) bar.style.transform = 'scaleX(0)';
+    }, 250);
 
     if (currentMesh) {
       scene.remove(currentMesh);
       disposeModel(currentMesh);
     }
     currentMesh = gltf.scene;
+    shownModel = requested;
     scene.add(currentMesh);
 
     let verts = 0;
@@ -775,12 +786,20 @@ function loadModel(url, name, category, size) {
     camera.position.set(maxDim * 1.5, maxDim * 1.2, maxDim * 1.8);
     controls.target.set(0, 0, 0);
     controls.update();
+    controls.saveState();
   }, undefined, (err) => {
     if (loadId !== modelLoadId) return;
     bar.style.transform = 'scaleX(0)';
     console.error('Error loading model:', err);
+    // The viewport and the statistics still show the previous model (or none), so the list goes back to it.
+    selectModel(shownModel);
     alert('Не удалось загрузить 3D модель: ' + name);
   });
+}
+
+function selectModel(model) {
+  selectedModel = model;
+  document.querySelectorAll('.model-item').forEach(el => el.classList.toggle('active', el.model === model));
 }
 
 async function loadModels() {
@@ -891,6 +910,7 @@ function renderAccordionList() {
       pageRows.replaceChildren(...list.slice(start, end).map(m => {
         const item = document.createElement('div');
         item.className = 'model-item';
+        item.model = m;
         if (m === selectedModel) item.classList.add('active');
         item.innerHTML = `
           <div class="m-name">${escapeHtml(m.name)}</div>
@@ -900,9 +920,7 @@ function renderAccordionList() {
           </div>
         `;
         item.onclick = () => {
-          document.querySelectorAll('.model-item').forEach(el => el.classList.remove('active'));
-          selectedModel = m;
-          item.classList.add('active');
+          selectModel(m);
           loadModel(m.url, m.name, m.category, m.size);
         };
         return item;
@@ -991,12 +1009,12 @@ function renderTexturesGrid() {
     card.className = 'tex-card';
     card.innerHTML = `
       <div class="tex-preview">
-        <img src="${t.preview}" alt="${escapeHtml(t.name)}" loading="lazy" onerror="this.onerror=null; this.src=''; this.alt='DDS / Pre-converted'">
+        <img src="${escapeHtml(t.preview)}" alt="${escapeHtml(t.name)}" loading="lazy" onerror="this.onerror=null; this.src=''; this.alt='DDS / Pre-converted'">
       </div>
       <div class="tex-info">
         <div class="tex-name" title="${escapeHtml(t.name)}">${escapeHtml(t.name)}</div>
         <div class="tex-meta">
-          <span>${t.format}</span>
+          <span>${escapeHtml(t.format)}</span>
           <span>${formatBytes(t.size)}</span>
         </div>
       </div>
@@ -1018,12 +1036,12 @@ function renderTexturesGrid() {
         card.className = 'tex-card';
         card.innerHTML = `
           <div class="tex-preview">
-            <img src="${t.preview}" alt="${escapeHtml(t.name)}" loading="lazy" onerror="this.onerror=null; this.src=''; this.alt='DDS / Pre-converted'">
+            <img src="${escapeHtml(t.preview)}" alt="${escapeHtml(t.name)}" loading="lazy" onerror="this.onerror=null; this.src=''; this.alt='DDS / Pre-converted'">
           </div>
           <div class="tex-info">
             <div class="tex-name" title="${escapeHtml(t.name)}">${escapeHtml(t.name)}</div>
             <div class="tex-meta">
-              <span>${t.format}</span>
+              <span>${escapeHtml(t.format)}</span>
               <span>${formatBytes(t.size)}</span>
             </div>
           </div>
@@ -1094,6 +1112,24 @@ async function openModal(texture) {
         updatePreview();
       };
       label.appendChild(input);
+      controls.appendChild(label);
+    }
+    if (info.faces && info.faces.length) {
+      const label = document.createElement('label');
+      label.textContent = currentLang === 'ru' ? 'Грань ' : 'Face ';
+      const select = document.createElement('select');
+      for (const face of info.faces) {
+        const option = document.createElement('option');
+        option.value = face;
+        option.textContent = (face[0] === 'p' ? '+' : '−') + face[1].toUpperCase();
+        select.appendChild(option);
+      }
+      indices.face = info.faces[0];
+      select.onchange = () => {
+        indices.face = select.value;
+        updatePreview();
+      };
+      label.appendChild(select);
       controls.appendChild(label);
     }
     if (['R16_FLOAT', 'RGBA16_FLOAT'].includes(info.format)) {

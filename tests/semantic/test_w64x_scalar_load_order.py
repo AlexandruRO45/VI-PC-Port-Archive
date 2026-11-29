@@ -163,6 +163,7 @@ class ScalarLoadOrderTests(unittest.TestCase):
             def __init__(self):
                 self.x_dirty = set()
                 self.barriers = 0
+                self.x_one_lane = False   # main's Gen reads it (a fold one lane runs needs no order)
 
             def x_order_barrier(self):
                 self.barriers += 1

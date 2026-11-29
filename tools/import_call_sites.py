@@ -4,17 +4,19 @@ Usage:
     python -I tools/import_call_sites.py <image> [--import DLL!NAME ...] [--dll DLL ...] [--json]
 
 An MSVC image calls an imported function through a thunk, `jmp qword [rip+disp32]` through the import's address-table
-slot, and reaches the thunk with `call rel32` (or `jmp rel32` as a tail call). This finds each wanted import's thunk,
-then every `E8`/`E9 rel32` in an executable section whose target is that thunk. Nothing is run and nothing is
-disassembled, so this is a byte pattern: a stray `E8` or `E9` inside another instruction that happens to land on a
-thunk would be counted too, which is rare, and a call that goes through a register (`call rax` after a load of the
-slot) is not seen. Read the counts as a lower bound for indirect uses and an upper bound for direct ones.
+slot, and reaches the thunk with `call rel32` (or `jmp rel32` as a tail call), or directly with `call qword [rip+disp32]`
+through the slot. This finds each wanted import's thunk and direct call sites, then every `E8`/`E9 rel32` in an
+executable section whose target is that thunk, plus every `FF 15 disp32` targeting the slot directly. Nothing is run
+and nothing is disassembled, so this is a byte pattern: a stray `E8`, `E9` or `FF 15` inside another instruction that
+happens to land on a thunk or slot would be counted too, which is rare, and a call that goes through a register
+(`call rax` after a load of the slot) is not seen. Read the counts as a lower bound for indirect uses and an upper bound
+for direct ones.
 
-With no `--import` and no `--dll`, every import is listed. An import named `#N` is an ordinal import. A `--import` value must
-carry both halves of `DLL!NAME` and a `--dll` value only a DLL name, and both must name an import of the image: a value
-that can match no import is refused instead of being answered with a count of zero. Output is counts and RVAs only, no
-instruction bytes (docs/runtime_imports.md, "The
-retail executable (RT-5)").
+With no `--import` and no `--dll`, ordinary and delay-loaded imports are listed. An import named `#N` is an ordinal
+import. Slots with the same `DLL!NAME` spelling contribute to one row. If both tables claim the same slot RVA, the
+ordinary import takes precedence. An `--import` value must carry both halves of `DLL!NAME` and a `--dll` value only
+a DLL name. Each selector must match an import in the image. Output is counts and RVAs only, no instruction bytes
+(docs/runtime_imports.md, "The retail executable (RT-5)").
 """
 import argparse
 import json
@@ -29,6 +31,7 @@ if ROOT not in sys.path:
 import pe_inspect  # noqa: E402
 
 JMP_INDIRECT = re.compile(b"\xff\x25")
+CALL_INDIRECT = re.compile(b"\xff\x15")
 REL_BRANCH = re.compile(b"[\xe8\xe9]")
 
 
@@ -39,11 +42,9 @@ def import_slots(img):
 
 def import_entries(img):
     """{IAT slot RVA: (dll, name)}: the two parts kept apart, since a DLL name may itself contain '!'."""
-    rva, size = img.directory(1)
+    rva, size = img.directory(pe_inspect.DIR_IMPORT)
     slots = {}
-    if not rva or not size:
-        return slots
-    for i in range(size // 20):
+    for i in range(size // 20 if rva else 0):
         at = img.offset(rva + i * 20, 20)
         if at is None:
             break
@@ -56,6 +57,22 @@ def import_entries(img):
             continue
         for j, name in enumerate(img.thunk_names(lookup)):
             slots[iat_rva + j * 8] = (dll, name)
+
+    for dll_rva, iat_rva, lookup, va_entries in img.import_descriptors(pe_inspect.DIR_DELAY_IMPORT, delay=True):
+        # Delay IAT slots hold resolver addresses before binding, so require a positive mapped INT
+        # and reject a legacy DLL-name VA that normalizes to RVA 0 (the DOS header).
+        if dll_rva <= 0 or iat_rva <= 0 or lookup <= 0:
+            continue
+        if img.offset(iat_rva, 8) is None or img.offset(lookup, 8) is None:
+            continue
+        dll = img.string_at(dll_rva)
+        if dll is None:
+            continue
+        for j, name in enumerate(img.thunk_names(lookup, va_entries=va_entries)):
+            slot = iat_rva + j * 8
+            if img.offset(slot, 8) is None:
+                break
+            slots.setdefault(slot, (dll, name))
     return slots
 
 
@@ -101,6 +118,13 @@ def call_sites(data, wanted=None, dlls=None):
             key = thunks.get(rva + s + 5 + struct.unpack_from("<i", blob, s + 1)[0])
             if key:
                 out[key]["call" if blob[s] == 0xE8 else "jmp"].append(rva + s)
+        for m in CALL_INDIRECT.finditer(blob):
+            s = m.start()
+            if s + 6 > len(blob):
+                continue
+            target = rva + s + 6 + struct.unpack_from("<i", blob, s + 2)[0]
+            if target in slots:
+                out[slots[target]]["call"].append(rva + s)
     for entry in out.values():
         for field in entry.values():
             field.sort()
@@ -128,9 +152,9 @@ def unmatched_selectors(data: bytes, wanted, dlls) -> list:
     """The well-formed selectors that name nothing this image imports: a misspelled half of `DLL!NAME`, or a DLL the
     image does not import. They answered "0 import(s), 0 call site(s)", which reads as "the image never calls it".
     `call_sites()` keeps answering `{}` for a caller that selects nothing on purpose."""
-    keys = import_slots(pe_inspect.PeImage(data))
-    names = {key.lower() for key in keys.values()}
-    libs = {key.partition("!")[0].lower() for key in keys.values()}
+    entries = import_entries(pe_inspect.PeImage(data))
+    names = {f"{dll}!{name}".lower() for dll, name in entries.values()}
+    libs = {dll.lower() for dll, _ in entries.values()}
     return [f"--import {w}" for w in wanted if w.lower() not in names] + \
            [f"--dll {d}" for d in dlls if d.lower() not in libs]
 

@@ -7,7 +7,8 @@
 // inside ordinary, the composite sum-and-normalize binary resolve, helper dispatches inside overlapping statistics
 // queries, the single-list refusal (D3D-252) and, with a pool, its replay (D3D-399). Cases 15 and 16 check queries
 // that hold mesh draws, split between the full and the mesh-compatible pool, alone and overlapping (D3D-291). No GPU or
-// game data.
+// game data. Case 18 checks SO_STATISTICS: overlapping queries on one stream are refused
+// (VUID-vkCmdBeginQueryIndexedEXT-queryPool-04753) and streams past maxTransformFeedbackStreams resolve zero (D3D-302).
 #include "../src/vulkan_replay.h"
 #include <cstdint>
 #include <cstdio>
@@ -127,8 +128,8 @@ int main() {
     vk.query_pool = [&](QueryHeapId id) -> QueryPool* {
         return id == 1 ? &heap : id == 6 ? &statistics_heap : nullptr;
     };
-    vk.sum_statistics = [](VkCommandBuffer, VkQueryPool pool, VkQueryPool, const std::uint8_t*, std::uint32_t first,
-                           std::uint32_t count, VkBuffer, VkDeviceSize) {
+    vk.sum_statistics = [](VkCommandBuffer, VkQueryPool pool, VkQueryPool, VkQueryPool, const std::uint8_t*,
+                           std::uint32_t first, std::uint32_t count, VkBuffer, VkDeviceSize) {
         g_trace->events.push_back(query_event("sum_statistics", pool, first) + "+" + std::to_string(count));
     };
     vk.resolve_binary_occlusion = [](VkCommandBuffer, VkQueryPool, std::uint32_t, std::uint32_t, VkBuffer,
@@ -685,14 +686,18 @@ int main() {
         auto segments = std::make_shared<OcclusionSegmentPool>();
         segments->pool = handle<VkQueryPool>(9);
         segments->mesh_pool = handle<VkQueryPool>(10);
+        segments->primitives_pool = handle<VkQueryPool>(11);
         segments->mesh = prepared.statistics_mesh;
         segments->destroy = mock_destroy_pool;
         QueryReplay queries;
         expect(queries.plan(prepared, {}, 0, true, segments, 0) == ReplayResult::success, "plan mixed list");
         expect(prepared.statistics_mesh_pool == handle<VkQueryPool>(10), "mixed list: the mesh pool is the list's");
+        expect(prepared.statistics_primitives_pool == handle<VkQueryPool>(11),
+               "mixed list: the mesh-primitives pool is the list's");
         expect(q[6].resolves.size() == 1 && q[6].resolves[0].sum && q[6].resolves[0].first == 3 &&
                    q[6].resolves[0].count == 1 && q[6].resolves[0].mesh_pool == handle<VkQueryPool>(10) &&
-                   q[6].resolves[0].mesh && q[6].resolves[0].mesh[3] == 1,
+                   q[6].resolves[0].primitives_pool == handle<VkQueryPool>(11) && q[6].resolves[0].mesh &&
+                   q[6].resolves[0].mesh[3] == 1,
                "mixed list: the mesh-only query's resolve sums its one mesh segment");
         expect(queries.needs_statistics_sum, "mixed list: the statistics sum helper is needed");
 
@@ -753,6 +758,195 @@ int main() {
         // queries[] follows the commands: Begin 0, Begin 1, End 0, End 1.
         expect(q[2].statistics_first == 0 && q[2].statistics_count == 2, "overlap-mesh: query 0 sums segments 0-1");
         expect(q[3].statistics_first == 1 && q[3].statistics_count == 3, "overlap-mesh: query 1 sums segments 1-3");
+    }
+
+    // 16b. kevincommits' finding (#1608, item 2): a clamped indirect draw under overlapping statistics queries opens a
+    //      segment of its own (the clamp is a helper dispatch), and that segment takes the draw's kind like any other:
+    //      mesh for a clamped indirect mesh draw, so it runs in the mesh pool. A mesh draw after it stays in the same
+    //      segment; a vertex draw after it splits. The non-overlapping planner marks the same draw mesh too.
+    {
+        const auto draw = [](bool mesh) {
+            Draw d{};
+            d.pipeline = 1;
+            d.count = d.instances = d.first = 1;
+            d.mesh = mesh;
+            return d;
+        };
+        CommandList list;
+        expect(list.begin_query({6, d3d12_query::pipeline_statistics, 0}), "record clamped-mesh begin 0");  // 0
+        expect(list.begin_query({6, d3d12_query::pipeline_statistics, 1}), "record clamped-mesh begin 1");  // 1
+        expect(list.draw(draw(true)), "record clamped mesh draw");                                           // 2
+        expect(list.draw(draw(true)), "record mesh draw after it");                                          // 3
+        expect(list.draw(draw(false)), "record vertex draw after them");                                     // 4
+        expect(list.end_query({6, d3d12_query::pipeline_statistics, 0}), "record clamped-mesh end 0");      // 5
+        expect(list.end_query({6, d3d12_query::pipeline_statistics, 1}), "record clamped-mesh end 1");      // 6
+        expect(list.close(), "close clamped-mesh list");
+        const auto plan = [&](bool overlapping) {
+            PreparedList prepared;
+            prepared.list = &list;
+            prepared.commands.assign(list.commands().size(), {});
+            prepared.commands[2].indirect_clamp.buffer = handle<VkBuffer>(30);  // as prepare() leaves a clamped draw
+            for (std::size_t i : {0, 1, 5, 6}) {
+                const bool begin = std::holds_alternative<BeginQuery>(list.commands()[i]);
+                prepared.queries.push_back({i, &statistics_heap, begin});
+            }
+            if (overlapping) expect(plan_overlapping_statistics_segments(prepared) == ReplayResult::success,
+                                    "plan clamped-mesh list");
+            else plan_statistics_segments(prepared);
+            return prepared;
+        };
+        const PreparedList prepared = plan(true);
+        const auto& c = prepared.commands;
+        constexpr auto none = detail::PreparedQuery::no_segment;
+        const auto mesh_of = [&](std::uint32_t segment) {
+            return segment < prepared.statistics_mesh.size() ? int(prepared.statistics_mesh[segment]) : -1;
+        };
+        expect(c[2].statistics_begin != none && mesh_of(c[2].statistics_begin) == 1,
+               "clamped-mesh: the clamped mesh draw's segment is a mesh segment");
+        expect(c[3].statistics_begin == none, "clamped-mesh: a mesh draw after it stays in its segment");
+        expect(c[4].statistics_begin != none && mesh_of(c[4].statistics_begin) == 0,
+               "clamped-mesh: the vertex draw after them splits into a vertex segment");
+        // The same draw under one query at a time (plan_statistics_segments) is marked mesh as well.
+        CommandList single;
+        single.begin_query({6, d3d12_query::pipeline_statistics, 0});  // 0
+        single.draw(draw(true));                                        // 1
+        single.end_query({6, d3d12_query::pipeline_statistics, 0});    // 2
+        single.close();
+        PreparedList one;
+        one.list = &single;
+        one.commands.assign(single.commands().size(), {});
+        one.commands[1].indirect_clamp.buffer = handle<VkBuffer>(30);
+        for (std::size_t i : {0, 2})
+            one.queries.push_back({i, &statistics_heap, std::holds_alternative<BeginQuery>(single.commands()[i])});
+        plan_statistics_segments(one);
+        expect(std::find(one.statistics_mesh.begin(), one.statistics_mesh.end(), std::uint8_t(1)) !=
+                   one.statistics_mesh.end(),
+               "clamped-mesh: one query at a time, the clamped mesh draw's segment is a mesh segment too");
+
+        // kevincommits' item 2, second part: VulkanQueue::execute keeps the PreparedLists of its largest batch. A
+        // later, smaller batch gathers the segment kinds of its own lists only (batch_statistics_mesh over the first
+        // lists.size()), so a stale mesh segment past its end does not ask for the mesh pools.
+        std::vector<PreparedList> kept(2);
+        kept[0].statistics_mesh = {0, 0};
+        kept[1].statistics_mesh = {1};  // from an earlier batch of two lists
+        expect(batch_statistics_mesh(std::span<const PreparedList>(kept).first(1)) == std::vector<std::uint8_t>({0, 0}),
+               "batch kinds: a batch of one list sees only its own segments");
+        expect(batch_statistics_mesh(kept) == std::vector<std::uint8_t>({0, 0, 1}),
+               "batch kinds: a batch of two lists sees both, in list order");
+    }
+
+    // 17. D3D-291: the pool a mesh draw runs in must not enable a counter
+    //     VUID-vkCmdDrawMeshTasksEXT-pipelineStatistics-07076 forbids, or the validation layer reports the VUID on
+    //     every DispatchMesh inside a statistics query. The VUID leaves the fragment and compute invocations
+    //     allowed, and those are the two the mesh pool counts; the nine it names are the rest of the eleven.
+    {
+        constexpr VkQueryPipelineStatisticFlags all_counters = 0x7ff;  // the counters of a D3D12 statistics heap
+        expect((kMeshStatisticsFlags & kForbiddenMeshStatisticsFlags) == 0,
+               "the mesh pool enables none of the counters the VUID forbids");
+        expect((all_counters & ~kForbiddenMeshStatisticsFlags) == kMeshStatisticsFlags,
+               "the mesh pool counts every counter the VUID leaves allowed");
+        expect(kMeshStatisticsFlags == (VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT |
+                                        VK_QUERY_PIPELINE_STATISTIC_COMPUTE_SHADER_INVOCATIONS_BIT),
+               "the mesh pool counts the fragment and compute invocations");
+    }
+
+    // 18. D3D-302: two overlapping SO_STATISTICS queries on one stream would be two active indexed queries in one
+    //     pool (VUID-vkCmdBeginQueryIndexedEXT-queryPool-04753). prepare() refuses them; different streams are fine.
+    //     A stream past the pool's maxTransformFeedbackStreams runs nothing and resolves zero.
+    {
+        QueryPool so{handle<VkQueryPool>(8), d3d12_query_heap::so_statistics, 4, false,
+                     std::vector<bool>(4, false), {}, 4};
+        ReplayFunctions indexed = vk;
+        indexed.query_pool = [&](QueryHeapId id) -> QueryPool* { return id == 8 ? &so : nullptr; };
+        indexed.begin_query_indexed = +[](VkCommandBuffer, VkQueryPool pool, std::uint32_t index,
+                                          std::uint32_t stream, VkQueryControlFlags) {
+            g_trace->events.push_back(query_event("begin_indexed", pool, index) + "/" + std::to_string(stream));
+        };
+        indexed.end_query_indexed = +[](VkCommandBuffer, VkQueryPool pool, std::uint32_t index,
+                                        std::uint32_t stream) {
+            g_trace->events.push_back(query_event("end_indexed", pool, index) + "/" + std::to_string(stream));
+        };
+
+        {
+            CommandList list;
+            expect(list.begin_query({8, d3d12_query::so_statistics_stream0, 0}), "record SO begin stream 0");
+            expect(list.begin_query({8, d3d12_query::so_statistics_stream0, 1}), "record second SO begin stream 0");
+            expect(list.end_query({8, d3d12_query::so_statistics_stream0, 1}), "record second SO end stream 0");
+            expect(list.end_query({8, d3d12_query::so_statistics_stream0, 0}), "record SO end stream 0");
+            expect(list.close(), "close overlapping SO stream list");
+            PreparedList prepared;
+            expect(prepare(list, resolve, indexed, prepared) == ReplayResult::invalid_query,
+                   "two overlapping SO_STATISTICS queries on one stream are refused");
+        }
+        {
+            CommandList list;
+            expect(list.begin_query({8, d3d12_query::so_statistics_stream0, 0}), "record SO begin stream 0");
+            expect(list.begin_query({8, d3d12_query::so_statistics_stream0 + 1, 1}), "record SO begin stream 1");
+            expect(list.end_query({8, d3d12_query::so_statistics_stream0 + 1, 1}), "record SO end stream 1");
+            expect(list.end_query({8, d3d12_query::so_statistics_stream0, 0}), "record SO end stream 0");
+            expect(list.close(), "close two-stream SO list");
+            PreparedList prepared;
+            expect(prepare(list, resolve, indexed, prepared) == ReplayResult::success,
+                   "overlapping SO_STATISTICS queries on different streams are fine");
+        }
+        // The VUID holds per command buffer, not per pool: one stream in two heaps is refused too, while queries that
+        // take turns on that stream are fine.
+        QueryPool so2{handle<VkQueryPool>(9), d3d12_query_heap::so_statistics, 4, false,
+                      std::vector<bool>(4, false), {}, 4};
+        ReplayFunctions two_heaps = indexed;
+        two_heaps.query_pool = [&](QueryHeapId id) -> QueryPool* {
+            return id == 8 ? &so : id == 9 ? &so2 : nullptr;
+        };
+        {
+            CommandList list;
+            expect(list.begin_query({8, d3d12_query::so_statistics_stream0, 0}), "record SO begin stream 0, heap 8");
+            expect(list.begin_query({9, d3d12_query::so_statistics_stream0, 0}), "record SO begin stream 0, heap 9");
+            expect(list.end_query({9, d3d12_query::so_statistics_stream0, 0}), "record SO end stream 0, heap 9");
+            expect(list.end_query({8, d3d12_query::so_statistics_stream0, 0}), "record SO end stream 0, heap 8");
+            expect(list.close(), "close two-heap SO stream list");
+            PreparedList prepared;
+            expect(prepare(list, resolve, two_heaps, prepared) == ReplayResult::invalid_query,
+                   "overlapping SO_STATISTICS queries on one stream in two heaps are refused");
+        }
+        {
+            CommandList list;
+            expect(list.begin_query({8, d3d12_query::so_statistics_stream0, 0}), "record SO begin stream 0, heap 8");
+            expect(list.end_query({8, d3d12_query::so_statistics_stream0, 0}), "record SO end stream 0, heap 8");
+            expect(list.begin_query({9, d3d12_query::so_statistics_stream0, 0}), "record SO begin stream 0, heap 9");
+            expect(list.end_query({9, d3d12_query::so_statistics_stream0, 0}), "record SO end stream 0, heap 9");
+            expect(list.close(), "close two-heap SO stream list in turn");
+            PreparedList prepared;
+            expect(prepare(list, resolve, two_heaps, prepared) == ReplayResult::success,
+                   "SO_STATISTICS queries on one stream in two heaps, one after the other, are fine");
+        }
+        // A one-stream pool: stream 0 runs, stream 1 is zero-filled and emits nothing.
+        so.streams = 1;
+        {
+            Trace trace;
+            g_trace = &trace;
+            CommandList list;
+            expect(list.begin_query({8, d3d12_query::so_statistics_stream0 + 1, 0}), "record unsupported SO begin");
+            expect(list.end_query({8, d3d12_query::so_statistics_stream0 + 1, 0}), "record unsupported SO end");
+            expect(list.resolve_queries({8, d3d12_query::so_statistics_stream0 + 1, 0, 1, 1, 0}),
+                   "record unsupported SO resolve");
+            expect(list.close(), "close unsupported stream list");
+            expect(replay(list, VK_NULL_HANDLE, resolve, indexed) == ReplayResult::success,
+                   "a stream past maxTransformFeedbackStreams replays");
+            expect(trace.fills == 1 && trace.events == std::vector<std::string>{"fill"},
+                   "a stream past maxTransformFeedbackStreams emits no query and resolves zero");
+        }
+        {
+            Trace trace;
+            g_trace = &trace;
+            CommandList list;
+            expect(list.begin_query({8, d3d12_query::so_statistics_stream0, 0}), "record supported SO begin");
+            expect(list.end_query({8, d3d12_query::so_statistics_stream0, 0}), "record supported SO end");
+            expect(list.close(), "close supported stream list");
+            expect(replay(list, VK_NULL_HANDLE, resolve, indexed) == ReplayResult::success,
+                   "stream 0 on a one-stream pool replays");
+            expect(trace.events == std::vector<std::string>{"begin_indexed 8:0/0", "end_indexed 8:0/0"},
+                   "stream 0 on a one-stream pool begins and ends indexed on stream 0");
+        }
     }
 
     if (failures) return 1;
