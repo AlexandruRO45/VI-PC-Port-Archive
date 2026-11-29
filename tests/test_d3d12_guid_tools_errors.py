@@ -98,7 +98,11 @@ class ToolErrorReporting(unittest.TestCase):
 
         p = self.run_tool("d3d12_guid_sites", image, "--header", header)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("1 known GUIDs from", p.stdout)
+        # The first line is "{n} known GUIDs from {header}". n is 1 from this header alone; the tool
+        # also adds tools/gdk_runtime_classes.json when that file is next to it (PR #487 on main).
+        line = next((row for row in p.stdout.splitlines() if "known GUIDs from" in row), "")
+        self.assertIn(header, line)
+        self.assertGreaterEqual(int(line.split()[0]), 1)
         self.assertNotIn("Traceback", p.stderr)
 
 
