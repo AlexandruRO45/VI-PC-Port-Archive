@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T01:21:06Z",
+  "generated_at": "2026-11-29T01:22:15Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 386,
-    "needing_tests": 136,
+    "needing_tests": 135,
     "ready_to_merge": 39,
-    "llm_cached": 136,
-    "llm_calls_this_run": 1
+    "llm_cached": 135,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1011,6 +1011,40 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2066,
+      "title": "Recompiler: a V# with ADD_TID_ENABLE indexes buffers by lane",
+      "url": "https://github.com/xcl-dev/xcl/pull/2066",
+      "author": "upipibi",
+      "base": "main",
+      "head_sha": "b81d47c33ef0529b6707496ce44de3b43a1d1850",
+      "updated_at": "2026-11-29T01:09:28Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run gpu_buffer_add_tid_indexes_by_lane, then confirm a shader with ADD_TID clear and a shader with IDXEN set produce unchanged buffer results. Check that DXIL lowering for loads, stores, D16, and atomics matches the emit",
+      "red_flags": [
+        "Changes buffer index for every no-IDXEN access in both DXIL and emit paths; a wrong V# bit or lane source would affect all buffer reads, not",
+        "Rule is justified only by external references with no hardware validation shown in this PR.",
+        "Test covers only a plain dword load; stores, sub-dword D16, and atomic sites have no direct coverage."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2058,
       "title": "Recompiler: VOP3 abs / neg on the shift-add and align ops act on the sign bit",
       "url": "https://github.com/xcl-dev/xcl/pull/2058",
@@ -1557,6 +1591,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1083,
+      "title": "TLS: harden take_slot_zero against TEB UAF and stale MOVED entries",
+      "url": "https://github.com/xcl-dev/xcl/pull/1083",
+      "author": "real-alponzo",
+      "base": "main",
+      "head_sha": "39ea43e9d95d706aaa6ec679c7544d63c822a566",
+      "updated_at": "2026-11-29T01:09:20Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the new tls_slot_zero integration tests and confirm TLS slot 0/k exchange works with threads starting and exiting concurrently, including a thread killed via TerminateThread not blocking later slot swaps.",
+      "red_flags": [
+        "Suspend/resume of peer threads around raw pointer writes risks deadlock or inconsistent TEB state if a suspended thread holds loader lock",
+        "Diff is truncated; unverified that phase-2 restore handles threads that exited between phases",
+        "Stale MOVED pruning relies on WaitForSingleObject liveness; TID reuse and handle lifetime need verification"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1030,
       "title": "XAudio2: vectorize XMA2 ImdctPlan::imdct_half with runtime AVX2+FMA",
       "url": "https://github.com/xcl-dev/xcl/pull/1030",
@@ -2055,7 +2120,7 @@
       "author": "lnqigr",
       "base": "main",
       "head_sha": "0ba1060ca196d0a937087307cfb750bb2c1e11ed",
-      "updated_at": "2026-11-28T23:25:29Z",
+      "updated_at": "2026-11-29T01:20:58Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3704,70 +3769,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2066,
-      "title": "Recompiler: a V# with ADD_TID_ENABLE indexes buffers by lane",
-      "url": "https://github.com/xcl-dev/xcl/pull/2066",
-      "author": "upipibi",
-      "base": "main",
-      "head_sha": "b81d47c33ef0529b6707496ce44de3b43a1d1850",
-      "updated_at": "2026-11-29T01:09:28Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run gpu_buffer_add_tid_indexes_by_lane, then confirm a shader with ADD_TID clear and a shader with IDXEN set produce unchanged buffer results. Check that DXIL lowering for loads, stores, D16, and atomics matches the emit",
-      "red_flags": [
-        "Changes buffer index for every no-IDXEN access in both DXIL and emit paths; a wrong V# bit or lane source would affect all buffer reads, not",
-        "Rule is justified only by external references with no hardware validation shown in this PR.",
-        "Test covers only a plain dword load; stores, sub-dword D16, and atomic sites have no direct coverage."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1841,
-      "title": "Recompiler: round f16 add / sub / fma / ldexp results to nearest even",
-      "url": "https://github.com/xcl-dev/xcl/pull/1841",
-      "author": "vladbondarenko97",
-      "base": "main",
-      "head_sha": "89724e5d42699db4b7c6d1d4d8f8a3abd0aee07b",
-      "updated_at": "2026-11-29T01:09:29Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify v_add_f16(0x3C01, 0x1000) gives 0x3C02, fma(0x3C01, 0x0FFE, 0x3C01) gives 0x3C01, and v_ldexp_f16 into denormals gives 0x208. Run gpu_f16_arithmetic_rounds_to_nearest_even, then check f16-heavy shaders for regress",
-      "red_flags": [
-        "fma_rto is added to PRELUDE, so every program's cached DXIL is invalidated and f16 shader output changes broadly",
-        "Diff and test body are truncated, so the full test reference and the packed-op paths could not be fully reviewed",
-        "fma_rto relies on precise f32 TwoSum and bit-level odd rounding; zero, infinity and sign edge cases need checking on real hardware"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1242,
       "title": "XGameRuntime: avoid leaking Mount handles in mount_with_ui_async",
       "url": "https://github.com/xcl-dev/xcl/pull/1242",
@@ -3957,35 +3958,6 @@
       "red_flags": [
         "Known keys come from serializing Config::default(); any valid key skipped when None or via skip_serializing_if would be falsely flagged as u",
         "Read errors and TOML parse errors both silently return an empty list, so a file that fails to read gets no warning"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1083,
-      "title": "TLS: harden take_slot_zero against TEB UAF and stale MOVED entries",
-      "url": "https://github.com/xcl-dev/xcl/pull/1083",
-      "author": "real-alponzo",
-      "base": "main",
-      "head_sha": "39ea43e9d95d706aaa6ec679c7544d63c822a566",
-      "updated_at": "2026-11-29T01:09:20Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new tls_slot_zero integration tests and confirm TLS slot 0/k exchange works with threads starting and exiting concurrently, including a thread killed via TerminateThread not blocking later slot swaps.",
-      "red_flags": [
-        "Suspend/resume of peer threads around raw pointer writes risks deadlock or inconsistent TEB state if a suspended thread holds loader lock",
-        "Diff is truncated; unverified that phase-2 restore handles threads that exited between phases",
-        "Stale MOVED pruning relies on WaitForSingleObject liveness; TID reuse and handle lifetime need verification"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

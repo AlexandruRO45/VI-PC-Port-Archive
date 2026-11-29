@@ -278,20 +278,6 @@
       "test_tier": 1,
       "testing_hint": "Run the new unit test an_unregistered_association_callback_does_not_run and confirm the queued callback is skipped after unregister. Also check that a registration made afterward still fires once."
     },
-    "1841:89724e5d42699db4b7c6d1d4d8f8a3abd0aee07b": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "fma_rto is added to PRELUDE, so every program's cached DXIL is invalidated and f16 shader output changes broadly",
-        "Diff and test body are truncated, so the full test reference and the packed-op paths could not be fully reviewed",
-        "fma_rto relies on precise f32 TwoSum and bit-level odd rounding; zero, infinity and sign edge cases need checking on real hardware"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify v_add_f16(0x3C01, 0x1000) gives 0x3C02, fma(0x3C01, 0x0FFE, 0x3C01) gives 0x3C01, and v_ldexp_f16 into denormals gives 0x208. Run gpu_f16_arithmetic_rounds_to_nearest_even, then check f16-heavy shaders for regress"
-    },
     "1872:a477b388b4fe6733267ec8cc2758f13cb5d5d98f": {
       "gpu_targets": [
         "nvidia",
