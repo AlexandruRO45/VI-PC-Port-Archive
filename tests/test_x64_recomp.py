@@ -76,6 +76,19 @@ class DecodeTests(unittest.TestCase):
         ins = self.one(asm("41 54"))            # push r12
         self.assertEqual(ins.ops, (("r", 12, 8, False),))
 
+    def test_opcode_90_nop_pause_and_rex_xchg(self):
+        ins = self.one(asm("90"))
+        self.assertEqual((ins.mnem, ins.ops, ins.size, ins.unknown),
+                         ("nop", (), 1, False))
+
+        ins = self.one(asm("f3 90"))
+        self.assertEqual((ins.mnem, ins.ops, ins.size, ins.unknown),
+                         ("pause", (), 2, False))
+
+        ins = self.one(asm("41 90"))
+        self.assertEqual((ins.mnem, ins.ops, ins.size, ins.unknown),
+                         ("xchg", (("r", 8, 8, False), ("r", 0, 8, False)), 2, False))
+
     def test_modrm_mem(self):
         ins = self.one(asm("48 8b 44 24 08"))   # mov rax,[rsp+8]
         m = ins.ops[1][1]
@@ -123,6 +136,27 @@ class DecodeTests(unittest.TestCase):
         self.assertEqual(ins.mnem, "shr")
         self.assertEqual(ins.ops[1], ("i", 4, 1))
 
+    def test_shift_zero_count_flags(self):
+        # Shifts and rotates with immediate count 0 (or masked to 0) affect no flags in x86
+        for hexcode in ("c1 e0 00", "c1 e8 00", "c1 f8 00", "c1 c0 00", "c1 c8 00"):
+            ins = self.one(asm(hexcode))
+            self.assertEqual(ins.flags_w, "")
+            self.assertEqual(ins.flags_r, "")
+
+        # 32-bit shift masked with 0x1f: count 32 -> 0
+        ins = self.one(asm("c1 e0 20"))
+        self.assertEqual(ins.flags_w, "")
+
+        # 64-bit shift masked with 0x3f: count 64 -> 0
+        ins = self.one(asm("48 c1 e0 40"))
+        self.assertEqual(ins.flags_w, "")
+
+        # Non-zero counts write flags
+        ins = self.one(asm("c1 e0 01"))
+        self.assertEqual(ins.flags_w, "NZCP")
+        ins = self.one(asm("d3 e0"))
+        self.assertEqual(ins.flags_w, "NZCP")
+
     def test_prefixes(self):
         ins = self.one(asm("66 b8 34 12"))      # mov ax,0x1234
         self.assertEqual(ins.ops, (("r", 0, 2, False), ("i", 0x1234, 2)))
@@ -134,6 +168,7 @@ class DecodeTests(unittest.TestCase):
         self.assertEqual(ins.rep, "f2")
         ins = self.one(asm("f3 0f 1e fa"))      # endbr64 (decoded, no crash)
         self.assertEqual(ins.size, 4)
+
 
     def test_sse4a_0f78_two_imm8(self):
         # SSE4a: with a mandatory prefix, 0F 78 reads two imm8 bytes. Reading one
@@ -154,6 +189,68 @@ class DecodeTests(unittest.TestCase):
         # the register form 0F 79 takes no immediate and keeps its length
         ins = self.one(asm("f2 0f 79 ca"))
         self.assertEqual(ins.size, 4)
+
+    def test_group7_0f01_carries_modrm(self):
+        # 0F 01 /r is the system-instruction group. Every form has a ModRM byte, so
+        # reading only the two opcode bytes stops the walk one byte early.
+        for code, mnem in (("0f 01 fc", "clzero"), ("0f 01 d0", "xgetbv"),
+                           ("0f 01 fa", "monitorx"), ("0f 01 fb", "mwaitx"),
+                           ("0f 01 c8", "monitor"), ("0f 01 f9", "rdtscp"),
+                           ("0f 01 f8", "swapgs"), ("0f 01 e0", "smsw")):
+            ins = self.one(asm(code))
+            self.assertEqual(ins.size, 3, code)
+            self.assertEqual(ins.mnem, mnem, code)
+            self.assertEqual(ins.kind, "sys", code)
+
+        # the memory forms keep their ModRM/SIB/displacement length
+        ins = self.one(asm("0f 01 00"))              # sgdt [rax]
+        self.assertEqual((ins.mnem, ins.size), ("sgdt", 3))
+        ins = self.one(asm("0f 01 44 24 10"))        # sgdt [rsp+0x10]
+        self.assertEqual((ins.mnem, ins.size), ("sgdt", 5))
+        ins = self.one(asm("0f 01 7c 24 10"))        # invlpg [rsp+0x10]
+        self.assertEqual((ins.mnem, ins.size), ("invlpg", 5))
+
+
+class ShiftCarryAnalysisTests(unittest.TestCase):
+    def test_imm_shift_zero_preserves_reaching_producer(self):
+        # cmp r8d, 2; shl eax, 0; setc dl; ret
+        code = asm("41 83 f8 02", "c1 e0 00", "0f 92 c2", "c3")
+        insns = list(x.disasm(code, 0x1000))
+        tr = x.FunctionTranslator(insns)
+        tr.translate()
+        setc_ins = next(i for i in insns if i.mnem == "setcc")
+        self.assertEqual(tr.arm_path[setc_ins.addr].mnem, "cmp")
+
+    def test_var_shift_consumer_reads_ctx_and_the_writer_before_stores(self):
+        # cmp r8d, 2; mov cl, 0; shl eax, cl; setc dl; ret
+        code = asm("41 83 f8 02", "b1 00", "d3 e0", "0f 92 c2", "c3")
+        insns = list(x.disasm(code, 0x1000))
+        tr = x.FunctionTranslator(insns)
+        tr.translate()
+        setc_ins = next(i for i in insns if i.mnem == "setcc")
+        cmp_ins = next(i for i in insns if i.mnem == "cmp")
+        shl_ins = next(i for i in insns if i.mnem == "shl")
+        self.assertIsNone(tr.arm_path[setc_ins.addr])
+        self.assertIn(cmp_ins.addr, tr.mat)
+        self.assertIn(shl_ins.addr, tr.mat)
+
+    def test_var_shift_keeps_the_carry_live_into_its_block(self):
+        # shl eax, cl; setc dl; ret: the carry may come from before the block
+        code = asm("d3 e0", "0f 92 c2", "c3")
+        insns = list(x.disasm(code, 0x1000))
+        tr = x.FunctionTranslator(insns)
+        tr.translate()
+        self.assertIn("C", tr.live_in[insns[0].addr])
+
+    def test_var_shift_has_the_writer_in_the_block_before_store(self):
+        # cmp r8d, 2; jmp +0; mov cl, 0; shl eax, cl; setc dl; ret
+        code = asm("41 83 f8 02", "eb 00", "b1 00", "d3 e0", "0f 92 c2", "c3")
+        insns = list(x.disasm(code, 0x1000))
+        tr = x.FunctionTranslator(insns)
+        tr.translate()
+        cmp_ins = next(i for i in insns if i.mnem == "cmp")
+        self.assertIn(cmp_ins.addr, tr.mat)
+
 
 
 def run(code):
@@ -306,6 +403,42 @@ class ExecTests(unittest.TestCase):
             "c3"))
         self.assertEqual(r, 42)
 
+    def test_unaligned_memory_access(self):
+        # x86 reads and writes at any address. With the harness MMU off these were Device-memory
+        # accesses and each one took an alignment fault, which hung the run until the timeout.
+        s = SCRATCH
+        setup = ("48 bb " + s.to_bytes(8, "little").hex(),    # mov rbx,scratch
+                 "c7 03 41 42 43 44",                         # mov dword [rbx],0x44434241
+                 "c7 43 04 45 46 47 48")                      # mov dword [rbx+4],0x48474645
+        for tail, want in (
+                ("8b 7b 01", 0x45444342),                     # mov edi,[rbx+1]
+                ("8b 7b 02", 0x46454443),                     # mov edi,[rbx+2]
+                ("0f b7 7b 01", 0x4342),                      # movzx edi,word [rbx+1]
+                ("48 8b 7b 01 48 c1 ef 20", 0x00484746),      # mov rdi,[rbx+1]; shr rdi,32
+                ("66 b8 ef be 66 89 43 03 8b 3b", 0xEF434241),        # mov [rbx+3],ax; mov edi,[rbx]
+                ("b8 44 33 22 11 89 43 02 8b 3b", 0x33444241),        # mov [rbx+2],eax; mov edi,[rbx]
+                ("48 b8 88 77 66 55 44 33 22 11 48 89 43 01 8b 7b 04", 0x22334455)):  # mov [rbx+1],rax
+            with self.subTest(tail=tail):
+                r, tr = run(asm(*setup, tail, "c3"))
+                self.assertEqual(tr.stats["unhandled"], [])
+                self.assertEqual(r, want)
+
+    def test_call_and_ret_at_any_code_length(self):
+        # The pc table follows the translated code, so it is only 4-byte aligned. With the harness
+        # MMU off, rt_dispatch's 8-byte loads from a table at 4 mod 8 took an alignment fault, and
+        # a guest ret hung for every function whose translation had the wrong number of words.
+        for pad in range(4):
+            with self.subTest(pad=pad):
+                r, tr = run(asm(
+                    *(["31 c0"] * pad),     # xor eax,eax: shifts where the pc table lands
+                    "e8 06 00 00 00",       # call helper
+                    "bf 01 00 00 00",       # mov edi,1   (return lands here)
+                    "c3",
+                    "b8 07 00 00 00",       # helper: mov eax,7
+                    "c3"))
+                self.assertEqual(tr.stats["unhandled"], [])
+                self.assertEqual(r, 1)
+
     def test_lea_and_indexed_mem(self):
         s = SCRATCH
         r, _ = run(asm(
@@ -439,6 +572,50 @@ class ExecTests(unittest.TestCase):
             "bf 2a 00 00 00",       # mov edi,42
             "c3"))
         self.assertEqual(r, 42)
+
+    def test_shift_zero_count_carry_cmp_imm(self):
+        # cmp r8d, 2; shl eax, 0; setc dl; movzx edi, dl; ret
+        # r8d = 1 < 2 -> borrow (CF=1) -> dl=1
+        r1, _ = run(asm("41 b8 01 00 00 00", "41 83 f8 02", "c1 e0 00", "0f 92 c2", "0f b6 fa", "c3"))
+        self.assertEqual(r1, 1)
+
+        # r8d = 3 >= 2 -> no borrow (CF=0) -> dl=0
+        r0, _ = run(asm("41 b8 03 00 00 00", "41 83 f8 02", "c1 e0 00", "0f 92 c2", "0f b6 fa", "c3"))
+        self.assertEqual(r0, 0)
+
+    def test_shift_zero_count_carry_cmp_cl(self):
+        # cmp r8d, 2; mov cl, 0; shl eax, cl; setc dl; movzx edi, dl; ret
+        # r8d = 1 < 2 -> borrow (CF=1) -> dl=1
+        r1, _ = run(asm("41 b8 01 00 00 00", "41 83 f8 02", "b1 00", "d3 e0", "0f 92 c2", "0f b6 fa", "c3"))
+        self.assertEqual(r1, 1)
+
+        # r8d = 3 >= 2 -> no borrow (CF=0) -> dl=0
+        r0, _ = run(asm("41 b8 03 00 00 00", "41 83 f8 02", "b1 00", "d3 e0", "0f 92 c2", "0f b6 fa", "c3"))
+        self.assertEqual(r0, 0)
+
+    def test_shift_nonzero_count_carry_cl(self):
+        # mov eax, 0x80000000; mov cl, 1; shl eax, cl; setc dl; movzx edi, dl; ret -> CF=1
+        r, _ = run(asm("b8 00 00 00 80", "b1 01", "d3 e0", "0f 92 c2", "0f b6 fa", "c3"))
+        self.assertEqual(r, 1)
+
+    def test_shift_zero_count_cl_keeps_carry_from_an_earlier_block(self):
+        # cmp r8d, 2; jmp +0 (a block boundary); mov cl, 0; shl eax, cl; setc dl; movzx edi, dl; ret
+        # The carry comes from the cmp in the block before: a shift by cl = 0 must leave it alone.
+        for r8d, want in ((1, 1), (3, 0)):
+            r, _ = run(asm(f"41 b8 {r8d:02x} 00 00 00", "41 83 f8 02", "eb 00", "b1 00", "d3 e0", "0f 92 c2",
+                           "0f b6 fa", "c3"))
+            self.assertEqual(r, want, f"r8d={r8d}")
+
+    def test_shift_nonzero_count_cl_after_an_earlier_block_takes_its_own_carry(self):
+        # mov eax, 0x80000000; cmp r8d, 2 (CF=0); jmp +0; mov cl, 1; shl eax, cl (CF=1); setc dl; movzx edi, dl; ret
+        r, _ = run(asm("b8 00 00 00 80", "41 b8 03 00 00 00", "41 83 f8 02", "eb 00", "b1 01", "d3 e0", "0f 92 c2",
+                       "0f b6 fa", "c3"))
+        self.assertEqual(r, 1)
+
+    def test_shift_zero_count_cl_keeps_the_carry_a_logic_op_cleared(self):
+        # stc; test eax, eax (CF=0); mov cl, 0; shl eax, cl; setc dl; movzx edi, dl; ret -> 0
+        r, _ = run(asm("f9", "85 c0", "b1 00", "d3 e0", "0f 92 c2", "0f b6 fa", "c3"))
+        self.assertEqual(r, 0)
 
 
 if __name__ == "__main__":

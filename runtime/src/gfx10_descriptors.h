@@ -11,7 +11,7 @@
 //   SQ_IMG_SAMP_WORD0..3 and SQ_BUF_RSRC_WORD0..3 types with their gfx103 variants (RDNA2). The comments below
 //   name those fields.
 // - Enum values in the fields: Mesa's gfx6.json (SQ_RSRC_IMG_TYPE, SQ_SEL_XYZW01, SQ_TEX_CLAMP, SQ_TEX_XY_FILTER,
-//   SQ_TEX_MIP_FILTER, SQ_TEX_DEPTH_COMPARE, SQ_TEX_BORDER_COLOR, SQ_IMG_FILTER_TYPE).
+//   SQ_TEX_Z_FILTER, SQ_TEX_MIP_FILTER, SQ_TEX_DEPTH_COMPARE, SQ_TEX_BORDER_COLOR, SQ_IMG_FILTER_TYPE).
 // - Which value goes into which field: Mesa's src/amd/common/ac_descriptors.c (ac_build_gfx10_texture_descriptor,
 //   ac_build_sampler_descriptor, ac_build_buffer_descriptor) and radv's radv_image_view.c and radv_sampler.c.
 // - Formats: the GFX10_FORMAT enum, which tools/gfx10_formats.json holds too. A format names its channel sizes
@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 
 namespace leonida::gfx10 {
@@ -146,6 +147,39 @@ inline ImageWords encode(const Image& image) {
 // TYPE names an image, so these eight dwords are a T# and not a V# followed by something else.
 inline constexpr bool is_image(const ImageWords& words) { return detail::get(words[3], 28, 4) >= 8; }
 
+// Synthetic volume UAV metadata distinguishes the storage view from SRVs of the same mip, and distinct W
+// ranges from one another. Sampled fetches use it because Vulkan only applies slicing to storage views.
+// WORD4[31] is reserved on GFX10/GFX103; hardware uses WORD7 for metadata addresses. DEPTH and BASE_ARRAY
+// stay unchanged. D3D12 depth is at most 2048, so count - 1 and offset fit 11 bits.
+inline constexpr std::uint32_t volume_uav_flag = 0x80000000;
+inline constexpr std::uint32_t volume_uav_tag = 0xD7800000;
+inline constexpr std::uint32_t volume_uav_tag_mask = 0xff800000;
+// RGB9E5 emulation uses R32_UINT storage, not the logical float format in T# word 1. The same tag marks packed
+// 1D-family UAVs (without a W range). No ordinary SRV or raw hardware T# has this synthetic metadata.
+inline constexpr std::uint32_t packed_uav_flag = 0x00400000;
+inline constexpr std::uint32_t volume_uav_word(std::uint32_t offset, std::uint32_t count) {
+    return volume_uav_tag | ((count - 1) << 11) | offset;
+}
+struct VolumeUavRange {
+    std::uint32_t first_w = 0;
+    std::uint32_t w_size = 0;
+};
+// The tag stores the first W slice and the slice count minus one. Bit 22 is independent packed-format metadata.
+inline constexpr bool volume_uav_range(const ImageWords& words, const Image& image, VolumeUavRange& out) {
+    if (image.type != ImageType::image_3d || !(words[4] & volume_uav_flag) ||
+        (words[7] & volume_uav_tag_mask) != volume_uav_tag)
+        return false;
+    out.first_w = words[7] & 0x7ffu;
+    out.w_size = ((words[7] >> 11) & 0x7ffu) + 1u;
+    return true;
+}
+inline constexpr bool partial_volume_uav(const ImageWords& words, const Image& image) {
+    VolumeUavRange range{};
+    if (!volume_uav_range(words, image, range)) return false;
+    const auto mip_depth = image.depth >> image.first_mip;
+    return range.first_w != 0 || range.w_size != (mip_depth ? mip_depth : 1u);
+}
+
 inline constexpr float image_min_lod(const ImageWords& words) {
     return float(detail::get(words[1], 8, 12)) / 256.0f;
 }
@@ -203,6 +237,16 @@ inline constexpr VkImageViewType vulkan_view_type(ImageType type) {
     }
 }
 
+inline constexpr VkImageSubresourceRange vulkan_subresource_range(const Image& image, VkImageAspectFlags aspects) {
+    const bool volume = image.type == ImageType::image_3d;
+    return {aspects, image.first_mip, image.mip_count, volume ? 0u : image.first_layer,
+            volume ? 1u : image.layer_count};
+}
+
+inline constexpr bool has_hardware_volume_uav_slice_offset(const ImageWords& words, const Image& image) {
+    return image.type == ImageType::image_3d && image.first_layer != 0 && detail::get(words[5], 0, 4) == 1;
+}
+
 // ---- formats ----
 
 // One row for each Vulkan format: its GFX10_FORMAT code, and the DST_SEL that reads its channels as R, G, B, A
@@ -218,6 +262,7 @@ struct FormatRow {
 };
 
 inline constexpr Swizzle channels_r{select_x, select_zero, select_zero, select_one};
+inline constexpr Swizzle channels_a{select_zero, select_zero, select_zero, select_x};
 inline constexpr Swizzle channels_rg{select_x, select_y, select_zero, select_one};
 inline constexpr Swizzle channels_rgb{select_x, select_y, select_z, select_one};
 inline constexpr Swizzle channels_rgba = identity_swizzle;
@@ -227,6 +272,10 @@ inline constexpr Swizzle channels_abgr{select_w, select_z, select_y, select_x};
 
 inline constexpr FormatRow format_table[] = {
     {1, VK_FORMAT_R8_UNORM, channels_r},                          // GFX10_FORMAT_8_UNORM
+#ifdef VK_KHR_MAINTENANCE_5_EXTENSION_NAME
+    // An A8 render target: the same console format as the R8 row above, in the image format that can be rendered to.
+    {1, VK_FORMAT_A8_UNORM_KHR, channels_a},                      // GFX10_FORMAT_8_UNORM
+#endif
     {2, VK_FORMAT_R8_SNORM, channels_r},                          // GFX10_FORMAT_8_SNORM
     {3, VK_FORMAT_R8_USCALED, channels_r},                        // GFX10_FORMAT_8_USCALED
     {4, VK_FORMAT_R8_SSCALED, channels_r},                        // GFX10_FORMAT_8_SSCALED
@@ -379,6 +428,13 @@ inline constexpr VkFormat vulkan_view_format(VkFormat image_format, std::uint32_
     if (!image) return VK_FORMAT_UNDEFINED;
     if (image->gfx10 == gfx10_format) return image_format;
     if (is_depth_stencil_format(image_format)) return VK_FORMAT_UNDEFINED;
+    // An R9G9B9E5 render target on a GPU that cannot render to E5B9G9R9 is an R11G11B10F image (the D3D12 device's
+    // r9g9b9e5_target_stand_in): a T# that names 5_9_9_9 views it in the image's own format. The image is not
+    // mutable, and the two formats have the same channels, so the swizzle is unchanged.
+    if (image_format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && gfx10_format == 132) return image_format;
+    // The same for a B4G4R4A4 render target stored as BGRA8 (b4g4r4a4_target_stand_in): 4_4_4_4 names its channels
+    // in the order BGRA8 has them.
+    if (image_format == VK_FORMAT_B8G8R8A8_UNORM && gfx10_format == 136) return image_format;
     const FormatRow* fallback = nullptr;
     for (const FormatRow& row : format_table) {
         if (row.gfx10 != gfx10_format || is_depth_stencil_format(row.vulkan)) continue;
@@ -433,6 +489,12 @@ enum class MipFilter : std::uint32_t {  // SQ_TEX_MIP_FILTER
     linear = 2,
 };
 
+enum class VolumeFilter : std::uint32_t {  // SQ_TEX_Z_FILTER
+    none = 0,
+    point = 1,
+    linear = 2,
+};
+
 enum class CompareFunction : std::uint32_t {  // SQ_TEX_DEPTH_COMPARE; the same values as VkCompareOp
     never = 0,
     less = 1,
@@ -479,6 +541,7 @@ struct Sampler {
     // layer keeps it in the S# words, which are the sampler's key: see kIntegerBorderPtr.
     bool integer_border = false;
     bool compare_never = false;  // D3D12 comparison filter with DEPTH_COMPARE_FUNC = NEVER
+    VolumeFilter volume_filter = VolumeFilter::none;
     bool operator==(const Sampler&) const = default;
 };
 
@@ -497,7 +560,7 @@ inline constexpr std::uint32_t kCompareNever = 1u << 12;
 //          DEPTH_COMPARE_FUNC [14:12], FORCE_UNNORMALIZED [15], FILTER_MODE [30:29]
 //   WORD1  MIN_LOD [11:0], MAX_LOD [23:12]                       (4.8 fixed, clamped to 0..15)
 //   WORD2  LOD_BIAS [13:0] (signed 5.8 fixed, clamped to -32..31), XY_MAG_FILTER [21:20], XY_MIN_FILTER [23:22],
-//          MIP_FILTER [27:26]
+//          Z_FILTER [25:24], MIP_FILTER [27:26]
 //   WORD3  BORDER_COLOR_PTR [11:0], BORDER_COLOR_TYPE [31:30]
 // Mesa also sets tuning fields from the anisotropy (ANISO_THRESHOLD, ANISO_BIAS, PERF_MIP, ANISO_OVERRIDE) and
 // TRUNC_COORD for point filters. They are not written here, and decode() ignores them.
@@ -514,7 +577,7 @@ inline SamplerWords encode(const Sampler& sampler) {
                field(detail::unsigned_fixed(sampler.max_lod, 0, 15), 12, 12);
     words[2] = field(detail::signed_fixed(sampler.lod_bias, -32, 31), 0, 14) |
                field(std::uint32_t(sampler.mag_filter), 20, 2) | field(std::uint32_t(sampler.min_filter), 22, 2) |
-               field(std::uint32_t(sampler.mip_filter), 26, 2);
+               field(std::uint32_t(sampler.volume_filter), 24, 2) | field(std::uint32_t(sampler.mip_filter), 26, 2);
     const bool marked = sampler.integer_border && sampler.border_color != BorderColor::table;
     words[3] = field(marked ? kIntegerBorderPtr : sampler.border_color_index, 0, 12) |
                field(std::uint32_t(sampler.border_color), 30, 2);
@@ -543,10 +606,12 @@ inline Sampler decode(const SamplerWords& words) {
     sampler.lod_bias = float(std::int32_t(bias ^ 0x2000u) - 0x2000) / 256.0f;  // sign-extend 14 bits
     sampler.mag_filter = Filter(get(words[2], 20, 2));
     sampler.min_filter = Filter(get(words[2], 22, 2));
+    sampler.volume_filter = VolumeFilter(get(words[2], 24, 2));
     sampler.mip_filter = MipFilter(get(words[2], 26, 2));
     sampler.border_color_index = get(words[3], 0, 12);
     sampler.border_color = BorderColor(get(words[3], 30, 2));
-    if (sampler.border_color != BorderColor::table && sampler.border_color_index == kIntegerBorderPtr) {
+    if (!deriv_adjust && sampler.border_color != BorderColor::table &&
+        sampler.border_color_index == kIntegerBorderPtr) {
         sampler.integer_border = true;
         sampler.border_color_index = 0;
     }
@@ -579,6 +644,7 @@ inline constexpr VkSamplerReductionMode vulkan_reduction_mode(FilterMode mode) {
 //   the S# only indexes (VK_EXT_custom_border_color);
 // - filter_mode != blend: chain a VkSamplerReductionModeCreateInfo with vulkan_reduction_mode();
 // - mirror-once modes need samplerMirrorClampToEdge, anisotropy needs samplerAnisotropy.
+// Vulkan applies minFilter and magFilter to all three spatial axes; the S# can specify a separate Z filter.
 // MIP_FILTER_NONE samples the base level only, which Vulkan expresses as nearest mip filtering with the LOD held
 // in [0, 0.25] (the Vulkan specification's note on samplers without mipmapping). An unnormalised sampler gets
 // what Vulkan requires of one: no mips, no anisotropy, no comparison.
@@ -603,13 +669,20 @@ inline VkSamplerCreateInfo vulkan_sampler(const Sampler& sampler, float max_lod_
     info.addressModeU = vulkan_address_mode(sampler.address_u);
     info.addressModeV = vulkan_address_mode(sampler.address_v);
     info.addressModeW = vulkan_address_mode(sampler.address_w);
-    info.mipLodBias = std::clamp(sampler.lod_bias, -max_lod_bias, max_lod_bias);
+    // VUID-VkSamplerCreateInfo-mipLodBias-01069: |mipLodBias| <= maxSamplerLodBias; keep non-finite inputs and
+    // non-positive limits finite without tripping std::clamp's precondition.
+    const float lod_bias_limit = max_lod_bias > 0.0f ? max_lod_bias : 0.0f;
+    const float lod_bias = std::isnan(sampler.lod_bias) ? 0.0f : sampler.lod_bias;
+    info.mipLodBias = lod_bias_limit == 0.0f ? 0.0f : detail::clamped(lod_bias, -lod_bias_limit, lod_bias_limit);
     info.anisotropyEnable = sampler.max_anisotropy > 1 ? VK_TRUE : VK_FALSE;
     info.maxAnisotropy = float(std::max(sampler.max_anisotropy, 1u));
     info.compareEnable = (sampler.compare_never || sampler.compare != CompareFunction::never) ? VK_TRUE : VK_FALSE;
     info.compareOp = VkCompareOp(sampler.compare);
-    info.minLod = sampler.min_lod;
-    info.maxLod = sampler.max_lod;
+    // VUID-VkSamplerCreateInfo-maxLod-01973: maxLod must be >= minLod. An S# (or D3D12_SAMPLER_DESC) can carry
+    // MIN_LOD > MAX_LOD (or NaN); raise maxLod to minLod so vkCreateSampler never sees an inverted or NaN range.
+    info.minLod = std::isnan(sampler.min_lod) ? 0.0f : sampler.min_lod;
+    info.maxLod = std::isnan(sampler.max_lod) ? info.minLod : sampler.max_lod;
+    if (info.maxLod < info.minLod) info.maxLod = info.minLod;
     if (sampler.mip_filter == MipFilter::none) {
         info.minLod = 0.0f;
         info.maxLod = 0.25f;

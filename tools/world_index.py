@@ -39,6 +39,9 @@ import tempfile
 import zlib
 from contextlib import contextmanager
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from file_mode import published_mode
+
 # -I keeps the script directory off sys.path, so add it explicitly before importing the sibling module.
 _TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _TOOLS_DIR not in sys.path:
@@ -145,6 +148,12 @@ def _f32(b, o):
     return struct.unpack_from("<f", b, o)[0] if 0 <= o and o + 4 <= len(b) else 0.0
 
 
+def split_pointer(ref):
+    """(1-based block number, byte offset) of a pointer into the resource's own blocks: the low 20 bits are the
+    block number (0 = null), the bits above the byte offset in that block (docs/psin.md, docs/world.md)."""
+    return ref & 0xFFFFF, ref >> 20
+
+
 def _ptr(value, size):
     """Resolve a 0x5xxxxxxx pointer, the only segment a single carved system stream contains."""
     if value >> 28 != 5:
@@ -224,7 +233,7 @@ def _placement_tables(b, blocks, map_schema, entity_schema):
         if member is None:
             return ()
         ref, count, capacity = struct.unpack_from("<QHH", b, at + member[0])
-        number, offset = ref & 0xFFFFF, ref >> 20
+        number, offset = split_pointer(ref)
         if not count or count > capacity or not 1 <= number <= len(blocks):
             return ()
         kind, length, base = blocks[number - 1]
@@ -788,15 +797,22 @@ def _staged_entity_report(path):
     try:
         with open(staged, "w", encoding="utf-8", newline="\n") as handle:
             yield EntityRows(handle)
-        if mode is not None:
-            os.chmod(staged, mode & 0o777)
+        try:
+            os.chmod(staged, published_mode(destination))
+        except OSError:
+            pass
         os.replace(staged, destination)
     finally:
         if os.path.exists(staged):
-            if os.name == "nt":
-                os.chmod(staged, stat.S_IWRITE)
+            try:
+                os.chmod(staged, 0o600)
+            except OSError:
+                pass
             os.unlink(staged)
-        os.rmdir(directory)
+        try:
+            os.rmdir(directory)
+        except OSError:
+            pass
 
 
 def main(argv=None):
