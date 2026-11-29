@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T22:47:09Z",
+  "generated_at": "2026-11-29T22:49:49Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 388,
-    "needing_tests": 174,
+    "needing_tests": 173,
     "ready_to_merge": 11,
-    "llm_cached": 172,
-    "llm_calls_this_run": 0
+    "llm_cached": 173,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -650,35 +650,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2694,
-      "title": "VFS: route MAXIMUM_ALLOWED opens through the overlay",
-      "url": "https://github.com/xcl-dev/xcl/pull/2694",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "c4d013199b705fcc6dcff070e2dd687834af0ada",
-      "updated_at": "2026-11-28T14:12:25Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the xcl VFS unit tests. Confirm a MAXIMUM_ALLOWED open of an existing game file resolves to the overlay path and that the original file bytes are unchanged afterward.",
-      "red_flags": [
-        "The new test reads the overlay copy without asserting it was created by open_decision; verify the copy is materialized on open, not assumed ",
-        "MAXIMUM_ALLOWED requests all rights, so read-only opens that request it will now trigger copy-on-write, which may add overlay churn and disk"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2533,
       "title": "D3D12.X: the per-draw mirror sync writes only mirror pages whose bytes differ",
       "url": "https://github.com/xcl-dev/xcl/pull/2533",
@@ -1141,36 +1112,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1287,
-      "title": "XAudio2: an XMA voice keeps the decoder's channels beyond 8",
-      "url": "https://github.com/xcl-dev/xcl/pull/1287",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "fe5b1f3b81b1ef64242c7ad1a8ef5f075b68d74a",
-      "updated_at": "2026-11-28T14:12:27Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the pcm16 and XMA voice unit tests; confirm a 10-channel XMA2 voice reports 10 PCM16 channels and an undecodable buffer submits. Check that the voice test actually runs on a device.",
-      "red_flags": [
-        "The XMA voice test returns early with a skip message when no audio device exists, so it can pass without exercising anything.",
-        "The clamp change to 64 applies to every caller of pcm16_for_rate, not only the XMA branch; other channel-count paths may be affected.",
-        "The 64-channel limit and Windows acceptance behavior come from one machine's observation and are asserted in code comments as fact."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1192,
       "title": "XGameSave: GetContainerInfo of a container with no saved data succeeds",
       "url": "https://github.com/xcl-dev/xcl/pull/1192",
@@ -1481,7 +1422,7 @@
       "author": "Prime1997",
       "base": "main",
       "head_sha": "ff37edccb1dabb9e39985b51ecf33a5e352c699a",
-      "updated_at": "2026-11-28T21:12:50Z",
+      "updated_at": "2026-11-29T22:46:12Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1534,6 +1475,38 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3467,
+      "title": "Shaders: keep cache activation failures off the null renderer",
+      "url": "https://github.com/xcl-dev/xcl/pull/3467",
+      "author": "bmjask",
+      "base": "main",
+      "head_sha": "a26adcd7fbf91fa969cb2d81812709c2ff0d126e",
+      "updated_at": "2026-11-29T22:42:28Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that a rejected prepared pipeline library keeps the real renderer active with runtime PSO creation on normal launch, and that XCL_PREPARE_CACHE_ONLY=1 exits with 0x7C1_0003 before guest entry.",
+      "red_flags": [
+        "Strict-mode wiring (env var read in activate, startup_error, host.rs early return) is not covered by tests; only the activation_failure help",
+        "Corrupt-library test asserts on the substring \"graphics activation failed\", which couples it to error text.",
+        "Migration receipt write happens inside open_ready before activation is confirmed; a later failure in the same path could leave state inconsi"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
