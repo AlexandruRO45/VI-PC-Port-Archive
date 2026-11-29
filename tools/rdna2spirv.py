@@ -553,6 +553,9 @@ class Gen:
         self.ms_alloc = False      # MS: s_sendmsg GS_ALLOC_REQ seen
         self.pos_map = {}          # VS/MS: pos index (1..3) -> {comp: ("clip"|"cull", idx)} from OSG1
         self.mrt_targets = []      # PS: the declared SV_Target indices in order (OSG1); export k goes to the k-th
+        self.mrt_types = {}        # PS: render target index -> OSG1 component type (1=UINT, 2=SINT) for integer targets
+        self.mrt_masks = {}        # PS: render target index -> OSG1 declared component mask (0x1..0xF)
+        self.output_ctypes = {}    # PS: output variable name -> OSG1 component type (1=UINT, 2=SINT)
         self.pos_misc = set()      # VS: misc system values in pos1 (4=Layer, 5=ViewportIndex) from OSG1
         self.clip_count = 0        # ClipDistance array length (1..8)
         self.cull_count = 0        # CullDistance array length (1..8)
@@ -9670,11 +9673,14 @@ class Gen:
         elif op.startswith("ds_"):
             self.lds_op(op, a, mods)
         elif op == "s_barrier":
-            # Workgroup execution barrier; AMD orders LDS through s_waitcnt before it, so include workgroup memory.
+            # Workgroup execution barrier; AMD orders LDS, buffer and image memory across the barrier via s_waitcnt
+            # before it, so include UniformMemory | WorkgroupMemory | ImageMemory (0x948; plus MakeAvailable|MakeVisible
+            # = 0x6948 under VulkanMemoryModel, upgraded in assemble() too if a later glc/dlc op enables VMM).
             if self.stage not in ("cs", "ms"):
                 raise Unsupported("s_barrier outside compute")
+            bar_sem = 0x6948 if self.uses_vmm else 0x948
             if self.emulate_inline:
-                self.emit(f"OpControlBarrier {self.cu(2)} {self.cu(2)} {self.cu(0x948)}")
+                self.emit(f"OpControlBarrier {self.cu(2)} {self.cu(2)} {self.cu(bar_sem)}")
                 self.x_dirty = set()
                 return
             if self.emulate or self.bar_rounds:
@@ -9682,7 +9688,7 @@ class Gen:
                 self.emit("OpStore %x_bar %true")
                 self.x_split()
                 return
-            self.emit(f"OpControlBarrier {self.cu(2)} {self.cu(2)} {self.cu(0x108)}")
+            self.emit(f"OpControlBarrier {self.cu(2)} {self.cu(2)} {self.cu(bar_sem)}")
         elif op == "v_readlane_b32":
             # sD = vS[lane]: a subgroup shuffle from that lane (the result is uniform).
             if self.cur_uniform_readlane:
@@ -17105,9 +17111,8 @@ class Gen:
             self.emit(f"{sel} = OpSelect %float {self.active_b()} {self.src_f(x)} {old}")
             self.emit(f"OpStore %out_depth {sel}")
             return
-        comps = self.export_comps(a, ins)
-        v = self.tmp()
         name = {"pos0": "%out_pos"}.get(tgt)
+        ctype = 3
         if name is None:
             if tgt.startswith("param") and self.stage == "vs":
                 name = f"%out_param{int(tgt[5:])}"
@@ -17120,23 +17125,45 @@ class Gen:
                 rt = self.mrt_targets[k] if self.mrt_targets else k
                 name = f"%out_mrt{rt}"
                 tgt = f"mrt{rt}"
+                ctype = self.mrt_types.get(rt, 3)
             elif tgt.startswith("pos"):
                 return  # pos1+ (clip/cull/point size): ignored in v0
             else:
                 raise Unsupported(f"export {tgt}")
+        if ctype in (1, 2):
+            if "compr" in ins["mods"]:
+                raise Unsupported("compressed integer color export")
+            comps = []
+            for x in a[1:5]:
+                if x["k"] == "special" and x["t"] == "off":
+                    comps.append(None)
+                elif ctype == 1:
+                    comps.append(self.src_u(x))
+                else:
+                    comps.append(self.as_int(self.src_u(x)))
+            while len(comps) < 4:
+                comps.append(None)
+            comps = comps[:4]
+            vt, st = ("%v4uint_out", "%uint") if ctype == 1 else ("%v4int_out", "%int")
+            self.output_ctypes[name] = ctype
+        else:
+            comps = self.export_comps(a, ins)
+            vt, st = "%v4float", "%float"
+        v = self.tmp()
         self.outputs[name] = tgt
         # Exports from inactive lanes don't happen: keep the previous output value.
         old, sel = self.tmp(), self.tmp()
-        self.emit(f"{old} = OpLoad %v4float {name}")
+        self.emit(f"{old} = OpLoad {vt} {name}")
         if self.stage == "ps" and tgt.startswith("mrt") and None in comps:
             # EN gates each component (each RG/BA pair when compressed). Keep the previous export in off slots.
             self.partial_color_outputs.add(name)
             for i, comp in enumerate(comps):
                 if comp is None:
                     comps[i] = self.tmp()
-                    self.emit(f"{comps[i]} = OpCompositeExtract %float {old} {i}")
-        self.emit(f"{v} = OpCompositeConstruct %v4float {' '.join(comp or '%f0' for comp in comps)}")
-        self.emit(f"{sel} = OpSelect %v4float {self.active_b()} {v} {old}")
+                    self.emit(f"{comps[i]} = OpCompositeExtract {st} {old} {i}")
+        z0 = (self.cu(0) if ctype == 1 else self.as_int(self.cu(0)) if ctype == 2 else "%f0") if None in comps else None
+        self.emit(f"{v} = OpCompositeConstruct {vt} {' '.join(comp or z0 for comp in comps)}")
+        self.emit(f"{sel} = OpSelect {vt} {self.active_b()} {v} {old}")
         self.emit(f"OpStore {name} {sel}")
         if F16_HALVES and tgt.startswith("param") and self.stage == "vs":
             n = int(tgt[5:])
@@ -17468,7 +17495,8 @@ def assemble(gen):
                 gen.cu(v)
     if gen.bar_rounds:
         sx, sy, _ = gen.cs["size"]
-        for v in (0, 1, 2, 3, 0x108, sx, sx * sy):
+        bar_sem = 0x6948 if gen.uses_vmm else 0x948
+        for v in (0, 1, 2, 3, bar_sem, sx, sx * sy):
             gen.cu(v)
     model = "Vertex" if vs else "GLCompute" if cs or msc else "MeshEXT" if ms else "Geometry" if gsx else "Fragment"
     ms_blk = ms and not msc and (gen.uses_clip or gen.uses_cull)
@@ -17898,10 +17926,19 @@ def assemble(gen):
         types.append("%v4uint_bal = OpTypeVector %uint 4")       # dedupe_types merges it with any other uvec4
     if gen.uses_bvh and not any(t.startswith("%v3float = ") for t in types):
         types.append("%v3float = OpTypeVector %float 3")
-    if gen.partial_color_outputs:
+    has_uint_out = any(gen.output_ctypes.get(n) == 1 for n in gen.outputs)
+    has_sint_out = any(gen.output_ctypes.get(n) == 2 for n in gen.outputs)
+    has_float_partial = any(gen.output_ctypes.get(n, 3) == 3 for n in gen.partial_color_outputs)
+    has_uint_partial = any(gen.output_ctypes.get(n) == 1 for n in gen.partial_color_outputs)
+    has_sint_partial = any(gen.output_ctypes.get(n) == 2 for n in gen.partial_color_outputs)
+    if has_float_partial:
         types.append("%initial_mrt = OpConstantNull %v4float")
-    gvars = [f"{n} = OpVariable %_ptr_Output_v4 Output" + (" %initial_mrt" if n in gen.partial_color_outputs else "")
-             for n in gen.outputs]
+    def _out_var(n):
+        ct = gen.output_ctypes.get(n, 3)
+        ptr = {1: "%_ptr_Output_v4u", 2: "%_ptr_Output_v4i"}.get(ct, "%_ptr_Output_v4")
+        init = {1: " %initial_mrt_u", 2: " %initial_mrt_i"}.get(ct, " %initial_mrt") if n in gen.partial_color_outputs else ""
+        return f"{n} = OpVariable {ptr} Output{init}"
+    gvars = [_out_var(n) for n in gen.outputs]
     # Push constants: s0..s31 user data, then the tail: the 64-bit host address of the Xbox GPU VA window (heap
     # base), the code base and, with --mesh-compute, the output address. --pc-tail-ubo moves the tail to %pc_tail.
     tail = ["%uint"] * (6 if msc else 4)
@@ -18108,6 +18145,14 @@ def assemble(gen):
                   "%_ptr_Input_v4u = OpTypePointer Input %v4uint_in", "%_ptr_Input_v4i = OpTypePointer Input %v4int_in"]
         for reg, ctype in gen.vertex_inputs:
             dec.append(f"OpDecorate %vin{reg} Location {reg}")
+    if has_uint_out:
+        types += ["%v4uint_out = OpTypeVector %uint 4", "%_ptr_Output_v4u = OpTypePointer Output %v4uint_out"]
+        if has_uint_partial:
+            types.append("%initial_mrt_u = OpConstantNull %v4uint_out")
+    if has_sint_out:
+        types += ["%v4int_out = OpTypeVector %int 4", "%_ptr_Output_v4i = OpTypePointer Output %v4int_out"]
+        if has_sint_partial:
+            types.append("%initial_mrt_i = OpConstantNull %v4int_out")
     if gen.writes_depth:
         types += ["%_ptr_Output_float = OpTypePointer Output %float"]
         dec += ["OpDecorate %out_depth BuiltIn FragDepth"]
@@ -18629,6 +18674,14 @@ def assemble(gen):
             return line
         out = [_vmm_texel(l) for l in out]
         gen.body = [_vmm_texel(l) for l in gen.body]
+    if gen.uses_vmm and 0x948 in gen.consts and 2 in gen.consts:
+        # Under VulkanMemoryModel, OpControlBarrier needs MakeAvailable|MakeVisible (0x6000) to order
+        # UniformMemory/ImageMemory writes across invocations in the workgroup.
+        old_bar = f"OpControlBarrier {gen.consts[2]} {gen.consts[2]} {gen.consts[0x948]}"
+        if any(old_bar in l for l in out) or any(old_bar in l for l in gen.body):
+            new_bar = f"OpControlBarrier {gen.consts[2]} {gen.consts[2]} {gen.cu(0x6948)}"
+            out = [l.replace(old_bar, new_bar) for l in out]
+            gen.body = [l.replace(old_bar, new_bar) for l in gen.body]
     insert_late_constants(gen, out, written)
     text = "\n".join("         " + l if not l.startswith("%") or " = " not in l else l for l in out) + \
         "\n" + "\n".join(gen.body) + "\n" + tail
@@ -19049,6 +19102,110 @@ def fold_far_branches(insns):
                 continue
         out.append(insns[i])
         i += 1
+    return out
+
+
+def unpatch_int_mrt_exports(insns, mrt_targets, mrt_types, mrt_masks):
+    """Unpatch Xbox's default FP16 `v_cvt_pkrtz_f16_f32` + `exp mrtK ... compr` epilogue for integer SV_Targets.
+
+    Xbox pixel shaders ship with a 6-dword patchable export slot per MRT carrying the FP16_ABGR default
+    (`v_cvt_pkrtz_f16_f32` + `exp mrtK ... compr`); at PSO creation the Xbox driver overwrites integer RTV
+    slots with FSSM template #9 (`SPI_SHADER_32_ABGR`: 4x `s_nop` + uncompressed `exp mrtK vX, vY, vZ, vW`
+    masked by OSG1's component mask). Translating the unpatched FP16 sequence on a UINT/SINT target corrupts
+    bit-packed 32-bit integer values via FP16 RTZ conversion and unpacks them as floats.
+
+    Runs pre-CFG (after `fold_far_branches`) and replaces bypassed `pkrtz` ops in-place with `s_nop 0` keeping
+    their `pc`/`enc` so branch targets and CFG leaders stay intact. Raises Unsupported if a compressed integer
+    color export does not match the patchable `pkrtz` epilogue."""
+    def _is_off(x):
+        return x["k"] == "special" and x["t"] == "off"
+
+    def _is_vgpr(x):
+        return x["k"] == "vgpr" and x.get("n", 1) == 1
+
+    def _pkrtz_match(ins, dst_reg):
+        if (ins["op"] not in ("v_cvt_pkrtz_f16_f32", "v_cvt_pkrtz_f16_f32_e32", "v_cvt_pkrtz_f16_f32_e64")
+                or ins.get("mods")):
+            return None
+        a = ins["args"]
+        if len(a) != 3 or not _is_vgpr(a[0]) or a[0]["r"] != dst_reg:
+            return None
+        if any(s.get("abs") or s.get("neg") or s.get("sext") or "sdwa_sel" in s for s in a[1:3]):
+            return None
+        return a[1], a[2]
+
+    off_arg = {"k": "special", "t": "off"}
+    out = list(insns)
+    branch_targets = set()
+    for br in out:
+        if base_op(br["op"]) not in BRANCHES:
+            continue
+        if "target" in br:
+            branch_targets.add(br["target"])
+        elif "pc" in br and br.get("enc"):
+            imm = next((x for x in br["args"] if x["k"] == "imm"), None)
+            if imm is not None:
+                v = imm["v"] & 0xFFFF
+                off = v - 0x10000 if v & 0x8000 else v
+                branch_targets.add(br["pc"] + len(br["enc"]) // 2 + 4 * off)
+    for idx, ins in enumerate(out):
+        if ins["op"] != "exp" or "compr" not in ins.get("mods", ()):
+            continue
+        a = ins["args"]
+        tgt = a[0]["t"] if a and a[0]["k"] in ("target", "special") else None
+        if not (tgt and tgt.startswith("mrt") and tgt != "mrtz"):
+            continue
+        k = int(tgt[3:])
+        if mrt_targets and k >= len(mrt_targets):
+            continue
+        rt = mrt_targets[k] if mrt_targets else k
+        if rt not in mrt_types:
+            continue
+        srcs = a[1:5]
+        if len(srcs) < 4:
+            raise Unsupported("compressed integer color export")
+        r0, r1 = srcs[0], srcs[2]
+        if not _is_vgpr(r0):
+            raise Unsupported("compressed integer color export")
+        if not _is_off(r1):
+            if not _is_vgpr(r1) or r0["r"] == r1["r"] or idx < 2:
+                raise Unsupported("compressed integer color export")
+            m0 = _pkrtz_match(out[idx - 2], r0["r"])
+            m1 = _pkrtz_match(out[idx - 1], r1["r"])
+            if m0 is None or m1 is None:
+                raise Unsupported("compressed integer color export")
+            if any(_is_vgpr(s) and s["r"] == r0["r"] for s in m1):
+                raise Unsupported("compressed integer color export")
+            raw = [m0[0], m0[1], m1[0], m1[1]]
+            nop_idxs = (idx - 2, idx - 1)
+        else:
+            m0 = _pkrtz_match(out[idx - 1], r0["r"]) if idx >= 1 else None
+            if m0 is not None:
+                nop_idxs = (idx - 1,)
+            elif idx >= 2 and base_op(out[idx - 1]["op"]) == "s_nop":
+                m0 = _pkrtz_match(out[idx - 2], r0["r"])
+                if m0 is None:
+                    raise Unsupported("compressed integer color export")
+                nop_idxs = (idx - 2,)
+            else:
+                raise Unsupported("compressed integer color export")
+            raw = [m0[0], m0[1], off_arg, off_arg]
+        if any(out[j].get("pc") in branch_targets for j in range(min(nop_idxs) + 1, idx + 1) if "pc" in out[j]):
+            raise Unsupported("compressed integer color export")
+        mask = mrt_masks.get(rt, 0xF)
+        raw = [raw[c] if (mask >> c) & 1 else off_arg for c in range(4)]
+        for ni in nop_idxs:
+            old = out[ni]
+            nop = {"op": "s_nop", "args": [{"k": "imm", "v": 0}], "mods": []}
+            if "pc" in old:
+                nop["pc"] = old["pc"]
+            if "enc" in old:
+                nop["enc"] = old["enc"]
+            out[ni] = nop
+        new_exp = dict(ins)
+        new_exp["mods"] = [m for m in ins["mods"] if m != "compr"]
+        new_exp["args"] = [a[0]] + raw
+        out[idx] = new_exp
     return out
 
 
@@ -20181,7 +20338,7 @@ def output_signature(path, name):
 
 
 def output_signature_full(path, name):
-    """OSG1 elements as (register, semantic_index, system_value, mask, rw_mask)."""
+    """OSG1 elements as (register, semantic_index, system_value, mask, rw_mask, component_type)."""
     dxbc = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(path))), name + ".dxbc")
     if not os.path.isfile(dxbc):
         return []
@@ -20195,8 +20352,8 @@ def output_signature_full(path, name):
             out = []
             for i in range(cnt):
                 e = p[eo + 32 * i:eo + 32 * i + 32]
-                _, _, sem_idx, sysv, _, reg = struct.unpack_from("<6I", e, 0)
-                out.append((reg, sem_idx, sysv, e[24], e[25]))
+                _, _, sem_idx, sysv, ctype, reg = struct.unpack_from("<6I", e, 0)
+                out.append((reg, sem_idx, sysv, e[24], e[25], ctype))
             return out
     return []
 
@@ -20215,10 +20372,10 @@ def pos_export_layout(osg1, insns):
     4=SV_RenderTargetArrayIndex, 5=SV_ViewportArrayIndex, 23=SV_ShadingRate).
     When OSG1 is absent (or declares no clip/cull/misc outputs), pos1..pos3 exports are ignored.
     """
-    misc_svs = {sv for _, _, sv, _, _ in osg1 if sv in (4, 5, 23)}
+    misc_svs = {sv for _, _, sv, _, _, *_ in osg1 if sv in (4, 5, 23)}
     has_misc = bool(misc_svs)
-    clip_elems = sorted((sem, reg, mask) for reg, sem, sv, mask, _ in osg1 if sv == 2)
-    cull_elems = sorted((sem, reg, mask) for reg, sem, sv, mask, _ in osg1 if sv == 3)
+    clip_elems = sorted((sem, reg, mask) for reg, sem, sv, mask, _, *_ in osg1 if sv == 2)
+    cull_elems = sorted((sem, reg, mask) for reg, sem, sv, mask, _, *_ in osg1 if sv == 3)
     slots = []
     clip_n = 0
     for _, _, mask in clip_elems:
@@ -21691,7 +21848,13 @@ def _translate(path):
                 g.inputs.setdefault(f"%in_attr{n}", n)
     if stage == "ps":
         # D3D_NAME_TARGET (64); OSG1 keeps SV_Target n in register n, so the semantic index is the render target.
-        g.mrt_targets = sorted({sem for _, sem, sysv, _, _ in output_signature_full(path, info["name"]) if sysv == 64})
+        osg1 = output_signature_full(path, info["name"])
+        g.mrt_targets = sorted({sem for _, sem, sysv, _, _, _ in osg1 if sysv == 64})
+        for _, sem, sysv, mask, _, ctype in osg1:
+            if sysv == 64:
+                g.mrt_masks[sem] = mask & 0xF
+                if ctype in (1, 2):
+                    g.mrt_types[sem] = ctype
     if stage in ("vs", "ms"):
         g.pos_map, g.pos_misc, g.clip_count, g.cull_count = pos_export_layout(
             output_signature_full(path, info["name"]), insns)
@@ -21733,6 +21896,8 @@ def _translate(path):
                 g.cu(k)
                 g.cu(64 * k)
     insns = fold_far_branches(insns)
+    if stage == "ps" and g.mrt_types:
+        insns = unpatch_int_mrt_exports(insns, g.mrt_targets, g.mrt_types, g.mrt_masks)
     branchy = any(base_op(i["op"]) in BRANCHES for i in insns)
     if stage == "ps":
         g.v_interp_copy = interp_copy_sources(insns)   # before v_interp runs: I/J guards (SHADER-177)
@@ -22487,6 +22652,7 @@ def bar_scheduler(gen):
     c = lambda v: gen.consts[v & 0xFFFFFFFF]                                          # noqa: E731
     sx, sy, _ = gen.cs["size"]
     in_lds = gen.bar_counts_in_lds()
+    bar_sem = 0x6948 if gen.uses_vmm else 0x948
     return ["%pc = OpVariable %_ptr_Function_uint Function %c0",
             "%done = OpVariable %_ptr_Function_bool Function %false",
             "%xb_lid = OpLoad %v3uint %local_id", "%xb_lx = OpCompositeExtract %uint %xb_lid 0",
@@ -22498,7 +22664,7 @@ def bar_scheduler(gen):
             "OpSelectionMerge %xb_z_end None", "OpBranchConditional %xb_first %xb_z %xb_z_end", "%xb_z = OpLabel",
             f"%xb_zp = OpAccessChain %_ptr_WG_uint_x %x_buf {c(0)}", f"OpStore %xb_zp {c(0)}",
             "OpBranch %xb_z_end", "%xb_z_end = OpLabel",
-            f"OpControlBarrier {c(2)} {c(2)} {c(0x108)}"]) + [
+            f"OpControlBarrier {c(2)} {c(2)} {c(bar_sem)}"]) + [
             "OpBranch %loop_head", "%loop_head = OpLabel", "OpLoopMerge %loop_exit %loop_cont None",
             "OpBranch %xb_round", "%xb_round = OpLabel", "%xb_itv = OpLoad %uint %x_it"] + ([] if in_lds else [
             f"%xb_s = OpUMod %uint %xb_itv {c(3)}",
@@ -22525,7 +22691,8 @@ def bar_scheduler_tail(gen):
     invocation 0 puts the saved word back; barrier E, before the next round's code. The shader sees its LDS
     unchanged, and B to E only add workgroup barriers at a point where the whole workgroup already waits."""
     c = lambda v: gen.consts[v & 0xFFFFFFFF]                                          # noqa: E731
-    bar = f"OpControlBarrier {c(2)} {c(2)} {c(0x108)}"
+    bar_sem = 0x6948 if gen.uses_vmm else 0x948
+    bar = f"OpControlBarrier {c(2)} {c(2)} {c(bar_sem)}"
     head = ["%sw_default = OpLabel", "OpStore %done %true", "OpBranch %sw_merge",
             "%sw_merge = OpLabel", "OpBranch %xb_in_cont", "%xb_in_cont = OpLabel",
             "%xb_d1 = OpLoad %bool %done", "%xb_b1 = OpLoad %bool %x_bar",
@@ -22565,9 +22732,9 @@ def bar_scheduler_tail(gen):
             "OpBranch %xb_c_end", "%xb_c_end = OpLabel",
             "OpBranch %xb_ran", "%xb_ran = OpLabel",
             "OpBranch %loop_cont", "%loop_cont = OpLabel",
-            # s_barrier's own barrier (workgroup, acquire-release, workgroup memory), now in uniform control flow;
-            # it also orders the count, read below.
-            f"OpControlBarrier {c(2)} {c(2)} {c(0x108)}",
+            # s_barrier's own barrier (workgroup, acquire-release, uniform/workgroup/image memory), now in uniform
+            # control flow; it also orders the count, read below.
+            bar,
             "%xb_lp = OpAccessChain %_ptr_WG_uint_x %x_buf %xb_s", "%xb_left = OpLoad %uint %xb_lp",
             "OpStore %x_bar %false",
             f"%xb_it1 = OpIAdd %uint %xb_itv {c(1)}", "OpStore %x_it %xb_it1",
