@@ -17,7 +17,12 @@ const S_ENDPGM: u32 = 0xBF81_0000;
 
 /// SOP1 `s_mov_b32 sdst, src0`.
 const fn s_mov_b32(sdst: u8, src0: u8) -> u32 {
-    0xBE80_0000 | (sdst as u32) << 16 | 0x03 << 8 | src0 as u32
+    sop1(0x03, sdst, src0)
+}
+
+/// SOP1 `op sdst, src0`.
+const fn sop1(op: u8, sdst: u8, src0: u8) -> u32 {
+    0xBE80_0000 | (sdst as u32) << 16 | (op as u32) << 8 | src0 as u32
 }
 
 /// SOP2 `op sdst, src0, src1`.
@@ -489,6 +494,167 @@ fn v_permlane16_and_x16_read_the_lanes_their_selectors_pick() {
                 );
             });
         }
+    }
+}
+
+/// The sums of absolute differences as `cl_amd_media_ops` and
+/// `cl_amd_media_ops2` define `amd_sad`, `amd_sadhi`, `amd_sadw` and
+/// `amd_msad`, which ROCm's device libraries implement with the
+/// `__builtin_amdgcn_*` builtins that LLVM selects as v_sad_u8,
+/// v_sad_hi_u8, v_sad_u16 and v_msad_u8 with the operands in order, and as
+/// LLVM selects v_sad_u32 (from `umax - umin`): src2 plus the unsigned
+/// differences of the bytes, halves or the dwords, wrapping at 32 bits.
+/// v_sad_hi_u8 adds the differences shifted left by 16; v_msad_u8 leaves
+/// out the bytes where src1 is 0.
+fn sad_model(op: u16, a: u32, b: u32, c: u32) -> u32 {
+    let sum = |width: u32, masked: bool| {
+        let mask = u32::MAX >> (32 - width);
+        (0..32 / width)
+            .map(|i| (a >> (width * i) & mask, b >> (width * i) & mask))
+            .filter(|&(_, y)| !masked || y != 0)
+            .map(|(x, y)| x.abs_diff(y))
+            .fold(0u32, u32::wrapping_add)
+    };
+    let s = match op {
+        0x15A => sum(8, false),
+        0x15B => sum(8, false) << 16,
+        0x15C => sum(16, false),
+        0x15D => sum(32, false),
+        0x171 => sum(8, true),
+        _ => unreachable!("not a SAD opcode: {op:#x}"),
+    };
+    s.wrapping_add(c)
+}
+
+#[test]
+fn sums_of_absolute_differences_match_the_media_ops() {
+    let inputs: &[[u32; 4]] = &[
+        [0, 0, 0, 0],
+        [0xFFFF_FFFF, 0, 0, 0],
+        [0, 0xFFFF_FFFF, 7, 0],
+        [0x0102_0304, 0x0403_0201, 0x10, 0],
+        [0x80FF_7F01, 0x7F00_80FE, 0xFFFF_FFF0, 0],
+        [0x1234_5678, 0x8765_4321, 0xDEAD_BEEF, 0],
+        // Bytes 1 and 3 of src1 are 0: v_msad_u8 leaves them out.
+        [0x1122_3344, 0x0055_0066, 5, 0],
+        // Unsigned dwords: |1 - 0xffff_ffff| is 0xffff_fffe, and
+        // |0x7fff_ffff - 0x8000_0000| is 1.
+        [1, 0xFFFF_FFFF, 0x8000_0000, 0],
+        [0x7FFF_FFFF, 0x8000_0000, 0, 0],
+    ];
+    for (op, name) in [
+        (0x15A, "v_sad_u8"),
+        (0x15B, "v_sad_hi_u8"),
+        (0x15C, "v_sad_u16"),
+        (0x15D, "v_sad_u32"),
+        (0x171, "v_msad_u8"),
+    ] {
+        // op v0, v1, v2, v3
+        let shader = build_valu_cs(&vop3(op, 0, vgpr(1), vgpr(2), vgpr(3)));
+        run_cases(&shader, inputs, |backend, _, i, got| {
+            let want = sad_model(op, i[0], i[1], i[2]);
+            assert_eq!(
+                got, want,
+                "{backend}: {name}({:#x}, {:#x}, {:#x}) = {got:#x}, want {want:#x}",
+                i[0], i[1], i[2],
+            );
+        });
+    }
+}
+
+/// v_mul_hi_u32_u24 and v_mul_hi_i32_i24: the high dword of the 48-bit
+/// product whose low dword v_mul_u32_u24 and v_mul_i32_i24 give (LLVM's
+/// `mul24_64_Pat` builds a 64-bit 24-bit multiply from the two): the low 24
+/// bits of each operand, zero- or sign-extended.
+#[test]
+fn the_24_bit_multiplies_give_the_high_dword_of_the_product() {
+    let inputs: &[[u32; 4]] = &[
+        // LLVM's examples for MULHI_U24: 0, then 1.
+        [0x100, 0xFF_FFFF, 0, 0],
+        [0x1_0002, 0xFFFF, 0, 0],
+        [0xFF_FFFF, 0xFF_FFFF, 0, 0],
+        // 0x80_0000 is -2^23 signed (0xff80_0000 sign-extends it already).
+        [0xFF80_0000, 0x7F_FFFF, 0, 0],
+        [0x80_0000, 0x80_0000, 0, 0],
+        [0x12_3456, 0xFE_DCBA, 0, 0],
+        // Bits 24 and up are left out.
+        [0xDEAD_BEEF, 0xCAFE_F00D, 0, 0],
+    ];
+    for (op, signed, name) in [
+        (0x0C, false, "v_mul_hi_u32_u24"),
+        (0x0A, true, "v_mul_hi_i32_i24"),
+    ] {
+        let ext = |x: u32| {
+            if signed {
+                i64::from(((x << 8) as i32) >> 8)
+            } else {
+                i64::from(x & 0xFF_FFFF)
+            }
+        };
+        // op v0, v1, v2
+        let shader = build_valu_cs(&[vop2(op, 0, vgpr(1), 2)]);
+        run_cases(&shader, inputs, |backend, _, i, got| {
+            let want = ((ext(i[0]) * ext(i[1])) >> 32) as u32;
+            assert_eq!(
+                got, want,
+                "{backend}: {name}({:#x}, {:#x}) = {got:#x}, want {want:#x}",
+                i[0], i[1],
+            );
+        });
+    }
+}
+
+/// s_quadmask_b32 and s_quadmask_b64: bit i of the result is set when some
+/// bit of nibble i of the source is (as LLVM folds the intrinsic), and SCC
+/// is whether any is (LLVM drops the compare with 0 after it). The result
+/// and SCC go to v0 as `result + (scc << 31)`; the high dword of the b64
+/// result, 0, is added to it.
+#[test]
+fn quad_masks_set_a_bit_per_nibble_with_a_set_bit() {
+    let quad = |x: u64, nibbles: u32| {
+        (0..nibbles)
+            .filter(|&i| (x >> (4 * i)) & 0xF != 0)
+            .fold(0u64, |m, i| m | 1 << i)
+    };
+    let inputs: &[[u32; 4]] = &[
+        [0, 0, 0, 0],
+        [1, 0, 0, 0],
+        [0x8000_0000, 0, 0, 0],
+        [0x1000_0F01, 0x0000_0002, 0, 0],
+        [0xFFFF_FFFF, 0xFFFF_FFFF, 0, 0],
+        [0x0102_0408, 0x8040_2010, 0, 0],
+        [0, 0x4000_0000, 0, 0],
+    ];
+    // s_cselect_b32 s7, 0x8000_0000, 0 (SOP2 0x0a, literal); then
+    // s_add_u32 s6, s6, s7 (0x00); with b64, s_add_u32 s6, s6, s12 (the
+    // high dword); v_mov_b32 v0, s6.
+    let finish = |b64: bool| {
+        let mut w = vec![sop2(0x0A, 7, 0xFF, 0x80), 0x8000_0000, sop2(0x00, 6, 6, 7)];
+        if b64 {
+            w.push(sop2(0x00, 6, 6, 12));
+        }
+        w.push(vop1(0x001, 0, sgpr(6)));
+        w
+    };
+    // s_quadmask_b32 s6, s0
+    let mut b32 = vec![sop1(0x2C, 6, 0)];
+    b32.extend(finish(false));
+    // s_quadmask_b64 s[6:7], s[0:1]; its high dword moves to s12 before s7
+    // takes SCC's bit.
+    let mut b64 = vec![sop1(0x2D, 6, 0), s_mov_b32(12, 7)];
+    b64.extend(finish(true));
+    for (body, nibbles, name) in [(b32, 8, "s_quadmask_b32"), (b64, 16, "s_quadmask_b64")] {
+        let shader = build_valu_cs(&body);
+        run_cases(&shader, inputs, |backend, _, i, got| {
+            let high = if nibbles == 16 { i[1] } else { 0 };
+            let x = u64::from(i[0]) | u64::from(high) << 32;
+            let m = quad(x, nibbles) as u32;
+            let want = m.wrapping_add(u32::from(m != 0) << 31);
+            assert_eq!(
+                got, want,
+                "{backend}: {name}({x:#x}) = {got:#x}, want {want:#x}",
+            );
+        });
     }
 }
 
