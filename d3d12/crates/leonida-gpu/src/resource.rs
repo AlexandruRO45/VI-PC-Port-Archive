@@ -1941,7 +1941,7 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
 /// GPL-3.0; there the setting is on at 20,000, here it is off.
 #[cfg(windows)]
 pub(crate) fn targets_room_kept() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::sync::atomic::Ordering::Relaxed;
     static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     let most = *MOST.get_or_init(|| {
         std::env::var("LEONIDA_CARD_ROOM_FOR_TARGETS_MB")
@@ -1957,24 +1957,29 @@ pub(crate) fn targets_room_kept() -> u64 {
             .unwrap_or(0)
     });
     // Every host texture's bytes less those of the copies the title fills.
-    let targets = HOST_TEXTURES[1].load(Relaxed).saturating_sub(KINDS[1].load(Relaxed));
+    let targets_now = || HOST_TEXTURES[1].load(Relaxed).saturating_sub(KINDS[1].load(Relaxed));
     if settle == 0 {
-        return targets_kept(most, targets, 0, 0);
+        return targets_kept(most, targets_now(), 0, 0);
     }
-    // The targets' bytes at their last change of 64 MiB or more, and when
-    // they last grew by that much.
-    static GREW: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    // The targets' bytes at their last change of 64 MiB or more, when they
+    // last grew by that much, and whether the reserve is given up: one lock
+    // over reading, computing and storing them, so a caller delayed between
+    // its read and its store cannot put back an older record (merzleckeier,
+    // #2589: a stale store kept 0 MiB where 709 were due). The bytes and the
+    // time are read under the lock for the same reason. Only this opt-in
+    // branch takes it; the default (0) above stays lock-free.
+    static STATE: std::sync::Mutex<(u64, u64, bool)> = std::sync::Mutex::new((0, 0, false));
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let targets = targets_now();
     let now = crate::host::now_ms();
-    let (last, since) = (GREW[0].load(Relaxed), GREW[1].load(Relaxed));
-    let (last, since) = targets_seen(last, since, targets, now);
-    GREW[0].store(last, Relaxed);
-    GREW[1].store(since, Relaxed);
+    let (last, since) = targets_seen(state.0, state.1, targets, now);
     let kept = targets_kept(most, targets, now.saturating_sub(since), settle);
     // One line each time the reserve is given up or taken back, for a run to
     // show when and how much (none with the setting at 0).
-    static GIVEN_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if let Some(given_up) = targets_turn(GIVEN_UP.load(Relaxed), most, targets, kept) {
-        GIVEN_UP.store(given_up, Relaxed);
+    let turn = targets_turn(state.2, most, targets, kept);
+    *state = (last, since, turn.unwrap_or(state.2));
+    drop(state);
+    if let Some(given_up) = turn {
         tracing::info!("{}", targets_line(given_up, most, targets, now));
     }
     kept
