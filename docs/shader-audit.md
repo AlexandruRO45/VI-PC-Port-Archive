@@ -2037,3 +2037,69 @@ allocation. Those GPU-written surfaces cannot be discarded without a
 verified way to recreate their contents. The next safe focus is to trace
 the secondary 4K display state to its producer and account for the live
 GPU-written surface classes before changing their size or lifetime.
+
+### 2026-11-28: overlay isolation and secondary display-state producer
+
+The normal guarded run `rx5700-offline-20261128-235139Z` was launched
+after temporarily stopping both RTSS and `RTSSHooksLoader64`. A live
+module query confirmed the loader contained no `RTSSHooks64.dll`; RTSS
+was restored when the bounded harness ended. The game still lost the GPU
+about 60 seconds after its world marker. Its nine world FPS samples had
+a 2.0 fps median; all 1,924 bound shader paths translated, while complete
+reports counted 77,077 shader-used Budget buffer nulls and 57 valid
+missing texture views. The WFP preflight passed and the monitor observed
+zero TCP or UDP endpoints. The overlay hook is therefore not required for
+the reset, although this single scene interval does not quantify its
+performance effect.
+
+Static disassembly plus guarded CDB breakpoints identified the title
+display manager global at prepared-image RVA `+0xaad3ce0`. Its manager
+object holds the display subobject at offset `+0xc98`; the subobject's
+alternate-resolution flag, width and height are at `+0x1e8`, `+0x1ec`
+and `+0x1f0` respectively. A write watchpoint set before manager
+initialization stopped at title RVA `+0x1d70b98`: a 32-byte AVX store
+copies the block from a stack temporary into the manager subobject.
+The observed destination became flag one, 3840×2160. The stack shows
+`+0x1d71379` and `+0x5b56b40` above the copy, before the earlier
+`+0x2240fa9` initialization return. This is the first observed write
+to the actual alternate fields; the source temporary already held 4K.
+The next trace must locate where that temporary receives its dimensions
+before changing the title's resolution choice.
+
+The next guarded watch (`rx5700-offline-20261129-002006Z`) followed the
+actual caller temporary, not the callee's separate stack frame. It began
+with zero flag, width and height. Its first width change to 3840 was a
+scalar store at title RVA `+0x4064994`, after `+0x13e320` converted a
+parsed value. The call stack includes `+0x4079533`, `+0x1d706af` and
+`+0x5b56b2a`; the later `+0x1d70b98` copy only propagates this value.
+A breakpoint before the conversion (`rx5700-offline-20261129-002209Z`)
+found a numeric input node containing `0xF00` (3840). Both exposed
+`uiResolution` and `resolutionFullscreen` blocks in the live
+`settings.xml` contained 1280×720 at the time of inspection. A later
+node-link inspection (`rx5700-offline-20261129-002935Z`) found the leaf's
+case-sensitive joaat hash `0x96beeca0` (`width`) and its parent hash
+`0x138807b2` (`uiResolution`); its sibling hash `0x52fdf336` is `height`.
+The launcher log confirms it patched that title's storage path before
+execution. Thus the title has a 3840 value in an in-memory `uiResolution`
+node despite the patched file's 1280 value. Where the in-memory node is
+created or overwritten remains unproven. A separate height-decoder
+breakpoint stopped on a first-chance title access violation before the
+height write, so that write was not confirmed. A direct sibling-value
+inspection in `rx5700-offline-20261129-005103Z` did confirm that the
+same in-memory `uiResolution` node holds `height=0x870` (2160) alongside
+`width=0xF00` (3840) before either is copied into the display manager.
+It would be premature to override only the observed width without tracing
+the paired height, flag and downstream uses.
+
+A subsequent guarded debugger run `rx5700-offline-20261129-004441Z` used
+the harness's selectable `-LogFilter` to record the title's file paths
+through this exact width decode. The title mounted the persistent storage
+as `Y:` and accessed `Y:\settings\`, but did not open `settings.xml` or any
+other file under that directory before the debugger stopped at the 3840
+`uiResolution.width` input. The patched XML therefore was not the direct
+source of this first decoded 4K value. The input may be a built-in title
+default, package data, or an earlier in-memory setting; this trace does
+not distinguish those. The debugger ended before any world run, and the
+guarded preflight again verified inbound/outbound WFP blocks with zero
+observed TCP or UDP endpoints. Follow the input node's producer or its
+backing data before applying a paired resolution override.

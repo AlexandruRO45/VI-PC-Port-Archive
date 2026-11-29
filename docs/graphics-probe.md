@@ -23,6 +23,10 @@ and `348e-post` format-10 scene-color readbacks, the three small bound sky and
 depth input images, `stderr.log`, `monitor.csv`, `coverage.json`, and
 `result.txt`.
 
+For a file-path trace, add
+`-LogFilter 'victory_hle::modules::files=debug,info'`. The default is
+`info`; the filter is passed to `VICTORY_LOG` only for that guarded run.
+
 `-Capture348EOffset 1` starts looking for shader 348e on the first frame **after** the
 draw-count marker. The marker is recognized when its frame is presented, so
 that frame's earlier dispatch cannot be captured by a marker-relative probe.

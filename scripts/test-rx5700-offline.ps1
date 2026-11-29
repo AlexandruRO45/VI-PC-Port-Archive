@@ -72,7 +72,8 @@ param(
     [switch] $CheckpointLitWriters,
     [switch] $TraceLitStages,
     [switch] $TraceExit,
-    [string] $DebuggerCommands = ''
+    [string] $DebuggerCommands = '',
+    [ValidateNotNullOrEmpty()] [string] $LogFilter = 'info'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -261,7 +262,7 @@ foreach ($direction in @('Inbound', 'Outbound')) {
 
 $frames = Join-Path $outPath 'frames'
 New-Item -ItemType Directory -Force -Path $frames | Out-Null
-$env:VICTORY_LOG = 'info'
+$env:VICTORY_LOG = $LogFilter
 if ($Coverage) {
     $env:VICTORY_COVERAGE = '1'
 } else {
