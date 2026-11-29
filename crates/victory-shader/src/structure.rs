@@ -422,6 +422,11 @@ pub struct Structured {
     pub reach: Vec<Bool>,
     /// The lane's bit of each lane-mask value, by its low dword's value.
     pub masks: HashMap<Value, Bool>,
+    /// The lane's bit of the other lane-mask values the pass looked at
+    /// (constants, numbers, SCC selects, joins and scalar combinations of
+    /// them that derive from no EXEC or VALU result), by their low dword's
+    /// value. No split low dword, as in `masks`.
+    pub other: HashMap<Value, Bool>,
     /// Exact Wave64 pairs for checking masks at their uses.
     paired_masks: Map<Key, Bool>,
     /// Wave64 masks: low dword's value by the high dword's.
@@ -837,8 +842,10 @@ impl<'a> Lanes<'a> {
             }
         }
         self.masks.retain(|k, _| !split.contains(&k.0));
+        self.other.retain(|k, _| !split.contains(&k.0));
         self.active.retain(|lo| !split.contains(lo));
         Ok(Structured {
+            other: self.other.iter().map(|(&(lo, _), &m)| (lo, m)).collect(),
             masks: self.masks.iter().map(|(&(lo, _), &m)| (lo, m)).collect(),
             highs: self
                 .masks

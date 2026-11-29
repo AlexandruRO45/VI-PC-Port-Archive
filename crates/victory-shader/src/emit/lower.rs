@@ -7503,13 +7503,32 @@ impl<'a> Lower<'a> {
                     _ => None,
                 };
                 const UNTRACKED: Why = "a select on an untracked mask";
-                let cond = match mask.and_then(|m| self.x.st.masks.get(&m).copied()) {
-                    Some(m) => self.boolean(m, c)?,
+                let st = self.x.st;
+                // A mask that only SCC values decide (an SCC select such as
+                // `s_cselect_b32 vcc_lo, -1, 0`, or a join of such) or the
+                // constant 0 or -1: each lane takes its bit from its own
+                // SCC, as a uniform branch does, with no lane numbers.
+                let uniform = mask.and_then(|m| st.other.get(&m).copied()).filter(|&m| {
+                    let atoms = st.bools.support(m);
+                    atoms.iter().all(|a| matches!(a, Atom::Uniform(_)))
+                });
+                // Only 0 and -1: an inline constant sign-extends, so in
+                // wave64 too they are no lane and every lane.
+                let constant = match v.src.get(2) {
+                    Some(&Operand::Const(k)) => {
+                        crate::resource::inline(k).filter(|&x| x == 0 || x == u32::MAX)
+                    }
+                    _ => None,
+                };
+                let tracked = mask.and_then(|m| st.masks.get(&m).copied());
+                let cond = match (tracked.or(uniform), constant) {
+                    (Some(m), _) => self.boolean(m, c)?,
+                    (None, Some(x)) => self.s.m.bool(x != 0),
                     // A mask the code holds as a number (a constant bit
                     // pattern: every other lane, every other pair...):
                     // this lane's bit of it. Exact where host lanes are
                     // the console's.
-                    None if self.mask_data == MaskData::Console => {
+                    (None, None) if self.mask_data == MaskData::Console => {
                         // Each host wave taken as a wave of its own has no
                         // console lane numbers to pick the bits by.
                         if self.local {
@@ -7531,7 +7550,7 @@ impl<'a> Lower<'a> {
                         self.cross_lane(false)?;
                         self.lane_bit(c, lo, hi)
                     }
-                    None => return Err(UNTRACKED),
+                    (None, None) => return Err(UNTRACKED),
                 };
                 if v.abs != 0 || v.neg != 0 {
                     let (a, bb) = (f(self, 0)?, f(self, 1)?);

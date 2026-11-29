@@ -440,6 +440,29 @@ pub(super) fn texture_tables() -> (Vec<RootParam>, Vec<UsedResource>) {
     )
 }
 
+/// Uniform select (`s_cselect_b32`) and inline constant masks in
+/// `v_cndmask_b32`, resolved from `Structured::other` or directly as
+/// constants (upstream 67c4f53). Upstream compared s0, a hardware SGPR
+/// input in this harness, so here the program sets the SGPR it compares;
+/// and its two `v_cndmask_b32` words did not encode what their comments
+/// say, so these are the words the comments describe.
+#[test]
+fn v_cndmask_accepts_uniform_and_constant_masks() {
+    let words = [
+        0xBE81_0381u32, // s_mov_b32 s1, 1
+        0xBF06_8001,    // s_cmp_eq_u32 s1, 0
+        0x8500_80C1,    // s_cselect_b32 s0, -1, 0
+        0xD501_0001,
+        0x0001_0280, // v_cndmask_b32 v1, 0, 1, s0
+        0xD501_0002,
+        0x0306_0281, // v_cndmask_b32 v2, 1, v1, -1
+        0xD834_0000,
+        0x0000_0200, // ds_write_b32 v0, v2
+        S_ENDPGM,
+    ];
+    lowers(&words, 0x8001).unwrap();
+}
+
 #[test]
 fn a_uniform_branch_can_choose_between_immediate_samplers() {
     // A root constant selects wrap or clamp. Keep the sample live with an LDS store.

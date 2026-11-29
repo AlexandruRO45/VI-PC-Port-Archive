@@ -1961,6 +1961,51 @@ mod barycentric_tests {
         let _ = shader;
     }
 
+    /// A select by a uniform condition, as compilers write it for a
+    /// divergent value: `s_cselect_b32 vcc_lo, -1, 0` after a scalar
+    /// compare, then `v_cndmask_b32` by VCC. A pixel program has no
+    /// console lane numbers to read the mask by, but this mask is the same
+    /// in every lane; a constant -1 or 0 mask is too.
+    #[test]
+    fn a_pixel_select_by_a_uniform_or_constant_mask_translates() {
+        let [e0, e1] = exp_mrt0(0);
+        let select = |mask: &[u32]| {
+            let mut words = vec![
+                0xBE85_0381, // s_mov_b32 s5, 1
+                0xBF06_8005, // s_cmp_eq_u32 s5, 0
+                0x856A_80C1, // s_cselect_b32 vcc_lo, -1, 0
+                0x7E02_02F2, // v_mov_b32 v1, 1.0
+                0x7E04_02F4, // v_mov_b32 v2, 2.0
+            ];
+            words.extend_from_slice(mask);
+            words.extend_from_slice(&[e0, e1, 0xBF81_0000]);
+            pixel(&words, PERSP_CENTER)
+        };
+        let shaders = [
+            ("vcc", select(&[0x0200_0501])), // v_cndmask_b32 v0, v1, v2, vcc_lo
+            ("-1", select(&[0xD501_0000, 0x0306_0501])), // v_cndmask_b32 v0, v1, v2, -1
+            ("0", select(&[0xD501_0000, 0x0202_0501])), // v_cndmask_b32 v0, v1, v2, 0
+        ];
+        for (mask, shader) in shaders {
+            let shader = shader.unwrap_or_else(|e| panic!("mask {mask}: {e}"));
+            if let Ok(mut v) =
+                validator::Validator::load(validator::Validator::default_path().as_deref())
+            {
+                v.validate(&mut shader.dxil.clone()).unwrap();
+            }
+        }
+        // Masks whose lanes differ stay refused: a pixel program has no
+        // console lane numbers to pick their bits by.
+        let refused = [
+            ("1", select(&[0xD501_0000, 0x0206_0501])), // v_cndmask_b32 v0, v1, v2, 1
+            // s_mov_b32 vcc_lo, 0x55555555; v_cndmask_b32 v0, v1, v2, vcc_lo
+            ("odd", select(&[0xBEEA_03FF, 0x5555_5555, 0x0200_0501])),
+        ];
+        for (mask, shader) in refused {
+            assert!(shader.is_err(), "mask {mask}: translated");
+        }
+    }
+
     #[test]
     fn pixel_quad_swizzles_validate_and_dpp8_cannot_cross_quads() {
         let [e0, e1] = exp_mrt0(3);
