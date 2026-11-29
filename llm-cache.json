@@ -1628,6 +1628,20 @@
       "test_tier": 2,
       "testing_hint": "With XCL_PAIR_PAGES=1, confirm a 1280x720 R9G9B9E5 view placed over a live R32_UINT target keeps its contents after the next texture is placed at +0x384000. With the switch off, confirm behavior matches main."
     },
+    "3282:ab6adf3710b9c708bf776d83378d7c80a0260913": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-comment in title_textures.rs; the cpu_filled_small_target body and its tests are not visible",
+        "retire_overlapping now uses owned_extent() on the default path, which may change behaviour even with the flag off, contrary to the claim",
+        "Flag-gated memory placement change touches shared Table insert/remove paths; regressions could appear in default runs"
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_PAIR_PAGES unset, confirm placement and retire paths match main. With XCL_PAIR_PAGES=1, check that an R9G9B9E5 view placed over a 1280x720 R32_UINT target reads non-zero, then run the D3D12.X smoke test."
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",

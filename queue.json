@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T04:16:57Z",
+  "generated_at": "2026-11-29T04:18:59Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 396,
-    "needing_tests": 149,
+    "gate_passing_candidates": 397,
+    "needing_tests": 150,
     "ready_to_merge": 41,
-    "llm_cached": 149,
+    "llm_cached": 150,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -2301,6 +2301,39 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3282,
+      "title": "D3D12.X: XCL_PAIR_PAGES=1 puts a GPU-owned texture on pages at an address its layout allows",
+      "url": "https://github.com/xcl-dev/xcl/pull/3282",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "ab6adf3710b9c708bf776d83378d7c80a0260913",
+      "updated_at": "2026-11-29T04:07:03Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_PAIR_PAGES unset, confirm placement and retire paths match main. With XCL_PAIR_PAGES=1, check that an R9G9B9E5 view placed over a 1280x720 R32_UINT target reads non-zero, then run the D3D12.X smoke test.",
+      "red_flags": [
+        "Diff is truncated mid-comment in title_textures.rs; the cpu_filled_small_target body and its tests are not visible",
+        "retire_overlapping now uses owned_extent() on the default path, which may change behaviour even with the flag off, contrary to the claim",
+        "Flag-gated memory placement change touches shared Table insert/remove paths; regressions could appear in default runs"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
