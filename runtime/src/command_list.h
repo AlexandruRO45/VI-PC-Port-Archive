@@ -521,7 +521,7 @@ struct WriteImmediate {
 };
 
 // CopyMemoryToMemoryX (Xbox Series console list slot 62, older layout slot 60): linear byte copy by GPU VA.
-struct CopyMemory {
+struct CopyMemoryCmd {
     std::uint64_t dst = 0;
     std::uint64_t src = 0;
     std::uint64_t size = 0;
@@ -717,7 +717,7 @@ struct AccelerationStructurePostbuild {
 using Command = std::variant<TransitionBarrier, UavBarrier, AliasingBarrier, GlobalBarrier, BufferBarrier,
                              TextureBarrier, ClearRenderTarget, ClearDepthStencil, CopyBuffer, CopyTexture,
                              CopyResource, ResolveSubresource, Predication, ClearUnorderedAccess, DiscardResource,
-                             WriteImmediate, CopyMemory, label::Write, AtomicCopyBuffer, BeginQuery, EndQuery,
+                             WriteImmediate, CopyMemoryCmd, label::Write, AtomicCopyBuffer, BeginQuery, EndQuery,
                              ResolveQueries, DebugMarker, ExecuteIndirect, BuildAccelerationStructure, Dispatch, Draw,
                              CopyAccelerationStructure, AccelerationStructurePostbuild, IndirectRasterDraw>;
 
@@ -877,7 +877,7 @@ public:
     }
 
     // CopyMemoryToMemoryX: non-null, non-overflowing GPU virtual addresses; zero-size or self-copy is a no-op.
-    bool copy_memory(const CopyMemory& copy) {
+    bool copy_memory(const CopyMemoryCmd& copy) {
         if (!copy.dst || !copy.src) return false;
         if (!copy.size) return !closed_;
         if (copy.dst > UINT64_MAX - copy.size || copy.src > UINT64_MAX - copy.size) return false;
@@ -885,7 +885,7 @@ public:
         return append(copy);
     }
     bool copy_memory(std::uint64_t dst, std::uint64_t src, std::uint64_t size) {
-        return copy_memory(CopyMemory{dst, src, size});
+        return copy_memory(CopyMemoryCmd{dst, src, size});
     }
 
     // AtomicCopyBufferUINT/UINT64: both offsets aligned to the copy's size and each dependency on a named resource with

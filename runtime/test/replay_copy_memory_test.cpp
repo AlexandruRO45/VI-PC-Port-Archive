@@ -1,7 +1,7 @@
 // CopyMemoryToMemoryX (CommandList::copy_memory + vulkan_replay.h) unit and GPU replay test.
 // Part 1 checks recording rules, split-chunk preparation, overlap staging, readback stage tracking,
 // unresolved/out-of-range graceful skipping, and CommandList::draw(Draw&&) zero-Z mesh draw no-op
-// without needing a GPU. Part 2 replays CopyMemory on a real Vulkan device (including split-chunk
+// without needing a GPU. Part 2 replays CopyMemoryCmd on a real Vulkan device (including split-chunk
 // and overlapping forward/backward memmove via scratch) and verifies every byte. No game data.
 #include "vk_test_device.h"
 #include "../src/vulkan_replay.h"

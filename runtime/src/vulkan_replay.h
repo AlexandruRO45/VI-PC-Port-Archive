@@ -4512,7 +4512,7 @@ ReplayResult prepare(const CommandList& list, Resolve&& resolve, const ReplayFun
             // WriteBufferImmediate resolves by VA and may target a readback buffer in COPY_DEST.
             out.wrote_readback = true;
             out.readback_src_stages |= VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-        } else if (const auto* mem_copy = std::get_if<CopyMemory>(&command)) {
+        } else if (const auto* mem_copy = std::get_if<CopyMemoryCmd>(&command)) {
             if (!vk.copy_buffer || !vk.buffer_at) return unsupported_at(__LINE__);
             if (!mem_copy->size || mem_copy->dst == mem_copy->src ||
                 mem_copy->dst > UINT64_MAX - mem_copy->size || mem_copy->src > UINT64_MAX - mem_copy->size) {
@@ -6703,7 +6703,7 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
             if (predicate.buffer) vk.end_conditional_rendering(command_buffer);
             vk.update_buffer(command_buffer, p.write_buffer, p.write_offset, 4, &write->value);
             if (predicate.buffer) vk.begin_conditional_rendering(command_buffer, &predicate);
-        } else if (std::holds_alternative<CopyMemory>(command)) {
+        } else if (std::holds_alternative<CopyMemoryCmd>(command)) {
             if (p.skip) continue;
             if constexpr (Checkpoints) checkpoints->record(command_buffer, i, CheckpointKind::copy);
             if (!p.predicated_copy.empty()) {

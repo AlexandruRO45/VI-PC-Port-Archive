@@ -3489,6 +3489,8 @@ void restart_recording(ListProxy* self) {
     self->part_has_work = false;
 }
 
+void dispatch_sample_mask(ID3D12GraphicsCommandList*, std::uint64_t);
+
 // The list cut (the comment above): false when no spare real list could be had, and the caller keeps the wait in the
 // current part's gate, ahead of its work and writes (stricter than the console; a deadlock on the part's own write is
 // bounded by the wait's timeout).
@@ -3539,7 +3541,6 @@ bool cut_list(ListProxy* self, const list_values::Wait& wait) {
     self->real = next;
     self->real_closed = false;
     self->part_has_work = false;
-    void dispatch_sample_mask(ID3D12GraphicsCommandList*, std::uint64_t);
     self->state.replay(next, &dispatch_sample_mask);
     const std::uint64_t cuts = list_values::counters().cuts.fetch_add(1, std::memory_order_relaxed) + 1;
     if (cuts == 1 || (cuts & (cuts - 1)) == 0)  // the first cut, then at powers of two
