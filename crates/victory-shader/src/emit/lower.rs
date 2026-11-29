@@ -31,6 +31,11 @@ use layout::*;
 mod settings;
 use settings::*;
 pub(super) use settings::{FIRST_HALF, host_max_wave, host_rdna, reads_mask_as_data, with_first_half_pairs, with_local_waves, with_local_waves_any, with_pair_meetings};
+
+#[cfg(test)]
+// The consumers are the Windows-only emit tests; on other hosts this is unused.
+#[allow(unused_imports)]
+pub(super) use settings::{TEST_F16_NEAREST, TEST_FILTER_3D, TEST_HOST_WAVE, TEST_RDNA};
 pub use settings::{host_settings, set_host_max_wave, set_host_rdna};
 
 mod analysis;
