@@ -1191,6 +1191,20 @@
       "test_tier": 2,
       "testing_hint": "Run with XCL_LOOK_STATS=2 and confirm the four new present entries appear in the submitter summary and the completed total counts each present once. With the switch off, confirm no output or timing change, then run the u"
     },
+    "3032:1bebee092551be87a0df87d9d79e000e5934d82a": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "forget_resource scans the whole RES map under a global lock on every release when diagnostics are enabled",
+        "The test mutates the shared global RES map and may interfere with other tests running in parallel",
+        "The call sits between park_recyclable and late_release::hold inside a conflict-resolved rebase; ordering needs review"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the new unit test a_released_resource_is_forgotten_by_the_resource_map and the D3D12.X smoke test with XCL_TRACE_FRAME set, confirming no GetDesc call on a released resource. Check the res_release ordering after the "
+    },
     "3040:c56cfcdd3b11ed13d894bdc4eff0edbf34ae2781": {
       "gpu_targets": [
         "amd"
@@ -1283,20 +1297,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify the new 2-D group direct-route test matches the HLSL path under thread limits (wave32 and wave64, with and without barrier), and that unmap_levels lowers the resident texel count after map_levels."
-    },
-    "3217:b4fdc7ac1b9a07f5c6bfa2d7821c4eacdbc37964": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Clean-page skip depends on a one-time probe; GPU writes not routed through note_copy_into could go undetected and yield stale CPU data.",
-        "note_copy_into now records sparse writes even when the buffer is not shadowed, widening the tracked path beyond the original scope.",
-        "Diff is truncated; the GPU test coverage for pending async overlap and untracked writes cannot be fully confirmed from the provided text."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify that CPU Map of sparse console buffers after CopyBufferRegion, CopyResource, and UAV clears returns the GPU-written bytes, and that XCL_MAP_SYNC=1 forces synchronous readback with identical results."
     },
     "3226:df22f108e1146812b73f6df9e1f021c83faa3b6c": {
       "gpu_targets": [

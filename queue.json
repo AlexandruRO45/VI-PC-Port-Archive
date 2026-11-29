@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T03:24:38Z",
+  "generated_at": "2026-11-29T03:26:10Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 394,
+    "gate_passing_candidates": 395,
     "needing_tests": 147,
     "ready_to_merge": 41,
     "llm_cached": 147,
@@ -701,7 +701,7 @@
       "author": "Lakanya",
       "base": "main",
       "head_sha": "da008306ccefa1e79b8c2a58a037e6f8b749a2e1",
-      "updated_at": "2026-11-29T03:23:18Z",
+      "updated_at": "2026-11-29T03:23:28Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2574,39 +2574,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3217,
-      "title": "D3D12.X: skip clean sparse Map readbacks and track buffer copies/clears",
-      "url": "https://github.com/xcl-dev/xcl/pull/3217",
-      "author": "fixgep",
-      "base": "main",
-      "head_sha": "b4fdc7ac1b9a07f5c6bfa2d7821c4eacdbc37964",
-      "updated_at": "2026-11-29T02:43:26Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that CPU Map of sparse console buffers after CopyBufferRegion, CopyResource, and UAV clears returns the GPU-written bytes, and that XCL_MAP_SYNC=1 forces synchronous readback with identical results.",
-      "red_flags": [
-        "Clean-page skip depends on a one-time probe; GPU writes not routed through note_copy_into could go undetected and yield stale CPU data.",
-        "note_copy_into now records sparse writes even when the buffer is not shadowed, widening the tracked path beyond the original scope.",
-        "Diff is truncated; the GPU test coverage for pending async overlap and untracked writes cannot be fully confirmed from the provided text."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3216,
       "title": "Follow-ups to the nvidia-dev merge (#3203): lost diagnostics, stale tests, dead code",
       "url": "https://github.com/xcl-dev/xcl/pull/3216",
@@ -2793,6 +2760,38 @@
         "The warm_replay.rs hunk is truncated mid-line (a stray '-t'), so the v3 receipt index and pass-role logic cannot be reviewed.",
         "Old graphics receipts are revalidated rather than dropped; migration and revalidation behavior needs direct testing.",
         "Switch-form retry now discards receipts via checkpoint and discard_since; a missed discard could let stale files satisfy the retry."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3032,
+      "title": "D3D12.X: forget a released resource in the console heap's resource map",
+      "url": "https://github.com/xcl-dev/xcl/pull/3032",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "1bebee092551be87a0df87d9d79e000e5934d82a",
+      "updated_at": "2026-11-29T03:18:21Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new unit test a_released_resource_is_forgotten_by_the_resource_map and the D3D12.X smoke test with XCL_TRACE_FRAME set, confirming no GetDesc call on a released resource. Check the res_release ordering after the ",
+      "red_flags": [
+        "forget_resource scans the whole RES map under a global lock on every release when diagnostics are enabled",
+        "The test mutates the shared global RES map and may interfere with other tests running in parallel",
+        "The call sits between park_recyclable and late_release::hold inside a conflict-resolved rebase; ordering needs review"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
