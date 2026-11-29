@@ -593,6 +593,7 @@ class Gen:
         self.cur_scc_live = True   # emulate: whether the current instruction's SCC result is live-out
         self.bar_rounds = False    # native wave32 cs with an s_barrier outside uniform control flow (bar_scheduler)
         self.uses_storage3d = False
+        self.uses_storage64 = False     # 2D 64-bit R64ui image atomics (set 0 binding 29, Int64ImageEXT)
         self.uses_heap = False
         self.uses_guard = False   # --address-guard: an access called %guard_fn (the entry block reads the header)
         self.uses_codebase = False
@@ -2137,9 +2138,9 @@ class Gen:
         if d["k"] == "special" and d["t"] == "exec":
             self.set_exec(self.mask_src(s))
             return
-        if (self.vcc_scalar_pointer and d["k"] == "special" and d["t"] == "vcc" and
+        if ((self.vcc_scalar_pointer or not self.wave64) and d["k"] == "special" and d["t"] == "vcc" and
                 s["k"] == "sgpr" and s.get("n") == 2 and not self.holds_lane_mask(s) and
-                all(s["r"] + word not in self.ever_mask for word in range(2))):
+                (not self.wave64 or not self.any_mask_word(s))):
             self.emit(f"OpStore %vcc {self.load_reg('sgpr', s['r'])}")
             self.emit(f"OpStore %vcc_hi {self.load_reg('sgpr', s['r'] + 1)}")
             return
@@ -15882,6 +15883,12 @@ class Gen:
         idx = self.desc_storage_index(idx, kind, view_dim)
         t1 = self.sgpr_word(a[2], 1)
         self.uses_store_views.add(di)
+        # Non-contiguous / upper-channel write masks (e.g. dmask:0x8, 0x9, 0xd, 0x2, 0x4) update only the enabled
+        # channels of a multi-channel UAV; read-modify-write the storage image so unset channels are preserved
+        # rather than overwritten with zero. Contiguous low masks (0x1/0x3/0x7/0xf) stay write-only.
+        partial_rmw = dmask not in (0x0, 0x1, 0x3, 0x7, 0xF)
+        if partial_rmw:
+            self.uses_store_reads.add(di)
         for w in [16] + sum(self.int_format_masks(), []):      # constants used by assemble's format masks
             self.cu(w)
         if nc == 1:
@@ -15901,11 +15908,17 @@ class Gen:
             self.emit(f"{unpacked} = OpLogicalNot %bool {self.packed_uav(a[2])}")
             act = self.emit_land(act, self.emit_land(found, unpacked))
         L = {k: self.tmp() + "_" + k for k in ("do", "end", "s", "rest", "e2", "u", "f", "e3")}
+        rmw_shuf = " ".join(str(c if (dmask >> c) & 1 else 4 + c) for c in range(4)) if partial_rmw else None
 
-        def write(cls, texel):
+        def write(cls, texel, vec_ty):
             ip, img = self.tmp(), self.tmp()
             self.dynamic_storage_access(ip, f"%_ptr_UC_stv{cls}_{di}", f"%stv{cls}_{di}", idx)
             self.emit(f"{img} = OpLoad %stimg{cls}_{di} {ip}")
+            if partial_rmw:
+                old, merged = self.tmp(), self.tmp()
+                self.emit(f"{old} = OpImageRead {vec_ty} {img} {iv}")
+                self.emit(f"{merged} = OpVectorShuffle {vec_ty} {texel} {old} {rmw_shuf}")
+                texel = merged
             self.emit(f"OpImageWrite {img} {iv} {texel}")
 
         self.emit(f"OpSelectionMerge {L['end']} None")
@@ -15914,16 +15927,16 @@ class Gen:
         self.emit(f"OpSelectionMerge {L['e2']} None")
         self.emit(f"OpBranchConditional {is_s} {L['s']} {L['rest']}")
         self.emit(f"{L['s']} = OpLabel")
-        write(2, v4s)
+        write(2, v4s, "%v4int_st")
         self.emit(f"OpBranch {L['e2']}")
         self.emit(f"{L['rest']} = OpLabel")
         self.emit(f"OpSelectionMerge {L['e3']} None")
         self.emit(f"OpBranchConditional {is_u} {L['u']} {L['f']}")
         self.emit(f"{L['u']} = OpLabel")
-        write(1, v4u)
+        write(1, v4u, "%v4uint_st")
         self.emit(f"OpBranch {L['e3']}")
         self.emit(f"{L['f']} = OpLabel")
-        write(0, v4f)
+        write(0, v4f, "%v4float")
         self.emit(f"OpBranch {L['e3']}")
         self.emit(f"{L['e3']} = OpLabel")
         self.emit(f"OpBranch {L['e2']}")
@@ -16140,6 +16153,59 @@ class Gen:
             return [self.as_int(c) for c in raw[:nc]]
 
         if is_atomic:
+            dm = next((m for m in mods if m.startswith("dmask:")), "dmask:0x1")
+            dmask = int(dm.split(":")[1], 0)
+            is_64bit = ((op == "image_atomic_cmpswap" and dmask == 0xF)
+                        or ((op in self.IMG_ATOMICS or op == "image_atomic_swap") and dmask == 0x3))
+            if is_64bit:
+                # 64-bit 2D R64ui image atomics (set 0 binding 29, Int64ImageEXT + Int64Atomics).
+                if is3d_atomic:
+                    raise Unsupported(op + " 64-bit 3D")
+                need_v = 4 if op == "image_atomic_cmpswap" else 2
+                if vdata["k"] != "vgpr" or vdata.get("n", 1) != need_v:
+                    raise Unsupported(op + " data")
+                self.uses_storage64 = True
+                coords = atomic_coords(2)
+                iv = self.tmp()
+                self.emit(f"{iv} = OpCompositeConstruct %v2int {coords[0]} {coords[1]}")
+                idx = self.desc_storage_index(idx, kind, dim)
+
+                def pack64(reg):
+                    lo = self.load_reg("vgpr", reg)
+                    hi = self.load_reg("vgpr", reg + 1)
+                    lo64, hi64, sh, v64 = (self.tmp() for _ in range(4))
+                    self.emit(f"{lo64} = OpUConvert %ulong {lo}")
+                    self.emit(f"{hi64} = OpUConvert %ulong {hi}")
+                    self.emit(f"{sh} = OpShiftLeftLogical %ulong {hi64} %c64_32")
+                    self.emit(f"{v64} = OpBitwiseOr %ulong {lo64} {sh}")
+                    return v64
+
+                val64 = pack64(vdata["r"])
+                cmp64 = pack64(vdata["r"] + 2) if op == "image_atomic_cmpswap" else None
+                act = self.active_b()
+                do, end = self.tmp() + "_do", self.tmp() + "_end"
+                self.emit(f"OpSelectionMerge {end} None")
+                self.emit(f"OpBranchConditional {act} {do} {end}")
+                self.emit(f"{do} = OpLabel")
+                ip, tp, old = self.tmp(), self.tmp(), self.tmp()
+                self.dynamic_storage_access(ip, "%_ptr_UC_simg64", "%simages64", idx)
+                self.emit(f"{tp} = OpImageTexelPointer %_ptr_Image_ulong {ip} {iv} {self.cu(0)}")
+                if op == "image_atomic_cmpswap":
+                    self.emit(f"{old} = OpAtomicCompareExchange %ulong {tp} {self.cu(1)} {self.cu(0)} {self.cu(0)} "
+                              f"{val64} {cmp64}")
+                else:
+                    spv = "OpAtomicExchange" if op == "image_atomic_swap" else self.IMG_ATOMICS[op]
+                    self.emit(f"{old} = {spv} %ulong {tp} {self.cu(1)} {self.cu(0)} {val64}")
+                if "glc" in mods:
+                    olo, ohi64, ohi = self.tmp(), self.tmp(), self.tmp()
+                    self.emit(f"{olo} = OpUConvert %uint {old}")
+                    self.emit(f"{ohi64} = OpShiftRightLogical %ulong {old} %c64_32")
+                    self.emit(f"{ohi} = OpUConvert %uint {ohi64}")
+                    self.dst({"k": "vgpr", "r": vdata["r"], "n": 1}, olo)
+                    self.dst({"k": "vgpr", "r": vdata["r"] + 1, "n": 1}, ohi)
+                self.emit(f"OpBranch {end}")
+                self.emit(f"{end} = OpLabel")
+                return
             # 2D (binding 4) or 3D (binding 7) r32ui atomics. For tagged volumes, only a
             # real R32_UINT UAV with a nonzero descriptor and an active lane may write.
             if is3d_atomic:
@@ -16174,9 +16240,6 @@ class Gen:
                     raise Unsupported(op + " data")
             elif vdata["k"] != "vgpr":
                 raise Unsupported(op + " data")
-            # Two-VGPR dmask:0x3 forms of the nine standard ops are 64-bit atomics; keep main's low-dword
-            # 32-bit behavior here so corpus translation count does not drop while Int64ImageEXT + fallback
-            # is handled separately.
             val = self.load_reg("vgpr", vdata["r"])
             cmpv = self.load_reg("vgpr", vdata["r"] + 1) if op == "image_atomic_cmpswap" else None
             act = run
@@ -17525,7 +17588,8 @@ def assemble(gen):
     if tex:
         iface += ["%images", "%samplers", "%desc_map"] + (["%images_arr"] if gen.uses_tex_array else []) + \
                  (["%simages"] if gen.uses_storage else []) + (["%images_1d"] if gen.uses_tex_1d else []) + \
-                 (["%images_3d"] if gen.uses_tex_3d else []) + (["%simages3d"] if gen.uses_storage3d else [])
+                 (["%images_3d"] if gen.uses_tex_3d else []) + (["%simages3d"] if gen.uses_storage3d else []) + \
+                 (["%simages64"] if gen.uses_storage64 else [])
     if sg:
         iface += ["%sg_lane"]
     if gen.writes_depth:
@@ -17567,7 +17631,8 @@ def assemble(gen):
     for i in range(USER_SGPRS):          # index constants for the user-data copy at entry
         gen.cu(i)
     # SPIR-V module layout: every OpCapability, then every OpExtension, then imports.
-    caps = ["Shader"] + (["Int64", "PhysicalStorageBufferAddresses"] if psb else []) + \
+    caps = ["Shader"] + (["Int64", "PhysicalStorageBufferAddresses"] if psb else ["Int64"] if gen.uses_storage64 else []) + \
+        (["Int64Atomics", "Int64ImageEXT"] if gen.uses_storage64 else []) + \
         (["RuntimeDescriptorArray"] if tex else []) + (["GroupNonUniform", "GroupNonUniformShuffle"] if sg else []) + \
         (["ImageQuery"] if gen.uses_query else []) + (["Sampled1D"] if gen.uses_tex_1d else []) + \
         (["MinLod"] if gen.uses_minlod else []) + (["ImageGatherExtended"] if gen.uses_img_offset else []) + \
@@ -17627,6 +17692,8 @@ def assemble(gen):
             caps.append("DenormFlushToZero")
     pops = gen.uses_pops and gen.stage == "ps"
     exts = (["SPV_KHR_physical_storage_buffer"] if psb else []) + (["SPV_EXT_descriptor_indexing"] if tex else [])
+    if gen.uses_storage64:
+        exts.append("SPV_EXT_shader_image_int64")
     if gen.uses_int_dot:
         exts.append("SPV_KHR_integer_dot_product")
     if gen.uses_fma_khr:
@@ -17833,6 +17900,15 @@ def assemble(gen):
                       "%_ptr_UC_simg = OpTypePointer UniformConstant %simg2d_u",
                       "%_ptr_Image_uint = OpTypePointer Image %uint", "%v4uint = OpTypeVector %uint 4"]
             dec += ["OpDecorate %simages DescriptorSet 0", "OpDecorate %simages Binding 4"]
+        if gen.uses_storage64:
+            if not psb:
+                types += ["%ulong = OpTypeInt 64 0", "%c64_32 = OpConstant %ulong 32"]
+            types += ["%simg64 = OpTypeImage %ulong 2D 0 0 0 2 R64ui",
+                      "%rt_simg64 = OpTypeRuntimeArray %simg64",
+                      "%_ptr_UC_rt_simg64 = OpTypePointer UniformConstant %rt_simg64",
+                      "%_ptr_UC_simg64 = OpTypePointer UniformConstant %simg64",
+                      "%_ptr_Image_ulong = OpTypePointer Image %ulong"]
+            dec += ["OpDecorate %simages64 DescriptorSet 0", "OpDecorate %simages64 Binding 29"]
     if sg:
         types += ["%_ptr_Input_uint = OpTypePointer Input %uint"]
         dec += ["OpDecorate %sg_lane BuiltIn SubgroupLocalInvocationId"]
@@ -18194,6 +18270,8 @@ def assemble(gen):
             gvars += ["%images_3d = OpVariable %_ptr_UC_rt_img3 UniformConstant"]
         if gen.uses_storage3d:
             gvars += ["%simages3d = OpVariable %_ptr_UC_rt_simg3 UniformConstant"]
+        if gen.uses_storage64:
+            gvars += ["%simages64 = OpVariable %_ptr_UC_rt_simg64 UniformConstant"]
     if vs:
         gvars.append("%vertex_index = OpVariable %_ptr_Input_int Input")
         gvars.append("%instance_index = OpVariable %_ptr_Input_int Input")
@@ -21619,9 +21697,15 @@ def _translate(path):
     else:
         check_printed_encodings(path, info)
     insns = lower_final_halts(insns)
+    def _uses_vcc_tuple(ins):
+        return any(a.get("k") == "slist" and ("vcc_lo" in a["r"] or "vcc_hi" in a["r"]) for a in ins["args"])
+
     g = Gen(stage, hoist_reg_ptrs=True, cache_active=True)
-    g.vcc_scalar_pointer = any(i["op"].startswith("s_load_dword") and len(i["args"]) >= 2 and
-                               i["args"][1].get("t") == "vcc" for i in insns)
+    g.vcc_scalar_pointer = any(
+        (i["op"].startswith("s_load_dword") and len(i["args"]) >= 2 and i["args"][1].get("t") == "vcc")
+        or _uses_vcc_tuple(i)
+        for i in insns
+    )
     g.exec_static_true = not any(writes_exec(i) for i in insns)
     g.atomic_volume_tsharps = {g.tsharp_regs(i["args"][2]) for i in insns
                               if base_op(i["op"]) in (*Gen.IMG_ATOMICS, *Gen.IMG_ATOMICS_EXTRA,
@@ -21664,10 +21748,16 @@ def _translate(path):
     explicit_carry_vcc(insns)
     if g.wave64:
         widen_wave64_masks(insns)
-    # A wave32 program using VCC as an SMEM pointer needs both scalar words. Mark its pair producers
-    # before lane-mask analysis so a later load sees their numeric result, including the high address.
-    g.wave32_vcc_pointer = not g.wave64 and any(i["op"].startswith("s_load_") and len(i["args"]) > 1
-                                                and i["args"][1].get("t") == "vcc" for i in insns)
+    # A wave32 program using VCC as an SMEM pointer, in a descriptor tuple ([..., vcc_lo, vcc_hi]), or as a
+    # 64-bit SGPR pair move (`s_mov_b64 vcc, s[a:b]`; wave32 lane masks are 32-bit `vcc_lo` only) needs both
+    # scalar words. Mark its pair producers before lane-mask analysis so later reads see both exact words.
+    g.wave32_vcc_pointer = not g.wave64 and any(
+        (i["op"].startswith("s_load_") and len(i["args"]) > 1 and i["args"][1].get("t") == "vcc")
+        or _uses_vcc_tuple(i)
+        or (base_op(i["op"]) == "s_mov_b64" and len(i["args"]) == 2
+            and i["args"][0].get("t") == "vcc" and i["args"][1].get("k") == "sgpr" and i["args"][1].get("n") == 2)
+        for i in insns
+    )
     if g.wave32_vcc_pointer:
         for i in insns:
             if lane_masks.wave32_vcc_pair_op(base_op(i["op"]), i["args"]):
@@ -22823,6 +22913,7 @@ def shader_meta(g, asm, src_path=None, fssm_path=None):
              "DrawParameters": "shaderDrawParameters", "DotProductKHR": "shaderIntegerDotProduct",
              "VulkanMemoryModel": "vulkanMemoryModel",
              "VulkanMemoryModelDeviceScope": "vulkanMemoryModelDeviceScope",
+             "Int64ImageEXT": "shaderImageInt64Atomics",
              }     # FMAKHR: shaderFmaFloat32 / shaderFmaFloat64 (VK_KHR_shader_fma) by the width used, below
     m = {"stage": g.stage, "wave64": bool(g.wave64), "control_flow": getattr(g, "control_flow", "straight line"),
          # How fused multiply-adds were emitted. --fma khr is already implied by the FMAKHR capability,
