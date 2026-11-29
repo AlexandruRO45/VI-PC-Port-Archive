@@ -79,11 +79,6 @@ impl Heap {
         self.desc.kind == SAMPLERS
     }
 
-    /// Total descriptor slots the title created this heap with.
-    pub(crate) fn total_count(&self) -> u32 {
-        self.desc.count
-    }
-
     /// The host heap, made on first use from what the title wrote so far.
     /// Made late because a host view heap the size of Grand Theft Auto VI's
     /// costs over 100 MB of commit, which its boot needs for its page pool.

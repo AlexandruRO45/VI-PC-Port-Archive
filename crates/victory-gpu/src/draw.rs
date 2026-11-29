@@ -1254,6 +1254,17 @@ impl State {
         }
     }
 
+    /// How many slots a table made afresh needs: up to the last one the
+    /// used-resource list names. `lower_bound` is that descriptor's shader
+    /// register, not a count.
+    fn fresh_table_entries(entries: &[&UsedResource]) -> u32 {
+        entries
+            .iter()
+            .map(|u| u.table_offset_dwords / 8 + 1)
+            .max()
+            .unwrap_or(1)
+    }
+
     /// The descriptors a shader reads through tables, made from the
     /// title's slots. Constant buffers there are raw views of their data
     /// (translated shaders read them so: the host wants constant buffer
@@ -1276,8 +1287,7 @@ impl State {
             let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(u.slot)) else {
                 continue;
             };
-            let span = u.lower_bound.max(1) - 1;
-            let end = table + (u64::from(u.table_offset_dwords) + u64::from(span) * 8) * 4;
+            let end = table + u64::from(u.table_offset_dwords) * 4;
             let Some(heap) = self.heap_of(table) else {
                 continue;
             };
@@ -1311,14 +1321,7 @@ impl State {
             let Some(host) = heap.host() else {
                 continue;
             };
-            let base_index = heap.index(table).unwrap_or(0);
-            let avail = heap.total_count().saturating_sub(base_index).max(1);
-            let n = entries
-                .iter()
-                .map(|u| u.table_offset_dwords / 8 + u.lower_bound.max(1))
-                .max()
-                .unwrap_or(1)
-                .min(avail);
+            let n = Self::fresh_table_entries(&entries);
             // The table and what its entries hold (record words).
             let key = {
                 use std::hash::{Hash, Hasher};
@@ -2059,6 +2062,18 @@ mod tests {
         );
         // A title sampler heap stays whatever the views are.
         assert_eq!(State::wanted([0, 0x20], true), [MEMORY_HEAP, 0x20]);
+    }
+
+    /// A fresh table is sized by the entries it names, not by their shader
+    /// registers: `lower_bound` used to be counted as an entry count.
+    #[test]
+    fn a_fresh_table_is_sized_by_its_entries_not_their_registers() {
+        let mut u = used(ResourceType::Uav);
+        u.table_offset_dwords = 8;
+        u.lower_bound = 278;
+        assert_eq!(State::fresh_table_entries(&[&u]), 2);
+        u.table_offset_dwords = 0;
+        assert_eq!(State::fresh_table_entries(&[&u]), 1);
     }
     use crate::object::{HRESULT, S_OK};
     use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
