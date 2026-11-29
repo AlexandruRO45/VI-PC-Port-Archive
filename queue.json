@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T09:39:54Z",
+  "generated_at": "2026-11-29T09:42:39Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 398,
-    "needing_tests": 145,
+    "needing_tests": 144,
     "ready_to_merge": 58,
-    "llm_cached": 145,
-    "llm_calls_this_run": 2
+    "llm_cached": 144,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1587,6 +1587,36 @@
         "Large unsafe AVX2 block uses raw pointer writes and get_unchecked with no bounds checks in release builds",
         "Diff truncated before the half=4 and later passes and post-rotation, so their correctness is unverified in the visible portion",
         "Speedup figures come from a single-machine benchmark and are not reproduced by the test suite"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 926,
+      "title": "Opus: only take MFT output types with the decoder's channel count, cap stream-change retries",
+      "url": "https://github.com/xcl-dev/xcl/pull/926",
+      "author": "DavidM1911",
+      "base": "main",
+      "head_sha": "8d0176d9b8099092d2c9809bf25630be68e7d7ee",
+      "updated_at": "2026-11-29T09:41:20Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Decode stereo and multichannel Opus streams through the MF path on Windows and confirm output still works. Also check that configure_output errors cleanly when no output type matches the channel count, and that a fifth s",
+      "red_flags": [
+        "No test covers the new channel-count filter or the stream-change cap; both need a live IMFTransform to exercise",
+        "If the MFT offers only mismatched channel counts, configure_output may now fail where it previously succeeded. Confirm that error path is ha",
+        "The cap of 4 stream changes is a new hard failure; legitimate multi-step reconfiguration would now abort playback"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4322,34 +4352,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 926,
-      "title": "Opus: only take MFT output types with the decoder's channel count, cap stream-change retries",
-      "url": "https://github.com/xcl-dev/xcl/pull/926",
-      "author": "DavidM1911",
-      "base": "main",
-      "head_sha": "8d0176d9b8099092d2c9809bf25630be68e7d7ee",
-      "updated_at": "2026-11-29T09:36:52Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Decode stereo and multichannel Opus streams through the MF path on Windows and confirm output still works. Also check that configure_output errors cleanly when no output type matches the channel count, and that a fifth s",
-      "red_flags": [
-        "No test covers the new channel-count filter or the stream-change cap; both need a live IMFTransform to exercise",
-        "If the MFT offers only mismatched channel counts, configure_output may now fail where it previously succeeded. Confirm that error path is ha",
-        "The cap of 4 stream changes is a new hard failure; legitimate multi-step reconfiguration would now abort playback"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 842,
       "title": "Recompiler: f16 results round to nearest even in the default mode (#111)",
       "url": "https://github.com/xcl-dev/xcl/pull/842",
@@ -4378,37 +4380,6 @@
         "Changes f16 rounding for shipped shaders by default, including v_interp_p2_f16 and v_fma_mix*_f16, which alters existing rendered output",
         "Census test asserts only exact ops (add, ldexp, mul); sqrt, rcp, rsq, exp and log are counted but not checked",
         "Default-path behavior depends on the DXIL translator and recompiler both being updated; a divergence between them would reintroduce the fail"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 603,
-      "title": "Tests: a wait for a later signal on another queue gets past sparse uploads",
-      "url": "https://github.com/xcl-dev/xcl/pull/603",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "fc7336c3f8a6006ed1c7311394df8392b9489ac7",
-      "updated_at": "2026-11-29T09:36:49Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 0,
-      "areas": [
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new sparse_queue_waits test on a GPU-capable machine and confirm it passes within the 5 s limit without hanging. Check that the skip paths report cleanly when no GPU or sparse window is available.",
-      "red_flags": [
-        "Test sets process-wide env vars (XCL_UMA_MB, XCL_COHERENT_MB) and may race with other tests in the same binary, though it runs in its own pr",
-        "Fallback path calls f.Signal(1) after qb already queued Signal(f,1), so the fence may receive a duplicate value; confirm this is accepted by",
-        "Test passes on main by design (guard only); it does not reproduce the #262 failure, so a regression signal depends on the later fix PR."
       ],
       "triaged_by": "claude-haiku-5-5"
     }

@@ -1657,20 +1657,6 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl crate unit tests, focusing on clwb_single_step_keeps_code_and_normal_faults_still_patch. Confirm TF-set visits leave the 4/5/6-byte CLWB bytes unchanged, and that TF-clear visits still NOP-patch and restore P"
     },
-    "603:fc7336c3f8a6006ed1c7311394df8392b9489ac7": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test sets process-wide env vars (XCL_UMA_MB, XCL_COHERENT_MB) and may race with other tests in the same binary, though it runs in its own pr",
-        "Fallback path calls f.Signal(1) after qb already queued Signal(f,1), so the fence may receive a duplicate value; confirm this is accepted by",
-        "Test passes on main by design (guard only); it does not reproduce the #262 failure, so a regression signal depends on the later fix PR."
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run the new sparse_queue_waits test on a GPU-capable machine and confirm it passes within the 5 s limit without hanging. Check that the skip paths report cleanly when no GPU or sparse window is available."
-    },
     "619:29706267219676b8beab0d05dc8cab5364789014": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
