@@ -1232,7 +1232,7 @@ extern "system" fn allocate_upload(this: This, size: u64, alignment: u64) -> *mu
 /// find title memory by address (`crate::memory`; the console's GPU
 /// addresses have 40 bits), and is a buffer of its own to the host copies
 /// (`crate::shadow`), so its copy is exactly it.
-struct Upload {
+pub(crate) struct Upload {
     #[cfg(windows)]
     at: usize,
     #[cfg(windows)]
@@ -1243,7 +1243,7 @@ struct Upload {
 
 impl Upload {
     #[cfg(windows)]
-    fn new(len: usize) -> Option<Upload> {
+    pub(crate) fn new(len: usize) -> Option<Upload> {
         use windows_sys::Win32::System::Memory::{
             MEM_ADDRESS_REQUIREMENTS, MEM_COMMIT, MEM_EXTENDED_PARAMETER, MEM_RESERVE,
             MemExtendedParameterAddressRequirements, PAGE_READWRITE, VirtualAlloc2,
@@ -1287,7 +1287,7 @@ impl Upload {
         })
     }
 
-    fn start(&self) -> *mut u8 {
+    pub(crate) fn start(&self) -> *mut u8 {
         #[cfg(windows)]
         return self.at as *mut u8;
         #[cfg(not(windows))]

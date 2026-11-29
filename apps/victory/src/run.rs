@@ -77,7 +77,8 @@ pub fn run(
     }
 
     let images = cfg.cache_subdir("images")?;
-    victory_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
+    let shader_cache = cfg.cache_subdir("shaders")?;
+    victory_hle::modules::d3d12x::use_shader_cache(shader_cache.clone());
     let image = victory_loader::load(&prepared, &images)?;
     // Mapped: the patched bytes (the exe's size, 114 MB) are not needed.
     drop(prepared);
@@ -178,6 +179,7 @@ pub fn run(
     }
     victory_loader::report_crashes();
     victory_loader::log_crashes_to(temp.with_file_name("crashes.log"));
+    use_shader_digest_resolution(title_dir, &shader_cache);
     victory_hle::runtime::use_console_timers();
     #[cfg(feature = "diagnostics")]
     diagnostics(&image, &cfg);
@@ -303,6 +305,65 @@ fn poke(base: usize, size: usize) {
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
     });
+}
+
+/// Registers lazy digest resolution against the shader archive the title
+/// itself reads. The index is derived at runtime from the user's own file;
+/// only digest/file-location metadata is kept in VIctory's cache.
+#[cfg(windows)]
+fn use_shader_digest_resolution(title_dir: &Path, shader_cache: &Path) {
+    use victory_game::shaderdigests::{DigestIndex, FileResolver};
+
+    let archive = title_dir.join("shaders.rpf");
+    let Ok(metadata) = std::fs::metadata(&archive) else {
+        return;
+    };
+    if !metadata.is_file() {
+        return;
+    }
+    let fingerprint = metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |t| t.as_nanos() as u64);
+    let cache_file = shader_cache.join("shaders-rpf.digest-index");
+    let started = std::time::Instant::now();
+    let index = std::fs::read(&cache_file)
+        .ok()
+        .and_then(|bytes| DigestIndex::parse_cached(&bytes, metadata.len(), fingerprint))
+        .or_else(|| {
+            let data = std::fs::read(&archive).ok()?;
+            let index = DigestIndex::build(&data);
+            drop(data);
+            if !index.is_empty() {
+                let _ = std::fs::write(&cache_file, index.serialize(metadata.len(), fingerprint));
+            }
+            Some(index)
+        });
+    let Some(index) = index.filter(|index| !index.is_empty()) else {
+        println!("shader digests none indexed from {}", archive.display());
+        return;
+    };
+    let indexed = index.len();
+    let resolver = match FileResolver::open(&archive, index) {
+        Ok(resolver) => resolver,
+        Err(error) => {
+            println!(
+                "shader digests unavailable opening {}: {error}",
+                archive.display()
+            );
+            return;
+        }
+    };
+    let resolver = std::sync::Mutex::new(resolver);
+    victory_gpu::pipeline::digest::use_resolver(move |digest| {
+        resolver.lock().ok().and_then(|mut r| r.resolve(digest))
+    });
+    println!(
+        "shader digests {indexed} indexed in {} ms ({})",
+        started.elapsed().as_millis(),
+        archive.display()
+    );
 }
 
 /// DLLs the host or our runtime provide are never taken from the title.

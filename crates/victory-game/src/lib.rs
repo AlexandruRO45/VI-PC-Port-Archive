@@ -6,6 +6,7 @@
 pub mod cityhash;
 pub mod pipelines;
 pub mod sgd5;
+pub mod shaderdigests;
 pub mod shaderpack;
 
 /// A specific build of the Grand Theft Auto VI executable we know how to run.

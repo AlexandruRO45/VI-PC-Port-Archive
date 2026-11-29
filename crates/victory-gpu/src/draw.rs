@@ -51,6 +51,100 @@ pub(crate) struct IndexView {
     format: u32,
 }
 
+/// Bytes of one descriptor-memory block and of one slot-indexed table in it.
+/// A block is one 64 KiB title page, so the write-watched copies cost only
+/// what the tables use; a table is one GFX10 buffer descriptor per vertex
+/// slot (the layout pipeline-library vertex shaders read).
+const VERTEX_MEMORY_BLOCK: usize = 64 << 10;
+const VERTEX_MEMORY_TABLE: usize = 16 * 32;
+const VERTEX_MEMORY_DWORDS: usize = VERTEX_MEMORY_TABLE / 4;
+
+/// The console compiler's plain buffer word 3: identity swizzle, format
+/// 32_UINT, resource level 1, structured out-of-bounds. Typed vertex loads
+/// take their format from the instruction; the translation currently reads
+/// only words 0/1, but real records let shader code inspect the rest.
+const VERTEX_BUFFER_WORD3: u32 = 0x1101_4FAC;
+/// The same with raw out-of-bounds interpretation, whose record count is in
+/// bytes. A zero-stride view has no meaningful stride-counted records.
+const VERTEX_BUFFER_WORD3_RAW: u32 = (VERTEX_BUFFER_WORD3 & !(3 << 28)) | 3 << 28;
+
+/// A block of synthetic driver memory holding vertex-input descriptor
+/// tables. `Upload` is constrained to title memory's 40 bits and registered
+/// exactly with `shadow`, so shaders reach it through the title-memory page
+/// table. It is write-watched: writes made here are visible to the copy at
+/// submission without copying unrelated process memory.
+struct VertexMemoryBlock {
+    memory: crate::list::Upload,
+    used: usize,
+}
+
+impl VertexMemoryBlock {
+    fn new() -> Option<VertexMemoryBlock> {
+        crate::list::Upload::new(VERTEX_MEMORY_BLOCK).map(|memory| VertexMemoryBlock { memory, used: 0 })
+    }
+
+    /// Writes `table` into unused memory, returning its title address.
+    fn write(&mut self, table: &[u32; VERTEX_MEMORY_DWORDS]) -> Option<u64> {
+        if self.used + VERTEX_MEMORY_TABLE > VERTEX_MEMORY_BLOCK {
+            return None;
+        }
+        let at = self.memory.start() as usize + self.used;
+        self.used += VERTEX_MEMORY_TABLE;
+        {
+            // Our own write into watched title memory: open and mark its
+            // page rather than faulting into the write watch.
+            let _writing = crate::watch::writing(at, VERTEX_MEMORY_TABLE);
+            // SAFETY: `at` is inside this block (checked above), which is
+            // exclusively ours; the source is a whole table.
+            unsafe { std::ptr::copy_nonoverlapping(table.as_ptr(), at as *mut u32, table.len()) };
+        }
+        u64::try_from(at).ok()
+    }
+}
+
+/// Tables already written in a list's descriptor memory, by content.
+#[derive(Default)]
+struct VertexMemory {
+    blocks: Vec<VertexMemoryBlock>,
+    tables: std::collections::HashMap<[u32; VERTEX_MEMORY_DWORDS], u64>,
+}
+
+/// The GFX10 buffer descriptors of the vertex buffers `slots` names, one
+/// 16-byte record per slot. None if a stride cannot be represented in the
+/// descriptor's 14-bit field (not a drawable console vertex layout either).
+fn vertex_descriptors(vertex: &[VertexView; 32], slots: u32) -> Option<[u32; VERTEX_MEMORY_DWORDS]> {
+    let mut out = [0; VERTEX_MEMORY_DWORDS];
+    for slot in 0..32 {
+        if slots & 1 << slot == 0 {
+            continue;
+        }
+        let v = vertex[slot as usize];
+        if v.address == 0 || v.size == 0 {
+            continue;
+        }
+        if v.stride > 0x3FFF {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| {
+                tracing::warn!(
+                    slot,
+                    stride = v.stride,
+                    "a vertex buffer stride too wide for the console's memory descriptor"
+                )
+            });
+            return None;
+        }
+        let at = 4 * slot as usize;
+        out[at] = v.address as u32;
+        out[at + 1] = ((v.address >> 32) as u32 & 0xFFFF) | (v.stride & 0x3FFF) << 16;
+        // GFX10 structured records are counted in units of stride, rounding
+        // up so a final partial record can still supply elements inside it
+        // (the same rule current RADV uses for per-binding vertex descriptors).
+        out[at + 2] = if v.stride == 0 { v.size } else { v.size.div_ceil(v.stride) };
+        out[at + 3] = if v.stride == 0 { VERTEX_BUFFER_WORD3_RAW } else { VERTEX_BUFFER_WORD3 };
+    }
+    Some(out)
+}
+
 /// What one title list has set, and what its host list was last given.
 #[derive(Default)]
 pub(crate) struct State {
@@ -84,6 +178,9 @@ pub(crate) struct State {
     /// The title-memory page table made for this list (`crate::memory`)
     /// and its view heap.
     memory: Option<(usize, crate::memory::Map)>,
+    /// Synthetic driver memory holding this list's vertex-input descriptor
+    /// tables (pipeline-library shaders' architectural memory pointer).
+    vertex_memory: VertexMemory,
     /// Views made for root SRVs and UAVs in this list ([`State::root_view`]):
     /// (view heap, host copy, unordered access) → dynamic slot.
     root_slots: std::collections::HashMap<(usize, usize, bool), u32>,
@@ -405,6 +502,35 @@ impl State {
         self.index = view.copied().unwrap_or_default();
     }
 
+    /// The title-memory address of a slot-indexed vertex-input descriptor
+    /// table for the buffers `slots` names, written into memory this list
+    /// owns. Repeated bindings reuse their table; every use still refreshes
+    /// its host copy into the host list being recorded.
+    fn vertex_memory_pointer(&mut self, list: &HostList, slots: u32) -> Option<u64> {
+        let table = vertex_descriptors(&self.vertex, slots)?;
+        let at = match self.vertex_memory.tables.get(&table) {
+            Some(&at) => at,
+            None => {
+                let full = self
+                    .vertex_memory
+                    .blocks
+                    .last()
+                    .is_none_or(|b| b.used + VERTEX_MEMORY_TABLE > VERTEX_MEMORY_BLOCK);
+                if full {
+                    let block = VertexMemoryBlock::new()?;
+                    self.vertex_memory.blocks.push(block);
+                }
+                let block = self.vertex_memory.blocks.last_mut()?;
+                let at = block.write(&table)?;
+                self.vertex_memory.tables.insert(table, at);
+                at
+            }
+        };
+        let shadow = crate::shadow::find(at, VERTEX_MEMORY_TABLE as u64)?;
+        shadow.refresh(list, at, VERTEX_MEMORY_TABLE as u64);
+        Some(at)
+    }
+
     /// Render targets and depth, set on the host list at once.
     pub(crate) fn set_targets(&mut self, list: &HostList, handles: &[u64], depth: u64) {
         self.fixed.targets = Some((handles.to_vec(), depth));
@@ -525,12 +651,12 @@ impl State {
 
     /// Brings the host list up to date for a draw; false if the draw cannot
     /// run on the host.
-    fn prepare(&mut self, list: &HostList, indexed: bool) -> bool {
-        self.prepare_for(list, indexed, false)
+    fn prepare(&mut self, list: &HostList, indexed: bool, base_vertex: u32) -> bool {
+        self.prepare_for(list, indexed, false, base_vertex)
     }
 
     /// As [`State::prepare`], for draws (`mesh` false) or mesh dispatches.
-    fn prepare_for(&mut self, list: &HostList, indexed: bool, mesh: bool) -> bool {
+    fn prepare_for(&mut self, list: &HostList, indexed: bool, mesh: bool, base_vertex: u32) -> bool {
         #[cfg(feature = "diagnostics")]
         if crate::pipeline::is_skipped(self.pipeline as This) {
             return false;
@@ -543,7 +669,7 @@ impl State {
             not_run("another kind of pipeline");
             return false;
         }
-        if !self.bind(list, p, false) {
+        if !self.bind(list, p, false, base_vertex) {
             return false;
         }
         let l = &list.list;
@@ -613,7 +739,7 @@ impl State {
     /// descriptors its tables hold.
     /// False if the draw or dispatch must not run: a table it reads could
     /// not be made.
-    fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
+    fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool, base_vertex: u32) -> bool {
         // What its shaders write is withheld only if the program uses title
         // memory and a list using it misses (`crate::memory::withholding`).
         let _writer = list.writer_uses_memory(p.stages.iter().any(|s| s.memory.is_some()));
@@ -792,6 +918,28 @@ impl State {
                         }
                         None => self.user_value(compute, u.slot, u.root, u.dword),
                     };
+                }
+                if !compute && stage.shader.stage == "vertex" && t.host.memory {
+                    // Console vertex shaders' architectural user-data dwords
+                    // 0-1 are the 40-bit address of the driver's slot-indexed
+                    // vertex-input descriptor table. Pipeline-library shaders
+                    // load those descriptors from title memory and pull their
+                    // vertices manually; the host input-layout bindings cannot
+                    // reach them. The table is per draw state, not per shader,
+                    // and indirect records share the same vertex bindings.
+                    let Some(address) = self.vertex_memory_pointer(list, p.slots) else {
+                        not_run("no memory for the vertex input descriptors");
+                        return false;
+                    };
+                    values[0] = address as u32;
+                    values[1] = (address >> 32) as u32;
+                }
+                if t.host.base_vertex {
+                    // Console user-data dword 2 is the draw's start/base
+                    // vertex offset. D3D12 SM 6.6 has no system-value input
+                    // for it (SV_VertexID excludes it), so translated
+                    // shaders read it from their user-data root constants.
+                    values[2] = base_vertex;
                 }
                 // SAFETY: an open list; `values` covers the parameter.
                 unsafe {
@@ -1114,7 +1262,7 @@ impl State {
             once!("a dispatch with a graphics pipeline");
             return;
         }
-        if !self.bind(list, p, true) {
+        if !self.bind(list, p, true, 0) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
             dropped(list, self.pipeline, "dispatch");
@@ -1201,7 +1349,7 @@ impl State {
     pub(crate) fn dispatch_mesh(&mut self, list: &HostList, x: u32) {
         #[cfg(feature = "diagnostics")]
         self.trace("mesh", x, 0);
-        let ran = self.prepare_for(list, false, true)
+        let ran = self.prepare_for(list, false, true, 0)
             && match list.list.cast::<ID3D12GraphicsCommandList6>() {
                 Ok(l6) => {
                     #[cfg(feature = "diagnostics")]
@@ -1565,7 +1713,7 @@ impl State {
         // Rectangles: completed by the pipeline's geometry shader, else
         // expanded into vertex buffers of their own.
         let rects = self.topology == RECTANGLES && !self.completes_rectangles();
-        let ran = self.prepare(list, false)
+        let ran = self.prepare(list, false, first)
             && (!rects || self.rectangles(list, vertices, first) || {
                 not_run("rectangle vertices outside their buffer");
                 false
@@ -1671,7 +1819,7 @@ impl State {
             once!("indexed rectangles not drawn");
             not_run("indexed rectangles");
         }
-        let ran = !rects && self.prepare(list, true);
+        let ran = !rects && self.prepare(list, true, base as u32);
         if ran {
             #[cfg(feature = "diagnostics")]
             list.note_op(|| self.op_text(format!("indexed {indices}x{instances}"), false));
@@ -1775,11 +1923,14 @@ impl State {
                 (self.topology != RECTANGLES || self.completes_rectangles() || {
                     not_run("rectangles");
                     false
-                }) && self.prepare(list, kind == INDEXED)
+                // Indirect records can carry their own start/base vertex;
+                // until those are expanded into per-record root constants,
+                // shaders that read the console's architectural dword see 0.
+                }) && self.prepare(list, kind == INDEXED, 0)
             }
-            MESH => self.prepare_for(list, false, true),
+            MESH => self.prepare_for(list, false, true, 0),
             DISPATCH => match crate::pipeline::host_pipeline(self.pipeline as This) {
-                Some(p) if p.compute => self.bind(list, p, true),
+                Some(p) if p.compute => self.bind(list, p, true, 0),
                 _ => false,
             },
             _ => false,
@@ -2028,6 +2179,99 @@ const QUAD_STRIP: u32 = 20;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Console vertex-input descriptors are slot-indexed buffer records:
+    /// base and stride in words 0/1, records and the standard buffer flags
+    /// after, with unbound and unselected slots zero.
+    #[test]
+    fn vertex_descriptors_are_slot_indexed_console_buffer_records() {
+        let mut vertex = [VertexView::default(); 32];
+        vertex[0] = VertexView {
+            address: 0x1_2345_6780,
+            size: 0x1000,
+            stride: 0x10,
+        };
+        vertex[3] = VertexView {
+            address: 0x5500,
+            size: 0x100,
+            stride: 4,
+        };
+        vertex[8] = VertexView {
+            address: 0x23_4567_8000,
+            size: 0x3000,
+            stride: 0x20,
+        };
+        let table = vertex_descriptors(&vertex, 1 << 0 | 1 << 8).expect("representable strides");
+        assert_eq!(table[0], 0x2345_6780);
+        assert_eq!(table[1], 1 | 0x10 << 16);
+        assert_eq!(table[2], 0x100);
+        assert_eq!(table[3], VERTEX_BUFFER_WORD3);
+        assert_eq!(table[4..8], [0; 4], "slot 1 is unbound");
+        assert_eq!(table[12..16], [0; 4], "slot 3 is not in the pipeline mask");
+        assert_eq!(table[32], 0x4567_8000);
+        assert_eq!(table[33], 0x23 | 0x20 << 16);
+        assert_eq!(table[34], 0x180);
+        assert_eq!(table[35], VERTEX_BUFFER_WORD3);
+
+        vertex[0].size = 0x1001;
+        assert_eq!(vertex_descriptors(&vertex, 1).expect("representable stride")[2], 0x101, "a partial record still counts");
+        vertex[0].stride = 0;
+        let raw = vertex_descriptors(&vertex, 1).expect("zero stride");
+        assert_eq!((raw[2], raw[3]), (0x1001, VERTEX_BUFFER_WORD3_RAW), "zero-stride records are byte-counted");
+        vertex[0].stride = 0x4000;
+        assert_eq!(vertex_descriptors(&vertex, 1), None, "the console's 14-bit stride field cannot hold it");
+    }
+
+    /// Descriptor tables written into a block are immutable once their
+    /// address is handed out: later tables go after them, never over them.
+    #[test]
+    fn vertex_memory_tables_are_written_once_in_order() {
+        let mut block = VertexMemoryBlock::new().expect("low title memory");
+        let mut first = [0; VERTEX_MEMORY_DWORDS];
+        first[0] = 0x1122_3344;
+        first[127] = 0x5566_7788;
+        let mut second = [0; VERTEX_MEMORY_DWORDS];
+        second[0] = 0x99AA_BBCC;
+        let at_first = block.write(&first).expect("first table fits");
+        let at_second = block.write(&second).expect("second table fits");
+        assert_eq!(at_second - at_first, VERTEX_MEMORY_TABLE as u64);
+        // SAFETY: both tables are inside the block, which is still alive.
+        unsafe {
+            assert_eq!((at_first as *const u32).read(), 0x1122_3344);
+            assert_eq!((at_first as *const u32).add(127).read(), 0x5566_7788);
+            assert_eq!((at_second as *const u32).read(), 0x99AA_BBCC);
+        }
+        assert_eq!(block.used, 2 * VERTEX_MEMORY_TABLE);
+    }
+
+    /// A table handed out for a draw is in low title memory, is reused for
+    /// the same bindings, and its host copy receives the exact descriptor
+    /// words at submission (when a host GPU is available).
+    #[test]
+    fn vertex_memory_reaches_its_host_copy() {
+        let Some(host) = crate::host::host() else {
+            return;
+        };
+        let view = VertexView {
+            address: 0x1_2345_0000,
+            size: 0x800,
+            stride: 0x20,
+        };
+        let mut state = State::default();
+        state.set_vertex_buffers(0, &[view]);
+        let list = host.new_list().expect("a host list");
+        let at = state.vertex_memory_pointer(&list, 1).expect("descriptor memory");
+        assert!(at < 1 << 40, "the architectural pointer is 40-bit");
+        assert_eq!(state.vertex_memory_pointer(&list, 1), Some(at), "same bindings reuse it");
+        let shadow = crate::shadow::find(at, VERTEX_MEMORY_TABLE as u64).expect("a host copy");
+        list.close();
+        host.execute(&[&list]);
+        let words = shadow.read_host(at, 4);
+        assert_eq!(words[0], view.address as u32);
+        assert_eq!(words[1], ((view.address >> 32) as u32) | view.stride << 16);
+        assert_eq!(words[2], view.size / view.stride);
+        assert_eq!(words[3], VERTEX_BUFFER_WORD3);
+    }
 
     /// A root signature that indexes the heaps directly needs one of each
     /// kind bound before it is set: our sampler heap stands in for a title
@@ -3474,7 +3718,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         let mut state = State::default();
         state.set_heaps(&[heap]);
         state.set_table(true, 0, title_heap.start);
-        assert!(state.bind(&list, &hp, true));
+        assert!(state.bind(&list, &hp, true, 0));
         assert!(
             crate::twin::COPIES.load(Ordering::Relaxed) > copies_before,
             "depth twin conversion ran during State::bind"

@@ -20,19 +20,19 @@ use crate::host::host;
 /// A stream's graphics state, owned (the title's stream lives only for the
 /// creation call). Subobjects the stream leaves out keep D3D12's defaults.
 pub(crate) struct GraphicsState {
-    blend: D3D12_BLEND_DESC,
-    sample_mask: u32,
-    rasterizer: D3D12_RASTERIZER_DESC,
-    depth: D3D12_DEPTH_STENCIL_DESC,
-    depth_bounds: bool,
+    pub(crate) blend: D3D12_BLEND_DESC,
+    pub(crate) sample_mask: u32,
+    pub(crate) rasterizer: D3D12_RASTERIZER_DESC,
+    pub(crate) depth: D3D12_DEPTH_STENCIL_DESC,
+    pub(crate) depth_bounds: bool,
     /// Input elements, their names pointing into `names`.
-    inputs: Vec<D3D12_INPUT_ELEMENT_DESC>,
-    names: Vec<CString>,
-    strip_cut: D3D12_INDEX_BUFFER_STRIP_CUT_VALUE,
+    pub(crate) inputs: Vec<D3D12_INPUT_ELEMENT_DESC>,
+    pub(crate) names: Vec<CString>,
+    pub(crate) strip_cut: D3D12_INDEX_BUFFER_STRIP_CUT_VALUE,
     pub(crate) topology: D3D12_PRIMITIVE_TOPOLOGY_TYPE,
     pub(crate) targets: D3D12_RT_FORMAT_ARRAY,
-    depth_format: DXGI_FORMAT,
-    samples: DXGI_SAMPLE_DESC,
+    pub(crate) depth_format: DXGI_FORMAT,
+    pub(crate) samples: DXGI_SAMPLE_DESC,
 }
 
 impl Default for GraphicsState {
@@ -117,6 +117,41 @@ fn integer_format(f: DXGI_FORMAT) -> bool {
             | DXGI_FORMAT_R8_UINT
             | DXGI_FORMAT_R8_SINT
     )
+}
+
+/// The shader model a translated host DXBC container declares, if its DXIL
+/// part is well-formed.
+fn dxil_shader_model(dxil: &[u8]) -> Option<(u8, u8)> {
+    let container = victory_shader::Container::parse(dxil).ok()?;
+    let part = container.part(victory_shader::FourCC::DXIL)?;
+    victory_shader::DxilProgram::parse(part.data)
+        .ok()
+        .map(|program| program.shader_model)
+}
+
+/// D3D12's shader-model enumeration uses the same packed major/minor shape
+/// as DXIL's program version (`6.6` is 0x66).
+fn shader_model_value((major, minor): (u8, u8)) -> u32 {
+    u32::from(major) << 4 | u32::from(minor)
+}
+
+/// The highest shader model the device reports when asked up to SM 6.6.
+/// Everything VIctory emits is currently SM 6.6; a higher requirement is
+/// still ordered after this value by the caller's numeric comparison.
+fn highest_shader_model(device: &ID3D12Device) -> Option<u32> {
+    let mut model = D3D12_FEATURE_DATA_SHADER_MODEL {
+        HighestShaderModel: D3D_SHADER_MODEL_6_6,
+    };
+    // SAFETY: the query writes this exact structure of the given size.
+    unsafe {
+        device.CheckFeatureSupport(
+            D3D12_FEATURE_SHADER_MODEL,
+            (&raw mut model).cast(),
+            size_of_val(&model) as u32,
+        )
+    }
+    .ok()?;
+    Some(model.HighestShaderModel.0 as u32)
 }
 
 /// The title's blend state as the host takes it: blending off on integer
@@ -242,11 +277,20 @@ impl GraphicsState {
             .map(|(e, name)| {
                 format!(
                     "{name:?} {} {} {} {} {} {}",
-                    e.SemanticIndex, e.Format.0, e.InputSlot, e.AlignedByteOffset, e.InputSlotClass.0, e.InstanceDataStepRate
+                    e.SemanticIndex,
+                    e.Format.0,
+                    e.InputSlot,
+                    e.AlignedByteOffset,
+                    e.InputSlotClass.0,
+                    e.InstanceDataStepRate
                 )
             })
             .collect();
-        let depth_bounds = if self.depth_bounds { " depth bounds" } else { "" };
+        let depth_bounds = if self.depth_bounds {
+            " depth bounds"
+        } else {
+            ""
+        };
         format!(
             "{:?} {} {:?} {:?} {inputs:?} {} {} {:?} {} {:?}{depth_bounds}",
             self.blend,
@@ -395,6 +439,69 @@ fn refuse(reason: &'static str, shaders: &[Arc<Shader>]) -> Option<HostPipeline>
     None
 }
 
+/// Input elements with their semantic names readable in refusal diagnostics
+/// (the raw description can only print their pointers).
+fn input_layout_text(g: &GraphicsState) -> String {
+    let inputs: Vec<String> = g
+        .inputs
+        .iter()
+        .zip(&g.names)
+        .map(|(e, name)| {
+            format!(
+                "{name:?}:{} format={} slot={} offset={} class={} step={}",
+                e.SemanticIndex,
+                e.Format.0,
+                e.InputSlot,
+                e.AlignedByteOffset,
+                e.InputSlotClass.0,
+                e.InstanceDataStepRate
+            )
+        })
+        .collect();
+    format!("{inputs:?}")
+}
+
+/// Shader models of the translated stages, for pipeline-refusal diagnostics.
+fn shader_models_text(shaders: &[Arc<Shader>]) -> String {
+    shaders
+        .iter()
+        .map(|shader| {
+            let model = shader
+                .translated()
+                .and_then(|t| dxil_shader_model(&t.host.dxil));
+            match model {
+                Some((major, minor)) => {
+                    format!("{} {} SM {major}.{minor}", shader.stage, shader.hash)
+                }
+                None => format!("{} {} SM unknown", shader.stage, shader.hash),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Fixed-function state in the stream form, whose subobject stream has no
+/// single D3D12 graphics-description structure to print.
+fn stream_state_text(g: &GraphicsState) -> String {
+    format!(
+        "blend={:?} sample_mask={:#x} rasterizer={:?} depth={:?} depth_bounds={} inputs={} strip_cut={} console_topology={} host_topology={} render_targets={} formats={:?} depth_format={} samples={}/{}",
+        g.blend,
+        g.sample_mask,
+        g.rasterizer,
+        g.depth,
+        g.depth_bounds,
+        input_layout_text(g),
+        g.strip_cut.0,
+        g.topology.0,
+        host_topology(g).0,
+        g.targets.NumRenderTargets,
+        g.targets.RTFormats,
+        g.depth_format.0,
+        g.samples.Count,
+        g.samples.Quality,
+    )
+}
+
 impl HostPipeline {
     /// A host pipeline for vertex and pixel shaders with the graphics
     /// state `g`, or for one compute shader.
@@ -428,12 +535,38 @@ impl HostPipeline {
             stages
         };
         if mesh.is_some() && !host()?.mesh_shaders() {
-            return refuse("the host GPU has no mesh shaders (or no shader model 6.6)", shaders);
+            return refuse(
+                "the host GPU has no mesh shaders (or no shader model 6.6)",
+                shaders,
+            );
         }
         for (s, _) in &stages {
             s.translated()?;
         }
         let host = host()?;
+        // Pipeline creation on a runtime below the translated shader model is
+        // not merely a clean `E_INVALIDARG` on every driver: NVIDIA has also
+        // crashed inside the stream form while compiling one. Refuse it before
+        // entering the driver; the distinct reason names an Agility/toolchain
+        // mismatch instead of looking like malformed graphics state.
+        let required = stages
+            .iter()
+            .filter_map(|(s, _)| s.translated().and_then(|t| dxil_shader_model(&t.host.dxil)))
+            .max_by_key(|&sm| shader_model_value(sm));
+        if let Some(required) = required {
+            let required_value = shader_model_value(required);
+            if highest_shader_model(&host.device).is_some_and(|highest| highest < required_value) {
+                tracing::warn!(
+                    ?shaders,
+                    required = format_args!("{}.{}", required.0, required.1),
+                    "host pipeline impossible: the device/runtime does not support the translated shader model"
+                );
+                return refuse(
+                    "the host D3D12 device/runtime does not support the translated shader model",
+                    shaders,
+                );
+            }
+        }
         // `SFI0`: 64-bit atomics on typed resources and on heap resources.
         let atomics64 = stages.iter().any(|(s, _)| {
             let Some(t) = s.translated() else {
@@ -523,9 +656,24 @@ impl HostPipeline {
                 }
             }
             for (used, kind, register, out) in [
-                (t.memory, D3D12_ROOT_PARAMETER_TYPE_SRV, 0, &mut stage.memory),
-                (t.memory_writes, D3D12_ROOT_PARAMETER_TYPE_UAV, 0, &mut stage.memory_dirty),
-                (t.view_addresses, D3D12_ROOT_PARAMETER_TYPE_SRV, 1, &mut stage.view_addresses),
+                (
+                    t.memory,
+                    D3D12_ROOT_PARAMETER_TYPE_SRV,
+                    0,
+                    &mut stage.memory,
+                ),
+                (
+                    t.memory_writes,
+                    D3D12_ROOT_PARAMETER_TYPE_UAV,
+                    0,
+                    &mut stage.memory_dirty,
+                ),
+                (
+                    t.view_addresses,
+                    D3D12_ROOT_PARAMETER_TYPE_SRV,
+                    1,
+                    &mut stage.view_addresses,
+                ),
             ] {
                 if used {
                     *out = Some(params.len() as u32);
@@ -568,8 +716,14 @@ impl HostPipeline {
             .then(|| {
                 let first = params.len() as u32;
                 for (kind, register) in [
-                    (D3D12_ROOT_PARAMETER_TYPE_SRV, victory_shader::emit::VIEW_MARKS),
-                    (D3D12_ROOT_PARAMETER_TYPE_UAV, victory_shader::emit::VIEW_WRITES),
+                    (
+                        D3D12_ROOT_PARAMETER_TYPE_SRV,
+                        victory_shader::emit::VIEW_MARKS,
+                    ),
+                    (
+                        D3D12_ROOT_PARAMETER_TYPE_UAV,
+                        victory_shader::emit::VIEW_WRITES,
+                    ),
                 ] {
                     params.push(D3D12_ROOT_PARAMETER1 {
                         ParameterType: kind,
@@ -585,13 +739,14 @@ impl HostPipeline {
                 }
                 (first, first + 1)
             });
-        let (root, root_blob) = match root_signature(&host.device, &params, &samplers, compute.is_some()) {
-            Ok(root) => root,
-            Err(e) => {
-                tracing::warn!(error = %e, ?shaders, "host root signature refused");
-                return None;
-            }
-        };
+        let (root, root_blob) =
+            match root_signature(&host.device, &params, &samplers, compute.is_some()) {
+                Ok(root) => root,
+                Err(e) => {
+                    tracing::warn!(error = %e, ?shaders, "host root signature refused");
+                    return None;
+                }
+            };
         let code = |i: usize| {
             stages.get(i).and_then(|(s, _)| s.translated()).map_or(
                 D3D12_SHADER_BYTECODE::default(),
@@ -620,6 +775,14 @@ impl HostPipeline {
                 Ok(pso) => pso,
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "host pipeline refused");
+                    tracing::warn!(
+                        ?shaders,
+                        shader_models = %shader_models_text(shaders),
+                        root_bytes = root_blob.len(),
+                        root_hash = %blake3::hash(&root_blob),
+                        desc = ?desc,
+                        "refused host compute pipeline description"
+                    );
                     host.log_messages();
                     return None;
                 }
@@ -654,12 +817,20 @@ impl HostPipeline {
             let ms = Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS, code(0));
             let made = match depth_with_bounds {
                 Some(depth) => stream_pipeline(
-                    &host.device, &root, ms, code(1), g,
+                    &host.device,
+                    &root,
+                    ms,
+                    code(1),
+                    g,
                     Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1, depth),
                     &name,
                 ),
                 None => stream_pipeline(
-                    &host.device, &root, ms, code(1), g,
+                    &host.device,
+                    &root,
+                    ms,
+                    code(1),
+                    g,
                     Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL, g.depth),
                     &name,
                 ),
@@ -668,6 +839,14 @@ impl HostPipeline {
                 Ok(pso) => pso,
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "host mesh pipeline refused");
+                    tracing::warn!(
+                        ?shaders,
+                        shader_models = %shader_models_text(shaders),
+                        root_bytes = root_blob.len(),
+                        root_hash = %blake3::hash(&root_blob),
+                        state = %stream_state_text(g),
+                        "refused host mesh pipeline stream state"
+                    );
                     host.log_messages();
                     return None;
                 }
@@ -691,7 +870,10 @@ impl HostPipeline {
         // Rectangle lists: a geometry shader made for the vertex shader adds
         // each rectangle's fourth corner (else rectangles are expanded on
         // the CPU from vertex inputs, see `draw`).
-        let gs = match (g.topology.0, stages.first().and_then(|(s, _)| s.translated())) {
+        let gs = match (
+            g.topology.0,
+            stages.first().and_then(|(s, _)| s.translated()),
+        ) {
             (RECTANGLES, Some(vs)) => match victory_shader::emit::rectangle_gs(&vs.host.dxil) {
                 Ok(gs) => gs,
                 Err(e) => {
@@ -707,7 +889,11 @@ impl HostPipeline {
             VS: code(0),
             PS: code(1),
             GS: D3D12_SHADER_BYTECODE {
-                pShaderBytecode: if gs.is_empty() { std::ptr::null() } else { gs.as_ptr().cast() },
+                pShaderBytecode: if gs.is_empty() {
+                    std::ptr::null()
+                } else {
+                    gs.as_ptr().cast()
+                },
                 BytecodeLength: gs.len(),
             },
             BlendState: host_blend(&g.blend, &g.targets),
@@ -737,14 +923,21 @@ impl HostPipeline {
             let vertex = VertexStream {
                 vs: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS, desc.VS),
                 gs: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_GS, desc.GS),
-                input: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT, desc.InputLayout),
+                input: Sub(
+                    D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT,
+                    desc.InputLayout,
+                ),
                 strip_cut: Sub(
                     D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_IB_STRIP_CUT_VALUE,
                     desc.IBStripCutValue,
                 ),
             };
             stream_pipeline(
-                &host.device, &root, vertex, desc.PS, g,
+                &host.device,
+                &root,
+                vertex,
+                desc.PS,
+                g,
                 Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1, depth),
                 &name,
             )
@@ -761,11 +954,36 @@ impl HostPipeline {
             Ok(pso) => pso,
             Err(e) => {
                 tracing::warn!(error = %e, ?shaders, "host pipeline refused");
+                if depth_with_bounds.is_some() {
+                    tracing::warn!(
+                        ?shaders,
+                        shader_models = %shader_models_text(shaders),
+                        root_bytes = root_blob.len(),
+                        root_hash = %blake3::hash(&root_blob),
+                        state = %stream_state_text(g),
+                        "refused host graphics pipeline stream state"
+                    );
+                } else {
+                    tracing::warn!(
+                        ?shaders,
+                        shader_models = %shader_models_text(shaders),
+                        root_bytes = root_blob.len(),
+                        root_hash = %blake3::hash(&root_blob),
+                        inputs = %input_layout_text(g),
+                        desc = ?desc,
+                        "refused host graphics pipeline description"
+                    );
+                }
                 host.log_messages();
                 return None;
             }
         };
-        tracing::info!(?shaders, ms = started.elapsed().as_millis(), rectangles = !gs.is_empty(), "host pipeline");
+        tracing::info!(
+            ?shaders,
+            ms = started.elapsed().as_millis(),
+            rectangles = !gs.is_empty(),
+            "host pipeline"
+        );
         crate::host::name(&pso, || format!("{shaders:?}"));
         tracing::debug!(
             ?shaders,
@@ -839,21 +1057,39 @@ fn stream_pipeline<S, D>(
         topology: Sub<D3D12_PRIMITIVE_TOPOLOGY_TYPE>,
     }
     let mut stream = Stream {
-        root: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE, root.as_raw()),
+        root: Sub(
+            D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE,
+            root.as_raw(),
+        ),
         stages,
         ps: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, ps),
-        blend: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, host_blend(&g.blend, &g.targets)),
-        mask: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, g.sample_mask),
+        blend: Sub(
+            D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND,
+            host_blend(&g.blend, &g.targets),
+        ),
+        mask: Sub(
+            D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK,
+            g.sample_mask,
+        ),
         raster: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, g.rasterizer),
         depth,
-        targets: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, g.targets),
-        dsv: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, g.depth_format),
+        targets: Sub(
+            D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS,
+            g.targets,
+        ),
+        dsv: Sub(
+            D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT,
+            g.depth_format,
+        ),
         samples: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC, g.samples),
         // A vertex pipeline needs its type. A mesh pipeline's, which the
         // host derives from the mesh shader anyway, is given too: a
         // pipeline library compares descriptions with it, and loads none
         // made from a stream without it.
-        topology: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY, host_topology(g)),
+        topology: Sub(
+            D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY,
+            host_topology(g),
+        ),
     };
     let desc = D3D12_PIPELINE_STATE_STREAM_DESC {
         SizeInBytes: size_of_val(&stream),
@@ -875,7 +1111,8 @@ fn code_bytes(code: &D3D12_SHADER_BYTECODE) -> Vec<u8> {
         return Vec::new();
     }
     // SAFETY: a translation's own bytes, alive while its shader is.
-    unsafe { std::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), code.BytecodeLength) }.to_vec()
+    unsafe { std::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), code.BytecodeLength) }
+        .to_vec()
 }
 
 fn root_signature(
@@ -928,6 +1165,49 @@ fn root_signature(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One DXBC container carrying one DXIL part (for shader-model parsing).
+    fn dxbc_with_dxil(part: &[u8]) -> Vec<u8> {
+        let table = 0x20 + 4;
+        let total = table + 8 + part.len();
+        let mut out = vec![0; total];
+        out[..4].copy_from_slice(b"DXBC");
+        out[0x14..0x16].copy_from_slice(&1u16.to_le_bytes());
+        out[0x18..0x1c].copy_from_slice(&(total as u32).to_le_bytes());
+        out[0x1c..0x20].copy_from_slice(&1u32.to_le_bytes());
+        out[0x20..0x24].copy_from_slice(&(table as u32).to_le_bytes());
+        out[table..table + 4].copy_from_slice(b"DXIL");
+        out[table + 4..table + 8].copy_from_slice(&(part.len() as u32).to_le_bytes());
+        out[table + 8..].copy_from_slice(part);
+        out
+    }
+
+    /// A minimal standard-layout DXIL program part: only the bitcode magic
+    /// is needed because the parser is being tested, not the bitcode.
+    fn dxil_part(kind: u16, sm: (u8, u8)) -> Vec<u8> {
+        let version = (u32::from(kind) << 16) | (u32::from(sm.0) << 4) | u32::from(sm.1);
+        let mut out = Vec::new();
+        for value in [version, 7, u32::from_le_bytes(*b"DXIL"), 1, 16, 4] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        out.extend_from_slice(&[0x42, 0x43, 0xc0, 0xde]);
+        out
+    }
+
+    #[test]
+    fn shader_model_is_read_from_the_dxil_part() {
+        assert_eq!(
+            dxil_shader_model(&dxbc_with_dxil(&dxil_part(5, (6, 6)))),
+            Some((6, 6))
+        );
+        assert_eq!(
+            dxil_shader_model(&dxbc_with_dxil(&dxil_part(1, (6, 5)))),
+            Some((6, 5))
+        );
+        assert_eq!(shader_model_value((6, 6)), 0x66);
+        assert!(dxil_shader_model(b"not dxbc").is_none());
+        assert!(dxil_shader_model(&dxbc_with_dxil(b"DXIL")).is_none());
+    }
 
     fn targets(formats: &[DXGI_FORMAT]) -> D3D12_RT_FORMAT_ARRAY {
         let mut t = D3D12_RT_FORMAT_ARRAY {

@@ -17,10 +17,17 @@
 //! pair of size zero means "absent" even when its pointer is not null.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use super::{shader, PIPELINE_IIDS};
+use super::{PIPELINE_IIDS, digest, shader};
 use crate::object::{
-    self, Iid, This, E_ACCESSDENIED, E_INVALIDARG, E_NOINTERFACE, E_POINTER, HRESULT, S_OK,
+    self, E_ACCESSDENIED, E_INVALIDARG, E_NOINTERFACE, E_POINTER, HRESULT, Iid, S_OK, This,
 };
+use victory_shader::{Container, FourCC};
+#[cfg(windows)]
+use windows::Win32::Graphics::Direct3D12::*;
+#[cfg(windows)]
+use windows::Win32::Graphics::Dxgi::Common::*;
+#[cfg(windows)]
+use windows::core::PCSTR;
 
 /// The largest pair accepted. One pipeline's state is a handful of small
 /// blobs; this bound is only a guard against a corrupt size making the copy
@@ -432,6 +439,7 @@ pub(crate) extern "system" fn compute(
         None,
         iid,
         out,
+        "deserialized compute",
     )
 }
 
@@ -461,6 +469,903 @@ fn state_a_shape(blob: &[u8]) -> bool {
     let measured = (380..=420).contains(&size) && (size - 380).is_multiple_of(8)
         || (464..=520).contains(&size) && (size - 464).is_multiple_of(8);
     measured && blob.len() >= 4 && (le32(blob, 0) & !0x18) == 0x4005_d800
+}
+
+/// Decoded input element of state blob B. The packed record is a byte
+/// length, a NUL-terminated semantic name, then six dwords.
+#[cfg(windows)]
+struct SerializedInput {
+    name: Vec<u8>,
+    semantic_index: u32,
+    format: u32,
+    input_slot: u32,
+    offset: u32,
+    classification: u32,
+    step_rate: u32,
+}
+
+#[cfg(windows)]
+fn read_u32_or(bytes: &[u8], at: usize, default: u32) -> u32 {
+    bytes
+        .get(at..at + 4)
+        .map(|v| u32::from_le_bytes(v.try_into().expect("four bytes")))
+        .unwrap_or(default)
+}
+
+/// State blob B's input elements, or `None` when the packed list is
+/// structurally inconsistent. Its fixed fields are read by the caller even
+/// when there are no elements.
+#[cfg(windows)]
+fn serialized_inputs(blob: &[u8]) -> Option<Vec<SerializedInput>> {
+    let count = read_u32_or(blob, 0x4c, 0) as usize;
+    if count > 32 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(count);
+    let mut at = 0x50;
+    for _ in 0..count {
+        let length = read_u32_or(blob, at, 0) as usize;
+        at = at.checked_add(4)?;
+        if !(2..=256).contains(&length) || at.checked_add(length + 24)? > blob.len() {
+            return None;
+        }
+        let mut name = blob[at..at + length].to_vec();
+        if name.last() != Some(&0) || name[..length - 1].contains(&0) {
+            return None;
+        }
+        name.pop();
+        at += length;
+        let element = SerializedInput {
+            semantic_index: read_u32_or(blob, at, 0),
+            format: read_u32_or(blob, at + 4, 0),
+            input_slot: read_u32_or(blob, at + 8, 0),
+            offset: read_u32_or(blob, at + 12, 0),
+            classification: read_u32_or(blob, at + 16, 0),
+            step_rate: read_u32_or(blob, at + 20, 0),
+            name,
+        };
+        at += 24;
+        out.push(element);
+    }
+    Some(out)
+}
+
+#[cfg(windows)]
+fn rdna_blend_factor(factor: u32, alpha: bool) -> Option<D3D12_BLEND> {
+    if alpha {
+        match factor {
+            2 => return Some(D3D12_BLEND_SRC_ALPHA),
+            3 => return Some(D3D12_BLEND_INV_SRC_ALPHA),
+            8 => return Some(D3D12_BLEND_DEST_ALPHA),
+            9 => return Some(D3D12_BLEND_INV_DEST_ALPHA),
+            _ => {}
+        }
+    }
+    Some(match factor {
+        0 => D3D12_BLEND_ZERO,
+        1 => D3D12_BLEND_ONE,
+        2 => D3D12_BLEND_SRC_COLOR,
+        3 => D3D12_BLEND_INV_SRC_COLOR,
+        4 => D3D12_BLEND_SRC_ALPHA,
+        5 => D3D12_BLEND_INV_SRC_ALPHA,
+        6 => D3D12_BLEND_DEST_ALPHA,
+        7 => D3D12_BLEND_INV_DEST_ALPHA,
+        8 => D3D12_BLEND_DEST_COLOR,
+        9 => D3D12_BLEND_INV_DEST_COLOR,
+        10 => D3D12_BLEND_SRC_ALPHA_SAT,
+        13 => D3D12_BLEND_BLEND_FACTOR,
+        14 => D3D12_BLEND_INV_BLEND_FACTOR,
+        19 => D3D12_BLEND_SRC1_COLOR,
+        20 => D3D12_BLEND_INV_SRC1_COLOR,
+        _ => return None,
+    })
+}
+
+#[cfg(windows)]
+fn rdna_blend_op(op: u32) -> Option<D3D12_BLEND_OP> {
+    Some(match op {
+        0 => D3D12_BLEND_OP_ADD,
+        1 => D3D12_BLEND_OP_SUBTRACT,
+        2 => D3D12_BLEND_OP_MIN,
+        3 => D3D12_BLEND_OP_MAX,
+        4 => D3D12_BLEND_OP_REV_SUBTRACT,
+        _ => return None,
+    })
+}
+
+#[cfg(windows)]
+fn rdna_target_blend(word: u32, write_mask: u32) -> Option<D3D12_RENDER_TARGET_BLEND_DESC> {
+    let mut target = D3D12_RENDER_TARGET_BLEND_DESC {
+        SrcBlend: D3D12_BLEND_ONE,
+        DestBlend: D3D12_BLEND_ZERO,
+        BlendOp: D3D12_BLEND_OP_ADD,
+        SrcBlendAlpha: D3D12_BLEND_ONE,
+        DestBlendAlpha: D3D12_BLEND_ZERO,
+        BlendOpAlpha: D3D12_BLEND_OP_ADD,
+        LogicOp: D3D12_LOGIC_OP_NOOP,
+        RenderTargetWriteMask: (write_mask & 0xf) as u8,
+        ..Default::default()
+    };
+    if word & 1 << 30 == 0 {
+        return Some(target);
+    }
+    let separate = word & 1 << 29 != 0;
+    let (cs, cf, cd) = (word & 31, word >> 5 & 7, word >> 8 & 31);
+    let (asrc, af, ad) = if separate {
+        (word >> 16 & 31, word >> 21 & 7, word >> 24 & 31)
+    } else {
+        (cs, cf, cd)
+    };
+    target.BlendEnable = true.into();
+    target.SrcBlend = rdna_blend_factor(cs, false)?;
+    target.DestBlend = rdna_blend_factor(cd, false)?;
+    target.BlendOp = rdna_blend_op(cf)?;
+    target.SrcBlendAlpha = rdna_blend_factor(asrc, true)?;
+    target.DestBlendAlpha = rdna_blend_factor(ad, true)?;
+    target.BlendOpAlpha = rdna_blend_op(af)?;
+    Some(target)
+}
+
+#[cfg(windows)]
+fn integer_dxgi(format: u32) -> bool {
+    matches!(
+        format,
+        3 | 4
+            | 7
+            | 8
+            | 12
+            | 14
+            | 17
+            | 18
+            | 25
+            | 30
+            | 32
+            | 36
+            | 38
+            | 42
+            | 43
+            | 50
+            | 52
+            | 57
+            | 59
+            | 62
+            | 64
+    )
+}
+
+#[cfg(windows)]
+fn rdna_stencil_op(op: u32, operand: u32) -> Option<D3D12_STENCIL_OP> {
+    Some(match op {
+        0 => D3D12_STENCIL_OP_KEEP,
+        1 => D3D12_STENCIL_OP_ZERO,
+        3 => D3D12_STENCIL_OP_REPLACE,
+        5 if operand == 1 => D3D12_STENCIL_OP_INCR_SAT,
+        6 if operand == 1 => D3D12_STENCIL_OP_DECR_SAT,
+        7 => D3D12_STENCIL_OP_INVERT,
+        8 if operand == 1 => D3D12_STENCIL_OP_INCR,
+        9 if operand == 1 => D3D12_STENCIL_OP_DECR,
+        _ => return None,
+    })
+}
+
+/// Decodes the measured fixed-function blobs into the same owned state the
+/// stream parser produces. Fields whose console encoding is not yet known
+/// keep D3D12's defaults; an unrepresentable blend or depth/stencil block
+/// leaves just that block at its defaults rather than discarding blob B.
+#[cfg(windows)]
+fn serialized_graphics_state(
+    state_a: Option<&[u8]>,
+    state_b: &[u8],
+) -> Option<Box<super::host::GraphicsState>> {
+    if state_b.len() < 0x50 {
+        return None;
+    }
+    let inputs = serialized_inputs(state_b)?;
+    let mut graphics = Box::new(super::host::GraphicsState::default());
+    for i in 0..8 {
+        let format = u32::from(state_b[0x10 + i]);
+        graphics.targets.RTFormats[i] = DXGI_FORMAT(crate::resource::pc_format(format) as i32);
+    }
+    graphics.targets.NumRenderTargets = u32::from(state_b[0x25].min(8));
+    graphics.sample_mask = read_u32_or(state_b, 0x1c, u32::MAX);
+    graphics.depth_format =
+        DXGI_FORMAT(crate::resource::pc_format(u32::from(state_b[0x24])) as i32);
+    graphics.topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE(i32::from(state_b[0x26] & 0xf));
+    graphics.samples.Count = u32::from(state_b[0x28]).max(1);
+    graphics.names.clear();
+    graphics.inputs.clear();
+    for input in inputs {
+        let name = std::ffi::CString::new(input.name).ok()?;
+        graphics.inputs.push(D3D12_INPUT_ELEMENT_DESC {
+            SemanticName: PCSTR(name.as_ptr().cast()),
+            SemanticIndex: input.semantic_index,
+            Format: DXGI_FORMAT(crate::resource::pc_format(input.format) as i32),
+            InputSlot: input.input_slot,
+            AlignedByteOffset: input.offset,
+            InputSlotClass: D3D12_INPUT_CLASSIFICATION(input.classification as i32),
+            InstanceDataStepRate: input.step_rate,
+        });
+        graphics.names.push(name);
+    }
+    // Rebase the input-element pointers after every name is owned by the
+    // state; pushing `names` can move the vector's allocation.
+    for (input, name) in graphics.inputs.iter_mut().zip(&graphics.names) {
+        input.SemanticName = PCSTR(name.as_ptr().cast());
+    }
+
+    let Some(a) = state_a else {
+        return Some(graphics);
+    };
+    let mesh_shift = match a.len() {
+        n if (380..=420).contains(&n) && (n - 380) % 8 == 0 => 0,
+        n if (464..=520).contains(&n) && (n - 464) % 8 == 0 => 84,
+        _ => return Some(graphics),
+    };
+    let word = |at: usize| read_u32_or(a, mesh_shift + at, 0);
+    let target_mask = word(0x78);
+    let mut blend = graphics.blend;
+    blend.IndependentBlendEnable = true.into();
+    let mut blend_ok = true;
+    for i in 0..graphics.targets.NumRenderTargets.min(8) as usize {
+        let control = word(0xd0 + 4 * i);
+        let mask = target_mask >> (4 * i);
+        let control = if integer_dxgi(u32::from(state_b[0x10 + i])) {
+            control & !(1 << 30)
+        } else {
+            control
+        };
+        if let Some(target) = rdna_target_blend(control, mask) {
+            blend.RenderTarget[i] = target;
+        } else {
+            blend_ok = false;
+        }
+    }
+    if blend_ok {
+        graphics.blend = blend;
+    }
+
+    let clip = word(0x9c);
+    let mode = word(0xa0);
+    let depth_control = word(0xb8);
+    let stencil_control = word(0xbc);
+    let ref_mask = word(0xc0);
+    let ref_mask_bf = word(0xc4);
+    if clip & 1 << 19 != 0 && (clip >> 26 & 1) == (clip >> 27 & 1) {
+        graphics.rasterizer.FillMode = D3D12_FILL_MODE_SOLID;
+        graphics.rasterizer.CullMode = match mode & 3 {
+            1 => D3D12_CULL_MODE_FRONT,
+            2 => D3D12_CULL_MODE_BACK,
+            _ => D3D12_CULL_MODE_NONE,
+        };
+        graphics.rasterizer.FrontCounterClockwise = (mode & 4 == 0).into();
+        graphics.rasterizer.DepthClipEnable = (clip & 1 << 26 == 0).into();
+    }
+    if depth_control & (1 << 3) == 0 && depth_control >> 30 == 0 {
+        let stencil = depth_control & 1 != 0;
+        let operand_f = ref_mask >> 24;
+        let operand_b = ref_mask_bf >> 24;
+        let face = |ops: u32, func: u32, operand: u32| {
+            Some(D3D12_DEPTH_STENCILOP_DESC {
+                StencilFailOp: rdna_stencil_op(ops & 15, operand)?,
+                StencilPassOp: rdna_stencil_op(ops >> 4 & 15, operand)?,
+                StencilDepthFailOp: rdna_stencil_op(ops >> 8 & 15, operand)?,
+                StencilFunc: D3D12_COMPARISON_FUNC((func + 1) as i32),
+            })
+        };
+        let front = face(stencil_control, depth_control >> 8 & 7, operand_f);
+        let back = if depth_control & 1 << 7 != 0 {
+            face(stencil_control >> 12, depth_control >> 20 & 7, operand_b)
+        } else {
+            front
+        };
+        if !stencil
+            || (front.is_some()
+                && back.is_some()
+                && ref_mask & 0x00ff_ff00 == ref_mask_bf & 0x00ff_ff00)
+        {
+            graphics.depth.DepthEnable = (depth_control & 2 != 0).into();
+            graphics.depth.DepthWriteMask = if depth_control & 4 != 0 {
+                D3D12_DEPTH_WRITE_MASK_ALL
+            } else {
+                D3D12_DEPTH_WRITE_MASK_ZERO
+            };
+            graphics.depth.DepthFunc = D3D12_COMPARISON_FUNC(((depth_control >> 4 & 7) + 1) as i32);
+            graphics.depth.StencilEnable = stencil.into();
+            if stencil {
+                graphics.depth.StencilReadMask = (ref_mask >> 8) as u8;
+                graphics.depth.StencilWriteMask = (ref_mask >> 16) as u8;
+                graphics.depth.FrontFace = front.expect("checked above");
+                graphics.depth.BackFace = back.expect("checked above");
+            }
+        }
+    }
+    Some(graphics)
+}
+
+/// Removes the three-VOP3 hash prologue pipeline-library programs carry.
+/// The FSSM programs the translator already reads start at the first real
+/// instruction instead.
+fn shader_instructions(code: &[u8]) -> &[u8] {
+    let word = |index: usize| -> Option<u32> {
+        code.get(index * 4..index * 4 + 4)
+            .map(|v| u32::from_le_bytes(v.try_into().expect("four bytes")))
+    };
+    // Each 12-byte prologue word is a VOP3 opcode word followed by a word
+    // with this fixed shape and a hash literal. Most programs have three of
+    // them; a measured variant has two, with real code starting at word 6.
+    let prologue_word = |index: usize| {
+        word(index).is_some_and(|w| w >> 16 == 0xd580)
+            && word(index + 1).is_some_and(|w| w & 0xfffe_0100 == 0x03fe_0100)
+    };
+    if prologue_word(0) && prologue_word(3) {
+        if prologue_word(6) {
+            &code[36..]
+        } else {
+            &code[24..]
+        }
+    } else {
+        code
+    }
+}
+
+fn put64(out: &mut [u8], at: usize, value: u64) {
+    out[at..at + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+/// One compact 0x41 resource record. Its first 20 bytes already have the
+/// layout of an FSSM used-resource entry; the remaining 12 bytes are the
+/// constant padding/sentinel bytes `-1, 0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CompactResource {
+    entry: [u8; 20],
+    root: u32,
+    lower_bound: u32,
+    user_data: u8,
+    slot: u8,
+}
+
+/// The interface metadata recovered from a compact stage-records blob.
+/// Semantic input/output signatures are deliberately absent: neither the
+/// 0x41 resource records nor the 0x42 view declarations carry them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CompactInterface {
+    layout: Vec<[u8; 20]>,
+    used: Vec<[u8; 20]>,
+    digest: Option<[u8; 16]>,
+    first_user_data: u8,
+    wave32: bool,
+    vgpr_granules: u32,
+}
+
+fn compact_root_sgprs(root: u32, user_data: u8, user_datas: &[u8]) -> Option<u32> {
+    match root {
+        // Root constants. The compact records name the first dword but not
+        // the constant count. Where another parameter follows in user data,
+        // the distance to it is exact; otherwise four dwords is the measured
+        // allocation measured in the matching source containers. This is a
+        // conservative fallback, not a claim that the compact format carries
+        // the missing count.
+        0 => Some({
+            let next = user_datas.iter().copied().filter(|&u| u > user_data).min();
+            next.map_or(2, |u| u32::from(u - user_data)).clamp(1, 32)
+        }),
+        // A root descriptor is a 64-bit address.
+        1 => Some(2),
+        // A descriptor-table or heap parameter is one 32-bit heap address.
+        3 | 5 | 6 => Some(1),
+        // Immediate samplers are embedded in the code. Their entries document
+        // the sampler slots but cover no user SGPRs. Unknown root types are
+        // not guessed.
+        4 => Some(0),
+        _ => None,
+    }
+}
+
+fn put_entry32(entry: &mut [u8; 20], at: usize, value: u32) {
+    entry[at..at + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+/// Decodes the compact records shared by graphics stage blobs (kind 2) and
+/// compute layout blobs (kind 3). Only the contiguous, well-formed record
+/// prefix terminated by 0x43 is accepted; malformed or unknown bytes leave
+/// tables empty rather than inventing bindings.
+fn compact_interface(records: Option<&[u8]>) -> CompactInterface {
+    let Some(records) = records else {
+        return CompactInterface::default();
+    };
+    let head = match records.first() {
+        Some(2) => 0x10,
+        Some(3) => 0x18,
+        _ => return CompactInterface::default(),
+    };
+    if records.len() < head + 20 {
+        return CompactInterface::default();
+    }
+    let mut resources = Vec::new();
+    let mut digest = None;
+    let mut at = head;
+    while at + 4 <= records.len() {
+        match le32(records, at) {
+            0x41 => {
+                let Some(record) = records.get(at..at + 32) else {
+                    return CompactInterface::default();
+                };
+                let entry: [u8; 20] = record[4..24].try_into().expect("20 bytes");
+                resources.push(CompactResource {
+                    entry,
+                    root: u32::from(record[5]),
+                    lower_bound: le32(record, 12),
+                    user_data: record[21],
+                    slot: record[22],
+                });
+                at += 32;
+            }
+            // View declarations corroborate resource types for the runtime
+            // that produced them, but have no FSSM table representation here.
+            0x42 => at += 32,
+            0x43 => {
+                let Some(bytes) = records.get(at + 4..at + 20) else {
+                    return CompactInterface::default();
+                };
+                digest = Some(bytes.try_into().expect("16 bytes"));
+                break;
+            }
+            _ => return CompactInterface::default(),
+        }
+    }
+    let Some(digest) = digest else {
+        return CompactInterface::default();
+    };
+
+    let user_datas: Vec<u8> = resources.iter().map(|r| r.user_data).collect();
+    let mut layout: Vec<[u8; 20]> = Vec::new();
+    for resource in &resources {
+        let Some(sgprs) = compact_root_sgprs(resource.root, resource.user_data, &user_datas) else {
+            continue;
+        };
+        // Measured source FSSM blobs carry one layout entry for each
+        // compactly recorded binding, including several table ranges of one
+        // root parameter. Deduplicate only exact duplicates; overlapping
+        // user-data ranges still resolve to the same SGPRs, while preserving
+        // the table offsets and base registers the compact blob does carry.
+        let table_offset = le32(&resource.entry, 4);
+        let key = (
+            resource.root,
+            table_offset,
+            resource.lower_bound,
+            resource.user_data,
+            resource.slot,
+        );
+        if layout.iter().any(|e| {
+            (
+                u32::from_le_bytes(e[0..4].try_into().expect("four bytes")),
+                u32::from_le_bytes(e[4..8].try_into().expect("four bytes")),
+                u32::from_le_bytes(e[12..16].try_into().expect("four bytes")),
+                e[16],
+                e[17],
+            ) == key
+        }) {
+            continue;
+        }
+        layout.push([0; 20]);
+        let entry = layout.last_mut().expect("just pushed");
+        put_entry32(entry, 0, resource.root);
+        put_entry32(entry, 4, table_offset);
+        put_entry32(entry, 8, sgprs);
+        put_entry32(entry, 12, resource.lower_bound);
+        entry[16] = resource.user_data;
+        entry[17] = resource.slot;
+    }
+
+    let header = &records[..head];
+    let meta = if head == 0x10 {
+        (header[8], header[13])
+    } else {
+        // Compute's kind-3 head has eight more bytes first; the same two
+        // metadata bytes then live at +0x10/+0x15 in the measured layout.
+        (header[0x10], header[0x15])
+    };
+    CompactInterface {
+        layout,
+        used: resources.into_iter().map(|r| r.entry).collect(),
+        digest: Some(digest),
+        first_user_data: meta.1 & 0x7f,
+        wave32: meta.1 & 0x80 != 0,
+        vgpr_granules: u32::from(meta.0 >> 4) + 1,
+    }
+}
+
+/// The metadata a complete source container can donate to one synthesized
+/// stage container. Everything here is owned: the source container is only
+/// borrowed while it is decoded.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SourceInterface {
+    /// The compiler's full root-layout table. Compact records list only
+    /// resources the pipeline variant actually reads.
+    layout: Vec<[u8; 20]>,
+    /// The compiler's used-resource rows, matched to compact rows to repair
+    /// fields the compact encoding overloads (notably root descriptors).
+    used: Vec<[u8; 20]>,
+    /// The fixed-size stage-data area after the FSSM record.
+    stage_data: Vec<u8>,
+    /// Mesh shaders keep their LDS size in the record, outside stage data.
+    mesh_lds: Option<u32>,
+    /// `ISG1`, `OSG1` and `PSG1` parts present in the source container.
+    signatures: Vec<([u8; 4], Vec<u8>)>,
+}
+
+fn opt32(bytes: &[u8], at: usize) -> Option<u32> {
+    bytes
+        .get(at..at.checked_add(4)?)
+        .map(|b| u32::from_le_bytes(b.try_into().expect("four bytes")))
+}
+
+fn opt64(bytes: &[u8], at: usize) -> Option<u64> {
+    bytes
+        .get(at..at.checked_add(8)?)
+        .map(|b| u64::from_le_bytes(b.try_into().expect("eight bytes")))
+}
+
+/// `payload[offset..offset + len]` with untrusted 64-bit bounds.
+fn source_bytes(payload: &[u8], offset: u64, len: u64) -> Option<&[u8]> {
+    let start = usize::try_from(offset).ok()?;
+    let len = usize::try_from(len).ok()?;
+    payload.get(start..start.checked_add(len)?)
+}
+
+const XDAT_AT: usize = 0x18;
+const XDAT_MAX_ENTRIES: u32 = 64;
+const XDAT_NATIVE: u32 = 0x0d;
+const XBCH_HEAD: usize = 0x18;
+const FSSM_HEAD: usize = 0x10;
+const FSSM_ABSENT: u64 = 0xdead_beef_dead_beef;
+const FSSM_RECORD: u64 = 0x54;
+const FSSM_ENTRY: u64 = 20;
+/// Unpacked shader metadata is a few KiB in the databases; cap corrupt input.
+const MAX_SOURCE_UNPACKED: u64 = 16 << 20;
+const MAX_SOURCE_TABLE: u32 = 4096;
+
+/// One FSSM table (root layout or used resources), bounds-checked.
+fn source_table(payload: &[u8], at: u64, count: u32) -> Option<Vec<[u8; 20]>> {
+    if count == 0 {
+        return Some(Vec::new());
+    }
+    if count > MAX_SOURCE_TABLE {
+        return None;
+    }
+    let bytes = source_bytes(payload, at, u64::from(count) * FSSM_ENTRY)?;
+    Some(
+        bytes.as_chunks::<20>().0.to_vec(),
+    )
+}
+
+/// The fixed stage-data size of a synthesized/source FSSM stage.
+fn source_stage_data_size(stage: &str) -> usize {
+    match stage {
+        // Inputs, interpolation/system-value state, then eight export-patch
+        // tables. The patch tables are deliberately not copied (below).
+        "pixel" => 0x14c + 8 * (4 + 10 * 10 * 4),
+        "mesh" => 0x45c,
+        _ => 0x18c,
+    }
+}
+
+/// The stage record of one uncompressed FSSM blob, if it has one.
+fn source_fssm_stage(fssm: &[u8], stage: &str) -> Option<SourceInterface> {
+    if fssm.get(..4) != Some(b"FSSM") || opt32(fssm, 4)? != 0x101 {
+        return None;
+    }
+    let payload_len = opt64(fssm, 8)?;
+    let payload = source_bytes(fssm, FSSM_HEAD as u64, payload_len)?;
+    if opt64(payload, 0)? != 6 {
+        return None;
+    }
+    let slot = match stage {
+        "vertex" => 0x28,
+        "pixel" => 0x30,
+        "mesh" => 0x48,
+        _ => return None,
+    };
+    let start = opt64(payload, slot)?;
+    if start == FSSM_ABSENT {
+        return None;
+    }
+    let record = source_bytes(payload, start, FSSM_RECORD)?;
+    let stage_at = start.checked_add(FSSM_RECORD)?;
+    let stage_len = source_stage_data_size(stage) as u64;
+    let stage_data = source_bytes(payload, stage_at, stage_len)?.to_vec();
+    let layout = source_table(payload, opt64(record, 0x28)?, opt32(record, 0x38)?)?;
+    let used = source_table(payload, opt64(record, 0x30)?, opt32(record, 0x3c)?)?;
+    Some(SourceInterface {
+        layout,
+        used,
+        stage_data,
+        mesh_lds: (stage == "mesh").then(|| opt32(record, 0x4c)).flatten(),
+        signatures: Vec::new(),
+    })
+}
+
+/// The first native FSSM blob of `dxil` that has `stage`.
+fn source_native_interface(dxil: &[u8], stage: &str) -> Option<SourceInterface> {
+    if dxil.get(XDAT_AT..XDAT_AT + 4) != Some(b"XDAT") {
+        return None;
+    }
+    let count = opt32(dxil, XDAT_AT + 4)?.min(XDAT_MAX_ENTRIES);
+    for index in 0..count as usize {
+        let at = XDAT_AT + 12 + 12 * index;
+        if opt32(dxil, at)? != XDAT_NATIVE {
+            continue;
+        }
+        let blob = source_bytes(
+            dxil,
+            opt32(dxil, at + 4)?.into(),
+            opt32(dxil, at + 8)?.into(),
+        )?;
+        if blob.get(..4) != Some(b"XBCH") || opt32(blob, 4)? != 3 {
+            continue;
+        }
+        let packed = opt64(blob, 8)?;
+        let unpacked = opt64(blob, 16)?;
+        if unpacked > MAX_SOURCE_UNPACKED {
+            continue;
+        }
+        let stream = source_bytes(blob, XBCH_HEAD as u64, packed)?;
+        let Ok(fssm) =
+            miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(stream, unpacked as usize)
+        else {
+            continue;
+        };
+        if fssm.len() as u64 != unpacked {
+            continue;
+        }
+        if let Some(found) = source_fssm_stage(&fssm, stage) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Validates and decodes the metadata donor `digest` names. The resolver's
+/// answer is not trusted: its own `HASH` part must carry the requested
+/// digest, it must be a well-formed container, and its native metadata must
+/// contain the stage being synthesized.
+fn source_interface(container: &[u8], stage: &str, digest: &[u8; 16]) -> Option<SourceInterface> {
+    let parsed = Container::parse(container).ok()?;
+    let hash = parsed.part(FourCC::HASH)?;
+    if hash.data.len() < 20 || hash.data[4..20] != *digest {
+        return None;
+    }
+    let dxil = parsed.part(FourCC::DXIL)?;
+    let mut found = source_native_interface(dxil.data, stage)?;
+    for fourcc in [FourCC::ISG1, FourCC::OSG1, FourCC::PSG1] {
+        if let Some(part) = parsed.part(fourcc) {
+            found.signatures.push((fourcc.0, part.data.to_vec()));
+        }
+    }
+    Some(found)
+}
+
+/// Keying shared by compact and compiler used-resource rows. Stride and
+/// descriptor size are deliberately outside it: those are the overloaded
+/// fields the source row repairs.
+fn used_key(entry: &[u8; 20]) -> (u8, u8, u32, u32, u8, u8) {
+    (
+        entry[0],
+        entry[1],
+        u32::from_le_bytes(entry[4..8].try_into().expect("four bytes")),
+        u32::from_le_bytes(entry[8..12].try_into().expect("four bytes")),
+        entry[17],
+        entry[18],
+    )
+}
+
+/// Root-layout identity, outside the SGPR count the compact format does not
+/// carry exactly.
+fn layout_key(entry: &[u8; 20]) -> (u32, u32, u32, u8, u8) {
+    (
+        u32::from_le_bytes(entry[0..4].try_into().expect("four bytes")),
+        u32::from_le_bytes(entry[4..8].try_into().expect("four bytes")),
+        u32::from_le_bytes(entry[12..16].try_into().expect("four bytes")),
+        entry[16],
+        entry[17],
+    )
+}
+
+/// Merges only interface metadata. The serialized pipeline's machine code
+/// and compact binding evidence keep precedence: measured source containers
+/// never have the same machine code as their pipeline-library programs, and
+/// one digest can name several pipeline variants. The source compiler's
+/// full root table comes first (compact rows not represented there are
+/// appended), while compact used rows stay the authoritative set of
+/// resources this variant reads and borrow only stride/descriptor-dword
+/// corrections from their keyed source rows.
+fn merge_source_tables(interface: &mut CompactInterface, source: &SourceInterface) {
+    let mut layout = source.layout.clone();
+    for entry in &interface.layout {
+        if !layout.iter().any(|e| layout_key(e) == layout_key(entry)) {
+            layout.push(*entry);
+        }
+    }
+    interface.layout = layout;
+
+    for entry in &mut interface.used {
+        if let Some(source) = source
+            .used
+            .iter()
+            .find(|source| used_key(source) == used_key(entry))
+        {
+            // Bytes 12..17 are stride (four bytes) plus descriptor dwords.
+            // User-data and slot bytes after them remain the compact row's.
+            entry[12..17].copy_from_slice(&source[12..17]);
+        }
+    }
+}
+
+/// Stage data safe to donate. Pixel export-patch tables are implementation
+/// positions in the source machine code; applying them to the serialized
+/// pipeline's different machine code would corrupt it. They stay absent,
+/// while the input semantics and system-value state are copied. Vertex and
+/// mesh stage data describe interface registers/configuration and have no
+/// such code offsets.
+fn merged_stage_data(stage: &str, source: Option<&SourceInterface>) -> Vec<u8> {
+    let mut out = vec![0; source_stage_data_size(stage)];
+    if let Some(source) = source {
+        let copy = if stage == "pixel" {
+            0x148usize
+        } else {
+            out.len()
+        }
+        .min(out.len())
+        .min(source.stage_data.len());
+        out[..copy].copy_from_slice(&source.stage_data[..copy]);
+    }
+    if stage == "pixel" {
+        for mrt in 0..8 {
+            put32(&mut out, 0x14c + mrt * 404, u32::MAX);
+        }
+    }
+    out
+}
+
+fn dxbc_container(parts: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+    let table = 0x20 + 4 * parts.len();
+    let total = table + parts.iter().map(|(_, data)| 8 + data.len()).sum::<usize>();
+    let mut out = vec![0; total];
+    out[..4].copy_from_slice(b"DXBC");
+    // The container-header digest is not the HASH-part digest and is unknown
+    // for a synthesized container. Keep it zero, as in the compute carrier.
+    put32(&mut out, 20, 1);
+    put32(&mut out, 24, total as u32);
+    put32(&mut out, 28, parts.len() as u32);
+    let mut at = table;
+    for (index, (_, data)) in parts.iter().enumerate() {
+        put32(&mut out, 0x20 + 4 * index, at as u32);
+        out[at..at + 4].copy_from_slice(parts[index].0);
+        put32(&mut out, at + 4, data.len() as u32);
+        out[at + 8..at + 8 + data.len()].copy_from_slice(data);
+        at += 8 + data.len();
+    }
+    out
+}
+
+/// Builds a minimal DXBC/DXIL/XDAT/XBCH/FSSM container around one native
+/// graphics program. Compact 0x41 records become the authoritative set of
+/// used resources, repaired where a resolved source container carries the
+/// overloaded stride/descriptor-width fields. The source container also
+/// donates its full root layout, semantic ISG1/OSG1/PSG1 parts and stage
+/// I/O tables when the digest resolves. The serialized pipeline's machine
+/// code always stays authoritative; source export-patch positions are not
+/// copied because the two machine-code bodies are measurably different.
+/// Without a resolver the compact-only container remains the conservative
+/// fallback documented above.
+fn native_graphics_container(
+    stage: &'static str,
+    program: &[u8],
+    records: Option<&[u8]>,
+) -> Vec<u8> {
+    let code = shader_instructions(program);
+    let mut interface = compact_interface(records);
+    let source = interface.digest.and_then(|wanted| {
+        let container = digest::resolve(&wanted)?;
+        let found = source_interface(&container, stage, &wanted);
+        if found.is_none() {
+            tracing::debug!(stage, digest = %wanted.iter().map(|b| format!("{b:02x}")).collect::<String>(), "a resolved shader container is not a usable metadata donor");
+        }
+        found
+    });
+    if let Some(source) = &source {
+        merge_source_tables(&mut interface, source);
+    }
+    let slot = match stage {
+        "pixel" => 0x30,
+        "vertex" => 0x28,
+        "mesh" => 0x48,
+        _ => 0,
+    };
+    let stage_data = source_stage_data_size(stage);
+    let record_at = 0x68usize;
+    let layout_at = record_at + 0x54 + stage_data;
+    let used_at = layout_at + 20 * interface.layout.len();
+    let code_at = used_at + 20 * interface.used.len();
+    let mut payload = vec![0u8; code_at + code.len()];
+    put64(&mut payload, 0, 6);
+    for at in [0x08, 0x10, 0x18, 0x20, 0x28, 0x30, 0x48, 0x60] {
+        put64(&mut payload, at, 0xdead_beef_dead_beef);
+    }
+    put64(&mut payload, slot, record_at as u64);
+    put64(&mut payload, record_at, code_at as u64);
+    put64(&mut payload, record_at + 8, code.len() as u64);
+    if !interface.layout.is_empty() {
+        put64(&mut payload, record_at + 0x28, layout_at as u64);
+        put32(
+            &mut payload,
+            record_at + 0x38,
+            interface.layout.len() as u32,
+        );
+    }
+    if !interface.used.is_empty() {
+        put64(&mut payload, record_at + 0x30, used_at as u64);
+        put32(&mut payload, record_at + 0x3c, interface.used.len() as u32);
+    }
+    // Byte 8's high nibble is the VGPR allocation granule count less one.
+    // Byte 13's low seven bits are the first user-data dword and bit 7 is
+    // the compact wave32 marker; wave32 allocates VGPRs in granules of 8.
+    let _first_user_data = interface.first_user_data;
+    let vgprs = interface.vgpr_granules * if interface.wave32 { 8 } else { 4 };
+    put32(&mut payload, record_at + 0x50, vgprs.min(256));
+    if interface.wave32 {
+        put32(&mut payload, record_at + 0x14, 0x20);
+    }
+    let stage_bytes = merged_stage_data(stage, source.as_ref());
+    payload[record_at + 0x54..record_at + 0x54 + stage_data].copy_from_slice(&stage_bytes);
+    if let Some(lds) = source.as_ref().and_then(|source| source.mesh_lds) {
+        put32(&mut payload, record_at + 0x4c, lds);
+    }
+    for (index, entry) in interface.layout.iter().enumerate() {
+        payload[layout_at + 20 * index..layout_at + 20 * (index + 1)].copy_from_slice(entry);
+    }
+    for (index, entry) in interface.used.iter().enumerate() {
+        payload[used_at + 20 * index..used_at + 20 * (index + 1)].copy_from_slice(entry);
+    }
+    payload[code_at..].copy_from_slice(code);
+
+    let mut fssm = b"FSSM".to_vec();
+    fssm.extend_from_slice(&0x101u32.to_le_bytes());
+    fssm.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    fssm.extend_from_slice(&payload);
+    let packed = miniz_oxide::deflate::compress_to_vec_zlib(&fssm, 6);
+    let mut xbch = b"XBCH".to_vec();
+    xbch.extend_from_slice(&3u32.to_le_bytes());
+    xbch.extend_from_slice(&(packed.len() as u64).to_le_bytes());
+    xbch.extend_from_slice(&(fssm.len() as u64).to_le_bytes());
+    xbch.extend_from_slice(&packed);
+
+    let blob_at = 0x24 + 12;
+    let mut dxil = vec![0u8; blob_at + xbch.len()];
+    dxil[0x18..0x1c].copy_from_slice(b"XDAT");
+    put32(&mut dxil, 0x1c, 1);
+    put32(&mut dxil, 0x20, 0x24);
+    put32(&mut dxil, 0x24, 0x0d);
+    put32(&mut dxil, 0x28, blob_at as u32);
+    put32(&mut dxil, 0x2c, xbch.len() as u32);
+    dxil[blob_at..].copy_from_slice(&xbch);
+
+    let hash_part = interface.digest.map(|digest| {
+        let mut part = vec![0; 4];
+        part.extend_from_slice(&digest);
+        part
+    });
+    let mut parts = Vec::new();
+    if let Some(source) = &source {
+        for (fourcc, data) in &source.signatures {
+            parts.push((fourcc, data.as_slice()));
+        }
+    }
+    if let Some(hash) = hash_part.as_deref() {
+        parts.push((b"HASH", hash));
+    }
+    parts.push((b"DXIL", dxil.as_slice()));
+    dxbc_container(&parts)
 }
 
 fn stage_sizes(stages: &[StageDesc; 7]) -> String {
@@ -620,21 +1525,38 @@ pub(crate) extern "system" fn graphics(
         })
         .collect::<Vec<_>>()
         .join(",");
+    let mut shaders = Vec::new();
+    const STAGE_NAMES: [&str; 3] = ["pixel", "vertex", "mesh"];
+    for (index, stage) in offline.stages.iter().enumerate() {
+        let (Some(stage), Some(name)) = (stage, STAGE_NAMES.get(index).copied()) else {
+            continue;
+        };
+        let Some(code) = stage.code.as_deref() else {
+            continue;
+        };
+        let container = native_graphics_container(name, code, stage.records.as_deref());
+        shaders.push(shader(name, &container));
+    }
+    #[cfg(windows)]
+    let graphics_state =
+        serialized_graphics_state(offline.state_a.as_deref(), offline.state_b.as_slice());
     tracing::debug!(
         state_a_size = a_size,
         state_a_hash = %a_hash,
         state_b_size = b_size,
         state_b_hash = %b_hash,
         stages = %stages,
+        shaders = shaders.len(),
         "graphics pipeline state deserialized"
     );
     super::hand_out(
-        Vec::new(),
+        shaders,
         #[cfg(windows)]
-        None,
+        graphics_state,
         Some(offline),
         iid,
         out,
+        "deserialized graphics",
     )
 }
 
@@ -644,7 +1566,7 @@ mod tests {
     use crate::object::slot;
     use std::sync::Arc;
     use victory_shader::native::StageIo;
-    use victory_shader::{Container, FourCC, HwStage};
+    use victory_shader::{Container, FourCC, HwStage, ResourceType, RootType};
 
     fn pair(bytes: &[u8]) -> Pair {
         Pair {
@@ -707,8 +1629,43 @@ mod tests {
         fn new() -> Self {
             let mut state_a = vec![0; 380];
             state_a[..4].copy_from_slice(&0x4005_d800u32.to_le_bytes());
-            let mut records = vec![0; 32];
-            records[0] = 0x43;
+            let mut records = vec![0; 16];
+            records[0] = 2;
+            records[8] = 0x16;
+            records[12] = 0x40;
+            records[13] = 0x84;
+            records[14] = 2;
+            let mut resource = |kind: u8,
+                                root: u8,
+                                table_offset: u32,
+                                register: u32,
+                                stride: u32,
+                                dwords: u8,
+                                user_data: u8,
+                                slot: u8| {
+                let at = records.len();
+                records.resize(at + 32, 0);
+                records[at..at + 4].copy_from_slice(&0x41u32.to_le_bytes());
+                records[at + 4] = kind;
+                records[at + 5] = root;
+                records[at + 8..at + 12].copy_from_slice(&table_offset.to_le_bytes());
+                records[at + 12..at + 16].copy_from_slice(&register.to_le_bytes());
+                records[at + 16..at + 20].copy_from_slice(&stride.to_le_bytes());
+                records[at + 20] = dwords;
+                records[at + 21] = user_data;
+                records[at + 22] = slot;
+                records[at + 24..at + 28].copy_from_slice(&u32::MAX.to_le_bytes());
+            };
+            resource(0, 3, 0, 13, 0x80, 4, 8, 0);
+            resource(2, 0, 0, 500, 0, 4, 9, 1);
+            let at = records.len();
+            records.resize(at + 32, 0);
+            records[at..at + 4].copy_from_slice(&0x43u32.to_le_bytes());
+            for i in 0..16 {
+                records[at + 4 + i] = i as u8 + 1;
+            }
+            let size = records.len() as u32 - 12;
+            records[4..8].copy_from_slice(&size.to_le_bytes());
             Self {
                 state_a,
                 state_b: vec![0; 0x50],
@@ -736,6 +1693,155 @@ mod tests {
                 state_b: pair(&self.state_b),
                 stages,
             }
+        }
+    }
+
+    /// A one-row console signature part (`ISG1`/`OSG1` layout).
+    fn test_signature(
+        name: &[u8],
+        system: u32,
+        component: u32,
+        register: u32,
+        mask: u8,
+    ) -> Vec<u8> {
+        let mut out = vec![0; 8 + 32];
+        put32(&mut out, 0, 1);
+        put32(&mut out, 4, 8);
+        put32(&mut out, 8 + 4, (8 + 32) as u32);
+        put32(&mut out, 8 + 8, 0); // semantic index
+        put32(&mut out, 8 + 12, system);
+        put32(&mut out, 8 + 16, component);
+        put32(&mut out, 8 + 20, register);
+        out[8 + 24] = mask;
+        out.extend_from_slice(name);
+        out.push(0);
+        out
+    }
+
+    fn test_layout(
+        root: u32,
+        table_offset: u32,
+        sgprs: u32,
+        base: u32,
+        user_data: u8,
+        slot: u8,
+    ) -> [u8; 20] {
+        let mut out = [0; 20];
+        out[0..4].copy_from_slice(&root.to_le_bytes());
+        out[4..8].copy_from_slice(&table_offset.to_le_bytes());
+        out[8..12].copy_from_slice(&sgprs.to_le_bytes());
+        out[12..16].copy_from_slice(&base.to_le_bytes());
+        out[16] = user_data;
+        out[17] = slot;
+        out
+    }
+
+    /// The first 20 bytes of compact 0x41 record `index` in the standard
+    /// graphics input (the FSSM-shaped part after the tag).
+    fn test_compact_used(input: &GraphicsInput, index: usize) -> [u8; 20] {
+        let at = 16 + 32 * index + 4;
+        input.records[at..at + 20].try_into().expect("20 bytes")
+    }
+
+    struct TestSource {
+        container: Vec<u8>,
+        isg1: Vec<u8>,
+        osg1: Vec<u8>,
+    }
+
+    /// A complete source container for the standard compact records. Its
+    /// machine code, register allocation and export-patch positions are
+    /// deliberately different from the serialized program: the merge must
+    /// donate interface metadata without letting those implementation
+    /// details replace pipeline facts.
+    fn test_source(digest: [u8; 16], input: &GraphicsInput) -> TestSource {
+        let stage = "pixel";
+        let mut stage_data = vec![0; source_stage_data_size(stage)];
+        // One generic input in signature row 0, plus nonzero system-value
+        // state. A source patch offset is present too; it must not survive.
+        stage_data[0x24] = 6;
+        stage_data[0x25] = 0;
+        stage_data[0x26] = 3;
+        put32(&mut stage_data, 0x124, 1);
+        put32(&mut stage_data, 0x134, 0x111);
+        put32(&mut stage_data, 0x138, 0x222);
+        put32(&mut stage_data, 0x148, 2);
+        put32(&mut stage_data, 0x14c, 0);
+
+        let mut used0 = test_compact_used(input, 0);
+        used0[12..16].copy_from_slice(&0x40u32.to_le_bytes());
+        used0[16] = 8;
+        let used1 = test_compact_used(input, 1);
+        let layout = [
+            test_layout(3, 0, 1, 13, 8, 0),
+            // The exact constant count the compact format cannot carry.
+            test_layout(0, 0, 4, 500, 9, 1),
+            // A root heap parameter no used-resource row names.
+            test_layout(6, 0, 1, 0, 11, 0),
+        ];
+        let used = [used0, used1];
+        let code = [0xde, 0xad, 0xbe, 0xef];
+
+        let record_at = 0x68usize;
+        let layout_at = record_at + 0x54 + stage_data.len();
+        let used_at = layout_at + 20 * layout.len();
+        let code_at = used_at + 20 * used.len();
+        let mut payload = vec![0; code_at + code.len()];
+        put64(&mut payload, 0, 6);
+        for at in [0x08, 0x10, 0x18, 0x20, 0x28, 0x30, 0x48, 0x60] {
+            put64(&mut payload, at, 0xdead_beef_dead_beef);
+        }
+        put64(&mut payload, 0x30, record_at as u64);
+        put64(&mut payload, record_at, code_at as u64);
+        put64(&mut payload, record_at + 8, code.len() as u64);
+        put64(&mut payload, record_at + 0x28, layout_at as u64);
+        put64(&mut payload, record_at + 0x30, used_at as u64);
+        put32(&mut payload, record_at + 0x38, layout.len() as u32);
+        put32(&mut payload, record_at + 0x3c, used.len() as u32);
+        put32(&mut payload, record_at + 0x50, 99 | 77 << 20);
+        payload[record_at + 0x54..record_at + 0x54 + stage_data.len()].copy_from_slice(&stage_data);
+        for (index, entry) in layout.iter().enumerate() {
+            payload[layout_at + 20 * index..layout_at + 20 * (index + 1)].copy_from_slice(entry);
+        }
+        for (index, entry) in used.iter().enumerate() {
+            payload[used_at + 20 * index..used_at + 20 * (index + 1)].copy_from_slice(entry);
+        }
+        payload[code_at..].copy_from_slice(&code);
+
+        let mut fssm = b"FSSM".to_vec();
+        fssm.extend_from_slice(&0x101u32.to_le_bytes());
+        fssm.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        fssm.extend_from_slice(&payload);
+        let packed = miniz_oxide::deflate::compress_to_vec_zlib(&fssm, 6);
+        let mut xbch = b"XBCH".to_vec();
+        xbch.extend_from_slice(&3u32.to_le_bytes());
+        xbch.extend_from_slice(&(packed.len() as u64).to_le_bytes());
+        xbch.extend_from_slice(&(fssm.len() as u64).to_le_bytes());
+        xbch.extend_from_slice(&packed);
+        let blob_at = 0x24 + 12;
+        let mut dxil = vec![0; blob_at + xbch.len()];
+        dxil[0x18..0x1c].copy_from_slice(b"XDAT");
+        put32(&mut dxil, 0x1c, 1);
+        put32(&mut dxil, 0x20, 0x24);
+        put32(&mut dxil, 0x24, 0x0d);
+        put32(&mut dxil, 0x28, blob_at as u32);
+        put32(&mut dxil, 0x2c, xbch.len() as u32);
+        dxil[blob_at..].copy_from_slice(&xbch);
+
+        let isg1 = test_signature(b"TEXCOORD", 0, 3, 0, 3);
+        let osg1 = test_signature(b"SV_Target", 64, 3, 0, 15);
+        let mut hash_part = vec![0; 4];
+        hash_part.extend_from_slice(&digest);
+        let container = dxbc_container(&[
+            (b"ISG1", isg1.as_slice()),
+            (b"OSG1", osg1.as_slice()),
+            (b"HASH", hash_part.as_slice()),
+            (b"DXIL", dxil.as_slice()),
+        ]);
+        TestSource {
+            container,
+            isg1,
+            osg1,
         }
     }
 
@@ -829,27 +1935,35 @@ mod tests {
     #[test]
     fn pair_rules_make_zero_absent_and_cap_present_pairs() {
         let wild = std::ptr::dangling::<u8>();
-        assert!(copied(Pair {
-            data: wild,
-            size: 0
-        })
-        .unwrap()
-        .is_none());
-        assert!(copied(Pair {
-            data: std::ptr::null(),
-            size: 1
-        })
-        .is_err());
-        assert!(copied(Pair {
-            data: wild,
-            size: MAX_PAIR_SIZE + 1
-        })
-        .is_err());
-        assert!(copied(Pair {
-            data: wild,
-            size: u64::MAX
-        })
-        .is_err());
+        assert!(
+            copied(Pair {
+                data: wild,
+                size: 0
+            })
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            copied(Pair {
+                data: std::ptr::null(),
+                size: 1
+            })
+            .is_err()
+        );
+        assert!(
+            copied(Pair {
+                data: wild,
+                size: MAX_PAIR_SIZE + 1
+            })
+            .is_err()
+        );
+        assert!(
+            copied(Pair {
+                data: wild,
+                size: u64::MAX
+            })
+            .is_err()
+        );
         let big = vec![0x5a; MAX_PAIR_SIZE as usize];
         let copied = copied(pair(&big)).unwrap().unwrap();
         assert_eq!(copied.len(), MAX_PAIR_SIZE as usize);
@@ -969,7 +2083,32 @@ mod tests {
     }
 
     #[test]
-    fn graphics_descriptions_hand_out_lazy_pipelines_that_bind_safely() {
+    fn both_hash_prologue_lengths_are_stripped() {
+        let word = |opcode: u32, shape: u32| {
+            let mut out = Vec::new();
+            out.extend_from_slice(&opcode.to_le_bytes());
+            out.extend_from_slice(&shape.to_le_bytes());
+            out.extend_from_slice(&0x1122_3344u32.to_le_bytes());
+            out
+        };
+        let p = word(0xd580_0000, 0x03fe_0100);
+        let end = [0x00, 0x00, 0x81, 0xbf];
+        let mut two = p.clone();
+        two.extend_from_slice(&p);
+        two.extend_from_slice(&end);
+        assert_eq!(shader_instructions(&two), end);
+        let mut three = p.clone();
+        three.extend_from_slice(&p);
+        three.extend_from_slice(&p);
+        three.extend_from_slice(&end);
+        assert_eq!(shader_instructions(&three), end);
+        let mut malformed = p;
+        malformed.extend_from_slice(&end);
+        assert_eq!(shader_instructions(&malformed), malformed.as_slice());
+    }
+
+    #[test]
+    fn graphics_descriptions_hand_out_real_shader_bytecode_and_bind_safely() {
         let device = crate::device::device();
         let input = GraphicsInput::new();
         let desc = input.desc();
@@ -981,7 +2120,40 @@ mod tests {
         );
         assert!(!pipeline.is_null());
         let object = crate::pipeline::pipeline(pipeline);
-        assert!(object.shaders.is_empty());
+        assert_eq!(object.shaders.len(), 1);
+        assert_eq!(object.shaders[0].stage, "pixel");
+        let parsed = Container::parse(&object.shaders[0].container).expect("synthetic container");
+        let dxil = parsed.part(FourCC::DXIL).expect("DXIL part");
+        let programs = victory_shader::native_programs(dxil.data).expect("synthetic FSSM");
+        assert_eq!(programs.len(), 1);
+        assert_eq!(programs[0].stage, HwStage::Ps);
+        assert_eq!(programs[0].code, input.code);
+        assert!(!programs[0].wave64);
+        assert_eq!(programs[0].vgprs, 16);
+        assert_eq!(programs[0].used.len(), 2);
+        assert_eq!(programs[0].used[0].kind, ResourceType::Srv);
+        assert_eq!(programs[0].used[0].root, RootType::Table);
+        assert_eq!(programs[0].used[0].table_offset_dwords, 0);
+        assert_eq!(programs[0].used[0].lower_bound, 13);
+        assert_eq!(programs[0].used[0].stride, 0x80);
+        assert_eq!(programs[0].used[0].dwords, 4);
+        assert_eq!(programs[0].used[0].user_data, 8);
+        assert_eq!(programs[0].used[0].slot, 0);
+        assert_eq!(programs[0].used[1].kind, ResourceType::Cbv);
+        assert_eq!(programs[0].used[1].root, RootType::Constants);
+        assert_eq!(programs[0].used[1].lower_bound, 500);
+        assert_eq!(programs[0].layout.len(), 2);
+        assert_eq!(programs[0].layout[0].root, RootType::Table);
+        assert_eq!(programs[0].layout[0].sgprs, 1);
+        assert_eq!(programs[0].layout[0].base_register, 13);
+        assert_eq!(programs[0].layout[0].user_data, 8);
+        assert_eq!(programs[0].layout[1].root, RootType::Constants);
+        assert_eq!(programs[0].layout[1].sgprs, 2);
+        assert_eq!(programs[0].layout[1].base_register, 500);
+        assert_eq!(programs[0].layout[1].user_data, 9);
+        let hash = parsed.part(FourCC::HASH).expect("HASH part");
+        assert_eq!(&hash.data[..4], &[0; 4]);
+        assert_eq!(&hash.data[4..20], &input.records[84..100]);
         let offline = object.offline.as_ref().expect("offline graphics state");
         assert_eq!(offline.state_a.as_deref(), Some(input.state_a.as_slice()));
         assert_eq!(offline.state_b, input.state_b);
@@ -993,6 +2165,126 @@ mod tests {
         #[cfg(windows)]
         assert!(crate::pipeline::host_pipeline(pipeline).is_none());
         assert_eq!(release(pipeline), 0);
+    }
+
+    #[test]
+    fn resolved_source_metadata_is_merged_without_replacing_pipeline_facts() {
+        let _guard = digest::TEST_LOCK.lock().unwrap();
+        digest::reset_for_test();
+        let input = GraphicsInput::new();
+        let digest: [u8; 16] = input.records[84..100].try_into().expect("16 bytes");
+        let source = test_source(digest, &input);
+        let isg1 = source.isg1.clone();
+        let osg1 = source.osg1.clone();
+        let container = source.container.clone();
+        digest::use_resolver(move |wanted| (wanted == &digest).then(|| container.clone()));
+
+        let merged = native_graphics_container("pixel", &input.code, Some(&input.records));
+        digest::reset_for_test();
+        let parsed = Container::parse(&merged).expect("merged synthetic container");
+        assert_eq!(
+            parsed.part(FourCC::ISG1).map(|p| p.data),
+            Some(isg1.as_slice())
+        );
+        assert_eq!(
+            parsed.part(FourCC::OSG1).map(|p| p.data),
+            Some(osg1.as_slice())
+        );
+        let dxil = parsed.part(FourCC::DXIL).expect("DXIL part");
+        let programs = victory_shader::native_programs(dxil.data).expect("merged FSSM");
+        assert_eq!(programs.len(), 1);
+        let program = &programs[0];
+        assert_eq!(program.stage, HwStage::Ps);
+        // Machine code and compact wave/register facts are pipeline facts:
+        // the source container's different implementation must not win.
+        assert_eq!(program.code, input.code);
+        assert!(!program.wave64);
+        assert_eq!(program.vgprs, 16);
+
+        // The source's full layout is present, including the exact constant
+        // count and the heap parameter compact records do not represent.
+        assert_eq!(program.layout.len(), 3);
+        let constants = program
+            .layout
+            .iter()
+            .find(|p| p.root == RootType::Constants && p.base_register == 500)
+            .expect("root constants");
+        assert_eq!(constants.sgprs, 4);
+        assert!(
+            program
+                .layout
+                .iter()
+                .any(|p| p.root == RootType::SamplerHeap && p.user_data == 11)
+        );
+
+        // Compact rows still define the resources this variant reads; keyed
+        // source rows repair only their overloaded stride/dword fields.
+        assert_eq!(program.used.len(), 2);
+        assert_eq!(program.used[0].stride, 0x40);
+        assert_eq!(program.used[0].dwords, 8);
+        assert_eq!(program.used[0].lower_bound, 13);
+        assert_eq!(program.used[0].user_data, 8);
+        assert_eq!(program.used[1].stride, 0);
+        assert_eq!(program.used[1].dwords, 4);
+
+        // Pixel interface rows and system-value state survive. The source's
+        // export patch position does not: it refers to different machine code.
+        let StageIo::Ps {
+            inputs,
+            input_addr,
+            db_shader_control,
+            patches,
+        } = &program.io
+        else {
+            panic!("not a pixel program");
+        };
+        assert_eq!(inputs.len(), 1);
+        assert_eq!((inputs[0].row, inputs[0].mask), (0, 3));
+        assert_eq!(*input_addr, 0x111);
+        assert_eq!(*db_shader_control, 0x222);
+        assert!(patches.is_empty());
+
+        // The merged bytes are input to the ordinary parser and translator,
+        // not merely to the test's own decoder.
+        victory_shader::emit::translate(&merged).expect("merged pixel shader enters translation");
+    }
+
+    #[test]
+    fn unresolved_or_invalid_sources_keep_the_compact_only_fallback() {
+        let _guard = digest::TEST_LOCK.lock().unwrap();
+        let input = GraphicsInput::new();
+        let digest: [u8; 16] = input.records[84..100].try_into().expect("16 bytes");
+        let source = test_source(digest, &input);
+
+        // A resolver answer is validated, not trusted: malformed bytes and a
+        // container carrying another digest are both rejected as donors.
+        assert!(source_interface(b"not a container", "pixel", &digest).is_none());
+        let mut wrong = source.container.clone();
+        let parsed = Container::parse(&wrong).expect("fixture");
+        let part_at = parsed.part(FourCC::HASH).expect("HASH").offset;
+        wrong[part_at + 8 + 4] ^= 1;
+        assert!(source_interface(&wrong, "pixel", &digest).is_none());
+
+        digest::reset_for_test();
+        let merged = native_graphics_container("pixel", &input.code, Some(&input.records));
+        let parsed = Container::parse(&merged).expect("compact-only container");
+        assert!(parsed.part(FourCC::ISG1).is_none());
+        assert!(parsed.part(FourCC::OSG1).is_none());
+        let dxil = parsed.part(FourCC::DXIL).expect("DXIL");
+        let program = &victory_shader::native_programs(dxil.data).expect("FSSM")[0];
+        assert_eq!(program.code, input.code);
+        assert_eq!(program.used[0].stride, 0x80);
+        assert_eq!(program.used[0].dwords, 4);
+        assert_eq!(program.layout.len(), 2);
+        assert_eq!(program.layout[1].sgprs, 2);
+        let StageIo::Ps {
+            inputs, patches, ..
+        } = &program.io
+        else {
+            panic!("not a pixel program");
+        };
+        assert!(inputs.is_empty());
+        assert!(patches.is_empty());
     }
 
     #[test]

@@ -380,8 +380,11 @@ fn hand_out(
     offline: Option<deserialize::OfflineGraphics>,
     iid: *const Iid,
     out: *mut This,
+    method: &'static str,
 ) -> HRESULT {
     tracing::trace!(?shaders, "pipeline state");
+    #[cfg(feature = "diagnostics")]
+    let empty = shaders.is_empty();
     #[cfg(windows)]
     let host = Arc::new(make::Pending::new(
         shaders.clone(),
@@ -400,7 +403,16 @@ fn hand_out(
         bound: std::sync::atomic::AtomicBool::new(false),
         offline,
     });
-    object::hand_out(PIPELINE, pipeline, iid, &PIPELINE_IIDS, out)
+    let result = object::hand_out(PIPELINE, pipeline, iid, &PIPELINE_IIDS, out);
+    #[cfg(feature = "diagnostics")]
+    if empty && result == object::S_OK {
+        // SAFETY: a successful hand-out wrote the object address.
+        let this = unsafe { out.read() };
+        tracing::warn!(pipeline = ?this, method, "pipeline handed out without shader bytecode");
+    }
+    #[cfg(not(feature = "diagnostics"))]
+    let _ = method;
+    result
 }
 
 /// Device method.
@@ -423,6 +435,7 @@ pub(crate) extern "system" fn create_graphics(
         None,
         iid,
         out,
+        "plain graphics",
     )
 }
 
@@ -444,6 +457,7 @@ pub(crate) extern "system" fn create_compute(
         None,
         iid,
         out,
+        "plain compute",
     )
 }
 
@@ -524,6 +538,7 @@ pub(crate) extern "system" fn create_stream(
         None,
         iid,
         out,
+        "stream",
     )
 }
 
@@ -590,6 +605,7 @@ static FUNCTIONS: Table<24> = {
 };
 
 pub(crate) mod deserialize;
+pub mod digest;
 #[cfg(windows)]
 pub(crate) mod host;
 #[cfg(windows)]

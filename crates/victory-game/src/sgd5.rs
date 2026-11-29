@@ -53,6 +53,18 @@ pub struct Record<'a> {
 }
 
 impl Record<'_> {
+    /// Where this record's raw-deflate stream lies in the file it was parsed
+    /// from. Keeping the location lets an index drop the archive bytes and
+    /// still read one container back later.
+    pub fn packed_range(&self) -> std::ops::Range<usize> {
+        self.offset + 12..self.offset + 12 + self.packed.len()
+    }
+
+    /// The size the stream inflates to.
+    pub fn unpacked_size(&self) -> usize {
+        self.unpacked_size
+    }
+
     /// The container, or `None` if the stream is corrupt.
     pub fn unpack(&self) -> Option<Vec<u8>> {
         miniz_oxide::inflate::decompress_to_vec_with_limit(self.packed, self.unpacked_size)
