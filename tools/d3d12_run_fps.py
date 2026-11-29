@@ -157,7 +157,7 @@ def render_compare(c: dict) -> str:
 
 
 # The two argument types say what is wrong without the text given: argparse's own message for a bad `type=int`
-# quotes it, and a path typed in the wrong place must not come back in an error.
+# quotes it, and a path typed in the wrong place must not come back in an error. Their texts are `_Parser.FIXED`.
 def _edges(text: str) -> tuple[int, ...]:
     try:
         edges = tuple(int(part) for part in text.split(","))
@@ -178,8 +178,41 @@ def _samples(text: str) -> int:
     return n
 
 
+class _Parser(argparse.ArgumentParser):
+    """An `ArgumentParser` whose errors never hold what was typed.
+
+    argparse quotes the text it could not use in several of its own messages (`--json=<text>` gives "ignored explicit
+    argument '<text>'", and so does `--help=<text>`). Here an error argparse raises is rewritten from a short list
+    of fixed texts, with the option's own name where it names one; anything not on the list becomes "not
+    understood". The tool's own errors go through `fail`, which prints them as they are.
+    """
+
+    FIXED = ("whole numbers separated by commas", "ascending numbers, the first 0 or more", "a whole number, 1 or more")
+
+    def error(self, message):
+        for action in self._actions:
+            head = f"argument {'/'.join(action.option_strings) or action.dest}: "
+            if message.startswith(head):
+                rest = message[len(head):]
+                if rest in self.FIXED:
+                    said = rest
+                elif rest.startswith("ignored explicit argument"):
+                    said = "takes no value"
+                elif rest.startswith("expected"):
+                    said = "needs a value"
+                else:
+                    said = "not understood"
+                self.fail(head + said)
+        if message.startswith("the following arguments are required"):
+            self.fail("a log is needed")
+        self.fail("the arguments were not understood")
+
+    def fail(self, message):
+        super().error(message)
+
+
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         allow_abbrev=False,
         description="Frame rate of a D3D12-runtime run from the frame lines of its log, overall and by draws a "
                     "frame, so that two runs compare like for like. It never prints a log line: the log can quote "
@@ -194,9 +227,9 @@ def main(argv=None) -> int:
     parser.add_argument("--json", action="store_true", help="print the numbers as JSON")
     args, unknown = parser.parse_known_args(argv)
     if unknown:  # argparse would quote them, and one of them may be a path
-        parser.error(f"{_count(len(unknown), 'argument')} not understood: one log, and a second after --compare")
+        parser.fail(f"{_count(len(unknown), 'argument')} not understood: one log, and a second after --compare")
     if args.min_samples is not None and not args.compare:
-        parser.error("--min-samples needs --compare")
+        parser.fail("--min-samples needs --compare")
     runs = []
     for which, path in (("the log", args.log), ("the second log", args.compare)):
         if path is None:
@@ -204,7 +237,7 @@ def main(argv=None) -> int:
         try:
             runs.append(summarize(read_samples(path), args.edges))
         except OSError as e:  # the path is not printed: it is the user's own folder names
-            parser.error(f"cannot read {which}: {e.strerror}")
+            parser.fail(f"cannot read {which}: {e.strerror}")
     result = {"a": runs[0]}
     if args.compare:
         result["b"] = runs[1]

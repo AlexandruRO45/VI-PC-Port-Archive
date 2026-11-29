@@ -5,6 +5,7 @@
 Each test writes a small log by hand in the shape the D3D12 runtime's frame line has (the format string in
 d3d12/crates/leonida-gpu/src/host.rs); no game files, no GPU.
 """
+import argparse
 import contextlib
 import io
 import json
@@ -359,6 +360,55 @@ class CommandLine(unittest.TestCase):
             self.assertNotIn(tmp, err)
             self.assertNotIn("other.log", err)
             self.assertNotIn("third.log", err)
+
+    def test_an_error_of_argparses_own_is_rewritten_from_fixed_texts(self):
+        # argparse quotes a value given to a flag that takes none, before any of the tool's own checks can run.
+        for marker in ("synthetic-private-name", "zqv's " + '"quoted"', "zqx wvy"):
+            with tempfile.TemporaryDirectory() as tmp:
+                log = write_log(tmp, "a.log", [frame_line(20.0, 4000)])
+                cases = {
+                    "argument --json: takes no value": self.fails(log, f"--json={marker}"),
+                    "argument -h/--help: takes no value": self.fails(log, f"--help={marker}"),
+                    "argument --edges: whole numbers separated by commas": self.fails(log, f"--edges={marker}"),
+                    "argument --min-samples: a whole number, 1 or more":
+                        self.fails(log, "--compare", log, f"--min-samples={marker}"),
+                    "1 argument not understood": self.fails(log, f"--{marker}"),
+                    "cannot read the log:": self.fails(os.path.join(tmp, marker)),
+                }
+            for expected, err in cases.items():
+                self.assertIn(expected, err)
+                self.assertNotIn(marker, err)
+                self.assertNotIn(marker.split()[0], err)
+                self.assertNotIn(tmp, err)
+        with tempfile.TemporaryDirectory() as tmp:
+            log = write_log(tmp, "a.log", [frame_line(20.0, 4000)])
+            self.assertIn("argument --compare: needs a value", self.fails(log, "--compare"))
+            self.assertIn("argument --edges: needs a value", self.fails(log, "--edges"))
+        self.assertIn("a log is needed", self.fails())
+        self.assertIn("a log is needed", self.fails("--json"))
+
+    def test_a_message_argparse_may_gain_later_is_not_let_through(self):
+        # Messages the list does not know (another Python's wording, a new check) must not carry their text out.
+        parser = run_fps._Parser(prog="tool")
+        parser.add_argument("--json", action="store_true")
+        cases = (("argument --json: a new wording about 'typed text'", "argument --json: not understood"),
+                 ("a new message about typed text", "the arguments were not understood"))
+        for message, expected in cases:
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stop:
+                parser.error(message)
+            self.assertEqual(stop.exception.code, 2)
+            self.assertIn(expected, err.getvalue())
+            self.assertNotIn("typed text", err.getvalue())
+
+    def test_the_fixed_texts_are_the_argument_types_own(self):
+        # A text one of the types raises and the parser does not know would come out as "not understood".
+        said = []
+        for kind, text in ((run_fps._edges, "x"), (run_fps._edges, "3,1"), (run_fps._samples, "0")):
+            with self.assertRaises(argparse.ArgumentTypeError) as refused:
+                kind(text)
+            said.append(str(refused.exception))
+        self.assertEqual(sorted(said), sorted(run_fps._Parser.FIXED))
 
 
 if __name__ == "__main__":
