@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T13:15:41Z",
+  "generated_at": "2026-11-29T13:26:36Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 384,
-    "needing_tests": 161,
+    "gate_passing_candidates": 387,
+    "needing_tests": 164,
     "ready_to_merge": 35,
-    "llm_cached": 161,
-    "llm_calls_this_run": 4
+    "llm_cached": 164,
+    "llm_calls_this_run": 3
   },
   "items": [
     {
@@ -1746,6 +1746,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3389,
+      "title": "D3D12.X: flush tied texture downloads on SetEventOnCompletion and preserve u64::MAX removal",
+      "url": "https://github.com/xcl-dev/xcl/pull/3389",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "daae6fd2ecd23746208eaafc87d2830fc4195dba",
+      "updated_at": "2026-11-29T13:13:10Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify title fence waits (blocking and event-based) return only after tied texture downloads land, and that device removal (u64::MAX) unblocks waits and propagates to completed-value queries without hanging.",
+      "red_flags": [
+        "fence_wait_fired now takes Box::from_raw ownership; double free or leak risk if the wait is unregistered or re-entered",
+        "Blocking path calls wait_for_fence_downloads with a borrowed fence; confirm the bound and that a null from_raw_borrowed cannot skip the wait",
+        "Diff is truncated; test coverage for the real-GPU removal and download tests cannot be fully confirmed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3387,
       "title": "D3D12.X: clamp single-adapter NodeMask on CreateRootSignature",
       "url": "https://github.com/xcl-dev/xcl/pull/3387",
@@ -3284,7 +3315,7 @@
       "author": "tiagonleal",
       "base": "main",
       "head_sha": "78477c1bc5b4f4b40ad0dfba3d145a4ba37a805a",
-      "updated_at": "2026-11-28T23:09:46Z",
+      "updated_at": "2026-11-29T13:14:31Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3338,6 +3369,71 @@
         "The warm_replay.rs hunk is truncated mid-line (a stray '-t'), so the v3 receipt index and pass-role logic cannot be reviewed.",
         "Old graphics receipts are revalidated rather than dropped; migration and revalidation behavior needs direct testing.",
         "Switch-form retry now discards receipts via checkpoint and discard_since; a missed discard could let stale files satisfy the retry."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3040,
+      "title": "Recompiler: add exact wave-local eligibility analysis for wave64 compute",
+      "url": "https://github.com/xcl-dev/xcl/pull/3040",
+      "author": "coolpersonnn",
+      "base": "main",
+      "head_sha": "e2ff6754c9ad9e64989544a16093959c3823df1b",
+      "updated_at": "2026-11-29T13:09:19Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:docs-ci",
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the wave_local unit tests and the uniform-loop regression; confirm the analyzer rejects at PC 8 when a backward branch makes the header consume an overwritten VCC_LO, and accepts the preserved-VCC case.",
+      "red_flags": [
+        "Analyzer is a new ~946-line file with heavy dense one-line logic; correctness of the eligibility proof is hard to verify by inspection",
+        "Provenance credits a fork commit and a 'scalar-mask select check' across several upstream projects; attribution and license compatibility sh",
+        "Diff is truncated, so the full partial_blocks, solve_masks, and fixture coverage cannot be fully reviewed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3038,
+      "title": "Recompiler: watertight ray/triangle test for BVH triangle nodes, behind XCL_BVH_WATERTIGHT",
+      "url": "https://github.com/xcl-dev/xcl/pull/3038",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "f43bedd91c6777af813cfc87adb1bbeb20cd9593",
+      "updated_at": "2026-11-29T13:12:01Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_BVH_WATERTIGHT=1, check that a ray through a shared edge hits at least one triangle and that BVH shaders compile and render. With it unset, confirm the emitted HLSL and DXC cache keys match main.",
+      "red_flags": [
+        "Test module is truncated in the diff; the generic-ray agreement test body is empty in the shown changes.",
+        "The DXIL lowering's off branch is claimed to match main, but no test verifies the emitted bytes.",
+        "Exact-zero edge function ties are not matched to console behavior, so both adjacent triangles may hit or behavior may differ from hardware."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
