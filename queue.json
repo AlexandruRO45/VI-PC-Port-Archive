@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T15:33:46Z",
+  "generated_at": "2026-11-29T15:35:27Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 360,
-    "needing_tests": 151,
+    "gate_passing_candidates": 361,
+    "needing_tests": 152,
     "ready_to_merge": 9,
-    "llm_cached": 151,
-    "llm_calls_this_run": 0
+    "llm_cached": 152,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2699,6 +2699,38 @@
         "sanitize_barriers drops no-op transitions and appends a wildcard UAV barrier, which changes barrier ordering on every list; no tests or vali",
         "is_buffer_resource dereferences an untrusted resource pointer via from_raw_borrowed with no null or validity guard beyond the Option check",
         "Static AtomicU32 warning counter is shared across all calls and threads, so log suppression is process-global and nondeterministic"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3252,
+      "title": "Recompiler: export SV_Coverage from exp mrtz in direct DXIL pixel shaders",
+      "url": "https://github.com/xcl-dev/xcl/pull/3252",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "638368431945303a576a8eea067f21767aa630f3",
+      "updated_at": "2026-11-29T15:24:18Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm SV_Coverage appears in OSG1 only when a direct PS writes mrtz channel 2 (uncompressed and compressed), and that a GPU draw with mask 0 and 0xFFFFFFFF matches the HLSL path.",
+      "red_flags": [
+        "Removes the dummy SV_Target7 fallback, changing output signatures for pixel shaders with no color or depth exports",
+        "GPU draw and DXC checks return early when draw is not ready or DXC is missing, so the rendering path may not run in CI",
+        "Diff is truncated, so the mrtz channel-2 export and mask default-init lowering could not be fully reviewed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

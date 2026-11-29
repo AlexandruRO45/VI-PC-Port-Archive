@@ -1155,6 +1155,20 @@
       "test_tier": 3,
       "testing_hint": "Verify PSOs with a DSV format get DepthBoundsTestEnable and that OMSetDepthBounds reaches the driver on both the classic (#107) and newer (#109) layouts. Check depth-tested rendering for regressions."
     },
+    "3252:638368431945303a576a8eea067f21767aa630f3": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Removes the dummy SV_Target7 fallback, changing output signatures for pixel shaders with no color or depth exports",
+        "GPU draw and DXC checks return early when draw is not ready or DXC is missing, so the rendering path may not run in CI",
+        "Diff is truncated, so the mrtz channel-2 export and mask default-init lowering could not be fully reviewed"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Confirm SV_Coverage appears in OSG1 only when a direct PS writes mrtz channel 2 (uncompressed and compressed), and that a GPU draw with mask 0 and 0xFFFFFFFF matches the HLSL path."
+    },
     "3253:68c3689fa13e32616492d4dde8356406dcddd910": {
       "gpu_targets": [
         "nvidia",
