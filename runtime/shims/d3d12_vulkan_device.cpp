@@ -11967,7 +11967,7 @@ ComputeBuild build_compute_pipeline(DeviceState& device, const leonida::ShaderEn
             // VK_PIPELINE_COMPILE_REQUIRED (a success code, no pipeline) when the shared cache does not have it.
             pipeline_info.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
             const ULONGLONG asked = GetTickCount64();
-            created = device_.compile_status.track(entry->name, [&] {
+            created = device.compile_status.track(entry->name, [&] {
                 return vk.vkCreateComputePipelines(dev, shared, 1, &pipeline_info, nullptr, &built);
             });
             probe_ms = GetTickCount64() - asked;
@@ -11984,7 +11984,7 @@ ComputeBuild build_compute_pipeline(DeviceState& device, const leonida::ShaderEn
         }
         if (!from_shared) {
             const ULONGLONG at = GetTickCount64();
-            created = device_.compile_status.track(entry->name, [&] {
+            created = device.compile_status.track(entry->name, [&] {
                 return vk.vkCreateComputePipelines(dev, cache, 1, &pipeline_info, nullptr, &built);
             });
             driver_ms = GetTickCount64() - at;
