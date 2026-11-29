@@ -1571,6 +1571,20 @@
       "test_tier": 3,
       "testing_hint": "Verify XCL_PREPARE_HISTORY_PRESENT=tail prepares only pipelines first requested after the final present, and that scheduler-only settings don't change the warm identity. Check indirect-chain preparation uses at most two "
     },
+    "3273:98fc0cd13c37e3737bf1af52235ee7be65319b5f": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-loop in unpatch_ps_int_exports; the function as shown may not compile.",
+        "Variables lo/hi are declared but not used in the visible portion, and the trailing whitespace-only line suggests incomplete edits.",
+        "Test relies on exact disassembly substrings and literal counts, which may be brittle to codegen changes."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Confirm integer SV_Target exports store raw 32-bit values (e.g. i32 -4190212) without legacyF32ToF16, while float SV_Target exports keep their 4 legacyF32ToF16 calls. Run the new unit test and DXC validation."
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",
