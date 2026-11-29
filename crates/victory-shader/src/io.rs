@@ -460,6 +460,56 @@ pub fn raise(p: &Program, native: &NativeProgram) -> Result<Io, ShaderError> {
             }
         }
     }
+    // A first half that no second half completes, read as a value (or
+    // through a join): the console's P0 + i P10, evaluated from the
+    // attribute's vertices as a half with a computed i is. Without an
+    // interpolation of its own it had no value, and a join made that zero.
+    // "Read" counts the old value a later write keeps for lanes outside
+    // EXEC too, so a half overwritten before any use also moves its row to
+    // the vertices' evaluation (the same values, another DXIL form).
+    let completed: Vec<Site> = io
+        .interps
+        .iter()
+        .flat_map(|(_, i)| match i {
+            Interp::Interpolated { first, .. } => first.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
+    let read: std::collections::HashSet<Value> = p
+        .blocks
+        .iter()
+        .flat_map(|block| {
+            let insts = block.insts.iter().flat_map(|i| i.reads.iter().map(|r| r.1));
+            insts.chain(block.phis.iter().flat_map(|f| f.args.iter().copied()))
+        })
+        .collect();
+    for (b, block) in p.blocks.iter().enumerate() {
+        for (i, inst) in block.insts.iter().enumerate() {
+            let site = (b, i);
+            let attr = match (inst.name(), &inst.fields) {
+                ("v_interp_p1_f32", Fields::Vintrp { attr, .. }) => attr,
+                ("v_interp_p1ll_f16", Fields::Valu(v)) => &v.src[0],
+                _ => continue,
+            };
+            let paired = completed.contains(&site) || io.interps.iter().any(|(s, _)| *s == site);
+            if paired || !inst.writes.iter().any(|w| read.contains(&w.1)) {
+                continue;
+            }
+            // Where lowering would still stop (an attribute the stage data
+            // does not list, a half of another width than its input) or the
+            // value is not checked (a flat input), the half stays as it was.
+            let Ok(attribute) = attribute(inst, attr) else {
+                continue;
+            };
+            let on_row =
+                |f: fn(&PsInput) -> bool| ps_inputs.iter().any(|i| i.row == attribute.row && f(i));
+            let f16 = inst.name() == "v_interp_p1ll_f16";
+            if on_row(|i| i.flat) || on_row(|i| i.fp16) != f16 {
+                continue;
+            }
+            io.interps.push((site, Interp::Weighted { attribute }));
+        }
+    }
     Ok(io)
 }
 
@@ -723,6 +773,63 @@ mod tests {
                 ((0, 2), Interp::Weighted { attribute }),
             ]
         );
+    }
+
+    #[test]
+    fn a_first_half_no_second_half_completes_evaluates_on_its_own() {
+        let attribute = Attribute {
+            usage: Usage::Generic,
+            row: 1,
+            channel: 0,
+            high: false,
+        };
+        // Read as it is (exported): P0 + i P10.
+        let p = program(&[
+            0xC808_0000, // v_interp_p1_f32 v2, v0, attr0.x
+            0xF800_180F,
+            0x0202_0202, // exp mrt0, v2, v2, v2, v2 done vm
+            S_ENDPGM,
+        ]);
+        let io = raise(&p, &pixel(vec![TEXCOORD], 2)).unwrap();
+        assert_eq!(io.interps, [((0, 0), Interp::Weighted { attribute })]);
+        // A flat input is left as it was.
+        let flat = PsInput {
+            flat: true,
+            ..TEXCOORD
+        };
+        let io = raise(&p, &pixel(vec![flat], 2)).unwrap();
+        assert_eq!(io.interps, []);
+        // Its register not read again: no interpolation.
+        let p = program(&[0xC808_0000, S_ENDPGM]);
+        let io = raise(&p, &pixel(vec![TEXCOORD], 2)).unwrap();
+        assert_eq!(io.interps, []);
+    }
+
+    #[test]
+    fn a_lone_f16_first_half_needs_a_16_bit_input() {
+        let p = program(&[
+            0xD742_0002,
+            0x0002_0000, // v_interp_p1ll_f16 v2, v0, attr0.x
+            0xF800_180F,
+            0x0202_0202, // exp mrt0, v2, v2, v2, v2 done vm
+            S_ENDPGM,
+        ]);
+        // On a 16-bit input: P0 + i P10 of its 16-bit vertex values.
+        let half = PsInput {
+            fp16: true,
+            ..TEXCOORD
+        };
+        let io = raise(&p, &pixel(vec![half], 2)).unwrap();
+        let attribute = Attribute {
+            usage: Usage::Generic,
+            row: 1,
+            channel: 0,
+            high: false,
+        };
+        assert_eq!(io.interps, [((0, 0), Interp::Weighted { attribute })]);
+        // On a 32-bit input lowering stops at it as before.
+        let io = raise(&p, &pixel(vec![TEXCOORD], 2)).unwrap();
+        assert_eq!(io.interps, []);
     }
 
     #[test]

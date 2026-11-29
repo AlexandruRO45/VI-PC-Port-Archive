@@ -1905,11 +1905,21 @@ mod barycentric_tests {
         input_addr: u32,
         inputs: &[SigElement],
     ) -> Result<HostShader, ShaderError> {
+        pixel_with_layout(words, input_addr, inputs, vec![])
+    }
+
+    /// [`pixel_with_inputs`] with user data `layout`.
+    fn pixel_with_layout(
+        words: &[u32],
+        input_addr: u32,
+        inputs: &[SigElement],
+        layout: Vec<crate::native::RootParam>,
+    ) -> Result<HostShader, ShaderError> {
         let native = NativeProgram {
             stage: HwStage::Ps,
             wave64: false,
             vgprs: 8,
-            layout: vec![],
+            layout,
             used: vec![],
             io: StageIo::Ps {
                 inputs: vec![PsInput {
@@ -2178,5 +2188,244 @@ mod barycentric_tests {
         let [e0, e1] = exp_mrt0(4);
         let words = [0xC812_0000, e0, e1, S_ENDPGM];
         assert!(pixel(&words, PERSP_CENTER).is_err());
+    }
+
+    /// A first half that no second half completes is its own value,
+    /// P0 + i P10: the attribute is read at its vertices.
+    #[test]
+    fn a_first_half_alone_reads_the_vertices() {
+        let [e0, e1] = exp_mrt0(2);
+        let words = [
+            0xC808_0000, // v_interp_p1_f32 v2, v0, attr0.x
+            e0,
+            e1,
+            S_ENDPGM,
+        ];
+        let shader = pixel(&words, PERSP_CENTER).unwrap();
+        let (features, inputs) = parts(&shader);
+        assert_ne!(features & 0x2_0000, 0, "no Barycentrics feature");
+        assert_eq!(inputs.iter().filter(|e| e.kind == 28).count(), 1);
+        assert_eq!(texcoord_mode(&shader), 1);
+        validate(&shader);
+    }
+
+    /// A vertex shader for `ps`: POSITION (float4, input 0) to SV_Position
+    /// and TEXCOORD0 (float4, input 1) to the other elements `ps` reads.
+    #[cfg(windows)]
+    fn texcoord_vs(ps: &HostShader) -> Vec<u8> {
+        use super::bitcode::{Attr, Term};
+        let c = Container::parse(&ps.dxil).unwrap();
+        let mut outputs: Vec<SigElement> = signature(c.part(FourCC::ISG1).unwrap().data)
+            .unwrap()
+            .into_iter()
+            .filter(|e| matches!(e.kind, 0 | 3))
+            .collect();
+        // A position the pixel shader does not read goes after its inputs.
+        if !outputs.iter().any(|e| e.kind == 3) {
+            let row = outputs
+                .iter()
+                .filter_map(|e| e.row)
+                .max()
+                .map_or(0, |r| r + 1);
+            let mut position = element("SV_Position", 3, row);
+            position.interp = 4;
+            outputs.push(position);
+        }
+        let mut vs = super::shader::Shader::new(false);
+        for (name, row) in [("POSITION", 0), ("TEXCOORD", 1)] {
+            let mut input = element(name, 0, row);
+            input.usage = 15;
+            vs.inputs.push(input);
+        }
+        let (zero, undef) = (vs.m.i32(0), vs.m.undef(vs.t.i32));
+        for (id, e) in outputs.iter().enumerate() {
+            let input = vs.m.i32(u32::from(e.kind != 3));
+            let id = vs.m.i32(id as u32);
+            for col in 0..e.cols {
+                let col = vs.m.i8(col);
+                let args = [input, zero, col, undef];
+                let (f32t, void) = (vs.t.f32, vs.t.void);
+                let x = vs.op(vs.entry, "loadInput.f32", Attr::ReadNone, f32t, 4, &args);
+                let args = [id, zero, col, x];
+                vs.op(vs.entry, "storeOutput.f32", Attr::NoUnwind, void, 5, &args);
+            }
+        }
+        vs.outputs = outputs
+            .into_iter()
+            .map(|mut e| {
+                e.usage = (1 << e.cols) - 1;
+                e
+            })
+            .collect();
+        vs.m.terminate(vs.entry, Term::Ret);
+        vs.finish()
+    }
+
+    /// Whether the host gives pixel shaders `SV_Barycentrics`.
+    #[cfg(windows)]
+    fn barycentrics(host: &super::host::Host) -> bool {
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_FEATURE_D3D12_OPTIONS3, D3D12_FEATURE_DATA_D3D12_OPTIONS3,
+        };
+        let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS3::default();
+        // SAFETY: the size is that of the structure the pointer points at.
+        let asked = unsafe {
+            host.device.CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS3,
+                (&raw mut options).cast(),
+                size_of::<D3D12_FEATURE_DATA_D3D12_OPTIONS3>() as u32,
+            )
+        };
+        asked.is_ok() && options.BarycentricsSupported.as_bool()
+    }
+
+    /// What `ps` draws on a 16 x 16 target from one triangle with clip-space
+    /// corners (-1, 1), (3, 1) and (-1, -3), where the weights of vertices 1
+    /// and 2 at pixel (x, y) are (x + 0.5) / 32 and (y + 0.5) / 32;
+    /// TEXCOORD0 is `texcoord[k]` at vertex k and `user` the root constants.
+    #[cfg(windows)]
+    fn draw_texcoord(
+        host: &super::host::Host,
+        ps: &HostShader,
+        user: [u32; 2],
+        texcoord: [[f32; 4]; 3],
+    ) -> Vec<[f32; 4]> {
+        use super::host::{Draw, Root};
+        use windows::Win32::Graphics::Direct3D12::D3D12_SHADER_VISIBILITY_PIXEL;
+        let vs = texcoord_vs(ps);
+        let root = host
+            .root_signature_for(&[(ps, D3D12_SHADER_VISIBILITY_PIXEL)])
+            .unwrap();
+        let pso = host.pipeline_with(&root, &vs, &ps.dxil).unwrap();
+        let mut user_data = vec![0; ps.user_data_dwords().max(1) as usize];
+        for u in &ps.user_data {
+            if matches!(u.root, RootType::Constants) {
+                user_data[u.index as usize] = user[u.dword as usize];
+            }
+        }
+        let corners = [[-1.0, 1.0], [3.0, 1.0], [-1.0, -3.0]];
+        let vertices: Vec<f32> = corners
+            .iter()
+            .zip(texcoord)
+            .flat_map(|(&[x, y], t)| [x, y, 0.5, 1.0, t[0], t[1], t[2], t[3]])
+            .collect();
+        let draw = Draw {
+            roots: vec![(0, Root::Constants(user_data))],
+            textures: &[],
+            samplers: &[],
+            vertices: &vertices,
+            stride: 32,
+            size: (16, 16),
+            mesh_groups: 0,
+        };
+        host.draw(&root, &pso, &draw).unwrap()
+    }
+
+    /// Drawn, a first half that no second half completes is P0 + i P10:
+    /// exported as it is (refused before) and through two joins, the first
+    /// read only by the second (where the missing value became zero).
+    #[cfg(windows)]
+    #[test]
+    fn a_first_half_alone_draws_its_value() {
+        let _one = super::valu_tests::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // TEXCOORD0.x is 1, 3, 9 and .y 2, 6, 18 at vertices 0, 1, 2.
+        let texcoord = [
+            [1.0, 2.0, 0.0, 0.0],
+            [3.0, 6.0, 0.0, 0.0],
+            [9.0, 18.0, 0.0, 0.0],
+        ];
+        let alone = pixel(
+            &[
+                0xC808_0000, // v_interp_p1_f32 v2, v0, attr0.x
+                0xC80C_0100, // v_interp_p1_f32 v3, v0, attr0.y
+                0xC80D_0101, // v_interp_p2_f32 v3, v1, attr0.y
+                0x7E08_0300, // v_mov_b32 v4, v0 (i)
+                0x7E0A_0301, // v_mov_b32 v5, v1 (j)
+                0xF800_180F,
+                0x0504_0302, // exp mrt0 v2, v3, v4, v5 done vm
+                S_ENDPGM,
+            ],
+            PERSP_CENTER,
+        );
+        // v2 = 0; v2 = the first half where s0 is not 0; v2 = 2.0 where s1
+        // is not 0.
+        let constants = crate::native::RootParam {
+            root: RootType::Constants,
+            table_offset_dwords: 0,
+            sgprs: 2,
+            base_register: 0,
+            user_data: 0,
+            slot: 0,
+        };
+        let joined = pixel_with_layout(
+            &[
+                0x7E04_0280, // v_mov_b32 v2, 0
+                0xBF06_8000, // s_cmp_eq_u32 s0, 0
+                0xBF85_0001, // s_cbranch_scc1 1
+                0xC808_0000, // v_interp_p1_f32 v2, v0, attr0.x
+                0xBF06_8001, // s_cmp_eq_u32 s1, 0
+                0xBF85_0001, // s_cbranch_scc1 1
+                0x7E04_02F4, // v_mov_b32 v2, 2.0
+                0xF800_180F,
+                0x0202_0202, // exp mrt0 v2, v2, v2, v2 done vm
+                S_ENDPGM,
+            ],
+            PERSP_CENTER,
+            &[element("TEXCOORD", 0, 0)],
+            vec![constants],
+        );
+        let mut failures = Vec::new();
+        for (form, shader) in [("alone", &alone), ("joined", &joined)] {
+            if let Err(e) = shader {
+                failures.push(format!("{form}: {e}"));
+            }
+        }
+        let near = |a: f32, b: f32| (a - b).abs() <= 1e-5 * b.abs().max(1.0);
+        for (name, warp) in [("WARP", true), ("hardware", false)] {
+            let Ok(host) = super::host::Host::new(warp) else {
+                eprintln!("no SM 6.6 {name} device; skipped");
+                continue;
+            };
+            if !barycentrics(&host) {
+                eprintln!("{name}: no SV_Barycentrics; skipped");
+                continue;
+            }
+            let at = |x: usize, y: usize| ((x as f32 + 0.5) / 32.0, (y as f32 + 0.5) / 32.0);
+            if let Ok(ps) = &alone {
+                let out = draw_texcoord(&host, ps, [0, 0], texcoord);
+                for (n, got) in out.iter().enumerate() {
+                    let (x, y) = (n % 16, n / 16);
+                    let (i, j) = at(x, y);
+                    let want = [1.0 + 2.0 * i, 2.0 + 4.0 * i + 16.0 * j, i, j];
+                    if !(0..4).all(|c| near(got[c], want[c])) {
+                        failures.push(format!("{name}, alone, ({x}, {y}): {got:?}, want {want:?}"));
+                    }
+                }
+            }
+            if let Ok(ps) = &joined {
+                for user in [[1, 0], [0, 0], [1, 1]] {
+                    let out = draw_texcoord(&host, ps, user, texcoord);
+                    for (n, got) in out.iter().enumerate() {
+                        let (x, y) = (n % 16, n / 16);
+                        let want = match user {
+                            [_, 1] => 2.0,
+                            [1, _] => 1.0 + 2.0 * at(x, y).0,
+                            _ => 0.0,
+                        };
+                        if !near(got[0], want) {
+                            failures.push(format!(
+                                "{name}, joined, s0 s1 {user:?}, ({x}, {y}): {}, want {want}",
+                                got[0]
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        let n = failures.len();
+        failures.truncate(12);
+        assert_eq!(n, 0, "{n} wrong, first:\n{}", failures.join("\n"));
     }
 }
