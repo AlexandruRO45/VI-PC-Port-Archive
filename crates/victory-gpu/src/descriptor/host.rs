@@ -3035,6 +3035,17 @@ impl HostHeap {
     }
 
     pub(crate) fn stand_in(&self, to: u32, from: u32) -> bool {
+        // Off: it copies from a slot of this shader-visible heap, which
+        // D3D12 does not allow as a copy source. vkd3d-proton's embedded
+        // "64_16_packed" descriptor layout (picked on RDNA2) reads an
+        // invalid pointer there and crashes in CopyDescriptorsSimple.
+        // Without it, a texture whose memory is not there yet shows the
+        // neutral stand-in for a moment instead of the previous one.
+        // Read once: this runs each time a texture slot changes.
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ON.get_or_init(|| std::env::var_os("VICTORY_STAND_IN").is_some_and(|v| v == "1")) {
+            return false;
+        }
         if to >= self.count || from >= self.count || self.sampler {
             return false;
         }
