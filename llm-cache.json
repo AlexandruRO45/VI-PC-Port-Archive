@@ -245,6 +245,20 @@
       "test_tier": 1,
       "testing_hint": "Confirm that a null thread handle yields ERROR_INVALID_HANDLE from both GetThreadName and SetThreadName, and that a handle without access yields ERROR_ACCESS_DENIED. Check that non-NT HRESULTs still map as before."
     },
+    "1692:db0158aca754c82592a738308210033ca6d02611": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "MAX_TABLE_WORDS (8192) is tuned from one NVIDIA device and one failure point; it may not hold on other drivers",
+        "Diff is truncated mid-function in translate_compact, so the full dispatch and fallback paths could not be reviewed",
+        "XCL_COMPACT_NEST is read once via OnceLock and warns on bad values; the nesting path needs tests for invalid and boundary inputs"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify compact and normal forms of a large compute shader produce matching output, with XCL_COMPACT_NEST unset, 0, and power-of-two values. Confirm PSO creation succeeds and compile time drops on a large program."
+    },
     "1728:b4484bc80226370d4aa0efb075150861374315f4": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -316,6 +330,20 @@
       ],
       "test_tier": 0,
       "testing_hint": "Run scripts/test_pr_check.py and confirm pasted v1 blocks still parse. Run smoke.ps1 with and without report.json and check the new draws, video memory and pipeline lines show values or n/a."
+    },
+    "2018:1c747ab6f8b54a36be23f9d61d70a381f4a061d7": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-function in resolve_nest; the remainder of the change is not visible for review",
+        "Description says auto may become the default, but the default-on change is cut off; scope of default behaviour is unclear",
+        "NEST_MIN_CASES=512 sits below the smallest measured program, and the notes report RADV builds up to 28% slower nested near 700 cases"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that XCL_COMPACT_NEST=auto nests only programs of 512+ distinct cases, that unset, 0 and power-of-two sizes behave as before, and that PSO creation succeeds on both NVIDIA and RADV."
     },
     "2038:ba5a1207830b11a9ae2a79c58a1d84f958ab3c11": {
       "gpu_targets": [
@@ -1037,6 +1065,20 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests and confirm fine_timer_requests_the_finest_supported_period passes. Check that fine_timer still logs the requested resolution on Windows without relying on Sleep timing."
     },
+    "3209:710a5f4fe38763a8f901e70eeff212c32544e3d1": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "patch_ps_exports body is cut off in the diff, so the actual byte write and return path cannot be verified",
+        "Code comment says the layout was written independently, but it is documented as derived from a GPL-3.0 source; the provenance claim needs re",
+        "Changes the translation cache key for pixel shaders, which invalidates existing cached translations and must be handled"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that pixel shaders with 32-bit render targets (e.g., packed R32_UINT) output their raw bits, not FP16-converted values, and that XCL_PS_EXPORT_PATCH=0 restores stored exports. Check that a warm translation cache d"
+    },
     "3216:b6c449087b80499088bdce247d041d532ffea17e": {
       "gpu_targets": [
         "nvidia",
@@ -1311,6 +1353,34 @@
       ],
       "test_tier": 2,
       "testing_hint": "Verify CreateDepthStencilView with NULL desc and with DXGI_FORMAT_UNKNOWN on MSAA, 1D, and array typeless depth buffers succeeds without device removal, and that D16_UNORM over R24G8_TYPELESS maps to D24."
+    },
+    "3281:28f947b1fd5c41868727f45ae514d2c6e5fb320b": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "No direct test covers the title_textures cap or the owned_extent retire fallback in device_x.rs; only the placements Same/Around case is tes",
+        "Behavior change is opt-in via env var, but enabling it alters texture supersession for every placed texture in live memory, a broad scope.",
+        "Overlaps with the alternative #3094 (XCL_ALIAS_COPY) and has a known conflict with #3179 in placements.rs."
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_PAIR_PAGES unset, confirm behavior matches main. With it set, check that an R9G9B9E5 view placed over a live R32_UINT 1280x720 texture still reads non-zero after a later placement, and run the new placements tes"
+    },
+    "3282:ab6adf3710b9c708bf776d83378d7c80a0260913": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-hunk in title_textures.rs, so the full cpu_filled_small_target body and remaining changes cannot be reviewed",
+        "Page-alignment rule relies on XG layout alignment values measured from one GDK DLL version; no cross-version validation shown",
+        "Failure path of retire_overlapping now uses owned_extent, changing behaviour when register_gpu_owned fails; only a registry-level unit test "
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_PAIR_PAGES=1, check that a GPU-owned UAV texture at a non-64 KiB-aligned address shares pages with an overlapping R9G9B9E5 view and that the view still reads correct data after a later placement at +0x384000. Wi"
     },
     "3287:bd5ee498d4805c3263b264d497ddfc482f704bfe": {
       "gpu_targets": [
