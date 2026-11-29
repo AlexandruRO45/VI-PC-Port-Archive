@@ -82,9 +82,11 @@ fn stick(value: u8, up: bool) -> f32 {
 
 /// The buttons common to both pads: `b0`'s high nibble (square, cross,
 /// circle, triangle), `b1` (shoulders, trigger buttons, share/create,
-/// options, stick clicks) and the hat in `b0`'s low nibble. The PS home and
-/// touchpad buttons have no console bit and are dropped.
-fn buttons(b0: u8, b1: u8) -> u32 {
+/// options, stick clicks), the hat in `b0`'s low nibble, and the touchpad
+/// click in `b2`, which reads as View: titles bind their map to it, as the
+/// PlayStation layout does. The PS home button has no console bit and is
+/// dropped.
+fn buttons(b0: u8, b1: u8, b2: u8) -> u32 {
     let mut all = hat(b0 & 0xF);
     for (bit, button) in [
         (0x10, X),     // square
@@ -107,6 +109,9 @@ fn buttons(b0: u8, b1: u8) -> u32 {
         if b1 & bit != 0 {
             all |= button;
         }
+    }
+    if b2 & 0x02 != 0 {
+        all |= VIEW; // the touchpad click
     }
     all
 }
@@ -145,7 +150,7 @@ pub(super) fn parse(kind: Kind, data: &[u8]) -> Option<PadState> {
     };
     let c = &data[common..];
     Some(PadState {
-        buttons: buttons(c[b0], c[b0 + 1]),
+        buttons: buttons(c[b0], c[b0 + 1], c[b0 + 2]),
         left_trigger: f32::from(c[triggers]) / 255.0,
         right_trigger: f32::from(c[triggers + 1]) / 255.0,
         left_x: stick(c[0], false),
@@ -159,7 +164,7 @@ pub(super) fn parse(kind: Kind, data: &[u8]) -> Option<PadState> {
 fn parse_minimal_ds4(data: &[u8]) -> Option<PadState> {
     let c = &data[1..];
     Some(PadState {
-        buttons: buttons(c[4], c[5]),
+        buttons: buttons(c[4], c[5], c[6]),
         left_x: stick(c[0], false),
         left_y: stick(c[1], true),
         right_x: stick(c[2], false),
@@ -496,6 +501,20 @@ mod tests {
         d[6] = 0x01 | 0x40; // L1, L3
         let p = parse(Kind::Ds4, &d).unwrap();
         assert_eq!(p.buttons, X | Y | LEFT_SHOULDER | LEFT_STICK);
+    }
+
+    #[test]
+    fn the_touchpad_click_reads_as_view() {
+        let mut d = dualsense_usb();
+        d[10] = 0x02; // buttons2: touchpad
+        assert_eq!(parse(Kind::DualSense, &d).unwrap().buttons, VIEW);
+        let mut d = ds4_usb();
+        d[7] = 0x02;
+        assert_eq!(parse(Kind::Ds4, &d).unwrap().buttons, VIEW);
+        // The PS home button stays dropped.
+        let mut d = dualsense_usb();
+        d[10] = 0x01;
+        assert_eq!(parse(Kind::DualSense, &d).unwrap().buttons, 0);
     }
 
     #[test]
