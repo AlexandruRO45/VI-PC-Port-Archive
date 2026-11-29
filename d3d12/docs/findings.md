@@ -942,3 +942,14 @@ the card's own 55 ms.
   78,426 fronts and 21,883 takes (49.6 GB) compared, 0 that differed. A fourth, the threads that translate what the
   submitting thread waits for raised and taken first (`LEONIDA_HURRY`, ac97e48), never fired here (the line never
   stood at a recording not translated yet). All four are on, as there.
+
+- **The BC7 textures DirectStorage unpacks were wrong in 73 % of their blocks.** trustno1-coder/VIctory-NVIDIA
+  f9de61c5 reads the BC7 dictionary's entries with all 32 index slots in order (the word after an entry's widths,
+  the widths again, is pixel 0's index), where this decoder skipped that word. Each reading passes its own unit test,
+  so it was settled against Microsoft's decoder (`BCPack.dll` of the local GDK, used on this PC only and never in the
+  repository): blocks made from each dictionary entry and packed by the DLL's own compressor never use the dictionary
+  (its references reach the dictionary only before a stream's first 255 blocks), so the title's own streams were
+  saved as DirectStorage hands them over (`LEONIDA_BCPACK_DUMP=<folder>`, local only) and unpacked both ways. Of
+  381 BC7 streams (2,866,176 blocks) every one had blocks unlike the DLL's (2,101,646 in all: a block predicted from
+  a wrong entry is wrong, and so is every block predicted from it) with the word skipped, and none with it read.
+  BC1 (400 streams), BC3, BC5 (120) and BC6 were alike already.
