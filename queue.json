@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T08:25:04Z",
+  "generated_at": "2026-11-29T08:29:41Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 397,
-    "needing_tests": 160,
+    "needing_tests": 159,
     "ready_to_merge": 43,
-    "llm_cached": 160,
+    "llm_cached": 159,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -2810,36 +2810,6 @@
         "Diff is truncated mid-test (ends at 'use windows:'), so the new WARP child-process test likely does not compile or run as submitted",
         "Explicit DSV with UNKNOWN format on a non-typeless resource yields format 0 with no fallback; the intended behavior there is unclear",
         "Test spawns a child process with a self-referential --exact path, which is fragile and depends on the test binary and harness"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3276,
-      "title": "D3D12.X: map lazy texture levels when title_textures::register fails",
-      "url": "https://github.com/xcl-dev/xcl/pull/3276",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "43f61224dc6249853c367d8e3693fed5f6e84d31",
-      "updated_at": "2026-11-29T07:55:46Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_TEXTURE_LEVEL_PAGES=1, confirm a format 116 sampled texture rejected by title_textures::register gets mapped level tiles, while format 28 stays lazy with 0 tiles. Check the upload path for regressions.",
-      "red_flags": [
-        "Map-levels call runs on every register error for lazy placed textures; a double-map or ordering issue with later title_textures upload is un",
-        "New test depends on WARP lazy placement and env-gated child process; it may skip or fail on hosts without the same placement behavior"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
