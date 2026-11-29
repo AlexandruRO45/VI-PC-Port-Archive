@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T03:31:58Z",
+  "generated_at": "2026-11-29T03:33:08Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 396,
@@ -856,6 +856,41 @@
         "When the pool is busy, the fallback runs all items serially on the caller, which is not the 'own independent batch' the summary describes an",
         "The new test returns early without asserting when pool() is None, so it can pass without exercising the path.",
         "The test depends on a 2-second recv_timeout and holds the static ONE lock, which may be timing-sensitive on loaded CI machines."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3200,
+      "title": "Recompiler: patch console FP16 PS exports for 32-bit render targets",
+      "url": "https://github.com/xcl-dev/xcl/pull/3200",
+      "author": "Lakanya",
+      "base": "main",
+      "head_sha": "1cd8d7fe1031723a9f7c4731ffec1dc629e5c0e5",
+      "updated_at": "2026-11-29T03:31:49Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that render targets with 32-bit channels receive raw uncompressed exports while 16-bit targets stay compressed, and that shaders with no 32-bit RT (mask 0) produce unchanged HLSL and cache keys. Check the direct-D",
+      "red_flags": [
+        "Diff is truncated: the recomp/mod.rs patch_ps_32bit_exports logic and pso.rs mask derivation are not fully visible for review",
+        "New translate_entry_rodata_rt32 and translate_pixel_rt32 are public API additions with no doc comment on the rodata variant",
+        "Direct-DXIL test asserts a specific decimal literal in disassembly, which is brittle to codegen changes"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2641,39 +2676,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3200,
-      "title": "Recompiler: patch console FP16 PS exports for 32-bit render targets",
-      "url": "https://github.com/xcl-dev/xcl/pull/3200",
-      "author": "Lakanya",
-      "base": "main",
-      "head_sha": "1cd8d7fe1031723a9f7c4731ffec1dc629e5c0e5",
-      "updated_at": "2026-11-29T02:41:21Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that render targets with 32-bit channels receive raw uncompressed exports while 16-bit targets stay compressed, and that shaders with no 32-bit RT (mask 0) produce unchanged HLSL and cache keys. Check the direct-D",
-      "red_flags": [
-        "Diff is truncated: the recomp/mod.rs patch_ps_32bit_exports logic and pso.rs mask derivation are not fully visible for review",
-        "New translate_entry_rodata_rt32 and translate_pixel_rt32 are public API additions with no doc comment on the rodata variant",
-        "Direct-DXIL test asserts a specific decimal literal in disassembly, which is brittle to codegen changes"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3193,
       "title": "Tests: verify the finest timer request without timing Sleep",
       "url": "https://github.com/xcl-dev/xcl/pull/3193",
@@ -2738,7 +2740,7 @@
       "author": "Lakanya",
       "base": "main",
       "head_sha": "2c2bce36504a83b36ceece2abb8826855e2f9892",
-      "updated_at": "2026-11-29T03:30:53Z",
+      "updated_at": "2026-11-29T03:31:04Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
