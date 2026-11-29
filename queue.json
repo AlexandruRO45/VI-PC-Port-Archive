@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T23:28:42Z",
+  "generated_at": "2026-11-29T23:36:13Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 382,
-    "needing_tests": 172,
+    "needing_tests": 173,
     "ready_to_merge": 4,
-    "llm_cached": 172,
+    "llm_cached": 173,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -552,6 +552,41 @@
       "red_flags": [
         "Test now bypasses the late_release::hold_pipeline path, so that deferred-release behavior is no longer covered by this test",
         "Test manually calls unref on the winner pipeline pointer, which relies on the let_go hook and must match the real release contract"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3442,
+      "title": "Shaders: startup preparation builds a split program's whole, not its chain",
+      "url": "https://github.com/xcl-dev/xcl/pull/3442",
+      "author": "KOLESNiii",
+      "base": "main",
+      "head_sha": "301220626a767a85cee4ae10684961200f7fc313",
+      "updated_at": "2026-11-29T23:29:27Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:docs-ci",
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "johnbf8x"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify startup preparation of a split compute program builds only its whole driver blob with no chain pieces, and builds the pieces only when the whole is refused or over the size cap. Run the new unit tests and the e2e ",
+      "red_flags": [
+        "Startup preparation now skips the chain based on whether the whole blob file exists on disk, so behavior depends on filesystem state.",
+        "whole_blob_path uses a cfg(test) cache_dir branch that may not match the production path lookup.",
+        "The diff is truncated, so the e2e test changes and the performance claims in the description cannot be fully checked."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

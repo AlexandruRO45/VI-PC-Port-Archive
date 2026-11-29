@@ -1910,6 +1910,20 @@
       "test_tier": 0,
       "testing_hint": "Confirm CONTRIBUTING.md renders with the new bullet in the Licence and provenance list, and that the PR template shows the new unchecked checkbox above 'What is in it' with placeholders intact."
     },
+    "3442:301220626a767a85cee4ae10684961200f7fc313": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Startup preparation now skips the chain based on whether the whole blob file exists on disk, so behavior depends on filesystem state.",
+        "whole_blob_path uses a cfg(test) cache_dir branch that may not match the production path lookup.",
+        "The diff is truncated, so the e2e test changes and the performance claims in the description cannot be fully checked."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify startup preparation of a split compute program builds only its whole driver blob with no chain pieces, and builds the pieces only when the whole is refused or over the size cap. Run the new unit tests and the e2e "
+    },
     "3443:7afecf845184279013bac99796d4d5b0417d6e4e": {
       "gpu_targets": [
         "nvidia",
