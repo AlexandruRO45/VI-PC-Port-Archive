@@ -19,6 +19,7 @@ pub(crate) struct HostHeap {
     step: u32,
     /// Slots mirroring the title's; view heaps have `dynamic` more.
     count: u32,
+    overflow_warning: OverflowWarning,
     /// Dynamic slots past `count` (none in sampler heaps): [`DYNAMIC`]
     /// where the host takes them, else [`MIN_DYNAMIC`].
     dynamic: u32,
@@ -98,6 +99,15 @@ const DYNAMIC: u32 = 1 << 18;
 /// The dynamic slots of a heap whose host would not take [`DYNAMIC`] more
 /// (a capped heap, NVIDIA): the title's slots keep their room first.
 const MIN_DYNAMIC: u32 = 1 << 16;
+
+#[derive(Default)]
+struct OverflowWarning(std::sync::atomic::AtomicBool);
+
+impl OverflowWarning {
+    fn should_report(&self) -> bool {
+        !self.0.swap(true, std::sync::atomic::Ordering::Relaxed)
+    }
+}
 
 impl HostHeap {
     pub(crate) fn new(sampler: bool, count: u32) -> Option<Self> {
@@ -192,6 +202,7 @@ impl HostHeap {
             cpu,
             step,
             count,
+            overflow_warning: OverflowWarning::default(),
             dynamic: extra,
             sampler,
             made: Mutex::new(vec![0; count as usize]),
@@ -721,15 +732,14 @@ impl HostHeap {
     /// data: a host copy of a buffer is made on first use.
     pub(crate) fn mirror(&self, index: u32, handle: u64, for_draw: bool) -> Option<View> {
         if index >= self.count {
-            // Diagnostic (NVIDIA heap cap): the highest title slot past the
-            // host heap seen so far.
-            static HIGHEST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            if HIGHEST.fetch_max(index, std::sync::atomic::Ordering::Relaxed) < index {
+            // A capped host heap can miss many title slots. Report the first
+            // one only: this path may run while descriptor locks are held.
+            if self.overflow_warning.should_report() {
                 tracing::warn!(
                     index,
                     count = self.count,
                     for_draw,
-                    "title slot past the host heap"
+                    "title slot past the host heap; further overflow warnings suppressed"
                 );
             }
             return None;
@@ -1824,6 +1834,30 @@ fn null_view(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_heap_overflow_warning_is_once_per_heap_under_concurrency() {
+        let first_heap = OverflowWarning::default();
+        let second_heap = OverflowWarning::default();
+        assert!(first_heap.should_report());
+        assert!(!first_heap.should_report());
+
+        let reports = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..100 {
+                        if second_heap.should_report() {
+                            reports.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                });
+            }
+        });
+
+        assert_eq!(reports.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert!(!first_heap.should_report());
+    }
 
     /// Typed buffer views of integer formats carry their kind in the
     /// view-stride table; float, normalized, raw and structured ones none.
