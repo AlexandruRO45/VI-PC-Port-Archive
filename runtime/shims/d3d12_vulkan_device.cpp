@@ -22544,10 +22544,10 @@ public:
         // word is additive, so one tagged module needs the tagged layout whatever the plain count (the library's
         // vote); chosen once here, like the hash kind, and LEONIDA_DESCRIPTOR_TABLE overrides.
         leonida::DescriptorTableCensus table_modules{};
-        leonida::DescriptorTableLayout descriptor_table = leonida::DescriptorTableLayout::plain;
+        leonida::DescriptorTableLayout descriptor_table = leonida::DescriptorTableLayout::tagged;
         if (const leonida::ShaderLibrary* library = state_.library()) {
             table_modules = library->descriptor_table_census();
-            descriptor_table = library->descriptor_table_layout();
+            if (table_modules.total() > 0) descriptor_table = library->descriptor_table_layout();
         }
         leonida::DescriptorTableLayout override_table = descriptor_table;
         if (leonida::descriptor_table_layout_from_env(std::getenv("LEONIDA_DESCRIPTOR_TABLE"), &override_table)) {
