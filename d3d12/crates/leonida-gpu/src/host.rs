@@ -11778,6 +11778,28 @@ impl Host {
     ) -> Option<bool> {
         // SAFETY: a live resource.
         let desc = unsafe { texture.GetDesc() };
+        // Leonida: whether the title presents the interface on a plane of its own (what frame generation could be
+        // given as the interface, apart from the scene), said each time that changes, a few times at most.
+        {
+            static LAST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+            static SAID: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+            let now = if overlay.is_some() { 2 } else { 1 };
+            if LAST.swap(now, Ordering::Relaxed) != now && SAID.fetch_add(1, Ordering::Relaxed) < 6 {
+                match overlay {
+                    Some((over, _)) => {
+                        // SAFETY: a live overlay resource.
+                        let d = unsafe { over.GetDesc() };
+                        tracing::info!(
+                            frame,
+                            scene = ?(desc.Width, desc.Height, desc.Format.0),
+                            interface = ?(d.Width, d.Height, d.Format.0),
+                            "presents: the interface on a plane of its own over the scene"
+                        );
+                    }
+                    None => tracing::info!(frame, scene = ?(desc.Width, desc.Height, desc.Format.0), "presents: one plane"),
+                }
+            }
+        }
         let planes = overlay.and_then(|(over, over_state)| {
             // SAFETY: a live overlay resource.
             let over_desc = unsafe { over.GetDesc() };
