@@ -3209,8 +3209,10 @@ constexpr unsigned kConsoleAllocateUpload = 148;
 
 // console_to_pc_list_slot and kListNotForwarded are in d3d12_xs_device.h (the mock tests check the table).
 static_assert(console_to_pc_list_slot(kConsoleReset) == 10 && console_to_pc_list_slot(kConsoleBarrier) == 80 &&
-                  console_to_pc_list_slot(85) == 16 && console_to_pc_list_slot(86) == 17,
-              "the console list table names Reset and Barrier");
+                  console_to_pc_list_slot(85) == 16 && console_to_pc_list_slot(86) == 17 &&
+                  console_to_pc_list_slot(129) == 79 && console_to_pc_list_slot(28) == 52 &&
+                  console_to_pc_list_slot(29) == 53 && console_to_pc_list_slot(30) == 54,
+              "the console list table names Reset, Barrier, copies, DispatchMesh and queries");
 
 struct ListProxy {
     void** vtable;                      // +0x00
@@ -3414,7 +3416,7 @@ bool is_list_proxy_impl(const void* list);
 constexpr bool is_list_state_slot(unsigned slot) {
     return (slot >= 20 && slot <= 25) || (slot >= 32 && slot <= 50) || slot == 59;
 }
-constexpr unsigned kConsoleBeginQuery = 56, kConsoleEndQuery = 57, kConsoleEndEvent = 60;
+constexpr unsigned kConsoleBeginQuery = 28, kConsoleEndQuery = 29, kConsoleEndEvent = 60;
 
 // The state a forwarded call set, as the real list received it (the slots with their own translation note theirs
 // in place: 32, 47-50).
@@ -3735,6 +3737,26 @@ void log_refused_barrier(const char* reason, UINT32 count, const void* groups) {
                  reason, count, groups);
 }
 
+using CopyMemoryHook = bool (*)(ID3D12GraphicsCommandList*, std::uint64_t, std::uint64_t, std::uint64_t);
+std::atomic<CopyMemoryHook> g_copy_memory_hook{nullptr};
+
+// CopyMemoryToMemoryX(dstVA, srcVA, sizeBytes, flags): console list slot 62 (older layout slot 60).
+void record_console_copy_memory(ListProxy* self, std::uint64_t dst_va, std::uint64_t src_va, std::uint64_t size) {
+    if (!dst_va || !src_va || !size || dst_va > UINT64_MAX - size || src_va > UINT64_MAX - size) return;
+    const std::uint64_t dst = upload_translate(self->device, dst_va);
+    const std::uint64_t src = upload_translate(self->device, src_va);
+    self->part_has_work = true;
+    if (CopyMemoryHook hook = g_copy_memory_hook.load(std::memory_order_acquire)) {
+        hook(self->real, dst, src, size);
+        return;
+    }
+#ifdef LEONIDA_VULKAN_DEVICE
+    rt::d3d12::record_copy_memory(self->real, dst, src, size);
+#else
+    (void)dst, (void)src;
+#endif
+}
+
 template <unsigned Slot>
 std::uint64_t WINAPI list_slot(ListProxy* self, std::uint64_t a1, std::uint64_t a2, std::uint64_t a3,
                                std::uint64_t a4, std::uint64_t a5, std::uint64_t a6, std::uint64_t a7,
@@ -3787,6 +3809,12 @@ std::uint64_t WINAPI list_slot(ListProxy* self, std::uint64_t a1, std::uint64_t 
                 }
             }
 #endif
+            if constexpr (Slot == 62) {
+                if (layout != kConsoleLayoutOlder) {
+                    record_console_copy_memory(self, a1, a2, a3);
+                    return 0;
+                }
+            }
             if constexpr (Slot == kConsoleAllocateUpload) {
                 return upload_alloc(self->device, a1, a2);  // (size, alignment); the comment at UploadChunk
             }
@@ -3801,6 +3829,12 @@ std::uint64_t WINAPI list_slot(ListProxy* self, std::uint64_t a1, std::uint64_t 
             }
             return 0;  // unmodelled console slot: recorded above, never a PC call
         } else {
+            if constexpr (Slot == 60) {
+                if (layout == kConsoleLayoutOlder) {
+                    record_console_copy_memory(self, a1, a2, a3);
+                    return 0;
+                }
+            }
             if (pc >= self->pc_slot_count) {
                 static std::atomic<bool> beyond_warned[kListSlots];
                 bool expected = false;
@@ -7238,6 +7272,10 @@ void reset_list_value_stats() {
 
 void set_list_value_signal_submitted_hook(bool (*hook)(ID3D12Fence*, std::uint64_t)) {
     list_values::signal_submitted_hook() = hook;
+}
+
+void set_copy_memory_hook(bool (*hook)(ID3D12GraphicsCommandList*, std::uint64_t, std::uint64_t, std::uint64_t)) {
+    g_copy_memory_hook.store(hook, std::memory_order_release);
 }
 
 void note_list_value_present() { list_values::Pump::get().note_present(); }

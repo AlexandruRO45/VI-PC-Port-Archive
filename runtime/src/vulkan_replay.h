@@ -1430,6 +1430,16 @@ struct PreparedKhrPostbuild {
     std::vector<VkAccelerationStructureKHR> sources;
 };
 
+struct PreparedMemoryCopy {
+    VkBuffer src = VK_NULL_HANDLE;
+    VkBuffer dst = VK_NULL_HANDLE;
+    VkBuffer scratch = VK_NULL_HANDLE;  // non-null when source and destination overlap (staged via scratch)
+    VkDeviceSize src_offset = 0;
+    VkDeviceSize dst_offset = 0;
+    VkDeviceSize scratch_offset = 0;
+    VkDeviceSize size = 0;
+};
+
 struct Prepared {
     // Helper commands split the active statistics query just like query resolves, and so does a draw whose kind (mesh
     // or vertex) differs from the draws before it in the current segment (plan_statistics_segments, D3D-291).
@@ -1448,6 +1458,7 @@ struct Prepared {
     ResourceBinding source;                   // copies: the source resource
     VkImageSubresourceRange source_range{};   // copies: the source subresources (range: the destination's)
     std::vector<VkBufferCopy> buffer_copies;
+    std::vector<PreparedMemoryCopy> memory_copies;
     std::vector<VkBufferImageCopy> buffer_image_copies;  // one direction, given by which side is an image
     VkBuffer tile_scratch = VK_NULL_HANDLE;            // CopyTiles with a byte-unaligned linear buffer offset
     std::vector<VkBufferCopy> tile_rows;
@@ -1517,6 +1528,7 @@ struct Prepared {
         source = {};
         source_range = {};
         if (!buffer_copies.empty()) buffer_copies.clear();
+        if (!memory_copies.empty()) memory_copies.clear();
         if (!buffer_image_copies.empty()) buffer_image_copies.clear();
         tile_scratch = VK_NULL_HANDLE;
         if (!tile_rows.empty()) tile_rows.clear();
@@ -4342,6 +4354,103 @@ ReplayResult prepare(const CommandList& list, Resolve&& resolve, const ReplayFun
             // WriteBufferImmediate resolves by VA and may target a readback buffer in COPY_DEST.
             out.wrote_readback = true;
             out.readback_src_stages |= VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        } else if (const auto* mem_copy = std::get_if<CopyMemory>(&command)) {
+            if (!vk.copy_buffer || !vk.buffer_at) return unsupported_at(__LINE__);
+            if (!mem_copy->size || mem_copy->dst == mem_copy->src ||
+                mem_copy->dst > UINT64_MAX - mem_copy->size || mem_copy->src > UINT64_MAX - mem_copy->size) {
+                p.skip = true;
+            } else {
+                std::uint64_t done = 0;
+                VkDeviceSize total_bytes = 0;
+                while (done < mem_copy->size) {
+                    const std::uint64_t rem = mem_copy->size - done;
+                    std::uint64_t dst_room = rem;
+                    VkBuffer dst_buf = VK_NULL_HANDLE;
+                    VkDeviceSize dst_off = 0;
+                    std::uint64_t src_room = rem;
+                    VkBuffer src_buf = VK_NULL_HANDLE;
+                    VkDeviceSize src_off = 0;
+                    if (!vk.buffer_at(mem_copy->dst + done, dst_room, dst_buf, dst_off) || !dst_buf || !dst_room ||
+                        !vk.buffer_at(mem_copy->src + done, src_room, src_buf, src_off) || !src_buf || !src_room) {
+                        static std::atomic<unsigned> logged{0};
+                        if (logged.fetch_add(1, std::memory_order_relaxed) < 16)
+                            std::fprintf(stderr,
+                                         "[rt] replay: CopyMemoryToMemoryX skipped unresolved range at +%llu/%llu "
+                                         "(dst 0x%llx src 0x%llx)\n",
+                                         static_cast<unsigned long long>(done),
+                                         static_cast<unsigned long long>(mem_copy->size),
+                                         static_cast<unsigned long long>(mem_copy->dst),
+                                         static_cast<unsigned long long>(mem_copy->src));
+                        break;
+                    }
+                    const std::uint64_t n = std::min({rem, dst_room, src_room});
+                    if (n > UINT64_MAX - src_off || n > UINT64_MAX - dst_off) break;
+                    if (!(src_buf == dst_buf && src_off == dst_off)) {
+                        p.memory_copies.push_back({src_buf, dst_buf, VK_NULL_HANDLE, src_off, dst_off, 0, n});
+                        total_bytes += n;
+                    }
+                    done += n;
+                }
+                bool overlap = false;
+                for (std::size_t a = 0; a < p.memory_copies.size() && !overlap; ++a) {
+                    const auto& sa = p.memory_copies[a];
+                    for (std::size_t b = 0; b < p.memory_copies.size(); ++b) {
+                        const auto& sb = p.memory_copies[b];
+                        if (sa.src == sb.dst && sa.src_offset < sb.dst_offset + sb.size &&
+                            sb.dst_offset < sa.src_offset + sa.size) {
+                            overlap = true;
+                            break;
+                        }
+                    }
+                }
+                if (overlap) {
+                    VkBuffer scratch_buf = VK_NULL_HANDLE;
+                    VkDeviceSize scratch_base = 0;
+                    if (!vk.copy_scratch || !vk.copy_scratch(total_bytes, scratch_buf, scratch_base)) {
+                        static std::atomic<unsigned> overlap_logged{0};
+                        if (overlap_logged.fetch_add(1, std::memory_order_relaxed) < 8)
+                            std::fprintf(stderr,
+                                         "[rt] replay: CopyMemoryToMemoryX skipped overlapping copy "
+                                         "(no scratch for %llu bytes)\n",
+                                         static_cast<unsigned long long>(total_bytes));
+                        p.memory_copies.clear();
+                        p.skip = true;
+                    } else {
+                        VkDeviceSize off = 0;
+                        for (auto& step : p.memory_copies) {
+                            step.scratch = scratch_buf;
+                            step.scratch_offset = scratch_base + off;
+                            off += step.size;
+                        }
+                    }
+                }
+                if (!p.memory_copies.empty() && predicated) {
+                    bool predicated_ok = !overlap && !(statistics_active && !statistics_helpers) &&
+                                         vk.prepare_predicated_copy && vk.emit_predicated_copy;
+                    if (predicated_ok) {
+                        std::vector<PredicatedCopyDispatch> chunk;
+                        for (const auto& step : p.memory_copies) {
+                            if (!vk.prepare_predicated_copy(step.src, step.dst, step.src_offset, step.dst_offset,
+                                                            step.size, chunk)) {
+                                predicated_ok = false;
+                                break;
+                            }
+                            p.predicated_copy.insert(p.predicated_copy.end(), chunk.begin(), chunk.end());
+                        }
+                        if (predicated_ok) p.memory_copies.clear();
+                        else p.predicated_copy.clear();
+                    }
+                    if (!predicated_ok) ++out.unpredicated_copies;
+                }
+                if (!p.predicated_copy.empty() || !p.memory_copies.empty()) {
+                    out.wrote_readback = true;
+                    out.readback_src_stages |= !p.predicated_copy.empty()
+                                                   ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+                                                   : (VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT);
+                } else {
+                    p.skip = true;
+                }
+            }
         } else if (const auto* atomic = std::get_if<AtomicCopyBuffer>(&command)) {
             if (!vk.copy_buffer) return unsupported_at(__LINE__);
             if (predicated) ++out.unpredicated_copies;  // a transfer command, like the copies
@@ -6407,6 +6516,50 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
             if (predicate.buffer) vk.end_conditional_rendering(command_buffer);
             vk.update_buffer(command_buffer, p.write_buffer, p.write_offset, 4, &write->value);
             if (predicate.buffer) vk.begin_conditional_rendering(command_buffer, &predicate);
+        } else if (std::holds_alternative<CopyMemory>(command)) {
+            if (p.skip) continue;
+            if constexpr (Checkpoints) checkpoints->record(command_buffer, i, CheckpointKind::copy);
+            if (!p.predicated_copy.empty()) {
+                end_statistics();
+                vk.emit_predicated_copy(command_buffer, p.predicated_copy);
+                cache.invalidate_compute();
+                begin_statistics();
+            } else if (!p.memory_copies.empty()) {
+                // Order against prior GPU writes (including ones synchronized on console by ignored sync hints)
+                // and make the copy visible to subsequent reads/writes.
+                if (vk.pipeline_barrier) {
+                    detail::memory_barrier(vk, command_buffer, VK_ACCESS_MEMORY_WRITE_BIT,
+                                           VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                           VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                                           VK_PIPELINE_STAGE_TRANSFER_BIT);
+                }
+                if (p.memory_copies.front().scratch) {
+                    for (const auto& step : p.memory_copies) {
+                        const VkBufferCopy to_scratch{step.src_offset, step.scratch_offset, step.size};
+                        vk.copy_buffer(command_buffer, step.src, step.scratch, 1, &to_scratch);
+                    }
+                    if (vk.pipeline_barrier) {
+                        detail::memory_barrier(vk, command_buffer, VK_ACCESS_TRANSFER_WRITE_BIT,
+                                               VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                                               VK_PIPELINE_STAGE_TRANSFER_BIT);
+                    }
+                    for (const auto& step : p.memory_copies) {
+                        const VkBufferCopy from_scratch{step.scratch_offset, step.dst_offset, step.size};
+                        vk.copy_buffer(command_buffer, step.scratch, step.dst, 1, &from_scratch);
+                    }
+                } else {
+                    for (const auto& step : p.memory_copies) {
+                        const VkBufferCopy region{step.src_offset, step.dst_offset, step.size};
+                        vk.copy_buffer(command_buffer, step.src, step.dst, 1, &region);
+                    }
+                }
+                if (vk.pipeline_barrier) {
+                    detail::memory_barrier(vk, command_buffer, VK_ACCESS_TRANSFER_WRITE_BIT,
+                                           VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                           VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+                                           VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+                }
+            }
         } else if (std::holds_alternative<AtomicCopyBuffer>(command)) {
             if constexpr (Checkpoints) checkpoints->record(command_buffer, i, CheckpointKind::copy);
             // Every earlier write, to the dependent resources among others, finishes and is visible before the copy.

@@ -4376,11 +4376,11 @@ int check_list_values() {
 
     // 7. A query open across a wait defers the cut to its EndQuery: a list must end the queries it begins.
     EXPECT(hr_of(raw(lw, 139, word(allocator), 0)) == S_OK);
-    raw(lw, 56, 0x1111, D3D12_QUERY_TYPE_OCCLUSION, 0);  // BeginQuery -> PC 52
+    raw(lw, 28, 0x1111, D3D12_QUERY_TYPE_OCCLUSION, 0);  // BeginQuery -> PC 52
     raw(lw, 12, 3, 1, 0, 0);                              // DrawInstanced
     raw(lw, 74, word(&g_cells[6]), 7, 1, 1);
     EXPECT(xs::list_proxy_part_count(lw) == 1 && xs::list_value_stats().cuts_deferred == 1);
-    raw(lw, 57, 0x1111, D3D12_QUERY_TYPE_OCCLUSION, 0);  // EndQuery -> PC 53: the cut happens here
+    raw(lw, 29, 0x1111, D3D12_QUERY_TYPE_OCCLUSION, 0);  // EndQuery -> PC 53: the cut happens here
     EXPECT(xs::list_proxy_part_count(lw) == 2);
     EXPECT(hr_of(raw(lw, 9)) == S_OK);
     EXPECT(xs::list_value_stats().cut_failures == 0);
@@ -4970,14 +4970,24 @@ int check_console_command_list() {
     // 1. Slot mapping checks
     EXPECT(xs::console_to_pc_list_slot(14) == 14);   // Dispatch
     EXPECT(xs::console_to_pc_list_slot(26) == 26);   // ResourceBarrier
+    EXPECT(xs::console_to_pc_list_slot(27) == xs::kListNotForwarded);
+    EXPECT(xs::console_to_pc_list_slot(28) == 52);   // BeginQuery
+    EXPECT(xs::console_to_pc_list_slot(29) == 53);   // EndQuery
+    EXPECT(xs::console_to_pc_list_slot(30) == 54);   // ResolveQueryData
     EXPECT(xs::console_to_pc_list_slot(31) == 27);   // ExecuteBundle
     EXPECT(xs::console_to_pc_list_slot(32) == 28);   // SetDescriptorHeaps
     EXPECT(xs::console_to_pc_list_slot(33) == 29);   // SetComputeRootSignature
     EXPECT(xs::console_to_pc_list_slot(35) == 31);   // SetComputeRootDescriptorTable
-    EXPECT(xs::console_to_pc_list_slot(60) == 58);   // EndEvent
+    EXPECT(xs::console_to_pc_list_slot(56) == xs::kListNotForwarded);
+    EXPECT(xs::console_to_pc_list_slot(57) == xs::kListNotForwarded);
+    EXPECT(xs::console_to_pc_list_slot(58) == xs::kListNotForwarded);
+    EXPECT(xs::console_to_pc_list_slot(59) == 55);   // SetPredication
+    EXPECT(xs::console_to_pc_list_slot(60) == 58);   // EndEvent (newer layout)
     EXPECT(xs::console_to_pc_list_slot(61) == 59);   // ExecuteIndirect
+    EXPECT(xs::console_to_pc_list_slot(62) == xs::kListNotForwarded); // CopyMemoryToMemoryX (handled by proxy)
     EXPECT(xs::console_to_pc_list_slot(85) == 16);   // CopyTextureRegionX -> CopyTextureRegion
     EXPECT(xs::console_to_pc_list_slot(86) == 17);   // CopyResourceX -> CopyResource
+    EXPECT(xs::console_to_pc_list_slot(129) == 79);  // DispatchMesh (newer console layout)
     EXPECT(xs::console_to_pc_list_slot(139) == 10);  // Reset, as the retail title calls it
     EXPECT(xs::console_to_pc_list_slot(146) == 80);  // GCL7 Barrier
     EXPECT(xs::console_to_pc_list_slot(148) == xs::kListNotForwarded); // AllocateUploadMemory
@@ -5056,6 +5066,18 @@ int check_console_command_list() {
     EXPECT(xs::list_slot_hits(33) == 1);
     EXPECT(xs::list_slot_first_call_seen(33));
 
+    // Console slot 28/29/30 (BeginQuery / EndQuery / ResolveQueryData) -> PC slots 52/53/54
+    raw(list_proxy, 28, 0x3000, D3D12_QUERY_TYPE_OCCLUSION, 3, 0);
+    EXPECT(real_list->calls[52] == 1 && real_list->args[52][0] == 0x3000 &&
+           real_list->args[52][1] == D3D12_QUERY_TYPE_OCCLUSION && real_list->args[52][2] == 3);
+    raw(list_proxy, 29, 0x3000, D3D12_QUERY_TYPE_OCCLUSION, 3, 0);
+    EXPECT(real_list->calls[53] == 1 && real_list->args[53][0] == 0x3000 &&
+           real_list->args[53][1] == D3D12_QUERY_TYPE_OCCLUSION && real_list->args[53][2] == 3);
+    raw(list_proxy, 30, 0x3000, D3D12_QUERY_TYPE_OCCLUSION, 3, 21, 0x4000, 0x100);
+    EXPECT(real_list->calls[54] == 1 && real_list->args[54][0] == 0x3000 &&
+           real_list->args[54][1] == D3D12_QUERY_TYPE_OCCLUSION && real_list->args[54][2] == 3 &&
+           real_list->args[54][3] == 21 && real_list->args[54][4] == 0x4000 && real_list->args[54][5] == 0x100);
+
     // Console slot 60 (EndEvent) -> PC slot 58
     raw(list_proxy, 60, 0, 0, 0, 0);
     EXPECT(real_list->calls[58] == 1);
@@ -5077,6 +5099,10 @@ int check_console_command_list() {
     EXPECT(real_list->args[17][1] == 0x2222);
     EXPECT(xs::list_slot_hits(86) == 1);
     EXPECT(xs::list_slot_first_call_seen(86));
+
+    // Console slot 129 (DispatchMesh) on base 60-slot list returns E_NOTIMPL (PC slot 79 >= 60)
+    EXPECT(hr_of(raw(list_proxy, 129, 92, 1, 1, 0)) == E_NOTIMPL);
+    EXPECT(real_list->calls[79] == 0);
 
     // Console slot 148 (AllocateUploadMemory) -> an upload-arena pointer (the boot stack's arena, which the merge
     // kept; main's stub returned 0)
@@ -5194,6 +5220,76 @@ int check_console_command_list() {
         raw(list7_proxy, 146, 1, word(&group), 0, 0);
         EXPECT(real_list7->calls[80] == 1);
         EXPECT(real_list7->args[80][0] == 1 && real_list7->args[80][1] == word(&group));
+    }
+    // Console slot 129 (DispatchMesh) -> PC slot 79 on a GCL6+ list (79 < 81 slots).
+    {
+        raw(list7_proxy, 129, 92, 1, 1, 0);
+        EXPECT(real_list7->calls[79] == 1);
+        EXPECT(real_list7->args[79][0] == 92 && real_list7->args[79][1] == 1 && real_list7->args[79][2] == 1);
+    }
+    // Console slot 62 (CopyMemoryToMemoryX) in the newer/default layout: forwards (dst, src, size) through
+    // upload_translate, ignores zero/null/overflow, and marks part_has_work so a later wait cuts the list.
+    {
+        static struct CopyCapture {
+            unsigned calls = 0;
+            ID3D12GraphicsCommandList* list = nullptr;
+            std::uint64_t dst = 0, src = 0, size = 0;
+        } cap;
+        cap = {};
+        xs::set_copy_memory_hook([](ID3D12GraphicsCommandList* l, std::uint64_t dst, std::uint64_t src,
+                                    std::uint64_t size) -> bool {
+            ++cap.calls;
+            cap.list = l;
+            cap.dst = dst;
+            cap.src = src;
+            cap.size = size;
+            return true;
+        });
+        raw(list7_proxy, 62, 0x100829c80510ull, 0x10045db70000ull, 0x4000, 0);
+        EXPECT(cap.calls == 1 && cap.list == reinterpret_cast<ID3D12GraphicsCommandList*>(real_list7) &&
+               cap.dst == 0x100829c80510ull && cap.src == 0x10045db70000ull && cap.size == 0x4000);
+        // Zero size, null addresses and overflow are ignored without hitting the recorder.
+        raw(list7_proxy, 62, 0, 0x10045db70000ull, 0x4000, 0);
+        raw(list7_proxy, 62, 0x100829c80510ull, 0, 0x4000, 0);
+        raw(list7_proxy, 62, 0x100829c80510ull, 0x10045db70000ull, 0, 0);
+        raw(list7_proxy, 62, UINT64_MAX - 16, 0x10045db70000ull, 64, 0);
+        EXPECT(cap.calls == 1);
+        // A wait after slot 62 cuts the list (part_has_work == true), as does a wait after slot 129 DispatchMesh.
+        volatile std::uint64_t wait_cell = 1;
+        EXPECT(hr_of(raw(list7_proxy, 139, word(allocator), 0)) == S_OK && xs::list_proxy_part_count(list7_proxy) == 1);
+        raw(list7_proxy, 62, 0x100829c80510ull, 0x10045db70000ull, 0x4000, 0);
+        raw(list7_proxy, 74, word(&wait_cell), 7, 1, 1);
+        EXPECT(xs::list_proxy_part_count(list7_proxy) == 2);
+        EXPECT(hr_of(raw(list7_proxy, 139, word(allocator), 0)) == S_OK && xs::list_proxy_part_count(list7_proxy) == 1);
+        raw(list7_proxy, 129, 23, 1, 1, 0);
+        raw(list7_proxy, 74, word(&wait_cell), 7, 1, 1);
+        EXPECT(xs::list_proxy_part_count(list7_proxy) == 2);
+        EXPECT(hr_of(raw(list7_proxy, 9)) == S_OK);
+        // Older layout: slot 60 routes to CopyMemoryToMemoryX instead of EndEvent (PC 58).
+        Mock* old_dev_mock = nullptr;
+        void* old_dev = make_device(old_dev_mock, 11, true);
+        EXPECT(old_dev != nullptr);
+        void* old_queue = nullptr;
+        void* old_fence = nullptr;
+        void* old_alloc = nullptr;
+        void* old_list = nullptr;
+        const IID fence_iid = __uuidof(ID3D12Fence);
+        EXPECT(hr_of(raw(old_dev, 8, word(&qdesc), word(&queue_iid), word(&old_queue))) == S_OK);
+        EXPECT(hr_of(raw(old_dev, 36, 0, 0, word(&fence_iid), word(&old_fence))) == S_OK);
+        EXPECT(hr_of(raw(old_dev, 9, 0, word(&alloc_iid), word(&old_alloc))) == S_OK);
+        EXPECT(hr_of(raw(old_dev, 73, word(&desc), word(old_alloc), 0, word(&list_iid), word(&old_list))) == S_OK);
+        // A non-fence call at queue slot 16 (GetTimestampFrequency) detects kConsoleLayoutOlder on old_dev.
+        UINT64 freq = 0;
+        EXPECT(hr_of(raw(old_queue, 16, word(&freq))) == S_OK);
+        Mock* old_real_list = reinterpret_cast<Mock*>(xs::command_list_proxy_real_list(old_list));
+        cap = {};
+        raw(old_list, 60, 0x200000, 0x300000, 0x100, 0);
+        EXPECT(cap.calls == 1 && cap.list == reinterpret_cast<ID3D12GraphicsCommandList*>(old_real_list) &&
+               cap.dst == 0x200000 && cap.src == 0x300000 && cap.size == 0x100);
+        EXPECT(old_real_list->calls[58] == 0);
+        xs::set_copy_memory_hook(nullptr);
+        EXPECT(release(old_list) == 0 && release(old_alloc) == 0 && release(old_fence) == 0 &&
+               release(old_queue) == 0 && release(old_dev) == 0);
     }
     EXPECT(release(list7_proxy) == 0 && real_list7->refs == 0);
 

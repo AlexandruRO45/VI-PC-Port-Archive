@@ -4994,6 +4994,13 @@ if(TARGET Vulkan::Headers)
       target_compile_definitions(replay_copy_offset_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     endif()
     add_test(NAME replay_copy_offset COMMAND replay_copy_offset_test)
+    # CopyMemoryToMemoryX replay: split-chunk, overlap staging, unresolved skip, and GPU byte verification.
+    add_executable(replay_copy_memory_test test/replay_copy_memory_test.cpp)
+    target_link_libraries(replay_copy_memory_test PRIVATE Vulkan::Headers ${CMAKE_DL_LIBS})
+    if(WIN32)
+      target_compile_definitions(replay_copy_memory_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    endif()
+    add_test(NAME replay_copy_memory COMMAND replay_copy_memory_test)
     # KHR CopyRaytracingAccelerationStructure (CLONE, COMPACT) and COMPACTED_SIZE postbuild (no GPU).
     add_executable(replay_khr_as_copy_postbuild_test test/replay_khr_as_copy_postbuild_test.cpp)
     target_link_libraries(replay_khr_as_copy_postbuild_test PRIVATE Vulkan::Headers)

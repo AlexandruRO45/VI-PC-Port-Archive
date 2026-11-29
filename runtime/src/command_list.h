@@ -519,6 +519,13 @@ struct WriteImmediate {
     std::uint32_t mode;
 };
 
+// CopyMemoryToMemoryX (Xbox Series console list slot 62, older layout slot 60): linear byte copy by GPU VA.
+struct CopyMemory {
+    std::uint64_t dst = 0;
+    std::uint64_t src = 0;
+    std::uint64_t size = 0;
+};
+
 // D3D12_SUBRESOURCE_RANGE_UINT64 of a dependent resource: [begin, end) in bytes of one subresource
 // (end == UINT64_MAX is the D3D12 sentinel meaning through the end of the subresource).
 struct DependentRange {
@@ -709,9 +716,9 @@ struct AccelerationStructurePostbuild {
 using Command = std::variant<TransitionBarrier, UavBarrier, AliasingBarrier, GlobalBarrier, BufferBarrier,
                              TextureBarrier, ClearRenderTarget, ClearDepthStencil, CopyBuffer, CopyTexture,
                              CopyResource, ResolveSubresource, Predication, ClearUnorderedAccess, DiscardResource,
-                             WriteImmediate, label::Write, AtomicCopyBuffer, BeginQuery, EndQuery, ResolveQueries, DebugMarker,
-                             ExecuteIndirect, BuildAccelerationStructure, Dispatch, Draw, CopyAccelerationStructure,
-                             AccelerationStructurePostbuild, IndirectRasterDraw>;
+                             WriteImmediate, CopyMemory, label::Write, AtomicCopyBuffer, BeginQuery, EndQuery,
+                             ResolveQueries, DebugMarker, ExecuteIndirect, BuildAccelerationStructure, Dispatch, Draw,
+                             CopyAccelerationStructure, AccelerationStructurePostbuild, IndirectRasterDraw>;
 
 struct DrawCommandView {
     const Draw* state = nullptr;
@@ -820,7 +827,7 @@ public:
     }
     bool draw(Draw&& draw) {
         if (!draw.pipeline) return false;
-        if (!draw.count || !draw.instances) return !closed_;
+        if (!draw.count || !draw.instances || (draw.mesh && !draw.first)) return !closed_;
         return append(std::move(draw));
     }
 
@@ -866,6 +873,18 @@ public:
     bool write_immediate(const WriteImmediate& write) {
         if (!write.address || write.address % 4 || write.mode > write_immediate_mode::marker_out) return false;
         return append(write);
+    }
+
+    // CopyMemoryToMemoryX: non-null, non-overflowing GPU virtual addresses; zero-size or self-copy is a no-op.
+    bool copy_memory(const CopyMemory& copy) {
+        if (!copy.dst || !copy.src) return false;
+        if (!copy.size) return !closed_;
+        if (copy.dst > UINT64_MAX - copy.size || copy.src > UINT64_MAX - copy.size) return false;
+        if (copy.dst == copy.src) return !closed_;
+        return append(copy);
+    }
+    bool copy_memory(std::uint64_t dst, std::uint64_t src, std::uint64_t size) {
+        return copy_memory(CopyMemory{dst, src, size});
     }
 
     // AtomicCopyBufferUINT/UINT64: both offsets aligned to the copy's size and each dependency on a named resource with

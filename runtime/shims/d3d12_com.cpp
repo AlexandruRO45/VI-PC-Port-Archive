@@ -591,20 +591,8 @@ public:
     void STDMETHODCALLTYPE DispatchMesh(UINT x, UINT y, UINT z) override {
         d3d12_trace::record("ID3D12GraphicsCommandList6::DispatchMesh");
         if (x > 65535 || y > 65535 || z > 65535 || std::uint64_t(x) * y * z > (1u << 22)) return check(false);
-        if (stub_kind_ == StubPipelineKind::mesh) return;  // a mesh stub's draw: nothing to run
-        if (!graphics_pipeline_ || !graphics_.layout) return check(false);
-        if (!mesh_root_window_ok("DispatchMesh(root signature larger than a mesh shader's root window)"))
-            return check(false);
-        if (!any_nonempty_viewport()) return;  // as record_draw: nothing is rasterized
-        leonida::Draw draw{graphics_pipeline_, graphics_user_data(), draw_views(), depth_, {}, 0, viewport_,
-                           scissor_, blend_factor_, front_stencil_ref_, back_stencil_ref_, false, x, y, z, 0, 0};
-        note_direct_heap_indexing(graphics_.layout);
-        draw.mesh = true;
-        draw.viewports = draw_viewports();
-        draw.depth_bounds = depth_bounds_;
-        request_draw_pipeline();
-        if (list_->draw(std::move(draw))) has_draw_or_dispatch_ = true;
-        else check(false);
+        if (defer([=](GraphicsCommandList& l) { l.record_dispatch_mesh(x, y, z); }, true)) return;
+        record_dispatch_mesh(x, y, z);
     }
 
     void STDMETHODCALLTYPE ResourceBarrier(UINT count, const D3D12_RESOURCE_BARRIER* barriers) override {
@@ -1302,6 +1290,30 @@ public:
     }
 
     bool xbox_label(const leonida::label::Write& op) { return list_->write_gpu_label(op); }
+    bool xbox_copy_memory(std::uint64_t dst, std::uint64_t src, std::uint64_t size) {
+        if (type_ == D3D12_COMMAND_LIST_TYPE_BUNDLE || list_->closed()) return false;
+        if (!dst || !src || !size || dst > UINT64_MAX - size || src > UINT64_MAX - size) return false;
+        // Resolve both addresses at record time so ordinary title pages (e.g. 0x1008...) are ensured in TitleMirror
+        // before replay (page_mirror_buffer runs with make=false during replay).
+        const std::uint64_t resolved_src =
+            leonida::title_va_aliases().resolve(src, size, leonida::TitleVaAliases::root_view, false);
+        const std::uint64_t resolved_dst =
+            leonida::title_va_aliases().resolve(dst, size, leonida::TitleVaAliases::root_view, true);
+        if (!resolved_src || !resolved_dst) {
+            static std::atomic<unsigned> logged{0};
+            if (logged.fetch_add(1, std::memory_order_relaxed) < 8)
+                std::fprintf(stderr,
+                             "[rt] d3d12: CopyMemoryToMemoryX skipped: unbacked VA (dst 0x%llx->0x%llx "
+                             "src 0x%llx->0x%llx size 0x%llx)\n",
+                             static_cast<unsigned long long>(dst), static_cast<unsigned long long>(resolved_dst),
+                             static_cast<unsigned long long>(src), static_cast<unsigned long long>(resolved_src),
+                             static_cast<unsigned long long>(size));
+            return false;
+        }
+        if (resolved_dst == resolved_src) return true;
+        note_write_va(dst, size);
+        return list_->copy_memory(resolved_dst, resolved_src, size);
+    }
     static GraphicsCommandList* from(IUnknown* object) { return Child::from<GraphicsCommandList>(object); }
 
 private:
@@ -2475,6 +2487,23 @@ private:
         }
         check(recorded);
     }
+
+    void record_dispatch_mesh(UINT x, UINT y, UINT z) {
+        if (stub_kind_ == StubPipelineKind::mesh) return;  // a mesh stub's draw: nothing to run
+        if (!graphics_pipeline_ || !graphics_.layout) return check(false);
+        if (!mesh_root_window_ok("DispatchMesh(root signature larger than a mesh shader's root window)"))
+            return check(false);
+        if (!any_nonempty_viewport()) return;  // as record_draw: nothing is rasterized
+        leonida::Draw draw{graphics_pipeline_, graphics_user_data(), draw_views(), depth_, {}, 0, viewport_,
+                           scissor_, blend_factor_, front_stencil_ref_, back_stencil_ref_, false, x, y, z, 0, 0};
+        note_direct_heap_indexing(graphics_.layout);
+        draw.mesh = true;
+        draw.viewports = draw_viewports();
+        draw.depth_bounds = depth_bounds_;
+        request_draw_pipeline();
+        if (list_->draw(std::move(draw))) has_draw_or_dispatch_ = true;
+        else check(false);
+    }
 };
 
 class Fence final
@@ -3206,6 +3235,11 @@ private:
 bool record_gpu_label(ID3D12GraphicsCommandList* list,const leonida::label::Write& write) {
     auto* own=GraphicsCommandList::from(list);
     return own && own->xbox_label(write);
+}
+
+bool record_copy_memory(ID3D12GraphicsCommandList* list, std::uint64_t dst, std::uint64_t src, std::uint64_t size) {
+    auto* own = GraphicsCommandList::from(list);
+    return own && own->xbox_copy_memory(dst, src, size);
 }
 
 HRESULT create_command_queue(leonida::VulkanContext& context, VkQueue queue, std::uint32_t queue_family,

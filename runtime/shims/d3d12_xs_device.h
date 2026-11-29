@@ -428,15 +428,21 @@ bool heap_slot_overridden(unsigned slot);
 inline constexpr unsigned kListNotForwarded = ~0u;
 inline constexpr unsigned console_to_pc_list_slot(unsigned slot) {
     if (slot <= 26) return slot;               // PC order, measured
-    if (slot <= 30) return kListNotForwarded;  // console-only extras
-    if (slot <= 59) return slot - 4;           // PC chain, shifted +4
-    if (slot == 60) return 58;                 // EndEvent (no console SetMarker/BeginEvent)
+    if (slot == 28) return 52;                 // BeginQuery (Xbox layout, right after ResourceBarrier)
+    if (slot == 29) return 53;                 // EndQuery
+    if (slot == 30) return 54;                 // ResolveQueryData
+    if (slot <= 30) return kListNotForwarded;  // slot 27: console-only
+    if (slot <= 55) return slot - 4;           // PC chain (ExecuteBundle..DiscardResource), shifted +4
+    if (slot <= 58) return kListNotForwarded;  // console slots 56-58 are not queries (queries live at 28-30)
+    if (slot == 59) return 55;                 // SetPredication
+    if (slot == 60) return 58;                 // EndEvent (newer layout; older layout slot 60 is CopyMemoryToMemoryX)
     if (slot == 61) return 59;                 // ExecuteIndirect (Package)
     if (slot == 80) return 14;                 // DispatchX(x, y, z, flags) -> PC Dispatch
     // Slots 85 and 86 are CopyTextureRegionX and CopyResourceX in the newer console layout; in the older one the
     // tail sits two slots earlier (list_tail_slot_name).
     if (slot == 85) return 16;                 // CopyTextureRegionX -> CopyTextureRegion
     if (slot == 86) return 17;                 // CopyResourceX -> CopyResource
+    if (slot == 129) return 79;                // DispatchMesh (newer console layout)
     if (slot == 139) return 10;                // Reset(allocator, pso), as the retail title calls it (measured, Pipodi)
     if (slot == 146) return 80;                // D3D12_BARRIER_GROUP (Package; PC GCL7)
     return kListNotForwarded;
@@ -495,6 +501,9 @@ void reset_list_value_stats();
 // Test helper: whether a Signal of the value reached the GPU (null: the layer answers; without it, always). A test
 // says "held" for a fence whose Signal the real layer would hold behind a wait.
 void set_list_value_signal_submitted_hook(bool (*hook)(ID3D12Fence*, std::uint64_t));
+// Test helper: intercept console CopyMemoryToMemoryX (slot 62, older layout slot 60) after upload_translate.
+void set_copy_memory_hook(bool (*hook)(ID3D12GraphicsCommandList*, std::uint64_t dst, std::uint64_t src,
+                                       std::uint64_t size));
 // The title called PresentX (the queue proxy calls it; a test may too): a present stands behind the held work.
 void note_list_value_present();
 // Test helper: LEONIDA_LIST_VALUES as if set to 0 (false) or unset (true), for lists made afterwards.
