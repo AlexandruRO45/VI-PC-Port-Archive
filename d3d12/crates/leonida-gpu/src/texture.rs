@@ -278,6 +278,10 @@ pub(crate) fn alias_cast() -> bool {
 /// castable formats when made: whenever [`alias_cast`] may be on (including while `LEONIDA_AB`
 /// switches `LEONIDA_ALIAS_CAST` in turns).
 pub(crate) fn alias_cast_create() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_ALIAS_CAST.get() {
+        return on;
+    }
     #[cfg(feature = "diagnostics")]
     if crate::ab::bit("LEONIDA_ALIAS_CAST").is_some() {
         return true;
@@ -5311,6 +5315,152 @@ mod alias_cast_tests {
             heap.release(slots, 2);
         }
         assert!(unsafe { host.device.GetDeviceRemovedReason() }.is_ok());
+    }
+
+    /// Under `batch_descriptors()` (`LEONIDA_BATCH_DESCRIPTORS=1`), calling `HostHeap::make_listed`
+    /// for a stale `R9G9B9E5` descriptor `words` flushes any queued `LISTED_COPIES` referencing the
+    /// previous `views.slot(at)` before overwriting it (preserving earlier slots' views while
+    /// updating subsequent slots to the replacement texture or null on failure).
+    #[test]
+    fn make_listed_stale_rebuild_flushes_batched_copies_before_overwrite() {
+        struct BatchGuard(Option<bool>);
+        impl BatchGuard {
+            fn set(on: bool) -> Self {
+                let prev = crate::descriptor::host::TEST_BATCH_DESCRIPTORS.get();
+                crate::descriptor::host::TEST_BATCH_DESCRIPTORS.set(Some(on));
+                Self(prev)
+            }
+        }
+        impl Drop for BatchGuard {
+            fn drop(&mut self) {
+                crate::descriptor::host::TEST_BATCH_DESCRIPTORS.set(self.0);
+            }
+        }
+
+        let Some(host) = crate::host::host() else {
+            return;
+        };
+        if !super::relaxed_format_casting(&host.device) {
+            return;
+        }
+        let _cast_guard = CastFlagGuard::set(Some(true), Some(true));
+        let _batch_guard = BatchGuard::set(true);
+
+        let heap = HostHeap::new(false, 16).unwrap();
+        let (out_buf, out_ptr) = host.shared_buffer(256).unwrap();
+        // SAFETY: live buffer.
+        let out_gpu = unsafe { out_buf.GetGPUVirtualAddress() };
+
+        let write_cs = compile_cs(
+            "#define RS \"DescriptorTable(UAV(u0)), RootConstants(num32BitConstants=1, b0)\"\n\
+             RWTexture2D<uint> u : register(u0);\n\
+             cbuffer C : register(b0) { uint packed_val; };\n\
+             [RootSignature(RS)][numthreads(4, 4, 1)]\n\
+             void main(uint3 id : SV_DispatchThreadID) { u[id.xy] = packed_val; }",
+        );
+        let read_cs = compile_cs(
+            "#define RS \"DescriptorTable(SRV(t0)), UAV(u0)\"\n\
+             Texture2D<float3> t : register(t0);\n\
+             RWByteAddressBuffer o : register(u0);\n\
+             [RootSignature(RS)][numthreads(1, 1, 1)]\n\
+             void main(uint3 id : SV_DispatchThreadID) { o.Store3(0, asuint(t.Load(int3(0, 0, 0)))); }",
+        );
+
+        let addr = alloc_title_pages(256 << 10);
+        let source1 = make_source_at(addr, &tex_words(3, 8, 8, 1, 1, 42, 4));
+        let placed_res_words = tex_words(3, 8, 8, 1, 1, 67, 0);
+        let mut placed_desc = [0u32; 16];
+        placed_desc[..10].copy_from_slice(&[67, 4, 5768, 0, 0, 1, 0, 0, 0, 0]);
+        placed_desc[10] = addr as u32;
+        placed_desc[11] = (addr >> 32) as u32;
+        let mut slot_words = [0u32; 8];
+        crate::descriptor::create_placed_srv(
+            std::ptr::null(),
+            &placed_res_words,
+            &placed_desc,
+            slot_words.as_mut_ptr() as u64,
+        );
+        let rec = [slot_words[0], slot_words[1], slot_words[2]];
+
+        let uav1 = View::Unordered(source1 as usize, 0, Some([42, 4, 0, 0, 0, 0, 0, 0, 0, 0]));
+        let dyn_slots = heap.dynamic(4).unwrap();
+        heap.make_at(dyn_slots, &uav1);
+
+        // Seed `source1` before building the same-recording descriptor batch.
+        let seed_list = host.new_list().unwrap();
+        crate::draw::readable(&seed_list, ResourceType::Uav, &uav1);
+        let packed1 = pack_rgb9e5_unit(45, 55, 65);
+        unsafe {
+            seed_list.list.SetDescriptorHeaps(&[Some(heap.heap.clone())]);
+            seed_list.list.SetComputeRootSignature(&write_cs.0);
+            seed_list.list.SetPipelineState(&write_cs.1);
+            seed_list.list.SetComputeRootDescriptorTable(0, gpu_slot(&heap, dyn_slots));
+            seed_list.list.SetComputeRoot32BitConstants(1, 1, (&raw const packed1).cast(), 0);
+            seed_list.list.Dispatch(2, 2, 1);
+            seed_list.list.ResourceBarrier(&[crate::host::transition(
+                crate::resource::host_resource(source1).unwrap(),
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                    | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            )]);
+        }
+        seed_list.close();
+        host.execute(&[&seed_list]);
+
+        let rec_id = 0x9999u64;
+        // `k1` queues a deferred copy from `views.slot(at)` holding `source1`.
+        assert!(heap.make_listed(rec_id, rec, dyn_slots + 1).is_some());
+
+        // Mid-table VA reuse replaces `source1` with `source2` before `flush_listed()`.
+        let source2 = make_source_at(addr, &tex_words(3, 8, 8, 1, 1, 42, 4));
+        let uav2 = View::Unordered(source2 as usize, 0, Some([42, 4, 0, 0, 0, 0, 0, 0, 0, 0]));
+        heap.make_at(dyn_slots + 2, &uav2);
+        let seed2 = host.new_list().unwrap();
+        crate::draw::readable(&seed2, ResourceType::Uav, &uav2);
+        let packed2 = pack_rgb9e5_unit(145, 155, 165);
+        unsafe {
+            seed2.list.SetDescriptorHeaps(&[Some(heap.heap.clone())]);
+            seed2.list.SetComputeRootSignature(&write_cs.0);
+            seed2.list.SetPipelineState(&write_cs.1);
+            seed2.list.SetComputeRootDescriptorTable(0, gpu_slot(&heap, dyn_slots + 2));
+            seed2.list.SetComputeRoot32BitConstants(1, 1, (&raw const packed2).cast(), 0);
+            seed2.list.Dispatch(2, 2, 1);
+            seed2.list.ResourceBarrier(&[crate::host::transition(
+                crate::resource::host_resource(source2).unwrap(),
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                    | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            )]);
+        }
+        seed2.close();
+        host.execute(&[&seed2]);
+
+        // `k2` triggers `stale_at`: must flush `k1`'s queued copy BEFORE overwriting `views.slot(at)`.
+        assert!(heap.make_listed(rec_id, rec, dyn_slots + 3).is_some());
+        crate::descriptor::host::flush_listed();
+
+        for (slot, want) in [
+            (dyn_slots + 1, [45.0f32, 55.0, 65.0]),
+            (dyn_slots + 3, [145.0f32, 155.0, 165.0]),
+        ] {
+            let read_list = host.new_list().unwrap();
+            unsafe {
+                read_list.list.SetDescriptorHeaps(&[Some(heap.heap.clone())]);
+                read_list.list.SetComputeRootSignature(&read_cs.0);
+                read_list.list.SetPipelineState(&read_cs.1);
+                read_list.list.SetComputeRootDescriptorTable(0, gpu_slot(&heap, slot));
+                read_list.list.SetComputeRootUnorderedAccessView(1, out_gpu);
+                read_list.list.Dispatch(1, 1, 1);
+            }
+            read_list.close();
+            host.execute(&[&read_list]);
+            let got = unsafe { out_ptr.cast::<[f32; 3]>().read_volatile() };
+            assert_eq!(got, want, "slot {slot} lost its pre-overwrite batched descriptor");
+        }
+
+        heap.release(dyn_slots, 4);
+        crate::object::release(source1);
+        crate::object::release(source2);
     }
 }
 

@@ -3846,6 +3846,8 @@ impl HostHeap {
                 })
             };
             if let Some((at, view)) = stale_at {
+                // (Copies still noted under `batch_descriptors()` read `views.slot(at)` before it is overwritten.)
+                flush_listed();
                 let (s0, s1) = (views.slot(at), views.slot(at + 1));
                 let (kept, cast_serial) = make_twinned_info(&view, s0, Some(s1));
                 let Some(kept) = kept else {
@@ -8178,6 +8180,12 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`batch_descriptors`], for its thread only.
+    pub(crate) static TEST_BATCH_DESCRIPTORS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
 /// Whether the descriptor copies of the views a list made before go into a table's dynamic slots in one
 /// `CopyDescriptors` call for the table instead of one `CopyDescriptorsSimple` call a slot
 /// (`LEONIDA_BATCH_DESCRIPTORS=1`, or by turns with `LEONIDA_AB`; off by default). After PL-VIP/sureVI
@@ -8188,6 +8196,10 @@ thread_local! {
 /// threads have room. The copies are done right after the table's loop (`draw.rs`), and before a thread's
 /// views of a recording are made anew.
 pub(crate) fn batch_descriptors() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_BATCH_DESCRIPTORS.get() {
+        return on;
+    }
     const SWITCH: &str = "LEONIDA_BATCH_DESCRIPTORS";
     #[cfg(feature = "diagnostics")]
     if let Some(on) = crate::ab::pick(SWITCH) {
