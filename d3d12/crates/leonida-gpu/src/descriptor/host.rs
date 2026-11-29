@@ -489,7 +489,7 @@ fn begun_before(view: &View) -> Option<u64> {
 /// For a placed `R9G9B9E5` shader view: the serial of the castable source host
 /// texture it resolves to now (`0` when it uses its own host copy); `None` for
 /// every other view.
-fn view_cast_serial(view: &View) -> Option<u64> {
+pub(crate) fn view_cast_serial(view: &View) -> Option<u64> {
     let resolved = placed_texture(view);
     let View::Shader(resource, _) = resolved.as_ref().unwrap_or(view) else {
         return None;
@@ -497,39 +497,47 @@ fn view_cast_serial(view: &View) -> Option<u64> {
     crate::resource::cast_alias_serial(*resource as crate::object::This)
 }
 
-/// [`view_cast_serial`] of the view the descriptor record `words` names, if any.
-pub(crate) fn record_cast_serial(words: [u32; 3]) -> Option<u64> {
-    if words[0] != super::VIEW_TAG {
-        return None;
+/// Collects `(k, View)` for every placed `R9G9B9E5` shader view in the `n`
+/// validated 32-byte descriptor slots starting at `table`, taking `views_read`
+/// at most once for the whole table (zero times when every slot is null or an
+/// inline constant buffer).
+pub(crate) fn table_r9g9b9e5_views(table: u64, n: u32, out: &mut Vec<(u32, View)>) {
+    out.clear();
+    let mut views = None;
+    for k in 0..n {
+        // SAFETY: caller verified `[table, table + n * 32)` lies in a bound view heap.
+        let words = unsafe { ((table + u64::from(k) * 32) as *const [u32; 3]).read_unaligned() };
+        if words[0] != super::VIEW_TAG {
+            continue;
+        }
+        match words[2] >> super::KIND_SHIFT {
+            super::PLACED => {
+                let v = views.get_or_insert_with(super::views_read);
+                let payload = super::payload(words[1], words[2]);
+                if let Some(&(unordered, resource, _)) =
+                    v.shapes.get((payload >> super::PLACED_ADDRESS_BITS) as usize)
+                    && !unordered
+                    && resource[0] != 1
+                    && resource[8] == 67
+                    && let Some(view) = v.placed_of(words[1], words[2])
+                {
+                    out.push((k, view));
+                }
+            }
+            0 => {
+                let v = views.get_or_insert_with(super::views_read);
+                if let Some((view, current)) = v.list.get(words[1] as usize)
+                    && *current == words[2]
+                    && let View::Placed(false, resource, _) = view
+                    && resource[0] != 1
+                    && resource[8] == 67
+                {
+                    out.push((k, view.clone()));
+                }
+            }
+            _ => {}
+        }
     }
-    let view = match words[2] >> super::KIND_SHIFT {
-        super::PLACED => {
-            let views = super::views_read();
-            let payload = super::payload(words[1], words[2]);
-            let &(unordered, resource, _) =
-                views.shapes.get((payload >> super::PLACED_ADDRESS_BITS) as usize)?;
-            if unordered || resource[0] == 1 || resource[8] != 67 {
-                return None;
-            }
-            views.placed_of(words[1], words[2])?
-        }
-        0 => {
-            let views = super::views_read();
-            let (view, current) = views.list.get(words[1] as usize)?;
-            if *current != words[2] {
-                return None;
-            }
-            let View::Placed(false, resource, _) = view else {
-                return None;
-            };
-            if resource[0] == 1 || resource[8] != 67 {
-                return None;
-            }
-            view.clone()
-        }
-        _ => return None,
-    };
-    view_cast_serial(&view)
 }
 
 /// Slots shown late ([`show_after`]), the frames they waited, the longest;

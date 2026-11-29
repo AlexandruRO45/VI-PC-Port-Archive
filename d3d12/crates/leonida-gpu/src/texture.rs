@@ -3168,6 +3168,7 @@ mod alias_cast_tests {
     use crate::descriptor::host::HostHeap;
     use crate::object::{This, guid};
     use leonida_shader::native::{ResourceType, RootType, UsedResource};
+    use leonida_shader::resource::RootIndexedView;
 
     struct CastFlagGuard(Option<bool>, Option<bool>);
 
@@ -4027,6 +4028,45 @@ mod alias_cast_tests {
             host_heap.make_listed(0x8888, mismatch_rec, check_slot).is_some(),
             "subsequent call in same recording must retry and succeed once cast is valid again"
         );
+
+        // 6. Sentinel `0xFFFF_FFFF` root constant in `group.indexed` + out-of-bounds `plan.direct`
+        // offset with active `WRITTEN_CAST_SOURCES` must be bounds-guarded without OOB reads.
+        let oob_plan = crate::draw::TablePlan::new(
+            &[
+                UsedResource {
+                    kind: ResourceType::Srv,
+                    root: RootType::Table,
+                    table_offset_dwords: 8,
+                    lower_bound: 0,
+                    stride: 0,
+                    dwords: 8,
+                    user_data: 0,
+                    slot: 0,
+                },
+                UsedResource {
+                    kind: ResourceType::Srv,
+                    root: RootType::Table,
+                    table_offset_dwords: 0x1000_0000,
+                    lower_bound: 1,
+                    stride: 0,
+                    dwords: 8,
+                    user_data: 0,
+                    slot: 0,
+                },
+            ],
+            &[RootIndexedView {
+                table_slot: 0,
+                constant_slot: 1,
+                constant_dword: 0,
+                byte_offset: 0,
+                shift: 5,
+            }],
+        );
+        let oob_list = host.new_list().unwrap();
+        crate::draw::with_test_written_cast_source(source_2, || {
+            let _ = state.tables(&oob_list, &oob_plan, &[], true);
+        });
+        oob_list.close();
 
         host_heap.release(check_slot, 1);
         host_heap.release(uav_slots, 2);

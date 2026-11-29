@@ -4962,7 +4962,8 @@ impl State {
                     let u = &group.entries[e];
                     if u.kind == ResourceType::Srv
                         && let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(group.slot))
-                        && cast_conflict(table + u64::from(u.table_offset_dwords) * 4)
+                        && let Some(handle) = self.checked_view_handle(table, u64::from(u.table_offset_dwords) * 4)
+                        && cast_conflict(handle)
                     {
                         fresh[usize::from(group.slot / 64)] |= 1u64 << (group.slot % 64);
                     }
@@ -4972,6 +4973,7 @@ impl State {
                 if !selected_slot(&fresh, group.slot)
                     && !group.indexed.is_empty()
                     && let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(group.slot))
+                    && let Some(heap) = self.valid_view_table(table)
                 {
                     for index in &group.indexed {
                         let constant = self.user_value(
@@ -4981,7 +4983,10 @@ impl State {
                             index.constant_dword,
                         );
                         let k = index.byte_offset.wrapping_add(constant << index.shift) / 32;
-                        if cast_conflict(table + u64::from(k) * 32) {
+                        if let Some(handle) = table.checked_add(u64::from(k) * 32)
+                            && heap.index(handle).is_some()
+                            && cast_conflict(handle)
+                        {
                             fresh[usize::from(group.slot / 64)] |= 1u64 << (group.slot % 64);
                             break;
                         }
@@ -5063,8 +5068,7 @@ impl State {
                 for k in 0..n {
                     let at = table + u64::from(k) * 32;
                     // SAFETY: a descriptor slot in title memory.
-                    let words = unsafe { (at as *const [u32; 3]).read_unaligned() };
-                    h.add(words);
+                    h.add(unsafe { (at as *const [u32; 3]).read_unaligned() });
                     // (Another table than the same slots made for a shader
                     // that reads them in the title's formats.)
                     if half.contains(&(slot, k * 8)) {
@@ -5072,8 +5076,16 @@ impl State {
                     }
                     if check_cast_conflict && cast_conflict(at) {
                         h.add([u32::MAX - 1, slot.into(), k]);
-                    } else if let Some(cs) = crate::descriptor::host::record_cast_serial(words) {
-                        h.add([u32::MAX - 2, cs as u32, (cs >> 32) as u32]);
+                    }
+                }
+                let mut cast_views = Vec::new();
+                crate::descriptor::host::table_r9g9b9e5_views(table, n, &mut cast_views);
+                for (k, view) in cast_views {
+                    if !(check_cast_conflict && cast_conflict(table + u64::from(k) * 32))
+                        && let Some(cs) = crate::descriptor::host::view_cast_serial(&view)
+                    {
+                        h.add([u32::MAX - 2, k, cs as u32]);
+                        h.add([u32::MAX - 3, slot.into(), (cs >> 32) as u32]);
                     }
                 }
                 (table, n, h.0)
@@ -6684,6 +6696,19 @@ pub(crate) fn draw_writes_texture(source: This) -> bool {
 }
 
 impl State {
+    fn valid_view_table(&self, table: u64) -> Option<&'static crate::descriptor::Heap> {
+        let heap = self.heap_of(table)?;
+        (!heap.samplers() && (table - heap.start).is_multiple_of(32)).then_some(heap)
+    }
+
+    fn checked_view_handle(&self, table: u64, byte_offset: u64) -> Option<u64> {
+        if !byte_offset.is_multiple_of(32) {
+            return None;
+        }
+        let heap = self.valid_view_table(table)?;
+        table.checked_add(byte_offset).filter(|&h| heap.index(h).is_some())
+    }
+
     fn begin_written_cast_sources(&self, p: &HostPipeline, compute: bool) -> WrittenCastGuard {
         let prev = WRITTEN_CAST_LEN.get();
         if !crate::texture::alias_cast() {
@@ -6714,10 +6739,15 @@ impl State {
                 let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(group.slot)) else {
                     continue;
                 };
+                let Some(heap) = self.valid_view_table(table) else {
+                    continue;
+                };
                 for u in &group.entries {
                     if u.kind == ResourceType::Uav
-                        && let Some(View::Unordered(r, _, _)) =
-                            crate::descriptor::view(table + u64::from(u.table_offset_dwords) * 4)
+                        && u.table_offset_dwords.is_multiple_of(8)
+                        && let Some(handle) = table.checked_add(u64::from(u.table_offset_dwords) * 4)
+                        && heap.index(handle).is_some()
+                        && let Some(View::Unordered(r, _, _)) = crate::descriptor::view(handle)
                     {
                         push(r);
                     }
@@ -6730,8 +6760,9 @@ impl State {
                         index.constant_dword,
                     );
                     let k = index.byte_offset.wrapping_add(constant << index.shift) / 32;
-                    if let Some(View::Unordered(r, _, _)) =
-                        crate::descriptor::view(table + u64::from(k) * 32)
+                    if let Some(handle) = table.checked_add(u64::from(k) * 32)
+                        && heap.index(handle).is_some()
+                        && let Some(View::Unordered(r, _, _)) = crate::descriptor::view(handle)
                     {
                         push(r);
                     }
@@ -6746,7 +6777,7 @@ impl State {
 pub(crate) fn test_state_for_table(heap: This, table: u64) -> State {
     let mut state = State::default();
     state.heaps[0] = heap as usize;
-    state.compute = vec![Root::Table(table)];
+    state.compute = vec![Root::Table(table), Root::Constants(vec![u32::MAX])];
     state
 }
 
