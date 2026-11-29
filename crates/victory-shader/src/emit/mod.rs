@@ -959,11 +959,82 @@ fn signature(part: &[u8]) -> Result<Vec<container::SigElement>, ShaderError> {
     Ok(out)
 }
 
+/// Whether a pixel program with `db_shader_control` and these outputs gets
+/// D3D12's early depth and stencil tests: the console runs them before it
+/// (DEPTH_BEFORE_SHADER, bit 12), so a pixel they reject must not write the
+/// program's unordered views. A program that writes depth or stencil keeps
+/// the late tests: the early ones would not take what it writes.
+pub(crate) fn early_depth(db_shader_control: u32, outputs: &[container::SigElement]) -> bool {
+    db_shader_control & 0x1000 != 0
+        // Z_EXPORT_ENABLE, STENCIL_TEST_VAL_EXPORT_ENABLE, STENCIL_OP_VAL_EXPORT_ENABLE.
+        && db_shader_control & 0b111 == 0
+        // SV_Depth, SV_DepthLessEqual, SV_DepthGreaterEqual, SV_StencilRef.
+        && !outputs.iter().any(|o| (17..=20).contains(&o.kind))
+}
+
 #[cfg(test)]
 mod tests {
     use super::bitcode::Attr;
     use super::lower::LOOP_LIMIT;
     use super::parse_loop_limit;
+
+    /// A pixel program the console tests depth before (DEPTH_BEFORE_SHADER)
+    /// is emitted with ShaderFlags.ForceEarlyDepthStencil, unless it writes
+    /// depth or stencil; dxil.dll, where there is one, takes it.
+    #[test]
+    fn depth_before_the_shader_forces_early_depth() {
+        let words = [
+            0x7E00_02F2u32, // v_mov_b32 v0, 1.0
+            0xF800_080F,
+            0x0000_0000, // exp mrt0 v0, v0, v0, v0 done
+            0xBF81_0000,
+        ];
+        let element = |name: &str, kind, cols| SigElement {
+            name: name.into(),
+            index: 0,
+            kind,
+            comp: 9,
+            interp: 0,
+            row: (kind == 16).then_some(0),
+            col: 0,
+            cols,
+            usage: (1 << cols) - 1,
+            half: false,
+        };
+        let target = element("SV_Target", 16, 4);
+        let depth = element("SV_Depth", 17, 1);
+        assert!(super::early_depth(0x1050, std::slice::from_ref(&target)));
+        assert!(!super::early_depth(0x0050, std::slice::from_ref(&target)));
+        assert!(!super::early_depth(0x1051, std::slice::from_ref(&target)));
+        assert!(!super::early_depth(0x1050, &[target.clone(), depth]));
+        let emitted = |db_shader_control| {
+            let native = NativeProgram {
+                stage: HwStage::Ps,
+                wave64: false,
+                vgprs: 1,
+                layout: vec![],
+                used: vec![],
+                io: StageIo::Ps { inputs: vec![], input_addr: 0, db_shader_control, patches: vec![] },
+                code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+            };
+            let osg1 = container::signature(std::slice::from_ref(&target), false);
+            let bytes = crate::dxbc::build(&[(FourCC::OSG1, &osg1)]);
+            let c = Container::parse(&bytes).unwrap();
+            let p = ir::build(&native.patched_code(), native.wave64, native.vgprs).unwrap();
+            let st = structure::structure(&p).unwrap();
+            let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
+            let io = io::raise(&p, &native).unwrap();
+            emit(&c, &native, &p, &st, &io, &res).unwrap().dxil
+        };
+        let early = emitted(0x1050);
+        assert_ne!(emitted(0x0050), early);
+        #[cfg(windows)]
+        if let Ok(mut v) = super::validator::Validator::load(
+            super::validator::Validator::default_path().as_deref(),
+        ) {
+            v.validate(&mut early.clone()).unwrap();
+        }
+    }
 
     #[test]
     fn the_clean_up_switch_parses_or_runs_every_pass() {
