@@ -385,6 +385,125 @@ fn cvt_f32_f64_reference(x: f64) -> u32 {
     }
 }
 
+/// Stores `v1` to the buffer, then reads it back into `v0` with
+/// `tbuffer_load_format_x` in buffer format `format` (MTBUF, at byte 0),
+/// after `extra` runs on the result.
+fn tbuffer_format_x_of_v1(format: u8, extra: &[u32]) -> HostShader {
+    let mut body = buffer_store_dword(1, 8, 0).to_vec();
+    // MTBUF tbuffer_load_format_x v0, off, s[8:11], 0 format:format.
+    body.extend([
+        0x3A << 26 | (u32::from(format) & 0x7F) << 19,
+        0x80 << 24 | (8 >> 2) << 16,
+    ]);
+    body.extend_from_slice(extra);
+    build_valu_cs(&body)
+}
+
+/// A normalized format's ends load as exactly 1.0 and -1.0, and a signed
+/// format's two lowest codes both as -1.0 (upstream 645391b).
+#[test]
+fn normalized_buffer_formats_load_their_ends_exactly() {
+    // (format, dword stored, value loaded)
+    let cases: &[(u8, u32, f32)] = &[
+        (1, 0xFF, 1.0),   // 8_UNORM
+        (7, 0xFFFF, 1.0), // 16_UNORM
+        (2, 0x7F, 1.0),   // 8_SNORM: the top, the one above the lowest, the lowest
+        (2, 0x81, -1.0),
+        (2, 0x80, -1.0),
+        (8, 0x7FFF, 1.0), // 16_SNORM
+        (8, 0x8001, -1.0),
+        (8, 0x8000, -1.0),
+    ];
+    for &(format, stored, want) in cases {
+        let shader = tbuffer_format_x_of_v1(format, &[]);
+        run_cases(&shader, &[[stored, 0, 0, 0]], |backend, _, _, got| {
+            assert_eq!(
+                got,
+                want.to_bits(),
+                "{backend}: format {format} of {stored:#x} = {got:#010x}, want {want}",
+            );
+        });
+    }
+}
+
+/// Codes of the normalized formats sampled below, as test inputs (the code
+/// in the first dword): every code up to 11 bits; for 16 bits a stride,
+/// codes a host's division is known to miss (257, 261, ...) and the ends.
+/// The stride, 251, is prime to 65535 and 32767: one of 257 gives the
+/// 8-bit quotients again (257k / 65535 = k / 255).
+fn normalized_codes(bits: u32) -> Vec<[u32; 4]> {
+    let codes: Vec<u32> = match bits {
+        0..=11 => (0..1 << bits).collect(),
+        16 => {
+            let edges = [
+                1, 2, 3, 255, 256, 257, 261, 265, 269, 511, 512, 1000, 0x7FFF, 0x8000, 0x8001,
+                0xFFFE, 0xFFFF,
+            ];
+            (0..=0xFFFF).step_by(251).chain(edges).collect()
+        }
+        _ => unreachable!("no {bits}-bit normalized channel is sampled"),
+    };
+    codes.into_iter().map(|a| [a, 0, 0, 0]).collect()
+}
+
+/// Every normalized code loads as the float nearest its exact quotient,
+/// as the console's buffer unit converts it, not as the host divides:
+/// unsigned and signed, 2 (the x channel of 10_10_10_2), 8, 10 (that of
+/// 2_10_10_10), 11 (that of 10_11_11, the width `exact_norm` takes) and 16
+/// bits, the signed formats' two lowest codes -1.0 (upstream da82e44).
+#[test]
+fn normalized_buffer_formats_load_correctly_rounded_quotients() {
+    // (format, bits, signed): 8_UNORM, 16_UNORM, 8_SNORM, 16_SNORM,
+    // 2_10_10_10_UNORM and _SNORM, 10_11_11_UNORM, 10_10_10_2_UNORM and
+    // _SNORM.
+    let formats = [
+        (1u8, 8u32, false),
+        (7, 16, false),
+        (2, 8, true),
+        (8, 16, true),
+        (50, 10, false),
+        (51, 10, true),
+        (30, 11, false),
+        (44, 2, false),
+        (45, 2, true),
+    ];
+    for (format, bits, signed) in formats {
+        let (shader, cases) = (tbuffer_format_x_of_v1(format, &[]), normalized_codes(bits));
+        run_cases(&shader, &cases, |backend, _, [a, ..], got| {
+            let want = if signed {
+                let top = (1i32 << (bits - 1)) - 1;
+                let s = ((a << (32 - bits)) as i32) >> (32 - bits);
+                (s.max(-top) as f32 / top as f32).to_bits()
+            } else {
+                (a as f32 / ((1u32 << bits) - 1) as f32).to_bits()
+            };
+            let sign = if signed { "signed" } else { "unsigned" };
+            assert_eq!(
+                got, want,
+                "{backend}: {bits}-bit {sign} normalized {a:#x} loads as {got:#010x}, want {want:#010x}",
+            );
+        });
+    }
+}
+
+/// A title truncates `x * (2^n - 1)` back to the code it stored (a material
+/// index read from a vertex colour's alpha, as `v_mul_legacy_f32` by 255.0
+/// then `v_cvt_u32_f32`): every code comes back as itself, which a quotient
+/// one ulp low breaks (upstream da82e44).
+#[test]
+fn normalized_codes_truncate_back_to_themselves() {
+    for (format, bits) in [(1u8, 8u32), (7, 16)] {
+        let scale = (((1u32 << bits) - 1) as f32).to_bits();
+        // v_mul_legacy_f32 v0, literal, v0; v_cvt_u32_f32 v0, v0.
+        let extra = [0x07 << 25 | 0xFF, scale, vop1(0x07, 0, vgpr(0))];
+        let shader = tbuffer_format_x_of_v1(format, &extra);
+        let cases = normalized_codes(bits);
+        run_cases(&shader, &cases, |backend, _, [a, ..], got| {
+            assert_eq!(got, a, "{backend}: {bits}-bit code {a} comes back as {got}");
+        });
+    }
+}
+
 #[test]
 #[ignore = "expects results below the smallest normal float flushed to zero; the IEEE lowering (v_cvt_f32_f64_matches_ieee754) is kept until the console's mode is checked"]
 fn v_cvt_f32_f64_rounds_to_nearest_even() {
