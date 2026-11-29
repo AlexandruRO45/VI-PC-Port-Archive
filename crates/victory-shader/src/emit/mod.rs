@@ -743,6 +743,20 @@ fn emit_program(
         }
         _ => 0,
     };
+    // The cell-window prepass must test depth before the shader runs.
+    // With the late test, the pane is visible across the character's hair
+    // (VI-BR-PORT 34ceddaa and ed21d00d). Limit the change to that program.
+    const CELL_WINDOW_PREPASS: &str =
+        "d16aa6328e7f5025ea1252a86a511e4d8dc2a674a8c77aa0db7d8f4c66b51cb9";
+    const DEPTH_BEFORE_SHADER: u32 = 1 << 12;
+    const DEPTH_OR_COVERAGE_EXPORT: u32 = 0b111 | 1 << 8;
+    let early_depth = matches!(
+        &native.io,
+        crate::native::StageIo::Ps { db_shader_control, .. }
+            if db_shader_control & DEPTH_BEFORE_SHADER != 0
+                && db_shader_control & DEPTH_OR_COVERAGE_EXPORT == 0
+    ) && !outputs.iter().any(|out| matches!(out.kind, 14 | 17..=20))
+        && blake3::hash(c.bytes).to_hex().as_str() == CELL_WINDOW_PREPASS;
     let l = lower::lower_with_exits(
         &lower::Parts {
             native,
@@ -759,6 +773,7 @@ fn emit_program(
         write_pages::applies_to(c.bytes),
         ray_probe::applies_to(c.bytes),
         sick::applies_to(c.bytes),
+        early_depth,
     )?;
     let wave_size = l.wave_size;
     let shader = HostShader {
