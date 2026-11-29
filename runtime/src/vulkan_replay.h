@@ -880,6 +880,10 @@ struct ComputePipeline {
     bool large = false;        // PipelineCompiles limits how many of these compile at once
     bool skipped = false;      // never built on request (LEONIDA_SKIP_COMPUTE): its dispatches are dropped
     std::uint64_t estimate = 0;  // large: the bytes of memory its compile is expected to take
+    // Told at every dispatch that names this pipeline, built or not, with variant 0 (pipeline_order.h records the first
+    // one). Null: nobody is told. Called while a submission is prepared: it must never block or allocate (the only lock it may take is a non-blocking try_lock, on the first request of a pipeline and of a variant).
+    void (*requested)(void*, std::uint32_t variant) = nullptr;
+    void* request_context = nullptr;
 };
 
 // A graphics pipeline as replay needs it: the formats its attachments must have and which vertex-input slots it
@@ -910,6 +914,9 @@ struct GraphicsPipeline {
     // What `variant` would return when it is built already and nobody is building one, else null; builds nothing. See
     // ComputePipeline::built.
     std::function<VkPipeline(std::uint32_t flags)> built;
+    // As ComputePipeline::requested, at every draw that names this pipeline, with the variant flags it will use.
+    void (*requested)(void*, std::uint32_t variant) = nullptr;
+    void* request_context = nullptr;
     bool large = false;  // as ComputePipeline::large
     std::uint32_t samples = 1;  // rasterizationSamples; every bound attachment must have this count
     bool async_build = false;
@@ -1461,6 +1468,9 @@ struct DepthUavCopy {
     ResourceBinding conversion{};
     VkBuffer scratch;
     VkDeviceSize offset;
+    VkBuffer depth24_scratch = VK_NULL_HANDLE;
+    VkDeviceSize depth24_scratch_offset = 0;
+    std::vector<Depth24Job> depth24_parts;
     bool to_storage;
 };
 
@@ -1554,6 +1564,15 @@ inline float quantize_unorm(float value, double maximum) {
     if (!(value > 0.0f)) return 0.0f;
     if (value >= 1.0f) return 1.0f;
     return static_cast<float>(round_half_even(double(value) * maximum) / maximum);
+}
+
+// 16-bit UNORM depth clear quantisation matching depth24_fragment.h's Patch::quantise(levels = 65535.0f):
+// float multiply by 65535.0f, round-half-even, and nearest float to d / 65535, with NaN and negatives -> 0.0f.
+inline float quantize_depth16(float value) {
+    if (!(value > 0.0f)) return 0.0f;
+    if (value >= 1.0f) return 1.0f;
+    const float product = value * 65535.0f;
+    return static_cast<float>(round_half_even(double(product)) / 65535.0);
 }
 
 // The same for a signed normalised format: -1..1 on a scale of 127 (8 bits) or 32767 (16 bits), where D3D writes -1.0
@@ -2588,10 +2607,13 @@ void round_trip(const ReplayFunctions& vk, VkCommandBuffer command_buffer, const
 // Vulkan cannot copy a depth or stencil image aspect directly to or from a color image. The transfer
 // buffer preserves the native D16, D32 or S8 bits. Only the requested layers and planes are copied, even when the device
 // requires both parent aspects to transition layouts together. A storage descriptor always names GENERAL.
+template<typename RunDepth24, typename EndStatistics, typename BeginStatistics>
 inline void copy_depth_uav(const ReplayFunctions& vk, VkCommandBuffer cb, const Prepared& p, const DepthUavCopy& copy,
-                           VkImageLayout parent_layout, LayoutTracker* tracker) {
+                           VkImageLayout parent_layout, LayoutTracker* tracker, RunDepth24&& run_depth24,
+                           EndStatistics&& end_statistics, BeginStatistics&& begin_statistics) {
     constexpr auto all = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     constexpr auto transfer = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    constexpr auto compute = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     constexpr VkAccessFlags any = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
     const auto parent_access = copy.to_storage ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_TRANSFER_WRITE_BIT;
     const auto child_access = copy.to_storage ? VK_ACCESS_TRANSFER_WRITE_BIT : VK_ACCESS_TRANSFER_READ_BIT;
@@ -2619,10 +2641,12 @@ inline void copy_depth_uav(const ReplayFunctions& vk, VkCommandBuffer cb, const 
         child_region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         // Last use of this staging range was a read by CopyBufferToImage, possibly on the previous barrier.
         memory_barrier(vk, cb, VK_ACCESS_TRANSFER_READ_BIT, transfer, VK_ACCESS_TRANSFER_WRITE_BIT, transfer);
-        // A D32 depth aspect and R32_FLOAT colour carry the same bits through transfer scratch. The
-        // intermediate colour image permits a real normalized blit between R32_FLOAT and R16_UNORM;
-        // shaders see the latter's exact bits through an R16_UINT view.
+        // A D32 depth aspect and R32_FLOAT colour carry the same bits through transfer scratch. A native D24
+        // depth aspect carries 24-bit UNORM words in copy.scratch and converts to/from floats in depth24_scratch
+        // via Depth24Converter. The intermediate R32_FLOAT colour image then permits a normalized blit to/from
+        // R16_UNORM; shaders see the latter's exact bits through an R16_UINT (or R16_UNORM) view.
         const bool convert = plane == 0 && copy.conversion.image;
+        const bool d24_convert = convert && !copy.depth24_parts.empty();
         const VkImage colour = convert ? copy.conversion.image : child.image;
         VkImageBlit blit{};
         if (convert) {
@@ -2640,14 +2664,40 @@ inline void copy_depth_uav(const ReplayFunctions& vk, VkCommandBuffer cb, const 
                 memory_barrier(vk, cb, VK_ACCESS_TRANSFER_WRITE_BIT, transfer, VK_ACCESS_TRANSFER_READ_BIT, transfer);
             }
         }
-        vk.copy_image_to_buffer(cb, copy.to_storage ? p.binding.image : colour, VK_IMAGE_LAYOUT_GENERAL,
-                                copy.scratch, 1, copy.to_storage ? &parent_region : &child_region);
-        memory_barrier(vk, cb, VK_ACCESS_TRANSFER_WRITE_BIT, transfer, VK_ACCESS_TRANSFER_READ_BIT, transfer);
-        vk.copy_buffer_to_image(cb, copy.scratch, copy.to_storage ? colour : p.binding.image, VK_IMAGE_LAYOUT_GENERAL,
-                                1, copy.to_storage ? &child_region : &parent_region);
-        if (convert && copy.to_storage) {
+        if (d24_convert) {
+            child_region.bufferOffset = copy.depth24_scratch_offset;
+            if (copy.to_storage) {
+                vk.copy_image_to_buffer(cb, p.binding.image, VK_IMAGE_LAYOUT_GENERAL, copy.scratch, 1, &parent_region);
+                memory_barrier(vk, cb, VK_ACCESS_TRANSFER_WRITE_BIT, transfer,
+                               VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, compute);
+                end_statistics();
+                for (const auto& part : copy.depth24_parts) run_depth24(part);
+                begin_statistics();
+                memory_barrier(vk, cb, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, compute,
+                               VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, transfer);
+                vk.copy_buffer_to_image(cb, copy.depth24_scratch, colour, VK_IMAGE_LAYOUT_GENERAL, 1, &child_region);
+                memory_barrier(vk, cb, VK_ACCESS_TRANSFER_WRITE_BIT, transfer, VK_ACCESS_TRANSFER_READ_BIT, transfer);
+                vk.blit_image(cb, colour, VK_IMAGE_LAYOUT_GENERAL, child.image, VK_IMAGE_LAYOUT_GENERAL, 1, &blit, VK_FILTER_NEAREST);
+            } else {
+                vk.copy_image_to_buffer(cb, colour, VK_IMAGE_LAYOUT_GENERAL, copy.depth24_scratch, 1, &child_region);
+                memory_barrier(vk, cb, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
+                               transfer | compute, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, compute);
+                end_statistics();
+                for (const auto& part : copy.depth24_parts) run_depth24(part);
+                begin_statistics();
+                memory_barrier(vk, cb, VK_ACCESS_SHADER_WRITE_BIT, compute, VK_ACCESS_TRANSFER_READ_BIT, transfer);
+                vk.copy_buffer_to_image(cb, copy.scratch, p.binding.image, VK_IMAGE_LAYOUT_GENERAL, 1, &parent_region);
+            }
+        } else {
+            vk.copy_image_to_buffer(cb, copy.to_storage ? p.binding.image : colour, VK_IMAGE_LAYOUT_GENERAL,
+                                    copy.scratch, 1, copy.to_storage ? &parent_region : &child_region);
             memory_barrier(vk, cb, VK_ACCESS_TRANSFER_WRITE_BIT, transfer, VK_ACCESS_TRANSFER_READ_BIT, transfer);
-            vk.blit_image(cb, colour, VK_IMAGE_LAYOUT_GENERAL, child.image, VK_IMAGE_LAYOUT_GENERAL, 1, &blit, VK_FILTER_NEAREST);
+            vk.copy_buffer_to_image(cb, copy.scratch, copy.to_storage ? colour : p.binding.image, VK_IMAGE_LAYOUT_GENERAL,
+                                    1, copy.to_storage ? &child_region : &parent_region);
+            if (convert && copy.to_storage) {
+                memory_barrier(vk, cb, VK_ACCESS_TRANSFER_WRITE_BIT, transfer, VK_ACCESS_TRANSFER_READ_BIT, transfer);
+                vk.blit_image(cb, colour, VK_IMAGE_LAYOUT_GENERAL, child.image, VK_IMAGE_LAYOUT_GENERAL, 1, &blit, VK_FILTER_NEAREST);
+            }
         }
         image_barrier(vk, cb, child, color, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
                       child_access, transfer, any, all);
@@ -2809,6 +2859,7 @@ ReplayResult prepare_draw(const Draw& draw, const IndirectDrawArgs* arguments, R
     for (std::size_t slot = 0; slot < p.colors.size(); ++slot)
         if (pipeline->color_formats[slot] != VK_FORMAT_UNDEFINED && !p.colors[slot].id) unbound |= 1u << slot;
     if (pipeline->depth_format != VK_FORMAT_UNDEFINED && !p.depth.id) unbound |= GraphicsPipeline::unbound_depth;
+    if (pipeline->requested) pipeline->requested(pipeline->request_context, unbound);
     if (unbound || !p.pipeline) {
         const bool indirect_rect_variant = arguments && (unbound & GraphicsPipeline::rectangle_stage);
         if (vk.compiles && pipeline->variant && pipeline->built && !pipeline->async_build && !indirect_rect_variant) {
@@ -2911,6 +2962,7 @@ ReplayResult prepare_draw(const Draw& draw, const IndirectDrawArgs* arguments, R
 // A compute pipeline that is built on first use: the one built already, the one vk.compiles will build with the
 // submission's others (true, with p.compile set and no pipeline yet), or the one built here.
 inline bool first_use(const ComputePipeline& pipeline, PipelineCompiles::User user, const ReplayFunctions& vk, Prepared& p) {
+    if (pipeline.requested) pipeline.requested(pipeline.request_context, 0);  // also for a handle that exists already
     if (p.pipeline.pipeline || !pipeline.build) return p.pipeline.pipeline != VK_NULL_HANDLE;
     if (vk.compiles && pipeline.built && !pipeline.async_build && !pipeline.skipped &&
         (!pipeline.bindless_set || vk.bind_descriptor_sets)) {
@@ -3138,6 +3190,8 @@ inline bool has_helper_dispatch(const PreparedList& out, std::size_t i) {
     const auto& p = out.commands[i];
     if (p.predicate.scratch || !p.predicated_copy.empty() || p.has_depth24 || p.counted_dispatch.indirect)
         return true;
+    if (p.depth_uav_copy != UINT32_MAX && !out.depth_uav_copies[p.depth_uav_copy].depth24_parts.empty())
+        return true;
     return std::holds_alternative<Draw>(out.list->commands()[i]) && p.draw < out.draws.size() &&
            out.draws[p.draw].quad_indices.buffer;
 }
@@ -3243,6 +3297,15 @@ inline void plan_statistics_segments(PreparedList& out) {
 // while one runs, because its helper dispatch would be counted — closes the one open physical query and opens
 // a new one, so each logical query keeps a contiguous slot range and its result is the sum of that range
 // (statistics_sum.comp). A Begin or End of another query kind leaves the segments alone.
+// The draw kind of every statistics segment of a batch, list after list, as the batch's segment pool numbers them
+// (OcclusionSegmentPool::mesh). `lists` is this batch's lists only: a caller that keeps PreparedLists from a larger
+// batch past its end (VulkanQueue::execute) passes the first lists.size() of them.
+inline std::vector<std::uint8_t> batch_statistics_mesh(std::span<const PreparedList> lists) {
+    std::vector<std::uint8_t> out;
+    for (const PreparedList& list : lists) out.insert(out.end(), list.statistics_mesh.begin(), list.statistics_mesh.end());
+    return out;
+}
+
 inline ReplayResult plan_overlapping_statistics_segments(PreparedList& out) {
     std::map<std::pair<QueryHeapId, std::uint32_t>, std::uint32_t> active;
     std::uint32_t current = detail::PreparedQuery::no_segment;
@@ -3272,9 +3335,8 @@ inline ReplayResult plan_overlapping_statistics_segments(PreparedList& out) {
                 p.statistics_end = current;
                 current = open();
                 p.statistics_begin = current;
-                // A clamped draw is also the first vertex draw of this segment.
-                if (draw_command(commands[i]).state) kind = 0;
-                continue;
+                // The clamped call is the first command of the new segment: a draw sets its kind below (vertex or
+                // mesh, as any draw does), a dispatch leaves it unset.
             }
             // A draw of the other kind than the open segment's starts a segment in its own pool (D3D-291).
             int draw = -1;
@@ -3477,8 +3539,27 @@ ReplayResult prepare(const CommandList& list, Resolve&& resolve, const ReplayFun
         copy.scratch = plane_scratch;
         copy.offset = plane_offset;
         copy.to_storage = after;
+        if (copy.conversion.image && p.binding.format == VK_FORMAT_D24_UNORM_S8_UINT) {
+            if (!vk.depth24_prepare || !vk.depth24_run ||
+                (vk.queue_stages && !(vk.queue_stages & VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT)) ||
+                texels > UINT32_MAX || (statistics_active && !statistics_helpers))
+                return ReplayResult::unsupported;
+            Depth24Job job{};
+            job.to_float = after;
+            job.app = plane_scratch;
+            job.app_offset = plane_offset;
+            job.app_size = plane_offset + bytes;
+            job.width = p.binding.width;
+            job.height = p.binding.height;
+            job.slices = p.range.layerCount;
+            job.app_row_words = job.width;
+            job.app_slice_words = std::uint32_t(texels);
+            if (!vk.depth24_prepare(job, copy.depth24_parts)) return ReplayResult::unsupported;
+            copy.depth24_scratch = job.scratch;
+            copy.depth24_scratch_offset = job.scratch_offset;
+        }
         p.depth_uav_copy = static_cast<std::uint32_t>(out.depth_uav_copies.size());
-        out.depth_uav_copies.push_back(copy);
+        out.depth_uav_copies.push_back(std::move(copy));
         return ReplayResult::success;
     };
 
@@ -4036,6 +4117,21 @@ ReplayResult prepare(const CommandList& list, Resolve&& resolve, const ReplayFun
                 p.source = *cnt;
             }
             if (ind->kind != IndirectKind::dispatch && !vk.external_graphics_scope) continue;
+            // A DISPATCH's pipeline first: one that is dropped (skipped, or still building) leaves the command here,
+            // before its clamp is prepared. A clamp prepared for it would be emitted with no dispatch after it, and
+            // when it was the list's first clamp it owns the list's work budget (share_list_budget), so the budget
+            // word every later clamp of the list reads would be set up by a pass that never runs.
+            if (ind->kind == IndirectKind::dispatch && ind->pipeline) {  // the pipeline and root arguments it was recorded
+                if (!vk.bind_pipeline || !vk.push_constants || !vk.compute_pipeline) return unsupported_at(__LINE__);
+                const ComputePipeline* pipeline = vk.compute_pipeline(ind->pipeline);
+                if (!pipeline) return unresolved_at(__LINE__);
+                p.pipeline = *pipeline;
+                const bool found = detail::first_use(*pipeline, PipelineCompiles::User::indirect_dispatch, vk, p);
+                if (!found && p.pipeline.skipped) continue;  // dropped on request, strict or not
+                if (!found && p.pipeline.async_build && !strict_replay()) continue;
+                if (!found) return unresolved_at(__LINE__);
+                if (pipeline->bindless_set && !vk.bind_descriptor_sets) return unsupported_at(__LINE__);
+            }
             // The clamp pass (vulkan_indirect_clamp.h): the arguments are copied on the GPU into scratch with their
             // values bounded before the indirect command reads them, so a stale or garbage record left by a skipped or
             // mistranslated compute pass cannot run for seconds and reset the display driver. A counted call has its
@@ -4083,20 +4179,6 @@ ReplayResult prepare(const CommandList& list, Resolve&& resolve, const ReplayFun
                     // around the replay, as the tests do); without vkCmdDrawIndirect[Count] there is nothing to emit.
                     return unsupported_at(__LINE__);
                 }
-            }
-            // Legacy graphics IR carries no graphics state of its own: the recorded, stateful graphics indirects are
-            // Draw commands (IndirectRasterDraw) and open their own rendering scope. A legacy one is emitted as it is
-            // - the clamp pass above is what keeps its arguments safe - and its dispatch-side work ends here.
-            if (ind->kind == IndirectKind::dispatch && ind->pipeline) {  // the pipeline and root arguments it was recorded
-                if (!vk.bind_pipeline || !vk.push_constants || !vk.compute_pipeline) return unsupported_at(__LINE__);
-                const ComputePipeline* pipeline = vk.compute_pipeline(ind->pipeline);
-                if (!pipeline) return unresolved_at(__LINE__);
-                p.pipeline = *pipeline;
-                const bool found = detail::first_use(*pipeline, PipelineCompiles::User::indirect_dispatch, vk, p);
-                if (!found && p.pipeline.skipped) continue;  // dropped on request, strict or not
-                if (!found && p.pipeline.async_build && !strict_replay()) continue;
-                if (!found) return unresolved_at(__LINE__);
-                if (pipeline->bindless_set && !vk.bind_descriptor_sets) return unsupported_at(__LINE__);
             }
         } else if (const auto* build = std::get_if<BuildAccelerationStructure>(&command)) {
             p.khr_instances = 0;
@@ -4592,9 +4674,11 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
         vk.depth24_run(command_buffer, job);
         if (predicate.buffer) vk.begin_conditional_rendering(command_buffer, &predicate);
     };
-    const auto finish_depth_uav_barrier = [&](const detail::Prepared& p, VkImageLayout layout) {
+    const auto finish_depth_uav_barrier = [&](const detail::Prepared& p, VkImageLayout layout,
+                                              auto&& end_statistics, auto&& begin_statistics) {
         if (p.depth_uav_copy != UINT32_MAX) {
-            detail::copy_depth_uav(vk, command_buffer, p, prepared.depth_uav_copies[p.depth_uav_copy], layout, tracker);
+            detail::copy_depth_uav(vk, command_buffer, p, prepared.depth_uav_copies[p.depth_uav_copy], layout, tracker,
+                                   run_depth24, end_statistics, begin_statistics);
         } else if (p.order_depth_uav) {
             // A UAV-to-UAV texture barrier names the parent, but the actual shader accesses target its children.
             detail::memory_barrier(vk, command_buffer, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
@@ -4677,7 +4761,7 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                 detail::image_barrier(vk, command_buffer, p.binding, piece.range, piece.layout, new_layout,
                                       from.access, from.stages, to.access, to.stages);
             if (tracker) tracker->set(id, range, new_layout);
-            finish_depth_uav_barrier(p, new_layout);
+            finish_depth_uav_barrier(p, new_layout, end_statistics, begin_statistics);
         } else if (std::holds_alternative<UavBarrier>(command)) {
             const VulkanAccess uav = vulkan_access(d3d12_state::unordered_access, false);
             VkAccessFlags src_access = VK_ACCESS_SHADER_WRITE_BIT;
@@ -4777,7 +4861,7 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                 vk.pipeline_barrier2(command_buffer, &dependency);
             }
             if (tracker && !release) tracker->set(id, range, new_layout);
-            if (!release) finish_depth_uav_barrier(p, new_layout);
+            if (!release) finish_depth_uav_barrier(p, new_layout, end_statistics, begin_statistics);
         } else if (const auto* color_clear = std::get_if<ClearRenderTarget>(&command)) {
             if (p.skip) continue;
             if constexpr (Checkpoints) checkpoints->record(command_buffer, i, CheckpointKind::clear);
@@ -4823,7 +4907,8 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
             const VulkanAccess state = vulkan_access(d3d12_state::depth_write, false);
             auto pieces = detail::current(tracker, id, range, image_layout(p.binding, state.layout));
             detail::initialize(vk, command_buffer, p.binding, id, pieces, image_layout(p.binding, state.layout), tracker);
-            float depth = p.binding.xbox_depth16_stencil8 ? std::round(std::clamp(depth_clear->depth,0.0f,1.0f)*65535.0f)/65535.0f : p.binding.depth24 ? depth24_clear_value(depth_clear->depth)  // see depth24.h
+            float depth = p.binding.xbox_depth16_stencil8 ? detail::quantize_depth16(depth_clear->depth)
+                          : p.binding.depth24             ? depth24_clear_value(depth_clear->depth)  // see depth24.h
                           : p.binding.format == VK_FORMAT_D16_UNORM
                               ? detail::quantize_unorm(depth_clear->depth, 65535.0)  // see quantize_unorm
                               : depth_clear->depth;
@@ -5310,6 +5395,7 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
             for (std::uint32_t k = 0; k < records; ++k) {
                 vk.dispatch_indirect(command_buffer, indirect_buffer, arguments + VkDeviceSize(k) * stride);
             }
+            if constexpr (Checkpoints) checkpoints->dispatched(command_buffer);
         } else if (const auto* xdxr_build = std::get_if<BuildAccelerationStructure>(&command);
                    xdxr_build && vk.xdxr_record) {
             vk.xdxr_record(command_buffer, *xdxr_build, p.xdxr_blases);
@@ -5426,6 +5512,7 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
             }
             vk.push_constants(command_buffer, p.pipeline.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(data), &data);
             vk.dispatch(command_buffer, dispatch->x, dispatch->y, dispatch->z);
+            if constexpr (Checkpoints) checkpoints->dispatched(command_buffer);
         } else if (raster.state) {
             const Draw* draw = raster.state;
             const detail::PreparedDraw& d = prepared.draws[p.draw];
