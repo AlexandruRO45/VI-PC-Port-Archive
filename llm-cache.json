@@ -736,6 +736,20 @@
       "test_tier": 3,
       "testing_hint": "Verify DXIL min/max folding preserves shader output on clamp-heavy RDNA2 shaders (med3 and pack-saturate paths) across signed and unsigned cases, and that the emitted DXIL validates without changed rendering."
     },
+    "2578:1bcfd76b626c9d84cac881e51149fe9800e45deb": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff adds STREAM_RECHECK removal and changes retire_range return types, which goes beyond the stated removal of LAST_CONTENT references",
+        "New test is large and its visible portion defines helpers (LevelPagesGuard, wait_tiles) whose use is not confirmed in the shown diff",
+        "Test is truncated mid-body, so the full level-pages path and its assertions cannot be reviewed from the diff"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Confirm the crate builds on the updated head, then run the GPU regression test for placed-texture overlap, unmap, and remap. Check that an uncovered texture re-uploads with unchanged CPU bytes, both with and without leve"
+    },
     "2597:76ae89623c570f5d5bfc1b37115dd0451050d24a": {
       "gpu_targets": [
         "amd"
