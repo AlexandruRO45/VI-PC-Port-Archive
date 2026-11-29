@@ -123,6 +123,9 @@ upscaler for your GPU (the log says so), the title's own DLLs run.
 For the Series 1.0.2.1 executable, `VICTORY_SERIES_S_TEMPORAL=1` selects
 the title's temporal resolve on `--console series-s` and skips the host
 FidelityFX bridge. The title still uses its standard Series S render scale.
+Use `VICTORY_SERIES_S_TEMPORAL=720p` for a 1280×720 scene and title output
+with a 1:1 render scale. Pair it with `VICTORY_PRESENT_PRIMARY_SIZE=1` to
+present that scene at 1280×720 while blending the UI overlay.
 
 The window caption shows the framerate. Saves, settings and `crashes.log`
 are kept under the data folder (default `%LOCALAPPDATA%\victory\data`), derived
@@ -134,6 +137,10 @@ larger windows keep their proportions, and the monitor's work area still
 limits them. This scales the displayed image; it does not change the
 console render resolution or the swap-chain buffers. With the variable
 unset, window sizing is unchanged.
+
+Set `VICTORY_PRESENT_PRIMARY_SIZE=1` to composite multi-plane presents at
+the primary plane's resolution. A higher-resolution UI overlay is sampled
+at the scene plane's resolution instead of making the swap chain larger.
 
 Input: XInput pads. With none connected the keyboard is a pad while the
 title's window has focus:

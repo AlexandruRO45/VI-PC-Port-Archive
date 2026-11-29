@@ -3184,9 +3184,12 @@ impl Host {
     /// captures are on). `None` if nothing was shown; else, in diagnostics
     /// builds, whether the frame was black.
     pub(crate) fn present(&self, planes: &[(&ID3D12Resource, u32)], frame: u64) -> Option<bool> {
+        static PRIMARY_SIZE: std::sync::LazyLock<bool> =
+            std::sync::LazyLock::new(|| crate::switch::on("VICTORY_PRESENT_PRIMARY_SIZE"));
         self.present_with_compositor(
             planes,
             frame,
+            *PRIMARY_SIZE,
             Compositor::new,
             #[cfg(all(test, feature = "diagnostics"))]
             |_, _| {},
@@ -3197,6 +3200,7 @@ impl Host {
         &self,
         planes: &[(&ID3D12Resource, u32)],
         frame: u64,
+        primary_size: bool,
         create_compositor: impl FnOnce(&ID3D12Device, DXGI_FORMAT) -> windows::core::Result<Compositor>,
         #[cfg(all(test, feature = "diagnostics"))] inspect: impl FnOnce(
             &ID3D12Resource,
@@ -3235,11 +3239,13 @@ impl Host {
             planes
         };
         let (mut width, mut height) = (primary_desc.Width as u32, primary_desc.Height);
-        for &(tex, _) in &planes[1..] {
-            // SAFETY: live resource.
-            let d = unsafe { tex.GetDesc() };
-            width = width.max(d.Width as u32);
-            height = height.max(d.Height);
+        if !primary_size {
+            for &(tex, _) in &planes[1..] {
+                // SAFETY: live resource.
+                let d = unsafe { tex.GetDesc() };
+                width = width.max(d.Width as u32);
+                height = height.max(d.Height);
+            }
         }
         if presenter.is_none() {
             *presenter = match retry
@@ -3270,7 +3276,11 @@ impl Host {
                 }
             })?;
             match resized {
-                Ok(()) => (p.width, p.height, p.format) = (width, height, format),
+                Ok(()) => {
+                    (p.width, p.height, p.format) = (width, height, format);
+                    #[cfg(feature = "diagnostics")]
+                    tracing::info!(width, height, format = format.0, "presentation resized");
+                }
                 Err(e) => {
                     tracing::warn!(error = %e, width, height, format = format.0, "swap chain not resized");
                     return None;
@@ -4097,6 +4107,7 @@ mod present_plane_tests {
         let shown = host.present_with_compositor(
             &[(&scene, state), (&overlay, state)],
             2,
+            false,
             |_, _| {
                 attempted = true;
                 Err(windows::core::Error::from_hresult(
@@ -4121,6 +4132,7 @@ mod present_plane_tests {
             host.present_with_compositor(
                 &[(&scene, state), (&overlay, state)],
                 3,
+                false,
                 Compositor::new,
                 |buffer, footprint| composite = Some(first_pixel(buffer, footprint)),
             )
@@ -4129,5 +4141,18 @@ mod present_plane_tests {
         );
         // Premultiplied half-blue over opaque red.
         assert_eq!(composite, Some((64, 64, [127, 0, 128, 255])));
+
+        let mut native = None;
+        assert!(
+            host.present_with_compositor(
+                &[(&scene, state), (&overlay, state)],
+                4,
+                true,
+                Compositor::new,
+                |buffer, footprint| native = Some(first_pixel(buffer, footprint)),
+            )
+            .is_some()
+        );
+        assert_eq!(native, Some((32, 32, [127, 0, 128, 255])));
     }
 }
