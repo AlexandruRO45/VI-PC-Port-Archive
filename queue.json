@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T18:50:20Z",
+  "generated_at": "2026-11-29T18:51:36Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 378,
     "needing_tests": 175,
     "ready_to_merge": 10,
     "llm_cached": 175,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -3893,7 +3893,7 @@
       "author": "thisguyStan",
       "base": "main",
       "head_sha": "80e2ee45f65a5c988a48c7a85985da28856b52b2",
-      "updated_at": "2026-11-28T22:49:32Z",
+      "updated_at": "2026-11-29T18:50:40Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
