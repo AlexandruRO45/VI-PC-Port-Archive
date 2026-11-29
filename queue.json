@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T14:33:16Z",
+  "generated_at": "2026-11-29T14:39:35Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 361,
-    "needing_tests": 151,
+    "gate_passing_candidates": 362,
+    "needing_tests": 152,
     "ready_to_merge": 9,
     "llm_cached": 151,
     "llm_calls_this_run": 0
@@ -1514,6 +1514,36 @@
         "Test module diff is cut off mid-expression, so the corpus comparison body is not fully reviewable",
         "Disassembly text is embedded in translated HLSL comments, so output changes invalidate DXIL cache entries",
         "Corpus test depends on external tests/data/llvm-amdgpu files and a heuristic word filter that skips W64 lines"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 571,
+      "title": "Console CPU instructions: leave CLWB intact while single stepping",
+      "url": "https://github.com/xcl-dev/xcl/pull/571",
+      "author": "Prime1997",
+      "base": "main",
+      "head_sha": "ff37edccb1dabb9e39985b51ecf33a5e352c699a",
+      "updated_at": "2026-11-28T21:12:50Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the xcl crate unit tests, focusing on clwb_single_step_keeps_code_and_normal_faults_still_patch. Confirm TF-set visits leave the 4/5/6-byte CLWB bytes unchanged, and that TF-clear visits still NOP-patch and restore P",
+      "red_flags": [
+        "Only the 4-, 5- and 6-byte CLWB forms are covered, with no TF-set coverage for other console-only instruction arms in the same handler.",
+        "Overlaps the same handler arm as #321; merge conflicts or a changed patch mechanism could invalidate the TF guard.",
+        "Test allocates and registers mapped modules with hardcoded names and relies on Drop cleanup; check for interference when tests run in parall"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
