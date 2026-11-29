@@ -1298,6 +1298,20 @@
       "test_tier": 3,
       "testing_hint": "Verify that texture barriers from command list #146 produce correct legacy transitions (render target, depth read, UAV, copy) and that rendering stays correct. Confirm XCL_BARRIER_GROUPS=0 reverts to the UAV-only barrier"
     },
+    "3290:4dd049f646c1724444810a4a2ecc1775c5f8b23a": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Default-on change alters barrier and copy behaviour for every title, not only the affected lighting path",
+        "Stencil copies are gated to direct lists; compute and copy lists only warn, so twin contents may diverge there",
+        "Review-fix description is truncated mid-error (E_INVA), so the D24S8 Close failure fix is not fully evidenced"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Run with XCL_DEPTH_UAV_TWIN unset and set to 0, and confirm D24S8 UAV transitions no longer fail Close and stencil copies are logged only on direct lists. Check for rendering regressions in a world-load smoke run."
+    },
     "3291:37fc811b087ae6067493e8865613017c24add47e": {
       "gpu_targets": [
         "nvidia",
