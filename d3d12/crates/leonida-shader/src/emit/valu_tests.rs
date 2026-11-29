@@ -1606,6 +1606,10 @@ const fn ds(op: u8, vdst: u8, addr: u8, data0: u8) -> [u32; 2] {
     ]
 }
 
+const DS_ADD_U32: u8 = 0x00;
+const DS_SUB_U32: u8 = 0x01;
+const DS_ADD_RTN_U32: u8 = 0x20;
+const DS_SUB_RTN_U32: u8 = 0x21;
 const DS_WRITE_B32: u8 = 0x0D;
 const DS_MIN_F32: u8 = 0x12;
 const DS_MAX_F32: u8 = 0x13;
@@ -1755,6 +1759,89 @@ fn ds_min_max_f32_are_atomic_across_waves() {
                 );
             },
         );
+    }
+}
+
+/// The LDS bodies of a subtract (`lower`'s `lds_subtrahend`): `ds_sub_u32` of v2, or `ds_add_u32` of `0 - v2`
+/// made by `v_sub_nc_u32`, from the dword `v1` was written to; `old`: v0 is the old value (the `_rtn` form), else
+/// the dword afterwards.
+fn lds_subtract_body(negated_add: bool, old: bool) -> Vec<u32> {
+    let mut body = vec![vop1(0x001, 5, 0x80)]; // v_mov_b32 v5, 0
+    body.extend(ds(DS_WRITE_B32, 0, 5, 1)); // ds_write_b32 v5, v1
+    let data = if negated_add {
+        body.push(vop2(0x26, 6, 0x80, 2)); // v_sub_nc_u32 v6, 0, v2
+        6
+    } else {
+        2
+    };
+    let op = match (negated_add, old) {
+        (false, true) => DS_SUB_RTN_U32,
+        (false, false) => DS_SUB_U32,
+        (true, true) => DS_ADD_RTN_U32,
+        (true, false) => DS_ADD_U32,
+    };
+    body.extend(ds(op, 0, 5, data));
+    if !old {
+        body.extend(ds(DS_READ_B32, 0, 5, 0)); // ds_read_b32 v0, v5
+    }
+    body
+}
+
+/// An atomic subtract on group-shared memory is a compare-exchange loop (NVIDIA's compiler refused
+/// the `atomicrmw sub` and an add of `0 - x`: voidopcode/vilocity 5c8149f): `ds_sub_u32` and an add of
+/// a negation give the old value back and leave the dword less the value, wrapping.
+#[test]
+fn lds_subtracts_return_the_old_value_and_subtract() {
+    let values = [0u32, 1, 3, 5, 0x7FFF_FFFF, 0x8000_0000, 0xFFFF_FFFF, 0x1234_5678, 0xDEAD_BEEF];
+    let mut cases: Vec<[u32; 4]> = Vec::new();
+    for &old in &values {
+        for &data in &values {
+            cases.push([old, data, 0, 0]);
+        }
+    }
+    for negated_add in [false, true] {
+        for old_result in [true, false] {
+            // (One thread with LDS declares WaveSize(32), which WARP refuses: hardware only, as above.)
+            let shader = build_cs(&lds_subtract_body(negated_add, old_result), 1, 512);
+            run_cases_on(&shader, &cases, &[("hardware", false)], |backend, _, inp, got| {
+                let want = if old_result { inp[0] } else { inp[0].wrapping_sub(inp[1]) };
+                assert_eq!(
+                    got,
+                    want,
+                    "{backend}: {} of {:#010x} from {:#010x} gave {got:#010x}, want {want:#010x}",
+                    if negated_add { "an add of the negation" } else { "ds_sub_u32" },
+                    inp[1],
+                    inp[0],
+                );
+            });
+        }
+    }
+}
+
+/// The subtracts of [`lds_subtracts_return_the_old_value_and_subtract`] are atomic: 64 threads (two
+/// host waves of 32, or one of 64) each take their own number from one dword.
+#[test]
+fn lds_subtracts_are_atomic_across_waves() {
+    for negated_add in [false, true] {
+        let mut body = vec![vop1(0x001, 5, 0x80)]; // v_mov_b32 v5, 0
+        body.extend(ds(DS_WRITE_B32, 0, 5, 1));
+        body.push(S_BARRIER);
+        let data = if negated_add {
+            body.push(vop2(0x26, 6, 0x80, 0)); // v_sub_nc_u32 v6, 0, v0
+            6
+        } else {
+            0
+        };
+        body.extend(ds(if negated_add { DS_ADD_U32 } else { DS_SUB_U32 }, 0, 5, data));
+        body.push(S_BARRIER);
+        body.extend(ds(DS_READ_B32, 0, 5, 0));
+        let shader = build_cs(&body, 64, 512);
+        for init in [10_000u32, 5, 0] {
+            run_cases(&shader, &[[init, 0, 0, 0]], |backend, _, _, got| {
+                let want = init.wrapping_sub((0..64).sum::<u32>());
+                assert_eq!(got, want, "{backend}: 64 threads from {init}: {got}, want {want} (negated add: {negated_add})");
+            });
+        }
     }
 }
 
