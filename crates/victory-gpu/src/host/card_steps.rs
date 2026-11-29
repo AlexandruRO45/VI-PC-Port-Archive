@@ -216,7 +216,7 @@ const BEHIND_PLACED: &str = "a copy at its place in a list writes what it reads,
 const BETWEEN: u64 = 4 << 20;
 
 /// The most steps of a submission done this way.
-const MOST: usize = 12288;
+const MOST: usize = 16384;
 
 /// The most bytes between two places of one host copy read by one copy into
 /// the buffer between (`VICTORY_CARD_STEPS_JOIN`, 4096 when unset; 0: each

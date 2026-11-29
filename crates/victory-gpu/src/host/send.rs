@@ -207,6 +207,75 @@ const RUNS_AT_A_TIME: usize = 4096;
 const COPY_TASK_BYTES: usize = 128 << 10;
 /// Minimum total long-run copy bytes to parallelize when there is no scatter work.
 const PARALLEL_COPY_MIN_BYTES: u64 = 256 << 10;
+/// Minimum copy length to bypass L3 cache with non-temporal AVX2 streaming
+/// stores when writing into CPU-cached (`VICTORY_SEND_WB=1`) upload memory.
+const STREAM_COPY_MIN_BYTES: usize = 4096;
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn stream_copy_avx2(src: *const u8, dst: *mut u8, len: usize) {
+    use std::arch::x86_64::*;
+    let mut off = 0usize;
+    let mis = (dst as usize) & 31;
+    if mis != 0 {
+        let head = (32 - mis).min(len);
+        // SAFETY: caller guarantees valid non-overlapping `src` and `dst` of `len` bytes.
+        unsafe { std::ptr::copy_nonoverlapping(src, dst, head) };
+        off = head;
+    }
+    while off + 128 <= len {
+        // SAFETY: `off + 128 <= len` and `dst.add(off)` is 32-byte aligned.
+        unsafe {
+            let v0 = _mm256_loadu_si256(src.add(off).cast());
+            let v1 = _mm256_loadu_si256(src.add(off + 32).cast());
+            let v2 = _mm256_loadu_si256(src.add(off + 64).cast());
+            let v3 = _mm256_loadu_si256(src.add(off + 96).cast());
+            _mm256_stream_si256(dst.add(off).cast(), v0);
+            _mm256_stream_si256(dst.add(off + 32).cast(), v1);
+            _mm256_stream_si256(dst.add(off + 64).cast(), v2);
+            _mm256_stream_si256(dst.add(off + 96).cast(), v3);
+        }
+        off += 128;
+    }
+    while off + 32 <= len {
+        // SAFETY: `off + 32 <= len` and `dst.add(off)` is 32-byte aligned.
+        unsafe {
+            let v = _mm256_loadu_si256(src.add(off).cast());
+            _mm256_stream_si256(dst.add(off).cast(), v);
+        }
+        off += 32;
+    }
+    if off < len {
+        // SAFETY: remaining tail within `len`.
+        unsafe { std::ptr::copy_nonoverlapping(src.add(off), dst.add(off), len - off) };
+    }
+}
+
+/// Copies `len` bytes from `src` to `dst`, bypassing cache via AVX2 streaming
+/// stores when `stream && len >= STREAM_COPY_MIN_BYTES`. Returns whether
+/// non-temporal stores were issued (requiring [`stream_fence`] afterwards).
+unsafe fn copy_upload(src: *const u8, dst: *mut u8, len: usize, stream: bool) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if stream && len >= STREAM_COPY_MIN_BYTES {
+        static HAS_AVX2: OnceLock<bool> = OnceLock::new();
+        if *HAS_AVX2.get_or_init(|| std::arch::is_x86_feature_detected!("avx2")) {
+            // SAFETY: AVX2 detected, non-overlapping slices of `len` bytes.
+            unsafe { stream_copy_avx2(src, dst, len) };
+            return true;
+        }
+    }
+    // SAFETY: caller guarantees valid non-overlapping `src` and `dst` of `len` bytes.
+    unsafe { std::ptr::copy_nonoverlapping(src, dst, len) };
+    false
+}
+
+fn stream_fence() {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: orders prior non-temporal stores before GPU submission reads them.
+    unsafe {
+        std::arch::x86_64::_mm_sfence();
+    }
+}
 
 /// Slices large copy runs into [`COPY_TASK_BYTES`] pieces and packs smaller runs
 /// into contiguous task ranges `(piece_start, piece_end)` of ~[`COPY_TASK_BYTES`]
@@ -268,7 +337,7 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
             } else {
                 runs.push((a, at, len));
                 total_run_bytes += len as u64;
-                at += (len as u64).next_multiple_of(16);
+                at += (len as u64).next_multiple_of(32);
             }
         }
         total_pair_words += words as u64;
@@ -315,6 +384,7 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
             }
         }
     };
+    let stream = writeback() && !on_card();
     let parallelize_copies = !moves.is_empty() && (!work.is_empty() || total_run_bytes >= PARALLEL_COPY_MIN_BYTES);
     if parallelize_copies {
         let (copy_pieces, copy_tasks) = pack_copy_tasks(&moves);
@@ -325,10 +395,14 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
                 run_scatter(i);
             } else {
                 let (lo, hi) = copy_tasks[i - n_scatter];
+                let mut streamed = false;
                 for &(from, to, len) in &copy_pieces[lo..hi] {
                     // SAFETY: disjoint non-overlapping destination slices in
                     // `memory.data` and read-only CPU-side source mappings.
-                    unsafe { std::ptr::copy_nonoverlapping(from as *const u8, to as *mut u8, len) };
+                    streamed |= unsafe { copy_upload(from as *const u8, to as *mut u8, len, stream) };
+                }
+                if streamed {
+                    stream_fence();
                 }
             }
         };
@@ -345,9 +419,13 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
                 run_scatter(0);
             }
         }
+        let mut streamed = false;
         for &(from, to, len) in &moves {
             // SAFETY: inside the CPU-side mapping and `memory.data`.
-            unsafe { std::ptr::copy_nonoverlapping(from as *const u8, to as *mut u8, len) };
+            streamed |= unsafe { copy_upload(from as *const u8, to as *mut u8, len, stream) };
+        }
+        if streamed {
+            stream_fence();
         }
     }
     STATS[0].fetch_add(total_run_bytes, Ordering::Relaxed);
@@ -434,7 +512,50 @@ impl Own {
 
 #[cfg(test)]
 mod tests {
-    use super::{COPY_TASK_BYTES, pack_copy_tasks};
+    use super::{COPY_TASK_BYTES, copy_upload, pack_copy_tasks, stream_fence};
+
+    #[test]
+    fn stream_copy_handles_unaligned_dst_src_and_tails() {
+        let sizes = [0usize, 1, 31, 32, 127, 4096, 4096 + 17, 16384 + 131];
+        let max_len = *sizes.iter().max().unwrap();
+        let src_buf: Vec<u8> = (0..(max_len + 64)).map(|i| ((i * 131 + 17) & 0xff) as u8).collect();
+        for src_mis in [0usize, 1, 15, 16, 31] {
+            for dst_mis in [0usize, 1, 16, 31] {
+                for &len in &sizes {
+                    let guard = 64usize;
+                    let mut dst_buf = vec![0xA5u8; len + guard * 2 + 64];
+                    let base = dst_buf.as_ptr() as usize;
+                    let aligned_off = (32 - (base & 31)) & 31;
+                    let dst_start = aligned_off + guard + dst_mis;
+                    // SAFETY: disjoint non-overlapping slices within `src_buf` and `dst_buf`.
+                    let used_stream = unsafe {
+                        copy_upload(
+                            src_buf.as_ptr().add(src_mis),
+                            dst_buf.as_mut_ptr().add(dst_start),
+                            len,
+                            true,
+                        )
+                    };
+                    if used_stream {
+                        stream_fence();
+                    }
+                    assert_eq!(
+                        &dst_buf[dst_start..dst_start + len],
+                        &src_buf[src_mis..src_mis + len],
+                        "mismatch for src_mis={src_mis} dst_mis={dst_mis} len={len}"
+                    );
+                    assert!(
+                        dst_buf[..dst_start].iter().all(|&b| b == 0xA5),
+                        "prefix clobbered for dst_mis={dst_mis} len={len}"
+                    );
+                    assert!(
+                        dst_buf[dst_start + len..].iter().all(|&b| b == 0xA5),
+                        "suffix clobbered for dst_mis={dst_mis} len={len}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn pack_copy_tasks_splits_large_and_groups_small() {
