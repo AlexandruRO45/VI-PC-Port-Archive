@@ -656,7 +656,17 @@ impl Um {
     }
 
     fn memory(&self, bytes: u64, combined: bool) -> Option<(u64, usize, bool)> {
-        let cap = VRAM_CAP_BYTES;
+        // `VICTORY_UM_VRAM_MB` overrides the cap (`0`: no cap). The cap is
+        // checked per allocation, so a combined block larger than it goes to
+        // RAM whole: the title's ~2.1 GB block does under the default, and
+        // the card then reads it over the bus every frame.
+        static CAP: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+            std::env::var("VICTORY_UM_VRAM_MB")
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .map_or(VRAM_CAP_BYTES, |mb| mb << 20)
+        });
+        let cap = *CAP;
         let fits_vram = cap == 0 || LIVE_VRAM.load(Ordering::Relaxed).saturating_add(bytes) <= cap;
         if combined
             && fits_vram
