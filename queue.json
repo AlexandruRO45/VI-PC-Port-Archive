@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T08:33:42Z",
+  "generated_at": "2026-11-29T08:42:30Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 397,
-    "needing_tests": 159,
-    "ready_to_merge": 43,
-    "llm_cached": 159,
+    "needing_tests": 155,
+    "ready_to_merge": 47,
+    "llm_cached": 155,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -297,6 +297,39 @@
         "wanted() and the avail closure run while holding the gate mutex, so a slow or re-entrant callback could stall or deadlock admission",
         "Test named wait_for_memory_drains_concurrent_waiters_within_cap exercises MemoryGate::wait_with, not wait_for_memory, so the name is mislead",
         "Timeout changed from as_secs() >= 60 to Duration comparison; behavior is equivalent but the diff does not state it"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2578,
+      "title": "D3D12.X: clear LAST_CONTENT on placed texture unmap and remap (#2460)",
+      "url": "https://github.com/xcl-dev/xcl/pull/2578",
+      "author": "AngeloMaiale",
+      "base": "main",
+      "head_sha": "1bcfd76b626c9d84cac881e51149fe9800e45deb",
+      "updated_at": "2026-11-29T08:41:08Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": true,
+      "testing_hint": "Confirm the crate builds on the updated head, then run the GPU regression test for placed-texture overlap, unmap, and remap. Check that an uncovered texture re-uploads with unchanged CPU bytes, both with and without leve",
+      "red_flags": [
+        "Diff adds STREAM_RECHECK removal and changes retire_range return types, which goes beyond the stated removal of LAST_CONTENT references",
+        "New test is large and its visible portion defines helpers (LevelPagesGuard, wait_tiles) whose use is not confirmed in the shown diff",
+        "Test is truncated mid-body, so the full level-pages path and its assertions cannot be reviewed from the diff"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1155,105 +1188,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2925,
-      "title": "D3D12.X: a split whose Close fails leaves that list out and goes on",
-      "url": "https://github.com/xcl-dev/xcl/pull/2925",
-      "author": "KOLESNiii",
-      "base": "main",
-      "head_sha": "9f92e8c8fb60f4d859d3891fe2fb75b862d154ec",
-      "updated_at": "2026-11-29T08:23:39Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Force a mid-list split Close failure and confirm recording continues in the next segment, later segments submit, and the device stays alive. Also confirm the fail-closed path when no stand-in can be recorded.",
-      "red_flags": [
-        "Stand-in list is reserved on every split, even when Close succeeds, adding allocation cost on the common path.",
-        "Failed list's GPU work is silently dropped, so output may be wrong without a visible error beyond a warn log.",
-        "Test rig needs a real GPU and returns Err (skips) when unavailable, so coverage may be absent in CI."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2873,
-      "title": "D3D12.X: copy texture regions with unaligned footprints through scratch",
-      "url": "https://github.com/xcl-dev/xcl/pull/2873",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "cd1f42261ab6676a140be82e8a2d9c3b8387ff79",
-      "updated_at": "2026-11-29T08:23:36Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify buffer-to-texture and texture-to-buffer copies with unaligned placed offsets and row pitches yield identical texels, with and without OPTIONS13 support. Check that the scratch fallback warning does not fire during",
-      "red_flags": [
-        "Diff is truncated, so the copy call path, scratch reuse, and error handling cannot be fully reviewed",
-        "When no scratch is available the function returns false and the invalid copy is issued unchanged, which is the undefined-behaviour case the ",
-        "Destination-side copy ranges and buffer_bytes clamping in the Source path have many index edge cases that need targeted tests"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2856,
-      "title": "D3D12.X: keep logic ops on pipelines whose render targets are all UINT",
-      "url": "https://github.com/xcl-dev/xcl/pull/2856",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "a9e51cc4a56de0a61d1e9def7f2b4373e5b8991f",
-      "updated_at": "2026-11-29T08:23:33Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "On a UINT-only pipeline with IndependentBlendEnable FALSE, confirm the logic op survives when OutputMergerLogicOp is reported and is cleared with one warning when it is not. Also confirm mixed or non-UINT sets have it cl",
-      "red_flags": [
-        "Test function logic_op_dropped_without_output_merger_logic_op is truncated mid-body in the diff and has no assertions.",
-        "logic_op_supported() returns false until probe_logic_op runs at device init, so earlier PSO creation clears logic ops.",
-        "Existing test case 3 was changed from UINT to SINT to fit the new rule, which alters prior coverage."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2791,
       "title": "Tests: add AMD vs NVIDIA D3D12 tiling, budget, and pipeline memory parity suite",
       "url": "https://github.com/xcl-dev/xcl/pull/2791",
@@ -1312,71 +1246,6 @@
       "red_flags": [
         "MAXIMUM_ALLOWED now counts as write-capable, so read-only opens that request it may trigger copy-on-write and extra overlay copies.",
         "The test reads the overlay file directly after open_decision; confirm the copy is materialized by that call and not only by a later open."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2578,
-      "title": "D3D12.X: clear LAST_CONTENT on placed texture unmap and remap (#2460)",
-      "url": "https://github.com/xcl-dev/xcl/pull/2578",
-      "author": "AngeloMaiale",
-      "base": "main",
-      "head_sha": "1bcfd76b626c9d84cac881e51149fe9800e45deb",
-      "updated_at": "2026-11-29T08:23:30Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm the crate builds on the updated head, then run the GPU regression test for placed-texture overlap, unmap, and remap. Check that an uncovered texture re-uploads with unchanged CPU bytes, both with and without leve",
-      "red_flags": [
-        "Diff adds STREAM_RECHECK removal and changes retire_range return types, which goes beyond the stated removal of LAST_CONTENT references",
-        "New test is large and its visible portion defines helpers (LevelPagesGuard, wait_tiles) whose use is not confirmed in the shown diff",
-        "Test is truncated mid-body, so the full level-pages path and its assertions cannot be reviewed from the diff"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2504,
-      "title": "D3D12.X: the same root signature set again keeps the root arguments",
-      "url": "https://github.com/xcl-dev/xcl/pull/2504",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "ea1258f89361c94d42f64901e28d582420147c4e",
-      "updated_at": "2026-11-29T08:23:27Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that setting the same root signature again keeps previously bound root arguments for compute and graphics, while a different signature, Reset, and ClearState still zero them. Also confirm that console list replay ",
-      "red_flags": [
-        "The console list replay path in close() changed clearing behavior, but the new unit test only exercises the bind.rs entry points, so replay ",
-        "Arc::ptr_eq identity check depends on each root signature object getting a distinct layout Arc; a regression there would silently keep stale"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5247,6 +5116,16 @@
       ]
     },
     {
+      "number": 2504,
+      "title": "D3D12.X: the same root signature set again keeps the root arguments",
+      "url": "https://github.com/xcl-dev/xcl/pull/2504",
+      "head_sha": "ea1258f89361c94d42f64901e28d582420147c4e",
+      "checked_by": [
+        "Kalmarv",
+        "throny"
+      ]
+    },
+    {
       "number": 2534,
       "title": "DXIL: fix negative preserved denormal qNaN in rm_sqrt and route rm_mad via by_mode",
       "url": "https://github.com/xcl-dev/xcl/pull/2534",
@@ -5303,6 +5182,36 @@
       "head_sha": "651fc0502da4efd6bbcefa9faa9aed3dafb22d40",
       "checked_by": [
         "thehollowedone",
+        "throny"
+      ]
+    },
+    {
+      "number": 2856,
+      "title": "D3D12.X: keep logic ops on pipelines whose render targets are all UINT",
+      "url": "https://github.com/xcl-dev/xcl/pull/2856",
+      "head_sha": "a9e51cc4a56de0a61d1e9def7f2b4373e5b8991f",
+      "checked_by": [
+        "Kalmarv",
+        "throny"
+      ]
+    },
+    {
+      "number": 2873,
+      "title": "D3D12.X: copy texture regions with unaligned footprints through scratch",
+      "url": "https://github.com/xcl-dev/xcl/pull/2873",
+      "head_sha": "cd1f42261ab6676a140be82e8a2d9c3b8387ff79",
+      "checked_by": [
+        "Kalmarv",
+        "throny"
+      ]
+    },
+    {
+      "number": 2925,
+      "title": "D3D12.X: a split whose Close fails leaves that list out and goes on",
+      "url": "https://github.com/xcl-dev/xcl/pull/2925",
+      "head_sha": "9f92e8c8fb60f4d859d3891fe2fb75b862d154ec",
+      "checked_by": [
+        "Kalmarv",
         "throny"
       ]
     }

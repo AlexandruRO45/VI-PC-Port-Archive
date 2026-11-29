@@ -574,19 +574,6 @@
       "test_tier": 1,
       "testing_hint": "Run the recompiler unit tests and suite, focusing on image_sample_b/d/cd/c_o offset tests with a two-mip texture and point mip filter. Check that the texel read matches the mip actually sampled in PS and non-PS paths."
     },
-    "2504:ea1258f89361c94d42f64901e28d582420147c4e": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The console list replay path in close() changed clearing behavior, but the new unit test only exercises the bind.rs entry points, so replay ",
-        "Arc::ptr_eq identity check depends on each root signature object getting a distinct layout Arc; a regression there would silently keep stale"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify that setting the same root signature again keeps previously bound root arguments for compute and graphics, while a different signature, Reset, and ClearState still zero them. Also confirm that console list replay "
-    },
     "2511:ba93ea4418e3b8440fc563ad3b270e4f328cd166": {
       "gpu_targets": [
         "nvidia",
@@ -1026,48 +1013,6 @@
       ],
       "test_tier": 2,
       "testing_hint": "Run with XCL_ADAPTER set to each vendor's adapter and confirm the adapter, tier, and DXGI budget output is reported, and that WARP or no-GPU hosts skip cleanly. Check the tiling and memory snapshots are plausible."
-    },
-    "2856:a9e51cc4a56de0a61d1e9def7f2b4373e5b8991f": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test function logic_op_dropped_without_output_merger_logic_op is truncated mid-body in the diff and has no assertions.",
-        "logic_op_supported() returns false until probe_logic_op runs at device init, so earlier PSO creation clears logic ops.",
-        "Existing test case 3 was changed from UINT to SINT to fit the new rule, which alters prior coverage."
-      ],
-      "test_tier": 3,
-      "testing_hint": "On a UINT-only pipeline with IndependentBlendEnable FALSE, confirm the logic op survives when OutputMergerLogicOp is reported and is cleared with one warning when it is not. Also confirm mixed or non-UINT sets have it cl"
-    },
-    "2873:cd1f42261ab6676a140be82e8a2d9c3b8387ff79": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated, so the copy call path, scratch reuse, and error handling cannot be fully reviewed",
-        "When no scratch is available the function returns false and the invalid copy is issued unchanged, which is the undefined-behaviour case the ",
-        "Destination-side copy ranges and buffer_bytes clamping in the Source path have many index edge cases that need targeted tests"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify buffer-to-texture and texture-to-buffer copies with unaligned placed offsets and row pitches yield identical texels, with and without OPTIONS13 support. Check that the scratch fallback warning does not fire during"
-    },
-    "2925:9f92e8c8fb60f4d859d3891fe2fb75b862d154ec": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Stand-in list is reserved on every split, even when Close succeeds, adding allocation cost on the common path.",
-        "Failed list's GPU work is silently dropped, so output may be wrong without a visible error beyond a warn log.",
-        "Test rig needs a real GPU and returns Err (skips) when unavailable, so coverage may be absent in CI."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Force a mid-list split Close failure and confirm recording continues in the next segment, later segments submit, and the device stays alive. Also confirm the fail-closed path when no stand-in can be recorded."
     },
     "2955:80e2ee45f65a5c988a48c7a85985da28856b52b2": {
       "gpu_targets": [
