@@ -12,6 +12,8 @@
 //   bindings 20/21: sampled multisample 2D images / 2D arrays, 256 each (runtime SRVs).
 //   bindings 22/23 and 24/25 are their UINT and SINT equivalents on devices supporting those classes.
 //   bindings 26-28: storage-only 1D-array images by component class, 256 each (STORE_DIMS index 4).
+//   binding  29: 2D r64ui storage images, 1024 (64-bit image atomics, optional with
+//                BindlessFeatures::shader_image_int64_atomics).
 // These are the default counts (BindlessFeatures::counts). size_bindings() sizes the sampled arrays of every
 // single-sample dimension, the samplers and the storage arrays from the device's limits instead; the shaders declare
 // runtime arrays, so any count works for them.
@@ -91,17 +93,19 @@ namespace leonida {
 enum class ImageDimension : std::uint32_t { dim_2d, dim_2d_array, dim_3d, dim_1d, dim_1d_array, dim_2d_ms, dim_2d_ms_array };
 
 // Storage views of one image by the component type a shader reads or writes it with (the translator picks by the
-// T# format at run time). r32ui is for the atomic instructions, whose image type is R32ui (2D and 3D only).
+// T# format at run time). r32ui is for 32-bit atomic instructions (2D and 3D only); r64ui is for 64-bit atomic
+// instructions (2D only, binding 29, when BindlessFeatures::shader_image_int64_atomics is enabled).
 // A null view leaves the fallback in that binding.
 struct StorageViews {
     VkImageView as_float = VK_NULL_HANDLE;
     VkImageView as_uint = VK_NULL_HANDLE;
     VkImageView as_sint = VK_NULL_HANDLE;
     VkImageView r32ui = VK_NULL_HANDLE;
+    VkImageView r64ui = VK_NULL_HANDLE;
 };
 
 namespace bindless {
-inline constexpr std::uint32_t binding_count = 29;
+inline constexpr std::uint32_t binding_count = 30;
 constexpr std::array<std::uint32_t, binding_count> default_counts();
 } // namespace bindless
 
@@ -112,6 +116,9 @@ struct BindlessFeatures {
     // descriptors (stores and atomics through them are discarded, loads read zero). Without it they are 1x1 images
     // of their own, apart from the sampled fallbacks, which no store reaches.
     bool null_descriptor = false;
+    // VK_EXT_shader_image_atomic_int64's shaderImageInt64Atomics is enabled on the device and VK_FORMAT_R64_UINT
+    // supports optimal-tiling STORAGE_IMAGE | STORAGE_IMAGE_ATOMIC: binding 29 (2D r64ui storage images) is included.
+    bool shader_image_int64_atomics = false;
     // Fallback sample counts for RGBA8_UNORM, R32_UINT, R32_SINT. A single sample omits that class's MS bindings.
     std::array<VkSampleCountFlagBits, 3> ms_samples{
         VK_SAMPLE_COUNT_1_BIT, VK_SAMPLE_COUNT_1_BIT, VK_SAMPLE_COUNT_1_BIT};
@@ -131,10 +138,11 @@ inline constexpr std::uint32_t sampler_binding = 1;
 inline constexpr std::uint32_t first_ms_binding = 20;
 inline constexpr std::uint32_t ms_binding_count = 6;
 inline constexpr std::uint32_t first_1d_array_storage_binding = first_ms_binding + ms_binding_count;
+inline constexpr std::uint32_t r64ui_binding = 29;
 inline constexpr std::uint32_t no_binding = 0xffffffffu;
 
 // Indexed by binding number. Keep the literal extent for tools/spirv_metal_set0.py.
-inline constexpr std::array<Binding, 29> bindings = {{
+inline constexpr std::array<Binding, 30> bindings = {{
     {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 4096}, {VK_DESCRIPTOR_TYPE_SAMPLER, 1024},
     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},   {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1024},
     {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1024}, {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 256},
@@ -149,7 +157,7 @@ inline constexpr std::array<Binding, 29> bindings = {{
     {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 256},  {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 256},
     {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 256},  {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 256},
     {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 256},  {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 256},
-    {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 256},
+    {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 256},  {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1024},
 }};
 
 static_assert(bindings.size() == binding_count);
@@ -165,6 +173,7 @@ constexpr bool ms_binding(std::uint32_t binding) {
 }
 
 constexpr bool binding_enabled(std::uint32_t binding, const BindlessFeatures& features) {
+    if (binding == r64ui_binding) return features.shader_image_int64_atomics;
     return !ms_binding(binding) || features.ms_samples[(binding - first_ms_binding) / 2] != VK_SAMPLE_COUNT_1_BIT;
 }
 
@@ -175,7 +184,7 @@ constexpr void limit_ms_bindings(BindlessFeatures& features, std::uint32_t sampl
     const auto& counts = features.counts;
     std::uint32_t sampled = 0, total = 0;
     for (std::uint32_t b = 0; b < binding_count; ++b) {
-        if (ms_binding(b)) continue;
+        if (ms_binding(b) || !binding_enabled(b, features)) continue;
         if (bindings[b].type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) sampled += counts[b];
         if (bindings[b].type != VK_DESCRIPTOR_TYPE_SAMPLER) total += counts[b];
     }
@@ -317,6 +326,7 @@ inline bool size_bindings(BindlessFeatures& features, const VkPhysicalDeviceLimi
             const std::uint32_t held = capped ? std::min(storage, capacity) : storage;
             for (std::uint32_t c = 0; c < 3; ++c) counts[storage_binding(dimension, c)] = held;
             if (r32ui_binding(dimension) != no_binding) counts[r32ui_binding(dimension)] = held;
+            if (dimension == ImageDimension::dim_2d) counts[r64ui_binding] = held;
         }
     };
     const auto fits = [&](std::uint32_t headroom, std::uint64_t set_limit) {
@@ -415,6 +425,7 @@ public:
         };
         for (const auto& image : fallback_images_) destroy_image(image);
         for (const auto& image : storage_fallback_images_) destroy_image(image);
+        destroy_image(r64ui_fallback_image_);
         if (pool_) vk_.vkDestroyDescriptorPool(device_, pool_, nullptr);  // frees the set
         if (layout_) vk_.vkDestroyDescriptorSetLayout(device_, layout_, nullptr);
     }
@@ -479,6 +490,7 @@ public:
         std::vector<const FallbackImage*> images;
         for (const auto& image : fallback_images_) images.push_back(&image);
         for (const auto& image : storage_fallback_images_) images.push_back(&image);
+        images.push_back(&r64ui_fallback_image_);
         for (const FallbackImage* fallback : images) {
             const FallbackImage& image = *fallback;
             if (!image.image) continue;  // an unused class, or a storage fallback that is a null descriptor
@@ -527,7 +539,7 @@ public:
     std::uint32_t add_image(ImageDimension dimension, VkImageView sampled, VkImageLayout sampled_layout,
                             const StorageViews& storage = {}, std::uint32_t sampled_class = 0,
                             const MirrorViews* mirror = nullptr, std::uint32_t* kind_out = nullptr) {
-        const bool stores = storage.as_float || storage.as_uint || storage.as_sint || storage.r32ui;
+        const bool stores = storage.as_float || storage.as_uint || storage.as_sint || storage.r32ui || storage.r64ui;
         if (!stores && bindless::sampled_binding(dimension) == bindless::no_binding) return 0;
         if (bindless::multisampled(dimension) && (stores || !supports_ms_class(sampled_class))) return 0;
         const std::uint32_t d = std::uint32_t(dimension);
@@ -610,7 +622,7 @@ public:
         const bool live = index && index < used.size() && used[index] == in_use;
         if (live) {
             write_image(dimension, index, sampled, sampled_layout, storage, sampled_class);
-            const bool stores = storage.as_float || storage.as_uint || storage.as_sint || storage.r32ui;
+            const bool stores = storage.as_float || storage.as_uint || storage.as_sint || storage.r32ui || storage.r64ui;
             if (index < storage_used_[std::uint32_t(dimension)].size())
                 storage_used_[std::uint32_t(dimension)][index] = stores ? 1 : 0;
         }
@@ -1064,7 +1076,7 @@ private:
     // A mirror is worth binding only when it has a view; its storage views make the 2D storage arrays valid too.
     static bool mirror_storage(const MirrorViews* mirror) {
         return mirror && (mirror->storage.as_float || mirror->storage.as_uint || mirror->storage.as_sint ||
-                          mirror->storage.r32ui);
+                          mirror->storage.r32ui || mirror->storage.r64ui);
     }
 
     // True when the 2D slot at `index` is the mirror of the image whose index is `index` in `dimension` (add_image's
@@ -1274,6 +1286,39 @@ private:
                 const auto r32ui_at = bindless::r32ui_binding(dimension);
                 if (c == 1 && r32ui_at != bindless::no_binding) fallback_by_binding_[r32ui_at] = view;
             }
+        }
+        if (features_.shader_image_int64_atomics) {
+            VkImageView view = VK_NULL_HANDLE;
+            if (!features_.null_descriptor) {
+                VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+                info.imageType = VK_IMAGE_TYPE_2D;
+                info.format = VK_FORMAT_R64_UINT;
+                info.extent = {1, 1, 1};
+                info.mipLevels = 1;
+                info.arrayLayers = 1;
+                info.samples = VK_SAMPLE_COUNT_1_BIT;
+                info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+                share_across_queue_families(info, families_);
+                if (vk_.vkCreateImage(device_, &info, nullptr, &r64ui_fallback_image_.image) != VK_SUCCESS) return false;
+                VkMemoryRequirements requirements{};
+                vk_.vkGetImageMemoryRequirements(device_, r64ui_fallback_image_.image, &requirements);
+                VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+                allocation.allocationSize = requirements.size;
+                allocation.memoryTypeIndex = memory_type(requirements.memoryTypeBits, 0);
+                if (allocation.memoryTypeIndex == 0xffffffffu ||
+                    vk_.vkAllocateMemory(device_, &allocation, nullptr, &r64ui_fallback_image_.memory) != VK_SUCCESS ||
+                    vk_.vkBindImageMemory(device_, r64ui_fallback_image_.image, r64ui_fallback_image_.memory, 0) !=
+                        VK_SUCCESS)
+                    return false;
+                VkImageViewCreateInfo view_info{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+                view_info.image = r64ui_fallback_image_.image;
+                view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+                view_info.format = VK_FORMAT_R64_UINT;
+                view_info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                if (vk_.vkCreateImageView(device_, &view_info, nullptr, &view) != VK_SUCCESS) return false;
+                fallback_views_.push_back(view);
+            }
+            fallback_by_binding_[bindless::r64ui_binding] = view;
         }
         VkSamplerCreateInfo sampler{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
         sampler.magFilter = sampler.minFilter = VK_FILTER_NEAREST;
@@ -1612,7 +1657,9 @@ private:
             queue(sampled_at, index,
                   sampled ? VkDescriptorImageInfo{VK_NULL_HANDLE, sampled, sampled_layout} : fallback_info(sampled_at));
         const auto store = [&](std::uint32_t binding, VkImageView view) {
-            if (binding == bindless::no_binding || index >= features_.counts[binding]) return;
+            if (binding == bindless::no_binding || !bindless::binding_enabled(binding, features_) ||
+                index >= features_.counts[binding])
+                return;
             queue(binding, index,
                   view ? VkDescriptorImageInfo{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL} : fallback_info(binding));
         };
@@ -1620,6 +1667,7 @@ private:
         store(bindless::storage_binding(dimension, 1), storage.as_uint);
         store(bindless::storage_binding(dimension, 2), storage.as_sint);
         store(bindless::r32ui_binding(dimension), storage.r32ui);
+        if (dimension == ImageDimension::dim_2d) store(bindless::r64ui_binding, storage.r64ui);
     }
 
     VkDevice device_;
@@ -1634,6 +1682,7 @@ private:
     std::array<FallbackImage, 4 * classes> fallback_images_{};  // sampled: [2D, 3D, 1D, 2D MS][class]
     // Storage, without null_descriptor: [2D, 3D, 1D][class]. Never the image of a sampled fallback.
     std::array<FallbackImage, 3 * classes> storage_fallback_images_{};
+    FallbackImage r64ui_fallback_image_{};
     std::vector<VkImageView> fallback_views_;
     std::array<VkImageView, bindless::bindings.size()> fallback_by_binding_{};
     VkSampler fallback_sampler_ = VK_NULL_HANDLE;

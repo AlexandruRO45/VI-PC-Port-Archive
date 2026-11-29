@@ -1092,6 +1092,7 @@ int main(int argc, char** argv) {
     LOADI(vkEnumeratePhysicalDevices); LOADI(vkGetPhysicalDeviceProperties); LOADI(vkCreateDevice);
     LOADI(vkGetPhysicalDeviceProperties2);
     LOADI(vkGetDeviceProcAddr); LOADI(vkEnumerateDeviceExtensionProperties); LOADI(vkGetPhysicalDeviceFeatures2);
+    LOADI(vkGetPhysicalDeviceFormatProperties);
     uint32_t n = 0;
     vkEnumeratePhysicalDevices(inst, &n, nullptr);
     if (n == 0) { std::fprintf(stderr, "no Vulkan physical devices found\n"); return 1; }
@@ -1167,6 +1168,10 @@ int main(int argc, char** argv) {
 #endif
     VkPhysicalDeviceShaderClockFeaturesKHR clock{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CLOCK_FEATURES_KHR};
     const bool ext_clock = link(&clock, reinterpret_cast<VkBaseOutStructure*>(&clock), VK_KHR_SHADER_CLOCK_EXTENSION_NAME, want_clock);
+    VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT image_atomic_int64{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT};
+    const bool ext_i64_img = link(&image_atomic_int64, reinterpret_cast<VkBaseOutStructure*>(&image_atomic_int64),
+                                  VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME, true);
     VkPhysicalDeviceDiagnosticsConfigFeaturesNV diag_features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DIAGNOSTICS_CONFIG_FEATURES_NV};
     const bool ext_diag = link(&diag_features, reinterpret_cast<VkBaseOutStructure*>(&diag_features),
                                VK_NV_DEVICE_DIAGNOSTICS_CONFIG_EXTENSION_NAME, nv_diagnostics);
@@ -1198,6 +1203,19 @@ int main(int argc, char** argv) {
     // robustImageAccess where supported (for 1D and 3D storage views), so its queried value is kept.
     f2.features.robustBufferAccess = VK_FALSE;
     f12.scalarBlockLayout = VK_FALSE;
+    bool r64ui_atomics = false;
+    if (ext_i64_img) {
+        image_atomic_int64.sparseImageInt64Atomics = VK_FALSE;
+        VkFormatProperties r64{};
+        if (vkGetPhysicalDeviceFormatProperties)
+            vkGetPhysicalDeviceFormatProperties(pd, VK_FORMAT_R64_UINT, &r64);
+        constexpr VkFormatFeatureFlags kR64AtomicFeatures =
+            VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT;
+        r64ui_atomics = f2.features.shaderInt64 == VK_TRUE &&
+                        image_atomic_int64.shaderImageInt64Atomics == VK_TRUE &&
+                        (r64.optimalTilingFeatures & kR64AtomicFeatures) == kR64AtomicFeatures;
+        if (!r64ui_atomics) image_atomic_int64.shaderImageInt64Atomics = VK_FALSE;
+    }
     VkPhysicalDeviceMeshShaderPropertiesEXT mesh_props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT};
     if (ext_mesh && mesh.meshShader) {
         VkPhysicalDeviceProperties2 mesh_device_props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
@@ -1286,6 +1304,8 @@ int main(int argc, char** argv) {
                 return "no " + feat;
             if (feat == "shaderStorageImageArrayDynamicIndexing" && !f2.features.shaderStorageImageArrayDynamicIndexing)
                 return "no " + feat;
+            if (feat == "shaderImageInt64Atomics" && !r64ui_atomics)
+                return "no VK_EXT_shader_image_atomic_int64 (shaderImageInt64Atomics)";
             // A device without the OpFmaKHR width can reject the module itself, so skip before vkCreateShaderModule.
             if (feat == "shaderFmaFloat32") {
 #ifdef VK_KHR_SHADER_FMA_EXTENSION_NAME
@@ -1372,6 +1392,7 @@ int main(int argc, char** argv) {
 
     // Use the runtime's set-0 layout and sizing rules. The translator does not declare the runtime-only MS SRVs.
     leonida::BindlessFeatures bindless{};
+    bindless.shader_image_int64_atomics = r64ui_atomics;
     std::function<bool(const leonida::BindlessFeatures&)> layout_supported;
     if (vkGetDescriptorSetLayoutSupport)
         layout_supported = [&](const leonida::BindlessFeatures& candidate) {

@@ -139,11 +139,12 @@ int main() {
                   "2D T# on 1D texture explains type mismatch");
         }
 
-        // Case 2b: T# specifies 1D type but layer_count > 1 -> refuse type_fits
+        // Case 2b: 1D_ARRAY T# with layer_count > 1 on 1-layer 1D texture -> refused with layer mismatch
+        // (Non-array image_1d decodes first_layer=0, layer_count=1 regardless of WORD4 metadata.)
         {
             g::Image img{};
             img.address = addr;
-            img.type = g::ImageType::image_1d;
+            img.type = g::ImageType::image_1d_array;
             img.format = g::format_from_vulkan(VK_FORMAT_R8G8B8A8_UNORM);
             img.width = 64;
             img.height = 1;
@@ -153,9 +154,9 @@ int main() {
 
             const char* why = nullptr;
             const auto result = rt::d3d12::test_bind_title_image(device.p, words, &why);
-            check(result == rt::d3d12::TitleImage::refused, "1D T# with layer_count > 1 on 1D texture refused");
-            check(why && std::string(why) == "T# type or samples do not fit the texture",
-                  "1D T# with layer_count > 1 explains type mismatch");
+            check(result == rt::d3d12::TitleImage::refused, "1D_ARRAY T# with layer_count > 1 on 1D texture refused");
+            check(why && std::string(why) == "T# names layers the texture lacks",
+                  "1D_ARRAY T# with layer_count > 1 explains layer mismatch");
         }
 
         // Case 2c: T# specifies 1D type and layer_count == 1 -> bound
@@ -573,6 +574,93 @@ int main() {
             check(res_uav == rt::d3d12::TitleImage::refused, "UAV 3D texture with slice offset is refused");
             check(why && std::string(why) == "a title-written 3D UAV with a slice offset is not supported",
                   "UAV 3D slice offset reports exact refusal reason");
+
+            // Fix 4F: 3D extent mismatch (depth differs) is refused with exact reason.
+            g::Image vol_bad_depth = vol_ro;
+            vol_bad_depth.depth = 4;
+            why = nullptr;
+            const auto res_depth = rt::d3d12::test_bind_title_image(device.p, g::encode(vol_bad_depth), &why);
+            check(res_depth == rt::d3d12::TitleImage::refused, "3D T# with mismatched depth is refused");
+            check(why && std::string(why) == "T# extent does not match the texture",
+                  "3D depth mismatch reports exact extent refusal reason");
+        }
+
+        // Test 7 (Fix 4F): Half-overwritten Leonida encode() T# guard and mip-0 extent check
+        {
+            // 7a. Half-overwritten 2D (type=9) and 2D-array (type=13) Leonida-encoded T#s with non-zero WORD5[31:8]
+            // or non-zero WORD7 (without volume_uav_flag) must be rejected as not_tsharp.
+            for (const g::ImageType type : {g::ImageType::image_2d, g::ImageType::image_2d_array}) {
+                g::Image img = base2d;
+                img.type = type;
+                {
+                    auto words = g::encode(img);
+                    words[5] |= 0x0900u;
+                    const char* why = nullptr;
+                    const auto result = rt::d3d12::test_bind_title_image(device.p, words, &why);
+                    check(result == rt::d3d12::TitleImage::not_tsharp,
+                          "encoded T# with non-zero WORD5[31:8] rejected as not_tsharp");
+                }
+                {
+                    auto words = g::encode(img);
+                    words[7] = 1u;
+                    const char* why = nullptr;
+                    const auto result = rt::d3d12::test_bind_title_image(device.p, words, &why);
+                    check(result == rt::d3d12::TitleImage::not_tsharp,
+                          "encoded T# with non-zero WORD7 (no volume_uav_flag) rejected as not_tsharp");
+                }
+            }
+
+            // 7b. Positive controls: WORD6 metadata, WORD5 low byte, volume_uav_flag + WORD7, and real hardware T#s
+            // (RESOURCE_LEVEL == 1 or SW_MODE != 0) are never falsely rejected as not_tsharp.
+            {
+                auto words = g::encode(base2d);
+                words[6] = 0x00C0FFEEu;
+                const char* why = nullptr;
+                const auto result = rt::d3d12::test_bind_title_image(device.p, words, &why);
+                check(result == rt::d3d12::TitleImage::bound, "encoded T# with WORD6 metadata still binds");
+            }
+            {
+                auto words = g::encode(base2d);
+                words[4] |= g::volume_uav_flag;
+                words[7] = 0x00010002u;
+                const char* why = nullptr;
+                const auto result = rt::d3d12::test_bind_title_image(device.p, words, &why);
+                check(result != rt::d3d12::TitleImage::not_tsharp,
+                      "encoded T# with volume_uav_flag and WORD7 is not rejected as not_tsharp");
+            }
+            {
+                auto words = g::encode(base2d);
+                words[2] |= (1u << 31);  // RESOURCE_LEVEL == 1 (hardware T#)
+                words[5] |= 0x0900u;
+                words[7] = 1u;
+                const char* why = nullptr;
+                const auto result = rt::d3d12::test_bind_title_image(device.p, words, &why);
+                check(result == rt::d3d12::TitleImage::bound,
+                      "hardware T# (RESOURCE_LEVEL==1) with non-zero WORD5/WORD7 binds cleanly");
+            }
+            {
+                auto words = g::encode(base2d);
+                words[3] |= (1u << 20);  // SW_MODE != 0 (hardware T#)
+                words[5] |= 0x0900u;
+                words[7] = 1u;
+                const char* why = nullptr;
+                const auto result = rt::d3d12::test_bind_title_image(device.p, words, &why);
+                check(result == rt::d3d12::TitleImage::bound,
+                      "hardware T# (SW_MODE!=0) with non-zero WORD5/WORD7 binds cleanly");
+            }
+
+            // 7c. Stale-VA mip-0 extent mismatch (compatible format/mips/layers, wrong width or height) is refused.
+            const std::uint32_t bad_extents[][2] = {{64u, 32u}, {32u, 16u}};
+            for (const auto& ext : bad_extents) {
+                g::Image bad_extent = base2d;
+                bad_extent.width = ext[0];
+                bad_extent.height = ext[1];
+                const char* why = nullptr;
+                const auto result = rt::d3d12::test_bind_title_image(device.p, g::encode(bad_extent), &why);
+                check(result == rt::d3d12::TitleImage::refused, "2D T# with mismatched extent is refused");
+                check(why && std::string(why) == "T# extent does not match the texture",
+                      "2D extent mismatch reports exact refusal reason");
+            }
         }
     }
 

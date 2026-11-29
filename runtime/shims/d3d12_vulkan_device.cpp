@@ -3304,6 +3304,11 @@ UINT view_slices(const D3D12_RESOURCE_DESC& resource, UINT first_layer, UINT lay
     return remaining ? resource.DepthOrArraySize - first_layer : layer_count;
 }
 
+// 64-bit 2x32 color formats whose 2D UAVs receive an R64_UINT storage alias at set 0 binding 29 for 64-bit atomics.
+static bool is_r32g32_format(VkFormat format) {
+    return format == VK_FORMAT_R32G32_UINT || format == VK_FORMAT_R32G32_SINT || format == VK_FORMAT_R32G32_SFLOAT;
+}
+
 // The VkImage a texture description becomes, with its mip count already resolved (MipLevels != 0). Shared by
 // texture creation and GetResourceAllocationInfo, so the sizes reported are the sizes later allocated.
 // Keeps the optional VkImageFormatListCreateInfo alongside VkImageCreateInfo so info.pNext stays valid.
@@ -3314,7 +3319,8 @@ struct TextureCreateInfo {
     VkImageFormatListCreateInfo format_list{VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO};
     std::array<VkFormat, 2> view_formats{};
 
-    TextureCreateInfo(const D3D12_RESOURCE_DESC& desc, const Format& format, bool attachment_usable) {
+    TextureCreateInfo(const D3D12_RESOURCE_DESC& desc, const Format& format, bool attachment_usable,
+                      bool r64ui_atomic_alias = false) {
         const bool volume = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
         const bool one_d = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE1D;
         info.flags = format.typeless ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0;
@@ -3345,6 +3351,21 @@ struct TextureCreateInfo {
             format_list.viewFormatCount = 2;
             format_list.pViewFormats = view_formats.data();
             info.pNext = &format_list;
+        } else if (r64ui_atomic_alias && desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+                   info.samples == VK_SAMPLE_COUNT_1_BIT &&
+                   (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) &&
+                   is_r32g32_format(format.format)) {
+            // 64-bit image atomics (VK_EXT_shader_image_atomic_int64) bind a 2D VK_FORMAT_R64_UINT storage view of
+            // R32G32_* UAVs at set 0 binding 29. EXTENDED_USAGE_BIT is required because R64_UINT supports
+            // STORAGE_BIT but not SAMPLED_BIT or COLOR_ATTACHMENT_BIT. Typeless images keep no format list so all
+            // 64-bit view formats remain legal; typed R32G32_* images list {format, R64_UINT}.
+            info.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+            if (!format.typeless) {
+                view_formats = {format.format, VK_FORMAT_R64_UINT};
+                format_list.viewFormatCount = 2;
+                format_list.pViewFormats = view_formats.data();
+                info.pNext = &format_list;
+            }
         }
     }
 
@@ -12409,6 +12430,9 @@ struct DeviceState {
         // A 2D view of the first layer in the 2D arrays (a 2D-array image's slice 0, BindlessSet::MirrorViews); or null
         VkImageView mirror_sampled = VK_NULL_HANDLE;
         VkImageView mirror_storage = VK_NULL_HANDLE;
+        // 2D R64_UINT storage alias for 64-bit image atomics (binding 29); null unless distinct from storage/mirror_storage.
+        VkImageView storage_r64ui = VK_NULL_HANDLE;
+        VkImageView mirror_storage_r64ui = VK_NULL_HANDLE;
     };
     std::unique_ptr<leonida::BindlessSet> bindless;
     // True when the loaded library's modules read the table's kind word (create_bindless, descriptor_table.h): the
@@ -12635,6 +12659,10 @@ struct DeviceState {
             context->defer_destroy(leonida::DeferredDeletionQueue::Kind::image_view, entry.mirror_sampled);
         if (entry.mirror_storage)
             context->defer_destroy(leonida::DeferredDeletionQueue::Kind::image_view, entry.mirror_storage);
+        if (entry.storage_r64ui)
+            context->defer_destroy(leonida::DeferredDeletionQueue::Kind::image_view, entry.storage_r64ui);
+        if (entry.mirror_storage_r64ui)
+            context->defer_destroy(leonida::DeferredDeletionQueue::Kind::image_view, entry.mirror_storage_r64ui);
     }
 
     static bool is_evictable_sv(const SharedViewEntry& sv) noexcept {
@@ -13269,6 +13297,19 @@ struct DeviceState {
             const int numeric = numeric_class(storage_format);
             (numeric == 1 ? views.as_uint : numeric == 2 ? views.as_sint : views.as_float) = entry.storage;
             if (storage_format == VK_FORMAT_R32_UINT) views.r32ui = entry.storage;
+            if (info.shader_image_int64_atomics && dimension == leonida::ImageDimension::dim_2d &&
+                (storage_format == VK_FORMAT_R64_UINT || is_r32g32_format(storage_format))) {
+                if (storage_format == VK_FORMAT_R64_UINT) {
+                    views.r64ui = entry.storage;
+                } else {
+                    VkImageViewCreateInfo r64_info = storage_info;
+                    r64_info.format = VK_FORMAT_R64_UINT;
+                    if (vk.vkCreateImageView(info.device, &r64_info, nullptr, &entry.storage_r64ui) == VK_SUCCESS)
+                        views.r64ui = entry.storage_r64ui;
+                    else
+                        log_once("R64_UINT storage image view creation failed; format", int(storage_format));
+                }
+            }
         }
         // A 2D-array or cube image also gets a 2D view of its first layer, which the bindless set binds at the same
         // index in the 2D arrays: a 2D instruction reading this T# addresses slice 0 (BindlessSet::MirrorViews).
@@ -13289,6 +13330,17 @@ struct DeviceState {
                     (numeric == 1 ? mirror.storage.as_uint : numeric == 2 ? mirror.storage.as_sint
                                                                         : mirror.storage.as_float) = entry.mirror_storage;
                     if (storage_info.format == VK_FORMAT_R32_UINT) mirror.storage.r32ui = entry.mirror_storage;
+                    if (info.shader_image_int64_atomics &&
+                        (storage_info.format == VK_FORMAT_R64_UINT || is_r32g32_format(storage_info.format))) {
+                        if (storage_info.format == VK_FORMAT_R64_UINT) {
+                            mirror.storage.r64ui = entry.mirror_storage;
+                        } else {
+                            VkImageViewCreateInfo r64_info = storage_info;
+                            r64_info.format = VK_FORMAT_R64_UINT;
+                            if (make_mirror(r64_info, &entry.mirror_storage_r64ui))
+                                mirror.storage.r64ui = entry.mirror_storage_r64ui;
+                        }
+                    }
                 }
             } else {
                 log_once("no 2D view of this image's first layer; a 2D instruction reading its T# reads the fallback",
@@ -13308,9 +13360,14 @@ struct DeviceState {
                 vk.vkDestroyImageView(info.device, entry.mirror_storage, nullptr);
                 entry.mirror_storage = VK_NULL_HANDLE;
             }
+            if (entry.mirror_storage_r64ui) {
+                vk.vkDestroyImageView(info.device, entry.mirror_storage_r64ui, nullptr);
+                entry.mirror_storage_r64ui = VK_NULL_HANDLE;
+            }
             report_bindless_refusal(entry.storage != VK_NULL_HANDLE);
             if (entry.sampled) vk.vkDestroyImageView(info.device, entry.sampled, nullptr);
             if (entry.storage) vk.vkDestroyImageView(info.device, entry.storage, nullptr);
+            if (entry.storage_r64ui) vk.vkDestroyImageView(info.device, entry.storage_r64ui, nullptr);
             return false;
         }
         SharedViewEntry& sv = shared_views[vk_key];
@@ -14824,7 +14881,7 @@ public:
     HRESULT create_sparse_image() {
         auto& vk = device_.context->vk;
         const auto format = device_.texture_format(desc_);
-        TextureCreateInfo create(desc_, format, false);
+        TextureCreateInfo create(desc_, format, false, device_.info.shader_image_int64_atomics);
         create.info.flags |= VK_IMAGE_CREATE_SPARSE_BINDING_BIT | VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT |
                              VK_IMAGE_CREATE_SPARSE_ALIASED_BIT;
         HRESULT support = device_.check_image_support(create.info);
@@ -14933,7 +14990,8 @@ public:
                 !desc_.DepthOrArraySize || desc_.DepthOrArraySize > slice_limit || desc_.MipLevels > mips)
                 return E_INVALIDARG;
         }
-        TextureCreateInfo create(desc_, format, device_.color_attachment_usable(format.format));
+        TextureCreateInfo create(desc_, format, device_.color_attachment_usable(format.format),
+                                 device_.info.shader_image_int64_atomics);
         VkImageCreateInfo& info = create.info;
         if (!castable.empty()) {
             // D3D12 always allows a view in the resource's own format, whether or not the castable list names
@@ -14946,6 +15004,16 @@ public:
                 for (VkFormat pair : {format.format, format.uint_backed})
                     if (std::find(view_formats_.begin(), view_formats_.end(), pair) == view_formats_.end())
                         view_formats_.push_back(pair);
+            }
+            if (device_.info.shader_image_int64_atomics &&
+                desc_.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+                info.samples == VK_SAMPLE_COUNT_1_BIT &&
+                (desc_.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) &&
+                (is_r32g32_format(format.format) ||
+                 std::any_of(view_formats_.begin(), view_formats_.end(), is_r32g32_format))) {
+                if (std::find(view_formats_.begin(), view_formats_.end(), VK_FORMAT_R64_UINT) == view_formats_.end())
+                    view_formats_.push_back(VK_FORMAT_R64_UINT);
+                info.flags |= VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
             }
             info.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
             create.format_list.viewFormatCount = std::uint32_t(view_formats_.size());
@@ -16940,6 +17008,7 @@ void hash_bindless_layout(leonida::pipeline_journal::Hasher& hash, const leonida
     hash.value(std::uint8_t(features.update_after_bind));
     hash.value(std::uint8_t(features.partially_bound));
     hash.value(std::uint8_t(features.null_descriptor));
+    hash.value(std::uint8_t(features.shader_image_int64_atomics));
     for (const VkSampleCountFlagBits samples : features.ms_samples) hash.value(std::uint32_t(samples));
 }
 
@@ -17884,6 +17953,13 @@ public:
                 uses_bindless = true;
                 stage.literal_sampler_indices = register_literal_samplers(device_, *stage.entry);
             }
+            if (stage.entry->uses_image_int64_atomics && !device_.info.shader_image_int64_atomics) {
+                std::fprintf(stderr,
+                             "[rt] d3d12: %s requires VK_EXT_shader_image_atomic_int64 (shaderImageInt64Atomics); "
+                             "the device lacks it\n",
+                             stage.entry->name.c_str());
+                return stream_unsupported("graphics shader requires shaderImageInt64Atomics");
+            }
             if (stage.bit == VK_SHADER_STAGE_MESH_BIT_EXT) {
                 // The SPIR-V's output arrays are sized from PSV0 (the index's max_vertices / max_primitives); Vulkan
                 // has no per-pipeline limit to set, so a mesh shader beyond the device's is refused here
@@ -18587,6 +18663,13 @@ public:
             std::fprintf(stderr, "[rt] d3d12: %s uses set-0 bindings; the device has no bindless set 0\n",
                          entry->name.c_str());
             return stream_unsupported("compute shader requires a bindless descriptor set");
+        }
+        if (entry->uses_image_int64_atomics && !device_.info.shader_image_int64_atomics) {
+            std::fprintf(stderr,
+                         "[rt] d3d12: %s requires VK_EXT_shader_image_atomic_int64 (shaderImageInt64Atomics); "
+                         "the device lacks it\n",
+                         entry->name.c_str());
+            return stream_unsupported("compute shader requires shaderImageInt64Atomics");
         }
         if (entry->binding_count) register_literal_samplers(device_, *entry);
         // SHADER-309: a module over the device's maxComputeSharedMemorySize is invalid usage that spirv-val accepts
@@ -20424,6 +20507,9 @@ bool bind_title_image_to(DeviceState& device, const leonida::gfx10::ImageWords& 
                                : !volume && !line && !msaa;
     if (!r.descriptor_image()) return reason = "the texture has no image", false;
     if (!type_fits) return reason = "T# type or samples do not fit the texture", false;
+    const bool extent_fits =
+        image.width == d.Width && image.height == d.Height && (!volume || image.depth == d.DepthOrArraySize);
+    if (!extent_fits) return reason = "T# extent does not match the texture", false;
     if (!msaa && image.first_mip + image.mip_count > d.MipLevels) return reason = "T# names mips the texture lacks", false;
     if (image.type == g::ImageType::cube && !(r.format() && layers >= 6))
         return reason = "cube T# on fewer than six layers", false;
@@ -20462,6 +20548,16 @@ TitleImage bind_title_image(DeviceState& device, const leonida::gfx10::ImageWord
     constexpr std::uint32_t kWord4ReservedMask = 0x6000C000u;
     if ((words[4] & kWord4ReservedMask) != 0 || image.format == 0) {
         if (why) *why = "not a valid T# (reserved WORD4 bits or invalid format)";
+        return TitleImage::not_tsharp;
+    }
+    // Leonida's gfx10::encode() leaves RESOURCE_LEVEL (WORD2[31]) == 0 and SW_MODE (WORD3[24:20]) == 0
+    // (real GFX10.3 hardware T#s set RESOURCE_LEVEL == 1), sets WORD5[31:8] == 0, and leaves WORD7 == 0
+    // unless volume_uav_flag (WORD4[31]) is set. Non-zero WORD5[31:8] or unexpected WORD7 on such a slot
+    // identifies a half-overwritten dead T# tail in the shared transient ring.
+    const bool leonida_encoded = (words[2] >> 31) == 0 && g::detail::get(words[3], 20, 5) == 0;
+    if (leonida_encoded &&
+        (((words[5] & 0xFFFFFF00u) != 0) || (words[7] != 0 && (words[4] & g::volume_uav_flag) == 0))) {
+        if (why) *why = "not a valid T# (overwritten tail on encoded T#)";
         return TitleImage::not_tsharp;
     }
     leonida::ResourceId sparse = 0;
@@ -21875,6 +21971,7 @@ public:
         features.update_after_bind = true;  // VulkanDeviceInfo::bindless promises it
         features.partially_bound = state_.info.bindless_partially_bound;
         features.null_descriptor = state_.info.null_descriptor;
+        features.shader_image_int64_atomics = state_.info.shader_image_int64_atomics;
         // The descriptor-table hash kind every shader of this device probes with, chosen once here, before the table's
         // first key: each loaded module's index.json meta may say `descriptor_hash` (descriptor_table.h), and when the
         // library mixes kinds the majority wins; LEONIDA_DESCRIPTOR_HASH overrides. The module index is read here
@@ -21991,13 +22088,14 @@ public:
         }
         namespace b = leonida::bindless;
         std::fprintf(stderr, "[rt] d3d12: bindless set: %u 2D images, %u samplers, %u 2D-array, %u 3D, %u 1D, "
-                             "%u storage indices in 2D\n",
+                             "%u storage indices in 2D%s\n",
                      features.counts[b::sampled_binding(leonida::ImageDimension::dim_2d)],
                      features.counts[b::sampler_binding],
                      features.counts[b::sampled_binding(leonida::ImageDimension::dim_2d_array)],
                      features.counts[b::sampled_binding(leonida::ImageDimension::dim_3d)],
                      features.counts[b::sampled_binding(leonida::ImageDimension::dim_1d)],
-                     features.counts[b::storage_binding(leonida::ImageDimension::dim_2d, 0)]);
+                     features.counts[b::storage_binding(leonida::ImageDimension::dim_2d, 0)],
+                     features.shader_image_int64_atomics ? ", r64ui binding 29 enabled" : "");
         std::fprintf(stderr, "[rt] d3d12: bindless table policy: spare generations, host-memory fallback, a degraded "
                              "flush instead of a refused submission\n");
         // D3D12 promises a shader holds a full shader-visible sampler heap. Past this many distinct S#s, CreateSampler
@@ -26615,7 +26713,9 @@ public:
         const bool structured = desc->Format == DXGI_FORMAT_UNKNOWN;
         const bool raw = desc->Format == DXGI_FORMAT_R32_TYPELESS && (view.Flags & D3D12_BUFFER_UAV_FLAG_RAW);
         const bool typed = !structured && !raw;
-        std::uint32_t format_code = 0, element_bytes = 0;
+        // Raw/structured buffer UAVs carry GFX10_FORMAT_32_UINT (matching CBVs, raw/structured SRVs, and Xbox
+        // hardware) so tbuffer_*_format ops pass RDNA2's non-zero descriptor_format validity check.
+        std::uint32_t format_code = g::format_from_vulkan(VK_FORMAT_R32_UINT), element_bytes = 0;
         g::Swizzle channels = g::identity_swizzle;
         if (typed) {
             // D3D12: a typed view has no RAW flag; its format is one of the typed-UAV formats the layer can name.
@@ -26663,6 +26763,7 @@ public:
             counter_buffer.address = state_.vsharp_address(counter_va, 4);
             counter_buffer.num_records = counter_buffer.address ? 4 : 0;
             if (!counter_buffer.address) leonida::note_unbacked_view("UAV counter", counter_va, 4);
+            counter_buffer.format = g::format_from_vulkan(VK_FORMAT_R32_UINT);
             counter_buffer.oob_select = g::OobSelect::raw;
             const g::BufferWords counter_words = g::encode(counter_buffer);
             std::memcpy(reinterpret_cast<char*>(destination.ptr) + sizeof(words), counter_words.data(),
@@ -28658,7 +28759,8 @@ private:
             return kInvalidAllocation;
         }
         VkMemoryRequirements need{};
-        const TextureCreateInfo create(resolved, format, state_.color_attachment_usable(format.format));
+        const TextureCreateInfo create(resolved, format, state_.color_attachment_usable(format.format),
+                                       state_.info.shader_image_int64_atomics);
         if (!state_.memory_requirements(create.info, need)) return kInvalidAllocation;
         if (tiled) {
             leonida::ResourceTiling tiling;
@@ -31042,6 +31144,31 @@ HRESULT create_vulkan_device_standalone(REFIID riid, void** out, QueueTestSettin
         std::fprintf(stderr, "[rt] d3d12: no VK_EXT_robustness2 nullDescriptor; stores through null UAVs land in "
                              "storage fallback images instead of being dropped\n");
 
+    // Optional: VK_EXT_shader_image_atomic_int64 enables 64-bit image atomics on 2D R64_UINT storage views
+    // (bindless set 0 binding 29, backed by 2D R32G32_* UAV images).
+    VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT image_atomic_int64{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT};
+    if (enable.shaderInt64 && vkGetPhysicalDeviceFormatProperties &&
+        has_device_extension(VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME)) {
+        VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &image_atomic_int64};
+        vkGetPhysicalDeviceFeatures2(info.physical, &query);
+        VkFormatProperties r64{};
+        vkGetPhysicalDeviceFormatProperties(info.physical, VK_FORMAT_R64_UINT, &r64);
+        constexpr VkFormatFeatureFlags kR64AtomicFeatures =
+            VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT;
+        const bool r64_transfer_ok =
+            info.null_descriptor || (r64.optimalTilingFeatures & VK_FORMAT_FEATURE_TRANSFER_DST_BIT) != 0;
+        info.shader_image_int64_atomics = image_atomic_int64.shaderImageInt64Atomics == VK_TRUE &&
+                                          (r64.optimalTilingFeatures & kR64AtomicFeatures) == kR64AtomicFeatures &&
+                                          r64_transfer_ok;
+        if (info.shader_image_int64_atomics) {
+            image_atomic_int64 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT};
+            image_atomic_int64.shaderImageInt64Atomics = VK_TRUE;
+            image_atomic_int64.pNext = *v13.next();
+            *v13.next() = &image_atomic_int64;
+        }
+    }
+
     // Optional: VK_EXT_external_memory_host lets OpenExistingHeapFromAddress import the caller's committed memory as
     // the heap's backing, so the GPU reads what the CPU writes there without a copy.
     if (std::any_of(extensions.begin(), extensions.end(), [](const auto& e) {
@@ -31106,6 +31233,8 @@ HRESULT create_vulkan_device_standalone(REFIID riid, void** out, QueueTestSettin
     info.swapchain_colorspace = info.presentation && swapchain_colorspace_enabled;
     if (info.custom_border_color) device_extensions.push_back(custom_border_name);
     if (info.null_descriptor || info.robust_index_view) device_extensions.push_back(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
+    if (info.shader_image_int64_atomics)
+        device_extensions.push_back(VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME);
     if (info.host_pointer_alignment) device_extensions.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
     // Optional: VK_EXT_memory_budget gives the GPU memory in use and the budget (vulkan_vram_budget, the title HUD).
     info.memory_budget = has_device_extension(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
@@ -31277,6 +31406,8 @@ public:
     const char* unbuildable(const leonida::ShaderEntry& entry, std::size_t bytes) const {
         if (!bytes) return "no .spv";
         if (entry.binding_count && !with_set0_) return "set-0 bindings and no bindless set";
+        if (entry.uses_image_int64_atomics && !device_->info.shader_image_int64_atomics)
+            return "requires shaderImageInt64Atomics";
         if (entry.lds_bytes && max_shared_ && entry.lds_bytes > max_shared_) return "workgroup memory over the limit";
         return nullptr;
     }

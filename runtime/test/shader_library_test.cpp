@@ -1489,6 +1489,25 @@ int main() {
         bool ambig = false;
         CHECK(lib.program_candidates("cs", compute_program(code), &ambig).empty() && ambig);
 
+        // 4. Fix 4E: uses_image_int64_atomics set from features ("shaderImageInt64Atomics") or bindings (29).
+        std::filesystem::remove_all(dir / "fspx");
+        write_index(
+            "{"
+            "\"cs_feat64\": {\"stage\": \"cs\", \"fssm_sha256\": \"" + h1 +
+            "\", \"features\": [\"shaderInt64\", \"shaderImageInt64Atomics\"], \"bindings\": [2, 4]},"
+            "\"cs_bind29\": {\"stage\": \"cs\", \"fssm_sha256\": \"" + h2 +
+            "\", \"features\": [\"shaderInt64\"], \"bindings\": [2, 29]},"
+            "\"cs_plain\": {\"stage\": \"cs\", \"fssm_sha256\": \"" + h3 +
+            "\", \"features\": [\"shaderInt64\"], \"bindings\": [2, 4]}"
+            "}");
+        CHECK(lib.load(dir.string(), &error) && lib.size() == 3);
+        const ShaderEntry* f64 = lib.find("cs", h1);
+        const ShaderEntry* b29 = lib.find("cs", h2);
+        const ShaderEntry* pln = lib.find("cs", h3);
+        CHECK(f64 && f64->uses_image_int64_atomics);
+        CHECK(b29 && b29->uses_image_int64_atomics);
+        CHECK(pln && !pln->uses_image_int64_atomics);
+
         std::filesystem::remove_all(dir);
     }
 

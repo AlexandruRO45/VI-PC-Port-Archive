@@ -1454,9 +1454,11 @@ private:
         return leonida::gfx10::vulkan_format(code);
     }
 
-    // A V#: stride 0 and no format is a raw buffer of NUM_RECORDS bytes, a stride without a format a structured one
-    // of NUM_RECORDS records, and a format a typed one of NUM_RECORDS elements. Its address is a GPU VA, so the
-    // view starts at that minus the resource's own.
+    // A V#: typed UAVs carry a non-zero format with OOB_SELECT == structured (1) and NUM_RECORDS elements; raw UAVs
+    // have stride 0 with OOB_SELECT == raw (3) and NUM_RECORDS bytes; structured UAVs have stride > 0 with
+    // OOB_SELECT == structured_with_offset (0) and NUM_RECORDS records (raw and structured also carry R32_UINT format
+    // so tbuffer_*_format ops pass RDNA2's non-zero format check). Its address is a GPU VA, so the view starts at that
+    // minus the resource's own.
     static bool unordered_access_view(D3D12_CPU_DESCRIPTOR_HANDLE handle, ID3D12Resource* resource,
                                       leonida::UavView& out) {
         namespace g = leonida::gfx10;
@@ -1503,7 +1505,7 @@ private:
         if (buffer.address < base) return false;
         out.buffer = true;
         out.offset = buffer.address - base;
-        if (buffer.format) {
+        if (buffer.format && buffer.oob_select == g::OobSelect::structured) {
             const VkFormat format = descriptor_format(buffer.format, buffer.swizzle);
             const auto* layout = leonida::uav_clear::layout(format);
             if (!layout) return false;  // not a typed-UAV format

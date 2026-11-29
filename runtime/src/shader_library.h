@@ -900,6 +900,9 @@ struct ShaderEntry {
     // against the device's maxMeshOutputVertices / maxMeshOutputPrimitives when a pipeline is created. 0: not given.
     std::uint32_t max_vertices = 0;
     std::uint32_t max_primitives = 0;
+    // Set when the module requires VK_EXT_shader_image_atomic_int64 (index.json "features" names
+    // "shaderImageInt64Atomics" or "bindings" includes set-0 binding 29).
+    bool uses_image_int64_atomics = false;
 };
 
 // Which descriptor-table hash finalizer the loaded modules probe with (descriptor_table.h). Each module's index.json
@@ -1174,7 +1177,7 @@ public:
                 return std::tie(e.binding_count, e.push_constant_bytes, e.local_size, e.lds_bytes, e.uses_code_base,
                                 e.wave64, e.subgroup_size, e.wave64_exchange, e.literal_samplers,
                                 e.literal_sampler_spec_base, e.reads_glc_buffer, e.has_writes_buffer, e.writes_buffer,
-                                e.buffer_write_slots_dynamic, e.buffer_write_slots);
+                                e.buffer_write_slots_dynamic, e.buffer_write_slots, e.uses_image_int64_atomics);
             };
             for (std::size_t i = 1; i < all.size(); ++i) {
                 if (first.empty() || runtime_metadata(*all[i]) != runtime_metadata(*all.front()) ||
@@ -1322,7 +1325,16 @@ private:
             if (by_fspx) e.fspx_code_sha256 = code_hash->string;
             if (const Json* s = meta.find("fspx_state_sha256"); s && s->kind == Json::Kind::string)
                 e.fspx_state_sha256 = s->string;
-            if (const Json* b = meta.find("bindings"); b && b->kind == Json::Kind::array) e.binding_count = b->array.size();
+            if (const Json* b = meta.find("bindings"); b && b->kind == Json::Kind::array) {
+                e.binding_count = b->array.size();
+                for (const Json& item : b->array)
+                    if (item.kind == Json::Kind::number && u32(&item) == 29u) e.uses_image_int64_atomics = true;
+            }
+            if (const Json* feats = meta.find("features"); feats && feats->kind == Json::Kind::array) {
+                for (const Json& item : feats->array)
+                    if (item.kind == Json::Kind::string && item.string == "shaderImageInt64Atomics")
+                        e.uses_image_int64_atomics = true;
+            }
             e.push_constant_bytes = u32(meta.find("push_constant_bytes"));
             e.lds_bytes = u32(meta.find("lds_bytes"));
             if (const Json* l = meta.find("local_size"); l && l->kind == Json::Kind::array)

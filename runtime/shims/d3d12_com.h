@@ -196,6 +196,10 @@ struct VulkanDeviceInfo {
     // descriptors, so stores and atomics through a null UAV are dropped (src/vulkan_bindless.h). Without it they are
     // 1x1 images of their own, apart from the sampled fallbacks the null SRVs read.
     bool null_descriptor = false;
+    // VK_EXT_shader_image_atomic_int64 with shaderImageInt64Atomics is enabled on `device`, and VK_FORMAT_R64_UINT
+    // supports optimal-tiling STORAGE_IMAGE_BIT | STORAGE_IMAGE_ATOMIC_BIT: set 0 includes binding 29 (2D r64ui
+    // storage images) and 2D R32G32_* UAVs receive an R64_UINT storage view for 64-bit image atomics.
+    bool shader_image_int64_atomics = false;
     // VK_KHR_vertex_attribute_divisor or VK_EXT_vertex_attribute_divisor with vertexAttributeInstanceRateDivisor.
     bool vertex_attribute_divisor = false;
     // Pixel-shader extensions translated shaders can declare, each enabled with its feature where the GPU has it:
