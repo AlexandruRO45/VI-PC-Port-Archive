@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T15:44:33Z",
+  "generated_at": "2026-11-29T15:52:03Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 366,
-    "needing_tests": 157,
+    "gate_passing_candidates": 367,
+    "needing_tests": 158,
     "ready_to_merge": 9,
-    "llm_cached": 157,
-    "llm_calls_this_run": 0
+    "llm_cached": 158,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1608,6 +1608,37 @@
         "Pending is now set for every uncovered cpu_backed && !gpu_written entry, not only unmapped ones, which may increase re-upload volume.",
         "The 'Why' section of the description is truncated mid-sentence.",
         "Unit test covers only the table bookkeeping; no runtime validation of uploads or aliased-texture contents is included."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3419,
+      "title": "D3D12.X: encode BGRA8, BGRX8, and A8 typed buffer V# formats and swizzles",
+      "url": "https://github.com/xcl-dev/xcl/pull/3419",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "fb594f1539b4bd4796d9801782af247bbfab0582",
+      "updated_at": "2026-11-29T15:46:51Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify typed buffer views for B8G8R8A8, B8G8R8X8, and A8 load correct channels with the BGRA/BGR1/000X swizzles, and that >77 image-only formats now fall back to R32_FLOAT. Confirm the GPU test runs or skips cleanly.",
+      "red_flags": [
+        "Formats >77 now fall back to R32_FLOAT, which changes behavior from the previous modulo-128 wrap and may affect existing content.",
+        "A8_UNORM stride change from 4 to 1 alters element offsets for any existing A8 buffer views.",
+        "GPU test depends on DXC and wave32 hardware and skips otherwise, so runtime coverage may be absent; the diff's final assertions are truncate"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

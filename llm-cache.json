@@ -1804,6 +1804,20 @@
       "test_tier": 2,
       "testing_hint": "Run the pc_resource_desc unit tests and confirm the updated console_types_and_descs_become_pc_ones expectation (flags 0x14). Check that WARP CreateCommittedResource rejects raw invalid descs and accepts all sanitized one"
     },
+    "3419:fb594f1539b4bd4796d9801782af247bbfab0582": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Formats >77 now fall back to R32_FLOAT, which changes behavior from the previous modulo-128 wrap and may affect existing content.",
+        "A8_UNORM stride change from 4 to 1 alters element offsets for any existing A8 buffer views.",
+        "GPU test depends on DXC and wave32 hardware and skips otherwise, so runtime coverage may be absent; the diff's final assertions are truncate"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify typed buffer views for B8G8R8A8, B8G8R8X8, and A8 load correct channels with the BGRA/BGR1/000X swizzles, and that >77 image-only formats now fall back to R32_FLOAT. Confirm the GPU test runs or skips cleanly."
+    },
     "3426:b243d81ceebef6e784e086e2981ad975d53725af": {
       "gpu_targets": [
         "nvidia",
