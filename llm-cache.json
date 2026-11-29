@@ -1656,6 +1656,20 @@
       "test_tier": 2,
       "testing_hint": "With XCL_PAIR_PAGES unset, confirm placement and retire paths match main. With XCL_PAIR_PAGES=1, check that an R9G9B9E5 view placed over a 1280x720 R32_UINT target reads non-zero, then run the D3D12.X smoke test."
     },
+    "3284:ecf7e4009a17fb1e87db0b7fcff632b0c2069902": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "has_ranked_preloads_queued scans the whole jobs map under the queue lock on every ahead_room check, which may cost time with up to 4,096 pen",
+        "Scheduling change in PSO build path; the new tests are unit-level and do not exercise a real startup or smoke run",
+        "Ranked preloads that never drain could indefinitely suppress unknown build-ahead; no timeout or fallback is included"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Run a startup with a populated ranked-preload cache and confirm known pipelines finish before unknown build-ahead resumes, and that demanded pipelines still build immediately. Check that build-ahead does not stall when t"
+    },
     "3287:2b75212ddce9892d2ff4e5f9bfecc89cdae0e93d": {
       "gpu_targets": [
         "nvidia",

@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T05:17:12Z",
+  "generated_at": "2026-11-29T05:26:16Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 400,
-    "needing_tests": 152,
+    "gate_passing_candidates": 401,
+    "needing_tests": 153,
     "ready_to_merge": 42,
-    "llm_cached": 152,
+    "llm_cached": 153,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -2334,6 +2334,39 @@
         "Diff is truncated mid-function in transitions_of; list_x.rs, real.rs, depth_uav.rs and mod.rs changes are not visible, so the full change ca",
         "state_of's read closure tests 0x8000_0000 as an access bit, the same value as SYNC_SPLIT; this looks like a constant conflation and may add ",
         "Referenced helpers (unknown_layout, Sharded, moved/last callbacks, depth_uav::kept) are not defined in the visible portion."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3284,
+      "title": "D3D12.X: prioritize ranked pipeline preloads",
+      "url": "https://github.com/xcl-dev/xcl/pull/3284",
+      "author": "bmjask",
+      "base": "main",
+      "head_sha": "ecf7e4009a17fb1e87db0b7fcff632b0c2069902",
+      "updated_at": "2026-11-29T05:17:09Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run a startup with a populated ranked-preload cache and confirm known pipelines finish before unknown build-ahead resumes, and that demanded pipelines still build immediately. Check that build-ahead does not stall when t",
+      "red_flags": [
+        "has_ranked_preloads_queued scans the whole jobs map under the queue lock on every ahead_room check, which may cost time with up to 4,096 pen",
+        "Scheduling change in PSO build path; the new tests are unit-level and do not exercise a real startup or smoke run",
+        "Ranked preloads that never drain could indefinitely suppress unknown build-ahead; no timeout or fallback is included"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
