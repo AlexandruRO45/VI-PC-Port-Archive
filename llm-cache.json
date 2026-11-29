@@ -1598,6 +1598,20 @@
       "test_tier": 1,
       "testing_hint": "Verify that sub-dword flat/global loads (ubyte, sbyte, ushort, sshort, short_d16, short_d16_hi) return shader .rodata bytes, including 4-byte boundary crossings, on both HLSL and Direct DXIL paths, while non-rodata addre"
     },
+    "3371:8a21a4be2f31f37bc37401f8e3cb17ec7fa438d6": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "has_hs in fallback path relies on HS pointer/length; verify stripped HS/DS state is consistent with the stream used for topology decision",
+        "WARP test depends on adapter availability and may skip silently in CI",
+        "Diff is truncated; full WARP test body and skip_test behavior not visible for review"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify PATCH topology is kept only when a hull shader is present and rewritten to TRIANGLE otherwise, and that RECT_LIST (19) and UNDEFINED (0) map to TRIANGLE across standin_graphics, graphics_pso fallback, and rewrite "
+    },
     "3376:3ba24ec54168192856c057471265779af59a66b3": {
       "gpu_targets": [
         "nvidia",
@@ -1748,6 +1762,20 @@
       "test_tier": 2,
       "testing_hint": "Run the new CPU test and the capability-guarded GPU test on a compute list. Confirm skipped ExecuteIndirect dispatches keep the list's root signature and PSO, and that a later dispatch still succeeds."
     },
+    "3403:4a9d63ee695a3cfc31bb7041672a2a68e431ec0d": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "WARP test returns early without asserting when DXGI, the WARP adapter, or device creation is unavailable, so it can pass vacuously",
+        "PR description is truncated mid-sentence in the test coverage list, so the full intended coverage is unclear",
+        "Clamping every nonzero nodeMask to 1 assumes single-adapter semantics for all callers; multi-node behavior is not addressed"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Confirm GetCustomHeapProperties with nodeMask 0x3 or u32::MAX and heap type 6 returns the same properties as single-node DEFAULT/UPLOAD, and that type 4 (CUSTOM) still returns Type UNKNOWN. Run the unit test and the WARP"
+    },
     "3408:8868613ffb76bfeb10c6b65f08983b35f3508751": {
       "gpu_targets": [
         "nvidia",
@@ -1775,6 +1803,20 @@
       ],
       "test_tier": 2,
       "testing_hint": "Run the pc_resource_desc unit tests and confirm the updated console_types_and_descs_become_pc_ones expectation (flags 0x14). Check that WARP CreateCommittedResource rejects raw invalid descs and accepts all sanitized one"
+    },
+    "3426:b243d81ceebef6e784e086e2981ad975d53725af": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Pending is now set for every uncovered cpu_backed && !gpu_written entry, not only unmapped ones, which may increase re-upload volume.",
+        "The 'Why' section of the description is truncated mid-sentence.",
+        "Unit test covers only the table bookkeeping; no runtime validation of uploads or aliased-texture contents is included."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that all coexisting committed same-range format aliases reactivate when their covering texture is released, and that uncovered CPU-backed textures re-upload on the next submit. Run the new unit test plus a D3D12.X"
     },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [

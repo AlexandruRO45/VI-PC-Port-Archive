@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T15:42:01Z",
+  "generated_at": "2026-11-29T15:43:25Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 363,
-    "needing_tests": 154,
+    "gate_passing_candidates": 367,
+    "needing_tests": 158,
     "ready_to_merge": 9,
-    "llm_cached": 154,
-    "llm_calls_this_run": 2
+    "llm_cached": 157,
+    "llm_calls_this_run": 3
   },
   "items": [
     {
@@ -720,6 +720,35 @@
         "Adds windows_sys ProcessStatus/Threading imports, but Cargo.toml is not in the changed-files list; the build may fail without a feature/depe",
         "NON_LOCAL query failures are silently mapped to None via .ok(), which can hide real driver errors in the memory report.",
         "Tiling and memory tests are measurement-only in the visible portion; confirm they assert anything rather than only printing numbers."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2694,
+      "title": "VFS: route MAXIMUM_ALLOWED opens through the overlay",
+      "url": "https://github.com/xcl-dev/xcl/pull/2694",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "c4d013199b705fcc6dcff070e2dd687834af0ada",
+      "updated_at": "2026-11-28T14:12:25Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the xcl VFS unit tests. Confirm a MAXIMUM_ALLOWED open of an existing game file resolves to the overlay path and that the original file bytes are unchanged afterward.",
+      "red_flags": [
+        "The new test reads the overlay copy without asserting it was created by open_decision; verify the copy is materialized on open, not assumed ",
+        "MAXIMUM_ALLOWED requests all rights, so read-only opens that request it will now trigger copy-on-write, which may add overlay churn and disk"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1581,6 +1610,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3426,
+      "title": "D3D12.X: restore coexisting committed aliases and re-queue uncovered CPU-backed textures in title_textures::Table::remove",
+      "url": "https://github.com/xcl-dev/xcl/pull/3426",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "b243d81ceebef6e784e086e2981ad975d53725af",
+      "updated_at": "2026-11-29T15:41:34Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that all coexisting committed same-range format aliases reactivate when their covering texture is released, and that uncovered CPU-backed textures re-upload on the next submit. Run the new unit test plus a D3D12.X",
+      "red_flags": [
+        "Pending is now set for every uncovered cpu_backed && !gpu_written entry, not only unmapped ones, which may increase re-upload volume.",
+        "The 'Why' section of the description is truncated mid-sentence.",
+        "Unit test covers only the table bookkeeping; no runtime validation of uploads or aliased-texture contents is included."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3414,
       "title": "D3D12.X: sanitize PC resource flag invariants in pc_resource_desc",
       "url": "https://github.com/xcl-dev/xcl/pull/3414",
@@ -1640,6 +1700,37 @@
         "GPU test returns early when draw_ready() is false or skip_test is hit, so it may not run on CI and pass silently",
         "Validation test uses wave64: true while GPU test uses wave64: false, so the two paths don't cover the same wave mode",
         "Diff is truncated, so the full lower_image.rs change cannot be fully reviewed from the provided text"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3403,
+      "title": "D3D12.X: clamp single-adapter nodeMask and console heap types in GetCustomHeapProperties",
+      "url": "https://github.com/xcl-dev/xcl/pull/3403",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "4a9d63ee695a3cfc31bb7041672a2a68e431ec0d",
+      "updated_at": "2026-11-29T15:31:06Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm GetCustomHeapProperties with nodeMask 0x3 or u32::MAX and heap type 6 returns the same properties as single-node DEFAULT/UPLOAD, and that type 4 (CUSTOM) still returns Type UNKNOWN. Run the unit test and the WARP",
+      "red_flags": [
+        "WARP test returns early without asserting when DXGI, the WARP adapter, or device creation is unavailable, so it can pass vacuously",
+        "PR description is truncated mid-sentence in the test coverage list, so the full intended coverage is unclear",
+        "Clamping every nonzero nodeMask to 1 assumes single-adapter semantics for all callers; multi-node behavior is not addressed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1978,6 +2069,37 @@
       "red_flags": [
         "Test diff is truncated, so the WARP child-process assertions could not be fully reviewed",
         "WARP tests return early via skip_test when no adapter exists, which can hide coverage gaps on CI machines"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3371,
+      "title": "D3D12.X: sanitize PATCH without HS and console topology types in graphics PSO fallbacks",
+      "url": "https://github.com/xcl-dev/xcl/pull/3371",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "8a21a4be2f31f37bc37401f8e3cb17ec7fa438d6",
+      "updated_at": "2026-11-29T15:31:01Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify PATCH topology is kept only when a hull shader is present and rewritten to TRIANGLE otherwise, and that RECT_LIST (19) and UNDEFINED (0) map to TRIANGLE across standin_graphics, graphics_pso fallback, and rewrite ",
+      "red_flags": [
+        "has_hs in fallback path relies on HS pointer/length; verify stripped HS/DS state is consistent with the stream used for topology decision",
+        "WARP test depends on adapter availability and may skip silently in CI",
+        "Diff is truncated; full WARP test body and skip_test behavior not visible for review"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
