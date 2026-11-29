@@ -271,6 +271,93 @@ int bind_queue_choice() {
     return 0;
 }
 
+int zero_page_reclaim_and_policy() {
+    // Policy: only AMD proprietary defaults to the shared zero page; env override wins in both directions.
+    EXPECT(leonida::sparse_unbind_needs_zero_page(VK_DRIVER_ID_AMD_PROPRIETARY));
+    EXPECT(!leonida::sparse_unbind_needs_zero_page(VK_DRIVER_ID_MESA_RADV));
+    EXPECT(!leonida::sparse_unbind_needs_zero_page(VK_DRIVER_ID_NVIDIA_PROPRIETARY));
+    EXPECT(!leonida::sparse_unbind_needs_zero_page(VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS));
+    EXPECT(!leonida::sparse_unbind_needs_zero_page(VK_DRIVER_ID_MOLTENVK));
+    EXPECT(leonida::sparse_unbind_needs_zero_page(VK_DRIVER_ID_MESA_RADV, "1"));
+    EXPECT(!leonida::sparse_unbind_needs_zero_page(VK_DRIVER_ID_AMD_PROPRIETARY, "0"));
+
+    // Shared 64 KiB zero page aliased across retired single-block (2 MiB), multi-block (6 MiB), and non-multiple tail
+    // (96 KiB = 64 KiB + 32 KiB) units.
+    constexpr VkDeviceSize kZeroPage = 64 * 1024;
+    constexpr VkDeviceSize kTailBytes = 96 * 1024;
+    constexpr VkDeviceSize kArenaSize = 4 * kBlock + kTailBytes;  // 8 MiB + 96 KiB tail
+    const auto zero_handle = reinterpret_cast<VkDeviceMemory>(std::uintptr_t(0xDEAD0001u));
+    std::map<std::uint64_t, std::vector<std::uint8_t>> allocated;
+    std::uint64_t next_id = 1;
+    std::vector<VkSparseMemoryBind> last_binds;
+    bool destroyed_zero = false;
+    bool fail_bind = false;
+
+    leonida::ArenaBackingHooks h;
+    h.make = [&](VkDeviceSize bytes, VkDeviceMemory& out, std::uint8_t*& host) {
+        const std::uint64_t id = next_id++;
+        auto& buf = allocated[id];
+        buf.assign(std::size_t(bytes), 0);
+        out = reinterpret_cast<VkDeviceMemory>(static_cast<std::uintptr_t>(id));
+        host = buf.data();
+        return true;
+    };
+    h.destroy = [&](VkDeviceMemory m) {
+        if (m == zero_handle) destroyed_zero = true;
+        allocated.erase(reinterpret_cast<std::uintptr_t>(m));
+    };
+    h.bind = [&](const VkSparseMemoryBind* b, std::uint32_t n) {
+        if (fail_bind) return false;
+        last_binds.assign(b, b + n);
+        return true;
+    };
+    h.zero_page = zero_handle;
+    h.zero_page_bytes = kZeroPage;
+
+    leonida::ArenaBacking backing;
+    EXPECT(backing.init_sparse(kArenaSize, kBlock, h));
+    // Acquire 1 block at 0, 3 blocks at kBlock (6 MiB), and partial tail (96 KiB) at 4 * kBlock.
+    EXPECT(backing.acquire(0, 4096));
+    EXPECT(backing.acquire(kBlock, 3 * kBlock));
+    EXPECT(backing.acquire(4 * kBlock, kTailBytes));
+    EXPECT(allocated.size() == 3);
+
+    // Release all three at ticket 5; failed bind keeps them pending and intact.
+    backing.release(0, 4096, 5);
+    backing.release(kBlock, 3 * kBlock, 5);
+    backing.release(4 * kBlock, kTailBytes, 5);
+    fail_bind = true;
+    EXPECT(backing.reclaim(5) == 0 && allocated.size() == 3 && backing.stats().bind_failures == 1);
+    fail_bind = false;
+
+    // Successful reclaim emits (32 + 96 + 2) = 130 binds aliasing zero_handle at memoryOffset 0, with the final bind
+    // clamped by std::min to the 32 KiB remainder.
+    last_binds.clear();
+    EXPECT(backing.reclaim(5) == kArenaSize);
+    EXPECT(allocated.empty() && !destroyed_zero);
+    EXPECT(last_binds.size() == (kBlock / kZeroPage) + (3 * kBlock / kZeroPage) + 2);
+    VkDeviceSize total_bytes = 0;
+    for (std::size_t i = 0; i < last_binds.size(); ++i) {
+        const auto& b = last_binds[i];
+        const VkDeviceSize want_size = (i + 1 == last_binds.size()) ? (kTailBytes - kZeroPage) : kZeroPage;
+        EXPECT(b.memory == zero_handle && b.memoryOffset == 0 && b.size == want_size && b.flags == 0);
+        total_bytes += b.size;
+    }
+    EXPECT(total_bytes == kArenaSize);
+    backing.clear();
+    EXPECT(!destroyed_zero);
+
+    // Misconfigured zero_page with zero_page_bytes == 0 falls back cleanly to VK_NULL_HANDLE.
+    h.zero_page_bytes = 0;
+    EXPECT(backing.init_sparse(2 * kBlock, kBlock, h));
+    EXPECT(backing.acquire(0, 4096));
+    backing.release(0, 4096, 1);
+    last_binds.clear();
+    EXPECT(backing.reclaim(1) == kBlock);
+    EXPECT(last_binds.size() == 1 && last_binds[0].memory == VK_NULL_HANDLE && last_binds[0].size == kBlock);
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -280,6 +367,7 @@ int main() {
     if (int r = bind_failure()) return r;
     if (int r = one_allocation()) return r;
     if (int r = bind_queue_choice()) return r;
+    if (int r = zero_page_reclaim_and_policy()) return r;
     std::fprintf(stderr, "arena_backing: ok\n");
     return 0;
 }

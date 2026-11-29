@@ -5957,7 +5957,9 @@ struct DeviceState {
     struct Arena {
         VkBuffer buffer = VK_NULL_HANDLE;
         bool indirect_arguments = false;
-        VkDeviceMemory memory = VK_NULL_HANDLE;  // without sparse binding only
+        VkDeviceMemory memory = VK_NULL_HANDLE;     // without sparse binding only
+        VkDeviceMemory zero_page = VK_NULL_HANDLE;  // sparse unbind zero page (AMD Windows proprietary workaround)
+        std::uint32_t sparse_memory_types = 0;      // arena.buffer memoryTypeBits when sparse
         leonida::ArenaBacking backing;
         bool memory_type_known = false;
         VkDeviceAddress address = 0;
@@ -5982,6 +5984,28 @@ struct DeviceState {
 
     std::uint32_t sparse_buffer_memory_types = 0;
     bool sparse_image_tiles = false;
+    bool sparse_unbind_zero_page = false;
+
+    VkDeviceMemory allocate_sparse_zero_page(VkDeviceSize bytes, std::uint32_t memory_type_bits,
+                                             leonida::memory_breakdown::Consumer consumer) const {
+        if (!bytes || !memory_type_bits || !context) return VK_NULL_HANDLE;
+        VkMemoryRequirements req{};
+        req.size = bytes;
+        req.alignment = bytes;
+        req.memoryTypeBits = memory_type_bits;
+        leonida::memory_breakdown::Owner owner(consumer);
+        VkDeviceMemory mem = allocate(req, leonida::kArenaRequiredMemory, leonida::kArenaPreferredMemory, nullptr,
+                                      /*device_address=*/true);
+        if (!mem) return VK_NULL_HANDLE;
+        void* mapped = nullptr;
+        if (context->vk.vkMapMemory(info.device, mem, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS) {
+            context->vk.vkFreeMemory(info.device, mem, nullptr);
+            return VK_NULL_HANDLE;
+        }
+        std::memset(mapped, 0, std::size_t(bytes));
+        context->vk.vkUnmapMemory(info.device, mem);
+        return mem;
+    }
 
     bool tiles_share_arena() const { return (sparse_buffer_memory_types & (1u << arena.memory_type)) != 0; }
 
@@ -6095,6 +6119,7 @@ struct DeviceState {
         std::mutex mutex;  // everything below but `feed`
         std::unique_ptr<leonida::TitleMirror> mirror;
         std::vector<VkBuffer> chunks;
+        VkDeviceMemory zero_page = VK_NULL_HANDLE;  // sparse unbind zero page (AMD Windows proprietary workaround)
         VkSemaphore timeline = VK_NULL_HANDLE;  // signalled by each bind batch
         std::uint64_t value = 0;
         std::uint64_t space_generation = ~std::uint64_t(0);
@@ -6396,6 +6421,22 @@ struct DeviceState {
                                      bool fresh, const std::array<std::uint64_t, 4>& changed_pieces) {
             return filter_heap_page_pieces(va, to, scratch, bytes, fresh, changed_pieces);
         };
+        if (sparse_unbind_zero_page) {
+            std::uint32_t zero_types = sparse_buffer_memory_types;
+            if (arena.sparse_memory_types) zero_types &= arena.sparse_memory_types;
+            page_mirror.zero_page = allocate_sparse_zero_page(leonida::TitleMirror::kPage, zero_types,
+                                                              leonida::memory_breakdown::Consumer::mirror);
+            if (page_mirror.zero_page) {
+                hooks.zero_page = page_mirror.zero_page;
+                std::fprintf(stderr,
+                             "[rt] d3d12: page mirror unbinds alias a 64 KiB zero page (cross-queue sparse unbind workaround)\n");
+            } else {
+                std::fprintf(stderr,
+                             "[rt] d3d12: page mirror: failed to allocate 64 KiB sparse unbind zero page "
+                             "(memoryTypeBits=0x%x); falling back to VK_NULL_HANDLE unbinds\n",
+                             zero_types);
+            }
+        }
         page_mirror.mirror = std::make_unique<leonida::TitleMirror>(std::move(hooks));
         page_mirror.tracking = std::make_unique<leonida::HotColdTracking>();
         leonida::geometry_writes::subscribe(page_mirror.released);
@@ -7406,6 +7447,8 @@ struct DeviceState {
         destroy_readback_locked();
         for (VkBuffer chunk : page_mirror.chunks) context->vk.vkDestroyBuffer(info.device, chunk, nullptr);
         page_mirror.chunks.clear();
+        if (page_mirror.zero_page) context->vk.vkFreeMemory(info.device, page_mirror.zero_page, nullptr);
+        page_mirror.zero_page = VK_NULL_HANDLE;
         if (page_mirror.timeline) context->vk.vkDestroySemaphore(info.device, page_mirror.timeline, nullptr);
         page_mirror.timeline = VK_NULL_HANDLE;
     }
@@ -22115,6 +22158,25 @@ public:
                     return (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != 0;
                 });
         }
+        {
+            VkDriverId driver_id = VkDriverId(0);
+            if (info.physical && info.get_instance_proc) {
+                const auto get_props = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
+                    info.get_instance_proc(info.instance, "vkGetPhysicalDeviceProperties"));
+                const auto get_props2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+                    info.get_instance_proc(info.instance, "vkGetPhysicalDeviceProperties2"));
+                VkPhysicalDeviceProperties base_props{};
+                if (get_props) get_props(info.physical, &base_props);
+                if (base_props.apiVersion >= VK_API_VERSION_1_2 && get_props2) {
+                    VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+                    VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver};
+                    get_props2(info.physical, &props);
+                    driver_id = driver.driverID;
+                }
+            }
+            state_.sparse_unbind_zero_page =
+                leonida::sparse_unbind_needs_zero_page(driver_id, std::getenv("LEONIDA_SPARSE_UNBIND_ZERO_PAGE"));
+        }
         if (info.buffer_device_address && state_.context->loaded() && !create_arena())
             std::fprintf(stderr, "[rt] d3d12: the GPU address arena could not be created\n");
         {  // LOCAL DIAGNOSTIC: mem probe (LEONIDA_MEM_PROBE=<seconds>)
@@ -22778,8 +22840,42 @@ public:
                          static_cast<unsigned long long>(size.bytes >> 20),
                          static_cast<unsigned long long>(size.requested >> 20), leonida::arena_cap_name(size.capped));
         if (sparse) {
+            arena.sparse_memory_types = requirements.memoryTypeBits;
             DeviceState* const st = &state_;
             leonida::ArenaBackingHooks hooks;
+            if (state_.sparse_unbind_zero_page) {
+                if (!state_.info.features.sparseResidencyAliased) {
+                    std::fprintf(stderr,
+                                 "[rt] d3d12: sparse arena: zero-page unbind workaround requested but "
+                                 "sparseResidencyAliased is unavailable; falling back to VK_NULL_HANDLE unbinds\n");
+                } else {
+                    const VkDeviceSize zero_bytes = std::max<VkDeviceSize>(64 * 1024, requirements.alignment);
+                    if (zero_bytes > leonida::kArenaBlockBytes || (leonida::kArenaBlockBytes % zero_bytes) != 0) {
+                        std::fprintf(stderr,
+                                     "[rt] d3d12: sparse arena: sparse alignment %llu does not divide %llu-byte "
+                                     "arena blocks; falling back to VK_NULL_HANDLE unbinds\n",
+                                     static_cast<unsigned long long>(requirements.alignment),
+                                     static_cast<unsigned long long>(leonida::kArenaBlockBytes));
+                    } else {
+                        arena.zero_page = state_.allocate_sparse_zero_page(zero_bytes, requirements.memoryTypeBits,
+                                                                           leonida::memory_breakdown::Consumer::arena);
+                        if (arena.zero_page) {
+                            hooks.zero_page = arena.zero_page;
+                            hooks.zero_page_bytes = zero_bytes;
+                            std::fprintf(stderr,
+                                         "[rt] d3d12: sparse arena unbinds alias a %llu KiB zero page (cross-queue "
+                                         "sparse unbind workaround)\n",
+                                         static_cast<unsigned long long>(zero_bytes >> 10));
+                        } else {
+                            std::fprintf(stderr,
+                                         "[rt] d3d12: sparse arena: failed to allocate %llu KiB sparse unbind zero "
+                                         "page (memoryTypeBits=0x%x); falling back to VK_NULL_HANDLE unbinds\n",
+                                         static_cast<unsigned long long>(zero_bytes >> 10),
+                                         requirements.memoryTypeBits);
+                        }
+                    }
+                }
+            }
             // A unit's memory: the arena's memory type (the first unit picks it, as the one allocation did), with a
             // device address, mapped once for its life.
             hooks.make = [st, requirements](VkDeviceSize bytes, VkDeviceMemory& memory, std::uint8_t*& host) {
@@ -22829,7 +22925,9 @@ public:
             };
             if (!arena.backing.init_sparse(info.size, leonida::kArenaBlockBytes, std::move(hooks))) {
                 vk.vkDestroyBuffer(state_.info.device, arena.buffer, nullptr);
+                if (arena.zero_page) vk.vkFreeMemory(state_.info.device, arena.zero_page, nullptr);
                 arena.buffer = VK_NULL_HANDLE;
+                arena.zero_page = VK_NULL_HANDLE;
                 return false;
             }
         } else {
@@ -22884,8 +22982,10 @@ public:
             arena.backing.clear();
             vk.vkDestroyBuffer(state_.info.device, arena.buffer, nullptr);
             if (arena.memory) vk.vkFreeMemory(state_.info.device, arena.memory, nullptr);
+            if (arena.zero_page) vk.vkFreeMemory(state_.info.device, arena.zero_page, nullptr);
             arena.buffer = VK_NULL_HANDLE;
             arena.memory = VK_NULL_HANDLE;
+            arena.zero_page = VK_NULL_HANDLE;
             return false;
         }
         std::memset(head_host, 0, std::size_t(null_bytes + kZeroPage));  // the null region and the zero page
@@ -23090,6 +23190,10 @@ public:
                 state_.arena.backing.clear();  // a sparse arena's blocks; the buffer that used them is gone
             }
             if (state_.arena.memory) vk.vkFreeMemory(state_.info.device, state_.arena.memory, nullptr);
+            if (state_.arena.zero_page) {
+                vk.vkFreeMemory(state_.info.device, state_.arena.zero_page, nullptr);
+                state_.arena.zero_page = VK_NULL_HANDLE;
+            }
         }
         state_.finish_heavy_cache();
         if (state_.pipeline_cache_handle) {

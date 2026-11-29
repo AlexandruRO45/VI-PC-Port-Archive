@@ -68,6 +68,20 @@ inline ArenaBindQueue pick_arena_bind_queue(const VkQueueFamilyProperties* famil
     return {};
 }
 
+// AMD's Windows proprietary Vulkan driver (measured on RX 9060 XT RDNA4, 32.0.23033.1002) does not propagate a
+// vkQueueBindSparse unbind (memory = VK_NULL_HANDLE) submitted on a separate bind queue to reads or copies on a work
+// queue even after vkQueueWaitIdle: old pages keep reading instead of 0. Binding real memory on the bind queue IS
+// visible cross-queue. On that driver we alias released/unmapped sparse ranges to a shared read-only zero-filled page
+// (requires VK_BUFFER_CREATE_SPARSE_ALIASED_BIT); other drivers keep VK_NULL_HANDLE so residencyNonResidentStrict
+// hardware continues to discard stray shader writes without risking corruption of a shared zero page.
+inline bool sparse_unbind_needs_zero_page(VkDriverId driver_id, const char* env_override = nullptr) {
+    if (env_override && *env_override) {
+        if (*env_override == '1') return true;
+        if (*env_override == '0') return false;
+    }
+    return driver_id == VK_DRIVER_ID_AMD_PROPRIETARY;
+}
+
 struct ArenaBackingHooks {
     // A unit's memory, mapped: false when there is none (the allocation is refused).
     std::function<bool(VkDeviceSize bytes, VkDeviceMemory& memory, std::uint8_t*& host)> make;
@@ -76,6 +90,11 @@ struct ArenaBackingHooks {
     // Binds (memory set) or unbinds (memory null) these ranges of the arena buffer, and returns once the binds have
     // completed. False when the bind failed.
     std::function<bool(const VkSparseMemoryBind* binds, std::uint32_t count)> bind;
+    // Optional shared read-only zero-filled page aliased across retired ranges instead of VK_NULL_HANDLE unbinds
+    // (when sparse_unbind_needs_zero_page() is true). Requires VK_BUFFER_CREATE_SPARSE_ALIASED_BIT on the arena
+    // buffer and zero_page_bytes > 0. Owned by the caller; never passed to destroy().
+    VkDeviceMemory zero_page = VK_NULL_HANDLE;
+    VkDeviceSize zero_page_bytes = 0;
 };
 
 class ArenaBacking {
@@ -122,6 +141,10 @@ public:
         slots_ = std::make_unique<std::atomic<Unit*>[]>(count_);
         for (std::size_t i = 0; i < count_; ++i) slots_[i].store(nullptr, std::memory_order_relaxed);
         hooks_ = std::move(hooks);
+        if (hooks_.zero_page == VK_NULL_HANDLE || !hooks_.zero_page_bytes) {
+            hooks_.zero_page = VK_NULL_HANDLE;
+            hooks_.zero_page_bytes = 0;
+        }
         sparse_ = true;
         return true;
     }
@@ -253,7 +276,14 @@ public:
                 continue;
             }
             retired.push_back(unit);
-            unbinds.push_back({unit->base, unit->bytes, VK_NULL_HANDLE, 0, 0});
+            if (hooks_.zero_page != VK_NULL_HANDLE) {
+                for (VkDeviceSize off = 0; off < unit->bytes; off += hooks_.zero_page_bytes) {
+                    const VkDeviceSize chunk = std::min(hooks_.zero_page_bytes, unit->bytes - off);
+                    unbinds.push_back({unit->base + off, chunk, hooks_.zero_page, 0, 0});
+                }
+            } else {
+                unbinds.push_back({unit->base, unit->bytes, VK_NULL_HANDLE, 0, 0});
+            }
             it = pending_.erase(it);
         }
         if (retired.empty()) return 0;

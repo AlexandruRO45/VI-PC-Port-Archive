@@ -32,12 +32,12 @@ constexpr VkDeviceSize kArena = 256 * kMiB;
 constexpr VkDeviceSize kHead = 64 * 1024;
 
 #define FUNCTIONS(X) \
-    X(vkEnumeratePhysicalDevices) X(vkGetPhysicalDeviceProperties) X(vkGetPhysicalDeviceFeatures2) \
-    X(vkGetPhysicalDeviceQueueFamilyProperties) X(vkGetPhysicalDeviceMemoryProperties) X(vkCreateDevice) \
-    X(vkDestroyInstance)
+    X(vkEnumeratePhysicalDevices) X(vkGetPhysicalDeviceProperties) X(vkGetPhysicalDeviceProperties2) \
+    X(vkGetPhysicalDeviceFeatures2) X(vkGetPhysicalDeviceQueueFamilyProperties) \
+    X(vkGetPhysicalDeviceMemoryProperties) X(vkCreateDevice) X(vkDestroyInstance)
 #define DEVICE_FUNCTIONS(X) \
     X(vkDestroyDevice) X(vkGetDeviceQueue) X(vkCreateBuffer) X(vkDestroyBuffer) X(vkGetBufferMemoryRequirements) \
-    X(vkAllocateMemory) X(vkFreeMemory) X(vkMapMemory) X(vkBindBufferMemory) X(vkQueueBindSparse) \
+    X(vkAllocateMemory) X(vkFreeMemory) X(vkMapMemory) X(vkUnmapMemory) X(vkBindBufferMemory) X(vkQueueBindSparse) \
     X(vkQueueWaitIdle) X(vkCreateCommandPool) X(vkDestroyCommandPool) X(vkAllocateCommandBuffers) \
     X(vkBeginCommandBuffer) X(vkEndCommandBuffer) X(vkCmdCopyBuffer) X(vkQueueSubmit) X(vkCreateSemaphore) \
     X(vkDestroySemaphore) X(vkSignalSemaphore) X(vkWaitSemaphores) X(vkGetSemaphoreCounterValue) \
@@ -107,10 +107,22 @@ int test() {
     }
     VkPhysicalDevice physical = devices[picked];
     VkPhysicalDeviceProperties properties = all_props[picked];
+    if (properties.apiVersion < VK_API_VERSION_1_2) {
+        std::puts("SKIP: device is below Vulkan 1.2 (needs timelineSemaphore and bufferDeviceAddress)");
+        return 77;
+    }
+    VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    if (vkGetPhysicalDeviceProperties2) {
+        VkPhysicalDeviceProperties2 props2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver};
+        vkGetPhysicalDeviceProperties2(physical, &props2);
+    }
+    const bool need_zero_page =
+        leonida::sparse_unbind_needs_zero_page(driver.driverID, std::getenv("LEONIDA_SPARSE_UNBIND_ZERO_PAGE"));
     VkPhysicalDeviceVulkan12Features v12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &v12};
     vkGetPhysicalDeviceFeatures2(physical, &features);
-    std::fprintf(stderr, "device: %s (driver 0x%x)\n", properties.deviceName, properties.driverVersion);
+    std::fprintf(stderr, "device: %s (driver 0x%x, driverID %d)\n", properties.deviceName, properties.driverVersion,
+                 int(driver.driverID));
     if (!features.features.sparseBinding || !features.features.sparseResidencyBuffer ||
         !properties.sparseProperties.residencyNonResidentStrict || !v12.timelineSemaphore ||
         !v12.bufferDeviceAddress || properties.limits.sparseAddressSpaceSize < kArena) {
@@ -151,6 +163,7 @@ int test() {
     VkPhysicalDeviceFeatures2 enable{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &enable12};
     enable.features.sparseBinding = VK_TRUE;
     enable.features.sparseResidencyBuffer = VK_TRUE;
+    enable.features.sparseResidencyAliased = features.features.sparseResidencyAliased;
     VkDeviceCreateInfo device_info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &enable};
     device_info.queueCreateInfoCount = bind_queue.family == work ? 1 : 2;
     device_info.pQueueCreateInfos = queues;
@@ -166,7 +179,8 @@ int test() {
 
     // The arena's buffer as the runtime makes it, sparse.
     VkBufferCreateInfo arena_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    arena_info.flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT;
+    arena_info.flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT |
+                       (features.features.sparseResidencyAliased ? VK_BUFFER_CREATE_SPARSE_ALIASED_BIT : 0);
     arena_info.size = kArena;
     arena_info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                        VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
@@ -193,37 +207,62 @@ int test() {
         return 77;
     }
 
-    std::uint64_t memory_objects = 0;
-    leonida::ArenaBackingHooks hooks;
-    hooks.make = [&](VkDeviceSize bytes, VkDeviceMemory& out, std::uint8_t*& host) {
+    // Shared read-only zero-filled page for cross-queue sparse unbinds on drivers that need it (AMD Windows RDNA4),
+    // and also exercised directly below when sparseResidencyAliased is supported.
+    VkDeviceMemory zero_page = VK_NULL_HANDLE;
+    const VkDeviceSize zero_page_bytes = std::max<VkDeviceSize>(64 * 1024, requirements.alignment);
+    if (features.features.sparseResidencyAliased && zero_page_bytes <= leonida::kArenaBlockBytes &&
+        (leonida::kArenaBlockBytes % zero_page_bytes) == 0) {
         VkMemoryAllocateFlagsInfo flags{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
         flags.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
-        VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &flags};
-        allocate.allocationSize = bytes;
-        allocate.memoryTypeIndex = type;
-        void* mapped = nullptr;
-        if (vkAllocateMemory(device, &allocate, nullptr, &out) != VK_SUCCESS) return false;
-        if (vkMapMemory(device, out, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS) {
-            vkFreeMemory(device, out, nullptr);
-            return false;
+        VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &flags};
+        alloc.allocationSize = zero_page_bytes;
+        alloc.memoryTypeIndex = type;
+        EXPECT(vkAllocateMemory(device, &alloc, nullptr, &zero_page) == VK_SUCCESS);
+        void* zero_host = nullptr;
+        EXPECT(vkMapMemory(device, zero_page, 0, VK_WHOLE_SIZE, 0, &zero_host) == VK_SUCCESS);
+        std::memset(zero_host, 0, std::size_t(zero_page_bytes));
+        vkUnmapMemory(device, zero_page);
+    }
+
+    std::uint64_t memory_objects = 0;
+    const auto make_hooks = [&](bool use_zero_page) {
+        leonida::ArenaBackingHooks h;
+        h.make = [&](VkDeviceSize bytes, VkDeviceMemory& out, std::uint8_t*& host) {
+            VkMemoryAllocateFlagsInfo flags{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
+            flags.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+            VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &flags};
+            allocate.allocationSize = bytes;
+            allocate.memoryTypeIndex = type;
+            void* mapped = nullptr;
+            if (vkAllocateMemory(device, &allocate, nullptr, &out) != VK_SUCCESS) return false;
+            if (vkMapMemory(device, out, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS) {
+                vkFreeMemory(device, out, nullptr);
+                return false;
+            }
+            host = static_cast<std::uint8_t*>(mapped);
+            ++memory_objects;
+            return true;
+        };
+        h.destroy = [&](VkDeviceMemory m) {
+            vkFreeMemory(device, m, nullptr);
+            --memory_objects;
+        };
+        h.bind = [&](const VkSparseMemoryBind* b, std::uint32_t n) {
+            const VkSparseBufferMemoryBindInfo buffer{arena, n, b};
+            VkBindSparseInfo info{VK_STRUCTURE_TYPE_BIND_SPARSE_INFO};
+            info.bufferBindCount = 1;
+            info.pBufferBinds = &buffer;
+            return vkQueueBindSparse(binds, 1, &info, VK_NULL_HANDLE) == VK_SUCCESS && vkQueueWaitIdle(binds) == VK_SUCCESS;
+        };
+        if (use_zero_page && zero_page != VK_NULL_HANDLE) {
+            h.zero_page = zero_page;
+            h.zero_page_bytes = zero_page_bytes;
         }
-        host = static_cast<std::uint8_t*>(mapped);
-        ++memory_objects;
-        return true;
-    };
-    hooks.destroy = [&](VkDeviceMemory m) {
-        vkFreeMemory(device, m, nullptr);
-        --memory_objects;
-    };
-    hooks.bind = [&](const VkSparseMemoryBind* b, std::uint32_t n) {
-        const VkSparseBufferMemoryBindInfo buffer{arena, n, b};
-        VkBindSparseInfo info{VK_STRUCTURE_TYPE_BIND_SPARSE_INFO};
-        info.bufferBindCount = 1;
-        info.pBufferBinds = &buffer;
-        return vkQueueBindSparse(binds, 1, &info, VK_NULL_HANDLE) == VK_SUCCESS && vkQueueWaitIdle(binds) == VK_SUCCESS;
+        return h;
     };
     leonida::ArenaBacking backing;
-    EXPECT(backing.init_sparse(kArena, leonida::kArenaBlockBytes, std::move(hooks)));
+    EXPECT(backing.init_sparse(kArena, leonida::kArenaBlockBytes, make_hooks(need_zero_page)));
     leonida::ArenaBlocks blocks;
     blocks.reset(kHead, kArena);
     EXPECT(backing.acquire(0, kHead, true));
@@ -379,6 +418,40 @@ int test() {
     EXPECT(vkWaitSemaphores(device, &wait, 5'000'000'000ull) == VK_SUCCESS);
     EXPECT(got[1024] == 0 && got[2047] == 0);
 
+    // Also exercise the shared zero-page reclaim path on devices that normally use VK_NULL_HANDLE, so VVL validates
+    // zero-page aliasing on every GPU with sparseResidencyAliased.
+    if (!need_zero_page && zero_page != VK_NULL_HANDLE) {
+        vkDeviceWaitIdle(device);
+        backing.clear();
+        EXPECT(memory_objects == 0);
+        EXPECT(backing.init_sparse(kArena, leonida::kArenaBlockBytes, make_hooks(true)));
+        const VkDeviceSize zp_off = 4 * leonida::kArenaBlockBytes;
+        EXPECT(backing.acquire(zp_off, leonida::kArenaBlockBytes));
+        auto* zp_words = reinterpret_cast<std::uint32_t*>(backing.host(zp_off, 4096));
+        EXPECT(zp_words != nullptr);
+        for (std::size_t i = 0; i < 1024; ++i) zp_words[i] = 0xCAFE0000u | std::uint32_t(i);
+        const auto copy_zp = [&](std::uint64_t signal) {
+            vkResetCommandBuffer(commands, 0);
+            VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+            vkBeginCommandBuffer(commands, &begin);
+            const VkBufferCopy copy{zp_off, 0, 4096};
+            vkCmdCopyBuffer(commands, arena, readback, 1, &copy);
+            if (vkEndCommandBuffer(commands) != VK_SUCCESS) return false;
+            if (!submit(0, signal)) return false;
+            wait.pValues = &signal;
+            return vkWaitSemaphores(device, &wait, 5'000'000'000ull) == VK_SUCCESS;
+        };
+        std::memset(got, 0, 4096);
+        EXPECT(copy_zp(3));
+        EXPECT(got[0] == 0xCAFE0000u && got[1023] == 0xCAFE03FFu);
+        backing.release(zp_off, leonida::kArenaBlockBytes, 3);
+        EXPECT(backing.reclaim(completed()) == leonida::kArenaBlockBytes);
+        EXPECT(memory_objects == 0);
+        std::memset(got, 0xff, 4096);
+        EXPECT(copy_zp(4));
+        EXPECT(got[0] == 0 && got[1023] == 0);
+    }
+
     vkDeviceWaitIdle(device);
     backing.clear();
     vkDestroySemaphore(device, gate, nullptr);
@@ -387,6 +460,7 @@ int test() {
     vkDestroyBuffer(device, readback, nullptr);
     vkFreeMemory(device, readback_memory, nullptr);
     vkDestroyBuffer(device, arena, nullptr);
+    if (zero_page != VK_NULL_HANDLE) vkFreeMemory(device, zero_page, nullptr);
     return 0;
 }
 

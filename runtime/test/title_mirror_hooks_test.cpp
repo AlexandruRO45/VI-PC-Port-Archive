@@ -1876,6 +1876,49 @@ int fused_copy_and_sum_hook_and_fallback() {
     return 0;
 }
 
+int zero_page_unbinds() {
+    Fixture f;
+    const VkDeviceMemory zero_handle = fake<VkDeviceMemory>(0xFEEDC0DEu);
+    bool freed_zero = false;
+    auto h = f.hooks();
+    h.zero_page = zero_handle;
+    h.free_unit = [&](VkDeviceMemory m) {
+        if (m == zero_handle) freed_zero = true;
+    };
+    {
+        TitleMirror mirror(std::move(h));
+        EXPECT(mirror.cover(kBase, kBase + 8 * kPage));
+        VkBuffer chunk = VK_NULL_HANDLE;
+        VkDeviceSize in_chunk = 0;
+        EXPECT(mirror.chunk_at(kBase, chunk, in_chunk));
+        const VkBuffer alias_buf = fake<VkBuffer>(0x9000);
+        mirror.alias(kBase, kBase + 4 * kPage, alias_buf, 0x20000);
+
+        std::vector<std::uint8_t> frame0(kPage, 0x11), frame1(kPage, 0x22);
+        mirror.map(kBase, frame0.data(), nullptr, 1);
+        mirror.map(kBase + kPage, frame1.data(), nullptr, 1);
+        EXPECT(mirror.flush(1));
+        EXPECT(f.bound[chunk][0].first != VK_NULL_HANDLE && f.bound[chunk][0].first != zero_handle);
+        EXPECT(f.bound[alias_buf][0x20000].first != VK_NULL_HANDLE && f.bound[alias_buf][0x20000].first != zero_handle);
+
+        // Unmap page 0: both chunk and alias bind zero_handle at offset 0 (never VK_NULL_HANDLE).
+        mirror.map(kBase, nullptr, nullptr, 2);
+        EXPECT(mirror.flush(2));
+        EXPECT(f.bound[chunk][0].first == zero_handle && f.bound[chunk][0].second == 0);
+        EXPECT(f.bound[alias_buf][0x20000].first == zero_handle && f.bound[alias_buf][0x20000].second == 0);
+
+        // Unalias remaining page 1: alias binds zero_handle at offset 0 while chunk keeps frame1's home.
+        mirror.unalias(kBase, 3);
+        EXPECT(mirror.flush(3));
+        EXPECT(f.bound[alias_buf][0x20000 + kPage].first == zero_handle &&
+               f.bound[alias_buf][0x20000 + kPage].second == 0);
+        EXPECT(f.bound[chunk][kPage].first != zero_handle && f.bound[chunk][kPage].first != VK_NULL_HANDLE);
+    }
+    EXPECT(!freed_zero);
+    std::printf("zero_page_unbinds: map(nullptr) and unalias() bind shared zero page and never free it ok\n");
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -1902,6 +1945,7 @@ int main() {
     if (multi_chunk_direct_table_boundaries()) return 1;
     if (upload_breakdown_and_unit_sums_slab()) return 1;
     if (fused_copy_and_sum_hook_and_fallback()) return 1;
+    if (zero_page_unbinds()) return 1;
     std::printf("title_mirror_hooks_test: ok\n");
     return 0;
 }

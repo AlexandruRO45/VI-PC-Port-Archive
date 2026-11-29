@@ -83,6 +83,11 @@ struct TitleMirrorHooks {
     std::function<bool(std::uint64_t va, std::uint8_t* to, const std::uint8_t* scratch, std::size_t bytes, bool fresh,
                        const std::array<std::uint64_t, 4>& changed_pieces)>
         filter_pieces;
+    // Optional shared 64 KiB read-only zero-filled page aliased onto unmapped/unaliased ranges instead of
+    // VK_NULL_HANDLE (for drivers where sparse_unbind_needs_zero_page() is true). Must be compatible with both chunk
+    // buffers and any alias buffer (e.g. the sparse arena), with VK_BUFFER_CREATE_SPARSE_ALIASED_BIT enabled. Owned by
+    // the caller; never passed to free_unit().
+    VkDeviceMemory zero_page = VK_NULL_HANDLE;
 };
 
 class TitleMirror {
@@ -361,16 +366,16 @@ public:
             release_home(old_frame, ticket);
         }
         if (!frame) {
-            note_bind(va, VK_NULL_HANDLE, 0);
-            note_alias_bind(va, VK_NULL_HANDLE, 0);
+            note_bind(va, hooks_.zero_page, 0);
+            note_alias_bind(va, hooks_.zero_page, 0);
             ++counters_.unbinds;
             return;
         }
         bool created = false;
         Home* home = home_of(frame, std::move(keep), created);
         if (!home) {
-            note_bind(va, VK_NULL_HANDLE, 0);
-            note_alias_bind(va, VK_NULL_HANDLE, 0);
+            note_bind(va, hooks_.zero_page, 0);
+            note_alias_bind(va, hooks_.zero_page, 0);
             return;
         }
         ++home->refs;
@@ -389,7 +394,7 @@ public:
                     note_alias_bind(va, units_[home->copy_unit].memory, VkDeviceSize(home->copy_slot) * kPage);
                 } else {
                     ++counters_.upload_failures;
-                    note_alias_bind(va, VK_NULL_HANDLE, 0);  // no room: the alias reads zero there
+                    note_alias_bind(va, hooks_.zero_page, 0);  // no room: the alias reads zero there
                 }
                 fill(*home, frame, true);
             } else if (defer_fill) {
@@ -403,7 +408,7 @@ public:
         } else if (is_aliased) {
             if (!home->copy) make_copy(*home, frame, va);
             if (home->copy) note_alias_bind(va, units_[home->copy_unit].memory, VkDeviceSize(home->copy_slot) * kPage);
-            else note_alias_bind(va, VK_NULL_HANDLE, 0);  // no room: the alias reads zero there
+            else note_alias_bind(va, hooks_.zero_page, 0);  // no room: the alias reads zero there
         }
         ++counters_.binds;
     }
@@ -440,7 +445,7 @@ public:
         const Alias alias = it->second;
         for_each_mapped_in(lo, alias.hi, [&](std::uint64_t va, const PageSlot& s) {
             alias_pending_[alias.buffer][alias.offset + (va - lo)] =
-                {alias.offset + (va - lo), kPage, VK_NULL_HANDLE, 0, 0};
+                {alias.offset + (va - lo), kPage, hooks_.zero_page, 0, 0};
             has_pending_binds_.store(true, std::memory_order_release);
             if (s.home && s.home->copy && s.home->filter_va == va) drop_copy(*s.home, ticket);
         });

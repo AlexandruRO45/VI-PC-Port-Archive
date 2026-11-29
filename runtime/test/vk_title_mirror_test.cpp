@@ -35,12 +35,12 @@
 namespace {
 
 #define FUNCTIONS(X) \
-    X(vkEnumeratePhysicalDevices) X(vkGetPhysicalDeviceProperties) X(vkGetPhysicalDeviceFeatures2) \
-    X(vkGetPhysicalDeviceQueueFamilyProperties) X(vkGetPhysicalDeviceMemoryProperties) X(vkCreateDevice) \
-    X(vkDestroyInstance)
+    X(vkEnumeratePhysicalDevices) X(vkGetPhysicalDeviceProperties) X(vkGetPhysicalDeviceProperties2) \
+    X(vkGetPhysicalDeviceFeatures2) X(vkGetPhysicalDeviceQueueFamilyProperties) \
+    X(vkGetPhysicalDeviceMemoryProperties) X(vkCreateDevice) X(vkDestroyInstance)
 #define DEVICE_FUNCTIONS(X) \
     X(vkDestroyDevice) X(vkGetDeviceQueue) X(vkCreateBuffer) X(vkDestroyBuffer) X(vkGetBufferMemoryRequirements) \
-    X(vkAllocateMemory) X(vkFreeMemory) X(vkMapMemory) X(vkBindBufferMemory) X(vkQueueBindSparse) \
+    X(vkAllocateMemory) X(vkFreeMemory) X(vkMapMemory) X(vkUnmapMemory) X(vkBindBufferMemory) X(vkQueueBindSparse) \
     X(vkQueueSubmit) X(vkCreateSemaphore) X(vkDestroySemaphore) X(vkWaitSemaphores) X(vkDeviceWaitIdle) \
     X(vkGetBufferDeviceAddress) X(vkCreateCommandPool) X(vkDestroyCommandPool) X(vkAllocateCommandBuffers) \
     X(vkBeginCommandBuffer) X(vkEndCommandBuffer) X(vkCmdBindPipeline) X(vkCmdPushConstants) X(vkCmdDispatch) \
@@ -87,9 +87,15 @@ int test() {
     VkInstance instance = VK_NULL_HANDLE;
     auto create_instance = reinterpret_cast<PFN_vkCreateInstance>(get_instance(nullptr, "vkCreateInstance"));
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-    app.apiVersion = VK_API_VERSION_1_2;
+    app.apiVersion = VK_API_VERSION_1_3;
     VkInstanceCreateInfo instance_info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     instance_info.pApplicationInfo = &app;
+    const char* validation_layer = "VK_LAYER_KHRONOS_validation";
+    const char* validation = std::getenv("LEONIDA_VK_VALIDATION");
+    if (validation && *validation == '1') {
+        instance_info.enabledLayerCount = 1;
+        instance_info.ppEnabledLayerNames = &validation_layer;
+    }
     if (!create_instance || create_instance(&instance_info, nullptr, &instance) != VK_SUCCESS)
         return std::puts("SKIP: no Vulkan instance"), 77;
 #define LOAD(name) name = reinterpret_cast<PFN_##name>(get_instance(instance, #name));
@@ -123,10 +129,19 @@ int test() {
     }
     VkPhysicalDevice physical = devices[picked];
     VkPhysicalDeviceProperties properties = all_props[picked];
+    if (properties.apiVersion < VK_API_VERSION_1_3)
+        return std::puts("SKIP: device is below Vulkan 1.3 (test shader targets vulkan1.3)"), 77;
+    VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    if (vkGetPhysicalDeviceProperties2) {
+        VkPhysicalDeviceProperties2 props2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver};
+        vkGetPhysicalDeviceProperties2(physical, &props2);
+    }
+    const bool need_zero_page =
+        leonida::sparse_unbind_needs_zero_page(driver.driverID, std::getenv("LEONIDA_SPARSE_UNBIND_ZERO_PAGE"));
     VkPhysicalDeviceVulkan12Features v12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &v12};
     vkGetPhysicalDeviceFeatures2(physical, &features);
-    std::fprintf(stderr, "device: %s\n", properties.deviceName);
+    std::fprintf(stderr, "device: %s (driverID %d)\n", properties.deviceName, int(driver.driverID));
     if (!features.features.sparseBinding || !features.features.sparseResidencyBuffer ||
         !features.features.sparseResidencyAliased || !properties.sparseProperties.residencyNonResidentStrict ||
         !v12.timelineSemaphore || !v12.bufferDeviceAddress || !v12.bufferDeviceAddressCaptureReplay ||
@@ -262,6 +277,29 @@ int test() {
         info.pSignalSemaphores = &timeline;
         return vkQueueBindSparse(binds, 1, &info, VK_NULL_HANDLE) == VK_SUCCESS;
     };
+    if (need_zero_page) {
+        EXPECT(sparse_requirements.alignment > 0 && sparse_requirements.alignment <= kPage &&
+               (kPage % sparse_requirements.alignment) == 0);
+        const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        std::uint32_t type = UINT32_MAX;
+        for (std::uint32_t t = 0; t < memory.memoryTypeCount && type == UINT32_MAX; ++t)
+            if ((sparse_requirements.memoryTypeBits >> t & 1) && (memory.memoryTypes[t].propertyFlags & want) == want)
+                type = t;
+        EXPECT(type != UINT32_MAX);
+        VkMemoryAllocateFlagsInfo flags{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
+        flags.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+        VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &flags};
+        alloc.allocationSize = kPage;
+        alloc.memoryTypeIndex = type;
+        VkDeviceMemory zero_page = VK_NULL_HANDLE;
+        EXPECT(vkAllocateMemory(device, &alloc, nullptr, &zero_page) == VK_SUCCESS);
+        run.undo.push_back([device, zero_page] { vkFreeMemory(device, zero_page, nullptr); });
+        void* zero_host = nullptr;
+        EXPECT(vkMapMemory(device, zero_page, 0, VK_WHOLE_SIZE, 0, &zero_host) == VK_SUCCESS);
+        std::memset(zero_host, 0, std::size_t(kPage));
+        vkUnmapMemory(device, zero_page);
+        hooks.zero_page = zero_page;
+    }
     mirror = std::make_unique<leonida::TitleMirror>(std::move(hooks));
     run.undo.push_back([&mirror, &chunks, device] {
         vkDeviceWaitIdle(device);

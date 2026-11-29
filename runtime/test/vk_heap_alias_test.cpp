@@ -36,12 +36,12 @@ constexpr VkDeviceSize kHeap = 8 * kMiB;    // where shaders read the heap in th
 constexpr std::uint32_t kPages = 4;
 
 #define FUNCTIONS(X) \
-    X(vkEnumeratePhysicalDevices) X(vkGetPhysicalDeviceProperties) X(vkGetPhysicalDeviceFeatures2) \
-    X(vkGetPhysicalDeviceQueueFamilyProperties) X(vkGetPhysicalDeviceMemoryProperties) X(vkCreateDevice) \
-    X(vkDestroyInstance)
+    X(vkEnumeratePhysicalDevices) X(vkGetPhysicalDeviceProperties) X(vkGetPhysicalDeviceProperties2) \
+    X(vkGetPhysicalDeviceFeatures2) X(vkGetPhysicalDeviceQueueFamilyProperties) \
+    X(vkGetPhysicalDeviceMemoryProperties) X(vkCreateDevice) X(vkDestroyInstance)
 #define DEVICE_FUNCTIONS(X) \
     X(vkDestroyDevice) X(vkGetDeviceQueue) X(vkCreateBuffer) X(vkDestroyBuffer) X(vkGetBufferMemoryRequirements) \
-    X(vkAllocateMemory) X(vkFreeMemory) X(vkMapMemory) X(vkBindBufferMemory) X(vkQueueBindSparse) \
+    X(vkAllocateMemory) X(vkFreeMemory) X(vkMapMemory) X(vkUnmapMemory) X(vkBindBufferMemory) X(vkQueueBindSparse) \
     X(vkQueueWaitIdle) X(vkCreateCommandPool) X(vkDestroyCommandPool) X(vkAllocateCommandBuffers) \
     X(vkBeginCommandBuffer) X(vkEndCommandBuffer) X(vkCmdCopyBuffer) X(vkCmdFillBuffer) X(vkCmdPipelineBarrier) \
     X(vkQueueSubmit) X(vkDeviceWaitIdle) X(vkResetCommandBuffer)
@@ -110,9 +110,17 @@ int test() {
     }
     VkPhysicalDevice physical = devices[picked];
     VkPhysicalDeviceProperties properties = all_props[picked];
+    VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    if (properties.apiVersion >= VK_API_VERSION_1_2 && vkGetPhysicalDeviceProperties2) {
+        VkPhysicalDeviceProperties2 props2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver};
+        vkGetPhysicalDeviceProperties2(physical, &props2);
+    }
+    const bool need_zero_page =
+        leonida::sparse_unbind_needs_zero_page(driver.driverID, std::getenv("LEONIDA_SPARSE_UNBIND_ZERO_PAGE"));
     VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     vkGetPhysicalDeviceFeatures2(physical, &features);
-    std::fprintf(stderr, "device: %s (driver 0x%x)\n", properties.deviceName, properties.driverVersion);
+    std::fprintf(stderr, "device: %s (driver 0x%x, driverID %d)\n", properties.deviceName, properties.driverVersion,
+                 int(driver.driverID));
     if (!features.features.sparseBinding || !features.features.sparseResidencyBuffer ||
         !features.features.sparseResidencyAliased || !properties.sparseProperties.residencyNonResidentStrict ||
         properties.limits.sparseAddressSpaceSize < 2 * kBuffer) {
@@ -201,12 +209,37 @@ int test() {
     EXPECT(vkMapMemory(device, home, 0, VK_WHOLE_SIZE, 0, &home_host) == VK_SUCCESS);
     auto* words = static_cast<std::uint32_t*>(home_host);
 
+    // One shared read-only zero-filled page, aliased across unbound pages on drivers where cross-queue
+    // VK_NULL_HANDLE unbinds are not seen by the work queue (AMD Windows RDNA4).
+    VkMemoryAllocateInfo zero_info{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    zero_info.allocationSize = page;
+    zero_info.memoryTypeIndex = home_info.memoryTypeIndex;
+    VkDeviceMemory zero_page = VK_NULL_HANDLE;
+    EXPECT(vkAllocateMemory(device, &zero_info, nullptr, &zero_page) == VK_SUCCESS);
+    void* zero_host = nullptr;
+    EXPECT(vkMapMemory(device, zero_page, 0, VK_WHOLE_SIZE, 0, &zero_host) == VK_SUCCESS);
+    std::memset(zero_host, 0, std::size_t(page));
+    vkUnmapMemory(device, zero_page);
+
     const auto bind = [&](VkBuffer buffer, VkDeviceSize at, VkDeviceMemory memory_or_null) {
         VkSparseMemoryBind b{};
         b.resourceOffset = at;
         b.size = page * kPages;
         b.memory = memory_or_null;
         const VkSparseBufferMemoryBindInfo buffer_bind{buffer, 1, &b};
+        VkBindSparseInfo info{VK_STRUCTURE_TYPE_BIND_SPARSE_INFO};
+        info.bufferBindCount = 1;
+        info.pBufferBinds = &buffer_bind;
+        return vkQueueBindSparse(binds, 1, &info, VK_NULL_HANDLE) == VK_SUCCESS && vkQueueWaitIdle(binds) == VK_SUCCESS;
+    };
+    const auto bind_zero = [&](VkBuffer buffer, VkDeviceSize at) {
+        VkSparseMemoryBind page_binds[kPages]{};
+        for (std::uint32_t p = 0; p < kPages; ++p) {
+            page_binds[p].resourceOffset = at + VkDeviceSize(p) * page;
+            page_binds[p].size = page;
+            page_binds[p].memory = zero_page;
+        }
+        const VkSparseBufferMemoryBindInfo buffer_bind{buffer, kPages, page_binds};
         VkBindSparseInfo info{VK_STRUCTURE_TYPE_BIND_SPARSE_INFO};
         info.bufferBindCount = 1;
         info.pBufferBinds = &buffer_bind;
@@ -296,22 +329,44 @@ int test() {
         EXPECT(got[64 + i] == 0x01fedcbau && words[3 * per_page + i] == 0x01fedcbau);
     }
 
-    // The page leaves the mirror (the title unmapped that view): the arena's view still shows the home, the mirror's
-    // reads zero.
-    EXPECT(bind(mirror, kTitle, VK_NULL_HANDLE));
+    // The page leaves the mirror (the title unmapped that view): aliasing a shared zero page across all kPages
+    // pages on the separate bind queue is visible cross-queue on every driver (including AMD Windows RDNA4),
+    // leaving the arena's view intact while the mirror reads zero across multiple aliased pages.
+    EXPECT(bind_zero(mirror, kTitle));
     std::memset(got, 0xff, std::size_t(3 * page));
     EXPECT(run_commands([&] {
         const VkBufferCopy from_arena{kHeap, 0, page};
         vkCmdCopyBuffer(commands, arena, readback, 1, &from_arena);
-        const VkBufferCopy from_mirror{kTitle, page, page};
-        vkCmdCopyBuffer(commands, mirror, readback, 1, &from_mirror);
+        const VkBufferCopy from_mirror[2] = {{kTitle, page, page}, {kTitle + page, 2 * page, page}};
+        vkCmdCopyBuffer(commands, mirror, readback, 2, from_mirror);
     }));
     for (std::size_t i = 0; i < per_page; ++i) {
         EXPECT(got[i] == words[i]);
         EXPECT(got[per_page + i] == 0);
+        EXPECT(got[2 * per_page + i] == 0);
     }
 
-    EXPECT(bind(arena, kHeap, VK_NULL_HANDLE));
+    // On drivers without the AMD Windows cross-queue VK_NULL_HANDLE unbind bug, also verify VK_NULL_HANDLE unbind
+    // (which the runtime keeps on those drivers so residencyNonResidentStrict discards stray writes).
+    if (!need_zero_page) {
+        EXPECT(bind(mirror, kTitle, home));
+        EXPECT(bind(mirror, kTitle, VK_NULL_HANDLE));
+        std::memset(got, 0xff, std::size_t(3 * page));
+        EXPECT(run_commands([&] {
+            const VkBufferCopy from_arena{kHeap, 0, page};
+            vkCmdCopyBuffer(commands, arena, readback, 1, &from_arena);
+            const VkBufferCopy from_mirror{kTitle, page, page};
+            vkCmdCopyBuffer(commands, mirror, readback, 1, &from_mirror);
+        }));
+        for (std::size_t i = 0; i < per_page; ++i) {
+            EXPECT(got[i] == words[i]);
+            EXPECT(got[per_page + i] == 0);
+        }
+    } else {
+        std::fprintf(stderr, "vk_heap_alias_test: using shared zero-page unbind (driverID %d)\n", int(driver.driverID));
+    }
+
+    EXPECT(need_zero_page ? bind_zero(arena, kHeap) : bind(arena, kHeap, VK_NULL_HANDLE));
     vkDeviceWaitIdle(device);
     vkDestroyCommandPool(device, pool, nullptr);
     vkDestroyBuffer(device, readback, nullptr);
@@ -319,6 +374,7 @@ int test() {
     vkDestroyBuffer(device, arena, nullptr);
     vkDestroyBuffer(device, mirror, nullptr);
     vkFreeMemory(device, home, nullptr);
+    vkFreeMemory(device, zero_page, nullptr);
     std::printf("vk_heap_alias_test: ok (one home in a mirror chunk and in the arena, %llu KiB pages)\n",
                 static_cast<unsigned long long>(page >> 10));
     return 0;
