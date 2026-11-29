@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T00:12:01Z",
+  "generated_at": "2026-11-29T00:12:37Z",
   "counts": {
     "total_open_scanned": 399,
     "gate_passing_candidates": 77,
@@ -151,7 +151,7 @@
       "author": "ChalanaGimhanaX",
       "base": "main",
       "head_sha": "ba93ea4418e3b8440fc563ad3b270e4f328cd166",
-      "updated_at": "2026-11-29T00:11:38Z",
+      "updated_at": "2026-11-29T00:11:49Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -311,7 +311,7 @@
       "author": "Decodere",
       "base": "main",
       "head_sha": "2e6e6ab8d6d8e453947020d777ca335630d85940",
-      "updated_at": "2026-11-29T00:11:35Z",
+      "updated_at": "2026-11-29T00:11:47Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -345,7 +345,7 @@
       "author": "emirduran707",
       "base": "main",
       "head_sha": "00e3c4a56a4dace9892180267e832cb57d62f505",
-      "updated_at": "2026-11-29T00:11:37Z",
+      "updated_at": "2026-11-29T00:11:49Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
