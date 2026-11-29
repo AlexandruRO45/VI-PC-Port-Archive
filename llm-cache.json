@@ -53,6 +53,17 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests, including decoded_voice_reports_no_bytes_required_to_the_title. Confirm an XMA voice's pass-start reports 0 bytes and an Opus voice still reports the PCM16 count."
     },
+    "1154:cc8fbcd64d5aaa3efe11dd937a623082801e7c95": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Termination callback Box is only reclaimed when run_terminated executes; if the completion port is never dispatched or the queue is dropped,",
+        "dispatch now locks q.state inside the wait loop condition; lock ordering against submit (items -> state) should be confirmed to avoid deadlo",
+        "Infinite-timeout pump test can hang the suite if the termination entry never reaches the completion port"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Verify that with wait=false on a manual completion port the termination callback runs only from XTaskQueueDispatch on the dispatching thread, and that wait=true still runs it before Terminate returns. Check that INFINITE"
+    },
     "1170:dbf5dd9d83624f846accccb6f57a0b34f3eacc3c": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -62,6 +73,17 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the xcl vfs unit tests and the pls_quota test. Confirm `G:\\..\\data\\hello.txt` and `S:\\..\\` resolve inside their mount roots, and that `T:\\..\\..\\escape.bin` stays under the title's temp folder."
+    },
+    "1192:e41e10546fcaa10beeb84f906b442884d24d83b4": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Removes public constant E_GS_CONTAINER_NOT_FOUND; confirm no other workspace crate references it.",
+        "I/O error to E_FAIL change also affects XGameSaveEnumerateContainerInfo and ...ByName, beyond the GetContainerInfo fix in the title.",
+        "Test for provider root uses a struct literal with a fake magic value and the current executable path, which couples the test to internal lay"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Verify GetContainerInfo returns S_OK without calling the callback for a never-used or never-submitted name, and E_GS_INVALID_CONTAINER_NAME for empty or 257+ char names. Confirm E_FAIL when the provider root or a contain"
     },
     "1217:8933d646234246d1e64aff9291f9d2fa712dfd03": {
       "gpu_targets": [],
@@ -184,6 +206,16 @@
       "test_tier": 2,
       "testing_hint": "Run the new null_alloc_info_and_footprints_guard_null_and_overflow test and confirm null descs with n>=2 do not fault and a 1 GiB buffer reports RowPitch 1<<30 rather than 0. Check the D3D12.X smoke run for regressions."
     },
+    "1681:c53eed33ef1625568c739ca854e4eb34db8d1775": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "XTaskQueueIsEmpty now locks the timer heap on every call; if the timer thread holds that lock while invoking callbacks, a callback calling I",
+        "The lock-order claim (timer, then items, then state) depends on no other path taking the timer lock while holding items or state; this is as"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Confirm XTaskQueueIsEmpty returns false on the work port while a delayed callback is pending and true on the completion port, and true again after termination cancels it. Check that a repeated IsEmpty call during a timer"
+    },
     "1682:c8a426675198493f21015fcd06567ff61a7847d6": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -224,6 +256,20 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the new unit test an_unregistered_association_callback_does_not_run and confirm the queued callback is skipped after unregister. Also check that a registration made afterward still fires once."
+    },
+    "1841:89724e5d42699db4b7c6d1d4d8f8a3abd0aee07b": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "fma_rto is added to PRELUDE, so every program's cached DXIL is invalidated and f16 shader output changes broadly",
+        "Diff and test body are truncated, so the full test reference and the packed-op paths could not be fully reviewed",
+        "fma_rto relies on precise f32 TwoSum and bit-level odd rounding; zero, infinity and sign edge cases need checking on real hardware"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify v_add_f16(0x3C01, 0x1000) gives 0x3C02, fma(0x3C01, 0x0FFE, 0x3C01) gives 0x3C01, and v_ldexp_f16 into denormals gives 0x208. Run gpu_f16_arithmetic_rounds_to_nearest_even, then check f16-heavy shaders for regress"
     },
     "1872:a477b388b4fe6733267ec8cc2758f13cb5d5d98f": {
       "gpu_targets": [
@@ -378,6 +424,19 @@
       "test_tier": 1,
       "testing_hint": "Run the gpu::rdna2 tests, including the three new rmw_* tests, plus the partition and mesh_wave suites. Confirm the RMW ops keep LANE_ID and mask taint, and that V_WRITELANE_B32 and plain MOV/MOVK ops do not gain VDST or"
     },
+    "2136:f1e281b2e13cd9fc4efe5ba87410049b38e25f7a": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "vgpr_writes now indexes w[0] unguarded; panics if the operand list is empty",
+        "PR summary is truncated mid-item 3, so the MIMG TFE/LWE rationale is incomplete",
+        "Fifth-VGPR and NULL-dst semantics are only checked against unit-test expectations, not hardware-verified RDNA2 behavior"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the upper_lanes unit tests, especially the new NULL-dst EXEC preservation, B32 SAVEEXEC special-source, and MIMG TFE/LWE fifth-VGPR cases. Confirm vgpr_writes doesn't panic on an empty operand list."
+    },
     "2147:a614d310d5fdfe14df504f63d0a9ab7e04008913": {
       "gpu_targets": [
         "nvidia"
@@ -493,6 +552,34 @@
       "test_tier": 2,
       "testing_hint": "Verify that a draw with one page of a mirrored vertex buffer made unreadable still syncs the other pages, keeps the old mirror contents for that page, and reads indices from the mirror. Check XCL_ACTIVITY readable timing"
     },
+    "2443:82d0e7add48ae6312799b09bd35ffaa73319aece": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test duration depends on the OnceLock timeout from XCL_GPU_WAIT_TIMEOUT_MS; a large override makes it wait up to timeout+15 s.",
+        "Relies on process-wide state (SYNC_GRAPH, present::QUEUES, fence_x test hooks) that other tests can touch, so parallel runs may interfere.",
+        "The 300 ms hold check and the 'at least one' submission comment are timing-sensitive and may be flaky on loaded machines."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run unsubmitted_write64_producer_wait_is_released_by_the_watchdog alone. Confirm the fence stays at 0 while the wait is armed, the release occurs no earlier than the timeout (about 5 s), and later submitted work complete"
+    },
+    "2447:bd58663616a18dd2dca7fb1850f0ab41d528a180": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-test (ends at 'uns'), so the new test module may not compile as submitted",
+        "Test depends on the host d3d12.dll deserializer and loosely accepts error-blob text, so results may vary across Windows/Agility runtimes",
+        "Caller's *err is now zeroed before forwarding, a behavior change for the 1.0 serializer that previously passed err through unmodified"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that both serializers strip console-only flag bits (e.g. 0x3000000) while preserving PC flags, leave the caller's descriptor unchanged, and handle NULL and non-NULL error pointers. Confirm the truncated test modul"
+    },
     "2451:2e6e6ab8d6d8e453947020d777ca335630d85940": {
       "gpu_targets": [
         "nvidia",
@@ -507,6 +594,16 @@
       "test_tier": 3,
       "testing_hint": "Verify that graphics shaders emit the expected SFI0 and shader flag bits (64UAVs, ShadingRate, InnerCoverage, mesh derivatives) only when the feature is live, and that dxil validation still passes. Check a >8-UAV VS/PS/M"
     },
+    "2471:d70462c72f191b491a093bec0514698fec6bf8af": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "On an early failure with a reused OutDir, xcl.log, report.json and manifest.json from the previous run remain alongside the new stream files",
+        "Stream files are written before the log path is validated, so a failed run can leave a mix of new and stale artifacts in the same directory."
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run test-smoke-artifacts.tests.ps1 and confirm stdout.txt and stderr.txt are written, replaced on reuse, and kept when the launcher fails before printing a Log: line."
+    },
     "247:227a60a977b9ab43b1bb77875ec547a5403d3972": {
       "gpu_targets": [
         "nvidia",
@@ -520,6 +617,20 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the recompiler unit tests and suite, focusing on image_sample_b/d/cd/c_o offset tests with a two-mip texture and point mip filter. Check that the texel read matches the mip actually sampled in PS and non-PS paths."
+    },
+    "2501:de915b5adb519c9aa342107fb05fbe56540541ff": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff of the GPU triangle-edge test is truncated mid-statement, so its full assertions cannot be reviewed.",
+        "Disassembly checks rely on string matching of LLVM IR text (select/firstbitlow pairing), which is brittle across DXC versions.",
+        "The GPU test is silently skipped when no GPU, DXC, or wave32/wave64 support is present, so rendering coverage may not run."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify the new wave32 and wave64 PS unit tests pass, and that the triangle-edge GPU test shows helper lanes excluded from v_readfirstlane and s_wqm lane-mask SCC checks while destination bits are preserved."
     },
     "2504:ea1258f89361c94d42f64901e28d582420147c4e": {
       "gpu_targets": [
@@ -562,6 +673,33 @@
       "test_tier": 2,
       "testing_hint": "Verify mirrored buffers render identically with and without the change, including a title that frees or protects pages under a mirror. With XCL_ACTIVITY set, check that the write and copy counters move as expected."
     },
+    "2565:97376ee13636653cf6d1853dd330fe0290285cab": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The GPU parity check silently returns early when wave32 is unsupported, so CI without wave32 covers only the DXIL validation and disassembly",
+        "The measured-impact section of the description is truncated mid-sentence, so the claimed 573-program sweep results cannot be verified from t"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run valu_carry_ops_avoid_i64_and_match_gpu, then the recompiler suite. On a wave32 device, confirm the 32 boundary cases match for all three opcodes, including the carry/borrow-out masks."
+    },
+    "2568:4094ff9cb9c3eea2af33f2556dae05a28987bb05": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated; the new int_minmax_tests body and its assertions cannot be fully reviewed",
+        "simplify_op now returns early for every dx.op.call, skipping any other Call simplifications that previously ran",
+        "Range analysis changes emitted code for all shaders using i32 min/max, so regressions would appear broadly in rendering"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify DXIL min/max folding preserves shader output on clamp-heavy RDNA2 shaders (med3 and pack-saturate paths) across signed and unsigned cases, and that the emitted DXIL validates without changed rendering."
+    },
     "2634:e897ce3032fa482c0f7bd903db0f17cf71e957dd": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -600,6 +738,30 @@
       ],
       "test_tier": 0,
       "testing_hint": "Confirm the coverage gate decodes XCL output as UTF-8 under a non-UTF-8 locale, and that the new regression fails on the old text=True path and passes with encoding=\"utf-8\"."
+    },
+    "2651:382a161b3eb112d2676825913bd451e9744232a7": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Get-Item on $log and $report assumes the source files exist at that point; confirm the failure path when they are missing",
+        "Test fixture renames mock.log to xcl.log, which changes the baseline other assertions rely on"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run smoke.ps1 with -OutDir set to the log directory (including '.' and a case-variant path) and confirm xcl.log and report.json are unchanged while manifest.json and the smoke block are still produced."
+    },
+    "2652:88d7b0a19a276f81491e8430acb5d7dd501ebb1e": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "wanted() and the avail closure run while holding the gate mutex, so a slow or re-entrant callback could stall or deadlock admission",
+        "Test named wait_for_memory_drains_concurrent_waiters_within_cap exercises MemoryGate::wait_with, not wait_for_memory, so the name is mislead",
+        "Timeout changed from as_secs() >= 60 to Duration comparison; behavior is equivalent but the diff does not state it"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the memory_gate_tests unit tests and confirm concurrent DXC compile admission never exceeds commit headroom or WANTED_AT_ONCE. Also check that a timed-out waiter still gets a slot under low commit."
     },
     "2653:fe5fe6c75a279dad918e3005c04e72a862eb92f7": {
       "gpu_targets": [],
@@ -660,6 +822,16 @@
       "test_tier": 0,
       "testing_hint": "Run scripts/test_gen_tiling.py and confirm octal 010 and 0X10 in a swizzle table generate 0x8 and 0x10, and that X0 ^ 010 yields 0x9. Regeneration should succeed without ValueError."
     },
+    "2662:649d3856e7985f8afb5db9af64d40d1dec5e6d6d": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated, so the table-entry-crosses-raw-end test body cannot be fully verified",
+        "Exports in a section's zero-filled virtual tail now fail hard instead of resolving, which changes behavior for some valid images"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run scripts/test_pe_exports.py and confirm the inspector exits non-zero with the RVA in stderr for export data outside SizeOfRawData, while the two-section synthetic image still prints all names and ordinals."
+    },
     "2665:d3d959a18c97d88fa9446fb49102daf79544059e": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -699,6 +871,18 @@
       ],
       "test_tier": 0,
       "testing_hint": "Run the new relative-path regression script from the repo root and confirm smoke.ps1 with `-Xcl .\\xcl.cmd` after Push-Location launches the fixture launcher and reports the expected frame and PresentX counts."
+    },
+    "2674:72e160e05d343783f97836f627b154aa3e03b12f": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test hardcodes an exact Rust output substring, so it will break on unrelated formatting changes to the generator",
+        "Only the instruction flag parsing is trimmed; other XML text fields read by the generator are not covered by the test"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run scripts/test_rdna2_instruction_flags.py and confirm the padded and compact flag inputs produce identical generated Rust output with flags: 11 for S_TEST_BRANCH."
     },
     "2675:f2644f0a7ca3c2341e76a3ef34cfd17143d930e6": {
       "gpu_targets": [],
@@ -755,6 +939,18 @@
       "test_tier": 0,
       "testing_hint": "Run the new fixture test and confirm that absolute, relative (.\\Game With Spaces), and '.' game paths yield the same title hash and that the stand-in launcher receives the resolved path."
     },
+    "2685:9915c8b37119f85c370fc25dd02f331b5a743c09": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Table matching allows only one level of brace nesting, so deeper or differently shaped initializers could fail to match or match the wrong s",
+        "Comment stripping runs over the whole source with a regex; quoted-literal handling is only checked by the new tests for the cases they cover"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run scripts/test_tiling_table_spacing.py and confirm the regenerated tiling_tables.rs is byte-identical across indented, inline, and comment-containing table endings. Check that the first mode's table doesn't absorb the "
+    },
     "2686:568d085d0aa08f83e961addf9e57e84ebe859a9b": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -786,6 +982,31 @@
       "test_tier": 2,
       "testing_hint": "Run a short XCL_RUN_SECONDS title run and confirm the process exits at the 15 s watchdog when a thread holds the process heap, and that normal end-of-run exit is unchanged. Run the new eh unit test on Windows."
     },
+    "2713:6d29dc265b2a2cd5508b31b0da53c4ecb8e9566b": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-test, so the GPU test body and its ManuallyDrop/COM teardown cannot be fully reviewed",
+        "readback_possible uses u64::MAX and 0 as sentinels for failed GetCopyableFootprints, which is implicit and fragile",
+        "Non-composited path now dumps the swap chain buffer instead of src, so dump size and format may differ from earlier output"
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_FRAME_DUMP set and no composited present, confirm frame_<n>.bmp shows the window's swap chain contents, and that readback refuses buffer and MSAA resources without error."
+    },
+    "2722:315e3f85e2eb51a490643560fca3e91c52d3c6be": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "stub_report now takes r8/r9, which likely requires thunk code changes despite the claim of no thunk-bytes changes",
+        "Global ARGS mutex is taken on every stub call, adding contention on a hot path",
+        "Test-only pause hook lives in production stubs.rs and the ordinal-race logic is complex; the serde test is truncated in the diff"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Confirm report.json lists first_args/last_args for called stubs with correct first/last R8/R9 values, and that the fields are omitted when no args were recorded. Run the stubs_args_tests module."
+    },
     "2769:a68bf237e5d02a72df1f1311b40897c1aa432c57": {
       "gpu_targets": [
         "nvidia",
@@ -800,6 +1021,20 @@
       "test_tier": 1,
       "testing_hint": "Run the four new loop-budget regression tests and the XCL_PER_LANE=1 recompiler suite. Confirm that loops within budget still complete and that exhausted lanes exit from the loop header without changing output."
     },
+    "2791:442775d9b55a25341799a622b3bfb36ca9fe8b6c": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Adds windows_sys ProcessStatus/Threading imports, but Cargo.toml is not in the changed-files list; the build may fail without a feature/depe",
+        "NON_LOCAL query failures are silently mapped to None via .ok(), which can hide real driver errors in the memory report.",
+        "Tiling and memory tests are measurement-only in the visible portion; confirm they assert anything rather than only printing numbers."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run with XCL_ADAPTER set to each vendor's adapter and confirm the adapter, tier, and DXGI budget output is reported, and that WARP or no-GPU hosts skip cleanly. Check the tiling and memory snapshots are plausible."
+    },
     "2856:a9e51cc4a56de0a61d1e9def7f2b4373e5b8991f": {
       "gpu_targets": [
         "nvidia",
@@ -813,6 +1048,20 @@
       ],
       "test_tier": 3,
       "testing_hint": "On a device reporting OutputMergerLogicOp, confirm slot-0 logic ops survive only when all bound RTs are UINT, and BlendEnable stays cleared. Check that SINT, float, or mixed sets drop the logic op, with a single warning "
+    },
+    "2873:cd1f42261ab6676a140be82e8a2d9c3b8387ff79": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated, so the copy call path, scratch reuse, and error handling cannot be fully reviewed",
+        "When no scratch is available the function returns false and the invalid copy is issued unchanged, which is the undefined-behaviour case the ",
+        "Destination-side copy ranges and buffer_bytes clamping in the Source path have many index edge cases that need targeted tests"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify buffer-to-texture and texture-to-buffer copies with unaligned placed offsets and row pitches yield identical texels, with and without OPTIONS13 support. Check that the scratch fallback warning does not fire during"
     },
     "2925:9f92e8c8fb60f4d859d3891fe2fb75b862d154ec": {
       "gpu_targets": [
