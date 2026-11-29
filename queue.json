@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T11:17:03Z",
+  "generated_at": "2026-11-29T11:21:54Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 405,
-    "needing_tests": 153,
+    "gate_passing_candidates": 406,
+    "needing_tests": 154,
     "ready_to_merge": 58,
-    "llm_cached": 153,
-    "llm_calls_this_run": 0
+    "llm_cached": 154,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1807,6 +1807,36 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3376,
+      "title": "D3D12.X: sanitize display target desc/clear/state and committed console heap flags",
+      "url": "https://github.com/xcl-dev/xcl/pull/3376",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "3ba24ec54168192856c057471265779af59a66b3",
+      "updated_at": "2026-11-29T11:14:14Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify display-target and committed-resource creation on the PC path: console formats 116 and B8G8R8X8_UNORM+UAV, optimized clear values, console heap types and flags. Run the committed_display_target_sanitize_tests and ",
+      "red_flags": [
+        "Test diff is truncated, so the WARP child-process assertions could not be fully reviewed",
+        "WARP tests return early via skip_test when no adapter exists, which can hide coverage gaps on CI machines"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
