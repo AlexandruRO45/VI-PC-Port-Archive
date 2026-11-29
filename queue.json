@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T01:08:38Z",
+  "generated_at": "2026-11-29T01:09:57Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 383,
-    "needing_tests": 134,
-    "ready_to_merge": 38,
-    "llm_cached": 133,
-    "llm_calls_this_run": 1
+    "gate_passing_candidates": 382,
+    "needing_tests": 131,
+    "ready_to_merge": 39,
+    "llm_cached": 131,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1676,40 +1676,6 @@
         "Test module diff is cut off mid-expression, so the corpus comparison body is not fully reviewable",
         "Disassembly text is embedded in translated HLSL comments, so output changes invalidate DXIL cache entries",
         "Corpus test depends on external tests/data/llvm-amdgpu files and a heuristic word filter that skips W64 lines"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 672,
-      "title": "Recompiler: v_ldexp_f16 keeps \u00b10 and \u00b1inf for any exponent (#658)",
-      "url": "https://github.com/xcl-dev/xcl/pull/672",
-      "author": "joeypercia",
-      "base": "main",
-      "head_sha": "32bcaef6fca398125b5abcacaeb3aadcc8418e08",
-      "updated_at": "2026-11-29T00:47:32Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run gpu_ldexp_f16_zero_inf_and_large_exponents in both wave32 and wave64. Confirm \u00b10 and \u00b1inf with large |n| return their input value, not NaN, and that the RDNA2 result matches the reporter's run.",
-      "red_flags": [
-        "emit.rs drops the explicit (float) cast on the exponent; confirm ldexp_f's signature accepts the integer type that si() returns.",
-        "The RDNA2/RDNA4 result for #1227 comes from a separate reporter run; it is not verified by this PR's tests.",
-        "The NaN-acceptance check in the test is loose: any quiet or signaling NaN encoding passes for NaN expectations."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3610,38 +3576,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2066,
-      "title": "Recompiler: a V# with ADD_TID_ENABLE indexes buffers by lane",
-      "url": "https://github.com/xcl-dev/xcl/pull/2066",
-      "author": "upipibi",
-      "base": "main",
-      "head_sha": "b81d47c33ef0529b6707496ce44de3b43a1d1850",
-      "updated_at": "2026-11-25T14:33:17Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run gpu_buffer_add_tid_indexes_by_lane and the existing buffer tests. Confirm that V# word 3 bit 23 clear still yields index 0, and that the store, sub-dword and atomic paths compile with lane_id/lane defined.",
-      "red_flags": [
-        "Emitted HLSL-side text uses lane_id and {d3} identifiers; confirm they are in scope at all five sites, including the atomic paths.",
-        "Behavior change is keyed to one gfx1036 measurement cited by external issue links; no in-repo verification of the RDNA2 rule beyond the sing",
-        "Changes DXIL lowering for every MUBUF buffer access, so shader codegen regressions are possible even though the test only covers loads."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1841,
       "title": "Recompiler: round f16 add / sub / fma / ldexp results to nearest even",
       "url": "https://github.com/xcl-dev/xcl/pull/1841",
@@ -3808,34 +3742,6 @@
         "Return value of GetModuleHandleExW is not checked; if it fails, the title's reference is silently not taken.",
         "system_module now calls LoadLibraryW on every path-based call, changing behavior for all callers of system_module, not just the title's Load",
         "Tests copy a system DLL into a temp directory and depend on Wine special-casing, making results environment-sensitive."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1217,
-      "title": "PE loader: LoadLibrary waits for a game DLL another thread is loading",
-      "url": "https://github.com/xcl-dev/xcl/pull/1217",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "8933d646234246d1e64aff9291f9d2fa712dfd03",
-      "updated_at": "2026-11-26T04:05:27Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "From a second thread, LoadLibrary of a game DLL still mid-load should block until its DllMain finishes, then return its base, or NULL if DllMain returns FALSE. Confirm a re-entrant load on the loading thread returns imme",
-      "red_flags": [
-        "Test asserts non-return with a fixed 300ms timeout, which can be flaky on loaded CI machines",
-        "Re-entrant return on the loading thread is claimed in the summary but no test covers it",
-        "Failure path (DllMain returns FALSE, NULL to the waiter) is not exercised by the added test"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4039,6 +3945,16 @@
     }
   ],
   "ready_to_merge": [
+    {
+      "number": 672,
+      "title": "Recompiler: v_ldexp_f16 keeps \u00b10 and \u00b1inf for any exponent (#658)",
+      "url": "https://github.com/xcl-dev/xcl/pull/672",
+      "head_sha": "32bcaef6fca398125b5abcacaeb3aadcc8418e08",
+      "checked_by": [
+        "Kalmarv",
+        "throny"
+      ]
+    },
     {
       "number": 1082,
       "title": "Shaders: console containers are walked without decoding instructions",
