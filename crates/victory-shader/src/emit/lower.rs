@@ -60,6 +60,9 @@ pub(crate) struct Lowered {
     /// Heap handles written.
     #[cfg(test)]
     pub heap_handles: u32,
+    /// Instructions written to the DXIL function body.
+    #[cfg(test)]
+    pub instructions: usize,
     /// Whether the program uses wave operations.
     #[cfg(test)]
     pub wave_ops: bool,
@@ -1404,6 +1407,8 @@ impl<'a> Lower<'a> {
             nonuniform_handles: self.s.nonuniform_handles,
             #[cfg(test)]
             heap_handles: self.s.m.written_calls("dx.op.createHandleFromHeap") as u32,
+            #[cfg(test)]
+            instructions: self.s.m.written_instructions(),
             #[cfg(test)]
             wave_ops: self.s.flags & flags::WAVE_OPS != 0,
             #[cfg(test)]
@@ -5200,11 +5205,12 @@ impl<'a> Lower<'a> {
     fn d16_channels(&mut self, format: u8, channels: Vec<V>) -> Result<Vec<V>, Why> {
         let (_, numeric) = buffer_format(format).ok_or("a buffer format")?;
         let c = self.cur;
+        let integer = matches!(numeric, Numeric::Uint | Numeric::Sint);
         let mut halves = Vec::new();
         for x in channels {
-            halves.push(if matches!(numeric, Numeric::Uint | Numeric::Sint) {
-                let m = self.s.m.i32(0xFFFF);
-                self.s.m.bin(c, Bin::And, x, m)
+            halves.push(if integer {
+                // Masked below where nothing else covers the high bits.
+                x
             } else {
                 let (f, i32t) = (self.as_float(x), self.s.t.i32);
                 self.s
@@ -5214,16 +5220,31 @@ impl<'a> Lower<'a> {
         let mut out = Vec::new();
         for pair in halves.chunks(2) {
             out.push(match *pair {
-                [lo, hi] => {
-                    let k16 = self.s.m.i32(16);
-                    let hi = self.s.m.bin(c, Bin::Shl, hi, k16);
-                    self.s.m.bin(c, Bin::Or, lo, hi)
+                [lo, hi] => self.pack_halves(lo, hi),
+                [lo] if integer => {
+                    let m = self.s.m.i32(0xFFFF);
+                    self.s.m.bin(c, Bin::And, lo, m)
                 }
                 [lo] => lo,
                 _ => unreachable!("chunks of one or two"),
             });
         }
         Ok(out)
+    }
+
+    /// The low 16 bits of `lo` and of `hi`, packed into one dword (`hi` in
+    /// the high half) by one Bfi, so neither needs masking first.
+    fn pack_halves(&mut self, lo: V, hi: V) -> V {
+        let (c, i32t) = (self.cur, self.s.t.i32);
+        let k16 = self.s.m.i32(16);
+        self.s.op(
+            c,
+            "quaternary.i32",
+            Attr::ReadNone,
+            i32t,
+            53,
+            &[k16, k16, hi, lo],
+        )
     }
 
     /// The byte offset a buffer descriptor built around a root descriptor adds
@@ -9848,30 +9869,32 @@ impl<'a> Lower<'a> {
             // for the slot would not rely on it.
             let integer = typed_h.and_then(|h| self.integer_view(h));
             let c = self.cur;
-            let k16 = self.s.m.i32(16);
             let i32t = self.s.t.i32;
             for k in 0..count.div_ceil(2) {
-                let mut x = None;
-                for ch in (2 * k..(2 * k + 2).min(count)).rev() {
+                let mut halves = Vec::new();
+                for ch in 2 * k..(2 * k + 2).min(count) {
                     let f = self.s.m.extract(c, r, ch);
                     let mut h = self
                         .s
                         .op(c, "legacyF32ToF16", Attr::ReadNone, i32t, 130, &[f]);
                     if let Some((int, _)) = integer {
-                        let bits = self.as_int(f);
-                        let low = self.s.m.i32(0xFFFF);
-                        let low = self.s.m.bin(c, Bin::And, bits, low);
-                        h = self.s.m.select(c, int, low, h);
-                    }
-                    x = Some(match x {
-                        Some(hi) => {
-                            let hi = self.s.m.bin(c, Bin::Shl, hi, k16);
-                            self.s.m.bin(c, Bin::Or, h, hi)
+                        // An integer's high bits are masked only for an odd
+                        // last channel: a pair's Bfi drops them.
+                        let mut bits = self.as_int(f);
+                        if ch + 1 == count && ch % 2 == 0 {
+                            let low = self.s.m.i32(0xFFFF);
+                            bits = self.s.m.bin(c, Bin::And, bits, low);
                         }
-                        None => h,
-                    });
+                        h = self.s.m.select(c, int, bits, h);
+                    }
+                    halves.push(h);
                 }
-                self.write(inst, Reg::V(reg + k as u8), x.expect("a channel"), guard);
+                let x = match *halves {
+                    [lo, hi] => self.pack_halves(lo, hi),
+                    [lo] => lo,
+                    _ => unreachable!("one or two channels"),
+                };
+                self.write(inst, Reg::V(reg + k as u8), x, guard);
             }
             return Ok(());
         }
@@ -11089,6 +11112,19 @@ mod tests {
 
     fn lowers_valu(body: &[u32]) -> Result<(), crate::ShaderError> {
         lower_valu(body).map(|_| ())
+    }
+
+    #[test]
+    fn d16_format_loads_pack_their_halves_with_one_bfi() {
+        // tbuffer_load_format_d16_xy v0, off, s[8:11], 0 in `format`.
+        let count = |format: u32| {
+            let words = [0xE801_0000 | format << 19, 0x8022_0000];
+            lower_valu(&words).unwrap().instructions
+        };
+        // Were 29 (a shift and an Or for the Bfi) for f16, and 23 (masks on
+        // both channels, a shift and an Or) for 16-bit integers.
+        assert_eq!(count(29), 28, "16_16_FLOAT");
+        assert_eq!(count(27), 20, "16_16_UINT");
     }
 
     #[test]
