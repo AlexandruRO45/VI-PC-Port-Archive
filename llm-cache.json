@@ -409,19 +409,6 @@
       "test_tier": 1,
       "testing_hint": "Run the upper_lanes unit tests, especially the new NULL-dst EXEC preservation, B32 SAVEEXEC special-source, and MIMG TFE/LWE fifth-VGPR cases. Confirm vgpr_writes doesn't panic on an empty operand list."
     },
-    "2148:a7f059b9972bda022a825b6bf3e079b143082b50": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "read() is restructured into an iterative chain walk with new undef and write-back behavior on 0-pred and cyclic 1-pred blocks; this changes ",
-        "PR description and test module appear truncated mid-sentence, so the full 0-pred fix rationale and final test assertions could not be verifi"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the recomp SSA unit tests, including the new trivial-phi, 0-predecessor, and deep-chain cases, then check that lowered DXIL for affected shaders has no leftover trivial phis and matches prior output."
-    },
     "2151:aa825c088e65db380f67a112e0474e56ea841b6a": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",

@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T16:58:18Z",
+  "generated_at": "2026-11-29T17:06:00Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 373,
-    "needing_tests": 165,
-    "ready_to_merge": 9,
-    "llm_cached": 165,
-    "llm_calls_this_run": 2
+    "needing_tests": 164,
+    "ready_to_merge": 10,
+    "llm_cached": 164,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -876,38 +876,6 @@
         "Second test depends on an xcl::pe API (Pe::parse, Layout, dir, DIR_TLS, DIR_EXCEPTION) that is not shown in the diff; verify it exists",
         "Raw-offset parsing duplicates the logic of the Pe-based test; the two tests could diverge",
         "Requires a fresh xcl build; the TLS and exception directory assertions fail if the linker config changes"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2148,
-      "title": "Recompiler: fix trivial phi collapse, 0-pred phis, and chains in recomp::ssa",
-      "url": "https://github.com/xcl-dev/xcl/pull/2148",
-      "author": "Decodere",
-      "base": "main",
-      "head_sha": "a7f059b9972bda022a825b6bf3e079b143082b50",
-      "updated_at": "2026-11-29T00:30:03Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the recomp SSA unit tests, including the new trivial-phi, 0-predecessor, and deep-chain cases, then check that lowered DXIL for affected shaders has no leftover trivial phis and matches prior output.",
-      "red_flags": [
-        "read() is restructured into an iterative chain walk with new undef and write-back behavior on 0-pred and cyclic 1-pred blocks; this changes ",
-        "PR description and test module appear truncated mid-sentence, so the full 0-pred fix rationale and final test assertions could not be verifi"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5074,6 +5042,16 @@
       "checked_by": [
         "throny",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 2148,
+      "title": "Recompiler: fix trivial phi collapse, 0-pred phis, and chains in recomp::ssa",
+      "url": "https://github.com/xcl-dev/xcl/pull/2148",
+      "head_sha": "a7f059b9972bda022a825b6bf3e079b143082b50",
+      "checked_by": [
+        "moombathepilot",
+        "throny"
       ]
     },
     {
