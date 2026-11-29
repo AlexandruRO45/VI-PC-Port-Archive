@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T07:51:55Z",
+  "generated_at": "2026-11-29T07:53:19Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 401,
-    "needing_tests": 162,
+    "gate_passing_candidates": 403,
+    "needing_tests": 164,
     "ready_to_merge": 46,
-    "llm_cached": 162,
-    "llm_calls_this_run": 0
+    "llm_cached": 164,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -18,7 +18,7 @@
       "author": "saintwolf",
       "base": "main",
       "head_sha": "ec6b695409e66eda2a2a9af1dcaee6bd944ac038",
-      "updated_at": "2026-11-29T07:50:42Z",
+      "updated_at": "2026-11-29T07:51:05Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -108,6 +108,40 @@
         "Test file diff is truncated, so the full batching assertions could not be reviewed",
         "may_use_lds pre-scan heuristic (DS op classification, GDS check) gates batching; a miss could expand XCL_X_SLOT into LDS",
         "Single first_lane(exec) call is shared across the batch; correctness depends on no batched instruction writing EXEC"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2070,
+      "title": "Shaders: offline pipeline builds use the runtime workers' 64 MB stack",
+      "url": "https://github.com/xcl-dev/xcl/pull/2070",
+      "author": "thisguyStan",
+      "base": "main",
+      "head_sha": "b6b6ad5d7c2b43376c1b27f6cf2361d6ee40974f",
+      "updated_at": "2026-11-29T07:50:36Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run `xcl shaders --measure-pso` and `--precompile --pipelines` on a large compute program, confirming no stack overflow and that threads show the xcl-* names. Also check that launch preparation still runs and that the ne",
+      "red_flags": [
+        "Diff and description are truncated mid-statement (e.g. the `--pso-` line and the piece-worker `spawn_scoped` call), so the full change can't",
+        "Piece-worker `spawn_scoped` result appears unchecked (no expect/unwrap), which may cause a compile error or silently ignored spawn failure",
+        "Test `deferred_pipeline_jobs_build_on_the_workers_stack` calls `run_pipeline_jobs`, which is not in the changed files shown"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1370,6 +1404,38 @@
       "red_flags": [
         "read() is restructured into an iterative chain walk with new undef and write-back behavior on 0-pred and cyclic 1-pred blocks; this changes ",
         "PR description and test module appear truncated mid-sentence, so the full 0-pred fix rationale and final test assertions could not be verifi"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2147,
+      "title": "Recompiler: close four mask-taint soundness holes in mesh_wave::transfer",
+      "url": "https://github.com/xcl-dev/xcl/pull/2147",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "a614d310d5fdfe14df504f63d0a9ab7e04008913",
+      "updated_at": "2026-11-29T07:50:39Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the mesh_wave unit tests and geometry_wave32_hazards checks, confirming mask_scc_branches and the half-local scalar-condition hazard for VALU carry/div-scale producers, SCC readers, special inline codes, and S_MOVREL",
+      "red_flags": [
+        "MaskState.sgpr is indexed directly at 124, 106, 107, 126, 127 in the MOVREL path; a short vector would panic",
+        "Diff is truncated mid-test, so the remaining special-mask and MOVREL test coverage cannot be verified",
+        "Taint now survives S_CMOV*/S_BITSET* and SCC-reading ops, which may raise false-positive hazards on existing geometry shaders"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
