@@ -125,6 +125,8 @@ What is known to be wrong:
   estimate stands in for indirect light and for reflections on opaque surfaces and glass: rooms are lit,
   reflections are blurry, dark places can be too dark (launcher: "Dark areas"). **Water reflects the sky only**,
   not boats, islands or the underside of a bridge.
+  Opt-in: `-RayTracing` runs the title's ray tracing on the card's RT cores (DXR 1.1; measured on an RTX 4090
+  only, about a quarter of the frame rate in the city; [docs/ray-tracing-rt-cores.md](docs/ray-tracing-rt-cores.md)).
 - **First run:** every scene compiles its pipelines the first time it is shown on your PC: for about a minute the
   picture runs at a few frames a second and objects, faces among them, are missing. Once per scene. After an
   update of foxhound or of the graphics driver, or from a new folder, the driver compiles them all again on the
@@ -499,6 +501,7 @@ Every `VICTORY_...` switch is described in a comment where the code reads it. Th
 | `VICTORY_WC_BAR`, `VICTORY_COPY_BESIDE` | off | measured 2026-11-28 and left off: the first flickers and breaks faces, the second makes textures load late |
 | `VICTORY_FRAME_INTERVAL_MS` | off | experimental: the title's own 30 fps setting patched to a higher rate |
 | `VICTORY_BVH_BUILDER` | off | the title's ray tracing (slow, broken) |
+| `VICTORY_NATIVE_RT`, `VICTORY_NATIVE_RT_DECODE` | off | the title's ray tracing on RT cores (DXR 1.1 RayQuery; launcher `-RayTracing`) |
 
 ## How it works, and the findings
 
@@ -506,6 +509,7 @@ Every `VICTORY_...` switch is described in a comment where the code reads it. Th
 - [docs/findings.md](docs/findings.md): measurements behind the choices.
 - [docs/dlss.md](docs/dlss.md): DLSS and Frame Generation.
 - [docs/fork-ray-tracing.md](docs/fork-ray-tracing.md): the title's ray tracing and the light estimate.
+- [docs/ray-tracing-rt-cores.md](docs/ray-tracing-rt-cores.md): the opt-in ray tracing on RT cores (DXR 1.1).
 - [docs/replay.md](docs/replay.md): recording a frame and replaying it.
 - [docs/asset-policy.md](docs/asset-policy.md): what may and may not be in this repository.
 
