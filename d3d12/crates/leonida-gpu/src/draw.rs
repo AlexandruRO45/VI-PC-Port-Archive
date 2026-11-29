@@ -1981,6 +1981,14 @@ impl State {
 
     pub(crate) fn set_pipeline(&mut self, pipeline: This) {
         self.pipeline = pipeline as usize;
+        // A graphics pipeline set brings its own sample mask back (the console's sample mask of
+        // `OMSetSampleMaskX` lasts until the next graphics pipeline; the title sets it again after
+        // the pipeline where it wants one). Kept across it, draws of the next pipelines lost a
+        // quarter to three quarters of their pixels in a quad pattern. A compute pipeline set
+        // leaves it.
+        if self.pixel_mask.is_some() && crate::pipeline::is_graphics(pipeline) {
+            self.pixel_mask = None;
+        }
     }
 
     /// `OMSetSampleMaskX(mask)`: the mask the later draws are made under, as the pixels of each
