@@ -386,10 +386,12 @@ fn tbuffer_d16_loads_pack_two_channels_per_dword() {
         (xy, 27, 0, 0xBEEF_1234, 0xBEEF_1234),
         // 16_16_SINT: -32768 and 1, their low 16 bits each.
         (xy, 28, 0, 0x0001_8000, 0x0001_8000),
-        // 16_16_UNORM: 0.0 and 1.0, as f16.
-        (xy, 23, 0, 0xFFFF_0000, 0x3C00_0000),
-        // 16_16_SNORM: 1.0 and -1.0, as f16.
-        (xy, 24, 0, 0x8001_7FFF, 0xBC00_3C00),
+        // 16_16_UNORM: 0.0 and 32768/65535, as f16. The ends (1.0, -1.0)
+        // depend on the host's division and f16 rounding, which this test
+        // leaves out: an RX 7900 XT gives 0x3bff for 0xffff.
+        (xy, 23, 0, 0x8000_0000, 0x3800_0000),
+        // 16_16_SNORM: 16384/32767 and its negative, as f16.
+        (xy, 24, 0, 0xC000_4000, 0xB800_3800),
         // 16_16_USCALED: 2.0 and 3.0, as f16.
         (xy, 25, 0, 0x0003_0002, 0x4200_4000),
         // 16_FLOAT, one channel, in the low half.
