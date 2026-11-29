@@ -3522,20 +3522,31 @@ impl HostHeap {
             if views.recording != recording {
                 views.recording = recording;
                 views.made.clear();
+                views.cast_serials.clear();
             }
             let twins = self.twins.get(index as usize).is_some();
-            let stale_at = views
-                .made
-                .get(&words)
-                .filter(|m| m.cast_serial.is_some_and(|was| view_cast_serial(&m.view) != Some(was)))
-                .map(|m| (m.at, m.view.clone()));
+            let stale_at = if views.cast_serials.is_empty() {
+                None
+            } else {
+                views.cast_serials.get(&words).and_then(|&was| {
+                    let m = views.made.get(&words)?;
+                    (view_cast_serial(&m.view) != Some(was)).then(|| (m.at, m.view.clone()))
+                })
+            };
             if let Some((at, view)) = stale_at {
                 let (s0, s1) = (views.slot(at), views.slot(at + 1));
                 let (kept, cast_serial) = make_twinned_info(&view, s0, Some(s1));
                 if let (Some(kept), Some(existing)) = (kept, views.made.get_mut(&words)) {
                     existing.kept = kept;
-                    existing.cast_serial = cast_serial;
                     existing.listed.ready = (0, 0, false);
+                    match cast_serial {
+                        Some(cs) => {
+                            views.cast_serials.insert(words, cs);
+                        }
+                        None => {
+                            views.cast_serials.remove(&words);
+                        }
+                    }
                 }
             }
             if !views.made.contains_key(&words) {
@@ -3548,6 +3559,9 @@ impl HostHeap {
                 let twin = twinned(&view);
                 let (kept, cast_serial) = make_twinned_info(&view, views.slot(at), Some(views.slot(at + 1)));
                 let kept = kept?;
+                if let Some(cs) = cast_serial {
+                    views.cast_serials.insert(words, cs);
+                }
                 let stride_word = view_stride_word(&view);
                 let listed = Listed {
                     kind: crate::draw::view_kind(&view),
@@ -3556,7 +3570,7 @@ impl HostHeap {
                     tabled: None,
                     aliased: false,
                 };
-                views.made.insert(words, ListView { view, at, twin, stride_word, kept, listed, cast_serial });
+                views.made.insert(words, ListView { view, at, twin, stride_word, kept, listed });
             }
             let made = &views.made[&words];
             self.copy_from(index, views.slot(made.at));
@@ -7605,7 +7619,6 @@ struct ListView {
     stride_word: u32,
     kept: Kept,
     listed: Listed,
-    cast_serial: Option<u64>,
 }
 
 /// The descriptors a thread made for one recording of a list, by the record
@@ -7624,6 +7637,7 @@ struct ListViews {
     step: usize,
     start: usize,
     made: std::collections::HashMap<[u32; 3], ListView, std::hash::BuildHasherDefault<crate::host::AddressHash>>,
+    cast_serials: std::collections::HashMap<[u32; 3], u64, std::hash::BuildHasherDefault<crate::host::AddressHash>>,
 }
 
 impl ListViews {
@@ -7643,7 +7657,14 @@ impl ListViews {
                 .ok()?;
             let step = host.device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) as usize;
             let start = heap.GetCPUDescriptorHandleForHeapStart().ptr;
-            Some(ListViews { recording: 0, heap, step, start, made: Default::default() })
+            Some(ListViews {
+                recording: 0,
+                heap,
+                step,
+                start,
+                made: Default::default(),
+                cast_serials: Default::default(),
+            })
         }
     }
 
