@@ -973,6 +973,63 @@
       "readmeChangedAt": "2026-11-29"
     },
     {
+      "id": "vesper",
+      "name": "Vesper",
+      "repo": "monte-alt/vesper",
+      "branch": "main",
+      "tier": "tracked",
+      "gpu": [
+        "AMD"
+      ],
+      "approach": "Compatibility layer",
+      "target": "Any Xbox Series game",
+      "summary": "Rust DX12 compatibility layer built on VIctory and Belobug, tuned for AMD RDNA 4. Runs ~16-20 FPS steady in dense 1440p town scenes with HW-RT on (13-15 avg with stalls) and 20-28 FPS in lighter RT-off scenes.",
+      "highlights": [
+        "Hardware tested: RX 9070 XT 16 GB, Ryzen 7 5800X3D, 32 GB DDR4, Windows 11 23H2",
+        "Adds descriptor store patching (PORT_DESCRIPTORS), amplification mesh launch (MESH_LAUNCH), async present, and PORT_EXPAND",
+        "Agility 1.614.1 ReBAR GPU_UPLOAD staging, compute GPU detiling, GDKX WC copyback skip, and barrier coalescing",
+        "RDNA 4 shader lowering (Wave32, native f16), FidelityFX FSR 4.1.2 HLE, and experimental HW BVH4 ray tracing",
+        "21.6-22.9 GB working set on 32 GB RAM hosts via DirectStorage direct I/O and dead VRAM sweep; includes F3 HUD and ~ menu"
+      ],
+      "blockers": [
+        "Dense open-world scenes (~7.4k draws) sit around 13-20 FPS with HW-RT on; CPU list prep remains the main limit",
+        "README 28.55 avg / 30.0 med FPS figure is RT-off over lighter ~3.3k-draw captures; drops to 18-27 FPS in heavier views",
+        "Self-reported single-machine AMD RX 9070 XT metrics only; long-session stability and NVIDIA/Intel behavior unverified"
+      ],
+      "provenOn": null,
+      "gta": {
+        "loads": 1,
+        "boots": 1,
+        "menu": 1,
+        "world": 1,
+        "playable": 1,
+        "story": 0,
+        "render": 0.7,
+        "fps": 18,
+        "stability": "unknown"
+      },
+      "basedOn": [
+        "marvis",
+        "belobug"
+      ],
+      "verification": "self-reported",
+      "stats": {
+        "stars": 4,
+        "forks": 0,
+        "openIssues": 0,
+        "createdAt": "2026-11-27T22:14:32Z",
+        "pushedAt": "2026-11-29T02:35:52Z",
+        "archived": false,
+        "missing": false,
+        "commits7d": 34
+      },
+      "assessedAt": "2026-11-29",
+      "assessedBy": "self-reported",
+      "claims": [],
+      "readmeSha": "370494f526b6e293bc71c03b31f04bde1f5bd85e14d47e837c81112e76bd2847",
+      "readmeChangedAt": "2026-11-29"
+    },
+    {
       "id": "belobug",
       "name": "Belobug",
       "repo": null,
@@ -3810,31 +3867,6 @@
         "status table",
         "tests",
         "100+ commits/7d"
-      ],
-      "kind": "effort",
-      "status": "new"
-    },
-    {
-      "repo": "monte-alt/vesper",
-      "name": "vesper",
-      "description": "High-performance Windows x64 DirectX 12 compatibility and renderer-porting runtime for Xbox Series executables, written in Rust and tuned for modern PCs.",
-      "language": "Rust",
-      "stars": 0,
-      "createdAt": "2026-11-27T22:14:32Z",
-      "pushedAt": "2026-11-28T03:50:58Z",
-      "defaultBranch": "main",
-      "sources": [
-        "GitHub search"
-      ],
-      "links": [],
-      "foundAt": "2026-11-28T04:10:21.589Z",
-      "substance": 98,
-      "signals": [
-        "Rust",
-        "13 technical terms",
-        "status table",
-        "tests",
-        "17 commits/7d"
       ],
       "kind": "effort",
       "status": "new"
@@ -8796,6 +8828,11 @@
     }
   ],
   "changes": [
+    {
+      "date": "2026-11-29",
+      "kind": "new",
+      "text": "Vesper (monte-alt/vesper) submitted for tracking: Rust DX12 runtime on AMD RX 9070 XT reporting ~16-20 FPS steady with HW-RT on and 20-28 FPS RT-off (self-reported)."
+    },
     {
       "date": "2026-11-29",
       "kind": "new",
