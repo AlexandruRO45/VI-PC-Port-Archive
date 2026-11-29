@@ -1613,6 +1613,19 @@
       "test_tier": 3,
       "testing_hint": "Confirm integer SV_Target exports store raw 32-bit values (e.g. i32 -4190212) without legacyF32ToF16, while float SV_Target exports keep their 4 legacyF32ToF16 calls. Run the new unit test and DXC validation."
     },
+    "3279:1ff6d7c2a85f4170fff92483bc5f79cd4579cdca": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test returns early when gpu_ready() is false, so without a GPU only the translation checks run",
+        "R8G8B8A8_SINT is exercised with 16-bit lane encoding; confirm the D16 lane layout for 8-bit formats matches hardware"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run gpu_image_store_d16_sign_extends_sint on a GPU-ready machine and confirm negative SINT D16 lanes keep their sign on both Direct DXIL and HLSL paths, while UINT and FLOAT outputs are unchanged."
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",

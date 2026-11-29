@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T03:36:43Z",
+  "generated_at": "2026-11-29T03:39:06Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 396,
-    "needing_tests": 148,
+    "gate_passing_candidates": 397,
+    "needing_tests": 149,
     "ready_to_merge": 41,
-    "llm_cached": 148,
-    "llm_calls_this_run": 0
+    "llm_cached": 149,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1086,6 +1086,38 @@
       "red_flags": [
         "MAXIMUM_ALLOWED now counts as write-capable, so read-only opens that request it may trigger copy-on-write and extra overlay copies.",
         "The test reads the overlay file directly after open_decision; confirm the copy is materialized by that call and not only by a later open."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2504,
+      "title": "D3D12.X: the same root signature set again keeps the root arguments",
+      "url": "https://github.com/xcl-dev/xcl/pull/2504",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "ea1258f89361c94d42f64901e28d582420147c4e",
+      "updated_at": "2026-11-29T03:25:21Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that setting the same root signature again keeps previously bound root arguments for compute and graphics, while a different signature, Reset, and ClearState still zero them. Also confirm that console list replay ",
+      "red_flags": [
+        "The console list replay path in close() changed clearing behavior, but the new unit test only exercises the bind.rs entry points, so replay ",
+        "Arc::ptr_eq identity check depends on each root signature object getting a distinct layout Arc; a regression there would silently keep stale"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2203,6 +2235,37 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3279,
+      "title": "Recompiler: sign-extend 16-bit SINT lanes in D16 image_store",
+      "url": "https://github.com/xcl-dev/xcl/pull/3279",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "1ff6d7c2a85f4170fff92483bc5f79cd4579cdca",
+      "updated_at": "2026-11-29T03:27:17Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run gpu_image_store_d16_sign_extends_sint on a GPU-ready machine and confirm negative SINT D16 lanes keep their sign on both Direct DXIL and HLSL paths, while UINT and FLOAT outputs are unchanged.",
+      "red_flags": [
+        "Test returns early when gpu_ready() is false, so without a GPU only the translation checks run",
+        "R8G8B8A8_SINT is exercised with 16-bit lane encoding; confirm the D16 lane layout for 8-bit formats matches hardware"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3868,36 +3931,6 @@
         "Diff and description are truncated mid-sentence (index-scan change incomplete), so the full index-range caching behavior cannot be reviewed",
         "Per-thread INDEX_RANGES cache keyed on the mirror write count may return stale vertex ranges if writes race across threads",
         "Box::leak per mirror plus ReadProcessMemory on a hot per-draw path adds unbounded memory and syscall cost to measure"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2504,
-      "title": "D3D12.X: the same root signature set again keeps the root arguments",
-      "url": "https://github.com/xcl-dev/xcl/pull/2504",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "ea1258f89361c94d42f64901e28d582420147c4e",
-      "updated_at": "2026-11-29T03:25:21Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that setting the same root signature again keeps previously bound root arguments for compute and graphics, while a different signature, Reset, and ClearState still zero them. Also confirm that console list replay ",
-      "red_flags": [
-        "The console list replay path in close() changed clearing behavior, but the new unit test only exercises the bind.rs entry points, so replay ",
-        "Arc::ptr_eq identity check depends on each root signature object getting a distinct layout Arc; a regression there would silently keep stale"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
