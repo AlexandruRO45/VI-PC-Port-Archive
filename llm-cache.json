@@ -1684,6 +1684,20 @@
       "test_tier": 3,
       "testing_hint": "Verify that render targets and depth buffers read as textures after barrier-group transitions sample correctly, and that Close() no longer returns E_INVALIDARG. Confirm XCL_BARRIER_GROUPS=0 falls back to the UAV barrier "
     },
+    "3288:a173b472930ab5b109eb8dff9f1c5a21563363a6": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Triangle mode 0 word 2/3 formula (tri_id = tw + ty, constant 1 for word 3) is not verified against the RDNA2 spec in the diff or tests",
+        "Box-grow ULP logic changes results for all BVH traversals; the default desc.rs change to mode 1 alters descriptor contents used by runtime c",
+        "Inf in tmax and Inf in inverse direction are not handled consistently with the NaN and origin-Inf rules"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that rays grazing box edges hit only when box-grow is nonzero, that NaN or Inf-origin rays miss cleanly, and that triangle mode 0 outputs (t, det, id+type, hit) match mode 1 layout expectations. Confirm default mo"
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",

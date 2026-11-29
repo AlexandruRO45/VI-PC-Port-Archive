@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T05:37:59Z",
+  "generated_at": "2026-11-29T05:50:14Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 401,
-    "needing_tests": 153,
+    "gate_passing_candidates": 402,
+    "needing_tests": 154,
     "ready_to_merge": 42,
-    "llm_cached": 153,
-    "llm_calls_this_run": 0
+    "llm_cached": 154,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2303,6 +2303,39 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3288,
+      "title": "Recompiler: add BVH box-grow ULP, ray NaN/Inf inactivation, and triangle mode 0",
+      "url": "https://github.com/xcl-dev/xcl/pull/3288",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "a173b472930ab5b109eb8dff9f1c5a21563363a6",
+      "updated_at": "2026-11-29T05:37:39Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that rays grazing box edges hit only when box-grow is nonzero, that NaN or Inf-origin rays miss cleanly, and that triangle mode 0 outputs (t, det, id+type, hit) match mode 1 layout expectations. Confirm default mo",
+      "red_flags": [
+        "Triangle mode 0 word 2/3 formula (tri_id = tw + ty, constant 1 for word 3) is not verified against the RDNA2 spec in the diff or tests",
+        "Box-grow ULP logic changes results for all BVH traversals; the default desc.rs change to mode 1 alters descriptor contents used by runtime c",
+        "Inf in tmax and Inf in inverse direction are not handled consistently with the NaN and origin-Inf rules"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
