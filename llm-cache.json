@@ -1633,6 +1633,20 @@
       "test_tier": 2,
       "testing_hint": "Verify null-resource SRV, image UAV, and RTV creation with depth, typeless, sRGB, promoted, and unsupported formats completes without D3D12 error-severity messages or device removal. Confirm non-null views are unchanged."
     },
+    "3327:427330b54638ce7eb7ee14e3b577087a4af4d6e9": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Native path drops the xcl_vok/xcl_pok slot bounds guards; safety depends on preflight alone, which is not described in the diff.",
+        "Pixel shader UAV slot moved from u0 to u1 in native mode, a binding-layout change that needs validation across all mesh-to-PS pairs.",
+        "GPU fixture compares only a single native vs two-pass case; coverage of fallback, ExecuteIndirect count forwarding, and HLSL cache rebuild i"
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_NATIVE_MESH=1, confirm eligible mesh draws match two-pass output pixel-for-pixel, and that unsupported or rejected PSOs and plain mesh ExecuteIndirect still render correctly. With the variable unset, output shou"
+    },
     "3339:c5a9a05614d0666a61564221577cedc96b58e4e4": {
       "gpu_targets": [
         "nvidia",

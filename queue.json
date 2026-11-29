@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T11:52:04Z",
+  "generated_at": "2026-11-29T11:55:22Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 404,
-    "needing_tests": 156,
+    "gate_passing_candidates": 405,
+    "needing_tests": 157,
     "ready_to_merge": 58,
-    "llm_cached": 156,
-    "llm_calls_this_run": 0
+    "llm_cached": 157,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2151,6 +2151,39 @@
         "Sort key change in sig_part alters signature row ordering for all graphics shaders, not only clip/cull, so regressions may appear broadly",
         "Diff is truncated; the emit.rs and mesh_passthrough_for changes cannot be fully reviewed from the provided text",
         "Part 2 GPU test silently skips when no wave32/wave64 GPU or DXC is present, so CI coverage may be absent"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3327,
+      "title": "D3D12.X: draw eligible console mesh programs as native mesh shaders behind XCL_NATIVE_MESH",
+      "url": "https://github.com/xcl-dev/xcl/pull/3327",
+      "author": "KDenKC",
+      "base": "main",
+      "head_sha": "427330b54638ce7eb7ee14e3b577087a4af4d6e9",
+      "updated_at": "2026-11-29T11:53:01Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_NATIVE_MESH=1, confirm eligible mesh draws match two-pass output pixel-for-pixel, and that unsupported or rejected PSOs and plain mesh ExecuteIndirect still render correctly. With the variable unset, output shou",
+      "red_flags": [
+        "Native path drops the xcl_vok/xcl_pok slot bounds guards; safety depends on preflight alone, which is not described in the diff.",
+        "Pixel shader UAV slot moved from u0 to u1 in native mode, a binding-layout change that needs validation across all mesh-to-PS pairs.",
+        "GPU fixture compares only a single native vs two-pass case; coverage of fallback, ExecuteIndirect count forwarding, and HLSL cache rebuild i"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
