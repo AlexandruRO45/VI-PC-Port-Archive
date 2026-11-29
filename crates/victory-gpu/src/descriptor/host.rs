@@ -2646,7 +2646,7 @@ impl HostHeap {
 
     /// Whether host slot `index` shows an own copy ([`own_copy_srv`]) that
     /// is filled from `shadow`.
-    pub(crate) fn shows_own_copy_of(&self, index: u32, shadow: &Arc<crate::shadow::Shadow>) -> bool {
+    fn shows_own_copy_of(&self, index: u32, shadow: &Arc<crate::shadow::Shadow>) -> bool {
         let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
         kept.get(index as usize)
             .and_then(Option::as_ref)

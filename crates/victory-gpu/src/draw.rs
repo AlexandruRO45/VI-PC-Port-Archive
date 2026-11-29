@@ -1711,7 +1711,7 @@ impl State {
                 continue;
             };
             #[cfg(feature = "diagnostics")]
-            if host.shows(index, &shadow.buffer) == Some(false) && !host.shows_own_copy_of(index, &shadow) {
+            if host.shows(index, &shadow.buffer) == Some(false) {
                 HEAP_VIEWS_ELSEWHERE.fetch_add(1, Ordering::Relaxed);
             }
             ranges.insert(index, shadow, address, address + len);
