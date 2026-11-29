@@ -3135,6 +3135,50 @@ fn lds_bytes_and_halves_match_the_hardware() {
     ]));
 }
 
+/// LDS d16 reads: the byte or half, zero- or sign-extended to 16 bits, goes
+/// into the low (`_d16`) or high (`_d16_hi`) half of the destination, and
+/// the other half keeps its old value (b here). Each thread uses its own
+/// dword.
+#[test]
+fn lds_d16_reads_keep_the_other_half() {
+    let inputs = pairs(U32_EDGES, &U32_EDGES[..10]);
+    let body = |reads: [(u32, u8); 4]| {
+        let mut body = vec![vop2(0x1A, 11, int(2), 0)];
+        body.extend(ds(0x0D, 0, 11, 1, 0));
+        for (k, (op, offset)) in reads.into_iter().enumerate() {
+            body.push(vop1(0x01, 5 + k as u8, v(2)));
+            body.extend(ds(op, 5 + k as u8, 11, 0, offset));
+        }
+        body
+    };
+    let halves = body([(0xA6, 2), (0xA7, 0), (0xA6, 0), (0xA7, 2)]);
+    let bytes = body([(0xA2, 3), (0xA3, 1), (0xA4, 1), (0xA5, 3)]);
+    let low = |old: u32, x: u32| old & 0xFFFF_0000 | x & 0xFFFF;
+    let high = |old: u32, x: u32| old & 0xFFFF | x << 16;
+    let byte = |x: u32, k: u32| x >> (8 * k) & 0xFF;
+    let sext = |x: u32| x as u8 as i8 as u16 as u32;
+    assert_clean(check(&[
+        probe(halves, inputs.clone(), INT, move |i| {
+            let (a, b) = (i[0], i[1]);
+            vec![
+                low(b, a >> 16),
+                high(b, a & 0xFFFF),
+                low(b, a & 0xFFFF),
+                high(b, a >> 16),
+            ]
+        }),
+        probe(bytes, inputs, INT, move |i| {
+            let (a, b) = (i[0], i[1]);
+            vec![
+                low(b, byte(a, 3)),
+                high(b, byte(a, 1)),
+                low(b, sext(byte(a, 1))),
+                high(b, sext(byte(a, 3))),
+            ]
+        }),
+    ]));
+}
+
 /// DS `op` with both offset bytes: `offset0` | `offset1` << 8.
 fn ds_at(op: u32, vdst: u8, addr: u8, data: u8, offset: u16) -> [u32; 2] {
     [

@@ -60,6 +60,9 @@ pub(crate) struct Lowered {
     /// Heap handles written.
     #[cfg(test)]
     pub heap_handles: u32,
+    /// Instructions written to the DXIL function body.
+    #[cfg(test)]
+    pub instructions: usize,
     /// Whether the program uses wave operations.
     #[cfg(test)]
     pub wave_ops: bool,
@@ -1404,6 +1407,8 @@ impl<'a> Lower<'a> {
             nonuniform_handles: self.s.nonuniform_handles,
             #[cfg(test)]
             heap_handles: self.s.m.written_calls("dx.op.createHandleFromHeap") as u32,
+            #[cfg(test)]
+            instructions: self.s.m.written_instructions(),
             #[cfg(test)]
             wave_ops: self.s.flags & flags::WAVE_OPS != 0,
             #[cfg(test)]
@@ -3345,28 +3350,36 @@ impl<'a> Lower<'a> {
                 let x = self.s.m.select(c, inside, x, zero);
                 let sh = self.lds_shift(a, offset);
                 let x = self.s.m.bin(c, Bin::LShr, x, sh);
-                let left = self.s.m.i32(32 - bits);
-                let x = self.s.m.bin(c, Bin::Shl, x, left);
-                let x = self
-                    .s
-                    .m
-                    .bin(c, if signed { Bin::AShr } else { Bin::LShr }, x, left);
-                let x = if rest.contains("_d16") {
+                let d16 = rest.contains("_d16");
+                // A d16 half keeps only its low 16 bits, so a half read
+                // needs no extension.
+                let x = if d16 && bits == 16 {
+                    x
+                } else {
+                    let left = self.s.m.i32(32 - bits);
+                    let x = self.s.m.bin(c, Bin::Shl, x, left);
+                    self.s
+                        .m
+                        .bin(c, if signed { Bin::AShr } else { Bin::LShr }, x, left)
+                };
+                let x = if d16 {
                     let old = match inst.read(Reg::V(reg)) {
                         Some(o) => self.i32_of(o)?,
                         None => self.s.m.i32(0),
                     };
-                    let hi = rest.ends_with("_hi");
-                    let keep = self.s.m.i32(if hi { 0xFFFF } else { 0xFFFF_0000 });
-                    let old = self.s.m.bin(c, Bin::And, old, keep);
-                    let x = if hi {
-                        let k16 = self.s.m.i32(16);
-                        self.s.m.bin(c, Bin::Shl, x, k16)
-                    } else {
-                        let low = self.s.m.i32(0xFFFF);
-                        self.s.m.bin(c, Bin::And, x, low)
-                    };
-                    self.s.m.bin(c, Bin::Or, old, x)
+                    // One Bfi puts the low 16 bits into their half and keeps
+                    // the other half: no masks, shift or Or.
+                    let k16 = self.s.m.i32(16);
+                    let at = self.s.m.i32(if rest.ends_with("_hi") { 16 } else { 0 });
+                    let i32t = self.s.t.i32;
+                    self.s.op(
+                        c,
+                        "quaternary.i32",
+                        Attr::ReadNone,
+                        i32t,
+                        53,
+                        &[k16, at, x, old],
+                    )
                 } else {
                     x
                 };
@@ -11089,6 +11102,22 @@ mod tests {
 
     fn lowers_valu(body: &[u32]) -> Result<(), crate::ShaderError> {
         lower_valu(body).map(|_| ())
+    }
+
+    #[test]
+    fn lds_d16_reads_insert_their_half_with_one_bfi() {
+        // v_mov_b32 v0, v2, then ds_read_*_d16(_hi) v0, v1: the old v0 is
+        // a runtime value the read keeps the other half of.
+        let count = |op: u32| {
+            let words = [0x7E00_0302, 0xD800_0000 | op << 18, 0x0000_0001];
+            lower_valu(&words).unwrap().instructions
+        };
+        // Each was 32: a mask on the old value, a mask or shift on the read
+        // one and an Or (and, for halves, a two-shift extension).
+        assert_eq!(count(0xA6), 28, "ds_read_u16_d16");
+        assert_eq!(count(0xA7), 28, "ds_read_u16_d16_hi");
+        assert_eq!(count(0xA2), 30, "ds_read_u8_d16");
+        assert_eq!(count(0xA5), 30, "ds_read_i8_d16_hi");
     }
 
     #[test]
