@@ -167,10 +167,12 @@ $settings = @{
     # timing run 2.5 -> 1.2 to 1.6 ms together (two runs each way); left out in turns of 3.5 s they are 2.9 ms of
     # the frame as they were (+-0.6) and 1.3 ms paired (+-0.5); the shadows on the deck, the fence and the player
     # look the same in every frame of the standard moves (526 frames, in daylight). Only those two programs are
-    # translated again. Not here, until a frame with projected decals has been compared: the decals' tile
-    # classification 1f1fbd86759b3da2, which the paired form takes from 2.9 ms to 0.03 (timing runs; 2.3 ms of the
-    # frame to nothing when left out in turns).
-    LEONIDA_PAIRED_FOR = 'be6ce5d849d51127,922e1d0ee1e19a85'
+    # translated again. The decals' tile classification 1f1fbd86759b3da2 too since 2026-11-28: the paired form takes
+    # it from 2.9 ms to 0.03 (timing runs; 2.3 ms of the frame to nothing when left out in turns). Compared with
+    # projected decals: at the waterside save the decals in view are the player's (grime on arms and shirt; left out
+    # by turns in one view, run ds, they go); in a start with the paired form they are there as without it, nothing
+    # blocky, and the standard moves of a start each way show the same 6 one-frame blips (runs pf0, pf1).
+    LEONIDA_PAIRED_FOR = 'be6ce5d849d51127,922e1d0ee1e19a85,1f1fbd86759b3da2'
     # Leonida: the light stand-in stays on while the rays are off (below). Off, with every ray missing, shade went
     # black and the sky white (run n1, 453 frames); on, the same view is lit as on the console. What the title left
     # is kept up to 2 times the estimate (ambient.rs).
