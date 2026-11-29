@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T16:07:20Z",
+  "generated_at": "2026-11-29T16:15:52Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 367,
     "needing_tests": 159,
-    "ready_to_merge": 9,
+    "ready_to_merge": 10,
     "llm_cached": 159,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -4915,6 +4915,16 @@
       "checked_by": [
         "KOLESNiii",
         "throny"
+      ]
+    },
+    {
+      "number": 3278,
+      "title": "Tests: a title-queue upload waits for at least the mappings made before it",
+      "url": "https://github.com/xcl-dev/xcl/pull/3278",
+      "head_sha": "51ca7b0d41302acbcdd865f47c33655359281fbe",
+      "checked_by": [
+        "Kalmarv",
+        "tiagonleal"
       ]
     }
   ]
