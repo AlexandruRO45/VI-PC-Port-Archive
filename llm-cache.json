@@ -657,6 +657,20 @@
       "test_tier": 3,
       "testing_hint": "Verify that an occlusion query around a skipped ExecuteIndirect (pending pipeline, two-pass, root-changing) reads as visible, while a Dispatch-signature ExecuteIndirect does not. Run the new unit test and a rendering smo"
     },
+    "2553:b8b9044b3fbbd83caf291d42be5029a8eb06a4aa": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated at compile_here, so the whole-program compile path and linked-shader changes are not fully reviewable",
+        "Multi-step directory rename, stale-bundle and index-file publish logic is race-prone and needs concurrent-writer testing",
+        "Debug dir forces whole-program compilation, changing shader compile behavior when enabled"
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_SHADER_DEBUG_DIR set, confirm each DXC shader bundle holds the DXIL, PDB, HLSL and manifest with pdb_fnv64. Swap a PDB or remove the hash and confirm a rebuild; run verify_shader_dump.py and its test."
+    },
     "2565:97376ee13636653cf6d1853dd330fe0290285cab": {
       "gpu_targets": [
         "nvidia",

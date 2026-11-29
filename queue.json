@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T20:40:37Z",
+  "generated_at": "2026-11-29T20:42:28Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 389,
-    "needing_tests": 180,
+    "gate_passing_candidates": 393,
+    "needing_tests": 182,
     "ready_to_merge": 11,
-    "llm_cached": 180,
-    "llm_calls_this_run": 0
+    "llm_cached": 181,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -4256,6 +4256,34 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2672,
+      "title": "Resolve relative smoke launcher path",
+      "url": "https://github.com/xcl-dev/xcl/pull/2672",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "da683503aab15e09aef38dc6183b8709e843b3ca",
+      "updated_at": "2026-11-26T05:48:43Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new relative-path regression script from the repo root and confirm smoke.ps1 with `-Xcl .\\xcl.cmd` after Push-Location launches the fixture launcher and reports the expected frame and PresentX counts.",
+      "red_flags": [
+        "The regression asserts an exact smoke output string, so it will break if the smoke summary format changes.",
+        "The test is Windows-only (.cmd launcher, powershell.exe/pwsh.exe) and may not run in non-Windows CI."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2669,
       "title": "Read saved coverage reports with JSON encoding detection",
       "url": "https://github.com/xcl-dev/xcl/pull/2669",
@@ -4817,6 +4845,40 @@
         "XCL_PIX=1 alone now enables the DRED label tracking path, coupling the two diagnostics and changing DRED state under PIX-only runs",
         "Marker-text test only checks the local helper with a hardcoded string; the real label path and PIX capture visibility are untested",
         "Unexplained extra text.clone() and rewrapped doc comment in dred.rs; the new marker path is not validated against NVIDIA/AMD marker recordin"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2553,
+      "title": "Shaders: identify direct translation artifacts in dump manifests",
+      "url": "https://github.com/xcl-dev/xcl/pull/2553",
+      "author": "mokkamokacaffe",
+      "base": "main",
+      "head_sha": "b8b9044b3fbbd83caf291d42be5029a8eb06a4aa",
+      "updated_at": "2026-11-29T20:39:40Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:docs-ci",
+        "area:recompiler",
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_SHADER_DEBUG_DIR set, confirm each DXC shader bundle holds the DXIL, PDB, HLSL and manifest with pdb_fnv64. Swap a PDB or remove the hash and confirm a rebuild; run verify_shader_dump.py and its test.",
+      "red_flags": [
+        "Diff is truncated at compile_here, so the whole-program compile path and linked-shader changes are not fully reviewable",
+        "Multi-step directory rename, stale-bundle and index-file publish logic is race-prone and needs concurrent-writer testing",
+        "Debug dir forces whole-program compilation, changing shader compile behavior when enabled"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
