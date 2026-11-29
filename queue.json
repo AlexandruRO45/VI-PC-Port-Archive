@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T06:32:58Z",
+  "generated_at": "2026-11-29T06:36:27Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 408,
-    "needing_tests": 156,
+    "gate_passing_candidates": 407,
+    "needing_tests": 155,
     "ready_to_merge": 46,
-    "llm_cached": 156,
-    "llm_calls_this_run": 1
+    "llm_cached": 155,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -2421,37 +2421,6 @@
         "Triangle mode 0 word 2/3 formula (tri_id = tw + ty, constant 1 for word 3) is not verified against the RDNA2 spec in the diff or tests",
         "Box-grow ULP logic changes results for all BVH traversals; the default desc.rs change to mode 1 alters descriptor contents used by runtime c",
         "Inf in tmax and Inf in inverse direction are not handled consistently with the NaN and origin-Inf rules"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3287,
-      "title": "D3D12.X: translate list #146 enhanced barrier groups into legacy texture transitions",
-      "url": "https://github.com/xcl-dev/xcl/pull/3287",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "2b75212ddce9892d2ff4e5f9bfecc89cdae0e93d",
-      "updated_at": "2026-11-29T05:50:54Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that render targets and depth buffers read as textures after barrier-group transitions sample correctly, and that Close() no longer returns E_INVALIDARG. Confirm XCL_BARRIER_GROUPS=0 falls back to the UAV barrier ",
-      "red_flags": [
-        "Diff is truncated mid-function in transitions_of; list_x.rs, real.rs, depth_uav.rs and mod.rs changes are not visible, so the full change ca",
-        "state_of's read closure tests 0x8000_0000 as an access bit, the same value as SYNC_SPLIT; this looks like a constant conflation and may add ",
-        "Referenced helpers (unknown_layout, Sharded, moved/last callbacks, depth_uav::kept) are not defined in the visible portion."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
