@@ -10,11 +10,11 @@
 //       The same mapping, then each loaded DLL's TLS callbacks and DllMain(DLL_PROCESS_ATTACH) are run.
 //
 //   gta6rt --precompile-pipelines [--threads N] [--big-threads N] [--big-bytes N] [--all] [--smallest-first]
-//          [--limit N] [--min-bytes N] [--max-bytes N] [--filter PART]... [--list]
+//          [--limit N] [--min-bytes N] [--max-bytes N] [--filter PART]... [--skip-listed] [--list]
 //       No game: creates the Vulkan device as --run does and builds every compute pipeline of the shader library
 //       (LEONIDA_SHADERS) into the pipeline journal and the driver's cache, so a title's first dispatch of a large one
-//       does not stall it. Resumable: entries already journaled are skipped (--all: built anyway). See
-//       shims/d3d12_precompile.h.
+//       does not stall it. Resumable: entries already journaled are skipped (--all: built anyway). Programs named by
+//       LEONIDA_SKIP_COMPUTE are built too unless --skip-listed is given. See shims/d3d12_precompile.h.
 //
 //   gta6rt --run <exe> [--game-dir DIR] [--overlay DIR] [--trace-d3d12] [--trace FILE] [-- game arguments...]
 //       The same, then the EXE's own TLS callbacks and its entry point, on a game thread. The game's argv and
@@ -40,24 +40,51 @@
 
 namespace {
 
-// The retail executable (1.0.2.1) runs a hang watchdog thread (function at RVA 0x2215a60): when the game's main loop
-// has not set its "kick" byte (RVA 0x71b6331) for 30 one-second ticks, it calls a crash callback and then writes to
-// address 0 (`movl $0, 0` at RVA 0x2215c35). Under the runtime the game thread can legitimately stall for longer than
-// that, e.g. while the driver compiles pipelines against a cold cache (first boot after a driver update), and the
-// title then kills itself. By default the watchdog stays armed, as on the console. With LEONIDA_TITLE_WATCHDOG=0, and
-// only when that exact trap instruction sits where it does in this build, a runtime thread sets the kick byte twice a
-// second so the title's watchdog never fires.
-constexpr std::uint32_t kWatchdogTrapRva = 0x2215c35;
-constexpr std::uint32_t kWatchdogKickRva = 0x71b6331;
+// The retail title runs a hang watchdog thread: when the game's main loop has not set its "kick" byte for 30
+// one-second ticks, it calls a crash callback and then writes to address 0 (`movl $0, 0`). Under the runtime the
+// game thread can legitimately stall for longer than that, e.g. while the driver compiles pipelines against a cold
+// cache (first boot after a driver update), and the title then kills itself. By default the watchdog stays armed, as
+// on the console. LEONIDA_TITLE_WATCHDOG=0 asks to keep it from firing, as before. The two places that takes are
+// measured locally and not kept in the repository: LEONIDA_TITLE_WATCHDOG_KICK="<trap RVA>,<kick RVA>" (hex) names
+// them, and only with both variables, and only when that exact trap instruction sits at the first RVA, does a
+// runtime thread set the byte at the second twice a second, so the title's watchdog never fires. Either variable
+// alone leaves the watchdog armed and says so once.
 constexpr unsigned char kWatchdogTrap[] = {0xC7, 0x04, 0x25, 0, 0, 0, 0, 0, 0, 0, 0};  // movl $0, 0x0
 
+bool watchdog_rvas(std::uint32_t& trap_rva, std::uint32_t& kick_rva) {
+    char value[64]{};
+    const DWORD n = GetEnvironmentVariableA("LEONIDA_TITLE_WATCHDOG_KICK", value, sizeof(value));
+    if (!n || n >= sizeof(value)) return false;
+    char* rest = nullptr;
+    const unsigned long long trap = std::strtoull(value, &rest, 16);
+    if (!rest || *rest != ',') return false;
+    const unsigned long long kick = std::strtoull(rest + 1, &rest, 16);
+    if (!rest || *rest || !trap || !kick || trap > 0xFFFFFFFFull || kick > 0xFFFFFFFFull) return false;
+    trap_rva = static_cast<std::uint32_t>(trap);
+    kick_rva = static_cast<std::uint32_t>(kick);
+    return true;
+}
+
 void keep_title_watchdog_kicked(std::uint8_t* base) {
-    char value[4]{};
-    if (GetEnvironmentVariableA("LEONIDA_TITLE_WATCHDOG", value, sizeof(value)) != 1 || value[0] != '0') return;
+    char keep[4]{};
+    const bool disarm = GetEnvironmentVariableA("LEONIDA_TITLE_WATCHDOG", keep, sizeof(keep)) == 1 && keep[0] == '0';
+    std::uint32_t kWatchdogTrapRva = 0, kWatchdogKickRva = 0;
+    const bool named = watchdog_rvas(kWatchdogTrapRva, kWatchdogKickRva);
+    if (!disarm) {
+        if (named)
+            std::fprintf(stderr, "[rt] loader: LEONIDA_TITLE_WATCHDOG_KICK is set but LEONIDA_TITLE_WATCHDOG is not 0;"
+                                 " the title's hang watchdog stays armed\n");
+        return;
+    }
+    if (!named) {
+        std::fprintf(stderr, "[rt] loader: LEONIDA_TITLE_WATCHDOG=0 needs LEONIDA_TITLE_WATCHDOG_KICK=<trap RVA>,"
+                             "<kick RVA> (hex); the title's hang watchdog stays armed\n");
+        return;
+    }
     MEMORY_BASIC_INFORMATION trap{}, kick{};
     if (!VirtualQuery(base + kWatchdogTrapRva, &trap, sizeof(trap)) || trap.State != MEM_COMMIT ||
         std::memcmp(base + kWatchdogTrapRva, kWatchdogTrap, sizeof(kWatchdogTrap)) != 0)
-        return;  // not the build this was measured on: leave the title's watchdog alone
+        return;  // not the trap the RVAs name: leave the title's watchdog alone
     const DWORD writable = PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
     if (!VirtualQuery(base + kWatchdogKickRva, &kick, sizeof(kick)) || kick.State != MEM_COMMIT ||
         !(kick.Protect & writable))
@@ -79,7 +106,7 @@ void keep_title_watchdog_kicked(std::uint8_t* base) {
     }
 }
 
-// LEONIDA_PEEK="0x9e1dac0:3,0x7446510,0x98f828c" (diagnostic): a thread prints the 8-byte values at these RVAs of the
+// LEONIDA_PEEK="<rva>:3,<rva>,<rva>" (diagnostic): a thread prints the 8-byte values at these RVAs of the
 // title's image (":n" = n consecutive values, at most 32; "RVA>OFF" reads through the pointer stored at the RVA, at
 // pointer + OFF, both hex) every LEONIDA_PEEK_SECONDS (default 10). For answering "what does this
 // global hold at run time" without a debugger: the reverse-engineering notes (docs/re/requests.md) ask for exactly
@@ -149,7 +176,10 @@ void start_title_peek(std::uint8_t* base) {
 
 }  // namespace
 
+#include "avx2_emulation.h"
 #include "base_reservation.h"
+#include "compile_gate_policy.h"
+#include "bmi_emulation.h"
 #include "code_hooks.h"
 #include "cpu_emulation.h"
 #include "host_cpu.h"
@@ -235,7 +265,7 @@ int usage() {
                  "       gta6rt --init <image> [--game-dir DIR] [--overlay DIR] [--mods DIR] [--archetype-lookup RVA[,ARG]] [--view-mode-getter RVA] [--trace-d3d12] [--trace FILE]\n"
                  "       gta6rt --first-run-ui <exe> [--game-dir DIR] [--overlay DIR] [--trace FILE]\n"
                  "       gta6rt --run <exe> [--game-dir DIR] [--overlay DIR] [--mods DIR] [--archetype-lookup RVA[,ARG]] [--view-mode-getter RVA] [--trace-d3d12] [--trace FILE] [-- game arguments...]\n"
-                 "       gta6rt --precompile-pipelines [--threads N] [--big-threads N] [--big-bytes N] [--all] [--smallest-first] [--limit N] [--min-bytes N] [--max-bytes N] [--filter PART]... [--list] [--via-helper]\n"
+                 "       gta6rt --precompile-pipelines [--threads N] [--big-threads N] [--big-bytes N] [--all] [--smallest-first] [--limit N] [--min-bytes N] [--max-bytes N] [--filter PART]... [--skip-listed] [--list] [--via-helper]\n"
                  "       gta6rt --compile-server [--parent PID] [--threads N] [--idle-threads N] [--idle-exit SECONDS]\n");
     return 2;
 }
@@ -263,6 +293,7 @@ int precompile_main(int argc, wchar_t** argv) {
         else if (a == L"--max-bytes") ok = number(i, options.max_bytes);
         else if (a == L"--all") options.rebuild = true;
         else if (a == L"--smallest-first") options.smallest_first = true;
+        else if (a == L"--skip-listed") options.skip_listed = true;
         else if (a == L"--list") options.dry_run = true;
         else if (a == L"--via-helper") options.via_helper = true;
         else if (a == L"--filter" && i + 1 < argc) {
@@ -362,6 +393,9 @@ int wmain(int argc, wchar_t** argv) {
     if (argc > 1 && std::wstring(argv[1]) == L"--precompile-pipelines") return precompile_main(argc, argv);
     if (argc > 1 && std::wstring(argv[1]) == L"--compile-server") return compile_server_main(argc, argv);
 #endif
+    // The title's process (not a build host above): LEONIDA_COMPILE_GATE=auto may calibrate the driver when the device
+    // is made (src/compile_gate_policy.h).
+    leonida::compile_gate_policy::calibration_allowed = true;
     std::filesystem::path image, game_dir, overlay_dir, mods_dir;
     uint32_t archetype_lookup_rva = 0;  // --archetype-lookup RVA[,ARG]: the game's archetype lookup by hash
     int archetype_lookup_arg = 0;
@@ -513,6 +547,8 @@ int wmain(int argc, wchar_t** argv) {
     leonida::kernel_writes::set_committer(&rt::xmem::commit_physical_range);
     rt::d3d12_xs::set_texture_page_provider(&rt::xmem::pin_mapped_data);
     leonida::kernel_writes::set_unguarder(&rt::xmem::reopen_unowned);
+    // The first call of a forwarded device slot names its caller as module+offset (RT-526).
+    rt::d3d12_xs::set_device_slot_caller_formatter(&rt::shims::module_offset);
     if (int trace_error = 0; !trace_file.empty() && !rt::startup_trace::open(trace_file.c_str(), &trace_error)) {
         std::fprintf(stderr, trace_error == EEXIST ? "error: the trace file already exists; --trace only creates a new file\n"
                                                    : "error: cannot create the trace file\n");
@@ -527,6 +563,19 @@ int wmain(int argc, wchar_t** argv) {
     if (!rt::cpu_emulation::install())
         std::fprintf(stderr, "[rt] cpu: AddVectoredExceptionHandler failed (error %lu); instructions this CPU lacks "
                              "will stop the game\n", GetLastError());
+    if (const auto bmi = rt::bmi_emulation::detect_host(); !bmi.bmi1 || !bmi.bmi2 || !bmi.lzcnt || !bmi.movbe)
+        std::fprintf(stderr, "[rt] cpu: this CPU lacks%s%s%s%s; the game's uses are emulated (docs/cpu_features.md)\n",
+                     bmi.bmi1 ? "" : " BMI1", bmi.bmi2 ? "" : " BMI2", bmi.lzcnt ? "" : " LZCNT",
+                     bmi.movbe ? "" : " MOVBE");
+    if (!rt::bmi_emulation::install())
+        std::fprintf(stderr, "[rt] cpu: AddVectoredExceptionHandler (BMI) failed (error %lu); instructions this CPU "
+                             "lacks will stop the game\n", GetLastError());
+    if (const auto avx2 = rt::avx2_emulation::detect_host(); !avx2.avx2 || !avx2.fma || !avx2.f16c)
+        std::fprintf(stderr, "[rt] cpu: this CPU lacks%s%s%s; the game's uses are emulated (docs/cpu_features.md)\n",
+                     avx2.avx2 ? "" : " AVX2", avx2.fma ? "" : " FMA3", avx2.f16c ? "" : " F16C");
+    if (!rt::avx2_emulation::install())
+        std::fprintf(stderr, "[rt] cpu: AddVectoredExceptionHandler (AVX2) failed (error %lu); instructions this CPU "
+                             "lacks will stop the game\n", GetLastError());
 
     try {
         rt::Loader loader(game_dir);
