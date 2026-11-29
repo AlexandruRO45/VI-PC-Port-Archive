@@ -3,6 +3,7 @@
 // call them: QueryApiImpl with the class id (or an interface id), one vtable slot with `this` first. Slots follow
 // xgameruntime-docs' layout; arguments follow the public GDK reference. No game data; nothing online.
 #include <windows.h>
+#include <unknwn.h>
 
 #include <cstdint>
 #include <cstdio>
@@ -20,9 +21,38 @@ namespace rt::shims {
 long xgameruntime_offline_game_events();
 long xgameruntime_user_open_handles();
 long xgameruntime_offline_device_registrations(uint32_t kind);
+void xgameruntime_offline_set_host_speech(IUnknown* base, IUnknown* extended);
 }
 
 namespace {
+
+// A stand-in for the host runtime's accessibility object (LEONIDA_LOCAL_SPEECH=1): slot 16,
+// XSpeechSynthesizerGetStreamData, records what it was given; every other slot fails.
+struct FakeHostSpeech {
+    const void* const* vtable;
+    int data_calls = 0;
+    void* data_stream = nullptr;
+    size_t* data_used = reinterpret_cast<size_t*>(1);
+};
+HRESULT STDMETHODCALLTYPE fake_host_fail(void*) { return E_NOTIMPL; }
+HRESULT STDMETHODCALLTYPE fake_host_stream_data(FakeHostSpeech* self, void* stream, size_t, void*, size_t* used) {
+    ++self->data_calls;
+    self->data_stream = stream;
+    self->data_used = used;
+    return S_OK;
+}
+const void* const kFakeHostSpeechVtable[22] = {
+    reinterpret_cast<const void*>(&fake_host_fail), reinterpret_cast<const void*>(&fake_host_fail),
+    reinterpret_cast<const void*>(&fake_host_fail), reinterpret_cast<const void*>(&fake_host_fail),
+    reinterpret_cast<const void*>(&fake_host_fail), reinterpret_cast<const void*>(&fake_host_fail),
+    reinterpret_cast<const void*>(&fake_host_fail), reinterpret_cast<const void*>(&fake_host_fail),
+    reinterpret_cast<const void*>(&fake_host_fail), reinterpret_cast<const void*>(&fake_host_fail),
+    reinterpret_cast<const void*>(&fake_host_fail), reinterpret_cast<const void*>(&fake_host_fail),
+    reinterpret_cast<const void*>(&fake_host_fail), reinterpret_cast<const void*>(&fake_host_fail),
+    reinterpret_cast<const void*>(&fake_host_fail), reinterpret_cast<const void*>(&fake_host_fail),
+    reinterpret_cast<const void*>(&fake_host_stream_data), reinterpret_cast<const void*>(&fake_host_fail),
+    reinterpret_cast<const void*>(&fake_host_fail), reinterpret_cast<const void*>(&fake_host_fail),
+    reinterpret_cast<const void*>(&fake_host_fail), reinterpret_cast<const void*>(&fake_host_fail)};
 
 int g_checks = 0;
 int g_failures = 0;
@@ -346,6 +376,16 @@ int main() {
               std::memcmp(wav, "RIFF", 4) == 0 && std::memcmp(wav + 8, "WAVEfmt ", 8) == 0 &&
               std::memcmp(wav + 36, "data", 4) == 0,
           "GetStreamData writes a valid silent 16 kHz mono 16-bit PCM WAVE header");
+    check(wav[40] == 0 && wav[41] == 0 && wav[42] == 0 && wav[43] == 0,
+          "the stream's data chunk is empty: no samples");
+    check(at<SpeechStream>(acc, 13)(acc, synth, "hi", nullptr) == E_POINTER,
+          "a stream call with no output handle: E_POINTER");
+    check(at<StreamSize>(acc, 15)(acc, stream, nullptr) == E_POINTER,
+          "the stream size with no output: E_POINTER");
+    check(at<StreamData>(acc, 16)(acc, stream, 43, wav, &got) == HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) &&
+              at<StreamData>(acc, 16)(acc, stream, sizeof(wav), nullptr, nullptr) ==
+                  HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER),
+          "a buffer one byte smaller than the stream, or none: E_NOT_SUFFICIENT_BUFFER");
     check(at<SpeechClose>(acc, 14)(acc, stream) == S_OK, "XSpeechSynthesizerCloseStreamHandle succeeds");
     stream = nullptr;
     check(at<SpeechStream>(acc, 21)(acc, synth, "<speak/>", &stream) == S_OK && stream != nullptr &&
@@ -355,6 +395,24 @@ int main() {
     check(at<StreamSize>(acc, 15)(acc, nullptr, &size) == E_INVALIDARG && size == 0 &&
               at<StreamData>(acc, 16)(acc, nullptr, 8, nullptr, &got) == E_INVALIDARG && got == 0,
           "stream size and data on a null stream: E_INVALIDARG, zero written");
+    {
+        // LEONIDA_LOCAL_SPEECH=1: a host stream's data is forwarded whether or not the caller passes `used`, which is
+        // optional (_Out_opt_). Without it the call used to be refused with E_INVALIDARG.
+        FakeHostSpeech host{kFakeHostSpeechVtable};
+        rt::shims::xgameruntime_offline_set_host_speech(reinterpret_cast<IUnknown*>(&host),
+                                                        reinterpret_cast<IUnknown*>(&host));
+        int host_stream = 0;
+        uint8_t host_buffer[16] = {};
+        check(at<StreamData>(acc, 16)(acc, &host_stream, sizeof(host_buffer), host_buffer, &got) == S_OK &&
+                  host.data_calls == 1 && host.data_stream == &host_stream && host.data_used == &got,
+              "a host stream's data is forwarded to the host runtime");
+        check(at<StreamData>(acc, 16)(acc, &host_stream, sizeof(host_buffer), host_buffer, nullptr) == S_OK &&
+                  host.data_calls == 2 && host.data_used == nullptr,
+              "and forwarded without `used` too, not refused with E_INVALIDARG");
+        rt::shims::xgameruntime_offline_set_host_speech(nullptr, nullptr);  // no host again for the checks below
+        check(at<StreamData>(acc, 16)(acc, &host_stream, sizeof(host_buffer), host_buffer, nullptr) == E_INVALIDARG,
+              "with no host runtime a foreign stream is refused");
+    }
     bool speech_to_text_fails = true;
     for (int slot : {6, 7, 17, 18, 19, 20}) speech_to_text_fails = speech_to_text_fails && FAILED(at<NoArgs>(acc, slot)(acc));
     check(speech_to_text_fails, "speech-to-text display calls fail offline");
@@ -371,6 +429,10 @@ int main() {
           "XDisplayAcquireTimeoutDeferral rejects null out pointer");
     check(at<AcquireDeferral>(launcher, 4)(launcher, &deferral) == S_OK && deferral != nullptr,
           "XDisplayAcquireTimeoutDeferral acquires a display power request handle");
+    void* second = nullptr;
+    check(at<AcquireDeferral>(launcher, 4)(launcher, &second) == S_OK && second && second != deferral,
+          "concurrent display deferrals have distinct handles");
+    at<CloseDeferral>(launcher, 5)(launcher, second);
     at<CloseDeferral>(launcher, 5)(launcher, deferral);
     at<CloseDeferral>(launcher, 5)(launcher, nullptr);
     check(true, "XDisplayCloseTimeoutDeferralHandle closes handle and ignores null");
