@@ -5263,6 +5263,8 @@ pub(crate) mod indirects;
 mod font;
 #[cfg(feature = "diagnostics")]
 mod panel;
+// Frame-time percentiles and what stalls frames, with the frame-rate line.
+mod frametime;
 // Leonida: the F1 settings menu and the frame-rate line, in every build.
 mod menu;
 // Leonida: the trainer menu laid over the picture (`leonida-menu`, F4).
@@ -12146,6 +12148,8 @@ struct Meter {
     logged: std::time::Instant,
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
+    /// Frame times and stalls, logged with the line.
+    stalls: frametime::Meter,
 }
 
 impl Meter {
@@ -12159,6 +12163,7 @@ impl Meter {
             drawn: crate::draw::drawn(),
             logged: now,
             caption: None,
+            stalls: frametime::Meter::new(),
         }
     }
 
@@ -12174,6 +12179,7 @@ impl Meter {
         tracing::debug!(target: "leonida_gpu::frame", token = crate::frame::current(), "present");
         #[cfg(feature = "diagnostics")]
         crate::copystat::presented();
+        self.stalls.presented(std::time::Instant::now());
         self.frames += 1;
         #[cfg(feature = "diagnostics")]
         {
@@ -12312,6 +12318,12 @@ impl Meter {
         let drops = crate::pipeline::take_drops();
         if self.logged.elapsed() >= std::time::Duration::from_secs(5) {
             self.logged = std::time::Instant::now();
+            self.stalls.line(
+                crate::pipeline::making(),
+                crate::pipeline::made(),
+                RESIDENT[1].load(Ordering::Relaxed),
+                crate::residency::available_commit(),
+            );
             tracing::info!(
                 "placed texture views: {} writes of another view of the texture a slot showed (it kept the old view until the new was made)",
                 crate::descriptor::host::KEPT_VIEWS.load(Ordering::Relaxed)
