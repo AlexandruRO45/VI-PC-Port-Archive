@@ -643,6 +643,20 @@
       "test_tier": 2,
       "testing_hint": "Confirm Reset and CreateCommandList return promptly while a compute pipeline is still building, and that the following dispatch defers to submit. Run the new no-wait test and the KickoffX re-bind regression test."
     },
+    "2549:72843a1d4d9f2194cee4a1ab41d397e84ba13554": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "New tests skip silently without a GPU, so they may never run in CI",
+        "Tests assert internal refcounts via raw vtable AddRef/Release, which is brittle",
+        "Tests depend on raw vtable and LISTS internals and fixed 5000 ms fence waits"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that a split reusing a spare keeps the deferred-segment allocator while the GPU still runs it (after a Wait64 block), and releases it once idle. Run the D3D12.X smoke test."
+    },
     "2550:f169911a9e5d53faebca1b5b56958bfc5c49a5b0": {
       "gpu_targets": [
         "nvidia",
@@ -745,6 +759,17 @@
       ],
       "test_tier": 0,
       "testing_hint": "Confirm the coverage gate decodes XCL output as UTF-8 under a non-UTF-8 locale, and that the new regression fails on the old text=True path and passes with encoding=\"utf-8\"."
+    },
+    "2651:382a161b3eb112d2676825913bd451e9744232a7": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Path equality uses FullName string comparison, which may miss junctions, symlinks, or 8.3 short-name aliases of the same directory",
+        "Fixture input renamed from mock.log to xcl.log, changing the baseline the existing test exercises",
+        "Get-Item on the log path runs without a preceding existence check, so a missing log fails with a less direct error"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run smoke.ps1 with -OutDir pointing at the source log directory, using '.' and a case-variant path. Confirm xcl.log and report.json are unchanged and manifest.json and the smoke block are produced."
     },
     "2652:88d7b0a19a276f81491e8430acb5d7dd501ebb1e": {
       "gpu_targets": [
@@ -2142,6 +2167,17 @@
       ],
       "test_tier": 3,
       "testing_hint": "Run the new gradient comparison tests on the GPU runner and confirm each draw selects the expected mip, including infinite and NaN gradient cases. Confirm draw_on_multi and the shared-queue path still pass."
+    },
+    "570:ddcf5394727050919e53aecbc0860be30e9eb2f6": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff ends mid-way through the IPv6 test, which is truncated and incomplete",
+        "Dual-stack sockets bound to :: lose IPv4 loopback acceptance, a behavior change for affected titles",
+        "The original doc comment for the O_* statics now attaches only to O_BIND, so the other statics lose it"
+      ],
+      "test_tier": 1,
+      "testing_hint": "With XCL_NETWORK=0, confirm UDP and TCP binds to 0.0.0.0 and :: land on 127.0.0.1 / ::1 on the same port, loopback traffic still arrives, and no Windows Firewall prompt appears."
     },
     "571:ff37edccb1dabb9e39985b51ecf33a5e352c699a": {
       "gpu_targets": [],

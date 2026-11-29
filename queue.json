@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T19:29:21Z",
+  "generated_at": "2026-11-29T19:30:52Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 381,
-    "needing_tests": 179,
+    "gate_passing_candidates": 384,
+    "needing_tests": 182,
     "ready_to_merge": 10,
-    "llm_cached": 179,
-    "llm_calls_this_run": 1
+    "llm_cached": 182,
+    "llm_calls_this_run": 3
   },
   "items": [
     {
@@ -4732,6 +4732,35 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2651,
+      "title": "Scripts: allow smoke artifacts in source log directory",
+      "url": "https://github.com/xcl-dev/xcl/pull/2651",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "382a161b3eb112d2676825913bd451e9744232a7",
+      "updated_at": "2026-11-26T16:31:51Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run smoke.ps1 with -OutDir pointing at the source log directory, using '.' and a case-variant path. Confirm xcl.log and report.json are unchanged and manifest.json and the smoke block are produced.",
+      "red_flags": [
+        "Path equality uses FullName string comparison, which may miss junctions, symlinks, or 8.3 short-name aliases of the same directory",
+        "Fixture input renamed from mock.log to xcl.log, changing the baseline the existing test exercises",
+        "Get-Item on the log path runs without a preceding existence check, so a missing log fails with a less direct error"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2650,
       "title": "Scripts: decode coverage sweeps as UTF-8",
       "url": "https://github.com/xcl-dev/xcl/pull/2650",
@@ -4929,6 +4958,37 @@
         "The diff is truncated mid-file in pso_async.rs, so that change cannot be reviewed.",
         "graphics_bound changes is_pending to is_stand_in, which alters which pending pipelines count as dropped draws.",
         "The test hardcodes raw vtable slot indices and uses forget/forget_pso_for_test cleanup helpers, which are brittle."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2549,
+      "title": "D3D12.X: a reused spare keeps the allocator of deferred work still on the GPU",
+      "url": "https://github.com/xcl-dev/xcl/pull/2549",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "72843a1d4d9f2194cee4a1ab41d397e84ba13554",
+      "updated_at": "2026-11-29T19:17:41Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that a split reusing a spare keeps the deferred-segment allocator while the GPU still runs it (after a Wait64 block), and releases it once idle. Run the D3D12.X smoke test.",
+      "red_flags": [
+        "New tests skip silently without a GPU, so they may never run in CI",
+        "Tests assert internal refcounts via raw vtable AddRef/Release, which is brittle",
+        "Tests depend on raw vtable and LISTS internals and fixed 5000 ms fence waits"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5452,6 +5512,34 @@
         "Changes f16 rounding for shipped shaders by default, including v_interp_p2_f16 and v_fma_mix*_f16, which alters existing rendered output",
         "Census test asserts only exact ops (add, ldexp, mul); sqrt, rcp, rsq, exp and log are counted but not checked",
         "Default-path behavior depends on the DXIL translator and recompiler both being updated; a divergence between them would reintroduce the fail"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 570,
+      "title": "XCL_NETWORK=0: a bind to a network address binds to loopback",
+      "url": "https://github.com/xcl-dev/xcl/pull/570",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "ddcf5394727050919e53aecbc0860be30e9eb2f6",
+      "updated_at": "2026-11-29T19:17:47Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_NETWORK=0, confirm UDP and TCP binds to 0.0.0.0 and :: land on 127.0.0.1 / ::1 on the same port, loopback traffic still arrives, and no Windows Firewall prompt appears.",
+      "red_flags": [
+        "Diff ends mid-way through the IPv6 test, which is truncated and incomplete",
+        "Dual-stack sockets bound to :: lose IPv4 loopback acceptance, a behavior change for affected titles",
+        "The original doc comment for the O_* statics now attaches only to O_BIND, so the other statics lose it"
       ],
       "triaged_by": "claude-haiku-5-5"
     }
