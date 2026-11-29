@@ -1394,6 +1394,19 @@
       "test_tier": 3,
       "testing_hint": "With XCL_BARRIER_GROUPS on and off, confirm render targets are decompressed before sampling and depth buffers read as textures are expanded. Confirm an illegal barrier fails Close with E_INVALIDARG and the world renders "
     },
+    "3303:bc73da19647a769fb8d1b3f7811016c3efc51d69": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-function (inside pso_desc setup), so the PSO creation, dispatch loop, and shutdown paths cannot be reviewed.",
+        "Heartbeat shader runs a 400,000-iteration loop per thread; its GPU cost and any impact on title frame time should be measured, not assumed.",
+        "STARTED OnceLock and global STOP flag are process-wide while the device is per-instance; behavior on device recreation or removal is unclear"
+      ],
+      "test_tier": 2,
+      "testing_hint": "On an AMD adapter with XCL_GPU_AWAKE unset, confirm the xcl-gpu-awake thread starts and dispatches only while submits occur, sleeps after about 250 ms idle, and shuts down cleanly. Confirm XCL_GPU_AWAKE=0 disables it and"
+    },
     "3304:06f7542727b73ac0a45c69112403d12b3bc622c0": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",

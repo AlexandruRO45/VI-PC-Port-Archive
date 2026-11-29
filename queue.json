@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T16:32:39Z",
+  "generated_at": "2026-11-29T16:36:17Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 367,
-    "needing_tests": 159,
+    "gate_passing_candidates": 368,
+    "needing_tests": 160,
     "ready_to_merge": 9,
-    "llm_cached": 159,
-    "llm_calls_this_run": 0
+    "llm_cached": 160,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2576,6 +2576,36 @@
         "The 20 s default cap is untuned by the PR's own admission; a long driver-side compile in a submission could still expire a legitimate wait.",
         "Diff is truncated; the test updates and any new tests for wait_expired_at are not fully visible to verify.",
         "Expiry after the cap stops the title unless XCL_WAIT_TIMEOUT_CONTINUE=1, so a false expiry is user-visible."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3303,
+      "title": "D3D12.X: keep AMD GPUs awake between a title's submits (XCL_GPU_AWAKE)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3303",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "bc73da19647a769fb8d1b3f7811016c3efc51d69",
+      "updated_at": "2026-11-29T16:26:34Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "On an AMD adapter with XCL_GPU_AWAKE unset, confirm the xcl-gpu-awake thread starts and dispatches only while submits occur, sleeps after about 250 ms idle, and shuts down cleanly. Confirm XCL_GPU_AWAKE=0 disables it and",
+      "red_flags": [
+        "Diff is truncated mid-function (inside pso_desc setup), so the PSO creation, dispatch loop, and shutdown paths cannot be reviewed.",
+        "Heartbeat shader runs a 400,000-iteration loop per thread; its GPU cost and any impact on title frame time should be measured, not assumed.",
+        "STARTED OnceLock and global STOP flag are process-wide while the device is per-instance; behavior on device recreation or removal is unclear"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
