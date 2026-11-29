@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T06:01:10Z",
+  "generated_at": "2026-11-29T06:05:13Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 403,
     "needing_tests": 155,
     "ready_to_merge": 42,
     "llm_cached": 155,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1152,6 +1152,39 @@
       "red_flags": [
         "MAXIMUM_ALLOWED now counts as write-capable, so read-only opens that request it may trigger copy-on-write and extra overlay copies.",
         "The test reads the overlay file directly after open_decision; confirm the copy is materialized by that call and not only by a later open."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2578,
+      "title": "D3D12.X: clear LAST_CONTENT on placed texture unmap and remap (#2460)",
+      "url": "https://github.com/xcl-dev/xcl/pull/2578",
+      "author": "AngeloMaiale",
+      "base": "main",
+      "head_sha": "1bcfd76b626c9d84cac881e51149fe9800e45deb",
+      "updated_at": "2026-11-29T06:04:00Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm the crate builds on the updated head, then run the GPU regression test for placed-texture overlap, unmap, and remap. Check that an uncovered texture re-uploads with unchanged CPU bytes, both with and without leve",
+      "red_flags": [
+        "Diff adds STREAM_RECHECK removal and changes retire_range return types, which goes beyond the stated removal of LAST_CONTENT references",
+        "New test is large and its visible portion defines helpers (LevelPagesGuard, wait_tiles) whose use is not confirmed in the shown diff",
+        "Test is truncated mid-body, so the full level-pages path and its assertions cannot be reviewed from the diff"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4098,37 +4131,6 @@
         "Rounding-tie check for V_CVT_RPI relies on an f32 add being exact; the guard may not hold for all large inputs.",
         "sin/cos use a loose 4e-3 absolute tolerance, so moderate precision regressions may pass unnoticed.",
         "Denormal lanes are skipped rather than checked, so denormal-mode behavior is untested."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2578,
-      "title": "D3D12.X: clear LAST_CONTENT on placed texture unmap and remap (#2460)",
-      "url": "https://github.com/xcl-dev/xcl/pull/2578",
-      "author": "AngeloMaiale",
-      "base": "main",
-      "head_sha": "1bcfd76b626c9d84cac881e51149fe9800e45deb",
-      "updated_at": "2026-11-29T04:09:57Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the crate builds on the updated head, then run the GPU regression test for placed-texture overlap, unmap, and remap. Check that an uncovered texture re-uploads with unchanged CPU bytes, both with and without leve",
-      "red_flags": [
-        "Diff adds STREAM_RECHECK removal and changes retire_range return types, which goes beyond the stated removal of LAST_CONTENT references",
-        "New test is large and its visible portion defines helpers (LevelPagesGuard, wait_tiles) whose use is not confirmed in the shown diff",
-        "Test is truncated mid-body, so the full level-pages path and its assertions cannot be reviewed from the diff"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
