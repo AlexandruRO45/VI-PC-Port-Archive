@@ -21,6 +21,20 @@
       "test_tier": 1,
       "testing_hint": "On Windows, run the new move_path and atomic_write_commits_past_max_path tests, then extract a record into a deep output folder past 260 characters. Confirm the record lands with no temp file left behind."
     },
+    "1075:0f77bf18498dae6497b539db2b5ded8ed96a744d": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Summary is truncated mid-sentence at the sparse::before_execute and recheck_gpu_view_sources skip, so the impact of skipping those calls on ",
+        "The non-tracked present branch drops the write-watch look, relying on a correctness argument that is not covered by any new end-to-end prese",
+        "Performance claim (about a quarter of the submit thread) has no attached measurement."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that presented frames reflect CPU writes made before the next title submit, including textures written after a present, and that the title_textures refresh tests pass. Run a 60s smoke test on both vendors."
+    },
     "1083:39ea43e9d95d706aaa6ec679c7544d63c822a566": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -83,6 +97,28 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run `xcl run` with an xcl.toml containing a typo key and an unknown table; confirm one WARNING line per key after the data line. Confirm a file with only known keys, including optional settings left unset, prints no warn"
+    },
+    "1172:b385b898eb28047623f703102637006954c5c149": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Buttons held during a window drag or resize start are ignored until released, which may suppress a legitimate press",
+        "Mouse state is constructed inline in both apply and the test, duplicating the struct literal and risking drift",
+        "The long mouse-state initializer line in apply is not rustfmt-formatted"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Click into the window to refocus while holding the left button: no right trigger should fire until it is released. Then confirm later clicks, middle-click as right stick, and focus loss re-arming the ignore all behave co"
+    },
+    "1175:6213e4764824475b8a7d08ab281525610fd623c0": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Adds focus-click suppression and changes middle-button handling (now gated by Buttons.pressed and mapped to RIGHT_STICK), beyond the swapped",
+        "Test covers only mouse_button_vks; the GetSystemMetrics call in apply and the Buttons state across focus loss are not exercised end-to-end",
+        "Mouse struct literal in apply is a single over-long line with duplicated field initialisers, likely failing rustfmt; stacked on #1172 so it "
+      ],
+      "test_tier": 1,
+      "testing_hint": "With Windows left-handed mouse swap on and off, confirm the primary button drives the right trigger and the secondary drives the left. Also check that a button held when the window gains focus does not register until rel"
     },
     "1192:e41e10546fcaa10beeb84f906b442884d24d83b4": {
       "gpu_targets": [],
@@ -245,6 +281,20 @@
       "test_tier": 1,
       "testing_hint": "Confirm that a null thread handle yields ERROR_INVALID_HANDLE from both GetThreadName and SetThreadName, and that a handle without access yields ERROR_ACCESS_DENIED. Check that non-NT HRESULTs still map as before."
     },
+    "1692:fea0903ffb9ca5acc58546642f182a9e881beabf": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff and description are truncated mid-sentence (e.g., the compact.rs source ends at a comment, and the summary cuts off at 'The NV'), so th",
+        "Stacked on unmerged commits from #1316 and #1448 and rebased across several main revisions; the base state is hard to confirm.",
+        "Changes shader output for large programs in pso.rs and shaders.rs; no test results or hardware validation are shown beyond a claimed driver "
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that programs over 20,000 instructions with branches translate in compact form and match the normal translation's behavior. Check that XCL_COMPACT_NEST accepts only 0 or powers of two up to 65536 and warns otherwi"
+    },
     "1728:b4484bc80226370d4aa0efb075150861374315f4": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -334,6 +384,20 @@
       "test_tier": 0,
       "testing_hint": "Run the split_wave64_spin_exchange_updates_block_tails unit test to confirm all three wave64 shaders compile and validate. On a GPU host, confirm the dispatch output matches run_compute_waves and the spot values."
     },
+    "1967:4fffef38d1edb0be45b3c51859b0f711e7f85098": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "In-flight marks for the released queue are kept, but its fence is removed from State.fences; later lookups for those marks may fail or misbe",
+        "The unit test calls on_queue_release manually after drop, so it does not exercise the real q_release path; it also skips without a usable ad",
+        "Relies on is_none_or (Rust 1.82+) and a busy-wait loop on GetCompletedValue in the test."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that releasing a command queue to refcount 0 drops its fence from alloc_pool state and clears completed marks, and that a new queue reusing the address does not inherit stale state. Run the alloc_pool unit tests a"
+    },
     "2010:d30e9a969c20e39a57ba03dbeab176a3ad5718c4": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -344,6 +408,34 @@
       ],
       "test_tier": 0,
       "testing_hint": "Run scripts/test_pr_check.py and confirm pasted v1 blocks still parse. Run smoke.ps1 with and without report.json and check the new draws, video memory and pipeline lines show values or n/a."
+    },
+    "2018:4e3bb68c4f962422ee76b9c56c2054d6a13eccb4": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-function in compact.rs (resolve_nest body cut off), so the new routing logic cannot be fully reviewed",
+        "Stacked and rebased PR carrying other commits (#1316, #1448); scope is hard to isolate to the top commit",
+        "The 512-case auto threshold is justified by an NVIDIA measurement, while the PR notes RADV ~700-case programs built up to 28% slower nested"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify XCL_COMPACT_NEST=auto nests only programs with 512+ distinct cases (flat below) and that flat and nested outputs match. Check compute PSO creation on both NVIDIA and RADV for large programs."
+    },
+    "2025:c8c20161172fe2aaba88df97c9264563d787baa2": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Default behavior changes: nested dispatch is now automatic for compact programs of 512+ cases, not opt-in.",
+        "Diff is truncated mid-file in compact.rs, so the full implementation could not be reviewed.",
+        "Driver build-time claims (faster on NVIDIA/AMD, slower on RADV for ~700-case programs) are not backed by attached measurements."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Compare compute output and PSO creation for a 512+ case compact program with XCL_COMPACT_NEST unset, 0, and a power of two, on NVIDIA and RADV. Confirm identical results and no E_OUTOFMEMORY."
     },
     "2038:ba5a1207830b11a9ae2a79c58a1d84f958ab3c11": {
       "gpu_targets": [
@@ -483,6 +575,31 @@
       "test_tier": 0,
       "testing_hint": "Run the low_va integration tests and confirm xcl.exe reports x64 machine type, LARGE_ADDRESS_AWARE, CUI subsystem, and non-empty TLS and exception directories. Confirm the xcl::pe API used compiles."
     },
+    "2169:e792e6b296959c9f1bf680199707aeabce07655d": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-function (the results() loop is cut off), so the comparison and test entry points cannot be reviewed.",
+        "agree() relaxes NaN matching by name substring (e.g. \"_F\"), which could hide real differences for some integer-result instructions.",
+        "Approximate ULP matching is selected by name substring (\"EXP_\", \"LOG\"), so an instruction misclassified by name would get a loose tolerance."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the ignored valu_fuzz tests on at least two adapters with XCL_FUZZ_DIR set, then confirm both backends agree per instruction and valu_fuzz_compare reads both TSV files."
+    },
+    "2193:2df583d3aca6e2d358880ecb4e762939a51b2781": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The missing-arguments test does not assert that stderr is empty, although the summary states that nothing is written to stderr.",
+        "The empty-TOC test hardcodes a 0x860-byte file size and the 'headers every 2 KB' output wording, coupling it to archive format internals and",
+        "Temp files are not removed if a spawn or assertion panics first, and the filename nonce is wall-clock based, so names can collide under para"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run the rpf_e2e test target and confirm the four new cases pass, checking that the no-argument help text, the missing-file and bad-magic error messages, and the empty-TOC summary match the CLI's actual output."
+    },
     "2197:e616da2a45613f51e1833d27fcfbb296330a300e": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -492,6 +609,19 @@
       ],
       "test_tier": 0,
       "testing_hint": "Confirm the new P:\\ disk-space, file-attribute, and GetFileAttributesEx size assertions pass, including the 123 B and 456 B sizes and ERROR_FILE_NOT_FOUND on the missing file."
+    },
+    "2212:b09f06d50b793bb538dbddf883b3c736853a867e": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Raw buffer loads are removed as dead code based only on ReadOnly attributes; no runtime or rendering verification is reported beyond DXIL va",
+        "The kept-one-raw-load logic relies on a flag-matching invariant that is only covered by a single synthetic unit test."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Run the new opt.rs unit test and confirm one raw load survives when all are unused. Render shaders that use raw buffer loads and f16 conversions, and check output and validator results match main."
     },
     "2228:f3f292295195d96f3e245733562145cf4a7b2475": {
       "gpu_targets": [
@@ -517,6 +647,19 @@
       ],
       "test_tier": 2,
       "testing_hint": "Under simulated VRAM pressure (75/85/92% thresholds), confirm new sampled textures clamp to the first resident mip and sharpen when budget frees. Confirm no clamping below 75% and that tiled tier 2 reads zero."
+    },
+    "2428:775c1018a786aea2474142e17fdd87397ad466d9": {
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Default-on change for NVIDIA compute, with no cross-vendor or multi-title measurement; the compile-time gain rests on a few large programs",
+        "PSO and cache keys change via HEAP_FLAT, which may invalidate existing precompiled shader caches",
+        "New vendor() helper enumerates DXGI adapters; verify its call sites and cost"
+      ],
+      "test_tier": 3,
+      "testing_hint": "On NVIDIA, confirm compute outputs match the root-UAV switch form with flat heap windows on by default, and that XCL_HEAP_WINDOWS=0 restores the old form. Check that graphics, mesh, GS, and HLSL keep the switch."
     },
     "2437:1de6652ef26f357f7831e3dd6525a0cbe04c6f57": {
       "gpu_targets": [
@@ -698,6 +841,20 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify DXIL min/max folding preserves shader output on clamp-heavy RDNA2 shaders (med3 and pack-saturate paths) across signed and unsigned cases, and that the emitted DXIL validates without changed rendering."
+    },
+    "2613:ffa475a38d0356e8a4f17be8f2c014b43b0e5a37": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated, so the full first-program handling and the ps_base0/static-sampler counter logic cannot be fully verified",
+        "Compute-path counting changed: cache hits now go to `cached` instead of `compiled`, which alters reported output for existing users",
+        "first_hw_stage consumes seen_vs/seen_ps before the mode match, so a skipped or mismatched FSSM may still mark its stage as handled"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Run `xcl shaders --precompile` twice on the same input: the second run should report cache hits, not fresh compiles. Check that incomplete-translation shaders are skipped in both standalone and prepare_for_launch paths, "
     },
     "2620:6acae83ad18727740cfbf2602ce0a10fbc3d8d73": {
       "gpu_targets": [
@@ -1108,6 +1265,20 @@
       "test_tier": 2,
       "testing_hint": "Run the new unit test a_released_resource_is_forgotten_by_the_resource_map and the D3D12.X smoke test with XCL_TRACE_FRAME set, confirming no GetDesc call on a released resource. Check the res_release ordering after the "
     },
+    "3038:b8e2132c40af842228747d4658479b510884295f": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff and test bodies are truncated; the agreement test is empty, so the watertight math is not verified in the shown code",
+        "Off-branch DXIL lowering bytes are stated to match main but no test proves it",
+        "GPL-3.0-or-later code ported into the project; license compatibility needs confirmation, and the 2026-11-27 change date is unusual"
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_BVH_WATERTIGHT unset, confirm emitted HLSL and DXC cache keys match main. With =1, check that a ray through a shared edge hits one of two triangles and that BVH shadow or occlusion output shows no holes."
+    },
     "3101:daf03febbab3d2a5f58d66cab5c5685d210a7d52": {
       "gpu_targets": [
         "nvidia",
@@ -1337,6 +1508,20 @@
       "test_tier": 3,
       "testing_hint": "Verify SRV T# MIN_LOD (t[1][19:8]) encoding for all seven SRV dimensions, wildcard ArraySize/NumCubes resolution, and that 3D UAV depth now follows resolved WSize. Check sampling with ResourceMinLODClamp in a rendering s"
     },
+    "3259:fd1312cc21b294b5f9b2b23892d342f0050f47d2": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff and description are truncated, so the full core_tests.rs changes and DXC validation checks cannot be fully reviewed.",
+        "GPU test returns early without failing when draw_ready() is false or no adapter is found, so it may pass without executing the draw path.",
+        "Change touches the shared direct-DXIL pixel path (setup_pixel) for all pixel shaders, so regressions in non-MSAA or non-fixed-point shaders "
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that direct DXIL pixel shaders declare SV_SampleIndex only when SPI bit 13 is set and input sv=10 is present, and that POS_FIXED_PT (bit 15) yields correct integer pixel coordinates in a draw. Confirm 4x MSAA per-"
+    },
     "3260:0d348b62e408cbf5b45a84b18fc73e16ca5cb88c": {
       "gpu_targets": [
         "nvidia",
@@ -1350,20 +1535,6 @@
       ],
       "test_tier": 2,
       "testing_hint": "Confirm RegisterPagePoolX writes all 64 bits of the HANDLE and that slot #48 maps Xbox queue flags, priority, and pipe/queue indices to the PC desc, then run the WARP device test and console_device_methods."
-    },
-    "3261:16f2f5c106e11760eca77a0ada31ba7eee04804b": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Dead-store elision and far-jump veneer stripping change emitted shader code on large programs; a missed live read would cause silent renderi",
-        "Diff also adds DEFINE_ABBREV bitstream encoding and relaxes an emit debug_assert, which the summary does not mention",
-        "Stacked on #3250 and depends on code from #2604; cannot be validated in isolation"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify large (64+ block) compact-form shaders validate and render identically to the non-compact path, and that sdwa_sgpr_sources_are_uses passes. Confirm dead SGPR/SCC store elision does not drop reads."
     },
     "3269:a899ec90b55f1c0d9a8f3db853b67be3ba28d647": {
       "gpu_targets": [
@@ -1448,6 +1619,20 @@
       ],
       "test_tier": 2,
       "testing_hint": "Verify CreateReservedResource and CreateReservedResource1 with console-format descriptors succeed via the fallback, and that placed/committed retries no longer fail E_INVALIDARG when UAV flags are stripped. Run the new r"
+    },
+    "3296:537d0a06fb7a87dbe235821e7e9e554fccf4c773": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff and summary are truncated mid-sentence, so the full pso.rs gating and cache-key logic could not be reviewed.",
+        "Hardcoded SFI0 flag bit (0x200) and byte-offset DXIL parsing in tests may be brittle against container layout changes.",
+        "GPU draw test returns early without asserting when no device is available, so the hardware path may silently go untested in CI."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify SV_StencilRef writes 8-bit reference values to the stencil buffer for COMPR=0 and COMPR=1 via Direct DXIL and HLSL. On adapters reporting PSSpecifiedStencilRefSupported=FALSE, confirm the stencil is stripped and t"
     },
     "3297:5cd9be1c178887bc370f589c57b21eb7918860e5": {
       "gpu_targets": [
@@ -1542,6 +1727,20 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests for swizzle_interleave and the request check. Confirm modes 1-4 interleave into 16/32 KiB groups, non-whole-group destinations return E_DESTINATION_SIZE, and modes above 4 return E_DECOMPRESSION."
+    },
+    "3312:cb660cdd7f5ccac17a369579c3440010d3186e54": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-statement in prelude.rs (the scaling branch ends at `let `), so the final div_fixup logic cannot be fully reviewed",
+        "Test expectations assume specific FTZ and rcp-flush behavior that may vary across GPU drivers; the test is skipped without wave32 support",
+        "Only the test file and the two div_fixup implementations are changed; no coverage shown for the emit.rs HLSL path beyond the parity test"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the new div_fixup_f32_and_f16_special_and_overflow_cases_on_gpu test on both the Direct DXIL and HLSL paths, confirming overflow, huge-denominator, signed-zero, and NaN/Inf results match IEEE n/d. Confirm normal fini"
     },
     "3313:d310d833960f51efbe0f9362e958c4a8e4e7f3b6": {
       "gpu_targets": [
@@ -1930,6 +2129,20 @@
       "test_tier": 2,
       "testing_hint": "Verify that all coexisting committed same-range format aliases reactivate when their covering texture is released, and that uncovered CPU-backed textures re-upload on the next submit. Run the new unit test plus a D3D12.X"
     },
+    "3434:18237df6976d913d4e37e5ae5b763c270b83f893": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Summary is truncated mid-sentence ('whenever a mul'), so the full rationale for the HLSL bug is unclear.",
+        "Test asserts exact HLSL source strings (e.g. '(a + 4u) - {block}u < 20u'), which will break on harmless formatting changes.",
+        "The GPU execution path skips silently without a wave64-capable adapter, so the runtime fix may go unverified in CI."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run gpu_straddling_multi_dword_rodata_loads_direct_and_hlsl on a wave64-capable GPU. Confirm dword 0 comes from memory and dwords 1..3 from rodata for both Direct DXIL and HLSL, with no 0x40000000 GEP index."
+    },
     "3437:f4f2bff7e828e486f45ec2eb4823a342d3b2ac08": {
       "gpu_targets": [
         "nvidia",
@@ -1986,6 +2199,20 @@
       "test_tier": 3,
       "testing_hint": "Verify that a rejected prepared pipeline library keeps the real renderer active with runtime PSO creation on normal launch, and that XCL_PREPARE_CACHE_ONLY=1 exits with 0x7C1_0003 before guest entry."
     },
+    "3468:4a777f160e25fa5723e5dccdf6d6e44a70e576e4": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test returns early when safe_barrier_wanted() is false, so it can pass without exercising the clamp",
+        "Clamp condition now applies to non-split LDS accesses, adding a umin to hot LDS paths when lds_top < 8191",
+        "Mesh epilogue duplicates the clamp condition inline instead of reusing the lds_index helper, so the two can drift"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Run LDS-using compute and mesh shaders with multi-wave groups in wave64 and wave32 and confirm correct output and barrier behavior. Confirm the new robustness test runs and is not skipped by the early return."
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",
@@ -2023,6 +2250,30 @@
       ],
       "test_tier": 2,
       "testing_hint": "Run `cargo test -p xcl --lib` repeatedly with multiple test threads and confirm no 0xC0000005 in tls::install. Check that a thread started before install sees the image template in its TLS block."
+    },
+    "450:093f6002a78f85742532eea7b9ec27b4971e1a18": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Overlay copy uses transmute_copy to borrow COM pointers into copy locations; lifetime relies on bb and tex outliving the command list",
+        "Upload buffer is Mapped and rewritten every presented frame, and the buffer is reused only when w/h match, not when fmt changes",
+        "Diff is truncated mid-commit-message and the rest of the change is not visible, so the full panel and test coverage cannot be confirmed"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Run with XCL_OVERLAY=1 on an 8-bit back buffer and confirm the panel appears at (8,8) in the presented frame and screenshots. Confirm ResizeBuffers still succeeds after many overlay frames, and that 10-bit or fp16 frames"
+    },
+    "462:17172b593ae1324591d43ace8192458934cca70e": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The loopback pass-through branch of connect_ex_detour is not exercised by the regression test, which only covers a non-loopback destination.",
+        "The regression test needs a live Winsock stack (WSAStartup and socket creation), so it may be environment-dependent."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Confirm WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER) with WSAID_CONNECTEX returns the detour, that non-loopback ConnectEx calls fail with WSAENETUNREACH, and that the install_system_hooks unit test passes. Also check tha"
     },
     "570:ddcf5394727050919e53aecbc0860be30e9eb2f6": {
       "gpu_targets": [],
