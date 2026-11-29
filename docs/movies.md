@@ -90,9 +90,17 @@ The audio flag bits verified against FFmpeg's demuxer are `0x4000` (prefer 16-bi
 All 229 are therefore Bink Audio DCT, stereo, 48 kHz by the header's own description. That does not prove the
 decoder output format or that every track is used by the game.
 
-The frame index is not read by `bink_index.py`: its length depends on the frame count, and the index is not needed
-to inventory the stream. `rpf9_carve.py` advances by the stored size instead, which is why it can carve without
-parsing the index.
+To check the frame index, run `python -I tools/bink_index.py <archive.rpf> --validate-frames`. The indexer skips
+the revision-specific header and the 12 descriptor bytes per audio track, then reads one offset per frame. After
+masking the keyframe bit, each offset must follow the complete table, fall inside the stored stream and increase
+strictly from the preceding offset. The first frame can start immediately after the table. Validation stops at the
+first bad table or unsupported revision and exits with status 2 before writing a report. A successful run reports
+the number of frame offsets checked. This checks frame boundaries without decoding video or audio. The default
+inventory and `rpf9_carve.py` can still advance by stored stream size alone.
+
+On 2026-11-23, all 22 RPF archives matched the 1.0.2.1 manifest by size and SHA-256. Four contained indexed
+Bink 2 streams. The validator checked **683,552 frame offsets across all 797 streams** (787 revision `n`, 10
+revision `j`), with no table failures. This count covers streams the indexer found directly in the archives.
 
 ## 3. How the streams are found
 
@@ -323,8 +331,8 @@ The loader-side runs behind these numbers are recorded in [`runtime/test/bink_de
   1-, 2-, and 4-track samples; later frames were not swept and may return 7,680 or 0 bytes). Which language or mix
   role the game assigns to track IDs `0, 1, 2, 3` at run time remains unknown.
 - **Startup playback.** In two boots the title opened the archive twice about 1.2 s after entering the loader.
-  The separately loaded `Bink2Scarlett.dll` opens metadata at title RVA `0x442ebe6`; playback retains the handle
-  at `0x442f056` and registers mapped frame buffers at `0x442f9b8`. The frame wrapper at `0x2ef0e0` has a CPU
+  The separately loaded `Bink2Scarlett.dll` opens the metadata from the title; playback retains the handle
+  and registers mapped frame buffers. The title's frame wrapper has a CPU
   multi-worker decode and wait path and a synchronous fallback. Three rotating sets of linear R8 planes (one
   3840×2160 and two 1920×1080 per set) reach the slot-133 texture uploader. `VS_Bink` / `PS_BinkNoAlpha` bind
   the three plane descriptors at table offsets 0x20, 0x40 and 0x60 and draw to an RGBA8 intermediate. The UI
