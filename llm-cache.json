@@ -1431,6 +1431,20 @@
       "test_tier": 2,
       "testing_hint": "Replay a console_list containing transitions, aliasing and UAV barriers and confirm Close() succeeds without E_INVALIDARG, with no new D3D12 debug-layer errors and no rendering regressions in a short smoke run."
     },
+    "3255:da008306ccefa1e79b8c2a58a037e6f8b749a2e1": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Doc comments are misattached: the Chain doc block now sits above all_zero_bytes, and the map_levels_with_texels doc sits above map_levels_fr",
+        "Diff is truncated, so the full map_levels_with_texels_in body and its error and empty-result handling cannot be fully reviewed.",
+        "Unit tests cover only a few mode/element-size configs and 256x256 and 77x45 sizes; no runtime validation is included in the PR."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the new unit tests and a 60s smoke on a lazy-level texture stream. Confirm the same levels get pages as before and that texture upload time drops."
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",

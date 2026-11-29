@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T01:37:55Z",
+  "generated_at": "2026-11-29T01:40:38Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 387,
-    "needing_tests": 135,
+    "gate_passing_candidates": 388,
+    "needing_tests": 136,
     "ready_to_merge": 40,
-    "llm_cached": 135,
-    "llm_calls_this_run": 0
+    "llm_cached": 136,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1867,6 +1867,37 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3255,
+      "title": "D3D12.X: check lazy texture level texels without detiling",
+      "url": "https://github.com/xcl-dev/xcl/pull/3255",
+      "author": "Lakanya",
+      "base": "main",
+      "head_sha": "da008306ccefa1e79b8c2a58a037e6f8b749a2e1",
+      "updated_at": "2026-11-29T01:36:31Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new unit tests and a 60s smoke on a lazy-level texture stream. Confirm the same levels get pages as before and that texture upload time drops.",
+      "red_flags": [
+        "Doc comments are misattached: the Chain doc block now sits above all_zero_bytes, and the map_levels_with_texels doc sits above map_levels_fr",
+        "Diff is truncated, so the full map_levels_with_texels_in body and its error and empty-result handling cannot be fully reviewed.",
+        "Unit tests cover only a few mode/element-size configs and 256x256 and 77x45 sizes; no runtime validation is included in the PR."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
