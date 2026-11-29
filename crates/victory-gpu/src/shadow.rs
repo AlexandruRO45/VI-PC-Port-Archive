@@ -24,6 +24,11 @@ use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 use crate::host::{HostList, host};
 use crate::watch::PAGE;
 
+#[cfg(test)]
+thread_local! {
+    static AFTER_MARKED_PAGE_READ: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
 fn merge_writeback(title: &mut [u8], host: &mut [u8], old: &[u8]) -> bool {
     let mut changed = 0;
     for ((title_byte, host_byte), old_byte) in title.iter_mut().zip(host).zip(old) {
@@ -512,6 +517,13 @@ impl Shadow {
         if !crate::host::read_into(from as *const u8, &mut title) {
             return 0;
         }
+        #[cfg(test)]
+        AFTER_MARKED_PAGE_READ.with(|write| {
+            if let Some(address) = write.take() {
+                // SAFETY: only the test sets the address and keeps the pool alive.
+                unsafe { (address as *mut u8).write_volatile(0xbb) };
+            }
+        });
         let written = match &saved {
             // The title's bytes are the copy's from before: what differs is
             // the shaders'.
@@ -521,7 +533,10 @@ impl Shadow {
                 merge_writeback(&mut title, host, before).then_some(title.as_ptr())
             }
         };
-        if let Some(bytes) = written {
+        // An equal read does not complete a write. The title can dirty
+        // the page after that read, so leave its tracker alone.
+        let Some(bytes) = written else { return 0 };
+        {
             let _writing = crate::watch::writing(from, n);
             crate::host::write_mapped(from as *mut u8, bytes, n);
         }
@@ -529,7 +544,7 @@ impl Shadow {
         if from == page && to == page + PAGE {
             t.taken(&[page / PAGE]);
         }
-        written.map_or(0, |_| n)
+        n
     }
 
     /// Whether the title wrote none of the copy's memory since the copy took
@@ -1640,6 +1655,23 @@ pub(crate) mod tests {
         assert_eq!([read(PAGE + 10), read(PAGE + 20)], [0xbb, 0x77]);
         copy.copy_back(p, PAGE + 16);
         unregister(p, p as u64);
+    }
+
+    #[test]
+    fn equal_marked_page_keeps_a_title_write_after_the_read() {
+        let page = crate::watch::tests::pool(1);
+        register(page, page as u64, PAGE as u64);
+        let copy = find(page as u64, PAGE as u64).expect("host GPU shadow");
+        assert_eq!(copy.update(page, PAGE), PAGE);
+        copy.writing(page, PAGE, true);
+        AFTER_MARKED_PAGE_READ.with(|write| write.set(Some(page + 1)));
+        assert_eq!(copy.copy_back_marked(page), 0);
+        assert_eq!(copy.update(page, PAGE), PAGE, "the next refresh sees the title write");
+        // SAFETY: byte one is inside the live host copy.
+        assert_eq!(unsafe { copy.data.add(1).read() }, 0xbb);
+        unregister(page, page as u64);
+        drop(copy);
+        crate::watch::tests::free(page);
     }
 
     /// Mark bits are handed out in runs and come back joined.
