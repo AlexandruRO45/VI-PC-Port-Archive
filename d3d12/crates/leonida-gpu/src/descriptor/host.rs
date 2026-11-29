@@ -6229,6 +6229,9 @@ fn null_view(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
 }
 
 #[cfg(test)]
+mod listed_raw_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
