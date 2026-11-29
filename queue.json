@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T16:36:17Z",
+  "generated_at": "2026-11-29T16:37:38Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 368,
-    "needing_tests": 160,
+    "gate_passing_candidates": 369,
+    "needing_tests": 161,
     "ready_to_merge": 9,
-    "llm_cached": 160,
+    "llm_cached": 161,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -2699,6 +2699,37 @@
         "Test diff is truncated mid-function, so the child-process test body and its assertions cannot be reviewed",
         "Test relies on a test-only helper set_test_buffer_delta and a child-process re-exec pattern; confirm both exist and are portable",
         "Null UAV for buffer dimension changes from texture fallback; a shader reading via GLOBAL could see unexpected zero data if slot publish orde"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3295,
+      "title": "Shaders: capture hashes and copies a shader outside the capture lock",
+      "url": "https://github.com/xcl-dev/xcl/pull/3295",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "7d52779e107dc0b137d23a3bd99e7f283c2b8588",
+      "updated_at": "2026-11-29T16:26:26Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify capture statistics (submitted, unique, by_stage, by_kind, unknown_parts) match pre-change values under multi-threaded pipeline creation, with no panics and no duplicate-shader dump regressions.",
+      "red_flags": [
+        "slice.to_vec() for new shaders runs inside the STATE lock, contrary to the stated goal of copying outside the lock",
+        "Second critical section uses g.as_mut().unwrap(); panics if STATE is cleared between the two sections",
+        "Claimed contention reduction is explicitly unmeasured"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

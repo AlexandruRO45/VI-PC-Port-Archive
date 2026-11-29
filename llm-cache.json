@@ -1352,6 +1352,20 @@
       "test_tier": 2,
       "testing_hint": "Verify CreateReservedResource and CreateReservedResource1 with console-format descriptors succeed via the fallback, and that placed/committed retries no longer fail E_INVALIDARG when UAV flags are stripped. Run the new r"
     },
+    "3295:7d52779e107dc0b137d23a3bd99e7f283c2b8588": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "slice.to_vec() for new shaders runs inside the STATE lock, contrary to the stated goal of copying outside the lock",
+        "Second critical section uses g.as_mut().unwrap(); panics if STATE is cleared between the two sections",
+        "Claimed contention reduction is explicitly unmeasured"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify capture statistics (submitted, unique, by_stage, by_kind, unknown_parts) match pre-change values under multi-threaded pipeline creation, with no panics and no duplicate-shader dump regressions."
+    },
     "3297:5cd9be1c178887bc370f589c57b21eb7918860e5": {
       "gpu_targets": [
         "nvidia",
