@@ -370,6 +370,20 @@
       "test_tier": 1,
       "testing_hint": "Run the two new recompiler tests and confirm abs/neg on src0-2 of v_lshl_add_u32, v_add_lshl_u32, v_alignbit_b32 and v_alignbyte_b32 act on bit 31 in both the emit and DXIL lowering paths."
     },
+    "2066:b81d47c33ef0529b6707496ce44de3b43a1d1850": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Changes buffer index for every no-IDXEN access in both DXIL and emit paths; a wrong V# bit or lane source would affect all buffer reads, not",
+        "Rule is justified only by external references with no hardware validation shown in this PR.",
+        "Test covers only a plain dword load; stores, sub-dword D16, and atomic sites have no direct coverage."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Run gpu_buffer_add_tid_indexes_by_lane, then confirm a shader with ADD_TID clear and a shader with IDXEN set produce unchanged buffer results. Check that DXIL lowering for loads, stores, D16, and atomics matches the emit"
+    },
     "2070:b6b6ad5d7c2b43376c1b27f6cf2361d6ee40974f": {
       "gpu_targets": [
         "nvidia",

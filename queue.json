@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T01:09:57Z",
+  "generated_at": "2026-11-29T01:11:31Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 382,
-    "needing_tests": 131,
+    "needing_tests": 132,
     "ready_to_merge": 39,
-    "llm_cached": 131,
-    "llm_calls_this_run": 0
+    "llm_cached": 132,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1839,7 +1839,7 @@
       "author": "Saksukella",
       "base": "main",
       "head_sha": "5179437baef08f5c84bc15a85a7e7f7626c98022",
-      "updated_at": "2026-11-29T00:03:10Z",
+      "updated_at": "2026-11-29T01:09:35Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3576,13 +3576,45 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2066,
+      "title": "Recompiler: a V# with ADD_TID_ENABLE indexes buffers by lane",
+      "url": "https://github.com/xcl-dev/xcl/pull/2066",
+      "author": "upipibi",
+      "base": "main",
+      "head_sha": "b81d47c33ef0529b6707496ce44de3b43a1d1850",
+      "updated_at": "2026-11-29T01:09:28Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run gpu_buffer_add_tid_indexes_by_lane, then confirm a shader with ADD_TID clear and a shader with IDXEN set produce unchanged buffer results. Check that DXIL lowering for loads, stores, D16, and atomics matches the emit",
+      "red_flags": [
+        "Changes buffer index for every no-IDXEN access in both DXIL and emit paths; a wrong V# bit or lane source would affect all buffer reads, not",
+        "Rule is justified only by external references with no hardware validation shown in this PR.",
+        "Test covers only a plain dword load; stores, sub-dword D16, and atomic sites have no direct coverage."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1841,
       "title": "Recompiler: round f16 add / sub / fma / ldexp results to nearest even",
       "url": "https://github.com/xcl-dev/xcl/pull/1841",
       "author": "vladbondarenko97",
       "base": "main",
       "head_sha": "89724e5d42699db4b7c6d1d4d8f8a3abd0aee07b",
-      "updated_at": "2026-11-28T08:01:53Z",
+      "updated_at": "2026-11-29T01:09:29Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3807,7 +3839,7 @@
       "author": "real-alponzo",
       "base": "main",
       "head_sha": "39ea43e9d95d706aaa6ec679c7544d63c822a566",
-      "updated_at": "2026-11-28T21:12:56Z",
+      "updated_at": "2026-11-29T01:09:20Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
