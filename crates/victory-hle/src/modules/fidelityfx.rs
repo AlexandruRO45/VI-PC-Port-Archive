@@ -46,6 +46,16 @@ const HOST_BACKEND: u64 = 2;
 const GET_VERSIONS: u64 = 4;
 const GET_PROVIDER_VERSION: u64 = 6;
 const MEMORY_USAGE_WITH_DEVICE: u64 = 0x1_0009;
+const GET_JITTER_PHASE_COUNT: u64 = 0x1_0003;
+
+#[repr(C)]
+struct GetJitterPhaseCount {
+    header: Header,
+    render_width: u32,
+    display_width: u32,
+    out_phase_count: *mut i32,
+}
+
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -379,7 +389,20 @@ extern "C" fn ffxQuery(context: *mut *mut c_void, desc: *mut Header) -> u32 {
         return PARAMETER;
     }
     // SAFETY: as above.
-    unsafe { (host.query)(context, desc) }
+    let code = unsafe { (host.query)(context, desc) };
+    if code == OK && kind == GET_JITTER_PHASE_COUNT {
+        // SAFETY: a jitter phase count query, by its type.
+        let query = unsafe { &*desc.cast::<GetJitterPhaseCount>() };
+        if !query.out_phase_count.is_null() {
+            // SAFETY: caller provides a valid output pointer.
+            unsafe {
+                if *query.out_phase_count <= 0 {
+                    *query.out_phase_count = 1;
+                }
+            }
+        }
+    }
+    code
 }
 
 extern "C" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u32 {
