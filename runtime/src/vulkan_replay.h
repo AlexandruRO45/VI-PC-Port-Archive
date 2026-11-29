@@ -880,6 +880,10 @@ struct ComputePipeline {
     bool large = false;        // PipelineCompiles limits how many of these compile at once
     bool skipped = false;      // never built on request (LEONIDA_SKIP_COMPUTE): its dispatches are dropped
     std::uint64_t estimate = 0;  // large: the bytes of memory its compile is expected to take
+    // Told at every dispatch that names this pipeline, built or not, with variant 0 (pipeline_order.h records the first
+    // one). Null: nobody is told. Called while a submission is prepared: it must never block or allocate (the only lock it may take is a non-blocking try_lock, on the first request of a pipeline and of a variant).
+    void (*requested)(void*, std::uint32_t variant) = nullptr;
+    void* request_context = nullptr;
 };
 
 // A graphics pipeline as replay needs it: the formats its attachments must have and which vertex-input slots it
@@ -910,6 +914,9 @@ struct GraphicsPipeline {
     // What `variant` would return when it is built already and nobody is building one, else null; builds nothing. See
     // ComputePipeline::built.
     std::function<VkPipeline(std::uint32_t flags)> built;
+    // As ComputePipeline::requested, at every draw that names this pipeline, with the variant flags it will use.
+    void (*requested)(void*, std::uint32_t variant) = nullptr;
+    void* request_context = nullptr;
     bool large = false;  // as ComputePipeline::large
     std::uint32_t samples = 1;  // rasterizationSamples; every bound attachment must have this count
     bool async_build = false;
@@ -2852,6 +2859,7 @@ ReplayResult prepare_draw(const Draw& draw, const IndirectDrawArgs* arguments, R
     for (std::size_t slot = 0; slot < p.colors.size(); ++slot)
         if (pipeline->color_formats[slot] != VK_FORMAT_UNDEFINED && !p.colors[slot].id) unbound |= 1u << slot;
     if (pipeline->depth_format != VK_FORMAT_UNDEFINED && !p.depth.id) unbound |= GraphicsPipeline::unbound_depth;
+    if (pipeline->requested) pipeline->requested(pipeline->request_context, unbound);
     if (unbound || !p.pipeline) {
         const bool indirect_rect_variant = arguments && (unbound & GraphicsPipeline::rectangle_stage);
         if (vk.compiles && pipeline->variant && pipeline->built && !pipeline->async_build && !indirect_rect_variant) {
@@ -2954,6 +2962,7 @@ ReplayResult prepare_draw(const Draw& draw, const IndirectDrawArgs* arguments, R
 // A compute pipeline that is built on first use: the one built already, the one vk.compiles will build with the
 // submission's others (true, with p.compile set and no pipeline yet), or the one built here.
 inline bool first_use(const ComputePipeline& pipeline, PipelineCompiles::User user, const ReplayFunctions& vk, Prepared& p) {
+    if (pipeline.requested) pipeline.requested(pipeline.request_context, 0);  // also for a handle that exists already
     if (p.pipeline.pipeline || !pipeline.build) return p.pipeline.pipeline != VK_NULL_HANDLE;
     if (vk.compiles && pipeline.built && !pipeline.async_build && !pipeline.skipped &&
         (!pipeline.bindless_set || vk.bind_descriptor_sets)) {
@@ -3288,6 +3297,15 @@ inline void plan_statistics_segments(PreparedList& out) {
 // while one runs, because its helper dispatch would be counted — closes the one open physical query and opens
 // a new one, so each logical query keeps a contiguous slot range and its result is the sum of that range
 // (statistics_sum.comp). A Begin or End of another query kind leaves the segments alone.
+// The draw kind of every statistics segment of a batch, list after list, as the batch's segment pool numbers them
+// (OcclusionSegmentPool::mesh). `lists` is this batch's lists only: a caller that keeps PreparedLists from a larger
+// batch past its end (VulkanQueue::execute) passes the first lists.size() of them.
+inline std::vector<std::uint8_t> batch_statistics_mesh(std::span<const PreparedList> lists) {
+    std::vector<std::uint8_t> out;
+    for (const PreparedList& list : lists) out.insert(out.end(), list.statistics_mesh.begin(), list.statistics_mesh.end());
+    return out;
+}
+
 inline ReplayResult plan_overlapping_statistics_segments(PreparedList& out) {
     std::map<std::pair<QueryHeapId, std::uint32_t>, std::uint32_t> active;
     std::uint32_t current = detail::PreparedQuery::no_segment;
@@ -3317,9 +3335,8 @@ inline ReplayResult plan_overlapping_statistics_segments(PreparedList& out) {
                 p.statistics_end = current;
                 current = open();
                 p.statistics_begin = current;
-                // A clamped draw is also the first vertex draw of this segment.
-                if (draw_command(commands[i]).state) kind = 0;
-                continue;
+                // The clamped call is the first command of the new segment: a draw sets its kind below (vertex or
+                // mesh, as any draw does), a dispatch leaves it unset.
             }
             // A draw of the other kind than the open segment's starts a segment in its own pool (D3D-291).
             int draw = -1;
@@ -4100,6 +4117,21 @@ ReplayResult prepare(const CommandList& list, Resolve&& resolve, const ReplayFun
                 p.source = *cnt;
             }
             if (ind->kind != IndirectKind::dispatch && !vk.external_graphics_scope) continue;
+            // A DISPATCH's pipeline first: one that is dropped (skipped, or still building) leaves the command here,
+            // before its clamp is prepared. A clamp prepared for it would be emitted with no dispatch after it, and
+            // when it was the list's first clamp it owns the list's work budget (share_list_budget), so the budget
+            // word every later clamp of the list reads would be set up by a pass that never runs.
+            if (ind->kind == IndirectKind::dispatch && ind->pipeline) {  // the pipeline and root arguments it was recorded
+                if (!vk.bind_pipeline || !vk.push_constants || !vk.compute_pipeline) return unsupported_at(__LINE__);
+                const ComputePipeline* pipeline = vk.compute_pipeline(ind->pipeline);
+                if (!pipeline) return unresolved_at(__LINE__);
+                p.pipeline = *pipeline;
+                const bool found = detail::first_use(*pipeline, PipelineCompiles::User::indirect_dispatch, vk, p);
+                if (!found && p.pipeline.skipped) continue;  // dropped on request, strict or not
+                if (!found && p.pipeline.async_build && !strict_replay()) continue;
+                if (!found) return unresolved_at(__LINE__);
+                if (pipeline->bindless_set && !vk.bind_descriptor_sets) return unsupported_at(__LINE__);
+            }
             // The clamp pass (vulkan_indirect_clamp.h): the arguments are copied on the GPU into scratch with their
             // values bounded before the indirect command reads them, so a stale or garbage record left by a skipped or
             // mistranslated compute pass cannot run for seconds and reset the display driver. A counted call has its
@@ -4147,20 +4179,6 @@ ReplayResult prepare(const CommandList& list, Resolve&& resolve, const ReplayFun
                     // around the replay, as the tests do); without vkCmdDrawIndirect[Count] there is nothing to emit.
                     return unsupported_at(__LINE__);
                 }
-            }
-            // Legacy graphics IR carries no graphics state of its own: the recorded, stateful graphics indirects are
-            // Draw commands (IndirectRasterDraw) and open their own rendering scope. A legacy one is emitted as it is
-            // - the clamp pass above is what keeps its arguments safe - and its dispatch-side work ends here.
-            if (ind->kind == IndirectKind::dispatch && ind->pipeline) {  // the pipeline and root arguments it was recorded
-                if (!vk.bind_pipeline || !vk.push_constants || !vk.compute_pipeline) return unsupported_at(__LINE__);
-                const ComputePipeline* pipeline = vk.compute_pipeline(ind->pipeline);
-                if (!pipeline) return unresolved_at(__LINE__);
-                p.pipeline = *pipeline;
-                const bool found = detail::first_use(*pipeline, PipelineCompiles::User::indirect_dispatch, vk, p);
-                if (!found && p.pipeline.skipped) continue;  // dropped on request, strict or not
-                if (!found && p.pipeline.async_build && !strict_replay()) continue;
-                if (!found) return unresolved_at(__LINE__);
-                if (pipeline->bindless_set && !vk.bind_descriptor_sets) return unsupported_at(__LINE__);
             }
         } else if (const auto* build = std::get_if<BuildAccelerationStructure>(&command)) {
             p.khr_instances = 0;
