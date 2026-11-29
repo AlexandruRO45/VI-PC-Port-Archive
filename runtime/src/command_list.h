@@ -231,7 +231,11 @@ struct TargetView {
     ColorViewFormat format = ColorViewFormat::resource;
     bool read_only_depth = false;    // D3D12_DSV_FLAG_READ_ONLY_DEPTH
     bool read_only_stencil = false;  // D3D12_DSV_FLAG_READ_ONLY_STENCIL
+    // Explicit zero-initialized padding so bytewise descriptor comparisons (e.g. memcmp in d3d12_clear_test)
+    // never observe uninitialized trailing struct padding under MSVC.
+    std::uint8_t pad_[6] = {};
 };
+static_assert(sizeof(TargetView) == 32);
 
 // D3D12_RECT: right and bottom are exclusive.
 struct Rect {
