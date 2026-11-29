@@ -82,10 +82,9 @@ pub fn run(
     if execute
         && let Some((width, height)) = crate::graphics::requested_size(&cfg.data_dir, &graphics)?
         && (width, height) == (1280, 720)
+        && crate::title_resolution::patch(&mut prepared, width, height)?
     {
-        if crate::title_resolution::patch(&mut prepared, width, height)? {
-            println!("title UI       early reflected resolution {width}x{height}");
-        }
+        println!("title UI       early reflected resolution {width}x{height}");
     }
 
     let images = cfg.cache_subdir("images")?;
