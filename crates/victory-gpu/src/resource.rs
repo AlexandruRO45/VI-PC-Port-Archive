@@ -2997,13 +2997,21 @@ fn host_texture_as(
         // SAFETY: the description has the host layout, as below.
         && let Some(t) = unsafe {
             let state = D3D12_RESOURCE_STATES(crate::host::legal_for(d.flags, crate::host::texture_state(state)) as i32);
-            if pc {
-                crate::pool::texture_pc(&host.device, (&raw const d).cast(), state)
+            // For want of room: free space in card blocks first, which adds
+            // nothing to the card's memory in use (`pool::holes_first`).
+            let in_holes = if pc && crate::pool::holes_first() {
+                crate::pool::texture_in_holes(&host.device, (&raw const d).cast(), state)
             } else {
-                crate::pool::texture(&host.device, (&raw const d).cast(), state)
+                None
+            };
+            match in_holes {
+                Some(t) => Some((t, false)),
+                None if pc => crate::pool::texture_pc(&host.device, (&raw const d).cast(), state).map(|t| (t, true)),
+                None => crate::pool::texture(&host.device, (&raw const d).cast(), state).map(|t| (t, false)),
             }
         }
     {
+        let (t, pc) = t;
         if pc {
             note_in_pc(&host.device, &t);
         }

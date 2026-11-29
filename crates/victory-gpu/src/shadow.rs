@@ -2588,6 +2588,23 @@ fn wc_bar() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_WC_BAR").is_some_and(|v| v == "1"))
 }
 
+/// The fewest bytes of a title buffer that [`wc_bar`] maps on the card
+/// (`VICTORY_WC_BAR_MIN_KB`; 0 unless given: every size, as before).
+///
+/// What shaders write in such a copy stays on the card: the title never
+/// reads it back, and a refresh writes whole pages from title memory over
+/// it. [`wc_no_back`] with no minimum gave near-black cutscenes (small
+/// results the title reads back, such as exposure, came back stale), with
+/// 1,024 KB a clean picture ([`wc_no_back_min`]); `WC_BAR` had no minimum
+/// (run opt1-bar, 2026-11-28: flicker, texture faults, broken faces). A
+/// clean picture with the same minimum says that was the cause, not the
+/// order of fences (title fences are set only once the host's work before
+/// them has landed: `crate::host::late_signal`).
+fn wc_bar_min() -> u64 {
+    static MIN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MIN.get_or_init(|| std::env::var("VICTORY_WC_BAR_MIN_KB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0) << 10)
+}
+
 /// A buffer of `size` bytes in card memory the CPU maps, for [`wc_bar`],
 /// counted with the card sides of copies ([`card_limits`]).
 fn wc_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
@@ -5795,6 +5812,7 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
         // memory that the CPU maps, no CPU's side, nothing sent, and what
         // shaders write stays there ([`wc_bar`]).
         if wc_bar()
+            && len >= wc_bar_min()
             && is_write_combined(key.0, len)
             && let Some((buffer, data)) = wc_mapped_for(size)
         {

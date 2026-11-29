@@ -10252,6 +10252,7 @@ impl Meter {
                     );
                 }
             }
+            crate::pool::log();
             if crate::resource::held_only() {
                 let [copies, bytes, grown, whole] = [0, 1, 2, 3].map(|i| crate::resource::HELD[i].load(Ordering::Relaxed));
                 let [flipped, missed] = [0, 1].map(|i| crate::descriptor::host::FLIPPED[i].load(Ordering::Relaxed));
@@ -11208,12 +11209,17 @@ fn indirects_around(history: &[D3D12_AUTO_BREADCRUMB_OP], done: usize, all: &ind
     text
 }
 
-/// Whether `texture` lies in a heap of the card's memory (a block's, or one of
-/// its own there), not in the PC's (`crate::resource::textures_in_pc`).
+/// Whether `texture` was cut from a block in the card's memory: not in the
+/// PC's (`crate::resource::textures_in_pc`), and not an allocation of its own
+/// (a texture over half a block, or one the pool turned down). The runtime
+/// refuses an aliasing barrier on an allocation of its own, and the whole
+/// prelude with it (runs pre5-test6, 2026-11-28, and exp1-vram, 2026-11-29:
+/// 16 MB blocks, so every texture over 8 MB was one).
 pub(crate) fn in_card_heap(texture: &ID3D12Resource) -> bool {
     let mut props = D3D12_HEAP_PROPERTIES::default();
     // SAFETY: a plain query into a struct of ours.
     unsafe { texture.GetHeapProperties(Some(&raw mut props), None) }.is_ok_and(|()| props.Type == D3D12_HEAP_TYPE_DEFAULT)
+        && crate::pool::pooled(texture)
 }
 
 fn in_flight(history: &[D3D12_AUTO_BREADCRUMB_OP], markers: &[(u32, String)], done: usize) -> String {
