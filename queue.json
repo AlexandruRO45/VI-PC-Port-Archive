@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T23:00:52Z",
+  "generated_at": "2026-11-29T23:17:26Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 382,
@@ -520,6 +520,40 @@
         "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
         "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
         "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3356,
+      "title": "D3D12.X: leave releases made inside a list Reset to the late-release thread",
+      "url": "https://github.com/xcl-dev/xcl/pull/3356",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "d783592c5c72e22267cd4e607f699fea2d61000e",
+      "updated_at": "2026-11-29T22:24:20Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "tiagonleal"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_DRED=1, confirm a title starts past the allocator Reset path without freezing, and that released resources are still freed later (no growth in held objects). Run the late_release and alloc_pool unit tests.",
+      "red_flags": [
+        "Diff is truncated mid-commit message; the drain_known change that makes signals outside HELD is not visible, so that part cannot be reviewed",
+        "Releases made during list Reset are deferred to the late-release thread; if no later drain runs, held objects could accumulate.",
+        "The second deadlock fix was verified only by code reading, not by a run, per the PR text."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2206,38 +2240,6 @@
       "red_flags": [
         "Diff is truncated; the full emit.rs load/msaa_load path and its write_result handling cannot be fully reviewed",
         "GPU execution test is skipped when gpu_ready() is false, so GPU-side coverage depends on hardware availability"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3356,
-      "title": "D3D12.X: leave releases made inside a list Reset to the late-release thread",
-      "url": "https://github.com/xcl-dev/xcl/pull/3356",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "d783592c5c72e22267cd4e607f699fea2d61000e",
-      "updated_at": "2026-11-29T22:24:20Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_DRED=1, confirm a title starts past the allocator Reset path without freezing, and that released resources are still freed later (no growth in held objects). Run the late_release and alloc_pool unit tests.",
-      "red_flags": [
-        "Diff is truncated mid-commit message; the drain_known change that makes signals outside HELD is not visible, so that part cannot be reviewed",
-        "Releases made during list Reset are deferred to the late-release thread; if no later drain runs, held objects could accumulate.",
-        "The second deadlock fix was verified only by code reading, not by a run, per the PR text."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
