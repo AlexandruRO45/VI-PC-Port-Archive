@@ -2635,6 +2635,72 @@ void test_depth_readonly_dsv_and_concurrent_srv() {
                   renders[1].depth_store == VK_ATTACHMENT_STORE_OP_STORE &&
                   renders[1].stencil_store == VK_ATTACHMENT_STORE_OP_STORE);
         }
+
+        // Fix U1b CPU mock: writable DSV (read_only_depth = false, read_only_stencil = false) transitioning from a
+        // depth-writing PSO to a depth_writes = false PSO with NO explicit D3D12 barrier in between must end the
+        // writing scope, transition depth DEPTH_STENCIL_ATTACHMENT_OPTIMAL -> GENERAL (exposing SHADER_READ in
+        // ALL_GRAPHICS), and use STORE_OP_NONE.
+        renders.clear();
+        barriers.clear();
+        mem_barriers.clear();
+        env.vk.store_op_none = true;
+        GraphicsPipeline g_ro_pso = g_ds;
+        g_ro_pso.pipeline = fake_handle<VkPipeline>(0x79a);
+        g_ro_pso.depth_writes = false;
+        g_ro_pso.stencil_writes = false;
+        env.gfx[10] = g_ro_pso;
+        GraphicsPipeline g_ro_d_rw_s = g_ds;
+        g_ro_d_rw_s.pipeline = fake_handle<VkPipeline>(0x79b);
+        g_ro_d_rw_s.depth_writes = false;
+        g_ro_d_rw_s.stencil_writes = true;
+        env.gfx[11] = g_ro_d_rw_s;
+
+        tracker.set(kDepth, {VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1},
+                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        CommandList list_u1b;
+        Draw d_write = env.base_draw(9, false);
+        d_write.depth = {kDepth, 0, 0, 1, ColorViewFormat::resource, /*read_only_depth=*/false,
+                         /*read_only_stencil=*/false};
+        CHECK(list_u1b.draw(d_write));  // depth_writes = true, stencil_writes = true
+        Draw d_ro_pso = d_write;
+        d_ro_pso.pipeline = 10;         // depth_writes = false, stencil_writes = false (same writable DSV!)
+        CHECK(list_u1b.draw(d_ro_pso));
+        Draw d_mixed_pso = d_write;
+        d_mixed_pso.pipeline = 11;      // depth_writes = false, stencil_writes = true (same writable DSV!)
+        CHECK(list_u1b.draw(d_mixed_pso));
+        CHECK(list_u1b.close());
+
+        PreparedList prep_u1b;
+        CHECK(prepare(list_u1b, resolve, env.vk, prep_u1b) == ReplayResult::success);
+        emit(prep_u1b, fake_handle<VkCommandBuffer>(0x79), env.vk, &tracker);
+        CHECK(renders.size() == 3);
+        if (renders.size() == 3) {
+            CHECK(renders[0].depth_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL &&
+                  renders[0].depth_store == VK_ATTACHMENT_STORE_OP_STORE &&
+                  renders[0].stencil_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL &&
+                  renders[0].stencil_store == VK_ATTACHMENT_STORE_OP_STORE);
+            CHECK(renders[1].depth_layout == VK_IMAGE_LAYOUT_GENERAL &&
+                  renders[1].depth_store == VK_ATTACHMENT_STORE_OP_NONE &&
+                  renders[1].stencil_layout == VK_IMAGE_LAYOUT_GENERAL &&
+                  renders[1].stencil_store == VK_ATTACHMENT_STORE_OP_NONE);
+            CHECK(renders[2].depth_layout == VK_IMAGE_LAYOUT_GENERAL &&
+                  renders[2].depth_store == VK_ATTACHMENT_STORE_OP_NONE &&
+                  renders[2].stencil_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL &&
+                  renders[2].stencil_store == VK_ATTACHMENT_STORE_OP_STORE);
+        }
+        CHECK(barriers.size() == 2);
+        if (barriers.size() == 2) {
+            CHECK(barriers[0].image == ds.image &&
+                  barriers[0].aspect == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) &&
+                  barriers[0].old_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL &&
+                  barriers[0].new_layout == VK_IMAGE_LAYOUT_GENERAL &&
+                  (barriers[0].dst_access & VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT) != 0 &&
+                  (barriers[0].dst_access & VK_ACCESS_SHADER_READ_BIT) != 0 &&
+                  (barriers[0].dst_stages & VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT) != 0);
+            CHECK(barriers[1].image == ds.image && barriers[1].aspect == VK_IMAGE_ASPECT_STENCIL_BIT &&
+                  barriers[1].old_layout == VK_IMAGE_LAYOUT_GENERAL &&
+                  barriers[1].new_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        }
         s_renders = nullptr;
         s_barriers = nullptr;
         s_mem_barriers = nullptr;
@@ -2992,6 +3058,361 @@ void test_depth_readonly_dsv_and_concurrent_srv() {
     std::puts("depth read-only DSV + concurrent depth SRV (CPU + live Vulkan validation): ok");
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Part 8: Writable DSV (Flags == 0) + PSO DepthWriteMask == ZERO / !DepthEnable concurrent depth SRV sampling (U1b).
+void test_depth_pso_readonly_writable_dsv_gpu() {
+    vktest::Device dev;
+    const auto status = dev.initialize();
+    if (status == vktest::DeviceStatus::unavailable) {
+        std::puts("SKIP: no Vulkan device for U1b PSO read-only depth GPU test");
+        return;
+    }
+    CHECK(status == vktest::DeviceStatus::ready);
+    if (status != vktest::DeviceStatus::ready) return;
+
+    const auto vkCreateShaderModule = dev.fn<PFN_vkCreateShaderModule>("vkCreateShaderModule");
+    const auto vkDestroyShaderModule = dev.fn<PFN_vkDestroyShaderModule>("vkDestroyShaderModule");
+    const auto vkCreateImageView = dev.fn<PFN_vkCreateImageView>("vkCreateImageView");
+    const auto vkDestroyImageView = dev.fn<PFN_vkDestroyImageView>("vkDestroyImageView");
+    const auto vkCreateDescriptorSetLayout = dev.fn<PFN_vkCreateDescriptorSetLayout>("vkCreateDescriptorSetLayout");
+    const auto vkDestroyDescriptorSetLayout = dev.fn<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout");
+    const auto vkCreateDescriptorPool = dev.fn<PFN_vkCreateDescriptorPool>("vkCreateDescriptorPool");
+    const auto vkDestroyDescriptorPool = dev.fn<PFN_vkDestroyDescriptorPool>("vkDestroyDescriptorPool");
+    const auto vkAllocateDescriptorSets = dev.fn<PFN_vkAllocateDescriptorSets>("vkAllocateDescriptorSets");
+    const auto vkUpdateDescriptorSets = dev.fn<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets");
+    const auto vkCreatePipelineLayout = dev.fn<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout");
+    const auto vkDestroyPipelineLayout = dev.fn<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout");
+    const auto vkCreateGraphicsPipelines = dev.fn<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines");
+    const auto vkDestroyPipeline = dev.fn<PFN_vkDestroyPipeline>("vkDestroyPipeline");
+
+    const bool has_stencil = dev.depth_format_usable(VK_FORMAT_D32_SFLOAT_S8_UINT);
+    const VkFormat depth_fmt = has_stencil ? VK_FORMAT_D32_SFLOAT_S8_UINT : VK_FORMAT_D32_SFLOAT;
+    const VkImageAspectFlags depth_aspects =
+        VK_IMAGE_ASPECT_DEPTH_BIT | (has_stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0u);
+    const VkFormat color_fmt = VK_FORMAT_R32G32B32A32_SFLOAT;
+    constexpr std::uint32_t kW = 8, kH = 8, kPitch = 256;
+
+    const VkImage color_img =
+        dev.image(color_fmt, kW, kH, 1,
+                  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                      VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    const VkImage depth_img =
+        dev.image(depth_fmt, kW, kH, 1,
+                  VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                      VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    void* color_rb = nullptr;
+    const VkBuffer color_rb_buf = dev.buffer(kH * kPitch, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &color_rb);
+    void* vb_mapped = nullptr;
+    const VkBuffer vb = dev.buffer(256, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &vb_mapped);
+    CHECK(color_img && depth_img && color_rb_buf && color_rb && vb && vb_mapped);
+    if (!color_img || !depth_img || !color_rb_buf || !vb) return;
+    std::memset(color_rb, 0, kH * kPitch);
+    const float verts[12] = {-1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f};
+    std::memcpy(vb_mapped, verts, sizeof(verts));
+
+    VkImageViewCreateInfo srv_ci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    srv_ci.image = depth_img;
+    srv_ci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    srv_ci.format = depth_fmt;
+    srv_ci.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+    VkImageView depth_srv_view = VK_NULL_HANDLE;
+    CHECK(vkCreateImageView(dev.device, &srv_ci, nullptr, &depth_srv_view) == VK_SUCCESS);
+
+    const VkDescriptorSetLayoutBinding b0{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT,
+                                          nullptr};
+    VkDescriptorSetLayoutCreateInfo dsl_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    dsl_ci.bindingCount = 1;
+    dsl_ci.pBindings = &b0;
+    VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
+    CHECK(vkCreateDescriptorSetLayout(dev.device, &dsl_ci, nullptr, &dsl) == VK_SUCCESS);
+
+    const VkDescriptorPoolSize pool_sz{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1};
+    VkDescriptorPoolCreateInfo dp_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    dp_ci.maxSets = 1;
+    dp_ci.poolSizeCount = 1;
+    dp_ci.pPoolSizes = &pool_sz;
+    VkDescriptorPool dp = VK_NULL_HANDLE;
+    CHECK(vkCreateDescriptorPool(dev.device, &dp_ci, nullptr, &dp) == VK_SUCCESS);
+
+    VkDescriptorSetAllocateInfo ds_ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ds_ai.descriptorPool = dp;
+    ds_ai.descriptorSetCount = 1;
+    ds_ai.pSetLayouts = &dsl;
+    VkDescriptorSet ds_set = VK_NULL_HANDLE;
+    CHECK(vkAllocateDescriptorSets(dev.device, &ds_ai, &ds_set) == VK_SUCCESS);
+
+    const VkDescriptorImageInfo dii{VK_NULL_HANDLE, depth_srv_view, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet wds{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    wds.dstSet = ds_set;
+    wds.dstBinding = 0;
+    wds.descriptorCount = 1;
+    wds.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    wds.pImageInfo = &dii;
+    vkUpdateDescriptorSets(dev.device, 1, &wds, 0, nullptr);
+
+    const VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(ShaderUserData)};
+    VkPipelineLayoutCreateInfo pl_ci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pl_ci.setLayoutCount = 1;
+    pl_ci.pSetLayouts = &dsl;
+    pl_ci.pushConstantRangeCount = 1;
+    pl_ci.pPushConstantRanges = &pcr;
+    VkPipelineLayout pl = VK_NULL_HANDLE;
+    CHECK(vkCreatePipelineLayout(dev.device, &pl_ci, nullptr, &pl) == VK_SUCCESS);
+
+    const auto make_mod = [&](const std::vector<std::uint32_t>& spv) {
+        VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        ci.codeSize = spv.size() * sizeof(std::uint32_t);
+        ci.pCode = spv.data();
+        VkShaderModule m = VK_NULL_HANDLE;
+        CHECK(vkCreateShaderModule(dev.device, &ci, nullptr, &m) == VK_SUCCESS);
+        return m;
+    };
+    const VkShaderModule vs_mod = make_mod(build_vs_spirv());
+    const VkShaderModule fs_solid_mod = make_mod(build_fs_spirv());
+    const VkShaderModule fs_sample_mod = make_mod(build_depth_sample_fs_spirv());
+
+    VkPipelineShaderStageCreateInfo stages[2]{
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
+    };
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stages[0].module = vs_mod;
+    stages[0].pName = "main";
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].module = fs_solid_mod;
+    stages[1].pName = "main";
+
+    VkVertexInputBindingDescription vbind{0, 8, VK_VERTEX_INPUT_RATE_VERTEX};
+    VkVertexInputAttributeDescription vattr{0, 0, VK_FORMAT_R32G32_SFLOAT, 0};
+    VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    vi.vertexBindingDescriptionCount = 1;
+    vi.pVertexBindingDescriptions = &vbind;
+    vi.vertexAttributeDescriptionCount = 1;
+    vi.pVertexAttributeDescriptions = &vattr;
+
+    VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    vp.viewportCount = 1;
+    vp.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.frontFace = VK_FRONT_FACE_CLOCKWISE;
+    rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineColorBlendAttachmentState cba{};
+    cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
+                         VK_COLOR_COMPONENT_A_BIT;
+    VkPipelineColorBlendStateCreateInfo cb_state{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    cb_state.attachmentCount = 1;
+    cb_state.pAttachments = &cba;
+    const VkDynamicState dyn_states[] = {
+        VK_DYNAMIC_STATE_VIEWPORT,
+        VK_DYNAMIC_STATE_SCISSOR,
+        VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY,
+        VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE,
+        VK_DYNAMIC_STATE_STENCIL_REFERENCE,
+        VK_DYNAMIC_STATE_BLEND_CONSTANTS,
+        VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE,
+    };
+    VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dyn.dynamicStateCount = static_cast<std::uint32_t>(std::size(dyn_states));
+    dyn.pDynamicStates = dyn_states;
+
+    VkPipelineRenderingCreateInfo rend{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    rend.colorAttachmentCount = 1;
+    rend.pColorAttachmentFormats = &color_fmt;
+    rend.depthAttachmentFormat = depth_fmt;
+    rend.stencilAttachmentFormat = has_stencil ? depth_fmt : VK_FORMAT_UNDEFINED;
+
+    // PSO 1: Depth-writing (DepthEnable=TRUE, DepthWriteMask=ALL). Writes z = 0.5f via viewport min_depth = 0.5f.
+    VkPipelineDepthStencilStateCreateInfo dss_write{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    dss_write.depthTestEnable = VK_TRUE;
+    dss_write.depthWriteEnable = VK_TRUE;
+    dss_write.depthCompareOp = VK_COMPARE_OP_ALWAYS;
+    dss_write.stencilTestEnable = VK_FALSE;
+
+    // PSO 2: Depth-test read-only (DepthEnable=TRUE, DepthWriteMask=ZERO) + concurrent GENERAL depth SRV sample.
+    VkPipelineDepthStencilStateCreateInfo dss_ro_test{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    dss_ro_test.depthTestEnable = VK_TRUE;
+    dss_ro_test.depthWriteEnable = VK_FALSE;
+    dss_ro_test.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+    dss_ro_test.stencilTestEnable = VK_FALSE;
+
+    // PSO 3: DepthEnable=FALSE && StencilEnable=FALSE (or stencil test with all KEEP + writeMask=0xFF) + SRV sample.
+    VkPipelineDepthStencilStateCreateInfo dss_disabled{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    dss_disabled.depthTestEnable = VK_FALSE;
+    dss_disabled.depthWriteEnable = VK_FALSE;
+    dss_disabled.depthCompareOp = VK_COMPARE_OP_ALWAYS;
+    dss_disabled.stencilTestEnable = has_stencil ? VK_TRUE : VK_FALSE;
+    dss_disabled.front = {VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP, VK_COMPARE_OP_ALWAYS, 0xff, 0xff,
+                          0};
+    dss_disabled.back = dss_disabled.front;
+
+    VkGraphicsPipelineCreateInfo gp_ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &rend};
+    gp_ci.stageCount = 2;
+    gp_ci.pStages = stages;
+    gp_ci.pVertexInputState = &vi;
+    gp_ci.pInputAssemblyState = &ia;
+    gp_ci.pViewportState = &vp;
+    gp_ci.pRasterizationState = &rs;
+    gp_ci.pMultisampleState = &ms;
+    gp_ci.pDepthStencilState = &dss_write;
+    gp_ci.pColorBlendState = &cb_state;
+    gp_ci.pDynamicState = &dyn;
+    gp_ci.layout = pl;
+    VkPipeline p_write = VK_NULL_HANDLE, p_ro_test = VK_NULL_HANDLE, p_disabled = VK_NULL_HANDLE;
+    CHECK(vkCreateGraphicsPipelines(dev.device, VK_NULL_HANDLE, 1, &gp_ci, nullptr, &p_write) == VK_SUCCESS);
+
+    stages[1].module = fs_sample_mod;
+    gp_ci.pDepthStencilState = &dss_ro_test;
+    CHECK(vkCreateGraphicsPipelines(dev.device, VK_NULL_HANDLE, 1, &gp_ci, nullptr, &p_ro_test) == VK_SUCCESS);
+    gp_ci.pDepthStencilState = &dss_disabled;
+    CHECK(vkCreateGraphicsPipelines(dev.device, VK_NULL_HANDLE, 1, &gp_ci, nullptr, &p_disabled) == VK_SUCCESS);
+
+    {
+        VulkanContext ctx(dev.device_proc, dev.device, true, dev.conditional_rendering, dev.buffer_device_address);
+        CHECK(ctx.loaded());
+        VulkanQueue queue(ctx, dev.queue, dev.family);
+        CHECK(queue.ok());
+
+        constexpr ResourceId kColorId = 1, kDepthId = 2, kColorRbId = 3, kVbId = 4;
+        constexpr std::uint64_t kVbVa = 0x50000000ull;
+
+        ResourceBinding rb_color{};
+        rb_color.image = color_img;
+        rb_color.format = color_fmt;
+        rb_color.aspects = VK_IMAGE_ASPECT_COLOR_BIT;
+        rb_color.width = kW;
+        rb_color.height = kH;
+        rb_color.color_attachment = true;
+        ctx.add_resource(kColorId, rb_color, VK_IMAGE_LAYOUT_UNDEFINED);
+
+        ResourceBinding rb_depth{};
+        rb_depth.image = depth_img;
+        rb_depth.format = depth_fmt;
+        rb_depth.aspects = depth_aspects;
+        rb_depth.width = kW;
+        rb_depth.height = kH;
+        rb_depth.sampled = true;
+        rb_depth.sampled_in_general = true;
+        ctx.add_resource(kDepthId, rb_depth, VK_IMAGE_LAYOUT_UNDEFINED);
+
+        ResourceBinding rb_c_buf{};
+        rb_c_buf.buffer = color_rb_buf;
+        rb_c_buf.size = kH * kPitch;
+        rb_c_buf.host_readable = true;
+        ctx.add_resource(kColorRbId, rb_c_buf);
+
+        ResourceBinding rb_vb{};
+        rb_vb.buffer = vb;
+        rb_vb.size = 256;
+        rb_vb.va = kVbVa;
+        ctx.add_resource(kVbId, rb_vb);
+
+        GraphicsPipeline gp_write{};
+        gp_write.pipeline = p_write;
+        gp_write.layout = pl;
+        gp_write.push_stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+        gp_write.bindless_set = ds_set;
+        gp_write.color_formats = {color_fmt};
+        gp_write.depth_format = depth_fmt;
+        gp_write.depth_aspects = depth_aspects;
+        gp_write.vertex_slots = 0b1;
+        gp_write.depth_writes = true;
+        gp_write.stencil_writes = false;
+        ctx.add_graphics_pipeline(201, gp_write);
+
+        GraphicsPipeline gp_ro_test = gp_write;
+        gp_ro_test.pipeline = p_ro_test;
+        gp_ro_test.depth_writes = false;
+        gp_ro_test.stencil_writes = false;
+        ctx.add_graphics_pipeline(202, gp_ro_test);
+
+        GraphicsPipeline gp_disabled = gp_ro_test;
+        gp_disabled.pipeline = p_disabled;
+        ctx.add_graphics_pipeline(203, gp_disabled);
+
+        CommandList list;
+        CHECK(list.transition({kColorId, all_subresources, d3d12_state::common, d3d12_state::render_target}));
+        CHECK(list.transition({kDepthId, all_subresources, d3d12_state::common, d3d12_state::depth_write}));
+        CHECK(list.clear_render_target({kColorId, 0, 0, 1}, {0.0f, 0.0f, 0.0f, 1.0f}));
+        CHECK(list.clear_depth_stencil({kDepthId, 0, 0, 1}, clear_depth | (has_stencil ? clear_stencil : 0u), 1.0f, 0));
+
+        auto views = std::make_shared<DrawViews>();
+        views->render_target_count = 1;
+        views->render_targets[0] = {kColorId, 0, 0, 1};
+        views->vertex_buffers = {{kVbVa, sizeof(verts), 8}};
+
+        // Draw 1: depth-writing PSO with writable DSV (read_only_depth = false). Writes depth = 0.5f (HTILE active).
+        Draw draw_write{};
+        draw_write.pipeline = 201;
+        draw_write.count = 6;
+        draw_write.instances = 1;
+        draw_write.topology = 4;
+        draw_write.viewport = {0.0f, 0.0f, float(kW), float(kH), 0.5f, 1.0f};
+        draw_write.scissor = {0, 0, std::int32_t(kW), std::int32_t(kH)};
+        draw_write.depth = {kDepthId, 0, 0, 1, ColorViewFormat::resource, /*read_only_depth=*/false,
+                            /*read_only_stencil=*/false};
+        draw_write.views = views;
+        draw_write.user_data[1] = float_bits(1.0f);  // g = 1.0
+        draw_write.user_data[3] = float_bits(1.0f);  // a = 1.0
+        draw_write.user_data[8] = float_bits(1.0f);  // scale = 1.0
+        CHECK(list.draw(draw_write));
+
+        // Draw 2: IMMEDIATELY switch to depth_writes = false PSO on the SAME writable DSV (read_only_depth = false,
+        // no D3D12 transition in between!) while concurrently sampling depth as a GENERAL SRV on left half [0..4).
+        Draw draw_ro = draw_write;
+        draw_ro.pipeline = 202;
+        draw_ro.viewport = {0.0f, 0.0f, float(kW), float(kH), 0.25f, 1.0f};  // z = 0.25 <= 0.5 passes depth test
+        draw_ro.scissor = {0, 0, std::int32_t(kW / 2), std::int32_t(kH)};
+        CHECK(list.draw(draw_ro));
+
+        // Draw 3: DepthEnable=FALSE (plus KEEP-only stencil test when stencil present) on the SAME writable DSV
+        // while concurrently sampling depth as a GENERAL SRV on right half [4..8).
+        Draw draw_dis = draw_ro;
+        draw_dis.pipeline = 203;
+        draw_dis.scissor = {std::int32_t(kW / 2), 0, std::int32_t(kW), std::int32_t(kH)};
+        CHECK(list.draw(draw_dis));
+
+        CHECK(list.transition({kColorId, all_subresources, d3d12_state::render_target, d3d12_state::copy_source}));
+        CopyTexture copy_c{};
+        copy_c.dst = {kColorRbId, true, 0, 0, kW, kH, 1, kPitch};
+        copy_c.src = {kColorId, false, 0, 0, 0, 0, 0, 0};
+        CHECK(list.copy_texture(copy_c));
+        CHECK(list.close());
+
+        const CommandList* lp = &list;
+        CHECK(queue.execute({&lp, 1}) == ReplayResult::success);
+        CHECK(queue.idle());
+
+        // Every pixel across both halves must read back exact IEEE-754 0.5f from the depth SRV.
+        const auto* cbytes = static_cast<const std::uint8_t*>(color_rb);
+        for (std::uint32_t y = 0; y < kH; ++y) {
+            for (std::uint32_t x = 0; x < kW; ++x) {
+                float px[4]{};
+                std::memcpy(px, cbytes + y * kPitch + x * 16, sizeof(px));
+                CHECK(px[0] == 0.5f && px[1] == 0.0f && px[2] == 0.0f && px[3] == 1.0f);
+            }
+        }
+    }
+
+    vkDestroyPipeline(dev.device, p_write, nullptr);
+    vkDestroyPipeline(dev.device, p_ro_test, nullptr);
+    vkDestroyPipeline(dev.device, p_disabled, nullptr);
+    vkDestroyShaderModule(dev.device, vs_mod, nullptr);
+    vkDestroyShaderModule(dev.device, fs_solid_mod, nullptr);
+    vkDestroyShaderModule(dev.device, fs_sample_mod, nullptr);
+    vkDestroyPipelineLayout(dev.device, pl, nullptr);
+    vkDestroyDescriptorPool(dev.device, dp, nullptr);
+    vkDestroyDescriptorSetLayout(dev.device, dsl, nullptr);
+    vkDestroyImageView(dev.device, depth_srv_view, nullptr);
+    CHECK(dev.validation_errors() == 0);
+    std::puts("U1b writable DSV + PSO depth_writes=false concurrent depth SRV (live Vulkan validation): ok");
+}
+
 }  // namespace
 
 int main() {
@@ -3002,6 +3423,7 @@ int main() {
     test_rendering_scope_batching_and_fast_paths();
     test_r8_replay_floor_cuts();
     test_depth_readonly_dsv_and_concurrent_srv();
+    test_depth_pso_readonly_writable_dsv_gpu();
     if (g_failures) {
         std::fprintf(stderr, "replay_state_cache_test: %d failure(s)\n", g_failures);
         return 1;

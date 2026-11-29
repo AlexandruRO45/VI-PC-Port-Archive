@@ -1676,6 +1676,8 @@ if(BUILD_TESTING)
   endif()
   add_executable(spirv_f16_halves_test test/spirv_f16_halves_test.cpp)
   add_test(NAME spirv_f16_halves COMMAND spirv_f16_halves_test)
+  add_executable(spirv_stage_link_test test/spirv_stage_link_test.cpp)
+  add_test(NAME spirv_stage_link COMMAND spirv_stage_link_test)
   add_executable(dual_source_fragment_test test/dual_source_fragment_test.cpp)
   add_test(NAME dual_source_fragment COMMAND dual_source_fragment_test)
   # Optional: skips unless LEONIDA_SHADERS names a translated work folder (<work>/shaders/spirv).

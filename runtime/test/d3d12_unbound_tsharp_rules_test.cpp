@@ -441,6 +441,141 @@ int main() {
         }
     }
 
+    // Test 6 (Fix T3): WORD4 reserved bits (0x6000C000u), GFX10_FORMAT_INVALID (fmt == 0), and 3D UAV slice check
+    {
+        D3D12_RESOURCE_DESC desc2d{};
+        desc2d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        desc2d.Width = 32;
+        desc2d.Height = 32;
+        desc2d.DepthOrArraySize = 1;
+        desc2d.MipLevels = 1;
+        desc2d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc2d.SampleDesc.Count = 1;
+        Ref<ID3D12Resource> res_2d;
+        check(SUCCEEDED(device->CreateCommittedResource(&heap_props, D3D12_HEAP_FLAG_NONE, &desc2d,
+                                                        D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                        IID_PPV_ARGS(res_2d.put()))),
+              "created 2D texture for T3 tests");
+        const std::uint64_t addr2d = rt::d3d12::resource_image_address(res_2d.p);
+
+        g::Image base2d{};
+        base2d.address = addr2d;
+        base2d.type = g::ImageType::image_2d;
+        base2d.format = g::format_from_vulkan(VK_FORMAT_R8G8B8A8_UNORM);
+        base2d.width = 32;
+        base2d.height = 32;
+        base2d.layer_count = 1;
+        base2d.mip_count = 1;
+
+        // Reserved WORD4 bits [30:29] and [15:14] must be rejected as not_tsharp before owner lookup.
+        for (const std::uint32_t bit : {0x40000000u, 0x20000000u, 0x00008000u, 0x00004000u}) {
+            auto words = g::encode(base2d);
+            words[4] |= bit;
+            const char* why = nullptr;
+            const auto result = rt::d3d12::test_bind_title_image(device.p, words, &why);
+            check(result == rt::d3d12::TitleImage::not_tsharp, "WORD4 reserved bit rejected as not_tsharp");
+        }
+
+        // format == 0 (GFX10_FORMAT_INVALID) must be rejected as not_tsharp (never refused or bound onto depth).
+        {
+            g::Image fmt0 = base2d;
+            fmt0.format = 0;
+            const auto words = g::encode(fmt0);
+            const char* why = nullptr;
+            const auto result = rt::d3d12::test_bind_title_image(device.p, words, &why);
+            check(result == rt::d3d12::TitleImage::not_tsharp, "format==0 on color texture rejected as not_tsharp");
+        }
+        {
+            D3D12_RESOURCE_DESC dsv_desc = desc2d;
+            dsv_desc.Format = DXGI_FORMAT_R32G8X24_TYPELESS;
+            dsv_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+            Ref<ID3D12Resource> res_depth;
+            if (SUCCEEDED(device->CreateCommittedResource(&heap_props, D3D12_HEAP_FLAG_NONE, &dsv_desc,
+                                                          D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                          IID_PPV_ARGS(res_depth.put())))) {
+                g::Image fmt0_depth = base2d;
+                fmt0_depth.address = rt::d3d12::resource_image_address(res_depth.p);
+                fmt0_depth.format = 0;
+                const char* why = nullptr;
+                const auto result = rt::d3d12::test_bind_title_image(device.p, g::encode(fmt0_depth), &why);
+                check(result == rt::d3d12::TitleImage::not_tsharp,
+                      "format==0 on depth texture rejected as not_tsharp (not wrongly bound)");
+            }
+        }
+
+        // 3D UAV slice offset check: must NOT refuse unknown addresses or non-UAV 3D textures, MUST refuse 3D UAVs.
+        {
+            g::Image vol{};
+            vol.address = 0xdeadbeef00ull;  // unknown address
+            vol.type = g::ImageType::image_3d;
+            vol.format = g::format_from_vulkan(VK_FORMAT_R8G8B8A8_UNORM);
+            vol.width = 8;
+            vol.height = 8;
+            vol.depth = 8;
+            vol.first_layer = 2;
+            vol.mip_count = 1;
+            auto words = g::encode(vol);
+            words[5] |= 1u;  // hardware 3D UAV slice flag WORD5[3:0] == 1
+            const char* why = nullptr;
+            const auto result = rt::d3d12::test_bind_title_image(device.p, words, &why);
+            check(result == rt::d3d12::TitleImage::unknown,
+                  "3D slice-offset words on unknown address return unknown (not false-positive refused)");
+        }
+        {
+            D3D12_RESOURCE_DESC desc3d{};
+            desc3d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+            desc3d.Width = 8;
+            desc3d.Height = 8;
+            desc3d.DepthOrArraySize = 8;
+            desc3d.MipLevels = 1;
+            desc3d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            desc3d.SampleDesc.Count = 1;
+
+            Ref<ID3D12Resource> res_3d_ro;
+            check(SUCCEEDED(device->CreateCommittedResource(&heap_props, D3D12_HEAP_FLAG_NONE, &desc3d,
+                                                            D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                            IID_PPV_ARGS(res_3d_ro.put()))),
+                  "created non-UAV 3D texture");
+            g::Image vol_ro{};
+            vol_ro.address = rt::d3d12::resource_image_address(res_3d_ro.p);
+            vol_ro.type = g::ImageType::image_3d;
+            vol_ro.format = g::format_from_vulkan(VK_FORMAT_R8G8B8A8_UNORM);
+            vol_ro.width = 8;
+            vol_ro.height = 8;
+            vol_ro.depth = 8;
+            vol_ro.first_layer = 2;
+            vol_ro.mip_count = 1;
+            auto words_ro = g::encode(vol_ro);
+            words_ro[5] |= 1u;
+            const char* why = nullptr;
+            const auto res_ro = rt::d3d12::test_bind_title_image(device.p, words_ro, &why);
+            check(res_ro == rt::d3d12::TitleImage::bound, "non-UAV 3D texture with slice bits binds cleanly");
+
+            // Bit 31 (volume_uav_flag) is synthetic and MUST NOT be rejected by the WORD4 reserved-bit check.
+            auto words_flag31 = g::encode(vol_ro);
+            words_flag31[4] |= g::volume_uav_flag;
+            const auto res_flag31 = rt::d3d12::test_bind_title_image(device.p, words_flag31, &why);
+            check(res_flag31 != rt::d3d12::TitleImage::not_tsharp,
+                  "WORD4[31] (volume_uav_flag) is not rejected as reserved bit");
+
+            desc3d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+            Ref<ID3D12Resource> res_3d_uav;
+            check(SUCCEEDED(device->CreateCommittedResource(&heap_props, D3D12_HEAP_FLAG_NONE, &desc3d,
+                                                            D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                            IID_PPV_ARGS(res_3d_uav.put()))),
+                  "created UAV 3D texture");
+            g::Image vol_uav = vol_ro;
+            vol_uav.address = rt::d3d12::resource_image_address(res_3d_uav.p);
+            auto words_uav = g::encode(vol_uav);
+            words_uav[5] |= 1u;
+            why = nullptr;
+            const auto res_uav = rt::d3d12::test_bind_title_image(device.p, words_uav, &why);
+            check(res_uav == rt::d3d12::TitleImage::refused, "UAV 3D texture with slice offset is refused");
+            check(why && std::string(why) == "a title-written 3D UAV with a slice offset is not supported",
+                  "UAV 3D slice offset reports exact refusal reason");
+        }
+    }
+
     std::printf("d3d12_unbound_tsharp_rules_test: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

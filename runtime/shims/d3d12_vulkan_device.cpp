@@ -79,6 +79,7 @@
 #include "../src/title_texture_watch.h"
 #include "title_gpu_placements.h"
 #include "../src/spirv_f16_halves.h"
+#include "../src/spirv_stage_link.h"
 #include "../src/spirv_stores.h"
 #include "../src/title_va_alias.h"
 #include "../src/console_heap_slot_records.h"
@@ -13339,7 +13340,8 @@ struct DeviceState {
     std::map<std::uint64_t, const void*> images_by_address;  // a Resource
     using TsharpRefusalKey = std::tuple<std::string_view, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
                                         std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t>;
-    std::set<TsharpRefusalKey> logged_tsharp_refusals;  // descriptor_mutex, capped at 16
+    std::set<TsharpRefusalKey> logged_tsharp_refusals;                        // descriptor_mutex, dedup per tuple
+    std::map<std::string_view, std::size_t> logged_tsharp_refusals_by_reason;  // descriptor_mutex, capped at 8/reason
     void note_image_address(std::uint64_t address, const void* resource) {
         std::lock_guard lock(descriptor_mutex);
         images_by_address[address] = resource;
@@ -17948,13 +17950,40 @@ public:
         Stage& vs_stage = stages[0];
         Stage& gs_stage = stages[1];
         Stage& ps_stage = stages[2];
+        leonida::ShaderEntry ps_f16_entry;
+        const leonida::ShaderEntry* ps_f16_ptr = ps_stage.entry;
+        if (vs_stage.entry && ps_stage.entry && !gs_stage.entry && !vs_stage.fssm.empty() && !ps_stage.fssm.empty()) {
+            const std::span<const std::uint8_t> prod_raw{
+                static_cast<const std::uint8_t*>(vs_stage.code.pShaderBytecode), vs_stage.code.BytecodeLength};
+            const std::span<const std::uint8_t> ps_raw{
+                static_cast<const std::uint8_t*>(ps_stage.code.pShaderBytecode), ps_stage.code.BytecodeLength};
+            auto sl = leonida::link_stage_varyings(mesh ? leonida::ProducerStage::mesh : leonida::ProducerStage::vertex,
+                                                   prod_raw, vs_stage.fssm, vs_stage.words, ps_raw, ps_stage.fssm,
+                                                   ps_stage.words, device_.f16_half_top_location);
+            if (!sl.ok && !sl.message.empty()) log_once(sl.message.c_str(), 0);
+            if (sl.ok) {
+                if (sl.remapped) {
+                    static std::atomic<std::uint32_t> remapped_psos{0};
+                    const auto n = remapped_psos.fetch_add(1, std::memory_order_relaxed) + 1;
+                    if (n <= 8 || (n & (n - 1)) == 0)
+                        std::fprintf(stderr, "[rt] d3d12: stage-link remapped PS varyings (%u graphics PSO(s) so far; %zu loc(s))\n",
+                                     n, sl.location_remap.size());
+                }
+                ps_location_remap_ = std::move(sl.location_remap);
+                ps_attr_to_param_ = std::move(sl.attr_to_param);
+                if (!ps_stage.entry->f16_halves.empty() && (!ps_attr_to_param_.empty() || !ps_location_remap_.empty())) {
+                    ps_f16_entry = leonida::remap_ps_f16_halves_entry(*ps_stage.entry, ps_attr_to_param_, ps_location_remap_);
+                    ps_f16_ptr = &ps_f16_entry;
+                }
+            }
+        }
         if (vs_stage.entry && ps_stage.entry && !ps_stage.entry->f16_halves.empty() && gs_stage.entry) {
             log_once("--f16-interp-fallback halves are linked VS->PS only; this PSO has a geometry shader", 0);
         }
         if (vs_stage.entry && ps_stage.entry && !gs_stage.entry &&
             (!ps_stage.entry->f16_halves.empty() || !vs_stage.entry->f16_halves.empty())) {
             std::string link_error;
-            if (!link_f16_halves(vs_stage.words, *vs_stage.entry, ps_stage.words, *ps_stage.entry,
+            if (!link_f16_halves(vs_stage.words, *vs_stage.entry, ps_stage.words, *ps_f16_ptr,
                                  &link_error)) {
                 std::fprintf(stderr, "[rt] d3d12: %s\n", link_error.c_str());
                 return E_FAIL;
@@ -18402,6 +18431,14 @@ public:
         graphics_.depth_bounds = depth_bounds;
         graphics_.reads_glc_buffer = graphics_reads_glc_buffer;
         graphics_.writes_buffer = graphics_writes_buffer;
+        const auto stencil_face_writes = [](const VkStencilOpState& f) {
+            return f.writeMask != 0 && (f.failOp != VK_STENCIL_OP_KEEP || f.passOp != VK_STENCIL_OP_KEEP ||
+                                        f.depthFailOp != VK_STENCIL_OP_KEEP);
+        };
+        graphics_.depth_writes = depth.depthWriteEnable != VK_FALSE;
+        graphics_.stencil_writes =
+            depth.stencilTestEnable != VK_FALSE &&
+            (stencil_face_writes(depth.front) || stencil_face_writes(depth.back));
         recipe_.mesh = mesh;
         recipe_.stages = std::move(stage_infos);
         recipe_.attributes = std::move(attributes);
@@ -19209,9 +19246,21 @@ public:
             if (source.slot == 0) vs = i;
             if (source.slot == 2) ps = i;
         }
+        if (!ps_location_remap_.empty()) {
+            if (ps == SIZE_MAX || !leonida::apply_ps_location_remap(words[ps], ps_location_remap_, &why))
+                return false;
+        }
         if (f16_linked_) {
-            if (vs == SIZE_MAX || ps == SIZE_MAX ||
-                !link_f16_halves(words[vs], *sources_[vs].entry, words[ps], *sources_[ps].entry, &why))
+            if (vs == SIZE_MAX || ps == SIZE_MAX) return false;
+            leonida::ShaderEntry ps_f16_entry;
+            const leonida::ShaderEntry* ps_f16_ptr = sources_[ps].entry;
+            if (!sources_[ps].entry->f16_halves.empty() &&
+                (!ps_attr_to_param_.empty() || !ps_location_remap_.empty())) {
+                ps_f16_entry = leonida::remap_ps_f16_halves_entry(*sources_[ps].entry, ps_attr_to_param_,
+                                                                  ps_location_remap_);
+                ps_f16_ptr = &ps_f16_entry;
+            }
+            if (!link_f16_halves(words[vs], *sources_[vs].entry, words[ps], *ps_f16_ptr, &why))
                 return false;
         }
         for (std::size_t i = 0; i < sources_.size(); ++i) {
@@ -19272,6 +19321,8 @@ private:
     std::atomic<bool> skip_logged_{false};                 // compute: the skipped program's first dispatch was logged
     bool lazy_ = false;       // graphics: built at the first draw (lazy_graphics_pipelines)
     bool f16_linked_ = false; // graphics: the VS and PS words had their f16 halves linked
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> ps_location_remap_;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> ps_attr_to_param_;
     leonida::Depth24Bias depth24_bias_{};
     unsigned rgba4_mask_ = 0;  // graphics: the B4G4R4A4 targets stored as RGBA8 that the pixel shader is quantised for
     bool dual_source_ = false; // graphics: a SRC1 blend factor; the pixel shader's SV_Target1 is Location 0, Index 1
@@ -20366,6 +20417,8 @@ bool bind_title_image_to(DeviceState& device, const leonida::gfx10::ImageWords& 
         return reason = "T# names layers the texture lacks", false;
     const bool storage = (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) && !msaa &&
                          r.aspects() == VK_IMAGE_ASPECT_COLOR_BIT;
+    if (volume && storage && g::has_hardware_volume_uav_slice_offset(words, image))
+        return reason = "a title-written 3D UAV with a slice offset is not supported", false;
     reason = "no view for the T#'s format or range";  // unless set 0 has no room (bind_image)
     if (!device.bind_image_locked(words, image, r.descriptor_image(), r.format(), r.aspects(), storage,
                                   r.has_view_format_list(), r.uint_backed(), &reason))
@@ -20388,6 +20441,14 @@ TitleImage bind_title_image(DeviceState& device, const leonida::gfx10::ImageWord
         if (why) *why = "not a valid T# (swizzle, levels or layers)";
         return TitleImage::not_tsharp;
     }
+    // GFX10.3 SQ_IMG_RSRC_WORD4[30:29] and [15:14] are reserved (must be 0; bit [31] is Leonida's synthetic
+    // volume_uav_flag and is intentionally excluded). GFX10_FORMAT_INVALID (0) is also never a valid T#.
+    // Rejecting both here filters CBV/data overwrites in the shared console heap before owner lookup.
+    constexpr std::uint32_t kWord4ReservedMask = 0x6000C000u;
+    if ((words[4] & kWord4ReservedMask) != 0 || image.format == 0) {
+        if (why) *why = "not a valid T# (reserved WORD4 bits or invalid format)";
+        return TitleImage::not_tsharp;
+    }
     leonida::ResourceId sparse = 0;
     {
         std::lock_guard lock(device.descriptor_mutex);
@@ -20405,8 +20466,6 @@ TitleImage bind_title_image(DeviceState& device, const leonida::gfx10::ImageWord
                     it->second.index, device.bindless->image_kind_at(it->second.dimension, it->second.index));
             return TitleImage::known;
         }
-        if (g::has_hardware_volume_uav_slice_offset(words, image))
-            return refuse("a title-written 3D UAV with a slice offset is not supported");
         auto found = device.images_by_address.find(image.address);
         // Memory of the texture stream pool has two addresses, the CPU view's and the GPU-only alias the title hands
         // to the GPU (title_gpu_views): a T# naming either finds a texture registered under the other.
@@ -20457,19 +20516,26 @@ TitleImage bind_title_image(DeviceState& device, const leonida::gfx10::ImageWord
         } title_guard(device.binding_from_title_heap);
         const auto log_refusal_locked = [&](const char* why_str, const Resource& target) {
             const D3D12_RESOURCE_DESC& od = target.desc();
+            const std::string_view reason_key = why_str ? std::string_view(why_str) : std::string_view{};
+            auto& reason_count = device.logged_tsharp_refusals_by_reason[reason_key];
+            if (reason_count >= 8) return;
             const std::uint32_t sw_mode = g::detail::get(words[3], 20, 5);
             const DeviceState::TsharpRefusalKey key{
-                why_str ? std::string_view(why_str) : std::string_view{}, std::uint32_t(image.type), sw_mode,
+                reason_key, std::uint32_t(image.type), sw_mode,
                 image.first_layer, image.layer_count, std::uint32_t(od.Dimension),
                 std::uint32_t(od.DepthOrArraySize), std::uint32_t(od.MipLevels), std::uint32_t(od.Format)};
-            if (device.logged_tsharp_refusals.size() < 16 && device.logged_tsharp_refusals.insert(key).second) {
+            if (device.logged_tsharp_refusals.insert(key).second) {
+                ++reason_count;
+                const unsigned w4_rsvd = (words[4] & kWord4ReservedMask) != 0 ? 1u : 0u;
                 std::fprintf(stderr,
                              "[rt] tsharp-refuse: reason=\"%s\" type=%u sw_mode=%u fmt=%u layers=%u+%u mips=%u+%u "
-                             "owner_dim=%u owner_layers=%u owner_mips=%u owner_fmt=%u\n",
+                             "owner_dim=%u owner_layers=%u owner_mips=%u owner_fmt=%u "
+                             "tsharp_size=%ux%u owner_size=%llux%u w4_rsvd=%u\n",
                              why_str ? why_str : "", unsigned(image.type), unsigned(sw_mode), unsigned(image.format),
                              unsigned(image.first_layer), unsigned(image.layer_count), unsigned(image.first_mip),
                              unsigned(image.mip_count), unsigned(od.Dimension), unsigned(od.DepthOrArraySize),
-                             unsigned(od.MipLevels), unsigned(od.Format));
+                             unsigned(od.MipLevels), unsigned(od.Format), unsigned(image.width), unsigned(image.height),
+                             static_cast<unsigned long long>(od.Width), unsigned(od.Height), w4_rsvd);
             }
         };
         const char* reason = nullptr;

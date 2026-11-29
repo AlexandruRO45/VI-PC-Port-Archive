@@ -941,6 +941,8 @@ struct GraphicsPipeline {
     std::uint64_t estimate = 0;  // as ComputePipeline::estimate
     bool reads_glc_buffer = false;  // true when any stage emits coherent glc/dlc buffer loads needing a pre-draw barrier
     bool writes_buffer = true;   // false only when every stage's shader metadata proves no buffer/global/flat write
+    bool depth_writes = true;    // false when PSO disables depth test or uses DepthWriteMask == ZERO
+    bool stencil_writes = true;  // false when PSO disables stencil writes (StencilEnable == FALSE, writeMask == 0, or all KEEP)
 };
 
 // The 144-byte push-constant block every translated shader declares: s0..s31, heap base, code base.
@@ -3214,9 +3216,10 @@ inline void to_attachment(const ReplayFunctions& vk, VkCommandBuffer command_buf
 }
 
 // Per-aspect dynamic-rendering layouts and read-only state for a draw's depth/stencil attachment.
-// Preserves read-only DSV flags (D3D12_DSV_FLAG_READ_ONLY_DEPTH / READ_ONLY_STENCIL) so read-only planes stay in
-// GENERAL (with bindless set 0) or a read-only depth/stencil layout and use STORE_OP_NONE instead of transitioning
-// back into DEPTH_STENCIL_ATTACHMENT_OPTIMAL (which would desync bindless SRVs and RADV HTILE).
+// Preserves read-only DSV flags (D3D12_DSV_FLAG_READ_ONLY_DEPTH / READ_ONLY_STENCIL) and read-only PSO
+// depth/stencil write state (!depth_writes / !stencil_writes) so read-only planes stay in GENERAL (with bindless
+// set 0) or a read-only depth/stencil layout and use STORE_OP_NONE instead of transitioning back into
+// DEPTH_STENCIL_ATTACHMENT_OPTIMAL (which would desync bindless SRVs and RADV HTILE).
 struct DepthAttachmentState {
     VkImageAspectFlags aspects = 0;
     VkImageLayout depth_layout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -3231,8 +3234,8 @@ inline DepthAttachmentState depth_attachment_state(const PreparedDraw::Attachmen
     if (!d.id) return s;
     s.aspects = graphics.depth_aspects & depth_stencil_aspects;
     if (!s.aspects) return s;
-    s.read_only_depth = d.read_only_depth;
-    s.read_only_stencil = d.read_only_stencil;
+    s.read_only_depth = d.read_only_depth || !graphics.depth_writes;
+    s.read_only_stencil = d.read_only_stencil || !graphics.stencil_writes;
     if (separate || !two_planes(d.binding)) {
         if (s.aspects & VK_IMAGE_ASPECT_DEPTH_BIT)
             s.depth_layout = image_layout(d.binding, s.read_only_depth

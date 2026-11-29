@@ -555,6 +555,29 @@ static int state_map_tests() {
         st = detail::depth_attachment_state(att, gp, true);
         CHECK(st.depth_layout == VK_IMAGE_LAYOUT_GENERAL && st.stencil_layout == VK_IMAGE_LAYOUT_GENERAL);
 
+        // Fix U1b: Writable DSV (Flags == 0) + PSO depth_writes == false -> depth treated as read-only (GENERAL).
+        att.read_only_depth = false;
+        att.read_only_stencil = false;
+        gp.depth_writes = false;
+        gp.stencil_writes = true;
+        st = detail::depth_attachment_state(att, gp, true);
+        CHECK(st.read_only_depth && !st.read_only_stencil);
+        CHECK(st.depth_layout == VK_IMAGE_LAYOUT_GENERAL);
+        CHECK(st.stencil_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+
+        // Same with separate=false, sampled_in_general=false -> DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL.
+        att.binding.sampled_in_general = false;
+        st = detail::depth_attachment_state(att, gp, false);
+        CHECK(st.depth_layout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL);
+        CHECK(st.stencil_layout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL);
+
+        // Writable DSV + PSO depth_writes == false && stencil_writes == false -> both read-only.
+        att.binding.sampled_in_general = true;
+        gp.stencil_writes = false;
+        st = detail::depth_attachment_state(att, gp, true);
+        CHECK(st.read_only_depth && st.read_only_stencil);
+        CHECK(st.depth_layout == VK_IMAGE_LAYOUT_GENERAL && st.stencil_layout == VK_IMAGE_LAYOUT_GENERAL);
+
         // Pipeline without depth/stencil aspects -> aspects == 0 (no transition).
         gp.depth_aspects = 0;
         st = detail::depth_attachment_state(att, gp, true);
