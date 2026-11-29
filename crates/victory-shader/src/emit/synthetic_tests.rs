@@ -676,6 +676,89 @@ fn a_compare_mask_joined_with_data_on_the_skip_edge_is_0_there() {
     assert!(what.contains("lane-mask join"), "{what}");
 }
 
+/// The SCC a waterfall loop leaves, read after the loop, as the title's
+/// `bvh_skinning:CSComputeSkinningPedBlendShapes` reads it: the loop ends
+/// with `s_andn2_wrexec_b32` (SCC = EXEC != 0) and `s_cbranch_execnz` back,
+/// so past it the SCC is clear, and `s_cselect_b32 s3, exec_lo, 0` gives no
+/// lane. Lanes below 20 (the compare or-ed in) store 0xffff, the others the
+/// value their pass of the loop gave them (lane / 8); with the SCC taken as
+/// set every lane would store 0xffff.
+#[test]
+fn the_scc_past_a_waterfall_loop_is_clear() {
+    let words = [
+        0xBE84_0300, // s_mov_b32 s4, s0
+        0xBE85_0380, // s_mov_b32 s5, 0
+        0xF408_0A02,
+        0xFA00_0040, // s_load_dwordx4 s[40:43], s[4:5], 0x40
+        0xBF8C_C07F, // s_waitcnt lgkmcnt(0)
+        0x3420_0082, // v_lshlrev_b32 v16, 2, v0
+        0x2C0E_0083, // v_lshrrev_b32 v7, 3, v0
+        0x7E10_0280, // v_mov_b32 v8, 0
+        0xBE83_037E, // s_mov_b32 s3, exec_lo
+        0xBE9C_037E, // s_mov_b32 s28, exec_lo
+        // loop:
+        0x7E3A_0507, // v_readfirstlane_b32 s29, v7
+        0x7DA4_0E1D, // v_cmpx_eq_u32 exec_lo, s29, v7
+        0x7E10_021D, // v_mov_b32 v8, s29
+        0xBE9C_471C, // s_andn2_wrexec_b32 s28, s28
+        0xBF89_FFFB, // s_cbranch_execnz loop
+        0xBEFE_0303, // s_mov_b32 exec_lo, s3
+        0x7D88_0094, // v_cmp_gt_u32 vcc_lo, 20, v0
+        0x8503_807E, // s_cselect_b32 s3, exec_lo, 0
+        0x8803_036A, // s_or_b32 s3, vcc_lo, s3
+        0xD501_0003,
+        0x000D_FF08,
+        0x0000_FFFF, // v_cndmask_b32 v3, v8, 0xffff, s3
+        0xE070_1000,
+        0x800A_0310, // buffer_store_dword v3, v16, s[40:43], 0 offen
+        0xBF81_0000, // s_endpgm
+    ];
+    let shader = build(&words).expect("lower");
+    if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
+        v.validate(&mut shader.dxil.clone())
+            .expect("DXIL validation failed");
+    }
+    let views = [
+        View::Texture(1, 1, &[[0.0; 4]]),
+        View::Buffer {
+            data: &[0; 4],
+            stride: Stride::Structured(16),
+        },
+        View::RawUav(32),
+    ];
+    let want: Vec<u32> = (0..32)
+        .map(|lane| if lane < 20 { 0xFFFF } else { lane / 8 })
+        .collect();
+    let _one = super::valu_tests::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    for (label, warp) in [("hardware", false), ("warp", true)] {
+        let Ok(host) = Host::new(warp) else {
+            eprintln!("no SM 6.6 {label} device; skipped");
+            continue;
+        };
+        let Ok((root, pso)) = host.compute_pipeline(&shader) else {
+            eprintln!("{label}: no pipeline for this program's wave size; skipped");
+            continue;
+        };
+        let ud = vec![0u32; shader.user_data_dwords().max(1) as usize];
+        let out = host
+            .dispatch(
+                &root,
+                &pso,
+                &Dispatch {
+                    roots: vec![(0, Root::Constants(ud))],
+                    views: &views,
+                    samplers: &[],
+                    groups: [1, 1, 1],
+                },
+            )
+            .unwrap_or_else(|e| panic!("{label}: dispatch failed: {e}"));
+        assert_eq!(out[0], want, "{label}");
+        eprintln!("{label}: exact");
+    }
+}
+
 /// A register array (v3-v14) indexed through M0 in waterfall loops, as
 /// `tiled_lighting:CS_PrescalarizeLightLoop` builds its per-tile light
 /// masks: each lane's index (clamped to 0-11 by `v_med3_u32`) becomes M0 in

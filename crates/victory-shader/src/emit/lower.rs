@@ -21,6 +21,7 @@ use crate::resource::{Address, CODE, MEMORY, Resources, Role, Site, Source, USER
 use crate::structure::{Atom, Bool, LaneExit, Structured};
 
 mod bvh;
+mod scc;
 
 type Why = &'static str;
 
@@ -1636,6 +1637,14 @@ impl<'a> Lower<'a> {
             self.read_phis.insert(v);
         }
         let is_mask = self.x.st.masks.contains_key(&v) || self.x.st.highs.contains_key(&v);
+        // The SCC of an EXEC write that the branch behind it settles.
+        if matches!(self.vals.get(&v), Some(Val::Missing(LANE_MASK)))
+            && let Some(&b) = self.def_block.get(&v)
+            && let Some(set) = scc::settled(self.x.p, v, b)
+        {
+            let bit = self.s.m.bool(set);
+            self.vals.insert(v, Val::Bit(bit));
+        }
         match self.vals.get(&v) {
             Some(&Val::Missing(_)) | None if self.mask_ok && is_mask => {
                 return self.mask_dword(v).map(Val::I32);
