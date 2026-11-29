@@ -1716,6 +1716,20 @@
       "test_tier": 1,
       "testing_hint": "Verify that sub-dword flat/global loads (ubyte, sbyte, ushort, sshort, short_d16, short_d16_hi) return shader .rodata bytes, including 4-byte boundary crossings, on both HLSL and Direct DXIL paths, while non-rodata addre"
     },
+    "3371:c77051198204cb16e953f6e409df2746302f5938": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "fallback_stream rewrites PATCH to TRIANGLE unconditionally; if HS/DS stripping is skipped on any path, a valid tessellated PSO would be sile",
+        "has_hs in pc_topology_type checks only the HS pointer and length, not that the bytecode is valid, so a non-null stub can keep PATCH on a PSO",
+        "WARP test bodies are truncated in the diff and depend on skip_test paths, so a silent skip could hide coverage gaps"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify PATCH topology is kept only when a hull shader is present and becomes TRIANGLE otherwise, and that RECT_LIST (19) and UNDEFINED (0) map to TRIANGLE across pc_topology_type, fallback_stream, and rewrite_graphics_st"
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",
