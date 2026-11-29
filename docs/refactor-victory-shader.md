@@ -2,7 +2,8 @@
 
 Дата: 2026-11-29. Базовый коммит: 74912be. Область: только крейт `victory-shader`,
 главная цель — `crates/victory-shader/src/emit/lower.rs` (14 265 строк, ~230 методов
-в одном `impl Lower<'a>`, строки 265–13590).
+в одном `impl Lower<'a>`, строки 265–13590). Фаза 2 (ниже): `emit/mod.rs` и
+`resource.rs`.
 
 ## Цель
 
@@ -224,3 +225,64 @@ pub-функций из `emit::lower`), `lower/analysis.rs` (свободные 
   1 исправление видимости (`3b30581`), 2 документальных коммита. Параллельно в main
   попали посторонние коммиты `eb9559f` (docs skill) и `a8e1396` (hle lifecycle) —
   рефактора не касаются. Граф Graphify обновлён.
+
+## Фаза 2: emit/mod.rs и resource.rs (база ad2d658)
+
+Та же механика, обобщённые скрипты: `move2.py` (режимы testmod/free/range/impl),
+`fix.py TARGET`, `run2.sh`, `verify2.py TARGET`. Правила видимости: `pub` → `pub`
++ `pub use`; `pub(crate)` → `pub(crate)` + `pub(crate) use`; `pub(super)` →
+`pub(crate)` (родитель обоих файлов — корень крейта/emit, область та же) + реэкспорт;
+приватные → `pub(super)`; `thread_local!`-статики → `pub(super)`, если нужны
+соседним дочерним модулям. Не-публичные реэкспорты несут
+`#[allow(unused_imports)]` (потребители могут быть Windows-only). Базовые 6
+предупждений clippy внесены в whitelist fix.py — они pre-existing.
+
+### emit/mod.rs (3380 → 204 строки)
+
+- `1f3690c` atomic_tests → `emit/atomic_tests.rs` (79 строк).
+- `aa02522` barycentric_tests → `emit/barycentric_tests.rs` (464).
+- `5d1182b` tests → `emit/tests.rs` (1565).
+- `232a662` config-блок (переменные окружения, early depth, rdna) → `emit/config.rs`
+  (283); `EARLY_DEPTH_FOR_TESTS` — `pub(super)` в thread_local (нужен tests.rs).
+- `dd4ecf9` конвейер трансляции (translate, emit, widen, emit_program, signature…)
+  → `emit/translate.rs` (793); `pub use translate::{emit, translate}` сохраняет пути.
+- В родителе: заголовок, mod-объявления, реэкспорты, HostShader, UserData.
+
+### resource.rs (4151 строка)
+
+- tests → `resource/tests.rs` (`pub(crate) mod tests`, 1670 строк).
+- `impl Tracer` (1883 строки, 60 методов) → 8 кластеров: core (new…sop2),
+  sums (root_indexed_view…is_high), address (first_lane…smem_address),
+  classify (descriptor…anywhere), phi (live…made_raw), perlane
+  (first_lane_source…per_lane), fetched (fetched…lane_phi), waterfall
+  (reaches…base_from_entry).
+- Хвост (plain_lane, второй `impl Tracer`, lane_of, copy_source, inline) →
+  `resource/lane.rs`; `pub(crate) use lane::inline` сохраняет путь.
+- В родителе: публичные типы (Site, Address, Source, Role, Descriptor,
+  RootIndexedView, Resources, BvhNodes, Waterfall), `track`, константы.
+
+### Дробление тестов (выполнено)
+
+- `6814f00` деревья `emit/tests/` и `resource/tests/` (mod.rs вместо tests.rs).
+- `eb644b0` switches (206), `fe7df4b` mesh (306, помощники triangle_mesh*),
+  `87ea9d7` interp (452); `emit/tests/mod.rs` 617.
+- `db095ad` tracing (440), `8d08784` raw (410, константы WATERFALL_* —
+  `pub(crate)`-реэкспорт для `lower/tests.rs` и `waterfall_tests.rs`),
+  `29091bf` waterfall (568, `cmpx_waterfall` остаётся доступен через
+  `pub(crate)`-реэкспорт); `resource/tests/mod.rs` 285.
+- Механика testsplit.py: тела дословны, `super::` → `super::super::`,
+  module-level `use` из вырезки поднимаются обратно в родителя, помощники
+  `pub(super)` + реэкспорт `pub(in crate::…::tests)`, `pub(crate)`-элементы
+  реэкспортируются как `pub(crate)` (внешние потребители вне дерева тестов).
+  Неиспользуемые `use` внутри тестов fix-loop подрезает — verify2.py сравнивает
+  тестовые тела без use-строк (область видимости, не поведение).
+
+### Итог фазы 2 (macOS)
+
+- `emit/mod.rs` 3380 → 204 строки; `resource.rs` 4151 → 474 строки.
+- Все файлы деревьев ≤ 617 строк; условие остановки ≤ ~1200 выполнено.
+- `verify2.py` против ad2d658: emit — 1 метод, 30 свободных элементов,
+  50 тестовых fn дословно; resource — 63 метода, 25 свободных элементов,
+  49 тестовых fn дословно. Оба PASS.
+- Тесты 205/0/2 после каждого из 22 коммитов; clippy 6 = базовый.
+- Windows-ворот: ожидается прогон на машине пользователя.
