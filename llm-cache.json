@@ -1151,6 +1151,20 @@
       "test_tier": 3,
       "testing_hint": "Run a native two-pass mesh recipe through preparation, then confirm the next run defers it when both gfx- mesh and hash-named compute files exist. Also confirm a switch-form retry discards receipts from the failed heap-w"
     },
+    "3146:559bf786ffd0982a76a0975e9f163e94cf2430ba": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "PR states the periodicity semantics are an unverified guess with no title or documentation confirmation",
+        "Clock thread now takes ISSUED and FLIPPED mutex locks per origin; check for contention and lock ordering against the flip and wait paths",
+        "Held origins are force-released after MAX_HELD_ORIGINS, so the bound is not strict; latency and memory effects are unmeasured"
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_FRAME_PERIOD=1, confirm SetFrameIntervalX periodicity 0 or above 4 returns E_INVALIDARG and that a GPU-bound title's frames in flight stay within the periodicity. Also confirm default behaviour is unchanged with"
+    },
     "3183:78477c1bc5b4f4b40ad0dfba3d145a4ba37a805a": {
       "gpu_targets": [
         "nvidia",
