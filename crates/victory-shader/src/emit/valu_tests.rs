@@ -1212,6 +1212,101 @@ fn cvt_16bit_int_from_f16_saturates_and_honors_modifiers() {
     );
 }
 
+/// What VOP3 source modifiers make of an f16 (`abs` clears the sign,
+/// `neg` flips it, in that order) and what clamp makes of an f32 (NaN
+/// and -0 give 0, as a median of the value, 0 and 1 does).
+fn half_with(h: u16, abs: bool, neg: bool) -> u16 {
+    let h = if abs { h & 0x7FFF } else { h };
+    if neg { h ^ 0x8000 } else { h }
+}
+
+fn clamped(x: f32) -> f32 {
+    if x.is_nan() || x <= 0.0 { 0.0 } else { x.min(1.0) }
+}
+
+#[test]
+fn v_cvt_f32_f16_applies_vop3_source_modifiers_to_the_half_it_widens() {
+    // VOP3 v_cvt_f32_f16 = 0x18B (0x180 + VOP1 0x0B): v0 = f32(v1's low half).
+    let halves: [u32; 6] = [0x3C00, 0xC000, 0x3800, 0xBC00, 0x0000, 0x8000];
+    for (abs, neg, clamp) in [(false, false, false), (false, true, false), (true, false, false), (true, true, false), (false, true, true)] {
+        let shader = build_valu_cs(&vop3_mod(0x18B, 0, vgpr(1), 0, 0, u8::from(abs), u8::from(neg), 0, clamp));
+        // The high half holds another f16, which must not be the one read.
+        let cases: Vec<[u32; 4]> = halves.iter().map(|&h| [0x4500_0000 | h, 0, 0, 0]).collect();
+        run_cases(&shader, &cases, |backend, i, inputs, got| {
+            let mut want = f16_to_f32(half_with(inputs[0] as u16, abs, neg));
+            if clamp {
+                want = clamped(want);
+            }
+            assert_eq!(
+                got,
+                want.to_bits(),
+                "{backend}: v_cvt_f32_f16 abs {abs} neg {neg} clamp {clamp} of {:#06x} (case {i}): got {got:#010x}",
+                inputs[0] as u16,
+            );
+        });
+    }
+    // op_sel[0]: the high half of v1, with neg on that half.
+    let mut high = vop3_mod(0x18B, 0, vgpr(1), 0, 0, 0, 1, 0, false);
+    high[0] |= 1 << 11;
+    let shader = build_valu_cs(&high);
+    run_cases(&shader, &[[0x3800_C500, 0, 0, 0]], |backend, _, _, got| {
+        assert_eq!(got, f16_to_f32(0xB800).to_bits(), "{backend}: v_cvt_f32_f16 op_sel high half, neg: got {got:#010x}");
+    });
+}
+
+#[test]
+fn v_cvt_f16_f32_applies_omod_and_clamp_before_narrowing_and_keeps_the_high_half() {
+    // VOP3 v_cvt_f16_f32 = 0x18A (0x180 + VOP1 0x0A): v0's low half = f16(v1);
+    // v0 is first given v2, whose high half the result keeps.
+    let cases: &[(f32, u16, u16)] = &[
+        // (input, f16 without clamp, f16 with clamp)
+        (2.0, 0x4000, 0x3C00),
+        (-2.0, 0xC000, 0x0000),
+        (0.5, 0x3800, 0x3800),
+        (1.0, 0x3C00, 0x3C00),
+        (-1.0, 0xBC00, 0x0000),
+        (0.0, 0x0000, 0x0000),
+    ];
+    let inputs: Vec<[u32; 4]> = cases.iter().map(|&(x, _, _)| [x.to_bits(), 0xABCD_1234, 0, 0]).collect();
+    for clamp in [false, true] {
+        let mut body = vec![vop1(0x001, 0, vgpr(2))];
+        body.extend_from_slice(&vop3_mod(0x18A, 0, vgpr(1), 0, 0, 0, 0, 0, clamp));
+        let shader = build_valu_cs(&body);
+        run_cases(&shader, &inputs, |backend, i, _, got| {
+            let want = if clamp { cases[i].2 } else { cases[i].1 };
+            assert_eq!(
+                got,
+                0xABCD_0000 | u32::from(want),
+                "{backend}: v_cvt_f16_f32 clamp {clamp} of {} (case {i}): got {got:#010x}",
+                cases[i].0,
+            );
+        });
+    }
+    // omod (mul:2) before clamp: 0.75 * 2 = 1.5, clamped to 1.0.
+    for (clamp, want) in [(false, 0x3E00u16), (true, 0x3C00)] {
+        let mut body = vec![vop1(0x001, 0, vgpr(2))];
+        body.extend_from_slice(&vop3_mod(0x18A, 0, vgpr(1), 0, 0, 0, 0, 1, clamp));
+        let shader = build_valu_cs(&body);
+        run_cases(&shader, &[[0.75f32.to_bits(), 0xABCD_1234, 0, 0]], |backend, _, _, got| {
+            assert_eq!(got, 0xABCD_0000 | u32::from(want), "{backend}: v_cvt_f16_f32 mul:2 clamp {clamp}: got {got:#010x}");
+        });
+    }
+    // A NaN stays a NaN; clamped it is 0.
+    for clamp in [false, true] {
+        let mut body = vec![vop1(0x001, 0, vgpr(2))];
+        body.extend_from_slice(&vop3_mod(0x18A, 0, vgpr(1), 0, 0, 0, 0, 0, clamp));
+        let shader = build_valu_cs(&body);
+        run_cases(&shader, &[[0x7FC0_0000, 0xABCD_1234, 0, 0]], |backend, _, _, got| {
+            assert_eq!(got >> 16, 0xABCD, "{backend}: v_cvt_f16_f32 NaN clamp {clamp} kept the high half: {got:#010x}");
+            let half = got as u16;
+            if clamp {
+                assert_eq!(half, 0, "{backend}: clamped NaN");
+            } else {
+                assert!(is_f16_nan(half), "{backend}: NaN gave {half:#06x}");
+            }
+        });
+    }
+}
 const S_BARRIER: u32 = 0xBF8A_0000;
 
 /// VOP2 `op vdst, src0, vsrc1`.
