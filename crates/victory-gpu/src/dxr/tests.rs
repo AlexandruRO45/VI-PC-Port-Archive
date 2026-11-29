@@ -815,7 +815,7 @@ fn index_format_rejects_compressed_typeless_and_validates_indexed() {
             }),
         };
         match geometry::translate(&b, &mut mock_addr)? {
-            Native::Blas(geoms) => Ok(unsafe { geoms[0].Anonymous.Triangles }),
+            Native::Blas(geoms, _) => Ok(unsafe { geoms[0].Anonymous.Triangles }),
             _ => panic!("expected BLAS"),
         }
     };
@@ -1089,4 +1089,172 @@ fn read_patched(side: &Sidecar, src: &ID3D12Resource, len: usize) -> Vec<u8> {
         e.wait(n).unwrap();
     }
     commands::read_bytes(&dst, len).unwrap()
+}
+
+#[test]
+fn typeless_as_uint_binds_an_aligned_clamp_source() {
+    let mut mock_addr = |va: u64, len: u64, align: u64| -> Checked<u64> {
+        if va == 0 || !va.is_multiple_of(align) || len == 0 || va.checked_add(len).is_none() {
+            return Err("invalid GPU input range");
+        }
+        Ok(0x1_0000_0000 + va)
+    };
+    let mut build_for = |index_format: DXGI_FORMAT, index_buffer: u64, index_count: u32| -> Checked<(D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC, Vec<geometry::Clamp>)> {
+        let mut t = unsafe { triangle().data.triangles };
+        t.index_format = index_format.0 as u32;
+        t.index_buffer = index_buffer;
+        t.index_count = index_count;
+        let b = capture::Build {
+            desc: guest(0x1000, 1, 1, 0).desc,
+            inputs: Ok(capture::Inputs::Blas(vec![
+                capture::Geometry::Triangles(1, unsafe { triangle().data.triangles }),
+                capture::Geometry::Triangles(1, t),
+            ])),
+            postbuild: vec![],
+            stream: vec![],
+            rehydrate: None,
+        };
+        match geometry::translate_with(&b, &mut mock_addr, true)? {
+            Native::Blas(geoms, clamps) => {
+                Ok((unsafe { geoms[1].Anonymous.Triangles }, clamps))
+            }
+            _ => panic!("expected BLAS"),
+        }
+    };
+    let (t, clamps) = build_for(DXGI_FORMAT_R16_TYPELESS, 0x20_0002, 6).unwrap();
+    assert_eq!(
+        (t.IndexFormat, t.IndexCount, t.IndexBuffer),
+        (DXGI_FORMAT_R32_UINT, 6, 0)
+    );
+    assert_eq!(
+        clamps,
+        [geometry::Clamp {
+            geom: 1,
+            src: 0x1_0020_0000,
+            shift: 2,
+            wide: false,
+            tris: 2,
+            vertices: 3,
+        }]
+    );
+    let (_, clamps) = build_for(DXGI_FORMAT_R32_TYPELESS, 0x20_0004, 3).unwrap();
+    assert_eq!((clamps[0].src, clamps[0].shift, clamps[0].wide), (0x1_0020_0004, 0, true));
+    // Not a triangle list, or misaligned: still refused.
+    assert_eq!(
+        build_for(DXGI_FORMAT_R16_TYPELESS, 0x20_0002, 4).unwrap_err(),
+        "compressed XDXR index format"
+    );
+    assert_eq!(
+        build_for(DXGI_FORMAT_R32_TYPELESS, 0x20_0002, 3).unwrap_err(),
+        "invalid typeless index buffer"
+    );
+}
+
+/// The clamp pass on hardware, under the debug layer: a typeless R16 stream
+/// at a 2-byte offset with one triangle out of range builds, that triangle
+/// made (0, 0, 0).
+#[test]
+fn dxr_typeless_clamp_on_hardware() {
+    const NAME: &str = "dxr::tests::dxr_typeless_clamp_on_hardware";
+    if std::env::var_os("VICTORY_TEST_ISOLATED_DXR").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env("VICTORY_TEST_ISOLATED_DXR", "1")
+            .env("VICTORY_NATIVE_RT_TYPELESS_AS_UINT", "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "isolated clamp gate failed");
+        return;
+    }
+    if victory_shader::emit::host::enable_debug_layer().is_err() {
+        eprintln!("skipping {NAME}: debug layer unavailable");
+        return;
+    }
+    let Ok(h) = victory_shader::emit::host::Host::new(false) else {
+        eprintln!("skipping {NAME}: no hardware adapter");
+        return;
+    };
+    let mut o5 = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
+    let ok = unsafe {
+        h.device
+            .CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS5,
+                (&raw mut o5).cast(),
+                size_of_val(&o5) as u32,
+            )
+            .is_ok()
+    } && o5.RaytracingTier.0 >= D3D12_RAYTRACING_TIER_1_1.0;
+    if !ok {
+        eprintln!("skipping {NAME}: no DXR 1.1");
+        return;
+    }
+    let (queue, adapter) = unsafe {
+        let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).unwrap();
+        (
+            h.device
+                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+                    Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    ..Default::default()
+                })
+                .unwrap(),
+            factory
+                .EnumAdapterByLuid(h.device.GetAdapterLuid())
+                .unwrap(),
+        )
+    };
+    let side = Sidecar::new(&h.device, &queue, Some(&adapter)).unwrap();
+    const BASE: u64 = 0x10_0000;
+    let mut data: Vec<u8> = [0f32, 0., 0., 1., 0., 0., 0., 1., 0.]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    data.resize(0x42, 0);
+    for i in [0u16, 1, 2, 0, 1, 7, 2, 1, 0] {
+        data.extend_from_slice(&i.to_le_bytes());
+    }
+    data.resize(data.len().next_multiple_of(16), 0);
+    let input = commands::upload(&mut side.lock().mem, &data).unwrap();
+    let mut geom = triangle();
+    unsafe {
+        let t = &mut geom.data.triangles;
+        t.vertex_buffer_va = BASE;
+        t.index_format = DXGI_FORMAT_R16_TYPELESS.0 as u32;
+        t.index_buffer = BASE + 0x42;
+        t.index_count = 9;
+    }
+    let work = capture_build(1, &guest(0x1000, 1, 1, &raw const geom as u64))
+        .0
+        .into_iter()
+        .map(|o| Work::bind(o, |va, _| Ok((input.clone(), va - BASE))))
+        .collect();
+    side.execute(work);
+    let out = {
+        let e = side.lock();
+        let f = e.pending.back().unwrap();
+        f.resources
+            .iter()
+            .find(|r| unsafe { r.GetDesc() }.Width == 36)
+            .expect("clamp output")
+            .clone()
+    };
+    finish(&side);
+    let words: Vec<u32> = read_patched(&side, &out, 36)
+        .chunks_exact(4)
+        .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+        .collect();
+    assert_eq!(words, [0, 1, 2, 0, 0, 0, 2, 1, 0]);
+    {
+        let e = side.lock();
+        let s = &e.stats;
+        assert_eq!(
+            (s.built, s.failed, s.clamped_blas, s.clamped_tris, s.clamped_degenerate),
+            (1, 0, 1, 3, 1)
+        );
+        assert!(e.entries[&0x1000].compact_size.load(Relaxed) > 0);
+    }
+    drop(out);
+    drop(side);
+    unsafe { h.device.GetDeviceRemovedReason() }.unwrap();
+    h.check_debug_errors().unwrap();
+    eprintln!("typeless clamp on hardware: 3 triangles, 1 degenerate, debug-layer errors 0");
 }

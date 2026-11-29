@@ -31,7 +31,7 @@ pub(crate) use geometry::Work;
 pub(crate) use memory::{Budget, slab_headroom};
 
 use capture::{Checked, Op};
-use commands::{Commands, PATCH_REPORT, Patcher, Table, barrier};
+use commands::{Clamper, Commands, PATCH_REPORT, Patcher, Table, barrier};
 use geometry::Native;
 use memory::{Memory, Storage};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -257,6 +257,12 @@ struct Stats {
     auto_refused: u64,
     stale: u64,
     gpu_ticks: u64,
+    /// `VICTORY_NATIVE_RT_TYPELESS_AS_UINT=1`: BLASes and triangles that went
+    /// through the clamp pass, and triangles it made degenerate (an index
+    /// `>=` the vertex count).
+    clamped_blas: u64,
+    clamped_tris: u64,
+    clamped_degenerate: u64,
     reasons: BTreeMap<&'static str, u64>,
 }
 impl Stats {
@@ -299,6 +305,9 @@ struct Flight {
     patched: Vec<ID3D12Resource>,
     table_uploads: Vec<ID3D12Resource>,
     sources: Vec<Arc<Entry>>,
+    /// `VICTORY_NATIVE_RT_DUMP_INDICES`: streams and their readback buffers
+    /// (index, vertex) with the bytes copied.
+    dumps: Vec<(dump::Pending, [Option<(ID3D12Resource, u64)>; 2])>,
 }
 
 struct Engine {
@@ -316,6 +325,7 @@ struct Engine {
     free_table_uploads: Vec<ID3D12Resource>,
     free_inst: Vec<ID3D12Resource>,
     patch: Patcher,
+    clamp: Option<Clamper>,
     scratch: Option<(u64, ID3D12Resource)>,
     pending: VecDeque<Flight>,
     pool: Vec<Commands>,
@@ -373,6 +383,12 @@ impl Sidecar {
             free_table_uploads: Vec::new(),
             free_inst: Vec::new(),
             patch: Patcher::new(&dev)?,
+            clamp: if geometry::typeless_as_uint() {
+                tracing::warn!(target:"victory_gpu::host", "native RT: typeless index streams taken as plain indices (VICTORY_NATIVE_RT_TYPELESS_AS_UINT, experiment)");
+                Some(Clamper::new(&dev)?)
+            } else {
+                None
+            },
             scratch: None,
             pending: VecDeque::new(),
             pool: vec![],
@@ -406,6 +422,7 @@ impl Sidecar {
             }),
             input: Ok(Native::Tlas(0, 0)),
             buffers: vec![],
+            dumps: Default::default(),
         };
         e.submit(Arc::from([w]), Origin::Empty)?;
         e.wait(1)?;
@@ -507,7 +524,8 @@ impl Engine {
         tracing::info!(target:"victory_gpu::host", input_items, submitted_items=s.input+lost, pending_items,
             built=s.built, skipped=s.skipped, failed=s.failed+lost,
             dynamic_blas=s.dynamic, static_blas=s.static_blas,refits=s.refits,tlas=s.tlas,tlas_reused=s.tlas_reused,blas_batched=s.blas_batched,compacted=s.compacted+s.auto_compacted, auto_compacted=s.auto_compacted, auto_refused=s.auto_refused,
-            missing_blas=s.missing_blas,stale_tlas=s.stale, empty_tlas_fallbacks=EMPTY_TLAS_FALLBACKS.load(Relaxed), pending_batches=self.pending.len(), reasons=?s.reasons,
+            missing_blas=s.missing_blas,stale_tlas=s.stale,
+            clamped_blas=s.clamped_blas, clamped_tris=s.clamped_tris, clamped_degenerate=s.clamped_degenerate, empty_tlas_fallbacks=EMPTY_TLAS_FALLBACKS.load(Relaxed), pending_batches=self.pending.len(), reasons=?s.reasons,
             slab_mb=memory::slab_bytes()>>20, local_bytes=local, non_local_bytes=other, budget_bytes=budget,
             limit_bytes=memory::limit(self.mem.cap,budget), local_peak_bytes=local_peak,
             non_local_delta=other as i64-self.mem.start[3] as i64,private_commit_delta=private as i64-self.private_start as i64,
@@ -556,8 +574,20 @@ impl Engine {
             };
             let u64_at = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
             self.stats.gpu_ticks += u64_at(8).saturating_sub(u64_at(0));
+            for (p, rb) in f.dumps {
+                p.write(rb.map(|r| {
+                    r.and_then(|(buf, len)| commands::read_bytes(&buf, len as usize).ok())
+                        .unwrap_or_default()
+                }));
+            }
             let mut obs_iter = f.observations.into_iter();
             while let Some(obs) = obs_iter.next() {
+                if !obs.entry.top && matches!(obs.kind, Kind::Dynamic | Kind::Static | Kind::Refit) {
+                    // The clamp pass's count (0 without one): report bytes 8..12 of a BLAS.
+                    let at = obs.offset as usize + 8;
+                    self.stats.clamped_degenerate +=
+                        u64::from(u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()));
+                }
                 let is_latest_write = obs.entry.write_serial.load(Relaxed) == obs.write_serial;
                 let size = u64_at(obs.offset as usize);
                 if size == 0 || size > obs.entry.storage.bytes {
@@ -822,6 +852,7 @@ impl Engine {
                 },
                 input: Ok(Native::Copy),
                 buffers: vec![],
+                dumps: Default::default(),
             });
         }
         if !ops.is_empty() {
@@ -909,7 +940,34 @@ impl Engine {
             patched: vec![],
             table_uploads: vec![],
             sources: vec![],
+            dumps: vec![],
         };
+        for w in work.iter() {
+            let pending = std::mem::take(&mut *w.dumps.lock().unwrap_or_else(|e| e.into_inner()));
+            for p in pending {
+                let mut rb = [None, None];
+                for (k, src) in p.gpu.iter().enumerate() {
+                    let Some(src) = src else { continue };
+                    let Ok(buf) = self.mem.buffer(
+                        src.len,
+                        D3D12_HEAP_TYPE_READBACK,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                        D3D12_RESOURCE_FLAG_NONE,
+                    ) else {
+                        continue;
+                    };
+                    // SAFETY: the range lies in the host copy (checked when found); the
+                    // pending dump keeps the source, the flight the readback, past the fence.
+                    unsafe {
+                        f.cmd
+                            .list
+                            .CopyBufferRegion(&buf, 0, &src.buffer, src.offset, src.len)
+                    };
+                    rb[k] = Some((buf, src.len));
+                }
+                f.dumps.push((p, rb));
+            }
+        }
         let mut scratch_batch = ScratchBatcher::default();
         let mut offset = 16;
         for w in work.iter() {
@@ -1082,7 +1140,7 @@ impl Engine {
             flags.0 |= ALLOW;
         }
         let shape = match native {
-            Native::Blas(g) if flags.0 & ALLOW != 0 || raw & UPDATE != 0 => {
+            Native::Blas(g, _) if flags.0 & ALLOW != 0 || raw & UPDATE != 0 => {
                 geometry::update_shape(g)
             }
             _ => None,
@@ -1108,6 +1166,32 @@ impl Engine {
                     && (!auto_refit || period == 0 || e.consecutive_refits < period)
             })
             .cloned();
+        // `VICTORY_NATIVE_RT_TYPELESS_AS_UINT`: such geometries read the clamp
+        // pass's R32 output, a buffer of their own made here.
+        let mut clamped_geoms = Vec::new();
+        let mut clamp_bufs = Vec::new();
+        if let Native::Blas(g, clamps) = native
+            && !clamps.is_empty()
+        {
+            if self.clamp.is_none() {
+                return Err("typeless index clamp unavailable");
+            }
+            clamped_geoms = g.clone();
+            for c in clamps {
+                let buf = self.mem.buffer(
+                    u64::from(c.tris) * 12,
+                    D3D12_HEAP_TYPE_DEFAULT,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                )?;
+                // SAFETY: a triangle geometry (the clamp came from one).
+                unsafe {
+                    clamped_geoms[c.geom].Anonymous.Triangles.IndexBuffer =
+                        buf.GetGPUVirtualAddress();
+                }
+                clamp_bufs.push((*c, buf));
+            }
+        }
         let mut inputs = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
             Type: if top {
                 D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL
@@ -1119,7 +1203,12 @@ impl Engine {
             ..Default::default()
         };
         let (num, inst_src) = match native {
-            Native::Blas(g) => {
+            Native::Blas(g, _) => {
+                let g = if clamped_geoms.is_empty() {
+                    g
+                } else {
+                    &clamped_geoms
+                };
                 inputs.NumDescs = g.len() as u32;
                 inputs.Anonymous.pGeometryDescs = g.as_ptr();
                 (0, 0)
@@ -1262,6 +1351,18 @@ impl Engine {
         };
         if let Some(src) = &source {
             inputs.Flags.0 = src.flags.0 | UPDATE;
+        }
+        if !clamp_bufs.is_empty() {
+            let clamp = self.clamp.as_ref().unwrap();
+            for (c, buf) in &clamp_bufs {
+                clamp.record(&f.cmd.list, c, buf, report + 8);
+                self.stats.clamped_tris += u64::from(c.tris);
+            }
+            // The outputs went to NON_PIXEL_SHADER_RESOURCE; this orders the
+            // report's counter before the build's postbuild write.
+            barrier(&f.cmd.list);
+            self.stats.clamped_blas += 1;
+            f.resources.extend(clamp_bufs.into_iter().map(|(_, b)| b));
         }
         let src_gpu = source.as_ref().map_or(0, |e| e.storage.gpu);
         let scratch_off = if top {

@@ -4,12 +4,37 @@ use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
 
 /// Bind and refresh exactly the same host copy, at record time. A later lookup
 /// by guest VA could resolve to a different buffer after the title reuses memory.
+/// A typeless index stream read as plain R16/R32 indices: the clamp pass
+/// reads `tris * 3` indices at `src + shift` and writes R32 triangles to a
+/// buffer of its own, any triangle with an index `>= vertices` as (0, 0, 0)
+/// (degenerate, never hit), so no build reads a vertex out of range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Clamp {
+    pub geom: usize,
+    /// 4-byte aligned host GPU address at or below the first index.
+    pub src: u64,
+    pub shift: u32,
+    pub wide: bool,
+    pub tris: u32,
+    pub vertices: u32,
+}
+
+/// `VICTORY_NATIVE_RT_TYPELESS_AS_UINT=1`: experiment, see [`Clamp`].
+pub(super) fn typeless_as_uint() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var_os("VICTORY_NATIVE_RT_TYPELESS_AS_UINT").is_some_and(|v| v == "1")
+    })
+}
+
 pub(crate) struct Work {
     pub(super) op: Op,
     pub(super) input: Checked<Native>,
     #[cfg_attr(not(test), allow(dead_code))]
     // pins through the last-use fence
     pub(super) buffers: Vec<Binding>,
+    /// Opt-in `VICTORY_NATIVE_RT_DUMP_INDICES`: streams to read back with this work.
+    pub(super) dumps: std::sync::Mutex<Vec<super::dump::Pending>>,
 }
 
 #[cfg_attr(not(test), allow(dead_code))] // ranges for the diagnostic GPU packet
@@ -21,7 +46,10 @@ pub(super) struct Binding {
 }
 
 pub(super) enum Native {
-    Blas(Vec<D3D12_RAYTRACING_GEOMETRY_DESC>),
+    /// The geometries, and the typeless index streams taken as plain indices
+    /// (`VICTORY_NATIVE_RT_TYPELESS_AS_UINT=1`) that a GPU pass first checks
+    /// and widens into a sidecar buffer ([`Clamp`]).
+    Blas(Vec<D3D12_RAYTRACING_GEOMETRY_DESC>, Vec<Clamp>),
     Tlas(u32, u64),
     Copy,
 }
@@ -29,8 +57,8 @@ pub(super) enum Native {
 impl Work {
     pub(super) fn prepare(op: Op, list: &HostList) -> Self {
         // opt-in `VICTORY_NATIVE_RT_DUMP_INDICES`: compressed index streams to files
-        super::dump::observe(&op);
-        Self::bind(op, |va, len| {
+        let dumps = super::dump::observe(&op, list);
+        let mut w = Self::bind(op, |va, len| {
             // (VIctory-RTX admits new shadows against the DXR VRAM budget here,
             // `shadow::dxr_input`; this tree finds or makes the copy as for any
             // other GPU read: the budget only caps the sidecar's own allocations)
@@ -45,7 +73,9 @@ impl Work {
             }
             s.refresh(list, va, len);
             Ok((s.buffer.clone(), s.offset(va)))
-        })
+        });
+        w.dumps = std::sync::Mutex::new(dumps);
+        w
     }
 
     pub(super) fn bind(
@@ -78,13 +108,26 @@ impl Work {
             Op::Copy { .. } => Ok(Native::Copy),
             Op::Build(b) => translate(b, &mut addr),
         };
-        Self { op, input, buffers }
+        Self {
+            op,
+            input,
+            buffers,
+            dumps: Default::default(),
+        }
     }
 }
 
 pub(super) fn translate(
     b: &Build,
     addr: &mut impl FnMut(u64, u64, u64) -> Checked<u64>,
+) -> Checked<Native> {
+    translate_with(b, addr, typeless_as_uint())
+}
+
+pub(super) fn translate_with(
+    b: &Build,
+    addr: &mut impl FnMut(u64, u64, u64) -> Checked<u64>,
+    as_uint: bool,
 ) -> Checked<Native> {
     if let Some(r) = &b.rehydrate {
         if r.hr < 0 {
@@ -112,9 +155,14 @@ pub(super) fn translate(
         }
         Inputs::Blas(specs) => {
             let mut geoms = Vec::with_capacity(specs.len());
+            let mut clamps = Vec::new();
             let mut primitives = 0u64;
-            for g in specs {
-                let (desc, count) = geometry(g, addr)?;
+            for (i, g) in specs.iter().enumerate() {
+                let (desc, count, clamp) = geometry(g, addr, as_uint)?;
+                if let Some(mut c) = clamp {
+                    c.geom = i;
+                    clamps.push(c);
+                }
                 primitives = primitives
                     .checked_add(count)
                     .ok_or("primitive count overflow")?;
@@ -123,7 +171,7 @@ pub(super) fn translate(
                 }
                 geoms.push(desc);
             }
-            Ok(Native::Blas(geoms))
+            Ok(Native::Blas(geoms, clamps))
         }
     }
 }
@@ -139,7 +187,9 @@ fn span(count: u64, stride: u64, element: u64) -> Checked<u64> {
 fn geometry(
     g: &Geometry,
     addr: &mut impl FnMut(u64, u64, u64) -> Checked<u64>,
-) -> Checked<(D3D12_RAYTRACING_GEOMETRY_DESC, u64)> {
+    as_uint: bool,
+) -> Checked<(D3D12_RAYTRACING_GEOMETRY_DESC, u64, Option<Clamp>)> {
+    let mut clamp = None;
     let (ty, flags, data, count) = match *g {
         Geometry::Triangles(flags, t) => {
             let vf = DXGI_FORMAT(crate::resource::pc_format(t.vertex_format) as i32);
@@ -189,6 +239,29 @@ fn geometry(
                     }
                     (DXGI_FORMAT_R32_UINT, va, n) if n > 0 => {
                         (DXGI_FORMAT_R32_UINT, addr(va, u64::from(n) * 4, 4)?, n, n)
+                    }
+                    // Experiment: plain indices under a typeless format. The
+                    // index buffer is the clamp pass's output, set at build time.
+                    (f @ (DXGI_FORMAT_R16_TYPELESS | DXGI_FORMAT_R32_TYPELESS), va, n)
+                        if as_uint && n > 0 && n % 3 == 0 && t.vertex_count > 0 =>
+                    {
+                        let wide = f == DXGI_FORMAT_R32_TYPELESS;
+                        let elem = if wide { 4 } else { 2 };
+                        if va == 0 || !va.is_multiple_of(elem) {
+                            return Err("invalid typeless index buffer");
+                        }
+                        let shift = va % 4;
+                        let bytes = (shift + u64::from(n) * elem).next_multiple_of(4);
+                        let src = addr(va - shift, bytes, 4)?;
+                        clamp = Some(Clamp {
+                            geom: 0,
+                            src,
+                            shift: shift as u32,
+                            wide,
+                            tris: n / 3,
+                            vertices: t.vertex_count,
+                        });
+                        (DXGI_FORMAT_R32_UINT, 0, n, n)
                     }
                     (DXGI_FORMAT_R16_TYPELESS | DXGI_FORMAT_R32_TYPELESS, _, n) if n > 0 => {
                         return Err("compressed XDXR index format");
@@ -255,6 +328,7 @@ fn geometry(
             Anonymous: data,
         },
         count,
+        clamp,
     ))
 }
 

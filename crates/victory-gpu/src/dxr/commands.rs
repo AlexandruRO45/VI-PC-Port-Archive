@@ -247,6 +247,67 @@ impl Patcher {
     }
 }
 
+/// `VICTORY_NATIVE_RT_TYPELESS_AS_UINT=1`: checks and widens a typeless index
+/// stream into R32 triangles ([`super::geometry::Clamp`], `clamp.hlsl`).
+pub(super) struct Clamper {
+    root: ID3D12RootSignature,
+    pso: ID3D12PipelineState,
+}
+impl Clamper {
+    pub fn new(dev: &ID3D12Device5) -> Checked<Self> {
+        let code = compile(include_str!("clamp.hlsl"), s!("main"), s!("cs_5_1"))
+            .map_err(|_| "compile index clamp")?;
+        // SAFETY: embedded root signature, bytecode lives through PSO creation.
+        unsafe {
+            let root: ID3D12RootSignature = dev
+                .CreateRootSignature(0, &code)
+                .map_err(|_| "clamp root signature")?;
+            let pso = dev
+                .CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                    pRootSignature: std::mem::transmute_copy(&root),
+                    CS: D3D12_SHADER_BYTECODE {
+                        pShaderBytecode: code.as_ptr().cast(),
+                        BytecodeLength: code.len(),
+                    },
+                    ..Default::default()
+                })
+                .map_err(|_| "clamp compute PSO")?;
+            Ok(Self { root, pso })
+        }
+    }
+
+    /// Records the pass into `dst` (made in UNORDERED_ACCESS, left in
+    /// NON_PIXEL_SHADER_RESOURCE for the build); `report` gets the count of
+    /// triangles made degenerate.
+    pub fn record(
+        &self,
+        list: &ID3D12GraphicsCommandList4,
+        c: &super::geometry::Clamp,
+        dst: &ID3D12Resource,
+        report: u64,
+    ) {
+        // SAFETY: `c.src` was bound for `shift + tris * 3 * elem` bytes rounded up to 4,
+        // `dst` holds `tris * 12`; the flight pins both through its fence.
+        unsafe {
+            list.SetComputeRootSignature(&self.root);
+            list.SetPipelineState(&self.pso);
+            list.SetComputeRootShaderResourceView(1, c.src);
+            list.SetComputeRootUnorderedAccessView(2, dst.GetGPUVirtualAddress());
+            list.SetComputeRootUnorderedAccessView(3, report);
+            for first in (0..c.tris).step_by(65535 * 64) {
+                let args = [c.tris, c.vertices, c.shift, u32::from(c.wide), first];
+                list.SetComputeRoot32BitConstants(0, 5, args.as_ptr().cast(), 0);
+                list.Dispatch((c.tris - first).div_ceil(64).min(65535), 1, 1);
+            }
+            list.ResourceBarrier(&[transition(
+                dst,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            )]);
+        }
+    }
+}
+
 /// The readback buffer carries only postbuild sizes, patch audit data and GPU timestamps.
 /// The host never round-trips a vertex or instance to build a TLAS.
 pub(super) struct Commands {
