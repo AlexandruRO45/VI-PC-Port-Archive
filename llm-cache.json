@@ -1671,6 +1671,20 @@
       "test_tier": 2,
       "testing_hint": "Verify CreateReservedResource and CreateReservedResource1 with console-format descriptors succeed via the fallback, and that placed/committed retries no longer fail E_INVALIDARG when UAV flags are stripped. Run the new r"
     },
+    "3292:7e2423798475fb4bbd01f5ab382c463eaeb550b0": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The added test is truncated mid-assignment in the diff, so it may not compile or may not run to completion.",
+        "Removing the hash-based revalidation means derivation no longer detects title shader changes; this is intentional but should be confirmed.",
+        "Shader bytecode is now copied and pooled per PSO, which may raise memory use for workloads with many unique shaders."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that depth-bias and derived PSO creation still succeed after the title frees its shader buffers, and that identical shaders across PSOs share one pooled copy that is released with the last PSO."
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",

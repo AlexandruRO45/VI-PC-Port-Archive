@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T06:25:49Z",
+  "generated_at": "2026-11-29T06:28:55Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 404,
-    "needing_tests": 152,
+    "gate_passing_candidates": 405,
+    "needing_tests": 153,
     "ready_to_merge": 46,
-    "llm_cached": 152,
-    "llm_calls_this_run": 0
+    "llm_cached": 153,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2202,6 +2202,37 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3292,
+      "title": "D3D12.X: base pipelines keep their own copy of their shaders, shared by content",
+      "url": "https://github.com/xcl-dev/xcl/pull/3292",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "7e2423798475fb4bbd01f5ab382c463eaeb550b0",
+      "updated_at": "2026-11-29T06:19:05Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that depth-bias and derived PSO creation still succeed after the title frees its shader buffers, and that identical shaders across PSOs share one pooled copy that is released with the last PSO.",
+      "red_flags": [
+        "The added test is truncated mid-assignment in the diff, so it may not compile or may not run to completion.",
+        "Removing the hash-based revalidation means derivation no longer detects title shader changes; this is intentional but should be confirmed.",
+        "Shader bytecode is now copied and pooled per PSO, which may raise memory use for workloads with many unique shaders."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
