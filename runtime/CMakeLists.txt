@@ -1487,7 +1487,7 @@ if(BUILD_TESTING)
     add_library(fixed_base_probe SHARED test/fixtures/fixed_base_probe.cpp)
     target_compile_options(fixed_base_probe PRIVATE /W4 /permissive- /utf-8 /GS-)
     target_link_options(fixed_base_probe PRIVATE /NODEFAULTLIB /ENTRY:fixed_base_probe_main /FIXED /DYNAMICBASE:NO
-                        /BASE:0x7E0000000)
+                        /BASE:0x7E0000000 /INCREMENTAL:NO)
     target_link_libraries(fixed_base_probe PRIVATE kernel32)
     set_target_properties(fixed_base_probe PROPERTIES
       OUTPUT_NAME fixed_base_probe
