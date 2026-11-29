@@ -142,6 +142,11 @@ $settings = @{
     # (2026-11-28), in turns of 4 s against 1: standing -2.15 ms a frame (+-0.39, of 60 to 82; 2: -3.77), walking
     # -1.6 (+-1.6); 900 to 1,000 batch passes a frame against 1,150. No sea fault found in 1,116 recorded frames.
     LEONIDA_INDIRECT_BATCH = '4'; LEONIDA_MAP_THREADS = '1'; LEONIDA_TITLE_PRIORITIES = '0'
+    # Leonida: renderer port #6, the guards' lock shared by the title's write faults, a block's claim for what
+    # changes it (watch.rs). The title's threads waited 76 ms a frame in all for that lock, 337 times, the submitting
+    # thread and the heap sync holding it (run d43, timeline d46). In turns of 4 s standing (runs d50, 147 phases):
+    # the frame's median -0.47 +-0.18 ms, the submitting thread -0.58 +-0.11; the card 0.52 busier, as it is fed sooner.
+    LEONIDA_PORT_GUARD = '1'
     # Leonida: the card is not kept awake between submissions (it was '1': a small compute loop that keeps the
     # card's clocks up while it stands idle between submissions, host\awake.rs). Switched in turns of 4 s (LEONIDA_AB)
     # from one save, Series X, RTX 4060 Ti, Ryzen 5 7600X (2026-11-28), the frame with the loop against without:

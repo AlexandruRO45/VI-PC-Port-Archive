@@ -603,7 +603,7 @@ and 82.1 ms). "A/B" means the switch turned every 20 s inside one run (`LEONIDA_
 | What | How measured | Result |
 |---|---|---|
 | `LEONIDA_PLACED_UNDECLARED` (a copy at its place whose destination no flight declares is the title's own) | A/B, 8 phases | 73.9 ms median with it, 88.5 without; the submitting thread's wait for flights 2 to 4 ms a frame against 6 to 21. On by default. |
-| `LEONIDA_PORT_GUARD`, `LEONIDA_PORT_JOURNAL` | A/B, 22 phases | 83.7 ms with neither, 87.4 with the guard, 91.4 with the journal, 88.9 with both. No gain here; off. |
+| `LEONIDA_PORT_GUARD`, `LEONIDA_PORT_JOURNAL` | A/B, 22 phases | 83.7 ms with neither, 87.4 with the guard, 91.4 with the journal, 88.9 with both. No gain here; off. (The guard measured again on 2026-11-29 in 147 phases: -0.47 +-0.18 ms; on in the launcher since.) |
 | `LEONIDA_JOIN_PARTS` (8 against 1), with thin lists off | A/B, 11 phases | 112.3 against 114.0 ms: none. |
 | `LEONIDA_THIN=0` | one run | 117.1 ms at 9,500 draws, against 95 to 104 at 9,000 to 11,000 with thin lists. Worse; the launcher keeps them on. |
 | `LEONIDA_D3D12_BACKGROUND=0` (the driver's background shader work off) | one run | 118.6 ms at 7,200 draws against about 80. Worse: the card keeps the shaders' first versions. |
@@ -1020,7 +1020,9 @@ the card's own 55 ms.
   gap of elaboratecl/VIctory-AMD-4K c825a48): with 8 MiB the card's busy time -1.08 +-0.50 and -1.14 +-0.22 ms, the
   frame -0.73 +-0.56 and -0.27 +-0.30, so 8 MiB stays. The copies put back into title memory (`LEONIDA_COPY_BACK`,
   9,216 copies and 52 MB in a run of 8 minutes) cost the frame's median -0.33 +-0.50 and +0.34 +-0.25 ms, the
-  submitting thread +0.06 +-0.33 and +0.28 +-0.17: on.
+  submitting thread +0.06 +-0.33 and +0.28 +-0.17: on. And 16 parts against 8 (runs d49, 147 phases): the frame's
+  median -0.05 +-0.40 and +0.12 +-0.31 ms, the submitting thread -0.43 +-0.31 and -0.40 +-0.21; the frame does not
+  stand at that thread alone, so the launcher keeps 8.
 - **What a frame waits for, from a timeline of three frames standing (run d46, 50 ms a frame; the first start of a
   new translation, so the driver's background thread was still compiling, 39 ms a frame):** the card ran 27.5 ms a
   frame and stood 22.4 ms between submissions, behind a DirectStorage thread (7.6 ms of that idle chain), textures'
@@ -1029,13 +1031,33 @@ the card's own 55 ms.
   write faults of the guards (`a fault looked at`, the longest 9 ms). The runtime's own count agrees: 337 waits a
   frame for the guards' lock, 76 ms of all threads' time (run d43), the faults' waits ended by the submitting thread
   and the heap sync holding that lock. Renderer port #6 (`LEONIDA_PORT_GUARD`, the lock shared by faults, claims by
-  block) was measured only in 22 phases in an older state (no gain then): measured again by turns (runs d50).
+  block) was measured only in 22 phases in an older state (no gain then). In turns of 4 s standing (runs d50, 147
+  phases) with it: the frame's median -0.62 +-0.34 and -0.41 +-0.22 ms, the submitting thread -0.61 +-0.28 and -0.57
+  +-0.12, the card's busy time +0.53 +-0.26 and +0.52 +-0.10 (fed sooner); the launcher sets it now.
+- **The presents' pacing costs nothing.** The smoother holds a present on the submitting thread (11 ms a frame in
+  the timeline of run d51), but in turns of 4 s standing (`LEONIDA_PRESENT_SMOOTH`, runs d52, 144 phases) the frame's
+  median moved -0.14 +-0.42 and -0.33 +-0.34 ms, the card's busy time +0.29 +-0.24 and +0.04 +-0.25, the submitting
+  thread's work +0.16 +-0.26 and -0.01 +-0.24, while the median of the phases' jitter of the title's presents fell
+  from 8.7 ms to 6.6 and 7.5 (about 52 phases each way per run): it stays on. The same phases put the walls where they stand: frames of 58 to 78 ms, the card busy 52 to 64 ms a frame,
+  the submitting thread working 45 to 53.
+- **The card's time is the title's programs.** Of a timing run's heaviest commands (run d39) the title's programs are
+  47.2 ms a frame and ours 4.6 (the batches' clamp 2.6, the aliased views' copies 1.6). So the translated programs'
+  own cost is what the card's half of the frame waits for. Two exact rewrites from trustno1-coder/VIctory-NVIDIA
+  d08360e3 (mizzied) make many of them shorter: a float maximum or minimum with a constant that is not a zero leaves
+  out the test for two zeros (`LEONIDA_MINMAX_NONZERO`), and the median of a value and two normal constants is a
+  clamp (`LEONIDA_MED3_CLAMP`); both on, the program stores the same bits (test
+  `float_max_min_and_med3_with_constants_store_the_same_bits_rewritten`, on the card and on WARP over signed zeros,
+  denormals, NaNs and infinities).
 - **Open: a sunlit floor the camera turns onto is black for one frame.** In the standard tour (run d38, frames
   4030 and 4062, the turn back past the house's corner) the deck as it comes out from behind the wall is drawn
   black in the first frame it shows and lit in the next; framescan finds 9 such dips in that tour's 636 frames
   (the other flagged frames are motion). Not the light stand-in (it averages the frame before over cells, so it is
   not black where the frame around is lit): more likely a temporal pass keeping the wall's shadow on the newly
-  shown pixels. Being looked at with every target of the frames around it saved (`LEONIDA_DUMP_TARGETS`).
+  shown pixels. Ruled out with every screen-sized target of 23 frames of the turn saved (`LEONIDA_DUMP_TARGETS`,
+  `LEONIDA_DUMP_SIZE=2560x1440`, run d48, the turn key held while each frame was saved): the motion vectors
+  (R16G16_FLOAT, smooth over the turn, the player apart), and an R8 mask of the view past the railing that dips to
+  half in one frame, which is the title's own frame parity (255 and 127 in turn, every frame). Frames saved seconds
+  apart did not show the black floor itself: what takes it needs frames in time.
 - **A list's prelude no longer uploads a texture from title memory over another list's host write**
   (`LEONIDA_UPLOAD_GUARD`, trustno1 e530c003, aventureroestelar-source: a face in noise or black for a whole scene,
   about one launch in three there). Written down from a reviewed spec: the write is noted at the writing list's
