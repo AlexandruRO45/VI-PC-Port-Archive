@@ -1241,6 +1241,20 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests and confirm fine_timer_requests_the_finest_supported_period passes. Check that fine_timer still logs the requested resolution on Windows without relying on Sleep timing."
     },
+    "3200:1cd8d7fe1031723a9f7c4731ffec1dc629e5c0e5": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated: the recomp/mod.rs patch_ps_32bit_exports logic and pso.rs mask derivation are not fully visible for review",
+        "New translate_entry_rodata_rt32 and translate_pixel_rt32 are public API additions with no doc comment on the rodata variant",
+        "Direct-DXIL test asserts a specific decimal literal in disassembly, which is brittle to codegen changes"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that render targets with 32-bit channels receive raw uncompressed exports while 16-bit targets stay compressed, and that shaders with no 32-bit RT (mask 0) produce unchanged HLSL and cache keys. Check the direct-D"
+    },
     "3216:b6c449087b80499088bdce247d041d532ffea17e": {
       "gpu_targets": [
         "nvidia",

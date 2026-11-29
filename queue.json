@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T01:26:11Z",
+  "generated_at": "2026-11-29T01:28:52Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 386,
-    "needing_tests": 134,
+    "gate_passing_candidates": 387,
+    "needing_tests": 135,
     "ready_to_merge": 40,
-    "llm_cached": 134,
-    "llm_calls_this_run": 0
+    "llm_cached": 135,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2208,6 +2208,39 @@
         "The list_x.rs test diff is truncated mid-doc-comment, so its body cannot be reviewed.",
         "The new HEAP_FENCES test mutates a process-global map and may race with other tests that touch it.",
         "Dead-code removals (submit_eager, title_textures::refresh, batch hash-plan cap) rely on caller analysis that the diff does not show."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3200,
+      "title": "Recompiler: patch console FP16 PS exports for 32-bit render targets",
+      "url": "https://github.com/xcl-dev/xcl/pull/3200",
+      "author": "Lakanya",
+      "base": "main",
+      "head_sha": "1cd8d7fe1031723a9f7c4731ffec1dc629e5c0e5",
+      "updated_at": "2026-11-29T01:16:26Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that render targets with 32-bit channels receive raw uncompressed exports while 16-bit targets stay compressed, and that shaders with no 32-bit RT (mask 0) produce unchanged HLSL and cache keys. Check the direct-D",
+      "red_flags": [
+        "Diff is truncated: the recomp/mod.rs patch_ps_32bit_exports logic and pso.rs mask derivation are not fully visible for review",
+        "New translate_entry_rodata_rt32 and translate_pixel_rt32 are public API additions with no doc comment on the rodata variant",
+        "Direct-DXIL test asserts a specific decimal literal in disassembly, which is brittle to codegen changes"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
