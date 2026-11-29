@@ -12163,7 +12163,10 @@ impl Meter {
             drawn: crate::draw::drawn(),
             logged: now,
             caption: None,
-            stalls: frametime::Meter::new(),
+            stalls: frametime::Meter::new(
+                crate::pipeline::made(),
+                RESIDENT[1].load(Ordering::Relaxed),
+            ),
         }
     }
 

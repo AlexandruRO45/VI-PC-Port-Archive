@@ -98,13 +98,15 @@ pub(super) struct Meter {
 }
 
 impl Meter {
-    pub(super) fn new() -> Meter {
+    /// From the totals so far (`made` host pipelines, `resident_us` waited for
+    /// new memory), so that the first line counts only what came after.
+    pub(super) fn new(made: u64, resident_us: u64) -> Meter {
         Meter {
             times: FrameTimes::default(),
             last: None,
             since: Instant::now(),
-            made: 0,
-            resident_us: 0,
+            made,
+            resident_us,
         }
     }
 
@@ -135,7 +137,7 @@ impl Meter {
         (self.since, self.made, self.resident_us) = (now, made, resident_us);
         tracing::info!(
             "frame times over {seconds:.1} s, {} frames: median {:.1} ms, 95th percentile {:.1}, 99th {:.1}, longest {:.1}; \
-             {} over 100 ms, {} over 1 s; host pipelines {queued} queued, {:.1} made a second; waits for new memory to be \
+             {} over 100 ms, {} over 1 s; host pipelines {queued} queued or being made, {:.1} made a second; waits for new memory to be \
              resident {:.2} ms a frame; commit left {:.1} GB",
             times.frames,
             times.p50,
@@ -155,18 +157,28 @@ impl Meter {
     }
 }
 
+/// A frame time for the panel in at most four or five characters: ms up to
+/// 9999, then whole seconds with an S.
+#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
+fn short(ms: f32) -> String {
+    if ms < 9999.5 {
+        format!("{ms:.0}")
+    } else {
+        format!("{:.0}S", ms / 1000.0)
+    }
+}
+
 /// The panel's lines for `s`, with `pipeline_wait_ms` a frame (summed over
-/// threads), each at most 40 characters of the panel's font.
+/// threads, over the panel's half second; the rest over the five-second
+/// line), each at most 40 characters of the panel's font.
 #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 pub(super) fn panel_lines(s: &Stalls, pipeline_wait_ms: f64) -> [String; 5] {
     let t = &s.times;
+    let (p50, p95, p99, max) = (short(t.p50), short(t.p95), short(t.p99), short(t.longest));
     [
-        format!(
-            "P50 {:.0}  P95 {:.0}  P99 {:.0}  MAX {:.0}",
-            t.p50, t.p95, t.p99, t.longest
-        ),
+        format!("P50 {p50}  P95 {p95}  P99 {p99}  MAX {max}"),
         format!("OVER 100 MS {}  OVER 1 S {}", t.over_100, t.over_1s),
-        format!("PIPES QUEUED {}  MADE/S {:.1}", s.queued, s.made_per_s),
+        format!("PIPES PENDING {}  MADE/S {:.1}", s.queued, s.made_per_s),
         format!(
             "WAITS PIPES {pipeline_wait_ms:.1}  RESIDENT {:.1} MS",
             s.resident_ms
@@ -208,6 +220,13 @@ mod tests {
         let s = t.take().unwrap();
         // ceil(0.95 * 20) = 19, ceil(0.99 * 20) = 20, ceil(0.5 * 20) = 10.
         assert_eq!((s.p50, s.p95, s.p99), (10.0, 19.0, 20.0));
+        // 0.95 * 100 is 95.00000000000001 in f64, whose ceil would take the
+        // 96th: whole-number ranks take the 95th.
+        for ms in 1..=100 {
+            t.push(ms as f32);
+        }
+        let s = t.take().unwrap();
+        assert_eq!((s.p50, s.p95, s.p99), (50.0, 95.0, 99.0));
     }
 
     #[test]
@@ -226,32 +245,38 @@ mod tests {
 
     #[test]
     fn the_panel_lines_fit_its_box_and_font() {
-        let s = Stalls {
-            times: Summary {
-                frames: 9999,
-                p50: 9999.0,
-                p95: 9999.0,
-                p99: 9999.0,
-                longest: 99999.0,
-                over_100: 9999,
-                over_1s: 999,
-            },
-            queued: 99999,
-            made_per_s: 999.9,
-            resident_ms: 999.9,
-            commit_left_gb: 99.9,
-        };
-        for line in panel_lines(&s, 9999.9) {
-            assert!(
-                line.len() <= 40,
-                "{line:?} is longer than the panel's 40 columns"
-            );
-            assert!(
-                line.bytes()
-                    .all(|c| c == b' '
+        // Long stalls too: 10 s and more (the launcher's pipeline budget),
+        // up to a minute without a present.
+        for ms in [9999.0, 10_000.0, 99_999.0, 600_000.0] {
+            let s = Stalls {
+                times: Summary {
+                    frames: 9999,
+                    p50: ms,
+                    p95: ms,
+                    p99: ms,
+                    longest: ms,
+                    over_100: 9999,
+                    over_1s: 9999,
+                },
+                queued: 99999,
+                made_per_s: 999.9,
+                resident_ms: 999.9,
+                commit_left_gb: 99.9,
+            };
+            for line in panel_lines(&s, 9999.9) {
+                assert!(
+                    line.len() <= 40,
+                    "{line:?} is longer than the panel's 40 columns"
+                );
+                assert!(
+                    line.bytes().all(|c| c == b' '
                         || crate::host::font::glyph(c) != crate::host::font::glyph(b'#')),
-                "{line:?} has a character the panel cannot draw"
-            );
+                    "{line:?} has a character the panel cannot draw"
+                );
+            }
         }
+        assert_eq!(super::short(9999.0), "9999");
+        assert_eq!(super::short(10_000.0), "10S");
+        assert_eq!(super::short(600_000.0), "600S");
     }
 }
