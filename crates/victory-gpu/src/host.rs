@@ -57,6 +57,9 @@ pub(crate) struct Host {
     /// The adapter the device is on, for its memory budget
     /// ([`Host::video_memory`]); `None` if the system does not name it.
     adapter: Option<IDXGIAdapter3>,
+    /// Whether that adapter is a software one (WARP or the basic render
+    /// driver), which may advertise a feature it does not enforce.
+    pub(crate) software: bool,
     /// 1-descriptor shader-visible fallback heaps bound when a command list
     /// omits a view or sampler heap while using directly-indexed root signatures.
     fallback_view: OnceLock<Option<ID3D12DescriptorHeap>>,
@@ -1165,7 +1168,13 @@ fn create() -> windows::core::Result<Host> {
         let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
             .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
             .ok();
-        tracing::info!("host D3D12 device ready");
+        // A software adapter may advertise a feature it does not enforce.
+        let software = adapter.as_ref().is_some_and(|adapter| {
+            adapter
+                .GetDesc1()
+                .is_ok_and(|desc| desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0)
+        });
+        tracing::info!(software, "host D3D12 device ready");
         Ok(Host {
             device,
             queue,
@@ -1181,6 +1190,7 @@ fn create() -> windows::core::Result<Host> {
             next_rtv: AtomicU32::new(0),
             presenter: Mutex::new(None),
             adapter,
+            software,
             fallback_view: OnceLock::new(),
             fallback_sampler: OnceLock::new(),
         })
@@ -4481,6 +4491,10 @@ impl Host {
     pub(crate) fn depth_bounds(&self) -> bool {
         static BOUNDS: OnceLock<bool> = OnceLock::new();
         *BOUNDS.get_or_init(|| {
+            // A software adapter may advertise the test and ignore the bounds.
+            if self.software {
+                return false;
+            }
             let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS2::default();
             // SAFETY: writes `options` of the given size.
             let ok = unsafe {
