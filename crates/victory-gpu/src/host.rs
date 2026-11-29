@@ -499,6 +499,26 @@ pub(crate) fn retire_resource(object: ID3D12Resource) {
     RETIRED.lock().unwrap_or_else(|e| e.into_inner()).push_back((started, Retired::Resource(object)));
 }
 
+/// Batched [`retire_resource`]: acquires `RETIRED` once for the whole batch.
+pub(crate) fn retire_resources(mut objects: Vec<ID3D12Resource>) {
+    if objects.is_empty() {
+        return;
+    }
+    let queued = crate::queue::queued();
+    let started = STARTED.load(Ordering::Acquire) + queued;
+    if bury_lag() == 0 && started <= FINISHED.load(Ordering::Acquire) {
+        RETIREMENTS[0].fetch_add(objects.len() as u64, Ordering::Relaxed);
+        drop(objects);
+        return;
+    }
+    RETIREMENTS[1].fetch_add(objects.len() as u64, Ordering::Relaxed);
+    let mut retired = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
+    retired.reserve(objects.len());
+    for object in objects.drain(..) {
+        retired.push_back((started, Retired::Resource(object)));
+    }
+}
+
 /// How many submissions later than it could (the last one that may use it
 /// has finished) an object let go is dropped, and a host list that has run
 /// is reset, about two frames: the device losses of the night of 2026-11-25
@@ -2568,6 +2588,68 @@ enum Step {
     Placed(place::Placed),
 }
 
+/// A pooled mapped buffer used by [`HostList::upload`].
+struct ListUpload {
+    buffer: ID3D12Resource,
+    data: usize,
+    size: u64,
+    shared: bool,
+}
+// SAFETY: D3D12 resources are free-threaded; the persistent mapping is
+// exclusively written by the owning list while checked out, and returned
+// only when no other reference remains (`references(&u.buffer) == 1`).
+unsafe impl Send for ListUpload {}
+
+const LIST_UPLOAD_MAX_BUCKET: u64 = 16 << 20;
+const LIST_UPLOAD_POOL_LIMIT: u64 = 64 << 20;
+const LIST_UPLOAD_POOL_PRESSURED: u64 = 16 << 20;
+
+static LIST_UPLOAD_POOL: Mutex<(Vec<ListUpload>, u64)> = Mutex::new((Vec::new(), 0));
+
+fn take_list_upload(host: &Host, size: u64, shared: bool) -> Option<ListUpload> {
+    let alloc_size = size.max(64 << 10).next_power_of_two();
+    if alloc_size <= LIST_UPLOAD_MAX_BUCKET {
+        let mut pool = LIST_UPLOAD_POOL.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = pool.0.iter().position(|u| u.shared == shared && u.size == alloc_size) {
+            let item = pool.0.swap_remove(pos);
+            pool.1 = pool.1.saturating_sub(item.size);
+            return Some(item);
+        }
+    }
+    let make_size = if alloc_size <= LIST_UPLOAD_MAX_BUCKET { alloc_size } else { size };
+    let (buffer, data) = if shared { host.shared_buffer(make_size)? } else { host.upload_buffer(make_size)? };
+    name(&buffer, || format!("list upload {make_size:#x}"));
+    Some(ListUpload { buffer, data: data as usize, size: make_size, shared })
+}
+
+fn give_list_uploads(uploads: Vec<ListUpload>) {
+    if uploads.is_empty() {
+        return;
+    }
+    let limit = if crate::residency::pressured() {
+        LIST_UPLOAD_POOL_PRESSURED
+    } else {
+        LIST_UPLOAD_POOL_LIMIT
+    };
+    let mut dropped = Vec::new();
+    {
+        let mut pool = LIST_UPLOAD_POOL.lock().unwrap_or_else(|e| e.into_inner());
+        for u in uploads {
+            if u.size <= LIST_UPLOAD_MAX_BUCKET
+                && references(&u.buffer) == 1
+                && pool.1.saturating_add(u.size) <= limit
+            {
+                pool.1 += u.size;
+                pool.0.push(u);
+            } else {
+                dropped.push(u);
+            }
+        }
+    }
+    // Drop any excess or externally referenced buffers outside the pool mutex.
+    drop(dropped);
+}
+
 /// What a list does on the CPU when it is submitted: copies between host
 /// memory regions (title buffers, upload buffers and buffer copies), and
 /// the upload buffers its GPU commands read, kept until the list is reset.
@@ -2576,6 +2658,8 @@ struct Deferred {
     /// Destination, source, bytes.
     copies: Vec<Step>,
     uploads: Vec<ID3D12Resource>,
+    /// Pooled per-copy upload buffers returned to [`LIST_UPLOAD_POOL`] when dropped.
+    pooled_uploads: Vec<ListUpload>,
     /// Standalone upload footprints kept through this list's fence (movie planes).
     plane_uploads: Vec<(Chunk, u64)>,
     /// Title textures whose upload the list's prelude records if the check at
@@ -2634,6 +2718,15 @@ impl Deferred {
         self.uploads.push(buffer);
     }
 
+    /// Holds a pooled upload buffer until the list is reset and returns it to
+    /// [`LIST_UPLOAD_POOL`] on drop.
+    fn hold_pooled_upload(&mut self, upload: ListUpload) {
+        ALIVE[6].fetch_add(1, Ordering::Relaxed);
+        ALIVE[7].fetch_add(upload.size, Ordering::Relaxed);
+        self.upload_bytes += upload.size;
+        self.pooled_uploads.push(upload);
+    }
+
     /// The steps recorded last write title memory: what was brought up to
     /// date before them is not any more.
     fn title_written(&mut self) {
@@ -2645,8 +2738,13 @@ impl Deferred {
 
 impl Drop for Deferred {
     fn drop(&mut self) {
+        // Drop `copies` first so `Step::Fill(_, _, _, Some(FillTo::Buffer(..)))`
+        // releases its local clones before `give_list_uploads` checks `references == 1`.
+        self.copies.clear();
+        let count = self.uploads.len() + self.pooled_uploads.len();
         give_chunks(std::mem::take(&mut self.plane_uploads));
-        ALIVE[6].fetch_sub(self.uploads.len() as u64, Ordering::Relaxed);
+        give_list_uploads(std::mem::take(&mut self.pooled_uploads));
+        ALIVE[6].fetch_sub(count as u64, Ordering::Relaxed);
         ALIVE[7].fetch_sub(self.upload_bytes, Ordering::Relaxed);
     }
 }
@@ -4731,6 +4829,10 @@ impl Host {
                     list.SetPipelineState(&work.pso);
                     list.SetComputeRootUnorderedAccessView(3, work.differs.0.GetGPUVirtualAddress());
                     for (shadow, ranges) in &dirty {
+                        let is_whole = whole.iter().any(|s| Arc::ptr_eq(s, shadow));
+                        if !is_whole && ranges.is_empty() {
+                            continue;
+                        }
                         let (Some(before_gpu), size) = (shadow.card_before_gpu(), shadow.card_hash_size()) else {
                             continue;
                         };
@@ -4743,22 +4845,36 @@ impl Host {
                         list.SetComputeRootShaderResourceView(1, shadow.buffer_gpu());
                         list.SetComputeRootUnorderedAccessView(2, before_gpu);
                         let joins = rehash_runs() || own.is_some();
-                        let runs: Vec<crate::shadow::CardSpan> = if whole.iter().any(|s| Arc::ptr_eq(s, shadow)) {
-                            vec![shadow.card_run(0, usize::MAX)]
+                        let (runs, sorted) = if is_whole {
+                            (vec![shadow.card_run(0, usize::MAX)], true)
                         } else {
                             // (In order: the next of the same piece, of the
                             // tens of thousands there are, says nothing.)
                             let mut runs: Vec<crate::shadow::CardSpan> = Vec::new();
+                            let mut sorted = true;
                             for run in ranges.iter().map(|&(a, b)| shadow.card_run(a, b)) {
                                 match runs.last_mut() {
-                                    Some(last) if joins && (last.first, last.pieces) == (run.first, run.pieces) => last.to = last.to.max(run.to),
-                                    _ => runs.push(run),
+                                    Some(last) if joins && run.first >= last.first && run.first <= last.first + last.pieces => {
+                                        last.pieces = last.pieces.max(run.first + run.pieces - last.first);
+                                        last.to = last.to.max(run.to);
+                                    }
+                                    Some(last) => {
+                                        if run.first < last.first {
+                                            sorted = false;
+                                        }
+                                        runs.push(run);
+                                    }
+                                    None => runs.push(run),
                                 }
                             }
-                            runs
+                            (runs, sorted)
                         };
                         // The same pieces in fewer passes (`rehash_runs`).
-                        let runs = if joins { crate::shadow::joined_piece_runs(runs) } else { runs };
+                        let runs = if joins && !sorted {
+                            crate::shadow::joined_piece_runs(runs)
+                        } else {
+                            runs
+                        };
                         CARD_PASSES[0].fetch_add(runs.len() as u64, Ordering::Relaxed);
                         CARD_PASSES[1].fetch_add(runs.iter().map(|r| u64::from(r.pieces)).sum::<u64>(), Ordering::Relaxed);
                         for run in runs {
@@ -7401,6 +7517,7 @@ impl HostList {
             let deferred = self.deferred();
             if !(deferred.copies.is_empty()
                 && deferred.uploads.is_empty()
+                && deferred.pooled_uploads.is_empty()
                 && deferred.kept.is_empty()
                 && deferred.textures.is_empty()
                 && deferred.writes.is_empty()
@@ -7561,15 +7678,14 @@ impl HostList {
     }
 
     /// A mapped upload buffer of `size` bytes, alive until the list is
-    /// reset.
-    ///
-    /// shortcut: one buffer per copy; pool them once uploads are frequent.
+    /// reset and recycled via [`LIST_UPLOAD_POOL`].
     pub(crate) fn upload(&self, host: &Host, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
         // With [`card_steps`] the card may be the one that fills it.
-        let (buffer, data) = if card_steps::stage() > 1 { host.shared_buffer(size)? } else { host.upload_buffer(size)? };
-        name(&buffer, || format!("list upload {size:#x}"));
-        self.deferred().hold_upload(buffer.clone(), size);
-        Some((buffer, data))
+        let shared = card_steps::stage() > 1;
+        let upload = take_list_upload(host, size, shared)?;
+        let out = (upload.buffer.clone(), upload.data as *mut u8);
+        self.deferred().hold_pooled_upload(upload);
+        Some(out)
     }
 
     /// `len` bytes of upload memory (256-byte aligned) until the list is
@@ -11265,6 +11381,57 @@ mod spare {
         assert_eq!(spare.bytes, 0);
         assert!(spare.kept.is_empty());
     }
+}
+
+#[cfg(test)]
+mod list_upload_tests {
+    use super::{LIST_UPLOAD_POOL, LIST_UPLOAD_POOL_LIMIT, give_list_uploads, take_list_upload};
+    use windows::core::Interface;
+
+    #[test]
+    fn list_upload_pool_recycles_sole_refs_and_respects_budget() {
+        let Some(host) = super::host() else { return };
+        // Clear any leftover entries from other tests in this process.
+        {
+            let mut pool = LIST_UPLOAD_POOL.lock().unwrap_or_else(|e| e.into_inner());
+            pool.0.clear();
+            pool.1 = 0;
+        }
+        // Sole reference returns to pool and is recycled for matching size/kind.
+        let u = take_list_upload(host, 200 << 10, false).expect("list upload");
+        assert_eq!(u.size, 256 << 10);
+        let raw = u.buffer.as_raw();
+        give_list_uploads(vec![u]);
+        let recycled = take_list_upload(host, 200 << 10, false).expect("recycled upload");
+        assert_eq!(recycled.buffer.as_raw(), raw);
+        drop(recycled);
+
+        // Extra reference prevents recycling so shared mappings cannot be aliased.
+        let held = take_list_upload(host, 512 << 10, true).expect("shared list upload");
+        let held_raw = held.buffer.as_raw();
+        let extra = held.buffer.clone();
+        give_list_uploads(vec![held]);
+        {
+            let pool = LIST_UPLOAD_POOL.lock().unwrap_or_else(|e| e.into_inner());
+            assert!(pool.0.iter().all(|x| x.buffer.as_raw() != held_raw));
+        }
+        drop(extra);
+
+        // Returning buffers beyond LIST_UPLOAD_POOL_LIMIT stays bounded.
+        let mut many = Vec::new();
+        for _ in 0..5 {
+            many.push(take_list_upload(host, LIST_UPLOAD_MAX_TEST, false).expect("16 MiB upload"));
+        }
+        give_list_uploads(many);
+        {
+            let mut pool = LIST_UPLOAD_POOL.lock().unwrap_or_else(|e| e.into_inner());
+            assert!(pool.1 <= LIST_UPLOAD_POOL_LIMIT);
+            pool.0.clear();
+            pool.1 = 0;
+        }
+    }
+
+    const LIST_UPLOAD_MAX_TEST: u64 = 16 << 20;
 }
 
 #[cfg(test)]

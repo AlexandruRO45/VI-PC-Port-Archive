@@ -1062,7 +1062,8 @@ pub(crate) fn constant_slot(
 }
 
 /// Batched [`constant_slot`] for many dynamic slots pointing into the same
-/// `buffer`, taking `SHADER_HEAPS`'s read lock once and caching the host heap.
+/// `buffer`, taking `SHADER_HEAPS`'s read lock once and caching the host heap
+/// across contiguous runs of the same heap.
 #[cfg(windows)]
 pub(crate) fn constant_slots(
     buffer: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
@@ -1072,24 +1073,42 @@ pub(crate) fn constant_slots(
         return;
     }
     let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
-    let mut cached: Option<(usize, Option<&host::HostHeap>)> = None;
-    for &(heap, index, gpu, size) in slots {
-        let host = match cached {
-            Some((id, h)) if id == heap => h,
-            _ => {
-                let h = if heaps.iter().any(|&(_, _, id)| id == heap) {
-                    // SAFETY: registered heaps are live (removed when dropped).
-                    unsafe { &*(heap as *const Heap) }.host.get().and_then(|o| o.as_ref())
-                } else {
-                    None
-                };
-                cached = Some((heap, h));
-                h
-            }
-        };
-        if let Some(host) = host {
-            host.constant_at(index, buffer, gpu, size);
+    let resolve = |heap: usize| -> Option<&host::HostHeap> {
+        if heaps.iter().any(|&(_, _, id)| id == heap) {
+            // SAFETY: registered heaps are live (removed when dropped).
+            unsafe { &*(heap as *const Heap) }.host.get().and_then(|o| o.as_ref())
+        } else {
+            None
         }
+    };
+    let mut cached: Option<(usize, Option<&host::HostHeap>)> = None;
+    let mut batch: Vec<(u32, u64, u32)> = Vec::with_capacity(slots.len());
+    for &(heap, index, gpu, size) in slots {
+        match cached {
+            Some((id, host)) if id == heap => {
+                if host.is_some() {
+                    batch.push((index, gpu, size));
+                }
+            }
+            _ => {
+                if let Some((_, Some(prev_host))) = cached
+                    && !batch.is_empty()
+                {
+                    prev_host.constant_at_batch(buffer, &batch);
+                    batch.clear();
+                }
+                let host = resolve(heap);
+                cached = Some((heap, host));
+                if host.is_some() {
+                    batch.push((index, gpu, size));
+                }
+            }
+        }
+    }
+    if let Some((_, Some(host))) = cached
+        && !batch.is_empty()
+    {
+        host.constant_at_batch(buffer, &batch);
     }
 }
 
