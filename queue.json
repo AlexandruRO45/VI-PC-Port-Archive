@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T00:26:30Z",
+  "generated_at": "2026-11-29T00:29:02Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 378,
     "needing_tests": 135,
     "ready_to_merge": 37,
-    "llm_cached": 119,
-    "llm_calls_this_run": 20
+    "llm_cached": 135,
+    "llm_calls_this_run": 16
   },
   "items": [
     {
@@ -162,9 +162,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run scripts/test_pr_check.py and confirm pasted v1 blocks still parse. Run smoke.ps1 with and without report.json and check the new draws, video memory and pipeline lines show values or n/a.",
+      "red_flags": [
+        "refused pipelines falls back to 0 when report.json is absent, not n/a as the summary states",
+        "refused count is the length of translation_errors, not a dedicated counter; its meaning depends on report.json structure",
+        "the new test's check() assertion uses an arbitrary path and a lambda, so it does not verify the counter values"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 1928,
@@ -176,11 +180,11 @@
       "updated_at": "2026-11-26T06:41:21Z",
       "goal": true,
       "gpu_targets": [
-        "nvidia"
+        "amd"
       ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 3,
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 0,
       "areas": [
         "area:recompiler"
       ],
@@ -188,9 +192,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [recompiler; NVIDIA]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the split_wave64_spin_exchange_updates_block_tails unit test to confirm all three wave64 shaders compile and validate. On a GPU host, confirm the dispatch output matches run_compute_waves and the spot values.",
+      "red_flags": [
+        "Test is GPU-gated: without a GPU it only checks compilation, so output parity is not exercised in CI.",
+        "Depends on the DxilIr sync fix landed in #2203; confirm it is present on main before relying on this test.",
+        "Hardcoded instruction encodings (e.g. V, V + 1, lane 37) and expected spot values are unexplained and hard to audit."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 1852,
@@ -207,7 +215,7 @@
       ],
       "needs_nvidia": true,
       "needs_amd": true,
-      "test_tier": 3,
+      "test_tier": 1,
       "areas": [
         "area:recompiler",
         "area:tests"
@@ -216,9 +224,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [recompiler, tests; NVIDIA/AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the xcl DXIL unit tests, including the 2 MiB bounded-stack Ssa::read, deep_branch_chain_compiles_on_bounded_stack, and compute_deps tests. Confirm outputs match the prior recursive implementation.",
+      "red_flags": [
+        "Diff is truncated, so the full compute_deps worklist logic and the module/opt.rs change cannot be fully reviewed",
+        "Leftover no-op `let _ = cx.block_of;` in the iterative dependency walker suggests unfinished cleanup",
+        "compute_deps_with_peak adds a tuple-returning variant alongside compute_deps, possibly only for test instrumentation"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 1355,
@@ -229,13 +241,10 @@
       "head_sha": "e5c2bc6e23664e79579fabb31cbbe1cb386c8b44",
       "updated_at": "2026-11-26T05:03:16Z",
       "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 2,
       "areas": [
         "area:hle",
         "area:memory",
@@ -245,9 +254,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [hle, memory, tests; NVIDIA/AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the lazy_file_io tests on Windows: ReadFileEx into a reserved lazy page should complete with data, WriteFile from one should succeed, and scatter/gather with an invalid segment pointer should return the kernel error ",
+      "red_flags": [
+        "lazy::mark visibility widened from pub(crate) to pub, expanding the crate's exported API surface",
+        "ensure_segments issues a ReadProcessMemory syscall per segment entry on hot file I/O paths, with lazy-lock overhead on every call",
+        "Hooks add a shared-lock ensure on every ReadFileEx/WriteFile call, including non-lazy buffers, so the cost on normal I/O is unmeasured"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2652,
@@ -2180,9 +2193,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [directstorage; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Confirm decompressed output is bit-identical to the previous implementation for BCPack BC1, BC3, BC4, BC5, BC6H, and BC7 blocks, including the zigzag and index-residual edge cases.",
+      "red_flags": [
+        "Diff is truncated; the Bits::put u128 widening and the BC6H/BC7 anchor bitmask changes cannot be reviewed.",
+        "Bits::put uses a 64-bit mask before widening; verify shifts of 64 or more cannot occur.",
+        "pairs() zips against as_chunks_mut and silently truncates on length mismatch; no assertion guards the input length."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2686,
@@ -2285,9 +2302,12 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run scripts/test_gdk_table_comments.py and confirm commented line and block rows are absent from the generated table while active rows, including the one after the quoted slash sequence, remain.",
+      "red_flags": [
+        "Comment stripping is regex-based; a quote character inside a comment can start a quoted-field match and change what gets stripped.",
+        "Test writes output under a hardcoded crates/xcl path and only checks substrings, so it does not verify the full generated table."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2680,
@@ -2499,9 +2519,12 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the new saved-report test and confirm UTF-8, UTF-8 BOM, and UTF-16 BOM sweep files each pass the gate with no regressions against the same baseline.",
+      "red_flags": [
+        "Baseline loading is not changed in the diff; confirm it still uses a text-mode read and cannot hit the same BOM rejection.",
+        "Test imports coverage_gate as a bare module, so it only runs when the working directory or sys.path includes scripts/."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2668,
@@ -2665,9 +2688,12 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run scripts/test_record_writers.py and confirm each synthetic case reports the expected fallback slot, especially decoys after ret/ud2/jmp and branch-to-call cases. Confirm prefixed forms are handled.",
+      "red_flags": [
+        "Diff does not show a 'import collections' in record_writers.py; confirm it exists or the deque use will raise NameError.",
+        "The 12-entry bound now counts visited instructions rather than a contiguous listing window, which changes which slots are found on long list"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2659,
@@ -2883,9 +2909,11 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the local PR checker with --local and with --main-ref upstream/main against a commit that is only on upstream/main, and confirm the default origin/main behavior is unchanged. Then run scripts/test_pr_check.py.",
+      "red_flags": [
+        "New test shells out to the git binary and needs a writable temp directory and a git on PATH"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2645,
@@ -2957,7 +2985,7 @@
       ],
       "needs_nvidia": true,
       "needs_amd": true,
-      "test_tier": 1,
+      "test_tier": 3,
       "areas": [
         "area:recompiler"
       ],
@@ -2965,9 +2993,12 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler; NVIDIA/AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Compile and validate a representative set of DXIL shaders (including ones with phi nodes, aggregate constants, and unused globals) and confirm the validator accepts them and rendering output matches the pre-change build.",
+      "red_flags": [
+        "Constant renumbering changes emitted bitcode for every shader, so the blast radius is broad and validator regressions could surface across m",
+        "Hand-rolled bitstream parser in the new test is brittle and may misparse valid bitcode, so it should not be the only coverage"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2634,
@@ -3021,9 +3052,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [recompiler, tests; NVIDIA/AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run gpu_f32_math_and_bit_scans_random in wave64 and wave32, both HLSL and XCL_DIRECT_DXIL=1 routes. Confirm zero distinct failures and check the printed lane counts and worst-error summary.",
+      "red_flags": [
+        "Rounding-tie check for V_CVT_RPI relies on an f32 add being exact; the guard may not hold for all large inputs.",
+        "sin/cos use a loose 4e-3 absolute tolerance, so moderate precision regressions may pass unnoticed.",
+        "Denormal lanes are skipped rather than checked, so denormal-mode behavior is untested."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2597,
@@ -3035,10 +3070,10 @@
       "updated_at": "2026-11-26T01:34:33Z",
       "goal": false,
       "gpu_targets": [
-        "nvidia"
+        "amd"
       ],
-      "needs_nvidia": true,
-      "needs_amd": false,
+      "needs_nvidia": false,
+      "needs_amd": true,
       "test_tier": 1,
       "areas": [
         "area:recompiler"
@@ -3047,9 +3082,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler; NVIDIA]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the x64_masks unit tests and confirm uses() matches uses_fallback() for S_MOVREL/S_MOVRELD with SSRC0 251, 252, and 124, and for VOP3 carry/cndmask ops with SRC2 251/252 versus 106/2.",
+      "red_flags": [
+        "Test block is cut off mid-statement (\"VDS\") in the diff, so the final EXECZ assertion in the VOP3 test may not compile or run as shown.",
+        "Summary says use_plan_matches_fallback_across_all_rdna2_instructions is extended to Variant::Sdwa, but no hunk for that test appears in the ",
+        "uses_with_table drops the SRC2 skip for non-output per-lane operands and routes it through is_per_lane_mask; the lane-local SRC2 paths need "
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2533,
@@ -3315,9 +3354,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [tests; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run `cargo test -p xcl --test low_va` on Windows x64 and confirm all three tests pass. Check that the new PE checks read the built xcl.exe correctly and that the TLS and exception directory assertions hold for that build",
+      "red_flags": [
+        "Second test relies on xcl::pe::Pe, Layout, IMAGE_FILE_MACHINE_AMD64, and DIR_* items that are not shown in the diff; confirm they exist and ",
+        "TLS and exception directory presence assertions depend on linker output and may be fragile across toolchain or LTO settings.",
+        "Machine, characteristics, and subsystem are checked both by raw offsets in one test and by parsed fields in another, duplicating coverage."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2151,
@@ -3536,9 +3579,10 @@
       "updated_at": "2026-11-25T14:33:17Z",
       "goal": false,
       "gpu_targets": [
+        "nvidia",
         "amd"
       ],
-      "needs_nvidia": false,
+      "needs_nvidia": true,
       "needs_amd": true,
       "test_tier": 1,
       "areas": [
@@ -3549,9 +3593,13 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler, tests; AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run gpu_buffer_add_tid_indexes_by_lane and the existing buffer tests. Confirm that V# word 3 bit 23 clear still yields index 0, and that the store, sub-dword and atomic paths compile with lane_id/lane defined.",
+      "red_flags": [
+        "Emitted HLSL-side text uses lane_id and {d3} identifiers; confirm they are in scope at all five sites, including the atomic paths.",
+        "Behavior change is keyed to one gfx1036 measurement cited by external issue links; no in-repo verification of the RDNA2 rule beyond the sing",
+        "Changes DXIL lowering for every MUBUF buffer access, so shader codegen regressions are possible even though the test only covers loads."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 2041,
@@ -3825,9 +3873,12 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [docs-ci; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Write an xcl.toml with a typo key and an unknown table, then run `xcl run`. Confirm one WARNING line per unknown key after the data line, and that the game still launches. Confirm a file with only known keys prints no wa",
+      "red_flags": [
+        "Known keys come from serializing Config::default(); any valid key skipped when None or via skip_serializing_if would be falsely flagged as u",
+        "Read errors and TOML parse errors both silently return an empty list, so a file that fails to read gets no warning"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 1083,
@@ -3934,9 +3985,12 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Run the kernelx unit tests and confirm XMemIsToolsMemAvailable returns 0 and resolves through KERNELX_EXPORTS when xmem.dll imports it, rather than falling back to an unresolved stub.",
+      "red_flags": [
+        "Diff only adds the unit test; the claimed function implementation and KERNELX_EXPORTS registration are not visible in the changed hunks",
+        "Test calls XMemIsToolsMemAvailable without showing it is defined in this change; confirm it compiles and is not a duplicate"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 603,

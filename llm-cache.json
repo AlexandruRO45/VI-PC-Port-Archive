@@ -74,6 +74,16 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl vfs unit tests and the pls_quota test. Confirm `G:\\..\\data\\hello.txt` and `S:\\..\\` resolve inside their mount roots, and that `T:\\..\\..\\escape.bin` stays under the title's temp folder."
     },
+    "1171:a74e3513c2d17c8a27efc1aefe5af9969d990a04": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Known keys come from serializing Config::default(); any valid key skipped when None or via skip_serializing_if would be falsely flagged as u",
+        "Read errors and TOML parse errors both silently return an empty list, so a file that fails to read gets no warning"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Write an xcl.toml with a typo key and an unknown table, then run `xcl run`. Confirm one WARNING line per unknown key after the data line, and that the game still launches. Confirm a file with only known keys prints no wa"
+    },
     "1192:e41e10546fcaa10beeb84f906b442884d24d83b4": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -193,6 +203,17 @@
       "test_tier": 1,
       "testing_hint": "Verify that a VS with SV_RenderTargetArrayIndex or SV_ViewportArrayIndex routes primitives to the expected slice and viewport in an instanced pass, and that a VS without these outputs produces unchanged HLSL."
     },
+    "1355:e5c2bc6e23664e79579fabb31cbbe1cb386c8b44": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "lazy::mark visibility widened from pub(crate) to pub, expanding the crate's exported API surface",
+        "ensure_segments issues a ReadProcessMemory syscall per segment entry on hot file I/O paths, with lazy-lock overhead on every call",
+        "Hooks add a shared-lock ensure on every ReadFileEx/WriteFile call, including non-lazy buffers, so the cost on normal I/O is unmeasured"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the lazy_file_io tests on Windows: ReadFileEx into a reserved lazy page should complete with data, WriteFile from one should succeed, and scatter/gather with an invalid segment pointer should return the kernel error "
+    },
     "1631:ef0cb29e0ac9513a1ee641013bc5bf1d23bab0aa": {
       "gpu_targets": [
         "nvidia",
@@ -271,6 +292,20 @@
       "test_tier": 3,
       "testing_hint": "Verify v_add_f16(0x3C01, 0x1000) gives 0x3C02, fma(0x3C01, 0x0FFE, 0x3C01) gives 0x3C01, and v_ldexp_f16 into denormals gives 0x208. Run gpu_f16_arithmetic_rounds_to_nearest_even, then check f16-heavy shaders for regress"
     },
+    "1852:2a6feac29252a49af8553ed459f71b00883cde6d": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated, so the full compute_deps worklist logic and the module/opt.rs change cannot be fully reviewed",
+        "Leftover no-op `let _ = cx.block_of;` in the iterative dependency walker suggests unfinished cleanup",
+        "compute_deps_with_peak adds a tuple-returning variant alongside compute_deps, possibly only for test instrumentation"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the xcl DXIL unit tests, including the 2 MiB bounded-stack Ssa::read, deep_branch_chain_compiles_on_bounded_stack, and compute_deps tests. Confirm outputs match the prior recursive implementation."
+    },
     "1872:a477b388b4fe6733267ec8cc2758f13cb5d5d98f": {
       "gpu_targets": [
         "nvidia",
@@ -297,6 +332,30 @@
       ],
       "test_tier": 3,
       "testing_hint": "Run gpu_direct_image_store_d16_sint_sign_extends on a GPU host with DXC and wave64 support, and confirm -1, -100, 42, -32768 are stored unchanged in a 16_16_16_16_SINT texture. Also confirm a D16 image_store on a UNORM o"
+    },
+    "1928:971322597fd998d65e945a01b6881e5a099e4dc4": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test is GPU-gated: without a GPU it only checks compilation, so output parity is not exercised in CI.",
+        "Depends on the DxilIr sync fix landed in #2203; confirm it is present on main before relying on this test.",
+        "Hardcoded instruction encodings (e.g. V, V + 1, lane 37) and expected spot values are unexplained and hard to audit."
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run the split_wave64_spin_exchange_updates_block_tails unit test to confirm all three wave64 shaders compile and validate. On a GPU host, confirm the dispatch output matches run_compute_waves and the spot values."
+    },
+    "2010:d30e9a969c20e39a57ba03dbeab176a3ad5718c4": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "refused pipelines falls back to 0 when report.json is absent, not n/a as the summary states",
+        "refused count is the length of translation_errors, not a dedicated counter; its meaning depends on report.json structure",
+        "the new test's check() assertion uses an arbitrary path and a lambda, so it does not verify the counter values"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run scripts/test_pr_check.py and confirm pasted v1 blocks still parse. Run smoke.ps1 with and without report.json and check the new draws, video memory and pipeline lines show values or n/a."
     },
     "2032:b32eadfea2c6897bc41b2e4a90ae58c30e25ba56": {
       "gpu_targets": [],
@@ -344,6 +403,20 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the two new recompiler tests and confirm abs/neg on src0-2 of v_lshl_add_u32, v_add_lshl_u32, v_alignbit_b32 and v_alignbyte_b32 act on bit 31 in both the emit and DXIL lowering paths."
+    },
+    "2066:b81d47c33ef0529b6707496ce44de3b43a1d1850": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Emitted HLSL-side text uses lane_id and {d3} identifiers; confirm they are in scope at all five sites, including the atomic paths.",
+        "Behavior change is keyed to one gfx1036 measurement cited by external issue links; no in-repo verification of the RDNA2 rule beyond the sing",
+        "Changes DXIL lowering for every MUBUF buffer access, so shader codegen regressions are possible even though the test only covers loads."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run gpu_buffer_add_tid_indexes_by_lane and the existing buffer tests. Confirm that V# word 3 bit 23 clear still yields index 0, and that the store, sub-dword and atomic paths compile with lane_id/lane defined."
     },
     "2070:b6b6ad5d7c2b43376c1b27f6cf2361d6ee40974f": {
       "gpu_targets": [
@@ -472,6 +545,17 @@
       ],
       "test_tier": 0,
       "testing_hint": "Run `python -m unittest scripts/test_check_layout.py` and confirm all 8 tests pass. Then run `check_layout.py` with a missing directory, a missing `--xcl`, and a directory with a bad `.dxbc` to verify exit codes 2, 1, an"
+    },
+    "2167:fa26aa785d51878afc6b95087fefd5253c0d58af": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Second test relies on xcl::pe::Pe, Layout, IMAGE_FILE_MACHINE_AMD64, and DIR_* items that are not shown in the diff; confirm they exist and ",
+        "TLS and exception directory presence assertions depend on linker output and may be fragile across toolchain or LTO settings.",
+        "Machine, characteristics, and subsystem are checked both by raw offsets in one test and by parsed fields in another, duplicating coverage."
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run `cargo test -p xcl --test low_va` on Windows x64 and confirm all three tests pass. Check that the new PE checks read the built xcl.exe correctly and that the TLS and exception directory assertions hold for that build"
     },
     "2171:628df6d4c56982ea424ada07b198452a6c10c3b4": {
       "gpu_targets": [
@@ -700,6 +784,33 @@
       "test_tier": 3,
       "testing_hint": "Verify DXIL min/max folding preserves shader output on clamp-heavy RDNA2 shaders (med3 and pack-saturate paths) across signed and unsigned cases, and that the emitted DXIL validates without changed rendering."
     },
+    "2597:76ae89623c570f5d5bfc1b37115dd0451050d24a": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test block is cut off mid-statement (\"VDS\") in the diff, so the final EXECZ assertion in the VOP3 test may not compile or run as shown.",
+        "Summary says use_plan_matches_fallback_across_all_rdna2_instructions is extended to Variant::Sdwa, but no hunk for that test appears in the ",
+        "uses_with_table drops the SRC2 skip for non-output per-lane operands and routes it through is_per_lane_mask; the lane-local SRC2 paths need "
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the x64_masks unit tests and confirm uses() matches uses_fallback() for S_MOVREL/S_MOVRELD with SSRC0 251, 252, and 124, and for VOP3 carry/cndmask ops with SRC2 251/252 versus 106/2."
+    },
+    "2620:6acae83ad18727740cfbf2602ce0a10fbc3d8d73": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Rounding-tie check for V_CVT_RPI relies on an f32 add being exact; the guard may not hold for all large inputs.",
+        "sin/cos use a loose 4e-3 absolute tolerance, so moderate precision regressions may pass unnoticed.",
+        "Denormal lanes are skipped rather than checked, so denormal-mode behavior is untested."
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run gpu_f32_math_and_bit_scans_random in wave64 and wave32, both HLSL and XCL_DIRECT_DXIL=1 routes. Confirm zero distinct failures and check the printed lane counts and worst-error summary."
+    },
     "2634:e897ce3032fa482c0f7bd903db0f17cf71e957dd": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -710,6 +821,19 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the xcl log.rs unit tests and confirm a failing write or flush is reported once on stderr while later log calls still attempt the flush. Check that normal logging output is unchanged."
+    },
+    "2640:b7cfe9b224f31ddf6ba06c2d614bc446132b6062": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Constant renumbering changes emitted bitcode for every shader, so the blast radius is broad and validator regressions could surface across m",
+        "Hand-rolled bitstream parser in the new test is brittle and may misparse valid bitcode, so it should not be the only coverage"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Compile and validate a representative set of DXIL shaders (including ones with phi nodes, aggregate constants, and unused globals) and confirm the validator accepts them and rendering output matches the pre-change build."
     },
     "2644:61920f94b93ff6cdcf4a1620999a4b6c79757eb2": {
       "gpu_targets": [],
@@ -729,6 +853,15 @@
       ],
       "test_tier": 0,
       "testing_hint": "Run the coverage gate tests and confirm that a failed baseline replacement leaves the previous file intact and cleans up temp files, and that a retry succeeds. On POSIX, confirm the existing baseline's mode is kept."
+    },
+    "2646:0076516606324eb898d50f29cc7b5f1a06bd4450": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "New test shells out to the git binary and needs a writable temp directory and a git on PATH"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run the local PR checker with --local and with --main-ref upstream/main against a commit that is only on upstream/main, and confirm the default origin/main behavior is unchanged. Then run scripts/test_pr_check.py."
     },
     "2650:cfc5192219307be520587eedb65888e261b6a480": {
       "gpu_targets": [],
@@ -811,6 +944,16 @@
       "test_tier": 0,
       "testing_hint": "Run the record-writer test and confirm UTF-8, UTF-8 with BOM, and UTF-16 listings each report the same record-write sites, with the same register, length, header, and vtable slot."
     },
+    "2660:1070cc57ff5d194e75c0b22f4819526735e6d8cd": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff does not show a 'import collections' in record_writers.py; confirm it exists or the deque use will raise NameError.",
+        "The 12-entry bound now counts visited instructions rather than a contiguous listing window, which changes which slots are found on long list"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run scripts/test_record_writers.py and confirm each synthetic case reports the expected fallback slot, especially decoys after ret/ud2/jmp and branch-to-call cases. Confirm prefixed forms are handled."
+    },
     "2661:d002e93325456cd74aff9d07efc30757bf4325da": {
       "gpu_targets": [
         "amd"
@@ -861,6 +1004,16 @@
       ],
       "test_tier": 0,
       "testing_hint": "Run scripts/test_check_layout_pair.py and confirm the unrelated s13 mask is skipped and the s5 pair yields one on-boundary and one off-boundary load. Also confirm check_layout.py still reports 'no table pointer pattern' "
+    },
+    "2669:06e6c86d168bcf97f8832151fa12bbad06e10a45": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Baseline loading is not changed in the diff; confirm it still uses a text-mode read and cannot hit the same BOM rejection.",
+        "Test imports coverage_gate as a bare module, so it only runs when the working directory or sys.path includes scripts/."
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run the new saved-report test and confirm UTF-8, UTF-8 BOM, and UTF-16 BOM sweep files each pass the gate with no regressions against the same baseline."
     },
     "2672:da683503aab15e09aef38dc6183b8709e843b3ca": {
       "gpu_targets": [],
@@ -929,6 +1082,16 @@
       "test_tier": 0,
       "testing_hint": "Confirm the README Memory row renders correctly and that the XCL_HEAP_WINDOWS and XCL_UMA_WINDOWS names and defaults match the current source."
     },
+    "2681:499738640791d2c65e6822fe04d100271f8547b0": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Comment stripping is regex-based; a quote character inside a comment can start a quoted-field match and change what gets stripped.",
+        "Test writes output under a hardcoded crates/xcl path and only checks substrings, so it does not verify the full generated table."
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run scripts/test_gdk_table_comments.py and confirm commented line and block rows are absent from the generated table while active rows, including the one after the quoted slash sequence, remain."
+    },
     "2684:a9d11d6c6f85367c10c77e3b5275987405b50904": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -981,6 +1144,17 @@
       ],
       "test_tier": 2,
       "testing_hint": "Run a short XCL_RUN_SECONDS title run and confirm the process exits at the 15 s watchdog when a thread holds the process heap, and that normal end-of-run exit is unchanged. Run the new eh unit test on Windows."
+    },
+    "2702:d4baa281541c058cda6cd4553d5c0f9f26249918": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated; the Bits::put u128 widening and the BC6H/BC7 anchor bitmask changes cannot be reviewed.",
+        "Bits::put uses a 64-bit mask before widening; verify shifts of 64 or more cannot occur.",
+        "pairs() zips against as_chunks_mut and silently truncates on length mismatch; no assertion guards the input length."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Confirm decompressed output is bit-identical to the previous implementation for BCPack BC1, BC3, BC4, BC5, BC6H, and BC7 blocks, including the zigzag and index-residual edge cases."
     },
     "2713:6d29dc265b2a2cd5508b31b0da53c4ecb8e9566b": {
       "gpu_targets": [
@@ -1376,6 +1550,16 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify f16 add/sqrt/rcp/rsq/exp/log/ldexp results round to nearest even in both wave32 and wave64, and that v_fract_f16 never yields 1.0. Then check rendering of shaders using v_interp_p2_f16 and v_fma_mix*_f16 for unint"
+    },
+    "864:c371d6ec529be7423c8c0c5769655bc99e3fb674": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff only adds the unit test; the claimed function implementation and KERNELX_EXPORTS registration are not visible in the changed hunks",
+        "Test calls XMemIsToolsMemAvailable without showing it is defined in this change; confirm it compiles and is not a duplicate"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the kernelx unit tests and confirm XMemIsToolsMemAvailable returns 0 and resolves through KERNELX_EXPORTS when xmem.dll imports it, rather than falling back to an unresolved stub."
     },
     "926:8d0176d9b8099092d2c9809bf25630be68e7d7ee": {
       "gpu_targets": [],
