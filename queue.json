@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T08:04:07Z",
+  "generated_at": "2026-11-29T08:05:22Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 397,
-    "needing_tests": 167,
+    "needing_tests": 164,
     "ready_to_merge": 39,
-    "llm_cached": 167,
-    "llm_calls_this_run": 1
+    "llm_cached": 164,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -142,71 +142,6 @@
         "Diff and description are truncated mid-statement (e.g. the `--pso-` line and the piece-worker `spawn_scoped` call), so the full change can't",
         "Piece-worker `spawn_scoped` result appears unchecked (no expect/unwrap), which may cause a compile error or silently ignored spawn failure",
         "Test `deferred_pipeline_jobs_build_on_the_workers_stack` calls `run_pipeline_jobs`, which is not in the changed files shown"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2291,
-      "title": "Recompiler: a compute loop's passes shrink with the dispatch's size",
-      "url": "https://github.com/xcl-dev/xcl/pull/2291",
-      "author": "Prime1997",
-      "base": "main",
-      "head_sha": "4bad50562dd5e1f7c3a26602367904a695296892",
-      "updated_at": "2026-11-29T04:36:17Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify compute programs with loops still produce correct output, and that a runaway-loop dispatch at 16x16x16 groups finishes well under the 2 s device timeout. Also check indirect dispatches, which keep the 65 536-per-l",
-      "red_flags": [
-        "Nested inner loops reset their own count on each outer pass, so a lane's total passes can exceed the stated budget; a large dispatch with a ",
-        "Changed files include hle/d3d12x/bind.rs and console_list.rs, but the shown diff does not include their changes; the runtime IO_LOOP_BUDGET ",
-        "Multi-line string literal inserted into finish() with an embedded newline and a long doc-comment line in mod.rs; style and readability conce"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2053,
-      "title": "D3D12.X: catch panics in async PSO builds so waiters and workers do not stall",
-      "url": "https://github.com/xcl-dev/xcl/pull/2053",
-      "author": "RandomGithub12309",
-      "base": "main",
-      "head_sha": "ea16145a4694f0b05a3b00bd76e8ccd973d384bc",
-      "updated_at": "2026-11-26T16:19:10Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the pso_async used_tests, including the three new panic tests. Confirm panicking worker, preload, and inline binds return the stand-in, waiters wake, and later pipelines still build.",
-      "red_flags": [
-        "Timing-dependent tests rely on 5s timeouts and busy-wait polling loops, which may be flaky under load.",
-        "Diff is truncated, so the third test and any remaining assertions could not be fully reviewed.",
-        "Preload test depends on the worker pool size (2..=4 workers) to show workers survived panics; this could vary by configuration."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5063,36 +4998,6 @@
         "Changes f16 rounding for shipped shaders by default, including v_interp_p2_f16 and v_fma_mix*_f16, which alters existing rendered output",
         "Census test asserts only exact ops (add, ldexp, mul); sqrt, rcp, rsq, exp and log are counted but not checked",
         "Default-path behavior depends on the DXIL translator and recompiler both being updated; a divergence between them would reintroduce the fail"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 711,
-      "title": "D3D12.X: drain present queue after Present before ResizeBuffers",
-      "url": "https://github.com/xcl-dev/xcl/pull/711",
-      "author": "RandomGithub12309",
-      "base": "main",
-      "head_sha": "f98dc204d358723e497259e6fd3c8203f4aa146c",
-      "updated_at": "2026-11-29T07:42:00Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify window resize and PresentX from a second queue complete without D3D12 error 921 or hangs, and that frames keep presenting normally afterward. Check that the 2s drain-before-resize does not stall.",
-      "red_flags": [
-        "ensure_swapchain now blocks up to 2000ms on the render thread before every ResizeBuffers, which could cause visible stalls",
-        "Diff is truncated mid-line in the frame_dump_tests hunk (FRAME_DUMP_TEST_LOCK.lock), so the test changes cannot be verified"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

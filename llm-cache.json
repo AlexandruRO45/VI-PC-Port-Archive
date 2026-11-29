@@ -346,20 +346,6 @@
       "test_tier": 3,
       "testing_hint": "On a GPU reporting conservative rasterization NOT_SUPPORTED (RX 580), confirm pipelines requesting it are created without E_INVALIDARG and draw. On a supporting GPU, confirm output and pipeline creation are unchanged."
     },
-    "2053:ea16145a4694f0b05a3b00bd76e8ccd973d384bc": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Timing-dependent tests rely on 5s timeouts and busy-wait polling loops, which may be flaky under load.",
-        "Diff is truncated, so the third test and any remaining assertions could not be fully reviewed.",
-        "Preload test depends on the worker pool size (2..=4 workers) to show workers survived panics; this could vary by configuration."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Run the pso_async used_tests, including the three new panic tests. Confirm panicking worker, preload, and inline binds return the stand-in, waiters wake, and later pipelines still build."
-    },
     "2058:30457b210086c924df4be115feaded0128cfcc2e": {
       "gpu_targets": [
         "nvidia",
@@ -534,20 +520,6 @@
       ],
       "test_tier": 0,
       "testing_hint": "Confirm the new P:\\ disk-space, file-attribute, and GetFileAttributesEx size assertions pass, including the 123 B and 456 B sizes and ERROR_FILE_NOT_FOUND on the missing file."
-    },
-    "2291:4bad50562dd5e1f7c3a26602367904a695296892": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Nested inner loops reset their own count on each outer pass, so a lane's total passes can exceed the stated budget; a large dispatch with a ",
-        "Changed files include hle/d3d12x/bind.rs and console_list.rs, but the shown diff does not include their changes; the runtime IO_LOOP_BUDGET ",
-        "Multi-line string literal inserted into finish() with an embedded newline and a long doc-comment line in mod.rs; style and readability conce"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify compute programs with loops still produce correct output, and that a runaway-loop dispatch at 16x16x16 groups finishes well under the 2 s device timeout. Also check indirect dispatches, which keep the 65 536-per-l"
     },
     "2341:45dbd47ccdfc6cc7daf14e30700b440c07cb77ef": {
       "gpu_targets": [
@@ -1977,19 +1949,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests for EXP and VINTRP text (exp_text_matches_llvm, vintrp_attribute_and_channel) and confirm `xcl disasm` output for the example words. Expect one DXIL cache miss from the HLSL comment change."
-    },
-    "711:f98dc204d358723e497259e6fd3c8203f4aa146c": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "ensure_swapchain now blocks up to 2000ms on the render thread before every ResizeBuffers, which could cause visible stalls",
-        "Diff is truncated mid-line in the frame_dump_tests hunk (FRAME_DUMP_TEST_LOCK.lock), so the test changes cannot be verified"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify window resize and PresentX from a second queue complete without D3D12 error 921 or hangs, and that frames keep presenting normally afterward. Check that the 2s drain-before-resize does not stall."
     },
     "802:fed16e7da66f8fbd563146123485168fd759fb96": {
       "gpu_targets": [
