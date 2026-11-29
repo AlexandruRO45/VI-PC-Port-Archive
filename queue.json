@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T01:28:52Z",
+  "generated_at": "2026-11-29T01:30:07Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 387,
     "needing_tests": 135,
     "ready_to_merge": 40,
     "llm_cached": 135,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -557,6 +557,38 @@
         "Doc comment for frame_dump_due now sits above parse_frame_dump_every, so frame_dump_due loses its documentation",
         "Parser now trims whitespace, so values like \" 4 \" are accepted where they previously fell back to 120",
         "No test covers frame_dump_due itself or the OnceLock caching path"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3237,
+      "title": "D3D12.X: coalesce contiguous WriteProcessMemory runs in write_changed_pages",
+      "url": "https://github.com/xcl-dev/xcl/pull/3237",
+      "author": "Lakanya",
+      "base": "main",
+      "head_sha": "b11fe096e2dcb554b47044c6baa33d9e1931f30e",
+      "updated_at": "2026-11-29T01:29:02Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that publishing a multi-megabyte GPU-written texture produces correct title memory contents, leaves unchanged pages out of MEM_WRITE_WATCH, and that read-only or guard pages fail closed. Run the two new unit tests",
+      "red_flags": [
+        "Runs are written sequentially, so a mid-run failure (e.g. a read-only page after earlier runs) leaves partial writes; the 'fail closed' word",
+        "The write_changed_pages test calls VirtualProtect and leaves pages in modified protection states until VirtualFree, and it does not assert t"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1986,36 +2018,6 @@
         "Fallback reads a frame-buffer pointer at a hardcoded handle offset (0xB0) that is not verified in the visible diff",
         "Writes to registered plane memory on Windows depend on VirtualQuery checks; a wrong pointer could corrupt game memory",
         "Diff is truncated, so BinkClose cleanup of OPENED_HANDLES and REGISTERED_BUFFERS cannot be confirmed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3237,
-      "title": "D3D12.X: coalesce contiguous WriteProcessMemory runs in write_changed_pages",
-      "url": "https://github.com/xcl-dev/xcl/pull/3237",
-      "author": "Lakanya",
-      "base": "main",
-      "head_sha": "b11fe096e2dcb554b47044c6baa33d9e1931f30e",
-      "updated_at": "2026-11-29T01:14:45Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that publishing a multi-megabyte GPU-written texture produces correct title memory contents, leaves unchanged pages out of MEM_WRITE_WATCH, and that read-only or guard pages fail closed. Run the two new unit tests",
-      "red_flags": [
-        "Runs are written sequentially, so a mid-run failure (e.g. a read-only page after earlier runs) leaves partial writes; the 'fail closed' word",
-        "The write_changed_pages test calls VirtualProtect and leaves pages in modified protection states until VirtualFree, and it does not assert t"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
