@@ -1959,6 +1959,19 @@
       "test_tier": 3,
       "testing_hint": "Run LDS-using compute and mesh shaders with multi-wave groups in wave64 and wave32 and confirm correct output and barrier behavior. Confirm the new robustness test runs and is not skipped by the early return."
     },
+    "3474:54544682011e89267ed230e19c064b8ff589a3aa": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test now bypasses the late_release::hold_pipeline path, so that deferred-release behavior is no longer covered by this test",
+        "Test manually calls unref on the winner pipeline pointer, which relies on the let_go hook and must match the real release contract"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run the concurrent_shell_miss_reuses_winner_and_releases_loser_pipeline test alone and in the full standin suite, repeating several times, to confirm it passes consistently with the expected refcounts (0,0,1)."
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",

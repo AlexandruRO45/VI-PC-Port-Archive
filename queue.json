@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T23:20:41Z",
+  "generated_at": "2026-11-29T23:28:42Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 381,
-    "needing_tests": 171,
+    "gate_passing_candidates": 382,
+    "needing_tests": 172,
     "ready_to_merge": 4,
-    "llm_cached": 171,
-    "llm_calls_this_run": 0
+    "llm_cached": 172,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -520,6 +520,38 @@
         "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
         "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
         "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3474,
+      "title": "Tests: the stand-in race test keeps the let-go pipeline on its thread",
+      "url": "https://github.com/xcl-dev/xcl/pull/3474",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "54544682011e89267ed230e19c064b8ff589a3aa",
+      "updated_at": "2026-11-29T23:22:38Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 0,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "tiagonleal"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the concurrent_shell_miss_reuses_winner_and_releases_loser_pipeline test alone and in the full standin suite, repeating several times, to confirm it passes consistently with the expected refcounts (0,0,1).",
+      "red_flags": [
+        "Test now bypasses the late_release::hold_pipeline path, so that deferred-release behavior is no longer covered by this test",
+        "Test manually calls unref on the winner pipeline pointer, which relies on the let_go hook and must match the real release contract"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
