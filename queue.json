@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T06:31:42Z",
+  "generated_at": "2026-11-29T06:32:58Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 407,
-    "needing_tests": 155,
+    "gate_passing_candidates": 408,
+    "needing_tests": 156,
     "ready_to_merge": 46,
-    "llm_cached": 155,
-    "llm_calls_this_run": 2
+    "llm_cached": 156,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2202,6 +2202,37 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3297,
+      "title": "D3D12.X: use null PC buffer UAV for shifted UMA buffers",
+      "url": "https://github.com/xcl-dev/xcl/pull/3297",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "5cd9be1c178887bc370f589c57b21eb7918860e5",
+      "updated_at": "2026-11-29T06:23:12Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that a UAV on a placed buffer with non-zero buffer_delta gets a null PC UAV and publishes 0, while the console slot still receives the exact UMA V# via buffer_view. Check the buffer-dimension null UAV path on both",
+      "red_flags": [
+        "Test diff is truncated mid-function, so the child-process test body and its assertions cannot be reviewed",
+        "Test relies on a test-only helper set_test_buffer_delta and a child-process re-exec pattern; confirm both exist and are portable",
+        "Null UAV for buffer dimension changes from texture fallback; a shader reading via GLOBAL could see unexpected zero data if slot publish orde"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

@@ -1712,6 +1712,20 @@
       "test_tier": 3,
       "testing_hint": "On a device reporting PSSpecifiedStencilRefSupported, verify stencil values written from exp mrtz channel 1 (uncompressed and compressed) match expected 8-bit refs. On NVIDIA, verify SV_StencilRef is stripped and _nosten"
     },
+    "3297:5cd9be1c178887bc370f589c57b21eb7918860e5": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test diff is truncated mid-function, so the child-process test body and its assertions cannot be reviewed",
+        "Test relies on a test-only helper set_test_buffer_delta and a child-process re-exec pattern; confirm both exist and are portable",
+        "Null UAV for buffer dimension changes from texture fallback; a shader reading via GLOBAL could see unexpected zero data if slot publish orde"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that a UAV on a placed buffer with non-zero buffer_delta gets a null PC UAV and publishes 0, while the console slot still receives the exact UMA V# via buffer_view. Check the buffer-dimension null UAV path on both"
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",
