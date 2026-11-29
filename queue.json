@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T10:25:32Z",
+  "generated_at": "2026-11-29T10:26:56Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 402,
-    "needing_tests": 148,
+    "gate_passing_candidates": 403,
+    "needing_tests": 149,
     "ready_to_merge": 58,
-    "llm_cached": 148,
+    "llm_cached": 149,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -1902,6 +1902,37 @@
         "Diff is truncated; the readback and error-count assertions in the new test cannot be fully verified from the visible text.",
         "Test runs only on WARP and silently returns via skip_test when the debug layer, SM 6.6, or GPU-based validation is unavailable, which can hi",
         "Reordering null_window_views after fill_nulls changes descriptor initialization order; hardware paths using the window views are not exercis"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3346,
+      "title": "D3D12.X: skip ClearUnorderedAccessView on null or GONE shared UAV descriptors",
+      "url": "https://github.com/xcl-dev/xcl/pull/3346",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "505c29016d170c9226e7af8d843ff2aea69c857b",
+      "updated_at": "2026-11-29T10:16:04Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new child-isolated WARP debug-layer test and confirm zero D3D12 error messages. Also confirm live UAV clears and depth-UAV twin redirection still work in the console list replay path.",
+      "red_flags": [
+        "Diff and test body are truncated, so the full test assertions and cleanup cannot be reviewed.",
+        "Clears on null or GONE views are now silently dropped, which may hide guest-side bugs; no logging or counter is added.",
+        "CPU-slot guard in clear_uav duplicates the GPU-slot check with different filtering, so the two paths may diverge."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

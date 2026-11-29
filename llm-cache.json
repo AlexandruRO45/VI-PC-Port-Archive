@@ -1633,6 +1633,20 @@
       "test_tier": 3,
       "testing_hint": "Verify DXIL validation passes for compute IMAGE_SAMPLE_L_O and pixel IMAGE_SAMPLE_O, then run the real-GPU offset test at lod 5.0 on a 2-mip texture on both wave32 and wave64 paths and confirm the offsets are finite and "
     },
+    "3346:505c29016d170c9226e7af8d843ff2aea69c857b": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff and test body are truncated, so the full test assertions and cleanup cannot be reviewed.",
+        "Clears on null or GONE views are now silently dropped, which may hide guest-side bugs; no logging or counter is added.",
+        "CPU-slot guard in clear_uav duplicates the GPU-slot check with different filtering, so the two paths may diverge."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the new child-isolated WARP debug-layer test and confirm zero D3D12 error messages. Also confirm live UAV clears and depth-UAV twin redirection still work in the console list replay path."
+    },
     "3349:5dc64ea70b240d48ee0da31b1deff64ae1260710": {
       "gpu_targets": [
         "nvidia",
