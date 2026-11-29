@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T06:17:54Z",
+  "generated_at": "2026-11-29T06:24:38Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 404,
@@ -461,6 +461,36 @@
       "red_flags": [
         "PR text is truncated mid-sentence in the SPIR-V evidence, so the NoContraction claim is not fully documented.",
         "The fix relies on the host driver honoring precise. The test runs on the local GPU, so driver-split behavior on other adapters is unverified"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1264,
+      "title": "VFS: hook FindFirstFileExA, which Windows does not send to the W hooks",
+      "url": "https://github.com/xcl-dev/xcl/pull/1264",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "3755c18e492f3f1e4bf473a6e1cfcddf3480d46d",
+      "updated_at": "2026-11-29T06:12:42Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": true,
+      "testing_hint": "Run the new vfs_find_ansi integration test and confirm FindFirstFileExA on G:\\data\\* at levels 0 and 1 lists added.txt and original.txt but not deleted.txt. Also check that paths outside the VFS mounts still pass through",
+      "red_flags": [
+        "Non-ASCII ANSI paths rely on from_ansi_ptr code-page conversion, which the test does not exercise.",
+        "Merged listing ignores the search filter and flags arguments; this mirrors the W hook but is not verified by the test."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1742,36 +1772,6 @@
         "The XMA voice test returns early with a skip message when no audio device exists, so it can pass without exercising anything.",
         "The clamp change to 64 applies to every caller of pcm16_for_rate, not only the XMA branch; other channel-count paths may be affected.",
         "The 64-channel limit and Windows acceptance behavior come from one machine's observation and are asserted in code comments as fact."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1264,
-      "title": "VFS: hook FindFirstFileExA, which Windows does not send to the W hooks",
-      "url": "https://github.com/xcl-dev/xcl/pull/1264",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "3755c18e492f3f1e4bf473a6e1cfcddf3480d46d",
-      "updated_at": "2026-11-29T06:12:42Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the new vfs_find_ansi integration test and confirm FindFirstFileExA on G:\\data\\* at levels 0 and 1 lists added.txt and original.txt but not deleted.txt. Also check that paths outside the VFS mounts still pass through",
-      "red_flags": [
-        "Non-ASCII ANSI paths rely on from_ansi_ptr code-page conversion, which the test does not exercise.",
-        "Merged listing ignores the search filter and flags arguments; this mirrors the W hook but is not verified by the test."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
