@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T08:10:45Z",
+  "generated_at": "2026-11-29T08:23:48Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 397,
-    "needing_tests": 161,
-    "ready_to_merge": 42,
-    "llm_cached": 161,
+    "needing_tests": 160,
+    "ready_to_merge": 43,
+    "llm_cached": 160,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -109,40 +109,6 @@
         "Test file diff is truncated, so the full batching assertions could not be reviewed",
         "may_use_lds pre-scan heuristic (DS op classification, GDS check) gates batching; a miss could expand XCL_X_SLOT into LDS",
         "Single first_lane(exec) call is shared across the batch; correctness depends on no batched instruction writing EXEC"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2070,
-      "title": "Shaders: offline pipeline builds use the runtime workers' 64 MB stack",
-      "url": "https://github.com/xcl-dev/xcl/pull/2070",
-      "author": "thisguyStan",
-      "base": "main",
-      "head_sha": "b6b6ad5d7c2b43376c1b27f6cf2361d6ee40974f",
-      "updated_at": "2026-11-29T07:50:36Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run `xcl shaders --measure-pso` and `--precompile --pipelines` on a large compute program, confirming no stack overflow and that threads show the xcl-* names. Also check that launch preparation still runs and that the ne",
-      "red_flags": [
-        "Diff and description are truncated mid-statement (e.g. the `--pso-` line and the piece-worker `spawn_scoped` call), so the full change can't",
-        "Piece-worker `spawn_scoped` result appears unchecked (no expect/unwrap), which may cause a compile error or silently ignored spawn failure",
-        "Test `deferred_pipeline_jobs_build_on_the_workers_stack` calls `run_pipeline_jobs`, which is not in the changed files shown"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2474,7 +2440,7 @@
       "author": "grahamster2",
       "base": "main",
       "head_sha": "a0519dfdc862c79d6921cb71dffa76a81c72f9b7",
-      "updated_at": "2026-11-29T06:54:48Z",
+      "updated_at": "2026-11-29T08:22:23Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5128,6 +5094,16 @@
       "checked_by": [
         "throny",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 2070,
+      "title": "Shaders: offline pipeline builds use the runtime workers' 64 MB stack",
+      "url": "https://github.com/xcl-dev/xcl/pull/2070",
+      "head_sha": "b6b6ad5d7c2b43376c1b27f6cf2361d6ee40974f",
+      "checked_by": [
+        "Kalmarv",
+        "throny"
       ]
     },
     {
