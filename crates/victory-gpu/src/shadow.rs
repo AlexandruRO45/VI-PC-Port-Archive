@@ -845,14 +845,73 @@ mod relay_tests {
 /// Reuse the allocation, never its contents. A raw-address dispatch can retire
 /// hundreds of 4 MiB windows at once. Limiting this pool to eight buffers
 /// discarded already committed pages even when most of the byte budget was free.
-#[derive(Default)]
 struct SnapshotPool {
     by_capacity: BTreeMap<usize, Vec<Vec<u8>>>,
     bytes: usize,
     count: usize,
+    /// The most bytes of capacity and buffers kept ([`pool_limits`]).
+    max_bytes: usize,
+    max_count: usize,
+}
+
+#[cfg(test)]
+impl Default for SnapshotPool {
+    fn default() -> Self {
+        Self::with_limits(pool_limits_from(None))
+    }
+}
+
+/// The snapshot pool's limits (`VICTORY_SNAPSHOT_POOL_MB`): the most bytes of
+/// buffer capacity it keeps at one time, 512 MiB unless set, and the most
+/// buffers, one per MiB and at least 512 (with windows smaller than 1 MiB,
+/// `VICTORY_WINDOW_KB`, the count is the limit that binds). 0 keeps none.
+///
+/// A dispatch whose raw-address writes cannot be bounded declares every
+/// visible window written (`crate::memory::Writes::All`), and each window's
+/// snapshot is a buffer of the whole window, 4 MiB. With ray tracing on, a
+/// run took some 3.9 GB of snapshots a frame in about 3,800 ranges of
+/// windows while the pool kept 510 MB, so most snapshot buffers were
+/// allocated anew every frame and their pages faulted in again (the process
+/// took 1.2 million page faults a frame). To keep them all the pool needs
+/// about 4 MiB per window alive (1,896 at the end of that run: 7.6 GB). The
+/// pool never shrinks, so what it keeps stays committed until the process
+/// ends.
+fn pool_limits() -> (usize, usize) {
+    let value = std::env::var("VICTORY_SNAPSHOT_POOL_MB").ok();
+    let limits = pool_limits_from(value.as_deref());
+    match value {
+        Some(v) if v.trim().parse::<usize>().is_err() => tracing::warn!(
+            value = v.as_str(),
+            "VICTORY_SNAPSHOT_POOL_MB is not a number of megabytes: the snapshot pool keeps its default"
+        ),
+        Some(_) => tracing::info!(
+            mb = limits.0 >> 20,
+            buffers = limits.1,
+            "snapshot pool limits (VICTORY_SNAPSHOT_POOL_MB)"
+        ),
+        None => {}
+    }
+    limits
+}
+
+fn pool_limits_from(value: Option<&str>) -> (usize, usize) {
+    let mb = value
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(512);
+    (mb.saturating_mul(1 << 20), mb.max(512))
 }
 
 impl SnapshotPool {
+    fn with_limits((max_bytes, max_count): (usize, usize)) -> Self {
+        Self {
+            by_capacity: BTreeMap::new(),
+            bytes: 0,
+            count: 0,
+            max_bytes,
+            max_count: max_count.max(1),
+        }
+    }
+
     fn take(&mut self, n: usize) -> Option<Vec<u8>> {
         // A tiny snapshot must not monopolize the one large backing needed by a
         // later heap-wide write. Pick the smallest backing that fits instead.
@@ -869,15 +928,13 @@ impl SnapshotPool {
     }
 
     fn put(&mut self, buffer: Vec<u8>) {
-        const MAX_BYTES: usize = 512 << 20;
-        const MAX_COUNT: usize = 512;
         let capacity = buffer.capacity();
-        if capacity == 0 || capacity > MAX_BYTES {
+        if capacity == 0 || capacity > self.max_bytes {
             return;
         }
         // Prefer to retain the larger, more expensive allocations under pressure.
         // Equal-sized windows can be discarded directly when the pool is full.
-        while self.count >= MAX_COUNT || self.bytes > MAX_BYTES - capacity {
+        while self.count >= self.max_count || self.bytes > self.max_bytes - capacity {
             let mut smallest = self.by_capacity.first_entry().expect("nonempty snapshot pool");
             let size = *smallest.key();
             if size >= capacity {
@@ -897,7 +954,7 @@ impl SnapshotPool {
 }
 
 static POOL: std::sync::LazyLock<Mutex<SnapshotPool>> =
-    std::sync::LazyLock::new(|| Mutex::new(SnapshotPool::default()));
+    std::sync::LazyLock::new(|| Mutex::new(SnapshotPool::with_limits(pool_limits())));
 
 fn pooled(n: usize) -> Vec<u8> {
     let reused = POOL.lock().unwrap_or_else(|e| e.into_inner()).take(n);
@@ -910,7 +967,54 @@ fn give_back(v: Vec<u8>) {
 
 #[cfg(test)]
 mod snapshot_pool_tests {
-    use super::SnapshotPool;
+    use super::{SnapshotPool, pool_limits_from};
+
+    #[test]
+    fn the_pool_limits_come_from_megabytes_with_a_buffer_per_megabyte() {
+        assert_eq!(pool_limits_from(None), (512 << 20, 512));
+        assert_eq!(pool_limits_from(Some("8192")), (8192 << 20, 8192));
+        assert_eq!(pool_limits_from(Some(" 100 ")), (100 << 20, 512));
+        assert_eq!(pool_limits_from(Some("0")), (0, 512));
+        assert_eq!(pool_limits_from(Some("lots")), (512 << 20, 512));
+    }
+
+    #[test]
+    fn a_larger_pool_keeps_every_window_of_a_frame() {
+        // A frame's windows, scaled down: 40 buffers of 4 KiB.
+        let frame = || {
+            (0..40)
+                .map(|_| Vec::<u8>::with_capacity(4096))
+                .collect::<Vec<_>>()
+        };
+        let mut small = SnapshotPool::with_limits((16 * 4096, 512));
+        let mut large = SnapshotPool::with_limits((64 * 4096, 512));
+        for buffer in frame() {
+            small.put(buffer);
+        }
+        for buffer in frame() {
+            large.put(buffer);
+        }
+        assert_eq!((small.count, small.bytes), (16, 16 * 4096));
+        assert_eq!((large.count, large.bytes), (40, 40 * 4096));
+        // Next frame: the small pool hands out 16 and the rest are new.
+        let reused = (0..40).filter(|_| small.take(4096).is_some()).count();
+        assert_eq!(reused, 16);
+        let reused = (0..40).filter(|_| large.take(4096).is_some()).count();
+        assert_eq!(reused, 40);
+        // No pool at all: nothing is kept.
+        let mut none = SnapshotPool::with_limits(pool_limits_from(Some("0")));
+        none.put(Vec::with_capacity(4096));
+        assert_eq!((none.count, none.bytes), (0, 0));
+    }
+
+    #[test]
+    fn the_count_limit_holds_however_many_bytes_are_free() {
+        let mut pool = SnapshotPool::with_limits((1 << 30, 8));
+        for _ in 0..20 {
+            pool.put(Vec::with_capacity(4096));
+        }
+        assert_eq!((pool.count, pool.bytes), (8, 8 * 4096));
+    }
 
     #[test]
     fn a_batch_of_windows_reuses_each_backing_without_reusing_its_contents() {
