@@ -184,13 +184,16 @@ inline UINT64 console_depth_stencil_size(const D3D12_RESOURCE_DESC& desc) {
 
 // The console's size and alignment of a texture nothing renders or stores to (no render-target, depth-stencil or
 // unordered-access flag): XG's layout of the description (xg_xs_layout.h; the default swizzle mode when the layout
-// word names none). False when XG's model does not take the description: the PC answer then stands.
+// word names none). False when XG's model does not take the description: the PC answer then stands. `title_layout` is
+// the layout word as the title wrote it (row-major 1, or 0x100 | swizzle mode), which the PC form of the description
+// (pc_resource_desc) has lost.
 //
 // Why exact: the title keeps this size in its streaming tables and reads exactly that many bytes of the texture
 // from its archives through DirectStorage; a compressed chunk must be read whole, and the title stops on an int3
-// (game+0x4ffd879) when the size it was given is smaller than the chunk. Measured with a debugger at that int3: a
+// when the size it was given is smaller than the chunk. Measured with a debugger at that int3: a
 // request of 0x2000 bytes for a chunk that spans 0x4000, the PC answer for the texture being half the console's.
-inline bool console_texture_layout(const D3D12_RESOURCE_DESC& desc, UINT64& size, UINT64& alignment) {
+inline bool console_texture_layout(const D3D12_RESOURCE_DESC& desc, UINT title_layout, UINT64& size,
+                                   UINT64& alignment) {
     constexpr UINT gpu_written = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL |
                                  D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE1D && desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
@@ -203,6 +206,7 @@ inline bool console_texture_layout(const D3D12_RESOURCE_DESC& desc, UINT64& size
     xg.alignment = 0;
     xg.quality = 0;
     xg.flags = 0;
+    xg.layout = title_layout;
     if (xg.layout != 1 && (xg.layout & ~0x1fu) != rt::xg_xs::kSwizzled) xg.layout = 0;  // XG's default mode
     static thread_local rt::xg_xs::Texture texture;  // 7 KiB: not on a title thread's stack
     texture = {};
@@ -210,6 +214,40 @@ inline bool console_texture_layout(const D3D12_RESOURCE_DESC& desc, UINT64& size
     size = texture.layout.size;
     alignment = texture.layout.alignment;
     return true;
+}
+
+// The console's size of a texture the GPU writes through unordered access (no render-target or depth-stencil flag,
+// which have their own rules above) whose layout word names its swizzle mode: row-major (1), or 0x100 | mode. That
+// is XG's layout of it; 0 when the rule does not apply (any other description, or a mode XG's model lacks).
+// `title_layout` is the layout word as the title wrote it: the PC form of the description (pc_resource_desc) has
+// lost it.
+//
+// Why: the title also writes such a texture with the CPU, through its texture lock, at the offsets
+// and over the bytes XG's layout gives. Measured: a 32x32x36 R32_UINT 3D texture with layout 0x100 (linear) is
+// 0x48000 bytes on the console (256-byte rows, 36 slices of 8 KiB), the PC device sizes it 0x30000, the title placed
+// the next resource 0x30000 after it, and its lock clears all 0x48000 bytes - 0x18000 of them in the neighbour.
+// Like the render-target rule this only ever makes a size larger than the PC device's own answer, never smaller
+// (console_placement).
+inline UINT64 console_unordered_access_size(const D3D12_RESOURCE_DESC& desc, UINT title_layout) {
+    if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE1D && desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+        desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE3D)
+        return 0;
+    constexpr UINT targets = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+    if (!(desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) || (desc.Flags & targets) ||
+        desc.SampleDesc.Count != 1)
+        return 0;
+    if (title_layout != 1 && (title_layout & ~0x1fu) != rt::xg_xs::kSwizzled) return 0;  // XG picks the mode
+    static_assert(sizeof(rt::xg_xs::ResourceDesc) == sizeof(D3D12_RESOURCE_DESC));
+    rt::xg_xs::ResourceDesc xg{};
+    std::memcpy(&xg, &desc, sizeof(xg));
+    xg.alignment = 0;
+    xg.quality = 0;
+    xg.flags = 0;
+    xg.layout = title_layout;
+    static thread_local rt::xg_xs::Texture texture;  // 7 KiB: not on a title thread's stack
+    texture = {};
+    if (!rt::xg_xs::build_texture(xg, texture) || !texture.layout.size) return 0;
+    return texture.layout.size;
 }
 
 // Rounds up to a multiple of `to`, stopping at the last multiple below 2^64 instead of wrapping (as the PC device's
@@ -228,14 +266,20 @@ inline UINT64 align_up_saturating(UINT64 value, UINT64 to) {
 // Returns false, and writes nothing, when no description is a console render target that grows, or when the PC
 // device refuses one: the PC answer then stands. A true answer is never below what the PC device gave for the same
 // descriptions laid out in that way.
+//
+// `title_descs` is the title's own array when `descs` is its PC form, for the layout words the PC form drops
+// (console_texture_layout, console_unordered_access_size); null when `descs` is the title's array.
 template <class PcOne>
 bool console_placement(const D3D12_RESOURCE_DESC* descs, UINT count, PcOne pc_one,
-                       D3D12_RESOURCE_ALLOCATION_INFO& total, D3D12_RESOURCE_ALLOCATION_INFO1* each) {
+                       D3D12_RESOURCE_ALLOCATION_INFO& total, D3D12_RESOURCE_ALLOCATION_INFO1* each,
+                       const D3D12_RESOURCE_DESC* title_descs = nullptr) {
     if (!descs || !count) return false;
+    const auto title_layout = [&](UINT i) { return static_cast<UINT>((title_descs ? title_descs : descs)[i].Layout); };
     struct ConsoleOverride {
         UINT64 xg_size = 0;
         UINT64 xg_alignment = 0;
         UINT64 rt_size = 0;
+        UINT64 ua_size = 0;
         UINT64 ds_size = 0;
         bool has_xg = false;
     };
@@ -256,11 +300,13 @@ bool console_placement(const D3D12_RESOURCE_DESC* descs, UINT count, PcOne pc_on
         const UINT flags = descs[i].Flags;
         if (flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) ov.rt_size = console_render_target_size(descs[i]);
         if (flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) ov.ds_size = console_depth_stencil_size(descs[i]);
+        if (flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
+            ov.ua_size = console_unordered_access_size(descs[i], title_layout(i));
         if (!(flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL |
                        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))) {
-            ov.has_xg = console_texture_layout(descs[i], ov.xg_size, ov.xg_alignment);
+            ov.has_xg = console_texture_layout(descs[i], title_layout(i), ov.xg_size, ov.xg_alignment);
         }
-        any_target = any_target || ov.rt_size != 0 || ov.ds_size != 0 || ov.has_xg;
+        any_target = any_target || ov.rt_size != 0 || ov.ds_size != 0 || ov.ua_size != 0 || ov.has_xg;
     }
     if (!any_target) return false;
 
@@ -293,6 +339,11 @@ bool console_placement(const D3D12_RESOURCE_DESC* descs, UINT count, PcOne pc_on
         }
         if (ov.rt_size > size) {
             size = align_up_saturating(ov.rt_size, one.Alignment);
+            grows = true;
+        }
+        // A texture the title also locks and writes with the CPU takes its console layout when that is larger.
+        if (ov.ua_size > size) {
+            size = align_up_saturating(ov.ua_size, one.Alignment);
             grows = true;
         }
         // A depth-stencil target takes its console size whichever way it differs (console_depth_stencil_size).
