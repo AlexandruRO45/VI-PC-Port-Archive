@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T17:06:00Z",
+  "generated_at": "2026-11-29T17:16:35Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 373,
-    "needing_tests": 164,
+    "gate_passing_candidates": 369,
+    "needing_tests": 160,
     "ready_to_merge": 10,
-    "llm_cached": 164,
+    "llm_cached": 160,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -232,137 +232,6 @@
         "lazy::mark visibility widened from pub(crate) to pub, expanding the crate's exported API surface",
         "ensure_segments issues a ReadProcessMemory syscall per segment entry on hot file I/O paths, with lazy-lock overhead on every call",
         "Hooks add a shared-lock ensure on every ReadFileEx/WriteFile call, including non-lazy buffers, so the cost on normal I/O is unmeasured"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3304,
-      "title": "xcl run: XCL_RAM_MB caps the RAM the process holds",
-      "url": "https://github.com/xcl-dev/xcl/pull/3304",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "06f7542727b73ac0a45c69112403d12b3bc622c0",
-      "updated_at": "2026-11-29T14:07:49Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 2,
-      "areas": [
-        "area:docs-ci"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "tiagonleal"
-      ],
-      "disagrees": true,
-      "testing_hint": "With XCL_RAM_MB set (fixed and auto), confirm the logged working-set maximum applies and the working set stays near it under load. Unset, confirm no budget log appears and behaviour is unchanged.",
-      "red_flags": [
-        "Diff is truncated mid-test, so the final unit test assertions and compile status cannot be verified from the submitted text",
-        "Auto-mode worker thread has no stop path; it exits only if SetProcessWorkingSetSizeEx is refused",
-        "Values below 4096 MB are silently raised to the floor, with only an info-level log of the effective cap"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3290,
-      "title": "D3D12.X: depth UAV twins on by default, stencil twins copied with the plane",
-      "url": "https://github.com/xcl-dev/xcl/pull/3290",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "3370d35f36a8138acdb473b8acde435fbd9b2f45",
-      "updated_at": "2026-11-29T09:36:21Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": true,
-      "testing_hint": "Compare rendering with XCL_DEPTH_UAV_TWIN unset versus =0 on a lighting-heavy scene, checking depth EQUAL results and stencil round-trips through the twin buffer. Confirm a debug build does not panic when subresource cou",
-      "red_flags": [
-        "Default-on flips behaviour for every title, but the doc says layout-naming titles depend on barrier_groups (#146), which is a separate unmer",
-        "Stencil copies run only on direct lists; compute and copy lists log a warning and skip, so the stencil twin can silently diverge there.",
-        "Format IDs 19 and 44 are bare magic numbers in the stencil check; `kept()` also changes from test-only to production code."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3268,
-      "title": "Recompiler: fold constant CFG terminators and recompute live DXIL flags",
-      "url": "https://github.com/xcl-dev/xcl/pull/3268",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "a343eafc067773f013fc2a8df8e730a21e2e23c3",
-      "updated_at": "2026-11-29T09:37:20Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": true,
-      "testing_hint": "Verify CFG-folded shaders validate with DoubleExtensions consistent with surviving f64 ops, including the fuzz_validate seeds 33/641/1448, and that compute movrel shaders mask m0 and include max VGPR branches.",
-      "red_flags": [
-        "Stacks on an unmerged PR and duplicates a conflicting upstream change (#1818), so merge order and ownership are unclear",
-        "Diff is truncated; opt.rs fixed-point (16 RPO pass bound) and CSE/phi replacement logic cannot be fully reviewed",
-        "Local fuzz runs reportedly stop early on driver E_OUTOFMEMORY, so full validation coverage is not confirmed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3264,
-      "title": "Recompiler: early-exit-safe multi-wave s_barrier in direct DXIL",
-      "url": "https://github.com/xcl-dev/xcl/pull/3264",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "44be66d4c340e734724b161535354f6ae057ff5f",
-      "updated_at": "2026-11-29T09:20:45Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": true,
-      "testing_hint": "Compile multi-wave CS and MS programs with s_barrier directly to DXIL (no HLSL fallback), then run on NVIDIA and AMD, including waves that exit early. Compare against XCL_SAFE_BARRIER=0 for output and hang behavior.",
-      "red_flags": [
-        "NVIDIA hang risk: a missing wave on a plain bar.sync hangs the GPU, and the NVIDIA run is not yet done",
-        "Overlaps PR #1793 and conflicts with main; maintainers must choose one implementation",
-        "Diff is truncated inside safe_barrier_sync; the barrier spin loop and timeout paths cannot be fully reviewed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

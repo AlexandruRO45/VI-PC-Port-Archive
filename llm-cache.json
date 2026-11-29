@@ -1256,34 +1256,6 @@
       "test_tier": 3,
       "testing_hint": "Confirm that the new abbreviated DXIL encoding still validates and compiles on both drivers, and that programs over 2000 blocks take the compact form while smaller shaders stay plain. Check the abbreviation round-trip te"
     },
-    "3264:44be66d4c340e734724b161535354f6ae057ff5f": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "NVIDIA hang risk: a missing wave on a plain bar.sync hangs the GPU, and the NVIDIA run is not yet done",
-        "Overlaps PR #1793 and conflicts with main; maintainers must choose one implementation",
-        "Diff is truncated inside safe_barrier_sync; the barrier spin loop and timeout paths cannot be fully reviewed"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Compile multi-wave CS and MS programs with s_barrier directly to DXIL (no HLSL fallback), then run on NVIDIA and AMD, including waves that exit early. Compare against XCL_SAFE_BARRIER=0 for output and hang behavior."
-    },
-    "3268:a343eafc067773f013fc2a8df8e730a21e2e23c3": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Stacks on an unmerged PR and duplicates a conflicting upstream change (#1818), so merge order and ownership are unclear",
-        "Diff is truncated; opt.rs fixed-point (16 RPO pass bound) and CSE/phi replacement logic cannot be fully reviewed",
-        "Local fuzz runs reportedly stop early on driver E_OUTOFMEMORY, so full validation coverage is not confirmed"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify CFG-folded shaders validate with DoubleExtensions consistent with surviving f64 ops, including the fuzz_validate seeds 33/641/1448, and that compute movrel shaders mask m0 and include max VGPR branches."
-    },
     "3276:b161ba8b1968519a0a218d977397cbe61cc599d4": {
       "gpu_targets": [
         "nvidia",
@@ -1325,20 +1297,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify that texture barriers from command list #146 produce correct legacy transitions (render target, depth read, UAV, copy) and that rendering stays correct. Confirm XCL_BARRIER_GROUPS=0 reverts to the UAV-only barrier"
-    },
-    "3290:3370d35f36a8138acdb473b8acde435fbd9b2f45": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Default-on flips behaviour for every title, but the doc says layout-naming titles depend on barrier_groups (#146), which is a separate unmer",
-        "Stencil copies run only on direct lists; compute and copy lists log a warning and skip, so the stencil twin can silently diverge there.",
-        "Format IDs 19 and 44 are bare magic numbers in the stencil check; `kept()` also changes from test-only to production code."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Compare rendering with XCL_DEPTH_UAV_TWIN unset versus =0 on a lighting-heavy scene, checking depth EQUAL results and stencil round-trips through the twin buffer. Confirm a debug build does not panic when subresource cou"
     },
     "3291:37fc811b087ae6067493e8865613017c24add47e": {
       "gpu_targets": [
@@ -1449,17 +1407,6 @@
       ],
       "test_tier": 2,
       "testing_hint": "On an AMD adapter with XCL_GPU_AWAKE unset, confirm the xcl-gpu-awake thread starts and dispatches only while submits occur, sleeps after about 250 ms idle, and shuts down cleanly. Confirm XCL_GPU_AWAKE=0 disables it and"
-    },
-    "3304:06f7542727b73ac0a45c69112403d12b3bc622c0": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-test, so the final unit test assertions and compile status cannot be verified from the submitted text",
-        "Auto-mode worker thread has no stop path; it exits only if SetProcessWorkingSetSizeEx is refused",
-        "Values below 4096 MB are silently raised to the floor, with only an info-level log of the effective cap"
-      ],
-      "test_tier": 2,
-      "testing_hint": "With XCL_RAM_MB set (fixed and auto), confirm the logged working-set maximum applies and the working set stays near it under load. Unset, confirm no budget log appears and behaviour is unchanged."
     },
     "3305:a0519dfdc862c79d6921cb71dffa76a81c72f9b7": {
       "gpu_targets": [
