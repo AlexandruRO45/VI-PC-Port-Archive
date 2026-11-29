@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T10:47:00Z",
+  "generated_at": "2026-11-29T10:51:37Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 404,
-    "needing_tests": 150,
+    "gate_passing_candidates": 405,
+    "needing_tests": 151,
     "ready_to_merge": 58,
-    "llm_cached": 150,
+    "llm_cached": 151,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -1807,6 +1807,38 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3368,
+      "title": "Recompiler: read shader rodata on sub-dword global/flat loads in HLSL and Direct DXIL",
+      "url": "https://github.com/xcl-dev/xcl/pull/3368",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "8645f312c3c868b40f25774e3f0055f74db12123",
+      "updated_at": "2026-11-29T10:38:05Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that sub-dword flat/global loads (ubyte, sbyte, ushort, sshort, short_d16, short_d16_hi) return shader .rodata bytes, including 4-byte boundary crossings, on both HLSL and Direct DXIL paths, while non-rodata addre",
+      "red_flags": [
+        "Diff and test file are truncated, so the full subdword_global_loads test body and its GPU assertions cannot be fully reviewed",
+        "emit.rs selects xcl_gload_u32 whenever any rodata buffer is non-empty; confirm rodata_loader always emits that helper in that case",
+        "mubuf sub-dword loads stay on rodata=false, so buffer-based loads of rodata remain unhandled by this change"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
