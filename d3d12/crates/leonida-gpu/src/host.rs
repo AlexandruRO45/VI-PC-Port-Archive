@@ -7447,13 +7447,16 @@ impl Host {
                 };
                 // (`list_fronts`: each list's refreshes per copy, found at its
                 // close; `None` if one of the lists has none kept.)
+                // (`check` asks every copy live, so that it compares what the steps give now.)
+                let live = list_fronts() == FrontsMode::Check;
                 let by_fronts = || {
                     let mut spans: ByCopy<(usize, usize)> = ByCopy::default();
                     for list in runs {
                         let deferred = list.deferred();
                         let fronts = deferred.fronts.as_ref()?;
-                        for ((_, shadow), (from, to)) in fronts.front.shadows.iter().zip(&fronts.asked) {
-                            if shadow.asked_ahead() {
+                        let copies = fronts.front.shadows.iter().zip(&fronts.asked).zip(&fronts.watched);
+                        for (((_, shadow), (from, to)), watched) in copies {
+                            if if live { shadow.asked_ahead() } else { *watched } {
                                 let span = spans.entry(std::sync::Arc::as_ptr(shadow) as usize).or_insert((*from, *to));
                                 *span = (span.0.min(*from), span.1.max(*to));
                             }
@@ -10472,6 +10475,13 @@ struct Fronts {
     /// The span of all the list's refreshes of each of `front.shadows`, in
     /// their order.
     asked: Vec<(usize, usize)>,
+    /// Whether each of `front.shadows` was asked about ahead
+    /// (`Shadow::asked_ahead`) when the list was closed: the submission's
+    /// asking takes it from here instead of asking every copy again (some
+    /// 20,000 a frame, 0.8 ms of the preparing thread in VIctory-lap's
+    /// profile n10). A copy watched only since is asked by its own refresh.
+    /// After ReZOnGithub/VIctory-lap 2a31a14 (GPL-3.0-or-later, as this).
+    watched: Vec<bool>,
 }
 
 /// A list's [`Fronts`], from its steps in one pass: [`list_front`]'s part,
@@ -10509,7 +10519,8 @@ fn fronts_of(steps: &[Step]) -> Fronts {
         _ => None,
     });
     let copies = fold_touches(touches);
-    Fronts { front: ListFront { copies, shadows, textures: staged }, asked }
+    let watched = shadows.iter().map(|(_, shadow)| shadow.asked_ahead()).collect();
+    Fronts { front: ListFront { copies, shadows, textures: staged }, asked, watched }
 }
 
 /// Whether a list's steps are gone through for what they refresh once, when

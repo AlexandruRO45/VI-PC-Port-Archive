@@ -120,6 +120,28 @@ struct Last {
 /// and after the hash found a change the guard did not see.
 const HOT_FRAMES: u64 = 64;
 
+/// Every how many frames a partly mapped texture is read while the guards
+/// see no write to it (reading around unmapped pages is slow).
+const PARTIAL_EVERY: u64 = 30;
+
+/// Whether a partly mapped texture last read in frame `at` is read again in
+/// `frame`: once a frame while the guards see writes to it, else every
+/// [`PARTIAL_EVERY`]th frame. A texture streamed into pages mapped with
+/// another's bytes was read with those, and kept them for up to 30 frames
+/// after its own texels landed: blocks of noise on the shirt of a close-up.
+fn partial_due(at: Option<u64>, frame: u64, written: bool) -> bool {
+    at.is_none_or(|at| if written { frame != at } else { frame >= at + PARTIAL_EVERY })
+}
+
+/// Whether a write the guards see makes a partly mapped texture read again
+/// the next frame ([`partial_due`]; `LEONIDA_PARTIAL_WRITTEN=0`: every 30th
+/// frame only, as before; `LEONIDA_AB` can turn it while the title runs).
+/// After trustno1-coder/VIctory-NVIDIA dbba4ad7 (101Leafy, GPL-3.0, as this),
+/// where it is off by default and was always on on 101Leafy's own branch.
+fn partial_written() -> bool {
+    crate::toggled!("LEONIDA_PARTIAL_WRITTEN")
+}
+
 /// LOCAL (wt5 build38, bodnjenie14 12457b43 "Bink video flickering"): after
 /// the hash finds a change the guard did not see, the texture stays hot this
 /// many frames (`LEONIDA_VIDEO_HOT_FRAMES`, 1,024 unless said; 64 before).
@@ -1734,6 +1756,8 @@ impl Staging {
         static GUARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         // The guard saw no write: a change the hash finds came another way.
         let mut blind = false;
+        // The guard saw a write since the last check ([`partial_written`]).
+        let mut seen = false;
         if !alone
             && self.guard_view
             && *GUARD.get_or_init(|| std::env::var_os("LEONIDA_TEXTURE_GUARD").is_none_or(|v| v != "0"))
@@ -1756,6 +1780,7 @@ impl Staging {
                 return 0;
             }
             blind = unwritten;
+            seen = !unwritten && partial_written();
         }
         // A change the guard did not see: hashed at every check for a while.
         let found_blind = |last: &mut Last| {
@@ -1789,11 +1814,15 @@ impl Staging {
             // there, the usual state while it streams in. Read through the
             // copy, which stands unmapped pages (zeros), and upload what
             // is there; nothing at all mapped changes nothing.
-            // shortcut: read again at most every 30 frames (reading around
-            // unmapped pages is slow, and nothing tells us when pages
-            // arrive): a mip that streams in shows up to 30 frames late.
+            // shortcut: read again at most every 30 frames while the guards
+            // see no write ([`partial_due`]; reading around unmapped pages is
+            // slow): a change they miss shows up to 30 frames late.
             let frame = crate::frame::current();
-            if !exact && last.partial.is_some_and(|at| frame < at + 30) {
+            if !exact && !partial_due(last.partial, frame, seen) {
+                if seen {
+                    // Read in the next frame: the write is not forgotten.
+                    last.asked = 0;
+                }
                 return 0;
             }
             last.partial = Some(frame);
@@ -3107,5 +3136,24 @@ mod allocation_costs {
             timed("texture placed in 64 MB heaps", N, 1, &place);
             timed("texture placed in 64 MB heaps", N, 8, &place);
         }
+    }
+}
+
+#[cfg(test)]
+mod partial_tests {
+    use super::partial_due;
+
+    /// A partly mapped texture read with the bytes its pages held before
+    /// its texels landed is read again the frame after the guards see the
+    /// write, not 30 frames later; with no write, every 30th frame.
+    #[test]
+    fn a_partly_mapped_texture_is_read_again_after_a_write() {
+        assert!(partial_due(None, 100, false));
+        assert!(partial_due(None, 100, true));
+        assert!(!partial_due(Some(100), 100, true));
+        assert!(partial_due(Some(100), 101, true));
+        assert!(!partial_due(Some(100), 101, false));
+        assert!(!partial_due(Some(100), 129, false));
+        assert!(partial_due(Some(100), 130, false));
     }
 }
