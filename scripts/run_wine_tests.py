@@ -44,6 +44,8 @@ import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# subprocess uses poll on Linux, whose timeout is a signed int in milliseconds.
+MAX_TIMEOUT_SECONDS = (2**31 - 1) // 1_000
 
 
 def _make_parent(path: str) -> None:
@@ -102,7 +104,8 @@ class DriveMap:
     <root>/runtime/build/generated/x.spv. The drive is a dosdevices link to a scratch folder holding a/Leonida/Leonida
     as a link to the root. If the Windows checkout is the drive root itself, the drive links directly to the
     Linux checkout. Temporary links and scratch folders are removed afterwards. A drive the prefix already has
-    (c:, z:, or one set up by hand) is left alone, and so is a root without an absolute drive path.
+    (c:, z:, or one set up by hand) is left alone, and so is a root without an absolute drive path. A prefix that
+    cannot take the link (read-only, permission denied) also leaves the drive unmapped; the note says why.
     """
 
     def __init__(self, windows_root: str, root: str, prefix: str):
@@ -139,6 +142,10 @@ class DriveMap:
                 self.note = already_set
                 return self
             self.link = link
+        except OSError as e:
+            # A read-only or otherwise unwritable prefix: run the tests without the drive, and say so.
+            self.note = f"cannot map drive {drive}: {e.strerror or e}: the run goes on without it"
+            return self
         finally:
             # __exit__ only runs after a successful __enter__.
             if self.link is None and self.scratch is not None:
@@ -259,14 +266,17 @@ def properties(test: dict) -> dict:
     return {p["name"]: p["value"] for p in test.get("properties", [])}
 
 
-def fixture_dependencies(tests: list[dict]) -> dict[int, tuple[int, ...]]:
-    """Find the listed setup tests that must finish before each fixture consumer."""
+def fixture_dependencies(tests: list[dict]) -> tuple[dict[int, tuple[int, ...]], dict[int, tuple[int, ...]]]:
+    """Return setup-success dependencies and teardown ordering dependencies."""
     metadata = [properties(test) for test in tests]
     setups: dict[str, list[int]] = {}
+    consumers: dict[str, list[int]] = {}
     for index, props in enumerate(metadata):
         for fixture in props.get("FIXTURES_SETUP", []):
             setups.setdefault(fixture, []).append(index)
-    return {
+        for fixture in props.get("FIXTURES_REQUIRED", []):
+            consumers.setdefault(fixture, []).append(index)
+    required_setups = {
         index: tuple(dict.fromkeys(
             setup
             for fixture in props.get("FIXTURES_REQUIRED", [])
@@ -275,6 +285,18 @@ def fixture_dependencies(tests: list[dict]) -> dict[int, tuple[int, ...]]:
         ))
         for index, props in enumerate(metadata)
     }
+    # A cleanup waits for setup and consumers to finish, including failed
+    # or skipped tests. It must not inherit their setup-success gates.
+    cleanup_order = {
+        index: tuple(dict.fromkeys(
+            other
+            for fixture in props.get("FIXTURES_CLEANUP", [])
+            for other in (*setups.get(fixture, ()), *consumers.get(fixture, ()))
+            if other != index
+        ))
+        for index, props in enumerate(metadata)
+    }
+    return required_setups, cleanup_order
 
 
 def truthy(value) -> bool:
@@ -425,15 +447,13 @@ def stop_running_tests() -> None:
 
 
 def positive_seconds(text: str) -> float:
-    """--timeout: a finite value greater than 0, so subprocess.run never gets a bad timeout to raise on."""
+    """Parse a positive timeout that fits the subprocess wait on all supported hosts."""
     try:
         value = float(text)
     except ValueError:
         raise argparse.ArgumentTypeError(f"invalid float value: {text!r}") from None
-    if not math.isfinite(value):
-        raise argparse.ArgumentTypeError("must be a finite number")
-    if value <= 0:
-        raise argparse.ArgumentTypeError("must be greater than 0")
+    if not 0 < value <= MAX_TIMEOUT_SECONDS:
+        raise argparse.ArgumentTypeError(f"must be positive and no greater than {MAX_TIMEOUT_SECONDS} seconds")
     return value
 
 
@@ -465,7 +485,7 @@ def valid_test_property(entry) -> bool:
     name, value = entry["name"], entry["value"]
     if name == "WORKING_DIRECTORY":
         return isinstance(value, str) and "\0" not in value
-    if name in ("PASS_REGULAR_EXPRESSION", "FAIL_REGULAR_EXPRESSION", "SKIP_REGULAR_EXPRESSION"):
+    if name in ("PASS_REGULAR_EXPRESSION", "FAIL_REGULAR_EXPRESSION", "SKIP_REGULAR_EXPRESSION", "RESOURCE_LOCK"):
         return isinstance(value, str) or (isinstance(value, list) and all(isinstance(p, str) for p in value))
     return True
 
@@ -547,7 +567,8 @@ def main() -> int:
                     help="Wine command (default: $WINE or wine)")
     ap.add_argument("--require", action="append", default=[], help="a test name whose entries must all pass (repeatable)")
     ap.add_argument("--timeout", type=positive_seconds, default=120.0,
-                    help="maximum seconds per test; a shorter CTest TIMEOUT applies (default 120)")
+                    help=f"maximum seconds per test (default 120, upper limit {MAX_TIMEOUT_SECONDS}). "
+                    "A shorter CTest TIMEOUT applies.")
     ap.add_argument("--jobs", type=positive_int, default=1,
                     help="tests run at a time; RUN_SERIAL and RESOURCE_LOCK are kept (default 1)")
     ap.add_argument("--summary", help="append a Markdown table to this file (e.g. $GITHUB_STEP_SUMMARY)")
@@ -559,12 +580,13 @@ def main() -> int:
         return 2
     names = [test.get("name", "?") for test in tests]
     indices = {name: index for index, name in enumerate(names)}
-    setups = fixture_dependencies(tests)
+    setups, cleanup_order = fixture_dependencies(tests)
     sorter = TopologicalSorter(setups)
     before = {index: set(setups[index]) for index in range(len(tests))}
     for index, test in enumerate(tests):
         # DEPENDS controls order. Only failed fixture setups block a consumer.
         depends = [indices[name] for name in properties(test).get("DEPENDS", []) if name in indices]
+        depends.extend(cleanup_order[index])
         sorter.add(index, *depends)
         before[index].update(depends)
     try:

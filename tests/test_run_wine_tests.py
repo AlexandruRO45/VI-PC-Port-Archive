@@ -449,16 +449,23 @@ class DriveMapTest(unittest.TestCase):
         self.assertEqual(os.readlink(self.link), str(other))
         self.assertFalse(scratch.exists())
 
-    def test_failed_drive_setup_removes_scratch_directory(self):
+    def test_an_unwritable_prefix_is_noted_and_the_run_goes_on_unmapped(self):
         scratch = self.prefix / "scratch"
         scratch.mkdir()
         with mock.patch.object(rwt.tempfile, "mkdtemp", return_value=str(scratch)), \
-                mock.patch.object(rwt.os, "symlink", side_effect=PermissionError("link denied")):
-            with self.assertRaisesRegex(PermissionError, "link denied"):
-                with rwt.DriveMap(WINDOWS_ROOT, str(self.root), str(self.prefix)):
-                    self.fail("drive setup unexpectedly succeeded")
+                mock.patch.object(rwt.os, "symlink", side_effect=PermissionError(13, "Permission denied")):
+            with rwt.DriveMap(WINDOWS_ROOT, str(self.root), str(self.prefix)) as drive:
+                self.assertIn("cannot map drive d: Permission denied", drive.note)
+                self.assertIsNone(drive.link)
 
         self.assertFalse(scratch.exists())
+        self.assertFalse(os.path.lexists(self.link))
+
+    def test_a_scratch_folder_that_cannot_be_made_is_noted_too(self):
+        with mock.patch.object(rwt.tempfile, "mkdtemp", side_effect=OSError(28, "No space left on device")):
+            with rwt.DriveMap(WINDOWS_ROOT, str(self.root), str(self.prefix)) as drive:
+                self.assertIn("cannot map drive d: No space left on device", drive.note)
+                self.assertIsNone(drive.scratch)
         self.assertFalse(os.path.lexists(self.link))
 
     def test_no_prefix_or_no_drive_letter_maps_nothing(self):
@@ -549,6 +556,16 @@ class DriveMapTest(unittest.TestCase):
 
 
 class MainTest(unittest.TestCase):
+    def test_resource_lock_inventory_requires_strings(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()):
+            inventory = Path(tmp) / "ctest.json"
+            for value, accepted in ((None, False), (4, False), (False, False), ([{}], False),
+                                    (["gpu", 2], False), ("gpu", True), (["gpu", "display"], True), ([], True)):
+                with self.subTest(value=value):
+                    row = ctest_entry("fixture", None, {"RESOURCE_LOCK": value})
+                    inventory.write_text(json.dumps({"tests": [row]}), encoding="utf-8", newline="\n")
+                    self.assertEqual(rwt.read_tests(str(inventory)), [row] if accepted else None)
+
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
@@ -968,6 +985,21 @@ class MainTest(unittest.TestCase):
                 with self.assertRaises(SystemExit) as ctx:
                     self.run_main([ctest_entry("ok", self.command("ok.py"))], "--timeout", text)
                 self.assertEqual(ctx.exception.code, 2)
+
+    def test_timeout_over_process_limit_is_rejected_before_launch(self):
+        entries = [ctest_entry("ok", self.command("ok.py"))]
+        with mock.patch.object(rwt, "run_test_process", side_effect=AssertionError("test was launched")):
+            for text in ("2147484", "1e100"):
+                with self.subTest(text=text):
+                    with self.assertRaises(SystemExit) as ctx:
+                        self.run_main(entries, "--timeout", text)
+                    self.assertEqual(ctx.exception.code, 2)
+
+    def test_largest_portable_timeout_runs_a_test(self):
+        entries = [ctest_entry("ok", self.command("ok.py"))]
+        code, out, _ = self.run_main(entries, "--timeout", "2147483", "--require", "ok")
+        self.assertEqual(code, 0, out)
+        self.assertIn("[PASS] ok", out)
 
     def test_a_blank_wine_is_a_usage_error(self):
         with self.assertRaises(SystemExit) as ctx:

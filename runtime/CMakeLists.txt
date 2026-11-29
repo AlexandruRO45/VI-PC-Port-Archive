@@ -250,12 +250,15 @@ if(WIN32 AND LEONIDA_BUILD_WINDOWS_RUNTIME)
     shims/xapu_queue.cpp
     shims/xapu_chad.cpp
     shims/dstorage.cpp
+    shims/appnotify.cpp
   )
   # These sources use __try to handle access violations. MSVC always catches them; clang-cl needs asynchronous
   # exceptions (as for tiny_dll below). A source file property also applies to dstorage_test.
   set_source_files_properties(shims/dstorage.cpp src/thread_stacks.cpp
     PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:Clang>:/EHa>")
   add_dependencies(gta6rt gta6rt_tls_host bcpack_history_train)
+  add_executable(gta6rt_crash_monitor ../scripts/windows-boot/crash_monitor.cpp)
+  target_link_libraries(gta6rt_crash_monitor PRIVATE dbghelp)
   target_compile_definitions(gta6rt PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
   target_compile_options(gta6rt PRIVATE /W4 /permissive- /utf-8)
   # Static shim tables register themselves at startup; keep the linker from dropping their objects.
@@ -414,6 +417,24 @@ if(WIN32 AND LEONIDA_BUILD_WINDOWS_RUNTIME)
   target_include_directories(cpu_emulation_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_compile_definitions(cpu_emulation_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
   target_compile_options(cpu_emulation_test PRIVATE /W4 /permissive- /utf-8)
+
+  # BMI1, BMI2, MOVBE and legacy LZCNT/TZCNT emulation on pre-Haswell AVX1 + SSE4.2 hosts (src/bmi_emulation.h).
+  add_executable(bmi_emulation_test test/bmi_emulation_test.cpp)
+  target_include_directories(bmi_emulation_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_compile_definitions(bmi_emulation_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+  target_compile_options(bmi_emulation_test PRIVATE /W4 /permissive- /utf-8)
+
+  # F16C, FMA3 and AVX2 256-bit XSTATE_AVX emulation on pre-Haswell AVX1 + SSE4.2 hosts (src/avx2_emulation.h).
+  add_executable(avx2_emulation_test test/avx2_emulation_test.cpp)
+  target_include_directories(avx2_emulation_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_compile_definitions(avx2_emulation_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+  target_compile_options(avx2_emulation_test PRIVATE /W4 /permissive- /utf-8)
+
+  # Ahead-of-time AVX1 + SSE4.2 native stub compiler and in-place VEX rewriter (src/isa_jit_patch.h).
+  add_executable(isa_jit_patch_test test/isa_jit_patch_test.cpp)
+  target_include_directories(isa_jit_patch_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_compile_definitions(isa_jit_patch_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+  target_compile_options(isa_jit_patch_test PRIVATE /W4 /permissive- /utf-8)
 
   # Xbox DirectStorage (DStorageGetFactory under dstorage_xs.dll, xcrdapi.dll and dstorage.dll) over synthetic files:
   # GAME: paths through the file shims, queues, status arrays, fences and errors. No GPU, no game data.
@@ -635,6 +656,17 @@ if(WIN32 AND LEONIDA_BUILD_WINDOWS_RUNTIME)
   target_compile_options(console_registry_test PRIVATE /W4 /permissive- /utf-8)
   target_link_options(console_registry_test PRIVATE /OPT:NOREF)
 
+  # PSM app-notification and WER file registration shims, driven through rt::shims::find.
+  add_executable(appnotify_test
+    test/appnotify_test.cpp
+    shims/appnotify.cpp
+    shims/registry.cpp
+  )
+  target_include_directories(appnotify_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims)
+  target_compile_definitions(appnotify_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+  target_compile_options(appnotify_test PRIVATE /W4 /permissive- /utf-8)
+  target_link_options(appnotify_test PRIVATE /OPT:NOREF)
+
   # Synthetic tests for the atomic API reference lifecycle.
   add_executable(api_ref_state_test test/api_ref_state_test.cpp)
   target_include_directories(api_ref_state_test PRIVATE
@@ -827,6 +859,13 @@ include(CTest)
 # LEONIDA_TRANSLATOR_DEPS: what the rules that run test/shaders/build.py depend on besides their .asm files.
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/translator_deps.cmake")
 if(BUILD_TESTING)
+  if(TARGET gta6rt_crash_monitor AND NOT CMAKE_CROSSCOMPILING)
+    add_executable(windows_crash_fixture test/windows_crash_fixture.cpp)
+    target_compile_options(windows_crash_fixture PRIVATE /Od /EHa)
+    add_test(NAME windows_crash_monitor COMMAND "${Python3_EXECUTABLE}" -I
+      "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/windows-boot/test_crash_monitor.py"
+      $<TARGET_FILE:gta6rt_crash_monitor> $<TARGET_FILE:windows_crash_fixture>)
+  endif()
   add_executable(gfx10_tiling_test test/gfx10_tiling_test.cpp)
   add_test(NAME gfx10_tiling COMMAND gfx10_tiling_test)
 
@@ -844,8 +883,18 @@ if(BUILD_TESTING)
   target_link_libraries(image_memory_test PRIVATE Threads::Threads)
   add_test(NAME image_memory COMMAND image_memory_test)
 
+  # Synchronized one-time image binding (runtime/src/deferred_image_binding.h): pure stdlib, concurrent threads.
+  add_executable(deferred_image_binding_test test/deferred_image_binding_test.cpp)
+  target_link_libraries(deferred_image_binding_test PRIVATE Threads::Threads)
+  add_test(NAME deferred_image_binding COMMAND deferred_image_binding_test)
+
   add_executable(xbox_present_readback_size_test test/xbox_present_readback_size_test.cpp)
   add_test(NAME xbox_present_readback_size COMMAND xbox_present_readback_size_test)
+  # XboxPresentation's SDR white level: the first HDR10 present wakes its reader at once (src/display_white_cache.h).
+  add_executable(display_white_cache_test test/display_white_cache_test.cpp)
+  find_package(Threads REQUIRED)
+  target_link_libraries(display_white_cache_test PRIVATE Threads::Threads)
+  add_test(NAME display_white_cache COMMAND display_white_cache_test)
 
   # The title's own window, where PresentX shows its frames (shims/title_window.h): user32 only, no device.
   if(WIN32)
@@ -1427,6 +1476,41 @@ if(BUILD_TESTING)
       COMMAND dll_thread_calls_test "$<TARGET_FILE:dll_thread_calls>"
     )
 
+    # library_loader's module names (shims/library_loader.cpp): no ".dll" for an empty name or a path ending in a slash,
+    # and FreeLibrary drops a host module's cached name. The fixture has no relocations and one fixed base, so a second
+    # copy loads where the freed first one was. No game files.
+    add_library(fixed_base_probe SHARED test/fixtures/fixed_base_probe.cpp)
+    target_compile_options(fixed_base_probe PRIVATE /W4 /permissive- /utf-8 /GS-)
+    target_link_options(fixed_base_probe PRIVATE /NODEFAULTLIB /ENTRY:fixed_base_probe_main /FIXED /DYNAMICBASE:NO
+                        /BASE:0x7E0000000)
+    target_link_libraries(fixed_base_probe PRIVATE kernel32)
+    set_target_properties(fixed_base_probe PROPERTIES
+      OUTPUT_NAME fixed_base_probe
+      PREFIX ""
+      RUNTIME_OUTPUT_DIRECTORY "${TINY_FIXTURE_DIR}"
+      ARCHIVE_OUTPUT_DIRECTORY "${TINY_FIXTURE_DIR}"
+    )
+    add_executable(library_loader_names_test
+      test/library_loader_names_test.cpp
+      src/pe_loader.cpp
+      shims/library_loader.cpp
+      shims/registry.cpp
+    )
+    target_include_directories(library_loader_names_test PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/src
+      ${CMAKE_CURRENT_SOURCE_DIR}/shims
+    )
+    target_compile_definitions(library_loader_names_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_options(library_loader_names_test PRIVATE /W4 /permissive- /utf-8 /EHsc)
+    target_link_options(library_loader_names_test PRIVATE /OPT:NOREF)
+    target_link_libraries(library_loader_names_test PRIVATE psapi)
+    add_dependencies(library_loader_names_test fixed_base_probe)
+    add_test(NAME library_loader_names
+      COMMAND library_loader_names_test "$<TARGET_FILE:fixed_base_probe>"
+    )
+    # Wine serves its builtin wsock32 for a wsock32.dll loaded by path; the test needs its own copy. Windows ignores this.
+    set_tests_properties(library_loader_names PROPERTIES ENVIRONMENT "WINEDLLOVERRIDES=wsock32=n,b")
+
     # The host GameInput path (docs/gameinput.md): mapped code that imports GameInputCreate from GameInput.dll, with no
     # GameInput shim linked. Needs the SDK's gameinput.lib and GameInput.h to build the fixture, and a GameInput.dll on
     # the machine to run (the test skips with 77 only when Windows cannot load GameInput.dll). No game files.
@@ -1550,6 +1634,11 @@ if(BUILD_TESTING)
   endif()
   add_executable(command_list_test test/command_list_test.cpp)
   add_test(NAME command_list COMMAND command_list_test)
+  add_executable(gpu_label_memory_test test/gpu_label_memory_test.cpp)
+  if(WIN32 AND MSVC)
+    target_compile_options(gpu_label_memory_test PRIVATE /W4 /permissive- /utf-8)
+  endif()
+  add_test(NAME gpu_label_memory COMMAND gpu_label_memory_test)
   # Which SPIR-V modules declare a storage image or buffer they may write (src/spirv_stores.h), on hand-built words.
   add_executable(spirv_stores_test test/spirv_stores_test.cpp)
   add_test(NAME spirv_stores COMMAND spirv_stores_test)
@@ -1694,6 +1783,15 @@ if(BUILD_TESTING)
   if(WIN32 AND TARGET cpu_emulation_test)
     add_test(NAME cpu_emulation COMMAND cpu_emulation_test)
   endif()
+  if(WIN32 AND TARGET bmi_emulation_test)
+    add_test(NAME bmi_emulation COMMAND bmi_emulation_test)
+  endif()
+  if(WIN32 AND TARGET avx2_emulation_test)
+    add_test(NAME avx2_emulation COMMAND avx2_emulation_test)
+  endif()
+  if(WIN32 AND TARGET isa_jit_patch_test)
+    add_test(NAME isa_jit_patch COMMAND isa_jit_patch_test)
+  endif()
   if(WIN32 AND TARGET xmem_test)
     add_test(NAME xmem COMMAND xmem_test)
     # The pool read test executes its read from a PE at the title's image base.
@@ -1713,6 +1811,7 @@ if(BUILD_TESTING)
   if(WIN32 AND TARGET acphal_test)
     add_test(NAME acphal COMMAND acphal_test)
     add_test(NAME acphal_noncached_only COMMAND acphal_test --noncached-only)
+    add_test(NAME acphal_lazy_noncached COMMAND acphal_test --lazy-noncached)
   endif()
   if(WIN32 AND TARGET xapu_chad_test)
     add_test(NAME xapu_chad COMMAND xapu_chad_test)
@@ -1775,6 +1874,9 @@ if(BUILD_TESTING)
   endif()
   if(WIN32 AND TARGET console_registry_test)
     add_test(NAME console_registry COMMAND console_registry_test)
+  endif()
+  if(WIN32 AND TARGET appnotify_test)
+    add_test(NAME appnotify COMMAND appnotify_test)
   endif()
   if(WIN32 AND TARGET api_ref_state_test)
     add_test(NAME api_ref_state COMMAND api_ref_state_test)
@@ -2788,6 +2890,11 @@ if(TARGET Vulkan::Headers)
     # XboxBvhBuilder.dll served by the layer's builder (RT-5, boot stop 18): the seven exports the executable imports,
     # through the shim registry as the title binds them; the structures are checked like d3d12_xdxr_rt's.
     set(LEONIDA_XBOX_BVH_BUILDER_OUT "${CMAKE_CURRENT_BINARY_DIR}/xbox_bvh_builder_cases")
+    # The postbuild filter and scratch regions of the XboxBvhBuilder shim, on the CPU (xbox_bvh_builder_rules.h).
+    add_executable(xbox_bvh_builder_rules_test test/xbox_bvh_builder_rules_test.cpp)
+    target_compile_definitions(xbox_bvh_builder_rules_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_options(xbox_bvh_builder_rules_test PRIVATE /W4 /permissive- /utf-8)
+    add_test(NAME xbox_bvh_builder_rules COMMAND xbox_bvh_builder_rules_test)
     add_executable(xbox_bvh_builder_test test/xbox_bvh_builder_test.cpp shims/xbox_bvh_builder.cpp shims/registry.cpp)
     target_link_libraries(xbox_bvh_builder_test PRIVATE gta6rt_d3d12_com)
     # LEONIDA_VULKAN_DEVICE: the shim hands its rehydration scratch to the layer's list, as in gta6rt.
@@ -4057,6 +4164,10 @@ if(TARGET Vulkan::Headers)
       # The same fault with a later run of the write-back in the tile it reopened: that run's GPU words go back too.
       add_test(NAME d3d12_title_window_write_back_fault_tile COMMAND d3d12_title_va_test --window-writeback-fault-tile)
       set_tests_properties(d3d12_title_window_write_back_fault_tile PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+      # Disjoint write-back ranges on one guarded page: every one of them reaches the page, not only the first
+      # (RT-TITLE-WRITEBACK-SAME-PAGE-RANGES).
+      add_test(NAME d3d12_title_window_write_back_ranges COMMAND d3d12_title_va_test --window-writeback-ranges)
+      set_tests_properties(d3d12_title_window_write_back_ranges PROPERTIES SKIP_RETURN_CODE 77)
       # The same return copy for a slot-133 buffer's shadow (the write-back of a compute result the title reads again).
       add_test(NAME d3d12_placed_write_back COMMAND d3d12_title_va_test --placed-writeback)
       set_tests_properties(d3d12_placed_write_back PROPERTIES SKIP_RETURN_CODE 77)
