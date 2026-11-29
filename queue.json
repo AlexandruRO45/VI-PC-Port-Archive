@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T10:09:40Z",
+  "generated_at": "2026-11-29T10:13:53Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 399,
-    "needing_tests": 145,
+    "gate_passing_candidates": 400,
+    "needing_tests": 146,
     "ready_to_merge": 58,
-    "llm_cached": 145,
+    "llm_cached": 146,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -1839,6 +1839,37 @@
         "Diff is truncated; the readback and error-count assertions in the new test cannot be fully verified from the visible text.",
         "Test runs only on WARP and silently returns via skip_test when the debug layer, SM 6.6, or GPU-based validation is unavailable, which can hi",
         "Reordering null_window_views after fill_nulls changes descriptor initialization order; hardware paths using the window views are not exercis"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3341,
+      "title": "Direct DXIL: clamp mip level and guard zero dims in image_sample_*_o offsets",
+      "url": "https://github.com/xcl-dev/xcl/pull/3341",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "bb5fddc7a6f08a15e387c5f58441c48a54f34b40",
+      "updated_at": "2026-11-29T10:02:45Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify DXIL validation passes for compute IMAGE_SAMPLE_L_O and pixel IMAGE_SAMPLE_O, then run the real-GPU offset test at lod 5.0 on a 2-mip texture on both wave32 and wave64 paths and confirm the offsets are finite and ",
+      "red_flags": [
+        "Test doc comment says 4x4 texture but the PR summary says 8x8; confirm which dimensions the GPU test actually uses.",
+        "GPU test is guarded by skip_test when no wave32/wave64 GPU is present, so it may not run in CI.",
+        "Diff is truncated; the GPU test body and remaining assertions could not be fully reviewed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

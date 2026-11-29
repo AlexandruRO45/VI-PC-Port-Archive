@@ -1619,6 +1619,20 @@
       "test_tier": 3,
       "testing_hint": "Verify packed SV_ClipDistance/SV_CullDistance clip and cull results on a GPU for both direct DXIL and HLSL paths, checking each element reads its own channel (.x/.y/.w) with no bleed. Confirm the 6-component signature va"
     },
+    "3341:bb5fddc7a6f08a15e387c5f58441c48a54f34b40": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test doc comment says 4x4 texture but the PR summary says 8x8; confirm which dimensions the GPU test actually uses.",
+        "GPU test is guarded by skip_test when no wave32/wave64 GPU is present, so it may not run in CI.",
+        "Diff is truncated; the GPU test body and remaining assertions could not be fully reviewed."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify DXIL validation passes for compute IMAGE_SAMPLE_L_O and pixel IMAGE_SAMPLE_O, then run the real-GPU offset test at lod 5.0 on a 2-mip texture on both wave32 and wave64 paths and confirm the offsets are finite and "
+    },
     "3349:5dc64ea70b240d48ee0da31b1deff64ae1260710": {
       "gpu_targets": [
         "nvidia",
