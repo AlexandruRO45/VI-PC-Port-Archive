@@ -1071,25 +1071,33 @@ fn create() -> windows::core::Result<Host> {
             }
         }
         let mut device: Option<ID3D12Device> = None;
+        // Whether the device is on a software adapter, which may advertise a
+        // feature it does not enforce.
+        let software;
         // Diagnostics: the software adapter, on which a shader's wild access
         // is an access violation in this process (a crash report with the
         // address and instruction) instead of a GPU fault and driver reset.
         if cfg!(feature = "diagnostics") && crate::switch::on("VICTORY_D3D12_WARP") {
             let adapter = warp_adapter()?;
             D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+            software = true;
             tracing::info!("host device on the software adapter (WARP)");
         } else {
             // The card with the most memory of its own (or the one
             // VICTORY_ADAPTER names), not Windows' first adapter, which is
             // often an integrated GPU.
+            let mut on_card = false;
             if let Some((adapter, name, own)) = victory_shader::emit::host::hardware_adapter()
                 && D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device).is_ok()
             {
+                on_card = true;
                 tracing::info!(adapter = %name, own_memory_mb = own >> 20, "host device on the card with the most memory of its own (VICTORY_ADAPTER names another)");
             }
             if device.is_none() {
                 D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?;
             }
+            // No card took the device: what DXGI gave is software.
+            software = !on_card;
             // Whether a GPU hang ends the run or freezes the PC (#1054).
             crate::tdr::log();
         }
@@ -1168,12 +1176,6 @@ fn create() -> windows::core::Result<Host> {
         let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
             .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
             .ok();
-        // A software adapter may advertise a feature it does not enforce.
-        let software = adapter.as_ref().is_some_and(|adapter| {
-            adapter
-                .GetDesc1()
-                .is_ok_and(|desc| desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0)
-        });
         tracing::info!(software, "host D3D12 device ready");
         Ok(Host {
             device,
