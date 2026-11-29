@@ -105,6 +105,22 @@ def opus_samples(packet: bytes | memoryview) -> int:
 OPUS_PRE_SKIP = 312
 
 
+def ogg_last_granule(path: str):
+    """The granule of the last Ogg page in `path`, or None when the file has no complete page header.
+
+    `--skip-existing` keeps an Ogg written by an earlier run, so that file's own EOS granule is the authority for
+    the cue-sheet limit: recomputing the limit from this run's packets would describe a file that was not written."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return None
+    at = data.rfind(b"OggS")
+    if at < 0 or at + 14 > len(data):
+        return None
+    return struct.unpack_from("<q", data, at + 6)[0]
+
+
 def write_ogg_opus(path: str, packets: list, channels: int, serial: int, length: int = 0,
                    pre_skip: int = OPUS_PRE_SKIP) -> int:
     """length: the stream's declared per-channel sample count at 48 kHz; the EOS page's granule position is
@@ -496,8 +512,14 @@ def export_bank(path: str, out_dir: str, pre_skip: int = OPUS_PRE_SKIP, cue_shee
                 # whose streams share an id exports XXXXXXXX.ogg and XXXXXXXX~2.ogg, and only the first would have
                 # been seen under the raw id.
                 target = os.path.join(od, stem + ".ogg")
+                # Kept from an earlier run: its own EOS granule is the only authority for the cue-sheet
+                # limit. Recomputing it from this run's packets would describe a file that was not written.
                 if skip_existing and os.path.exists(target):
                     counts["music"] += 1
+                    if cue_sheet and rate == 48000 and samples > 0:
+                        kept = ogg_last_granule(target)
+                        if kept is not None:
+                            frame_limits[cid] = min(samples, max(0, kept - pre_skip))
                     continue
                 n48 = samples * 48000 // rate if rate else 0
                 granule = write_ogg_opus(target, pk, packet_channels, cid, n48,
