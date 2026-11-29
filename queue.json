@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T17:27:04Z",
+  "generated_at": "2026-11-29T17:28:16Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 373,
-    "needing_tests": 165,
+    "gate_passing_candidates": 374,
+    "needing_tests": 166,
     "ready_to_merge": 10,
-    "llm_cached": 165,
-    "llm_calls_this_run": 2
+    "llm_cached": 166,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2935,6 +2935,38 @@
         "Relies on WARP placement reserving lazy levels; if placement falls back, the test asserts may pass or fail for the wrong reason.",
         "Test adopts a raw device into global real:: state and depends on process-global VRAM state, so isolation depends on the child-process spawn.",
         "map_levels(r, None) return value is ignored; a mapping failure would be silent beyond existing logs."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3268,
+      "title": "Recompiler: fold constant CFG terminators and recompute live DXIL flags",
+      "url": "https://github.com/xcl-dev/xcl/pull/3268",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "04df590403858a99d8c9d5f562ac0f53ea1085b0",
+      "updated_at": "2026-11-29T17:18:55Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that DXIL modules validate after constant CFG folding, that 64-bit group-shared cmpxchg keeps its shader flag, and that folded branches leave one phi entry per edge. Check v_movrel output against the m0 mask.",
+      "red_flags": [
+        "Stacked on unmerged #3266, so the diff includes another commit's v_movrel change; the reviewed scope is incomplete until that merges",
+        "Overlaps #1818 with a conflicting port; maintainers must choose one before merging",
+        "movrel test skips its disassembly asserts silently when disassemble() fails, so it can pass without checking the output"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

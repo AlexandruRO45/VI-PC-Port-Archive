@@ -1270,6 +1270,20 @@
       "test_tier": 3,
       "testing_hint": "On NVIDIA and AMD, run multi-wave compute and mesh programs with s_barrier, including waves that exit early via s_endpgm or loop budget, and confirm no hang. Check that the LDS exchange test after s_denorm_mode 0 / s_rou"
     },
+    "3268:04df590403858a99d8c9d5f562ac0f53ea1085b0": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Stacked on unmerged #3266, so the diff includes another commit's v_movrel change; the reviewed scope is incomplete until that merges",
+        "Overlaps #1818 with a conflicting port; maintainers must choose one before merging",
+        "movrel test skips its disassembly asserts silently when disassemble() fails, so it can pass without checking the output"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that DXIL modules validate after constant CFG folding, that 64-bit group-shared cmpxchg keeps its shader flag, and that folded branches leave one phi entry per edge. Check v_movrel output against the m0 mask."
+    },
     "3276:b161ba8b1968519a0a218d977397cbe61cc599d4": {
       "gpu_targets": [
         "nvidia",
