@@ -294,19 +294,6 @@
       "test_tier": 1,
       "testing_hint": "Run two test binaries concurrently and confirm each uses a distinct xcl_unit_data_<pid>_<nonce> folder under %TEMP%. Confirm a backdated folder with a dead PID is removed and one with a live PID is kept."
     },
-    "1920:a1e0ee891c99b353c1d9ffabcdc8d6fa196e711f": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Only the D16 SINT path is changed; non-D16 SINT image_store behavior is not covered by the new test",
-        "Test hardcodes T# word layout and format 70 via raw SGPR packing, which is brittle to encoding changes"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Run gpu_direct_image_store_d16_sint_sign_extends on a GPU host with DXC and wave64 support, and confirm -1, -100, 42, -32768 are stored unchanged in a 16_16_16_16_SINT texture. Also confirm a D16 image_store on a UNORM o"
-    },
     "1928:971322597fd998d65e945a01b6881e5a099e4dc4": {
       "gpu_targets": [
         "amd"
@@ -562,20 +549,6 @@
       "test_tier": 3,
       "testing_hint": "Verify bit-exact GPU output parity for split native wave32 compute dispatches across [8,4,1], [4,4,2], [8,8,1], and [128,1,1], including slabbed dispatch_split_by, and confirm dxil.dll validation passes for each split pi"
     },
-    "2418:b80aa57ca11950951114ce12ba05f2e9b8b37518": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Single-plane sub-rect frames now route through the compositor, changing the presentation path for all dynamic-resolution frames",
-        "Test asserts Windows D3D12 and vkd3d-proton behavior for blend on R8G8B8A8_UINT without verification; commit text is truncated",
-        "Tests use a shared static lock and unsafe raw vtable refcount transmutes that depend on a singleton WARP device"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify single-plane PresentX frames with a sub-rect uv_rect scale to fill the target, full-rect 1-plane frames still take the CopyResource path, and invalid-plane inputs fall back to plane-0 copy without leaking root_sig"
-    },
     "2437:1de6652ef26f357f7831e3dd6525a0cbe04c6f57": {
       "gpu_targets": [
         "nvidia",
@@ -617,20 +590,6 @@
       ],
       "test_tier": 2,
       "testing_hint": "Verify that both serializers strip console-only flag bits (e.g. 0x3000000) while preserving PC flags, leave the caller's descriptor unchanged, and handle NULL and non-NULL error pointers. Confirm the truncated test modul"
-    },
-    "2451:2e6e6ab8d6d8e453947020d777ca335630d85940": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "UAV count uses all ResClass::Uav bindings, which may include heap-indexed UAVs despite the comment saying they are excluded",
-        "Metadata flag assertions are silently skipped when the DXC location is unavailable, so flag bits may go untested in CI",
-        "DXIL op numbers (83..=86, 60, 61, 64, 81, 92) and flag bit positions are not verified against dxil.dll or DXC in the diff"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify that graphics shaders emit the expected SFI0 and shader flag bits (64UAVs, ShadingRate, InnerCoverage, mesh derivatives) only when the feature is live, and that dxil validation still passes. Check a >8-UAV VS/PS/M"
     },
     "2471:d70462c72f191b491a093bec0514698fec6bf8af": {
       "gpu_targets": [],
@@ -1058,20 +1017,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the vfs unit tests, including the new maximum_allowed_open_uses_an_overlay_copy test and the existing redirected-write tests. Confirm a MAXIMUM_ALLOWED open resolves to the overlay path and the original file bytes ar"
-    },
-    "2698:88f29d183684c61f09b432e2c2650e2285b7cc8f": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Watchdog exit now bypasses the NtTerminateProcess hook, so the stack and log line that used to be emitted at that point are lost.",
-        "New unit test spawns a child process, depends on HeapLock behavior, and uses a 20 s timeout, so it may be flaky or Windows-only.",
-        "Watchdog identity and the root cause are inferred from logs in the description, which is cut off mid-sentence."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run a short XCL_RUN_SECONDS title run and confirm the process exits at the 15 s watchdog when a thread holds the process heap, and that normal end-of-run exit is unchanged. Run the new eh unit test on Windows."
     },
     "2702:d4baa281541c058cda6cd4553d5c0f9f26249918": {
       "gpu_targets": [],

@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T06:14:09Z",
+  "generated_at": "2026-11-29T06:17:54Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 404,
-    "needing_tests": 156,
-    "ready_to_merge": 42,
-    "llm_cached": 156,
+    "needing_tests": 152,
+    "ready_to_merge": 46,
+    "llm_cached": 152,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1093,40 +1093,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2698,
-      "title": "xcl run: the end of a run ends the process past XCL's own exit hook",
-      "url": "https://github.com/xcl-dev/xcl/pull/2698",
-      "author": "Royalflamejlh",
-      "base": "main",
-      "head_sha": "88f29d183684c61f09b432e2c2650e2285b7cc8f",
-      "updated_at": "2026-11-28T23:48:23Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run a short XCL_RUN_SECONDS title run and confirm the process exits at the 15 s watchdog when a thread holds the process heap, and that normal end-of-run exit is unchanged. Run the new eh unit test on Windows.",
-      "red_flags": [
-        "Watchdog exit now bypasses the NtTerminateProcess hook, so the stack and log line that used to be emitted at that point are lost.",
-        "New unit test spawns a child process, depends on HeapLock behavior, and uses a 20 s timeout, so it may be flaky or Windows-only.",
-        "Watchdog identity and the root cause are inferred from logs in the description, which is cut off mid-sentence."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2694,
       "title": "VFS: route MAXIMUM_ALLOWED opens through the overlay",
       "url": "https://github.com/xcl-dev/xcl/pull/2694",
@@ -1221,40 +1187,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2451,
-      "title": "dxil: emit InnerCoverage, ShadingRate, MeshDerivatives, and 64UAVs flags in graphics shaders",
-      "url": "https://github.com/xcl-dev/xcl/pull/2451",
-      "author": "Decodere",
-      "base": "main",
-      "head_sha": "2e6e6ab8d6d8e453947020d777ca335630d85940",
-      "updated_at": "2026-11-29T00:11:47Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that graphics shaders emit the expected SFI0 and shader flag bits (64UAVs, ShadingRate, InnerCoverage, mesh derivatives) only when the feature is live, and that dxil validation still passes. Check a >8-UAV VS/PS/M",
-      "red_flags": [
-        "UAV count uses all ResClass::Uav bindings, which may include heap-indexed UAVs despite the comment saying they are excluded",
-        "Metadata flag assertions are silently skipped when the DXC location is unavailable, so flag bits may go untested in CI",
-        "DXIL op numbers (83..=86, 60, 61, 64, 81, 92) and flag bit positions are not verified against dxil.dll or DXC in the diff"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2447,
       "title": "D3D12.X: strip console-only root-signature flags in D3D12SerializeRootSignature",
       "url": "https://github.com/xcl-dev/xcl/pull/2447",
@@ -1284,39 +1216,6 @@
         "Diff is truncated mid-test (ends at 'uns'), so the new test module may not compile as submitted",
         "Test depends on the host d3d12.dll deserializer and loosely accepts error-blob text, so results may vary across Windows/Agility runtimes",
         "Caller's *err is now zeroed before forwarding, a behavior change for the 1.0 serializer that previously passed err through unmodified"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2418,
-      "title": "D3D12.X: harden PresentX compositor and single-plane sub-rect scaling",
-      "url": "https://github.com/xcl-dev/xcl/pull/2418",
-      "author": "Decodere",
-      "base": "main",
-      "head_sha": "b80aa57ca11950951114ce12ba05f2e9b8b37518",
-      "updated_at": "2026-11-28T21:37:03Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify single-plane PresentX frames with a sub-rect uv_rect scale to fill the target, full-rect 1-plane frames still take the CopyResource path, and invalid-plane inputs fall back to plane-0 copy without leaking root_sig",
-      "red_flags": [
-        "Single-plane sub-rect frames now route through the compositor, changing the presentation path for all dynamic-resolution frames",
-        "Test asserts Windows D3D12 and vkd3d-proton behavior for blend on R8G8B8A8_UINT without verification; commit text is truncated",
-        "Tests use a shared static lock and unsafe raw vtable refcount transmutes that depend on a singleton WARP device"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1573,39 +1472,6 @@
       "red_flags": [
         "New tests return early when gpu_ready() is false, so they can pass without exercising any GPU path.",
         "Rule is validated only on gfx1036 and gfx1201 via external measurements; no in-repo oracle data is cited for other integer VOP3 ops left unc"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1920,
-      "title": "Direct DXIL: sign-extend D16 image_store halves for SINT textures",
-      "url": "https://github.com/xcl-dev/xcl/pull/1920",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "a1e0ee891c99b353c1d9ffabcdc8d6fa196e711f",
-      "updated_at": "2026-11-28T21:37:08Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run gpu_direct_image_store_d16_sint_sign_extends on a GPU host with DXC and wave64 support, and confirm -1, -100, 42, -32768 are stored unchanged in a 16_16_16_16_SINT texture. Also confirm a D16 image_store on a UNORM o",
-      "red_flags": [
-        "Only the D16 SINT path is changed; non-D16 SINT image_store behavior is not covered by the new test",
-        "Test hardcodes T# word layout and format 70 via raw SGPR packing, which is brittle to encoding changes"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4925,6 +4791,16 @@
       ]
     },
     {
+      "number": 1920,
+      "title": "Direct DXIL: sign-extend D16 image_store halves for SINT textures",
+      "url": "https://github.com/xcl-dev/xcl/pull/1920",
+      "head_sha": "a1e0ee891c99b353c1d9ffabcdc8d6fa196e711f",
+      "checked_by": [
+        "iggyvilla",
+        "throny"
+      ]
+    },
+    {
       "number": 1946,
       "title": "Direct DXIL: lower i64 min/max as compare/select",
       "url": "https://github.com/xcl-dev/xcl/pull/1946",
@@ -5065,12 +4941,32 @@
       ]
     },
     {
+      "number": 2418,
+      "title": "D3D12.X: harden PresentX compositor and single-plane sub-rect scaling",
+      "url": "https://github.com/xcl-dev/xcl/pull/2418",
+      "head_sha": "b80aa57ca11950951114ce12ba05f2e9b8b37518",
+      "checked_by": [
+        "iggyvilla",
+        "throny"
+      ]
+    },
+    {
       "number": 2419,
       "title": "DXIL: filter OOB triangles, gate no-store emits, and clamp LDS in lower_geom",
       "url": "https://github.com/xcl-dev/xcl/pull/2419",
       "head_sha": "98692ec178f711dd8388ff7496cf95ce0691767f",
       "checked_by": [
         "thehollowedone",
+        "throny"
+      ]
+    },
+    {
+      "number": 2451,
+      "title": "dxil: emit InnerCoverage, ShadingRate, MeshDerivatives, and 64UAVs flags in graphics shaders",
+      "url": "https://github.com/xcl-dev/xcl/pull/2451",
+      "head_sha": "2e6e6ab8d6d8e453947020d777ca335630d85940",
+      "checked_by": [
+        "iggyvilla",
         "throny"
       ]
     },
@@ -5162,6 +5058,16 @@
       "checked_by": [
         "Kalmarv",
         "fromthemoonx"
+      ]
+    },
+    {
+      "number": 2698,
+      "title": "xcl run: the end of a run ends the process past XCL's own exit hook",
+      "url": "https://github.com/xcl-dev/xcl/pull/2698",
+      "head_sha": "88f29d183684c61f09b432e2c2650e2285b7cc8f",
+      "checked_by": [
+        "iggyvilla",
+        "throny"
       ]
     },
     {
