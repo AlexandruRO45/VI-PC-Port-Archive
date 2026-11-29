@@ -1787,6 +1787,302 @@ int check_view_over_render_target(ID3D12Device* device) {
     return 0;
 }
 
+// A non-RT/non-UAV slot-133 placed texture (such as a block-compressed BC7 ped composite) written by GPU
+// CopyTextureRegion or CopyResource must be promoted to gpu_written so subsequent slot-70 views and
+// refresh_title_textures() do not overwrite its GPU-copied pixels with zeroed CPU pages; and evict_and_replace()
+// must remove an evicted gpu_written entry from gpu_placements.
+int check_gpu_copied_title_textures(ID3D12Device* device) {
+    const char* who = "GPU-copied slot-133 textures";
+    if (!rt::d3d12::bindless_set_layout(device)) return 0;
+    const auto make_slot70_srv = [&](void* pages, const D3D12_RESOURCE_DESC& desc, UINT layout_word,
+                                     std::uint64_t* out_image_addr = nullptr) -> bool {
+        D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+        srv.Format = desc.Format;
+        srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        srv.Texture2D.MipLevels = desc.MipLevels;
+        std::array<UINT, 14> resource{};
+        std::array<UINT, 16> words{};
+        std::memcpy(resource.data(), &desc, sizeof(desc));
+        resource[11] = layout_word;  // Xbox XG layout word (+44)
+        std::memcpy(words.data(), &srv, sizeof(srv));
+        leonida::gfx10::ImageWords slot{};
+        if (!rt::d3d12::write_placed_texture_view(device, false, resource.data(), words.data(),
+                                                  reinterpret_cast<UINT64>(pages),
+                                                  {reinterpret_cast<SIZE_T>(slot.data())}))
+            return false;
+        leonida::gfx10::Image decoded{};
+        if (!leonida::gfx10::decode(slot, decoded)) return false;
+        if (out_image_addr) *out_image_addr = decoded.address;
+        return true;
+    };
+    const auto submit_and_wait = [&](GpuReader& gpu) -> int {
+        EXPECT_HR(gpu.list->Close(), S_OK);
+        ID3D12CommandList* lists[]{gpu.list.p};
+        gpu.queue->ExecuteCommandLists(1, lists);
+        EXPECT_HR(gpu.queue->Signal(gpu.fence.p, ++gpu.fence_value), S_OK);
+        EXPECT_HR(gpu.fence->SetEventOnCompletion(gpu.fence_value, gpu.done), S_OK);
+        EXPECT(WaitForSingleObject(gpu.done, 30000) == WAIT_OBJECT_0);
+        return 0;
+    };
+
+    // 1. Placed BC7_UNORM (16x16, 3 mips, non-RT/non-UAV) written via CopyTextureRegion (mip 0) onto zeroed CPU pages.
+    {
+        constexpr UINT width = 16, height = 16, mips = 3;
+        constexpr UINT blocks_x = width / 4, blocks_y = height / 4, block_bytes = 16;
+        constexpr UINT row_bytes = blocks_x * block_bytes;  // 64 bytes
+        constexpr UINT row_pitch = 256;                     // D3D12_TEXTURE_DATA_PITCH_ALIGNMENT
+        constexpr UINT upload_bytes = row_pitch * blocks_y; // 1024 bytes
+        void* pages = VirtualAlloc(nullptr, 2 * 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        EXPECT(pages);
+        std::memset(pages, 0, 2 * 65536);
+
+        D3D12_RESOURCE_DESC bc7{};
+        bc7.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        bc7.Width = width;
+        bc7.Height = height;
+        bc7.DepthOrArraySize = 1;
+        bc7.MipLevels = mips;
+        bc7.Format = DXGI_FORMAT_BC7_UNORM;
+        bc7.SampleDesc.Count = 1;
+        Ref<ID3D12Resource> dst;
+        EXPECT_HR(rt::d3d12::create_buffer_at_host_address(device, pages, bc7, 6, IID_PPV_ARGS(&dst.p)), S_OK);
+
+        D3D12_RESOURCE_DESC buf_desc{};
+        buf_desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        buf_desc.Width = upload_bytes;
+        buf_desc.Height = buf_desc.DepthOrArraySize = buf_desc.MipLevels = 1;
+        buf_desc.SampleDesc.Count = 1;
+        buf_desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        D3D12_HEAP_PROPERTIES upload_heap{D3D12_HEAP_TYPE_UPLOAD};
+        Ref<ID3D12Resource> upload;
+        EXPECT_HR(device->CreateCommittedResource(&upload_heap, D3D12_HEAP_FLAG_NONE, &buf_desc,
+                                                  D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&upload.p)),
+                  S_OK);
+        std::vector<std::uint8_t> expected(upload_bytes, 0);
+        for (UINT r = 0; r < blocks_y; ++r)
+            for (UINT c = 0; c < row_bytes; ++c)
+                expected[r * row_pitch + c] = std::uint8_t(((r * 37 + c * 13) ^ 0xA5u) | 1u);
+        void* mapped = nullptr;
+        EXPECT_HR(upload->Map(0, nullptr, &mapped), S_OK);
+        std::memcpy(mapped, expected.data(), upload_bytes);
+        upload->Unmap(0, nullptr);
+
+        GpuReader gpu;
+        EXPECT(!gpu.init(device, upload_bytes));
+        D3D12_TEXTURE_COPY_LOCATION tex_loc{};
+        tex_loc.pResource = dst.p;
+        tex_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        tex_loc.SubresourceIndex = 0;
+        D3D12_TEXTURE_COPY_LOCATION buf_loc{};
+        buf_loc.pResource = upload.p;
+        buf_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        buf_loc.PlacedFootprint.Offset = 0;
+        buf_loc.PlacedFootprint.Footprint.Format = DXGI_FORMAT_BC7_UNORM;
+        buf_loc.PlacedFootprint.Footprint.Width = width;
+        buf_loc.PlacedFootprint.Footprint.Height = height;
+        buf_loc.PlacedFootprint.Footprint.Depth = 1;
+        buf_loc.PlacedFootprint.Footprint.RowPitch = row_pitch;
+
+        EXPECT_HR(gpu.allocator->Reset(), S_OK);
+        EXPECT_HR(gpu.list->Reset(gpu.allocator.p, nullptr), S_OK);
+        gpu.list->CopyTextureRegion(&tex_loc, 0, 0, 0, &buf_loc, nullptr);
+        EXPECT(!submit_and_wait(gpu));
+
+        // Now create slot-70 SRVs (including a second one with a different layout word that previously reset hashed=false,
+        // and a BC7_UNORM_SRGB cross-view on the typed BC7_UNORM placed image to verify UNORM/sRGB mutability and
+        // VUID-VkImageViewCreateInfo-image-01762 cleanliness), then overwrite CPU pages; a subsequent submission must
+        // NOT overwrite dst's VkImage!
+        EXPECT(make_slot70_srv(pages, bc7, 0));
+        EXPECT(make_slot70_srv(pages, bc7, 1));
+        D3D12_RESOURCE_DESC bc7_srgb = bc7;
+        bc7_srgb.Format = DXGI_FORMAT_BC7_UNORM_SRGB;
+        std::uint64_t addr_bc7_unorm = 0, addr_bc7_srgb = 0;
+        EXPECT(make_slot70_srv(pages, bc7, 0, &addr_bc7_unorm));
+        EXPECT(make_slot70_srv(pages, bc7_srgb, 0, &addr_bc7_srgb));
+        EXPECT(addr_bc7_srgb == addr_bc7_unorm);
+        {
+            D3D12_SHADER_RESOURCE_VIEW_DESC srgb_srv{};
+            srgb_srv.Format = DXGI_FORMAT_BC7_UNORM_SRGB;
+            srgb_srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+            srgb_srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            srgb_srv.Texture2D.MipLevels = mips;
+            std::uint32_t srgb_words[8]{};
+            device->CreateShaderResourceView(dst.p, &srgb_srv, {reinterpret_cast<SIZE_T>(srgb_words)});
+            EXPECT(rt::d3d12::bindless_hash_lookup(device, srgb_words) != 0);
+        }
+        std::memset(pages, 0x11, 65536);
+
+        D3D12_TEXTURE_COPY_LOCATION rb_loc = buf_loc;
+        rb_loc.pResource = gpu.readback.p;
+        EXPECT_HR(gpu.allocator->Reset(), S_OK);
+        EXPECT_HR(gpu.list->Reset(gpu.allocator.p, nullptr), S_OK);
+        gpu.list->CopyTextureRegion(&rb_loc, 0, 0, 0, &tex_loc, nullptr);
+        EXPECT(!submit_and_wait(gpu));
+
+        mapped = nullptr;
+        EXPECT_HR(gpu.readback->Map(0, nullptr, &mapped), S_OK);
+        const auto* got = static_cast<const std::uint8_t*>(mapped);
+        for (UINT r = 0; r < blocks_y; ++r)
+            for (UINT c = 0; c < row_bytes; ++c)
+                EXPECT(got[r * row_pitch + c] == expected[r * row_pitch + c]);
+        gpu.readback->Unmap(0, nullptr);
+
+        dst.p->Release();
+        dst.p = nullptr;
+        VirtualFree(pages, 0, MEM_RELEASE);
+    }
+
+    // 2. Placed R8G8B8A8_UNORM (16x16, 1 mip, non-RT/non-UAV) with a slot-70 SRV created BEFORE CopyResource,
+    //    then re-viewed and CPU pages zeroed before readback.
+    {
+        constexpr UINT width = 16, height = 16, row_bytes = width * 4, row_pitch = 256, bytes = row_pitch * height;
+        void* pages = VirtualAlloc(nullptr, 2 * 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        EXPECT(pages);
+        std::memset(pages, 0, 2 * 65536);
+
+        D3D12_RESOURCE_DESC rgba{};
+        rgba.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        rgba.Width = width;
+        rgba.Height = height;
+        rgba.DepthOrArraySize = 1;
+        rgba.MipLevels = 1;
+        rgba.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        rgba.SampleDesc.Count = 1;
+        Ref<ID3D12Resource> dst, src;
+        EXPECT_HR(rt::d3d12::create_buffer_at_host_address(device, pages, rgba, 6, IID_PPV_ARGS(&dst.p)), S_OK);
+        // Slot-70 SRV BEFORE CopyResource arms texture_watch and marks dst stale.
+        EXPECT(make_slot70_srv(pages, rgba, 0));
+
+        D3D12_HEAP_PROPERTIES default_heap{D3D12_HEAP_TYPE_DEFAULT};
+        EXPECT_HR(device->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &rgba,
+                                                  D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&src.p)),
+                  S_OK);
+        D3D12_RESOURCE_DESC buf_desc{};
+        buf_desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        buf_desc.Width = bytes;
+        buf_desc.Height = buf_desc.DepthOrArraySize = buf_desc.MipLevels = 1;
+        buf_desc.SampleDesc.Count = 1;
+        buf_desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        D3D12_HEAP_PROPERTIES upload_heap{D3D12_HEAP_TYPE_UPLOAD};
+        Ref<ID3D12Resource> upload;
+        EXPECT_HR(device->CreateCommittedResource(&upload_heap, D3D12_HEAP_FLAG_NONE, &buf_desc,
+                                                  D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&upload.p)),
+                  S_OK);
+        std::vector<std::uint8_t> expected(bytes, 0);
+        for (UINT r = 0; r < height; ++r)
+            for (UINT c = 0; c < row_bytes; c += 4) {
+                expected[r * row_pitch + c + 0] = 0xDE;
+                expected[r * row_pitch + c + 1] = 0xAD;
+                expected[r * row_pitch + c + 2] = 0xBE;
+                expected[r * row_pitch + c + 3] = 0xEF;
+            }
+        void* mapped = nullptr;
+        EXPECT_HR(upload->Map(0, nullptr, &mapped), S_OK);
+        std::memcpy(mapped, expected.data(), bytes);
+        upload->Unmap(0, nullptr);
+
+        GpuReader gpu;
+        EXPECT(!gpu.init(device, bytes));
+        D3D12_TEXTURE_COPY_LOCATION src_tex{};
+        src_tex.pResource = src.p;
+        src_tex.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        D3D12_TEXTURE_COPY_LOCATION buf_loc{};
+        buf_loc.pResource = upload.p;
+        buf_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        buf_loc.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        buf_loc.PlacedFootprint.Footprint.Width = width;
+        buf_loc.PlacedFootprint.Footprint.Height = height;
+        buf_loc.PlacedFootprint.Footprint.Depth = 1;
+        buf_loc.PlacedFootprint.Footprint.RowPitch = row_pitch;
+
+        EXPECT_HR(gpu.allocator->Reset(), S_OK);
+        EXPECT_HR(gpu.list->Reset(gpu.allocator.p, nullptr), S_OK);
+        D3D12_RESOURCE_BARRIER to_src{};
+        to_src.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        to_src.Transition.pResource = src.p;
+        to_src.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        to_src.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+        to_src.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        gpu.list->CopyTextureRegion(&src_tex, 0, 0, 0, &buf_loc, nullptr);
+        gpu.list->ResourceBarrier(1, &to_src);
+        gpu.list->CopyResource(dst.p, src.p);
+        EXPECT(!submit_and_wait(gpu));
+
+        // Re-create slot-70 SRV with another layout word and write zeros into CPU pages; readback must keep 0xDEADBEEF.
+        EXPECT(make_slot70_srv(pages, rgba, 1));
+        std::memset(pages, 0, 65536);
+
+        D3D12_TEXTURE_COPY_LOCATION dst_tex{};
+        dst_tex.pResource = dst.p;
+        dst_tex.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        D3D12_TEXTURE_COPY_LOCATION rb_loc = buf_loc;
+        rb_loc.pResource = gpu.readback.p;
+        EXPECT_HR(gpu.allocator->Reset(), S_OK);
+        EXPECT_HR(gpu.list->Reset(gpu.allocator.p, nullptr), S_OK);
+        gpu.list->CopyTextureRegion(&rb_loc, 0, 0, 0, &dst_tex, nullptr);
+        EXPECT(!submit_and_wait(gpu));
+
+        mapped = nullptr;
+        EXPECT_HR(gpu.readback->Map(0, nullptr, &mapped), S_OK);
+        const auto* got = static_cast<const std::uint8_t*>(mapped);
+        for (UINT r = 0; r < height; ++r)
+            for (UINT c = 0; c < row_bytes; ++c)
+                EXPECT(got[r * row_pitch + c] == expected[r * row_pitch + c]);
+        gpu.readback->Unmap(0, nullptr);
+
+        dst.p->Release();
+        dst.p = nullptr;
+        VirtualFree(pages, 0, MEM_RELEASE);
+    }
+
+    // 3. evict_and_replace() removes an evicted gpu_written slot-133 entry from gpu_placements so a subsequent
+    //    slot-70 view of the evicted shape no longer resolves to the stale GPU resource.
+    {
+        void* pages = VirtualAlloc(nullptr, 4 * 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        EXPECT(pages);
+        std::memset(pages, 0x33, 4 * 65536);
+        D3D12_RESOURCE_DESC rt_desc{};
+        rt_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        rt_desc.Width = 32;
+        rt_desc.Height = 32;
+        rt_desc.DepthOrArraySize = 1;
+        rt_desc.MipLevels = 1;
+        rt_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        rt_desc.SampleDesc.Count = 1;
+        rt_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        Ref<ID3D12Resource> rt;
+        EXPECT_HR(rt::d3d12::create_buffer_at_host_address(device, pages, rt_desc, 6, IID_PPV_ARGS(&rt.p)), S_OK);
+
+        D3D12_RESOURCE_DESC plain_32 = rt_desc;
+        plain_32.Flags = D3D12_RESOURCE_FLAG_NONE;
+        std::uint64_t addr_rt = 0;
+        EXPECT(make_slot70_srv(pages, plain_32, 0, &addr_rt));
+        EXPECT(addr_rt != 0);
+
+        // Incompatible 16x16 slot-70 view at the same VA triggers evict_and_replace() on the live RT entry.
+        D3D12_RESOURCE_DESC plain_16 = plain_32;
+        plain_16.Width = 16;
+        plain_16.Height = 16;
+        std::uint64_t addr_16 = 0;
+        EXPECT(make_slot70_srv(pages, plain_16, 0, &addr_16));
+        EXPECT(addr_16 == reinterpret_cast<std::uint64_t>(pages));
+
+        // Now asking for the old 32x32 shape again must NOT resolve back to the evicted RT via stale gpu_placements!
+        std::uint64_t addr_32_after = 0;
+        EXPECT(make_slot70_srv(pages, plain_32, 0, &addr_32_after));
+        EXPECT(addr_32_after != addr_rt);
+        EXPECT(addr_32_after == reinterpret_cast<std::uint64_t>(pages));
+
+        rt.p->Release();
+        rt.p = nullptr;
+        VirtualFree(pages, 0, MEM_RELEASE);
+    }
+
+    std::puts("GPU-copied slot-133 textures survive refresh and evict_and_replace clears gpu_placements");
+    return 0;
+}
+
 // A persistent Map can become readable without notifying xmem or calling Map a second time.
 int check_mapped_plane(ID3D12Device* device) {
     const char* who = "persistent slot-133 plane";
@@ -2528,7 +2824,8 @@ void print_cases(const std::vector<Case>& cases, const char* who) {
 int main(int argc, char** argv) {
     const bool prefix_only = argc == 2 && std::strcmp(argv[1], "--host-prefix-only") == 0;
     const bool async_plane = argc == 2 && std::strcmp(argv[1], "--mapped-plane-async") == 0;
-    if (argc != 1 && !prefix_only && !async_plane) return 2;
+    const bool gpu_copied_only = argc == 2 && std::strcmp(argv[1], "--gpu-copied-textures") == 0;
+    if (argc != 1 && !prefix_only && !async_plane && !gpu_copied_only) return 2;
     vktest::Device vk;
     const auto status = vk.initialize();
     if (status == vktest::DeviceStatus::unavailable) return 77;
@@ -2563,6 +2860,15 @@ int main(int argc, char** argv) {
             result += check_mapped_plane_first_use(staged.p);
             return result || vk.validation_errors() ? 1 : 0;
         }
+        if (gpu_copied_only) {
+            int result = vk.host_image_copy ? check_gpu_copied_title_textures(ours.p) : 0;
+            auto no_host_copy = info;
+            no_host_copy.host_image_copy = false;
+            Ref<ID3D12Device> staged;
+            if (FAILED(rt::d3d12::create_vulkan_device(no_host_copy, IID_PPV_ARGS(&staged.p)))) return 1;
+            result += check_gpu_copied_title_textures(staged.p);
+            return result || vk.validation_errors() ? 1 : 0;
+        }
         failures += check(ours.p, "vulkan");
         const std::vector<Case> vulkan_cases = open_cases(ours.p);
         print_cases(vulkan_cases, "vulkan");
@@ -2576,6 +2882,7 @@ int main(int argc, char** argv) {
             failures += check_mapped_plane(ours.p);
             failures += check_texture_over_render_target(ours.p);
             failures += check_view_over_render_target(ours.p);
+            failures += check_gpu_copied_title_textures(ours.p);
             for (const DWORD modifier : {DWORD(0), DWORD(PAGE_WRITECOMBINE)})
                 failures += check_mapped_plane_byte(ours.p, modifier);
             failures += check_mapped_bc_array(ours.p);
@@ -2588,6 +2895,7 @@ int main(int argc, char** argv) {
             if (FAILED(rt::d3d12::create_vulkan_device(no_host_copy, IID_PPV_ARGS(&staged.p)))) return 1;
             failures += check_placed_view_map_changes(staged.p);
             failures += check_shared_bc_placements(staged.p, true);
+            failures += check_gpu_copied_title_textures(staged.p);
             failures += check_mapped_plane(staged.p);
             failures += check_mapped_bc_array(staged.p);
         }

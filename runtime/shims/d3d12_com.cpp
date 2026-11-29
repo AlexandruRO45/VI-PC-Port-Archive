@@ -223,8 +223,15 @@ public:
     std::shared_ptr<const leonida::CommandList> commands_shared() const { return list_; }
     // The descriptor tables this recording binds (console VAs), for the scan before a submission.
     const std::vector<std::pair<std::uint64_t, std::uint32_t>>& tables() const { return tables_; }
+    struct GpuWrittenTexture {
+        leonida::ResourceId resource = 0;
+        std::uint64_t address = 0;
+        bool partial = false;
+    };
     // Explicit GPU buffer-write destinations recorded in this list (VA, bytes), noted for write-back at execution.
     const std::vector<std::pair<std::uint64_t, std::uint64_t>>& write_ranges() const { return write_ranges_; }
+    // Title-placed textures written by CopyTextureRegion/CopyResource/ResolveSubresource in this list.
+    const std::vector<GpuWrittenTexture>& gpu_written_textures() const { return gpu_written_textures_; }
     // Resources transitioned into shader-resource states in this list, for prepare_sample_table at execution.
     const std::vector<leonida::ResourceId>& sampled_barrier_resources() const { return sampled_barrier_resources_; }
     bool has_timestamp_queries() const { return has_timestamp_queries_; }
@@ -281,6 +288,7 @@ public:
         calls_.clear();
         tables_.clear();
         write_ranges_.clear();
+        gpu_written_textures_.clear();
         sampled_barrier_resources_.clear();
         has_timestamp_queries_ = false;
         has_execute_indirect_ = false;
@@ -322,6 +330,8 @@ public:
         }
         check(list_->execute_bundle(*bundle->list_, copied));
         write_ranges_.insert(write_ranges_.end(), bundle->write_ranges_.begin(), bundle->write_ranges_.end());
+        for (const GpuWrittenTexture& tex : bundle->gpu_written_textures_)
+            note_gpu_written_texture_entry(tex.resource, tex.address, tex.partial);
         sampled_barrier_resources_.insert(sampled_barrier_resources_.end(), bundle->sampled_barrier_resources_.begin(),
                                           bundle->sampled_barrier_resources_.end());
         has_timestamp_queries_ |= bundle->has_timestamp_queries_;
@@ -803,7 +813,33 @@ public:
                 note_write_resource(dst->pResource, fp.Offset, bytes);
             }
         }
-        if (!list_->copy_texture(copy) && reject()) {
+        const bool ok = list_->copy_texture(copy);
+        if (ok && dst->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX && dst->pResource) {
+            const auto desc = dst->pResource->GetDesc();
+            if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) {
+                bool partial = box != nullptr || x != 0 || y != 0 || z != 0 || dst->SubresourceIndex != 0 ||
+                               desc.MipLevels > 1 || desc.DepthOrArraySize > 1;
+                if (!partial) {
+                    const UINT dst_depth =
+                        desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? desc.DepthOrArraySize : 1u;
+                    if (src->Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT) {
+                        const auto& fp = src->PlacedFootprint.Footprint;
+                        if (fp.Width < desc.Width || fp.Height < desc.Height || fp.Depth < dst_depth) partial = true;
+                    } else if (src->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX && src->pResource) {
+                        const auto src_desc = src->pResource->GetDesc();
+                        const UINT src_mip = src_desc.MipLevels ? (src->SubresourceIndex % src_desc.MipLevels) : 0u;
+                        const UINT64 src_w = std::max<UINT64>(1, src_desc.Width >> src_mip);
+                        const UINT src_h = std::max<UINT>(1, src_desc.Height >> src_mip);
+                        const UINT src_d = src_desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D
+                                               ? std::max<UINT>(1, UINT(src_desc.DepthOrArraySize) >> src_mip)
+                                               : 1u;
+                        if (src_w < desc.Width || src_h < desc.Height || src_d < dst_depth) partial = true;
+                    }
+                }
+                note_gpu_written_texture(dst->pResource, partial);
+            }
+        }
+        if (!ok && reject()) {
             for (const auto* l : {dst, src}) {
                 const char* side = l == dst ? "dst" : "src";
                 if (l->Type != D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT) {
@@ -834,12 +870,17 @@ public:
             if (FAILED(dst->GetHeapProperties(&properties, nullptr)) ||
                 properties.Type != D3D12_HEAP_TYPE_DEFAULT) return check(false);
         }
-        if (dst && dst != src) {
+        bool dst_is_texture = false;
+        if (dst && src && dst != src) {
             const auto desc = dst->GetDesc();
             if (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && desc.Width)
                 note_write_va(dst->GetGPUVirtualAddress(), desc.Width);
+            else if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER)
+                dst_is_texture = true;
         }
-        check(list_->copy_resource({resource_id(dst), resource_id(src)}));
+        const bool ok = list_->copy_resource({resource_id(dst), resource_id(src)});
+        if (ok && dst_is_texture) note_gpu_written_texture(dst, /*partial=*/false);
+        check(ok);
     }
 
     // The format picks the member of a typeless family to resolve as; the textures' own format is used.
@@ -857,7 +898,13 @@ public:
             note_once("ResolveSubresource refused: integer colour formats cannot be resolved");
             return check(false);
         }
-        check(list_->resolve_subresource({resource_id(dst), dst_subresource, resource_id(src), src_subresource}));
+        const bool ok = list_->resolve_subresource({resource_id(dst), dst_subresource, resource_id(src), src_subresource});
+        if (ok && dst) {
+            const auto desc = dst->GetDesc();
+            if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER)
+                note_gpu_written_texture(dst, desc.MipLevels > 1 || desc.DepthOrArraySize > 1);
+        }
+        check(ok);
     }
 
     void STDMETHODCALLTYPE ResolveSubresourceRegion(ID3D12Resource* dst, UINT dst_subresource, UINT x, UINT y,
@@ -878,7 +925,15 @@ public:
                                                            : leonida::d3d12_resolve_mode::average;
         }
         if (rect) region.src_rect = leonida::Rect{rect->left, rect->top, rect->right, rect->bottom};
-        check(list_->resolve_subresource({resource_id(dst), dst_subresource, resource_id(src), src_subresource, region}));
+        const bool ok = list_->resolve_subresource({resource_id(dst), dst_subresource, resource_id(src), src_subresource, region});
+        if (ok && dst) {
+            const auto desc = dst->GetDesc();
+            if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) {
+                const bool partial = rect != nullptr || x != 0 || y != 0 || desc.MipLevels > 1 || desc.DepthOrArraySize > 1;
+                note_gpu_written_texture(dst, partial);
+            }
+        }
+        check(ok);
     }
 
     // A null buffer turns predication off (docs/d3d12_vulkan.md section 4.7). Bundles and copy lists may not set it.
@@ -1711,9 +1766,25 @@ private:
         if (base) write_ranges_.emplace_back(base + offset, std::min(bytes, desc.Width - offset));
     }
 
+    void note_gpu_written_texture_entry(leonida::ResourceId id, std::uint64_t address, bool partial) {
+        if (!id || !address) return;
+        for (const GpuWrittenTexture& entry : gpu_written_textures_)
+            if (entry.resource == id && entry.address == address) return;
+        gpu_written_textures_.push_back({id, address, partial});
+    }
+    void note_gpu_written_texture(ID3D12Resource* dst, bool partial) {
+        if (!dst) return;
+        const ID3D12Resource* backing = rt::d3d12_xs::texture_backing(dst);
+        if (!backing) return;
+        const std::uint64_t address = const_cast<ID3D12Resource*>(backing)->GetGPUVirtualAddress();
+        if (!address) return;  // not a title-placed texture
+        note_gpu_written_texture_entry(reinterpret_cast<leonida::ResourceId>(backing), address, partial);
+    }
+
     // SetGraphicsRootDescriptorTable / SetComputeRootDescriptorTable: VA, CBV/SRV/UAV slots the signature declares
     std::vector<std::pair<std::uint64_t, std::uint32_t>> tables_;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> write_ranges_;
+    std::vector<GpuWrittenTexture> gpu_written_textures_;
     std::vector<leonida::ResourceId> sampled_barrier_resources_;
     bool has_timestamp_queries_ = false;
     bool has_execute_indirect_ = false;
@@ -2776,9 +2847,20 @@ public:
             d3d12_trace::record(method, "failed");
             return;
         }
-        for (const GraphicsCommandList* list : graphics_scratch_)
+        bool all_closed = true;
+        for (const GraphicsCommandList* list : graphics_scratch_) {
+            if (!list->commands().closed()) all_closed = false;
             for (const auto& [va, bytes] : list->write_ranges())
                 leonida::title_va_aliases().note_reached(va, bytes);
+        }
+        // Promote title-placed textures copied/resolved by this batch synchronously before queue_.execute() so both
+        // async worker before_execute_() and subsequent main-thread slot-70 views immediately see gpu_written == true.
+        if (all_closed) {
+            for (const GraphicsCommandList* list : graphics_scratch_)
+                for (const auto& tex : list->gpu_written_textures())
+                    rt::d3d12::mark_title_texture_gpu_written(attached_device(), tex.resource, tex.address,
+                                                              tex.partial);
+        }
         last_result_ = queue_.execute(recorded_scratch_, [this] { return pin_lists(graphics_scratch_); });
         d3d12_trace::record(method, last_result_ == leonida::ReplayResult::success ? "ok" : "failed");
         if (last_result_ != leonida::ReplayResult::success)

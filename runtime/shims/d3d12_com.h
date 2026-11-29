@@ -709,6 +709,13 @@ bool write_placed_texture_view(ID3D12Device* device, bool unordered, const std::
                                const std::uint32_t* view_words, std::uint64_t address,
                                D3D12_CPU_DESCRIPTOR_HANDLE destination);
 
+// Promotes a title-placed texture (Xbox device slot 133) written by CopyTextureRegion, CopyResource, or
+// ResolveSubresource[Region] to GPU-written so subsequent slot-70 views and refresh_title_textures() do not
+// overwrite its GPU-written pixels from CPU pages. When `partial` is true and the texture is already eligible
+// for CPU fills, pending CPU bytes are synced once before promotion so unmodified mips/texels stay intact.
+void mark_title_texture_gpu_written(IUnknown* device, leonida::ResourceId resource, std::uint64_t address,
+                                    bool partial);
+
 // The VA shaders read a descriptor table at: for one inside a console descriptor heap (Xbox slot 14) whose arena copy
 // lies elsewhere, the matching VA in that copy; any other VA unchanged.
 D3D12_GPU_VIRTUAL_ADDRESS console_descriptor_table_va(D3D12_GPU_VIRTUAL_ADDRESS va);

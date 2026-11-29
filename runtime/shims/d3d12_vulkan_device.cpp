@@ -14959,21 +14959,45 @@ public:
         return S_OK;
     }
 
+    static VkFormat unorm_srgb_twin(VkFormat format) {
+        switch (format) {
+        case VK_FORMAT_R8G8B8A8_UNORM:       return VK_FORMAT_R8G8B8A8_SRGB;
+        case VK_FORMAT_R8G8B8A8_SRGB:        return VK_FORMAT_R8G8B8A8_UNORM;
+        case VK_FORMAT_B8G8R8A8_UNORM:       return VK_FORMAT_B8G8R8A8_SRGB;
+        case VK_FORMAT_B8G8R8A8_SRGB:        return VK_FORMAT_B8G8R8A8_UNORM;
+        case VK_FORMAT_BC1_RGBA_UNORM_BLOCK: return VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
+        case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:  return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+        case VK_FORMAT_BC1_RGB_UNORM_BLOCK:  return VK_FORMAT_BC1_RGB_SRGB_BLOCK;
+        case VK_FORMAT_BC1_RGB_SRGB_BLOCK:   return VK_FORMAT_BC1_RGB_UNORM_BLOCK;
+        case VK_FORMAT_BC2_UNORM_BLOCK:      return VK_FORMAT_BC2_SRGB_BLOCK;
+        case VK_FORMAT_BC2_SRGB_BLOCK:       return VK_FORMAT_BC2_UNORM_BLOCK;
+        case VK_FORMAT_BC3_UNORM_BLOCK:      return VK_FORMAT_BC3_SRGB_BLOCK;
+        case VK_FORMAT_BC3_SRGB_BLOCK:       return VK_FORMAT_BC3_UNORM_BLOCK;
+        case VK_FORMAT_BC7_UNORM_BLOCK:      return VK_FORMAT_BC7_SRGB_BLOCK;
+        case VK_FORMAT_BC7_SRGB_BLOCK:       return VK_FORMAT_BC7_UNORM_BLOCK;
+        default:                             return VK_FORMAT_UNDEFINED;
+        }
+    }
+
     HRESULT create_texture(const Format& format, const std::vector<VkFormat>& asked_castable = {},
                            TitleImageOrigin origin = TitleImageOrigin::ordinary, bool allow_staged_title = true) {
         auto& vk = device_.context->vk;
-        // The console lets a typed RGBA8 or BGRA8 render target take a view in its UNORM/sRGB twin without a castable
-        // list: the title renders its movie frames through an R8G8B8A8_UNORM view of an R8G8B8A8_UNORM_SRGB target,
-        // and every such draw lost its target (9 of 9 sampled). Such a texture is created as if its list named the
-        // twin, so the view is legal in Vulkan (console_format_stand_ins).
+        // The console lets a typed RGBA8/BGRA8 render target or a title-placed texture (slot 133, including BC1/2/3/7
+        // and RGBA8/BGRA8) take a view in its UNORM/sRGB twin without a castable list: the title renders its movie
+        // frames through an R8G8B8A8_UNORM view of an R8G8B8A8_UNORM_SRGB target and views placed BC7_UNORM/SRGB
+        // composites across their UNORM/sRGB twin. Creating the VkImage with its twin in VkImageFormatListCreateInfo
+        // makes those views legal under Vulkan (VUID-VkImageViewCreateInfo-image-01762, console_format_stand_ins).
         std::vector<VkFormat> castable = asked_castable;
         if (castable.empty() && !format.uint_backed && !format.typeless && console_format_stand_ins() &&
-            (desc_.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)) {
-            const VkFormat twin = format.format == VK_FORMAT_R8G8B8A8_UNORM   ? VK_FORMAT_R8G8B8A8_SRGB
-                                  : format.format == VK_FORMAT_R8G8B8A8_SRGB  ? VK_FORMAT_R8G8B8A8_UNORM
-                                  : format.format == VK_FORMAT_B8G8R8A8_UNORM ? VK_FORMAT_B8G8R8A8_SRGB
-                                  : format.format == VK_FORMAT_B8G8R8A8_SRGB  ? VK_FORMAT_B8G8R8A8_UNORM
-                                                                              : VK_FORMAT_UNDEFINED;
+            ((desc_.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) || origin == TitleImageOrigin::placed)) {
+            const VkFormat twin =
+                origin == TitleImageOrigin::placed
+                    ? unorm_srgb_twin(format.format)
+                    : (format.format == VK_FORMAT_R8G8B8A8_UNORM   ? VK_FORMAT_R8G8B8A8_SRGB
+                       : format.format == VK_FORMAT_R8G8B8A8_SRGB  ? VK_FORMAT_R8G8B8A8_UNORM
+                       : format.format == VK_FORMAT_B8G8R8A8_UNORM ? VK_FORMAT_B8G8R8A8_SRGB
+                       : format.format == VK_FORMAT_B8G8R8A8_SRGB  ? VK_FORMAT_B8G8R8A8_UNORM
+                                                                   : VK_FORMAT_UNDEFINED);
             if (twin != VK_FORMAT_UNDEFINED && desc_.Format != DXGI_FORMAT_B8G8R8X8_UNORM &&
                 desc_.Format != DXGI_FORMAT_B8G8R8X8_UNORM_SRGB)
                 castable = {format.format, twin};
@@ -16146,7 +16170,12 @@ VkImage DeviceState::zero_sampled_image(const D3D12_RESOURCE_DESC& d, const Form
     if (used >= limit || bytes > limit - used) return VK_NULL_HANDLE;
     const D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_CUSTOM, D3D12_CPU_PAGE_PROPERTY_WRITE_BACK, D3D12_MEMORY_POOL_L0, 1, 1};
     auto* zero = new Resource(*this, d, heap, D3D12_HEAP_FLAG_NONE);
-    if (FAILED(zero->create_texture(format)) || (copy_memory_to_image && !zero->host_initialized_image()) ||
+    std::vector<VkFormat> zero_castable;
+    if (!format.uint_backed && !format.typeless && console_format_stand_ins()) {
+        const VkFormat twin = Resource::unorm_srgb_twin(format.format);
+        if (twin != VK_FORMAT_UNDEFINED) zero_castable = {format.format, twin};
+    }
+    if (FAILED(zero->create_texture(format, zero_castable)) || (copy_memory_to_image && !zero->host_initialized_image()) ||
         zero->image_backing_bytes() > limit - used) {
         zero->Release();
         zero_images.emplace(key, nullptr);
@@ -23040,6 +23069,63 @@ public:
         }
     }
 
+    // Promotes a slot-133 title-placed texture written by GPU CopyTextureRegion, CopyResource, or
+    // ResolveSubresource[Region] to GPU-written (block-compressed textures such as ped BC7/BC3 composites cannot carry
+    // ALLOW_RENDER_TARGET/ALLOW_UNORDERED_ACCESS at creation). Untracks it from texture_watch, registers it in
+    // gpu_owned and gpu_placements (so both address and other_view(address) resolve to it), and forgets any cached
+    // views of a non-GPU-written alias at other_view(address). For partial copies/resolves onto a texture already
+    // eligible for CPU fills, syncs pending CPU bytes once before the GPU copy runs so unmodified mips/texels stay
+    // intact.
+    void mark_title_texture_gpu_written(leonida::ResourceId id, std::uint64_t address, bool partial) {
+        if (!id || !address) return;
+        std::lock_guard lock(state_.title_texture_mutex);
+        const InTitleTextures inside;
+        auto it = state_.title_textures.find(address);
+        if (it == state_.title_textures.end() || !it->second->resource || it->second->resource->id() != id) {
+            const std::uint64_t other = leonida::title_gpu_views::other_view(address);
+            if (!other) return;
+            it = state_.title_textures.find(other);
+            if (it == state_.title_textures.end() || !it->second->resource || it->second->resource->id() != id)
+                return;
+        }
+        TitleTexture& entry = *it->second;
+        if (entry.gpu_written || entry.owned) return;
+        Resource* r = entry.resource;
+        if (partial && entry.layout_known &&
+            (entry.mapped || entry.fills > 0 || entry.stale || state_.texture_watch.tracked(entry.address))) {
+            fill_title_texture(entry);
+            if (!entry.resource || entry.resource != r) return;
+        }
+        entry.gpu_written = true;
+        entry.stale = false;
+        state_.texture_watch.untrack(entry.address);
+        const D3D12_RESOURCE_DESC& desc = r->desc();
+        rt::xg_xs::ResourceDesc d{};
+        d.dimension = std::uint32_t(desc.Dimension);
+        d.width = desc.Width;
+        d.height = desc.Height;
+        d.depth_or_array = desc.DepthOrArraySize;
+        d.mips = desc.MipLevels;
+        d.format = std::uint32_t(desc.Format);
+        d.samples = 1;
+        rt::xg_xs::Texture layout{};
+        const char* why = nullptr;
+        const std::uint64_t gpu_span =
+            std::max<std::uint64_t>(title_layout(d, layout, why) ? layout.layout.size : 0, r->image_backing_bytes());
+        if (gpu_span) state_.add_gpu_owned(r, entry.address, entry.cpu, gpu_span);
+        if (!(entry.address & 0xff)) {
+            std::lock_guard descriptors(state_.descriptor_mutex);
+            state_.gpu_placements.add(entry.address, r);
+            if (const std::uint64_t other = leonida::title_gpu_views::other_view(entry.address)) {
+                const auto other_it = state_.title_textures.find(other);
+                if (other_it != state_.title_textures.end() && other_it->second->resource &&
+                    other_it->second->resource != r && !other_it->second->gpu_written)
+                    state_.forget_image_views_locked(other_it->second->resource->image_address());
+            }
+            state_.note_texture_change(leonida::SlotChange::texture_added, entry.address);
+        }
+    }
+
     // Before every submission (VulkanContext::set_before_execute), on the submitting thread: the textures something
     // says may have changed since their last fill are read and, when their bytes differ from that fill's, uploaded
     // (fill_title_texture). What says so (TitleTextureWatch, title_texture_watch.h): a write to their pages (a fault
@@ -24153,8 +24239,9 @@ private:
         }
     }
 
-    // The fill worker's fill of a staged texture: copy, hash and upload without the registry lock, then the result
-    // under it, if the registry still names `r` at `address` and nobody filled it meanwhile.
+    // The fill worker's fill of a staged texture: copy, hash, reserve and detile without the registry lock, then
+    // re-check liveness and !gpu_written under title_texture_mutex before committing the GPU transfer so a concurrent
+    // CopyTextureRegion/CopyResource promotion can never be overwritten by a late async CPU upload.
     bool fill_unlocked(std::uint64_t address, Resource& r, const rt::xg_xs::Texture& layout, std::uint64_t cpu,
                        std::uint64_t fills, unsigned from, TitleFiller& f) {
         const std::uint64_t span = rt::xg_xs::mip_chain_bytes(layout, from);
@@ -24165,24 +24252,53 @@ private:
         bool ok = false, nonzero = false, mirror_hash_valid = false;
         leonida::TilePieces pieces;
         std::uint64_t staged_ns = 0;
+        rt::d3d12::TitleImageUpload::Slot* slot = nullptr;
         if (copied) {
             compute_pieces_and_mirror_hash(static_cast<std::uintptr_t>(cpu), span, f.tiled.data(), pieces, mirror_hash,
                                            mirror_hash_valid);
             hash = pieces.combined();
             const auto start = std::chrono::steady_clock::now();
-            ok = r.upload_staged_title(layout, f.tiled.data(), f.columns, false, nonzero, from);
+            {
+                std::lock_guard upload_lock(state_.title_upload_mutex);
+                slot = state_.title_upload.reserve(state_, r.title_binding(), layout, from);
+            }
+            if (slot)
+                rt::d3d12::TitleImageUpload::fill(*slot, r.title_binding(), layout, f.tiled.data(), f.columns, false,
+                                                  nonzero);
             staged_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start)
                             .count();
         }
+        const auto drop_slot = [&] {
+            if (!slot) return;
+            std::lock_guard upload_lock(state_.title_upload_mutex);
+            rt::d3d12::TitleImageUpload::unreserve(*slot);
+            slot = nullptr;
+        };
         std::lock_guard lock(state_.title_texture_mutex);
         const InTitleTextures inside;
         const auto it = state_.title_textures.find(address);
-        if (it == state_.title_textures.end() || it->second->resource != &r) return false;  // retired meanwhile
+        if (it == state_.title_textures.end() || it->second->resource != &r || it->second->gpu_written) {
+            drop_slot();
+            return false;  // retired or promoted to GPU-written meanwhile
+        }
         TitleTexture& t = *it->second;
         if (!copied) {
             t.memory.defer();
             t.stale = true;
             return false;
+        }
+        if (t.fills != fills) {
+            drop_slot();
+            return true;  // another fill recorded itself in between: its hash is as good
+        }
+        if (slot) {
+            const auto commit_start = std::chrono::steady_clock::now();
+            std::lock_guard upload_lock(state_.title_upload_mutex);
+            ok = state_.title_upload.commit(state_, r.id(), r.title_binding(), layout, *slot, from);
+            slot = nullptr;
+            staged_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                             std::chrono::steady_clock::now() - commit_start)
+                             .count();
         }
         title_stats_.staged_ns += staged_ns;
         if (!ok) {
@@ -24192,7 +24308,6 @@ private:
             return false;
         }
         ++title_stats_.staged_fills;
-        if (t.fills != fills) return true;  // another fill recorded itself in between: its hash is as good
         note_filled_from(t, from);
         t.gpu_uploaded = false;
         t.mirror_hash = mirror_hash;
@@ -24301,8 +24416,28 @@ private:
     Resource* matching_gpu_placement(const rt::xg_xs::ResourceDesc& d, std::uint64_t address,
                                      D3D12_RESOURCE_FLAGS required = D3D12_RESOURCE_FLAG_NONE) {
         std::lock_guard descriptors(state_.descriptor_mutex);
+        const bool exact_only = (required & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0;
+        const Format asked_fmt = texture_storage_format(DXGI_FORMAT(d.format), false);
         return state_.gpu_placements.find(address, leonida::title_gpu_views::other_view(address), [&](const Resource& r) {
-            return (r.desc().Flags & required) == required && TitleGpuPlacements<Resource>::matches(d, r);
+            if ((r.desc().Flags & required) != required) return false;
+            if (TitleGpuPlacements<Resource>::matches(d, r)) return true;
+            if (exact_only) return false;
+            const auto& rd = r.desc();
+            if (UINT(rd.Dimension) != d.dimension || rd.Width != d.width || rd.Height != d.height ||
+                rd.DepthOrArraySize != d.depth_or_array || (d.mips && rd.MipLevels != d.mips) ||
+                rd.SampleDesc.Count != d.samples)
+                return false;
+            if (format_family(rd.Format) != format_family(DXGI_FORMAT(d.format))) return false;
+            // Never cross depth/stencil vs color in the format_family fallback (e.g. D32_FLOAT vs R32_UINT).
+            if (r.aspects() != VK_IMAGE_ASPECT_COLOR_BIT || asked_fmt.format == VK_FORMAT_UNDEFINED ||
+                asked_fmt.aspects != VK_IMAGE_ASPECT_COLOR_BIT || asked_fmt.typeless)
+                return false;
+            // Only match when r's VkImage can legally take a VkImageView in asked_fmt.format
+            // (VUID-VkImageViewCreateInfo-image-01762): same VkFormat, typeless color image (MUTABLE_FORMAT_BIT),
+            // or an explicit view format list naming asked_fmt.format.
+            if (asked_fmt.format == r.format()) return true;
+            if (vulkan_format(rd.Format, false).typeless) return true;
+            return r.has_view_format_list() && r.allows_view_format(asked_fmt.format);
         });
     }
 
@@ -24387,6 +24522,11 @@ private:
                     return false;
                 }
                 if (evicted->gpu_written && evicted->resource) {
+                    {
+                        std::lock_guard descriptors(state_.descriptor_mutex);
+                        state_.gpu_placements.remove(address, evicted->resource);
+                        state_.note_texture_change(leonida::SlotChange::texture_gone, address);
+                    }
                     state_.drop_gpu_owned(evicted->resource);
                     state_.index_texture(*replacement);
                 }
@@ -29566,6 +29706,16 @@ bool write_placed_texture_view(ID3D12Device* device, bool unordered, const std::
     if (!d || !resource_words || !view_words || !destination.ptr) return false;
     if (unordered) return d->write_placed_texture_uav(resource_words, view_words, address, destination);
     return d->write_placed_texture_view(resource_words, view_words, address, destination);
+}
+
+void mark_title_texture_gpu_written(IUnknown* device, leonida::ResourceId resource, std::uint64_t address,
+                                    bool partial) {
+    if (!device || !resource || !address) return;
+    Device* d = Device::from<Device>(device);
+    if (!d) {
+        if (ID3D12Device* real = rt::d3d12_xs::device_proxy_real_device(device)) d = Device::from<Device>(real);
+    }
+    if (d) d->mark_title_texture_gpu_written(resource, address, partial);
 }
 
 D3D12_GPU_VIRTUAL_ADDRESS console_descriptor_table_va(D3D12_GPU_VIRTUAL_ADDRESS va) {

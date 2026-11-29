@@ -3995,9 +3995,13 @@ int check_list_tail_names() {
     const auto same = [](const char* a, const char* b) { return a && b && std::strcmp(a, b) == 0; };
     EXPECT(same(xs::list_tail_slot_name(83, older), "CopyTextureRegionX"));
     EXPECT(same(xs::list_tail_slot_name(85, newer), "CopyTextureRegionX"));
+    EXPECT(same(xs::list_tail_slot_name(84, older), "CopyResourceX"));
+    EXPECT(same(xs::list_tail_slot_name(86, newer), "CopyResourceX"));
     // The same numbers under the other layout are different methods.
     EXPECT(!xs::list_tail_slot_name(83, newer));  // not a measured slot of the newer layout
+    EXPECT(!xs::list_tail_slot_name(84, newer));  // not a measured slot of the newer layout
     EXPECT(xs::list_tail_slot_name(85, older) && !same(xs::list_tail_slot_name(85, older), "CopyTextureRegionX"));
+    EXPECT(!xs::list_tail_slot_name(86, older));  // not a measured slot of the older layout
     // Every measured newer->older pair has one name, and the eight names differ.
     const unsigned pairs[][2] = {{85, 83}, {86, 84}, {87, 85}, {90, 88}, {91, 89}, {92, 90}, {95, 93}, {96, 94}};
     for (const auto& pair : pairs) {
@@ -4972,7 +4976,8 @@ int check_console_command_list() {
     EXPECT(xs::console_to_pc_list_slot(35) == 31);   // SetComputeRootDescriptorTable
     EXPECT(xs::console_to_pc_list_slot(60) == 58);   // EndEvent
     EXPECT(xs::console_to_pc_list_slot(61) == 59);   // ExecuteIndirect
-    EXPECT(xs::console_to_pc_list_slot(85) == 16);   // CopyTextureRegion
+    EXPECT(xs::console_to_pc_list_slot(85) == 16);   // CopyTextureRegionX -> CopyTextureRegion
+    EXPECT(xs::console_to_pc_list_slot(86) == 17);   // CopyResourceX -> CopyResource
     EXPECT(xs::console_to_pc_list_slot(139) == 10);  // Reset, as the retail title calls it
     EXPECT(xs::console_to_pc_list_slot(146) == 80);  // GCL7 Barrier
     EXPECT(xs::console_to_pc_list_slot(148) == xs::kListNotForwarded); // AllocateUploadMemory
@@ -5064,6 +5069,14 @@ int check_console_command_list() {
     raw(list_proxy, 80, 16, 2, 1, 0x8020);
     EXPECT(real_list->calls[14] == 1);
     EXPECT(real_list->args[14][0] == 16 && real_list->args[14][1] == 2 && real_list->args[14][2] == 1);
+
+    // Console slot 86 (CopyResourceX) -> PC slot 17 (CopyResource(dst, src); Flags ignored)
+    raw(list_proxy, 86, 0x1111, 0x2222, 0, 0);
+    EXPECT(real_list->calls[17] == 1);
+    EXPECT(real_list->args[17][0] == 0x1111);
+    EXPECT(real_list->args[17][1] == 0x2222);
+    EXPECT(xs::list_slot_hits(86) == 1);
+    EXPECT(xs::list_slot_first_call_seen(86));
 
     // Console slot 148 (AllocateUploadMemory) -> an upload-arena pointer (the boot stack's arena, which the merge
     // kept; main's stub returned 0)

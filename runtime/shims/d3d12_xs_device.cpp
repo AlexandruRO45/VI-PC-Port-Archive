@@ -3193,7 +3193,8 @@ constexpr unsigned kConsoleBarrier = 146;
 constexpr unsigned kConsoleAllocateUpload = 148;
 
 // console_to_pc_list_slot and kListNotForwarded are in d3d12_xs_device.h (the mock tests check the table).
-static_assert(console_to_pc_list_slot(kConsoleReset) == 10 && console_to_pc_list_slot(kConsoleBarrier) == 80,
+static_assert(console_to_pc_list_slot(kConsoleReset) == 10 && console_to_pc_list_slot(kConsoleBarrier) == 80 &&
+                  console_to_pc_list_slot(85) == 16 && console_to_pc_list_slot(86) == 17,
               "the console list table names Reset and Barrier");
 
 struct ListProxy {
@@ -3254,15 +3255,15 @@ struct ListStats {
 };
 
 // The list tail (D3D-445). From CopyTextureRegionX on, the newer console layout sits two slots later than the older
-// one (docs/d3d12_xs_console_abi.md 5.3). The table is keyed by the older-layout slot. Only CopyTextureRegionX has a
-// measured name; the other measured pairs are named by their older slot, so that both layouts print the same text
-// for the same method.
+// one (docs/d3d12_xs_console_abi.md 5.3). The table is keyed by the older-layout slot. CopyTextureRegionX (83/85) and
+// CopyResourceX (84/86) have measured names; the other measured pairs are named by their older slot, so that both
+// layouts print the same text for the same method.
 struct ListTailName {
     unsigned older_slot;
     const char* name;
 };
 constexpr ListTailName kListTailNames[] = {
-    {83, "CopyTextureRegionX"},         {84, "tail method, older slot 84"}, {85, "tail method, older slot 85"},
+    {83, "CopyTextureRegionX"},         {84, "CopyResourceX"},              {85, "tail method, older slot 85"},
     {88, "tail method, older slot 88"}, {89, "tail method, older slot 89"}, {90, "tail method, older slot 90"},
     {93, "tail method, older slot 93"}, {94, "tail method, older slot 94"},
 };
