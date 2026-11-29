@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T03:27:16Z",
+  "generated_at": "2026-11-29T03:29:40Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 395,
-    "needing_tests": 147,
+    "gate_passing_candidates": 396,
+    "needing_tests": 148,
     "ready_to_merge": 41,
-    "llm_cached": 147,
-    "llm_calls_this_run": 0
+    "llm_cached": 148,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2232,6 +2232,38 @@
         "pso_corpus.rs is listed as changed but its diff is not shown",
         "milestone.rs diff is truncated, so tail selection logic is not fully reviewable",
         "New scoped threads call the driver concurrently in make_chain_pieces_required; thread safety of make_required is unverified"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3268,
+      "title": "Recompiler: fold constant CFG terminators and recompute live DXIL flags",
+      "url": "https://github.com/xcl-dev/xcl/pull/3268",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "a343eafc067773f013fc2a8df8e730a21e2e23c3",
+      "updated_at": "2026-11-29T03:27:55Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify CFG-folded shaders validate with DoubleExtensions consistent with surviving f64 ops, including the fuzz_validate seeds 33/641/1448, and that compute movrel shaders mask m0 and include max VGPR branches.",
+      "red_flags": [
+        "Stacks on an unmerged PR and duplicates a conflicting upstream change (#1818), so merge order and ownership are unclear",
+        "Diff is truncated; opt.rs fixed-point (16 RPO pass bound) and CSE/phi replacement logic cannot be fully reviewed",
+        "Local fuzz runs reportedly stop early on driver E_OUTOFMEMORY, so full validation coverage is not confirmed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
