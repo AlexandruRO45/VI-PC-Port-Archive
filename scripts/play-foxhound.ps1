@@ -5,6 +5,7 @@
 #   .\scripts\play-foxhound.ps1 -Exe ... -Dlss off            the title's own upscaling, no DLSS
 #   .\scripts\play-foxhound.ps1 -Exe ... -Dlss balanced -FrameGen
 #   .\scripts\play-foxhound.ps1 -Exe ... -SeriesS             Series S profile (1280x720 inside, faster, softer)
+#   .\scripts\play-foxhound.ps1 -Exe ... -RayTracing          the title's ray tracing on RT cores (opt-in, DXR 1.1)
 #   .\scripts\play-foxhound.ps1 -Exe ... -Build diag          diagnostics build (slower; captures, timelines)
 #   .\scripts\play-foxhound.ps1 -Exe ... -More @{VICTORY_AMBIENT_SPECULAR='0'}   add or override switches
 #   .\scripts\play-foxhound.ps1 -Exe ... -PrepareOnly         translate shaders and compile pipelines, do not start
@@ -30,6 +31,11 @@ param(
     [switch]$FrameGen,
     # Frames begin every 1/Fps s whatever the title asks (it asks 1/30); the frame time is the layer's limit.
     [ValidateRange(1, 1000)][int]$Fps = 0,
+    # The title's ray tracing on the card's RT cores (DXR 1.1 RayQuery, ported from aleksesipenko/VIctory-RTX;
+    # docs/ray-tracing-rt-cores.md): the lifted trace programs, the builder sidecar, the compressed index streams
+    # decoded, a VRAM cap of 22 GB for the structures. Off by default; costs about a quarter of the frame rate in
+    # the city on an RTX 4090.
+    [switch]$RayTracing,
     [switch]$PrepareOnly,
     [switch]$NoPrepare,
     [hashtable]$More = @{}
@@ -86,6 +92,7 @@ if ($Dlss -ne 'off') {
     }
 }
 if ($Fps -gt 0) { $settings.VICTORY_FRAME_INTERVAL_US = [string][int][math]::Round(1000000 / $Fps) }
+if ($RayTracing) { $settings.VICTORY_NATIVE_RT = '1'; $settings.VICTORY_NATIVE_RT_DECODE = '1'; $settings.VICTORY_DXR_VRAM_CAP_MB = '22000' }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 $console = if ($SeriesS) { 'series-s' } else { 'series-x' }
 
