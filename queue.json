@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T19:30:52Z",
+  "generated_at": "2026-11-29T19:34:57Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 384,
     "needing_tests": 182,
     "ready_to_merge": 10,
     "llm_cached": 182,
-    "llm_calls_this_run": 3
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -730,7 +730,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "e618b7420706d8239c4462dba2cdbc0b49484731",
-      "updated_at": "2026-11-29T04:24:12Z",
+      "updated_at": "2026-11-29T19:32:41Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2084,7 +2084,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "daae6fd2ecd23746208eaafc87d2830fc4195dba",
-      "updated_at": "2026-11-29T14:20:56Z",
+      "updated_at": "2026-11-29T19:33:08Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3267,7 +3267,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "e01151a2f9e79e0007c344946cbdbd5e8fddd32c",
-      "updated_at": "2026-11-29T18:05:27Z",
+      "updated_at": "2026-11-29T19:32:43Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
