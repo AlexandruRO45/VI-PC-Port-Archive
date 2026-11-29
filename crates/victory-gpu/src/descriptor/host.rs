@@ -13,6 +13,9 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use super::{VIEW_TAG, View, view_at, views_current};
 use crate::host::host;
 
+/// Slots per [`HostHeap::kept`] shard.
+const KEPT_PIECE: u32 = 1024;
+
 pub(crate) struct HostHeap {
     pub(crate) heap: ID3D12DescriptorHeap,
     cpu: usize,
@@ -29,8 +32,10 @@ pub(crate) struct HostHeap {
     /// index heaps directly, so a slot the title has not rewritten since it
     /// released the resource may still be read, and a freed host resource
     /// read there is a GPU page fault (the console reads stale memory).
-    /// With it the view's own copy of title memory, if it has one.
-    kept: Mutex<Vec<Kept>>,
+    /// With it the view's own copy of title memory, if it has one. Sharded in
+    /// pieces of [`KEPT_PIECE`] slots so disjoint updates do not contend on a
+    /// single heap-wide mutex.
+    kept: Vec<Mutex<Vec<Kept>>>,
     /// Where the search for free dynamic slots starts, and which are taken
     /// (by lists not yet reset).
     next: Mutex<(u32, Vec<bool>)>,
@@ -187,6 +192,13 @@ impl HostHeap {
             u64::from(step),
             sampler,
         ));
+        let kept_slots = count + extra;
+        let kept = (0..kept_slots.div_ceil(KEPT_PIECE))
+            .map(|piece| {
+                let len = (kept_slots - piece * KEPT_PIECE).min(KEPT_PIECE) as usize;
+                Mutex::new(vec![None; len])
+            })
+            .collect();
         let h = HostHeap {
             heap,
             cpu,
@@ -195,7 +207,7 @@ impl HostHeap {
             dynamic: extra,
             sampler,
             made: Mutex::new(vec![0; count as usize]),
-            kept: Mutex::new(vec![None; (count + extra) as usize]),
+            kept,
             next: Mutex::new((0, vec![false; extra as usize])),
             pairs: Mutex::new((count + extra, Vec::new())),
             pairs_end: match victory_shader::emit::NULL_BUFFER_VIEW {
@@ -401,6 +413,21 @@ impl HostHeap {
         }
     }
 
+    /// Gives back multiple `(first, n)` dynamic slot ranges under one lock
+    /// acquisition.
+    pub(crate) fn release_batch(&self, ranges: impl IntoIterator<Item = (u32, u32)>) {
+        let mut guard = self.next.lock().unwrap_or_else(|e| e.into_inner());
+        for (first, n) in ranges {
+            let Some(at) = first.checked_sub(self.count) else {
+                continue;
+            };
+            let end = at.saturating_add(n).min(self.dynamic) as usize;
+            if let Some(slots) = guard.1.get_mut(at as usize..end) {
+                slots.fill(false);
+            }
+        }
+    }
+
     /// Makes slot `index` (a dynamic one) from `view`; a null view if the
     /// host cannot.
     pub(crate) fn make_at(&self, index: u32, view: &View) {
@@ -536,29 +563,49 @@ impl HostHeap {
         self.marks.as_ref().map(|(buffer, _)| buffer)
     }
 
+    fn with_kept<R>(&self, index: u32, f: impl FnOnce(Option<&Kept>) -> R) -> R {
+        let Some(piece) = self.kept.get((index / KEPT_PIECE) as usize) else {
+            return f(None);
+        };
+        let kept = piece.lock().unwrap_or_else(|e| e.into_inner());
+        f(kept.get((index % KEPT_PIECE) as usize))
+    }
+
     /// Slot `index` now views `resource` (or nothing of the host's).
     fn keep(&self, index: u32, resource: Kept) {
-        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(slot) = kept.get_mut(index as usize) {
-            let old = std::mem::replace(slot, resource);
+        let new_raw = resource
+            .as_ref()
+            .map(|(res, _)| windows::core::Interface::as_raw(res));
+        let old = self
+            .kept
+            .get((index / KEPT_PIECE) as usize)
+            .and_then(|piece| {
+                let mut kept = piece.lock().unwrap_or_else(|e| e.into_inner());
+                kept.get_mut((index % KEPT_PIECE) as usize)
+                    .and_then(|slot| std::mem::replace(slot, resource))
+            });
+        // Title threads rewrite slots while the GPU runs a submission; one of
+        // its shaders may hold the old descriptor (or read the slot at an
+        // index from wrong data): what it views is retired outside the shard
+        // lock unless the slot still holds the exact same host resource.
+        if let Some((old, _)) = old
+            && new_raw != Some(windows::core::Interface::as_raw(&old))
+        {
             #[cfg(feature = "diagnostics")]
-            if let Some((old, _)) = &old
-                && !self.sampler
-                && slot.as_ref().map(|s| windows::core::Interface::as_raw(&s.0)) != Some(windows::core::Interface::as_raw(old))
+            if !self.sampler
                 // SAFETY: a live resource.
                 && unsafe { old.GetDesc() }.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER
             {
                 use windows::core::Interface;
-                let left = crate::resource::life::holders(old);
-                crate::resource::life::note(old.as_raw() as usize, crate::resource::life::SLOT, u64::from(index), left);
+                let left = crate::resource::life::holders(&old);
+                crate::resource::life::note(
+                    old.as_raw() as usize,
+                    crate::resource::life::SLOT,
+                    u64::from(index),
+                    left,
+                );
             }
-            // Title threads rewrite slots while the GPU runs a submission;
-            // one of its shaders may hold the old descriptor (or read the
-            // slot at an index from wrong data): what it views is freed
-            // only once that work has run.
-            if let Some((old, _)) = old {
-                crate::host::retire(old);
-            }
+            crate::host::retire(old);
         }
     }
 
@@ -758,9 +805,10 @@ impl HostHeap {
             if !for_draw || !is_texture(&view) {
                 return false;
             }
-            let held = self.kept.lock().unwrap_or_else(|e| e.into_inner())[index as usize]
-                .as_ref()
-                .map(|(res, _)| windows::core::Interface::as_raw(res));
+            let held = self.with_kept(index, |slot| {
+                slot.and_then(Option::as_ref)
+                    .map(|(res, _)| windows::core::Interface::as_raw(res))
+            });
             let Some(held) = held else {
                 return true;
             };
@@ -840,7 +888,7 @@ impl HostHeap {
         let key = *self.made.lock().unwrap_or_else(|e| e.into_inner()).get(index as usize)?;
         // A view the host could not make leaves a null view, its record
         // noted all the same; it keeps no resource.
-        let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner()).get(index as usize).is_some_and(Option::is_some);
+        let kept = self.with_kept(index, |slot| slot.is_some_and(Option::is_some));
         if key == 0 || (!kept && !self.sampler) {
             return Some("null".into());
         }
@@ -865,16 +913,20 @@ impl HostHeap {
     /// slots had its list searched each time; 62,000 slots a frame, run
     /// evict3).
     pub(crate) fn evict(&self, textures: &std::collections::HashSet<usize>) {
-        let slots: Vec<u32> = {
-            let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-            (0..kept.len() as u32)
-                .filter(|&i| {
-                    kept[i as usize]
-                        .as_ref()
-                        .is_some_and(|k| k.1.is_none() && textures.contains(&(windows::core::Interface::as_raw(&k.0) as usize)))
-                })
-                .collect()
-        };
+        let mut slots: Vec<u32> = Vec::new();
+        for (piece_idx, piece) in self.kept.iter().enumerate() {
+            let base = piece_idx as u32 * KEPT_PIECE;
+            let kept = piece.lock().unwrap_or_else(|e| e.into_inner());
+            slots.extend((0..kept.len() as u32).filter_map(|off| {
+                kept[off as usize]
+                    .as_ref()
+                    .is_some_and(|k| {
+                        k.1.is_none()
+                            && textures.contains(&(windows::core::Interface::as_raw(&k.0) as usize))
+                    })
+                    .then_some(base + off)
+            }));
+        }
         let made = self.made.lock().unwrap_or_else(|e| e.into_inner());
         for index in slots {
             let key = made.get(index as usize).copied().unwrap_or(0);
@@ -893,12 +945,25 @@ impl HostHeap {
 
     /// The host textures (raw pointers) slots `slots` view.
     pub(crate) fn textures_at(&self, slots: &[u32]) -> Vec<usize> {
-        let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        slots
-            .iter()
-            .filter_map(|&i| kept.get(i as usize)?.as_ref().filter(|k| k.1.is_none()))
-            .map(|k| windows::core::Interface::as_raw(&k.0) as usize)
-            .collect()
+        let mut out = Vec::new();
+        let mut idx = 0;
+        while idx < slots.len() {
+            let piece_idx = (slots[idx] / KEPT_PIECE) as usize;
+            let Some(piece) = self.kept.get(piece_idx) else {
+                idx += 1;
+                continue;
+            };
+            let kept = piece.lock().unwrap_or_else(|e| e.into_inner());
+            while idx < slots.len() && (slots[idx] / KEPT_PIECE) as usize == piece_idx {
+                if let Some(Some(k)) = kept.get((slots[idx] % KEPT_PIECE) as usize)
+                    && k.1.is_none()
+                {
+                    out.push(windows::core::Interface::as_raw(&k.0) as usize);
+                }
+                idx += 1;
+            }
+        }
+        out
     }
 
     /// The view of slot `index` if it is a placed texture's left without a
@@ -906,7 +971,7 @@ impl HostHeap {
     pub(crate) fn unmade_placed(&self, index: u32) -> Option<View> {
         let key = *self.made.lock().unwrap_or_else(|e| e.into_inner()).get(index as usize)?;
         let view = (key != 0).then(|| view_at(key as u32, (key >> 32) as u32)).flatten()?;
-        let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner()).get(index as usize).is_some_and(Option::is_some);
+        let kept = self.with_kept(index, |slot| slot.is_some_and(Option::is_some));
         (is_placed_texture(&view) && !kept).then_some(view)
     }
 
@@ -934,7 +999,7 @@ impl HostHeap {
     /// Whether slot `index` holds a host view of a resource (tests).
     #[cfg(test)]
     pub(crate) fn kept(&self, index: u32) -> bool {
-        self.kept.lock().unwrap_or_else(|e| e.into_inner())[index as usize].is_some()
+        self.with_kept(index, |slot| slot.is_some_and(Option::is_some))
     }
 }
 
@@ -2422,19 +2487,14 @@ mod tests {
             ));
             assert!(heap.mirror(idx as u32, slot_addr, false).is_some());
             assert!(
-                heap.kept.lock().unwrap()[idx].is_none(),
+                !heap.kept(idx as u32),
                 "case {idx} mirror(false) should defer host creation"
             );
             let mirrored = heap.mirror(idx as u32, slot_addr, true).unwrap();
             let dyn_slot = heap.count + idx as u32;
             heap.make_at(dyn_slot, &mirrored);
-            let kept = heap.kept.lock().unwrap();
-            assert_eq!(kept[idx].is_some(), expect_real, "case {idx} mirror");
-            assert_eq!(
-                kept[dyn_slot as usize].is_some(),
-                expect_real,
-                "case {idx} make_at"
-            );
+            assert_eq!(heap.kept(idx as u32), expect_real, "case {idx} mirror");
+            assert_eq!(heap.kept(dyn_slot), expect_real, "case {idx} make_at");
         }
         for (offset, (res_fmt, view_fmt, expect_real)) in [
             (39u32, 40u32, false), // R32_TYPELESS + D32_FLOAT SRV -> null fallback
@@ -2452,14 +2512,61 @@ mod tests {
             let slot_addr = slots[idx].as_mut_ptr() as u64;
             crate::descriptor::create_placed_srv(std::ptr::null(), &resource, &desc, slot_addr);
             heap.mirror(idx as u32, slot_addr, true).unwrap();
-            assert_eq!(
-                heap.kept.lock().unwrap()[idx].is_some(),
-                expect_real,
-                "srv case {offset}"
-            );
+            assert_eq!(heap.kept(idx as u32), expect_real, "srv case {offset}");
         }
         // SAFETY: plain device query.
         assert!(unsafe { host.device.GetDeviceRemovedReason() }.is_ok());
         assert_eq!(host.log_messages(), None);
+    }
+
+    #[test]
+    fn release_batch_and_sharded_kept_handle_boundaries_and_same_resource_rewrites() {
+        crate::descriptor::release_dynamic_batch(&[], 0);
+        crate::descriptor::release_dynamic_batch(
+            &[(0xdead_beef, 16, 4), (0xcafe_babe, 32, 8), (99, 0, 2)],
+            99,
+        );
+
+        let Some(host) = host() else {
+            return;
+        };
+        let Some(heap) = HostHeap::new(false, KEPT_PIECE + 16) else {
+            return;
+        };
+        let (buffer, _) = host.upload_buffer(256).unwrap();
+        let references = |b: &ID3D12Resource| {
+            // SAFETY: `b` holds a live COM interface pointer.
+            unsafe {
+                let raw = windows::core::Interface::as_raw(b);
+                let unknown = &*(raw as *const *const windows::core::IUnknown_Vtbl);
+                ((**unknown).AddRef)(raw);
+                ((**unknown).Release)(raw)
+            }
+        };
+
+        // Cross shard boundary (`KEPT_PIECE - 1` and `KEPT_PIECE + 1`) and verify
+        // rewriting with the same COM resource does not enqueue redundant retires.
+        let base_refs = references(&buffer);
+        let slot_a = KEPT_PIECE - 1;
+        let slot_b = KEPT_PIECE + 1;
+        heap.raw_view_at(slot_a, Some(&buffer), 0, 256, false);
+        assert_eq!(references(&buffer), base_refs + 1);
+        heap.raw_view_at(slot_a, Some(&buffer), 0, 256, false);
+        assert_eq!(
+            references(&buffer),
+            base_refs + 1,
+            "rewriting with identical resource skips retire queue"
+        );
+        heap.raw_view_at(slot_b, Some(&buffer), 0, 256, false);
+        assert!(heap.kept(slot_a) && heap.kept(slot_b));
+
+        // Batched dynamic slot release frees disjoint runs in one pass.
+        let d0 = heap.dynamic(4).unwrap();
+        let d1 = heap.dynamic(8).unwrap();
+        let d2 = heap.dynamic(heap.dynamic - 12).unwrap();
+        assert_eq!(heap.dynamic(1), None);
+        heap.release_batch([(d0, 4), (d1, 8), (0, 2)]);
+        assert_eq!(heap.dynamic(12), Some(d0));
+        heap.release_batch([(d0, 12), (d2, heap.dynamic - 12)]);
     }
 }

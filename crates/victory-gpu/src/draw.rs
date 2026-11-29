@@ -110,12 +110,20 @@ struct Fixed {
 
 impl Drop for State {
     fn drop(&mut self) {
-        for &(heap, first, n) in &self.dynamic {
-            match (heap, crate::memory::heap()) {
-                (MEMORY_HEAP, Some(ours)) => ours.release(first, n),
-                _ => crate::descriptor::release_dynamic(heap, first, n),
-            }
+        if self.dynamic.is_empty() {
+            return;
         }
+        if self.dynamic.iter().any(|&(heap, _, _)| heap == MEMORY_HEAP)
+            && let Some(ours) = crate::memory::heap()
+        {
+            ours.release_batch(
+                self.dynamic
+                    .iter()
+                    .filter(|&&(heap, _, _)| heap == MEMORY_HEAP)
+                    .map(|&(_, first, n)| (first, n)),
+            );
+        }
+        crate::descriptor::release_dynamic_batch(&self.dynamic, MEMORY_HEAP);
     }
 }
 
