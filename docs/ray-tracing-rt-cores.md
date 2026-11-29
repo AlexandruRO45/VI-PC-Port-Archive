@@ -93,9 +93,10 @@ prepare step does that). The light estimate (`VICTORY_AMBIENT`) stays as it is; 
 | boat | | 26.5 fps; 319,883 built, 544 refused; picture clean |
 | an interior (a house, standing) | 27.9 fps, the room black but for a lamp and the TV | 19.7 fps; 346,093 built, 0 refused; lit by its lamps and the window, soft shadows, geometry in place |
 
-- 47 of the title's 64 trace programs are lifted to ray queries (the 46 VIctory-RTX lifts, and the particles'
-  collision program through the wave64 peel). The rest stay software loops (with this layer's empty-structure
-  answer: a miss), see below.
+- 53 of the title's 64 trace programs are lifted to ray queries (the 46 VIctory-RTX lifts, the particles'
+  collision program through the wave64 peel, the two deferred-gather programs, and two of the three traversals
+  of the four screen-probe BVH traces). The rest stay software loops (with this layer's empty-structure answer:
+  a miss), see below.
 - The decoder: 1.49 billion triangles decoded in a city run, 0 rejected; all 200 streams of a dump decode
   (94,021 triangles, every index below the vertex count, every vertex used).
 - No device hang or removal in any run.
