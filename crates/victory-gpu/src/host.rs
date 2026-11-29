@@ -37,6 +37,10 @@ pub(crate) fn texture_state(state: u32) -> u32 {
 const RTV_RING: u32 = 1024;
 
 pub(crate) struct Host {
+    /// Opt-in native RT (`VICTORY_NATIVE_RT=1`): the DXR 1.1 sidecar that
+    /// mirrors the title's acceleration structures as host BLAS/TLAS
+    /// ([`crate::dxr`]); `None` by default.
+    pub(crate) dxr: Option<crate::dxr::Sidecar>,
     pub(crate) device: ID3D12Device,
     queue: ID3D12CommandQueue,
     fence: ID3D12Fence,
@@ -923,9 +927,9 @@ pub(crate) static ALIVE: [std::sync::atomic::AtomicU64; 8] = [const { std::sync:
 /// makes at its start).
 pub(crate) static LISTS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
-/// The process's private bytes (diagnostics: around the making of lists).
-#[cfg(feature = "diagnostics")]
-fn private_bytes() -> u64 {
+/// The process's private bytes (diagnostics: around the making of lists;
+/// and the opt-in native RT sidecar's log, `crate::dxr`).
+pub(crate) fn private_bytes() -> u64 {
     use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let mut c = PROCESS_MEMORY_COUNTERS {
@@ -1166,7 +1170,22 @@ fn create() -> windows::core::Result<Host> {
             .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
             .ok();
         tracing::info!("host D3D12 device ready");
+        // (only with `VICTORY_NATIVE_RT=1`; aleksesipenko/VIctory-RTX 32a6462)
+        let dxr = if crate::dxr::requested() {
+            Some(
+                crate::dxr::Sidecar::new(&device, &queue, adapter.as_ref()).map_err(|why| {
+                    tracing::error!(why, "could not initialize native RT");
+                    windows::core::Error::new(
+                        windows::Win32::Foundation::E_FAIL,
+                        format!("native RT (VICTORY_NATIVE_RT=1): {why}"),
+                    )
+                })?,
+            )
+        } else {
+            None
+        };
         Ok(Host {
+            dxr,
             device,
             queue,
             fence,
@@ -1187,7 +1206,64 @@ fn create() -> windows::core::Result<Host> {
     }
 }
 
+/// Opt-in native RT: the sidecar and the builder batches of a submission's
+/// list parts, by the address of each part's command list.
+struct DxrSend<'a> {
+    side: &'a crate::dxr::Sidecar,
+    batches: std::collections::HashMap<usize, std::sync::Arc<[crate::dxr::Work]>>,
+}
+
 impl Host {
+    /// [`DxrSend`] for the parts `runs`, if the sidecar is on; collects what
+    /// its earlier work finished first. (aleksesipenko/VIctory-RTX 32a6462.)
+    fn dxr_send(&self, runs: &[&HostList]) -> Option<DxrSend<'_>> {
+        let side = self.dxr.as_ref()?;
+        side.collect();
+        let batches = runs
+            .iter()
+            .filter_map(|r| {
+                let work = r.deferred().dxr.clone()?;
+                let list = r.list.cast::<ID3D12CommandList>().ok()?;
+                Some((list.as_raw() as usize, work))
+            })
+            .collect();
+        Some(DxrSend { side, batches })
+    }
+
+    /// Sends `group` on the direct queue. With the native RT sidecar
+    /// ([`DxrSend`]): each part that ends with a builder batch closes a
+    /// call, the sidecar's builds of that batch go right behind it on the same
+    /// queue, and the title's RTAS descriptor slots are pointed at the
+    /// newest TLAS generations before the lists that may read them.
+    ///
+    /// # Safety
+    /// Closed lists, as `ExecuteCommandLists` takes them.
+    unsafe fn execute_lists(&self, group: &[Option<ID3D12CommandList>], dxr: Option<&DxrSend>) {
+        let Some(d) = dxr else {
+            // SAFETY: the caller's.
+            unsafe { self.queue.ExecuteCommandLists(group) };
+            return;
+        };
+        crate::descriptor::refresh_native_slots(d.side);
+        let mut first = 0;
+        for (i, cmd) in group.iter().enumerate() {
+            let Some(batch) = cmd.as_ref().and_then(|c| d.batches.get(&(c.as_raw() as usize))) else {
+                continue;
+            };
+            // SAFETY: the caller's.
+            unsafe { self.queue.ExecuteCommandLists(&group[first..=i]) };
+            d.side.execute(batch.clone());
+            first = i + 1;
+            if first < group.len() {
+                crate::descriptor::refresh_native_slots(d.side);
+            }
+        }
+        if first < group.len() {
+            // SAFETY: the caller's.
+            unsafe { self.queue.ExecuteCommandLists(&group[first..]) };
+        }
+    }
+
     /// The driver's version, as the system counts it (0: not known).
     pub(crate) fn driver(&self) -> i64 {
         let adapter = self.adapter.as_ref();
@@ -2728,6 +2804,9 @@ struct Deferred {
     /// indirect arguments; 0 if none. It stays readable until the next
     /// clamp into it ([`HostList::indirect_state`]).
     indirect_readable: usize,
+    /// Opt-in native RT: the title builder's batch this list part ends with
+    /// ([`crate::list::queue_dxr`]), sent to the sidecar right after the part.
+    dxr: Option<std::sync::Arc<[crate::dxr::Work]>>,
 }
 
 impl Deferred {
@@ -3565,6 +3644,10 @@ pub(crate) fn joinable<'a>(ahead: impl Iterator<Item = &'a HostList>, next: &[&H
         return false;
     }
     let ahead: Vec<&HostList> = ahead.collect();
+    // (opt-in native RT: a part that ends with a builder batch is prepared on its own)
+    if crate::dxr::requested() && (ahead.iter().any(|l| l.has_dxr()) || next.iter().any(|l| l.has_dxr())) {
+        return false;
+    }
     let mut written: Vec<(usize, usize)> = declared_writes(&ahead).into_iter().flat_map(|(_, ranges)| ranges).collect();
     for list in &ahead {
         let deferred = list.deferred();
@@ -6261,6 +6344,9 @@ impl Host {
         // lists that may read them run.
         crate::descriptor::make_waiting();
         split.part(15);
+        // Opt-in native RT: the builder batches the parts end with (`None`
+        // without the sidecar: every group is sent as before).
+        let dxr = self.dxr_send(runs);
         let prepared = std::time::Instant::now();
         stage.next("submit: sending");
         // When it runs on the card, for the timeline.
@@ -6296,7 +6382,7 @@ impl Host {
             let signalled = unsafe {
                 let mut from = 0;
                 for to in cuts.into_iter().chain([lists.len()]) {
-                    self.queue.ExecuteCommandLists(&lists[from..to]);
+                    self.execute_lists(&lists[from..to], dxr.as_ref());
                     from = to;
                 }
                 self.queue.Signal(&self.fence, *submitted)
@@ -6359,11 +6445,11 @@ impl Host {
             // SAFETY: closed lists; the fence and event are ours.
             unsafe {
                 if cuts.is_empty() || group.len() != lists.len() {
-                    self.queue.ExecuteCommandLists(group);
+                    self.execute_lists(group, dxr.as_ref());
                 } else {
                     let mut from = 0;
                     for to in cuts.iter().copied().chain([group.len()]) {
-                        self.queue.ExecuteCommandLists(&group[from..to]);
+                        self.execute_lists(&group[from..to], dxr.as_ref());
                         from = to;
                     }
                 }
@@ -7578,7 +7664,8 @@ impl HostList {
                 && deferred.textures.is_empty()
                 && deferred.writes.is_empty()
                 && deferred.backs.is_empty()
-                && deferred.texture_backs.is_empty())
+                && deferred.texture_backs.is_empty()
+                && deferred.dxr.is_none())
             {
                 return false;
             }
@@ -7621,6 +7708,18 @@ impl HostList {
 
     fn deferred(&self) -> std::sync::MutexGuard<'_, Deferred> {
         self.deferred.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Opt-in native RT: whether this list part ends with a builder batch.
+    pub(crate) fn has_dxr(&self) -> bool {
+        self.deferred().dxr.is_some()
+    }
+
+    /// Opt-in native RT: this list part ends with `batch`, its inputs bound
+    /// to (and refreshed in) the host copies as of now.
+    pub(crate) fn set_dxr(&self, batch: crate::dxr::Captured) {
+        let work = crate::dxr::prepare(batch, self);
+        self.deferred().dxr = Some(work);
     }
 
     /// Copies `len` bytes from `src` to `dst` when the list is submitted.
