@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T03:22:03Z",
+  "generated_at": "2026-11-29T03:24:38Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 393,
+    "gate_passing_candidates": 394,
     "needing_tests": 147,
     "ready_to_merge": 41,
     "llm_cached": 147,
@@ -234,6 +234,39 @@
         "Test is GPU-gated: without a GPU it only checks compilation, so output parity is not exercised in CI.",
         "Depends on the DxilIr sync fix landed in #2203; confirm it is present on main before relying on this test.",
         "Hardcoded instruction encodings (e.g. V, V + 1, lane 37) and expected spot values are unexplained and hard to audit."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1692,
+      "title": "Recompiler: compact dispatch can switch in two levels (XCL_COMPACT_NEST)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1692",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "db0158aca754c82592a738308210033ca6d02611",
+      "updated_at": "2026-11-29T03:18:33Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Compile large compute programs (over 20,000 instructions) with and without XCL_COMPACT_NEST set. Confirm the compact and normal forms agree on output, that pipeline creation succeeds, and that the table stays under the 8",
+      "red_flags": [
+        "The diff is truncated mid-comment in compact.rs, so the full dispatch and table-emission logic could not be reviewed.",
+        "The 8192-word table cap is based on one NVIDIA device's observed failure point; AMD driver limits are not covered.",
+        "Geometry programs are rejected, and the compact path falls back to translate only in some cases, so fallback behavior needs testing."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -523,6 +556,174 @@
         "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
         "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
         "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3265,
+      "title": "Recompiler: guard 32-bit raw-buffer OOB wraparound in Direct DXIL",
+      "url": "https://github.com/xcl-dev/xcl/pull/3265",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "cb7fe9bd79ca8d2b55c229190a0dc8572749a1e9",
+      "updated_at": "2026-11-29T03:23:17Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the recompiler unit tests, including raw_buffer_oob_check_guards_32bit_wraparound. Confirm raw buffer load/atomic with voff near 2^32 plus OFFSET is treated as out of bounds and does not alias into the next 4 GiB win",
+      "red_flags": [
+        "The new test wraps its icmp-count assertion in `if let Ok(dis)`, so it passes silently if disassembly fails.",
+        "Overlaps an open PR (#1933) for the same issue; maintainers must pick one, and the two may diverge."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3264,
+      "title": "Recompiler: early-exit-safe multi-wave s_barrier in direct DXIL",
+      "url": "https://github.com/xcl-dev/xcl/pull/3264",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "44be66d4c340e734724b161535354f6ae057ff5f",
+      "updated_at": "2026-11-29T03:23:16Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": false,
+      "testing_hint": "Compile multi-wave CS and MS programs with s_barrier directly to DXIL (no HLSL fallback), then run on NVIDIA and AMD, including waves that exit early. Compare against XCL_SAFE_BARRIER=0 for output and hang behavior.",
+      "red_flags": [
+        "NVIDIA hang risk: a missing wave on a plain bar.sync hangs the GPU, and the NVIDIA run is not yet done",
+        "Overlaps PR #1793 and conflicts with main; maintainers must choose one implementation",
+        "Diff is truncated inside safe_barrier_sync; the barrier spin loop and timeout paths cannot be fully reviewed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3263,
+      "title": "Recompiler: compact form also for branch-heavy programs of 2000+ blocks",
+      "url": "https://github.com/xcl-dev/xcl/pull/3263",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "e618b7420706d8239c4462dba2cdbc0b49484731",
+      "updated_at": "2026-11-29T03:23:15Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the xcl DXIL unit tests, including the new compact-form and abbreviated-record tests. Confirm that programs under the new thresholds keep the plain form and that large programs still validate as DXIL.",
+      "red_flags": [
+        "Diff is truncated; the full BitWriter abbreviation emission and the lower.rs/kernel.rs/module.rs changes were not reviewed.",
+        "Threshold lowering changes output for every program above 2000 blocks; no driver compile-time or DXIL validation evidence is included.",
+        "Abbreviated-record encoding is new and only partly covered by the reader test, which mirrors the writer's own layout assumptions."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3261,
+      "title": "Recompiler: compact form splits out repeated memory ops and dead SGPR stores",
+      "url": "https://github.com/xcl-dev/xcl/pull/3261",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "16f2f5c106e11760eca77a0ada31ba7eee04804b",
+      "updated_at": "2026-11-29T03:23:14Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify large (64+ block) compact-form shaders validate and render identically to the non-compact path, and that sdwa_sgpr_sources_are_uses passes. Confirm dead SGPR/SCC store elision does not drop reads.",
+      "red_flags": [
+        "Dead-store elision and far-jump veneer stripping change emitted shader code on large programs; a missed live read would cause silent renderi",
+        "Diff also adds DEFINE_ABBREV bitstream encoding and relaxes an emit debug_assert, which the summary does not mention",
+        "Stacked on #3250 and depends on code from #2604; cannot be validated in isolation"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3255,
+      "title": "D3D12.X: check lazy texture level texels without detiling",
+      "url": "https://github.com/xcl-dev/xcl/pull/3255",
+      "author": "Lakanya",
+      "base": "main",
+      "head_sha": "da008306ccefa1e79b8c2a58a037e6f8b749a2e1",
+      "updated_at": "2026-11-29T03:23:18Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the new unit tests and a 60s smoke on a lazy-level texture stream. Confirm the same levels get pages as before and that texture upload time drops.",
+      "red_flags": [
+        "Doc comments are misattached: the Chain doc block now sits above all_zero_bytes, and the map_levels_with_texels doc sits above map_levels_fr",
+        "Diff is truncated, so the full map_levels_with_texels_in body and its error and empty-result handling cannot be fully reviewed.",
+        "Unit tests cover only a few mode/element-size configs and 256x256 and 77x45 sizes; no runtime validation is included in the PR."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2035,165 +2236,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3269,
-      "title": "Recompiler: direct DXIL optimizer runs to a fixed point with new passes",
-      "url": "https://github.com/xcl-dev/xcl/pull/3269",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "b97cdff57c05f005a3e04aa6054642eb5b8e5012",
-      "updated_at": "2026-11-29T03:14:23Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify translated shaders still validate and render identically with the new optimizer loop, including the new passes and the XCL_DXIL_NO_OPT toggles. Also run the three new opt tests and the movrel test, checking NaN or",
-      "red_flags": [
-        "Commit message is truncated mid-sentence ('the loop keeps main's fold_guarded_selects, the'), so the intended port scope is unclear.",
-        "The movrel test's disassembly assertions are wrapped in `if let Ok`, so they silently pass if disassembly fails.",
-        "uses_double_extensions now scans only reachable blocks, a behavior change that affects shader feature flags and needs checking."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3265,
-      "title": "Recompiler: guard 32-bit raw-buffer OOB wraparound in Direct DXIL",
-      "url": "https://github.com/xcl-dev/xcl/pull/3265",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "cb7fe9bd79ca8d2b55c229190a0dc8572749a1e9",
-      "updated_at": "2026-11-29T03:11:11Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the recompiler unit tests, including raw_buffer_oob_check_guards_32bit_wraparound. Confirm raw buffer load/atomic with voff near 2^32 plus OFFSET is treated as out of bounds and does not alias into the next 4 GiB win",
-      "red_flags": [
-        "The new test wraps its icmp-count assertion in `if let Ok(dis)`, so it passes silently if disassembly fails.",
-        "Overlaps an open PR (#1933) for the same issue; maintainers must pick one, and the two may diverge."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3264,
-      "title": "Recompiler: early-exit-safe multi-wave s_barrier in direct DXIL",
-      "url": "https://github.com/xcl-dev/xcl/pull/3264",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "44be66d4c340e734724b161535354f6ae057ff5f",
-      "updated_at": "2026-11-29T03:14:21Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Compile multi-wave CS and MS programs with s_barrier directly to DXIL (no HLSL fallback), then run on NVIDIA and AMD, including waves that exit early. Compare against XCL_SAFE_BARRIER=0 for output and hang behavior.",
-      "red_flags": [
-        "NVIDIA hang risk: a missing wave on a plain bar.sync hangs the GPU, and the NVIDIA run is not yet done",
-        "Overlaps PR #1793 and conflicts with main; maintainers must choose one implementation",
-        "Diff is truncated inside safe_barrier_sync; the barrier spin loop and timeout paths cannot be fully reviewed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3263,
-      "title": "Recompiler: compact form also for branch-heavy programs of 2000+ blocks",
-      "url": "https://github.com/xcl-dev/xcl/pull/3263",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "e618b7420706d8239c4462dba2cdbc0b49484731",
-      "updated_at": "2026-11-29T03:13:49Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the xcl DXIL unit tests, including the new compact-form and abbreviated-record tests. Confirm that programs under the new thresholds keep the plain form and that large programs still validate as DXIL.",
-      "red_flags": [
-        "Diff is truncated; the full BitWriter abbreviation emission and the lower.rs/kernel.rs/module.rs changes were not reviewed.",
-        "Threshold lowering changes output for every program above 2000 blocks; no driver compile-time or DXIL validation evidence is included.",
-        "Abbreviated-record encoding is new and only partly covered by the reader test, which mirrors the writer's own layout assumptions."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3261,
-      "title": "Recompiler: compact form splits out repeated memory ops and dead SGPR stores",
-      "url": "https://github.com/xcl-dev/xcl/pull/3261",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "16f2f5c106e11760eca77a0ada31ba7eee04804b",
-      "updated_at": "2026-11-29T03:14:04Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify large (64+ block) compact-form shaders validate and render identically to the non-compact path, and that sdwa_sgpr_sources_are_uses passes. Confirm dead SGPR/SCC store elision does not drop reads.",
-      "red_flags": [
-        "Dead-store elision and far-jump veneer stripping change emitted shader code on large programs; a missed live read would cause silent renderi",
-        "Diff also adds DEFINE_ABBREV bitstream encoding and relaxes an emit debug_assert, which the summary does not mention",
-        "Stacked on #3250 and depends on code from #2604; cannot be validated in isolation"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3260,
       "title": "D3D12.X: fix RegisterPagePoolX 64-bit HANDLE write and CreateCommandQueueX (#48) desc layout",
       "url": "https://github.com/xcl-dev/xcl/pull/3260",
@@ -2285,37 +2327,6 @@
         "Diff is truncated, so the full test coverage for the new T# and UAV paths cannot be verified from the excerpt",
         "3D UAV depth semantics changed from shifted resource depth to resolved WSize, which may alter existing content that relied on the old behavi",
         "CreateUnorderedAccessViewAt now routes through the checked path, changing sRGB and capability fallback behavior for existing callers"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3255,
-      "title": "D3D12.X: check lazy texture level texels without detiling",
-      "url": "https://github.com/xcl-dev/xcl/pull/3255",
-      "author": "Lakanya",
-      "base": "main",
-      "head_sha": "da008306ccefa1e79b8c2a58a037e6f8b749a2e1",
-      "updated_at": "2026-11-29T02:32:25Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new unit tests and a 60s smoke on a lazy-level texture stream. Confirm the same levels get pages as before and that texture upload time drops.",
-      "red_flags": [
-        "Doc comments are misattached: the Chain doc block now sits above all_zero_bytes, and the map_levels_with_texels doc sits above map_levels_fr",
-        "Diff is truncated, so the full map_levels_with_texels_in body and its error and empty-result handling cannot be fully reviewed.",
-        "Unit tests cover only a few mode/element-size configs and 256x256 and 77x45 sizes; no runtime validation is included in the PR."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
