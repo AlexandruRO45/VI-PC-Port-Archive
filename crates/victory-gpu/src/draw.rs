@@ -592,9 +592,11 @@ impl State {
         const RENDER_TARGET: u32 = 0x4;
         const DEPTH_WRITE: u32 = 0x10;
         for &t in &self.targets {
+            crate::texture::host_writes(list, t as This);
             crate::list::ensure_state(list, t as This, RENDER_TARGET);
         }
         if self.depth != 0 {
+            crate::texture::host_writes(list, self.depth as This);
             crate::list::ensure_state(list, self.depth as This, DEPTH_WRITE);
         }
         // A depth copy of ours (`crate::twin`) ran a compute pipeline.
@@ -1940,6 +1942,7 @@ fn readable(list: &HostList, u: &UsedResource, view: &View, marked: bool) {
         (View::Unordered(resource, _, _), ResourceType::Uav) => {
             #[cfg(feature = "diagnostics")]
             crate::capture::note_target(list, *resource as This);
+            crate::texture::host_writes(list, *resource as This);
             crate::list::ensure_state(list, *resource as This, UNORDERED_ACCESS);
         }
         _ => {}

@@ -1164,7 +1164,9 @@ impl Host {
         crate::copystat::add(crate::copystat::C::Submissions, 1);
         // Host textures the title has not used for a while (or past the
         // card's budget) are given up first: the last submission has run.
+        // Loose copies of title memory are retired on the same boundary.
         crate::resource::evict_unused();
+        crate::shadow::evict_loose();
         // Descriptors the title copied into its heaps itself, before the
         // heaps' views are brought up to date below.
         #[cfg(feature = "diagnostics")]
@@ -3083,10 +3085,13 @@ impl Meter {
             );
             let (textures, bytes, used, shared, saved, replaced) = crate::resource::texture_counts();
             let (heaps, heap_used, heap_free) = crate::placement::stats();
+            let [evicted, evicted_bytes, remade, remade_soon] =
+                [0, 1, 2, 3].map(|i| crate::resource::EVICTIONS[i].load(Ordering::Relaxed));
             tracing::info!(
                 "host textures: {textures} ({:.0} MB, {:.0} MB of them used by lists), title textures sharing one {shared} (saving {:.0} MB), replacing one {replaced}; \
                  heaps of textures {heaps} ({:.0} MB used, {:.0} MB free); \
-                 copies between textures of one memory {:.1}/frame, depth twin copies {:.1}/frame",
+                 copies between textures of one memory {:.1}/frame, depth twin copies {:.1}/frame; \
+                 evicted {evicted} ({:.0} MB), remade {remade} ({remade_soon} soon)",
                 bytes as f64 / 1e6,
                 used as f64 / 1e6,
                 saved as f64 / 1e6,
@@ -3094,19 +3099,31 @@ impl Meter {
                 heap_free as f64 / 1e6,
                 crate::texture::ALIAS_COPIES.swap(0, Ordering::Relaxed) as f64 / report_frames,
                 crate::twin::COPIES.swap(0, Ordering::Relaxed) as f64 / report_frames,
+                evicted_bytes as f64 / 1e6,
             );
             #[cfg(feature = "diagnostics")]
             {
                 if let Some([(local, budget), (system, system_budget)]) = video_memory() {
                     let (commit, working_set) = process_memory();
+                    let system_commit = crate::resource::system_commit().map_or_else(
+                        || "?".to_string(),
+                        |(used, limit)| format!("{:.0}/{:.0} MB", used / 1e6, limit / 1e6),
+                    );
+                    let (loose, loose_bytes, loose_lru, loose_lru_bytes, loose_remapped, loose_remapped_bytes) =
+                        crate::shadow::loose_stats();
                     tracing::info!(
                         "video memory: {local:.0} MB of a {budget:.0} MB budget on the card, \
                          {system:.0} MB of {system_budget:.0} MB in system memory; process commit {:.0} MB, \
-                         working set {:.0} MB; Rust heap {:.0} MB; placed textures made {:.0} MB; list upload memory {} blocks {:.0} MB",
+                         working set {:.0} MB; system commit {system_commit}; Rust heap {:.0} MB; placed textures cached {:.0} MB; \
+                         loose copies {loose} ({:.0} MB, retired {loose_lru}={:.0} MB, remapped {loose_remapped}={:.0} MB); \
+                         list upload memory {} blocks {:.0} MB",
                         commit as f64 / 1e6,
                         working_set as f64 / 1e6,
                         crate::copystat::HEAP_BYTES.load(Ordering::Relaxed) as f64 / 1e6,
                         crate::resource::PLACED_BYTES.load(Ordering::Relaxed) as f64 / 1e6,
+                        loose_bytes as f64 / 1e6,
+                        loose_lru_bytes as f64 / 1e6,
+                        loose_remapped_bytes as f64 / 1e6,
                         crate::list::UPLOADS[0].load(Ordering::Relaxed),
                         crate::list::UPLOADS[1].load(Ordering::Relaxed) as f64 / 1e6,
                     );

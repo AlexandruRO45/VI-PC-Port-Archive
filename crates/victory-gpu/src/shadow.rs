@@ -1052,20 +1052,31 @@ pub(crate) fn find(address: u64, len: u64) -> Option<Arc<Shadow>> {
 
 /// Titles also use memory outside any buffer object as GPU memory (Grand
 /// Theft Auto VI's interface vertices, from its own allocator). Such memory
-/// gets copies of the aligned windows it touches.
-/// shortcut: copies of windows are never freed; key them to the title's
-/// allocations if memory use grows.
+/// gets copies of the aligned windows it touches. The copies are regenerable,
+/// so memory pressure and remaps retire their cache entries; lists and heap
+/// slots keep their own references to copies already in use.
 const WINDOW: u64 = 4 << 20;
 
+/// A copy of title memory outside buffers, with the presented frame it was
+/// last asked for. The copy itself is regenerable from title memory; the
+/// frame lets memory pressure retire windows the title no longer uses.
+struct Loose {
+    shadow: Arc<Shadow>,
+    last: std::sync::atomic::AtomicU64,
+}
+
 /// Copies of title memory outside buffers, by (start, length).
-static LOOSE: Mutex<BTreeMap<(u64, u64), Arc<Shadow>>> = Mutex::new(BTreeMap::new());
+static LOOSE: Mutex<BTreeMap<(u64, u64), Loose>> = Mutex::new(BTreeMap::new());
 
 fn loose(address: u64, end: u64) -> Option<Arc<Shadow>> {
     let start = address & !(WINDOW - 1);
     let len = end.next_multiple_of(WINDOW) - start;
     let mut map = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(shadow) = map.get(&(start, len)) {
-        return Some(shadow.clone());
+    if let Some(loose) = map.get(&(start, len)) {
+        loose
+            .last
+            .store(crate::queue::presented(), std::sync::atomic::Ordering::Relaxed);
+        return Some(loose.shadow.clone());
     }
     let (buffer, data) = host()?.shared_buffer(len)?;
     crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x}"));
@@ -1077,9 +1088,140 @@ fn loose(address: u64, end: u64) -> Option<Arc<Shadow>> {
         "loose memory copied to the host"
     );
     let shadow = Shadow::new(buffer, data, gpu, start, len);
-    map.insert((start, len), shadow.clone());
+    map.insert(
+        (start, len),
+        Loose {
+            shadow: shadow.clone(),
+            last: crate::queue::presented().into(),
+        },
+    );
     changed();
     Some(shadow)
+}
+
+/// Loose copies retired by the LRU pass (count, bytes) and because their
+/// title memory was unmapped or remapped (count, bytes).
+static LOOSE_EVICTIONS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// Live loose copies and their bytes, then [`LOOSE_EVICTIONS`].
+#[cfg(feature = "diagnostics")]
+pub(crate) fn loose_stats() -> (usize, u64, u64, u64, u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let map = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+    (
+        map.len(),
+        map.values().map(|l| l.shadow.range().1).sum(),
+        LOOSE_EVICTIONS[0].load(Relaxed),
+        LOOSE_EVICTIONS[1].load(Relaxed),
+        LOOSE_EVICTIONS[2].load(Relaxed),
+        LOOSE_EVICTIONS[3].load(Relaxed),
+    )
+}
+
+/// The loose copies' ordinary bound. Past it, copies idle for
+/// [`LOOSE_IDLE_FRAMES`] go least recently used first until below the low
+/// bound; past [`LOOSE_HARD`] even recently used ones go (the copies can be
+/// made again from title memory, but computed-address reads may miss until
+/// a view of the memory makes one again).
+const LOOSE_HIGH: u64 = 256 << 20;
+const LOOSE_LOW: u64 = 192 << 20;
+const LOOSE_HARD: u64 = 512 << 20;
+const LOOSE_IDLE_FRAMES: u64 = 300;
+
+/// Once per presented frame, before a submission (`Host::execute`, with the
+/// last one run): retires loose copies under memory pressure. Removing the
+/// map's reference never touches memory a list or heap slot still uses — they
+/// hold their own references — and the generation change makes title-memory
+/// page tables drop the copy before the submission that sees it.
+pub(crate) fn evict_loose() {
+    use std::sync::atomic::Ordering::Relaxed;
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+    let frame = crate::queue::presented();
+    if LAST.swap(frame, Relaxed) == frame {
+        return;
+    }
+    let mut map = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut total: u64 = map.values().map(|l| l.shadow.range().1).sum();
+    if total <= LOOSE_HIGH {
+        return;
+    }
+    let mut by: Vec<((u64, u64), u64, u64)> = map
+        .iter()
+        .map(|(&key, l)| (key, l.last.load(Relaxed), l.shadow.range().1))
+        .collect();
+    by.sort_by_key(|&(_, last, _)| last);
+    let mut taken = vec![false; by.len()];
+    let mut remove = Vec::new();
+    for (i, &(key, last, bytes)) in by.iter().enumerate() {
+        if total <= LOOSE_LOW {
+            break;
+        }
+        if frame.saturating_sub(last) < LOOSE_IDLE_FRAMES {
+            continue;
+        }
+        taken[i] = true;
+        total = total.saturating_sub(bytes);
+        remove.push((key, bytes));
+    }
+    // A hard bound for the pathological case (every entry still looks in
+    // use): correctness of ordinary views is preserved by their references,
+    // while unbounded commit growth is not survivable at all.
+    if total > LOOSE_HARD {
+        for (i, &(key, _, bytes)) in by.iter().enumerate() {
+            if total <= LOOSE_LOW {
+                break;
+            }
+            if taken[i] {
+                continue;
+            }
+            total = total.saturating_sub(bytes);
+            remove.push((key, bytes));
+        }
+    }
+    if remove.is_empty() {
+        return;
+    }
+    let (count, bytes) = (remove.len() as u64, remove.iter().map(|&(_, n)| n).sum::<u64>());
+    for (key, _) in remove {
+        map.remove(&key);
+    }
+    drop(map);
+    changed();
+    LOOSE_EVICTIONS[0].fetch_add(count, Relaxed);
+    LOOSE_EVICTIONS[1].fetch_add(bytes, Relaxed);
+    tracing::info!(count, bytes, total, "loose title-memory copies retired");
+}
+
+/// Title memory `[at, at + len)` was unmapped or remapped: loose copies
+/// overlapping it no longer represent what the memory shows. They are
+/// regenerable, so drop their cache entries even when lists or slots still
+/// hold the old copy alive for work already recorded.
+pub(crate) fn remapped(at: usize, len: usize) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if len == 0 {
+        return;
+    }
+    let (from, to) = (at as u64, at.saturating_add(len) as u64);
+    let mut map = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+    let keys: Vec<(u64, u64)> = map
+        .keys()
+        .filter(|&&(start, len)| start < to && from < start.saturating_add(len))
+        .copied()
+        .collect();
+    if keys.is_empty() {
+        return;
+    }
+    let (count, mut bytes) = (keys.len() as u64, 0);
+    for key in keys {
+        if let Some(l) = map.remove(&key) {
+            bytes += l.shadow.range().1;
+        }
+    }
+    drop(map);
+    changed();
+    LOOSE_EVICTIONS[2].fetch_add(count, Relaxed);
+    LOOSE_EVICTIONS[3].fetch_add(bytes, Relaxed);
+    tracing::info!(count, bytes, at = format_args!("{at:#x}"), len, "loose title-memory copies dropped for remapped memory");
 }
 
 /// The copy a buffer view of `len` bytes at `address`, whose elements are
@@ -1266,7 +1408,12 @@ impl Arena {
 /// Every host copy of title memory made so far (buffers and windows).
 pub(crate) fn all() -> Vec<Arc<Shadow>> {
     let mut all: Vec<Arc<Shadow>> = buffers().values().filter_map(|e| e.shadow.clone()).collect();
-    all.extend(LOOSE.lock().unwrap_or_else(|e| e.into_inner()).values().cloned());
+    all.extend(
+        LOOSE.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .map(|l| l.shadow.clone()),
+    );
     all
 }
 
@@ -1282,7 +1429,7 @@ pub(crate) fn near(va: u64) -> String {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .values()
-            .map(|s| (s.gpu, s.start, s.len)),
+            .map(|l| (l.shadow.gpu, l.shadow.start, l.shadow.len)),
     );
     let below = all.iter().filter(|c| c.0 <= va).max();
     let above = all.iter().filter(|c| c.0 > va).min();

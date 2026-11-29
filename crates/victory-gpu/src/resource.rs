@@ -804,8 +804,8 @@ pub(crate) struct HostTexture {
     /// Formats views may take besides the texture's own family: the host
     /// took them as castable formats when it made the texture.
     pub(crate) castable: Vec<u32>,
-    /// A host copy or resolve wrote it: its contents are the host's, not
-    /// title memory's (`crate::texture`).
+    /// A draw, clear, unordered access, copy or resolve wrote it on the
+    /// host: its contents are not reproducible from title memory.
     pub(crate) host_written: std::sync::atomic::AtomicBool,
     /// Its uploads from title memory (`crate::texture`), made on first use.
     pub(crate) staging: std::sync::Mutex<Option<std::sync::Arc<crate::texture::Staging>>>,
@@ -1539,13 +1539,24 @@ pub(crate) const IDLE_FRAMES: u64 = 300;
 /// A use stamp's frame for "never" (tests).
 #[cfg(windows)]
 const NEVER: u64 = u64::MAX;
-/// Past this share of the card's memory budget, host textures fed from
-/// title memory are given up least recently used first, until the card's
-/// use is back under [`BUDGET_LOW`].
+/// Past this share of the card's memory budget, host textures whose loss
+/// leaves nothing the title wrote only on the GPU are given up least
+/// recently used first, until the card's use is back under [`BUDGET_LOW`].
 #[cfg(windows)]
 const BUDGET_HIGH: f64 = 0.90;
 #[cfg(windows)]
 const BUDGET_LOW: f64 = 0.85;
+/// The same for the system's commit charge, which every host GPU allocation
+/// takes (the title's own memory included). On an 8 GiB host the burst of
+/// host copies reaches the limit long before the card's budget does.
+#[cfg(windows)]
+const COMMIT_HIGH: f64 = 0.85;
+#[cfg(windows)]
+const COMMIT_LOW: f64 = 0.80;
+/// Under pressure, textures used this recently stay: they may be targets
+/// of lists being recorded now, whose write marks land only at submission.
+#[cfg(windows)]
+const PRESSURE_GRACE_MS: u64 = 1_000;
 /// A texture made again within this many frames of being given up counts
 /// as remade soon ([`EVICTIONS`]): too eager an [`IDLE_MS`].
 #[cfg(windows)]
@@ -1573,18 +1584,37 @@ fn remade(k: &MemoryKey) {
     }
 }
 
-/// Whether host texture `t` may be given up: its contents come from title
-/// memory alone (no render target, depth or unordered access, no host copy
-/// or resolve wrote it), so a texture made again has them back.
+/// Whether host texture `t` may be given up: nothing written only on the
+/// host (a draw, clear, unordered access, copy or resolve) is lost with it.
+/// A texture that can be a target but was never used as one starts empty or
+/// with its clear value, as a texture made again does; one fed from title
+/// memory is uploaded again when read.
 #[cfg(windows)]
 fn evictable(t: &HostTexture) -> bool {
-    t.key.is_some() && crate::texture::title_written(&t.texture) && !t.host_written.load(std::sync::atomic::Ordering::Relaxed)
+    t.key.is_some() && !t.host_written.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The system's commit total and limit, bytes.
+#[cfg(windows)]
+pub(crate) fn system_commit() -> Option<(f64, f64)> {
+    use windows_sys::Win32::System::ProcessStatus::{K32GetPerformanceInfo, PERFORMANCE_INFORMATION};
+    let mut info = PERFORMANCE_INFORMATION {
+        cb: size_of::<PERFORMANCE_INFORMATION>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the buffer and size describe a writable PERFORMANCE_INFORMATION.
+    unsafe { K32GetPerformanceInfo(&mut info, info.cb) != 0 }.then(|| {
+        let page = info.PageSize as f64;
+        (info.CommitTotal as f64 * page, info.CommitLimit as f64 * page)
+    })
 }
 
 /// Once per presented frame, before a submission (`Host::execute`, one at a
-/// time, the last one has run): gives up host textures fed from title memory
-/// that the title has not used for [`IDLE_MS`], and past [`BUDGET_HIGH`] of
-/// the card's budget the least recently used ones until [`BUDGET_LOW`].
+/// time, the last one has run): gives up host textures the title has not
+/// used for [`IDLE_MS`], and under memory pressure the least recently used
+/// ones whose loss leaves nothing written only on the GPU. Pressure is both
+/// the card's budget and the system commit charge (GPU allocations commit
+/// their backing store even when the working set stays small).
 #[cfg(windows)]
 pub(crate) fn evict_unused() {
     use std::sync::atomic::Ordering::Relaxed;
@@ -1593,23 +1623,28 @@ pub(crate) fn evict_unused() {
     if LAST.swap(frame, Relaxed) == frame {
         return;
     }
-    let over = crate::host::video_memory().map_or(0, |[(used, budget), _]| {
+    release_retired_placed(frame);
+    let local = crate::host::video_memory().map_or(0, |[(used, budget), _]| {
         // Free space in the heaps of textures takes the card's memory but
         // is not in use: new textures go there first.
         let used = used - crate::placement::free_bytes() as f64 / 1e6;
         if used > BUDGET_HIGH * budget { ((used - BUDGET_LOW * budget) * 1e6) as u64 } else { 0 }
     });
-    evict(frame, now_ms(), over);
+    let commit = system_commit().map_or(0, |(used, limit)| {
+        if used > COMMIT_HIGH * limit { (used - COMMIT_LOW * limit) as u64 } else { 0 }
+    });
+    evict(frame, now_ms(), local.max(commit));
 }
 
 /// A host texture and the title textures (resource objects) holding it.
 #[cfg(windows)]
 pub(crate) type Owned = (std::sync::Arc<HostTexture>, Vec<usize>);
 
-/// Gives up the host textures fed from title memory that the title has
-/// not used for [`IDLE_MS`] and [`IDLE_FRAMES`] at (`frame`, `now` ms),
-/// then least recently used ones until `over` bytes are gone
-/// ([`give_up`]). Returns how many and their bytes.
+/// Gives up the host textures that can be made again ([`evictable`]) and
+/// have not been used for [`IDLE_MS`] and [`IDLE_FRAMES`] at (`frame`, `now`
+/// ms), then least recently used ones until `over` bytes are gone, except
+/// ones used in the last [`PRESSURE_GRACE_MS`] ([`give_up`]). Returns how
+/// many and their bytes.
 #[cfg(windows)]
 fn evict(frame: u64, now: u64, over: u64) -> (u64, u64) {
     // Read through the heap since the last pass: used (a slot's read mark is
@@ -1635,8 +1670,20 @@ pub(crate) fn evict_among(
             t.stamp_at(frame, now);
         }
     }
-    let uses: Vec<(u64, u64, u64)> =
-        candidates.iter().map(|(t, _)| (t.last[0].load(Relaxed), t.last[1].load(Relaxed), t.bytes)).collect();
+    let uses: Vec<(u64, u64, u64, bool)> = candidates
+        .iter()
+        .map(|(t, owners)| {
+            // One strong reference lives in each title texture sharing this
+            // host texture, and one in `candidates` itself. More mean a list
+            // or a recording thread holds it: it may be written through the
+            // old copy, so the recent-use grace below still covers it. One
+            // held only by its owners can be made again from title memory
+            // even when a heap shader read it moments ago; under commit
+            // pressure that is slow, but losing it is not wrong.
+            let held = std::sync::Arc::strong_count(t) > owners.len() + 1;
+            (t.last[0].load(Relaxed), t.last[1].load(Relaxed), t.bytes, held)
+        })
+        .collect();
     let chosen = choose(&uses, frame, now, over);
     let gone: Vec<Owned> = chosen.into_iter().map(|i| candidates[i].clone()).collect();
     give_up(&gone, frame)
@@ -1656,12 +1703,16 @@ fn candidates() -> Vec<Owned> {
     by.into_values().collect()
 }
 
-/// Of textures last used at (frame, ms) taking (bytes) each, those to give
-/// up at (`frame`, `now`): every one idle for [`IDLE_FRAMES`] and
-/// [`IDLE_MS`], then the least recently used others until `over` bytes are
-/// gone (indices).
-fn choose(uses: &[(u64, u64, u64)], frame: u64, now: u64, over: u64) -> Vec<usize> {
-    let idle = |&(f, ms, _): &(u64, u64, u64)| frame.saturating_sub(f) >= IDLE_FRAMES && now.saturating_sub(ms) >= IDLE_MS;
+/// Of textures last used at (frame, ms) taking (bytes) each, with `held`
+/// for one a list or recording thread references, those to give up at
+/// (`frame`, `now`): every one idle for [`IDLE_FRAMES`] and [`IDLE_MS`],
+/// then the least recently used others until `over` bytes are gone
+/// (indices). A held one used in the last [`PRESSURE_GRACE_MS`] stays: its
+/// write may land in the copy it holds. An unheld one may go even then —
+/// the next use makes it again from title memory — which is what lets a
+/// streaming burst rather than the frame's own working set decide the order.
+fn choose(uses: &[(u64, u64, u64, bool)], frame: u64, now: u64, over: u64) -> Vec<usize> {
+    let idle = |&(f, ms, _, _): &(u64, u64, u64, bool)| frame.saturating_sub(f) >= IDLE_FRAMES && now.saturating_sub(ms) >= IDLE_MS;
     let (mut gone, mut rest): (Vec<usize>, Vec<usize>) = (0..uses.len()).partition(|&i| idle(&uses[i]));
     let mut over = over.saturating_sub(gone.iter().map(|&i| uses[i].2).sum());
     rest.sort_by_key(|&i| uses[i].1);
@@ -1669,7 +1720,11 @@ fn choose(uses: &[(u64, u64, u64)], frame: u64, now: u64, over: u64) -> Vec<usiz
         if over == 0 {
             break;
         }
-        over = over.saturating_sub(uses[i].2);
+        let (_, ms, bytes, held) = uses[i];
+        if held && now.saturating_sub(ms) < PRESSURE_GRACE_MS {
+            continue;
+        }
+        over = over.saturating_sub(bytes);
         gone.push(i);
     }
     gone
@@ -2012,21 +2067,58 @@ pub(crate) extern "system" fn create_at_address(
     )
 }
 
+/// Every synthetic resource made for one placed texture memory. Usually
+/// this is one entry; when the memory's host texture is replaced and the
+/// resource is made again, the earlier ones stay here so memory invalidation
+/// can release them too. The byte size is the console footprint charged to
+/// [`PLACED_BYTES`] when the resource was made.
+#[cfg(windows)]
+#[derive(Default)]
+struct PlacedEntry {
+    resources: Vec<(usize, u64)>,
+}
+
 /// Textures the title placed in its own memory and views without a
 /// resource object (device 0x230, Grand Theft Auto VI's streamed and
 /// interface textures), by address and description: a resource at that
-/// address, made the first time a draw reads one.
-/// shortcut: never released (one host texture per distinct address and
-/// description viewed); release them when the title unmaps or reuses the
-/// memory once streaming grows VRAM use.
+/// address, made the first time a draw reads one. Entries live until the
+/// runtime reports their memory unmapped or remapped
+/// ([`title_memory_remapped`]); until then the last resource is the one new
+/// views use.
 #[cfg(windows)]
-static PLACED_TEXTURES: std::sync::Mutex<std::collections::BTreeMap<(u64, [u32; 14]), usize>> =
+static PLACED_TEXTURES: std::sync::Mutex<std::collections::BTreeMap<(u64, [u32; 14]), PlacedEntry>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
-/// Console bytes of the placed textures [`texture_at`] made (they are never
-/// released).
+/// Synthetic resources invalidated for remapped memory, kept for a grace
+/// period before their cache-owned object reference is released. Their host
+/// copies are dropped when they are retired; the objects themselves are
+/// small. The grace covers a CPU-side view lookup already under way on
+/// another title thread (title synchronization should make that impossible,
+/// but a use-after-free would be far worse than a few delayed objects).
+#[cfg(windows)]
+static RETIRED_PLACED_TEXTURES: std::sync::Mutex<Vec<(u64, usize)>> =
+    std::sync::Mutex::new(Vec::new());
+const RETIRED_PLACED_FRAMES: u64 = 300;
+
+/// Console bytes of the placed textures [`texture_at`] currently caches.
 #[cfg(windows)]
 pub(crate) static PLACED_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Releases retired synthetic resources after [`RETIRED_PLACED_FRAMES`].
+#[cfg(windows)]
+fn release_retired_placed(frame: u64) {
+    let retired = {
+        let mut retired = RETIRED_PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
+        let keep = retired
+            .iter()
+            .position(|&(at, _)| frame.saturating_sub(at) < RETIRED_PLACED_FRAMES)
+            .unwrap_or(retired.len());
+        retired.drain(..keep).collect::<Vec<_>>()
+    };
+    for (_, r) in retired {
+        resource_release(r as This);
+    }
+}
 
 /// Console bytes of a texture of resource description `desc` (as words).
 #[cfg(windows)]
@@ -2046,10 +2138,11 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
     (desc[1], desc[13]) = (0, 0);
     let desc = &desc;
     // A resource whose memory's host texture was replaced since (one with
-    // more uses) is made again, sharing the new one.
-    // shortcut: the old one is kept (view heap slots made from it view its
-    // host texture until the title rewrites them).
-    if let Some(&r) = map.get(&(address, *desc))
+    // more uses) is made again, sharing the new one. Earlier resources for
+    // the same key stay in the entry: slots made from them may still view
+    // their host texture, and memory invalidation releases every generation.
+    if let Some(entry) = map.get(&(address, *desc))
+        && let Some(&(r, _)) = entry.resources.last()
         && current(r as This)
     {
         return Some(r as This);
@@ -2072,12 +2165,107 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
     if made != S_OK {
         return None;
     }
-    PLACED_BYTES.fetch_add(placed_size(desc).unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
-    map.insert((address, *desc), out as usize);
+    let bytes = placed_size(desc).unwrap_or(0);
+    PLACED_BYTES.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+    map.entry((address, *desc))
+        .or_default()
+        .resources
+        .push((out as usize, bytes));
     // Its host texture is made without the map's lock: the textures of the
     // slots a submission's shaders read are made several at a time.
     drop(map);
     resource(out).host().is_some().then_some(out)
+}
+
+/// The runtime unmapped or remapped title memory `[at, at + len)`: synthetic
+/// resources overlapping it no longer describe live texture contents. Remove
+/// their cache entries and every generation recorded for them, null heap
+/// slots viewing their host copies, and make the memory-sharing map forget
+/// those copies so a stale copy kept alive only by work already recorded is
+/// not resurrected for new views. Their cache-owned object references are
+/// released after a frame-counted grace period, outside every cache/heap lock.
+#[cfg(windows)]
+pub(crate) fn title_memory_remapped(at: usize, len: usize) {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering::Relaxed;
+    use windows::core::Interface;
+    if len == 0 {
+        return;
+    }
+    let (from, to) = (at as u64, at.saturating_add(len) as u64);
+    let mut resources = Vec::new();
+    {
+        let mut map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
+        let keys: Vec<(u64, [u32; 14])> = map
+            .keys()
+            .filter(|&&(address, desc)| {
+                let size = placed_size(&desc).unwrap_or(0).max(1);
+                address < to && from < address.saturating_add(size)
+            })
+            .copied()
+            .collect();
+        for key in keys {
+            if let Some(entry) = map.remove(&key) {
+                resources.extend(entry.resources);
+            }
+        }
+    }
+    if resources.is_empty() {
+        return;
+    }
+    let count = resources.len();
+    let mut bytes = 0;
+    let mut raw = std::collections::HashSet::new();
+    let mut shared = Vec::new();
+    let mut objects = Vec::new();
+    for (r, size) in resources {
+        bytes += size;
+        let this = r as This;
+        if let Some(copy) = made(resource(this)) {
+            raw.insert(copy.texture.as_raw() as usize);
+            if let Some(key) = copy.key {
+                shared.push((key, copy));
+            }
+        }
+        objects.push(r);
+    }
+    if !raw.is_empty() {
+        crate::descriptor::evict(&raw);
+    }
+    if !shared.is_empty() {
+        let mut memory = MEMORY.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(memory) = memory.as_mut() {
+            for (key, copy) in &shared {
+                let current = memory
+                    .get(key)
+                    .and_then(|weak| weak.upgrade())
+                    .is_some_and(|live| Arc::ptr_eq(&live, copy));
+                if current {
+                    memory.remove(key);
+                }
+            }
+        }
+    }
+    PLACED_BYTES.fetch_sub(bytes, Relaxed);
+    {
+        let frame = crate::queue::presented();
+        let mut retired = RETIRED_PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
+        for r in objects {
+            // Drop the owner's host-copy reference now, but leave the object
+            // itself for the grace queue. `Some(None)` also prevents a stale
+            // in-flight use from resurrecting a texture for memory whose
+            // contents have already been replaced.
+            *resource(r as This).host.lock().unwrap_or_else(|e| e.into_inner()) = Some(None);
+            retired.push((frame, r));
+        }
+    }
+    tracing::info!(
+        count,
+        bytes,
+        at = format_args!("{at:#x}"),
+        len,
+        "synthetic placed-texture resources dropped for remapped memory"
+    );
 }
 
 pub(crate) extern "system" fn create_placed(
@@ -2412,13 +2600,14 @@ mod tests {
         assert_eq!(slot::<Release>(h, 0x10)(h), 0);
     }
 
-    /// Host textures the GPU writes (render target, depth, unordered access)
-    /// are never given up, and the title releasing its texture frees its
-    /// host texture (nothing else holds it); one fed from title memory is
-    /// given up and made again on its next use.
+    /// Host textures written only on the GPU are never given up, and the
+    /// title releasing its texture frees its host texture (nothing else
+    /// holds it). Merely being capable of a GPU write does not pin one:
+    /// until such a write lands it can be made again like a texture fed
+    /// from title memory.
     #[cfg(windows)]
     #[test]
-    fn only_textures_fed_from_title_memory_are_given_up() {
+    fn only_textures_without_host_writes_are_given_up() {
         if crate::host::host().is_none() {
             return; // no host GPU here
         }
@@ -2430,22 +2619,26 @@ mod tests {
             out
         };
         let read = place(0, &texture(64, 64, 28, 1));
-        let target = place(1 << 18, &ResourceDesc { flags: 1, ..texture(64, 64, 28, 1) });
-        let (r, t) = (host_copy(read).unwrap(), host_copy(target).unwrap());
+        let capable = place(1 << 18, &ResourceDesc { flags: 1, ..texture(64, 64, 28, 1) });
+        let target = place(2 << 18, &ResourceDesc { flags: 1, ..texture(64, 64, 28, 1) });
+        let (r, c, t) = (host_copy(read).unwrap(), host_copy(capable).unwrap(), host_copy(target).unwrap());
+        // The mark a writing list's submission would leave.
+        t.host_written.store(true, std::sync::atomic::Ordering::Relaxed);
         let listed = candidates();
-        assert!(listed.iter().any(|(c, _)| std::sync::Arc::ptr_eq(c, &r)), "fed from title memory");
-        assert!(!listed.iter().any(|(c, _)| std::sync::Arc::ptr_eq(c, &t)), "the GPU writes it");
-        let (weak_r, weak_t) = (std::sync::Arc::downgrade(&r), std::sync::Arc::downgrade(&t));
-        drop((listed, r, t));
-        let (r, t) = (weak_r, weak_t);
-        assert!(!give_up_now(target), "never given up");
+        assert!(listed.iter().any(|(x, _)| std::sync::Arc::ptr_eq(x, &r)), "fed from title memory");
+        assert!(listed.iter().any(|(x, _)| std::sync::Arc::ptr_eq(x, &c)), "writable but never written");
+        assert!(!listed.iter().any(|(x, _)| std::sync::Arc::ptr_eq(x, &t)), "written on the host");
+        let weak_t = std::sync::Arc::downgrade(&t);
+        drop((listed, r, c, t));
+        assert!(!give_up_now(target), "written on the host");
+        assert!(give_up_now(capable), "writable but never written");
         assert!(give_up_now(read));
         // (Not checked freed: a pass in another test may hold it a moment.)
         assert!(made(resource(read)).is_none(), "given up");
-        drop(r);
         assert!(host_copy(read).is_some(), "made again on its next use");
         assert_eq!(slot::<Release>(target, 0x10)(target), 0);
-        assert!(t.upgrade().is_none(), "freed with its title texture");
+        assert!(weak_t.upgrade().is_none(), "freed with its title texture");
+        assert_eq!(slot::<Release>(capable, 0x10)(capable), 0);
         assert_eq!(slot::<Release>(read, 0x10)(read), 0);
         assert_eq!(slot::<Release>(h, 0x10)(h), 0);
     }
@@ -2479,15 +2672,19 @@ mod tests {
     #[test]
     fn idle_textures_go_and_past_the_budget_the_least_recently_used() {
         let (frame, now) = (1_000, 1_000_000);
-        let recent = (frame, now - 1_000, 10);
-        let idle = (frame - IDLE_FRAMES, now - IDLE_MS, 10);
-        let older = (frame, now - 5_000, 30);
+        // (frame, ms, bytes, held by a list or recording thread).
+        let recent = (frame, now - 500, 10, true);
+        let idle = (frame - IDLE_FRAMES, now - IDLE_MS, 10, true);
+        let older = (frame, now - 5_000, 30, true);
         let uses = [recent, idle, older];
         assert_eq!(choose(&uses, frame, now, 0), vec![1], "idle only");
         assert_eq!(choose(&uses, frame, now, 10), vec![1], "the idle one covers the excess");
         assert_eq!(choose(&uses, frame, now, 11), vec![1, 2], "then the least recently used");
-        assert_eq!(choose(&uses, frame, now, 1 << 20), vec![1, 2, 0], "all of them if need be");
-        let early = (frame - 1, now - IDLE_MS, 10);
+        assert_eq!(choose(&uses, frame, now, 1 << 20), vec![1, 2], "but not a held one used in the last second");
+        let mut unheld = uses;
+        unheld[0].3 = false;
+        assert_eq!(choose(&unheld, frame, now, 1 << 20), vec![1, 2, 0], "an unheld one goes even then");
+        let early = (frame - 1, now - IDLE_MS, 10, true);
         assert!(choose(&[early], frame, now, 0).is_empty(), "too few frames ago");
     }
 

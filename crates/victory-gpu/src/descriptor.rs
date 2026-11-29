@@ -188,12 +188,15 @@ pub(crate) fn sync_heaps() {
                     continue;
                 }
                 let (first, last) = ((page as u64 - start) / step, (end as u64 - start).div_ceil(step));
+                // Slots past the host heap's cap have no host slot to sync:
+                // looking at them only allocates and logs one warning each.
+                let last = last.min(u64::from(host.count()));
                 #[cfg(feature = "diagnostics")]
                 crate::copystat::add(
                     crate::copystat::C::SyncSlots,
-                    last.min(u64::from(heap.desc.count)).saturating_sub(first),
+                    last.saturating_sub(first),
                 );
-                host.sync_slots(first as u32, last.min(u64::from(heap.desc.count)) as u32, start, step);
+                host.sync_slots(first as u32, last as u32, start, step);
             }
         }
     }
@@ -208,8 +211,10 @@ pub(crate) fn make_read(slots: &[u32]) {
     // The placed textures those slots view are made first, without the
     // heaps' lock, which every title thread writing a view waits on (making
     // a texture takes up to milliseconds; title threads waited 1-6 s a frame,
-    // runs evict2, noevict1). They are never released, so they outlive it;
-    // the lock is held only to look the slots up and to make the views.
+    // runs evict2, noevict1). Remap invalidation drops their cache entries at
+    // once but releases their object references only after a frame-counted
+    // grace period, so a lookup already under way here cannot name freed
+    // memory; the lock is held only to look the slots up and to make the views.
     let placed: Vec<View> = {
         let heaps = SHADER_HEAPS.lock().unwrap_or_else(|e| e.into_inner());
         heaps
