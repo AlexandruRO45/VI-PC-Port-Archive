@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T18:06:22Z",
+  "generated_at": "2026-11-29T18:17:01Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 377,
-    "needing_tests": 173,
+    "gate_passing_candidates": 379,
+    "needing_tests": 174,
     "ready_to_merge": 10,
-    "llm_cached": 173,
-    "llm_calls_this_run": 0
+    "llm_cached": 174,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -3133,6 +3133,38 @@
         "Relies on WARP placement reserving lazy levels; if placement falls back, the test asserts may pass or fail for the wrong reason.",
         "Test adopts a raw device into global real:: state and depends on process-global VRAM state, so isolation depends on the child-process spawn.",
         "map_levels(r, None) return value is ignored; a mapping failure would be silent beyond existing logs."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3269,
+      "title": "Recompiler: direct DXIL optimizer runs to a fixed point with new passes",
+      "url": "https://github.com/xcl-dev/xcl/pull/3269",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "e01151a2f9e79e0007c344946cbdbd5e8fddd32c",
+      "updated_at": "2026-11-29T18:05:27Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify translated shaders still match before/after for wave32 and wave64, including v_movrel m0 masking, ballot live-lane counts, and f32 float_compare NaN ordering. Then run a rendering smoke test, since the optimizer n",
+      "red_flags": [
+        "f32 float_compare now uses single fcmp ordered/unordered predicates; NaN behavior change needs verification against the prior explicit isnan",
+        "Fixed-point optimizer loop (up to 4 iterations) and new store-to-load forwarding/DSE affect all emitted shaders; diff is truncated so module",
+        "Ballot test expectation was altered to export s14 to keep the count at 2; this works around an optimizer behavior change rather than fixing "
       ],
       "triaged_by": "claude-haiku-5-5"
     },

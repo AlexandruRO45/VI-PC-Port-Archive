@@ -1354,6 +1354,20 @@
       "test_tier": 3,
       "testing_hint": "Verify that DXIL modules validate after constant CFG folding, that 64-bit group-shared cmpxchg keeps its shader flag, and that folded branches leave one phi entry per edge. Check v_movrel output against the m0 mask."
     },
+    "3269:e01151a2f9e79e0007c344946cbdbd5e8fddd32c": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "f32 float_compare now uses single fcmp ordered/unordered predicates; NaN behavior change needs verification against the prior explicit isnan",
+        "Fixed-point optimizer loop (up to 4 iterations) and new store-to-load forwarding/DSE affect all emitted shaders; diff is truncated so module",
+        "Ballot test expectation was altered to export s14 to keep the count at 2; this works around an optimizer behavior change rather than fixing "
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify translated shaders still match before/after for wave32 and wave64, including v_movrel m0 masking, ballot live-lane counts, and f32 float_compare NaN ordering. Then run a rendering smoke test, since the optimizer n"
+    },
     "3276:b161ba8b1968519a0a218d977397cbe61cc599d4": {
       "gpu_targets": [
         "nvidia",
