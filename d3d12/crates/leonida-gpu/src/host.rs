@@ -1628,6 +1628,8 @@ pub(crate) struct HostList {
     /// depends on ([`HostList::changed_something`]); no two lists have the
     /// same.
     epoch: std::sync::atomic::AtomicU64,
+    /// How often the list was reset: what it keeps ([`HostList::keep_once`]) is kept until the next.
+    resets: std::sync::atomic::AtomicU64,
     /// Leonida: the number of the copy of the picture without the interface the list recorded
     /// (`crate::fg::before_target_draw`), 0: none; taken when the list is submitted.
     hudless: std::sync::atomic::AtomicU64,
@@ -3338,6 +3340,9 @@ struct Deferred {
     /// descriptor heaps): the title may release its objects before it
     /// submits the list.
     kept: Vec<windows::core::IUnknown>,
+    /// The resources [`HostList::keep_once`] kept, by address (the standard hash: COM objects' addresses are spread
+    /// badly by [`AddressHash`]).
+    kept_once: std::collections::HashSet<usize>,
     /// The pipelines [`HostList::bind_pipeline`] kept, by address.
     bound: std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddressHash>>,
     /// Buffer ranges refreshed since the last title copy (host copy,
@@ -5797,6 +5802,7 @@ impl Host {
                 batch_args: Mutex::default(),
                 coming: Mutex::default(),
                 epoch: std::sync::atomic::AtomicU64::new(next_epoch()),
+                resets: std::sync::atomic::AtomicU64::new(0),
                 hudless: std::sync::atomic::AtomicU64::new(0),
                 gbuffer: Mutex::new(None),
                 gate: std::sync::atomic::AtomicU64::new(0),
@@ -8339,6 +8345,15 @@ impl HostList {
         }
     }
 
+    /// Closes a list nothing was recorded into since its [`HostList::reset`] (`crate::list`'s pool of closed
+    /// lists): the host's `Close` alone, as what [`HostList::close`] does first has nothing to do in it.
+    pub(crate) fn close_empty(&self) {
+        // SAFETY: our list, open and empty.
+        if let Err(e) = unsafe { self.list.Close() } {
+            fail(format_args!("an empty host command list did not close ({e})"));
+        }
+    }
+
     /// `work` finds, on a thread of ours, refreshes that belong at this
     /// place among the list's steps; they are there when the list is closed.
     pub(crate) fn refreshes_coming(&self, work: impl FnOnce() -> Vec<aside::Refresh> + Send + 'static) {
@@ -8365,6 +8380,7 @@ impl HostList {
     /// for).
     pub(crate) fn reset(&self) {
         self.changed_something();
+        self.resets.fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "diagnostics")]
         let started = std::time::Instant::now();
         let _resetting = crate::timeline::span("resetting a host list");
@@ -9461,6 +9477,22 @@ impl HostList {
         if let Ok(object) = object.cast::<windows::core::IUnknown>() {
             self.deferred().kept.push(object);
         }
+    }
+
+    /// [`HostList::keep`] of a resource the list may be asked to keep many times (what its dynamic descriptor slots
+    /// show, `crate::descriptor::host::keep_by_list`): kept the first time. Whether this was the first.
+    /// How often the list was reset (what [`HostList::keep_once`] kept stays kept until this moves).
+    pub(crate) fn resets(&self) -> u64 {
+        self.resets.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn keep_once(&self, resource: &ID3D12Resource) -> bool {
+        let mut deferred = self.deferred();
+        if !deferred.kept_once.insert(resource.as_raw() as usize) {
+            return false;
+        }
+        deferred.kept.push(windows::core::IUnknown::from(resource.clone()));
+        true
     }
 
     /// Leonida: the list recorded copy `id` of the picture without the interface (`crate::fg`).
@@ -12419,6 +12451,27 @@ impl Meter {
                 crate::descriptor::host::QUEUE_SPARED[0].load(Ordering::Relaxed),
                 crate::descriptor::host::QUEUE_SPARED[1].load(Ordering::Relaxed),
                 crate::descriptor::host::QUEUE_SPARED[2].load(Ordering::Relaxed)
+            );
+            tracing::info!(
+                "views of table entries this thread had read (LEONIDA_VIEW_CACHE), since the start: {} answered so, {} read \
+                 under the lock; entries of tables read in place found brought up to date in their list \
+                 (LEONIDA_ENTRY_ONCE): {} of {}; placed textures found again with nothing in their memory \
+                 (LEONIDA_ALIAS_QUICK): {} of {}; tables made afresh found again by what they hold \
+                 (LEONIDA_CONTENT_TABLES): {} at their place, {} at another; host lists given to the title's lists \
+                 at their submission closed already (LEONIDA_CLOSED_AHEAD): {}, closed by the line's thread: {}; \
+                 dynamic slots whose resource their list keeps (LEONIDA_KEEP_BY_LIST): {}, {} of them its first",
+                crate::descriptor::VIEW_CACHE_COUNTS[0].load(Ordering::Relaxed),
+                crate::descriptor::VIEW_CACHE_COUNTS[1].load(Ordering::Relaxed),
+                crate::draw::ENTRY_ONCE[1].load(Ordering::Relaxed),
+                crate::draw::ENTRY_ONCE[0].load(Ordering::Relaxed) + crate::draw::ENTRY_ONCE[1].load(Ordering::Relaxed),
+                crate::resource::ALIAS_QUICK[0].load(Ordering::Relaxed),
+                crate::resource::ALIAS_QUICK[0].load(Ordering::Relaxed) + crate::resource::ALIAS_QUICK[1].load(Ordering::Relaxed),
+                crate::draw::CONTENT_TABLES[0].load(Ordering::Relaxed),
+                crate::draw::CONTENT_TABLES[1].load(Ordering::Relaxed),
+                crate::list::CLOSED_TAKEN[0].load(Ordering::Relaxed),
+                crate::list::CLOSED_TAKEN[1].load(Ordering::Relaxed),
+                crate::descriptor::host::KEEP_BY_LIST[0].load(Ordering::Relaxed),
+                crate::descriptor::host::KEEP_BY_LIST[1].load(Ordering::Relaxed)
             );
             tracing::info!(
                 "slots of textures made while lists sent before them ran, shown once those had run (LEONIDA_SHOW_NEW_LATER={}), since the start: {}",
