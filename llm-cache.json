@@ -1375,6 +1375,20 @@
       "test_tier": 2,
       "testing_hint": "Run the new sampler_desc_encodes_and_decodes_back unit test and the WARP dev_create_sampler_writes_ssharp test, then smoke-test a scene that uses gather4_lod samplers to confirm wrap, LOD clamp, and border behaviour."
     },
+    "3249:6e0a36afda5cdca079b97c01d7a625f31ff497d2": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Early return sits before the existing trace, stall, and API-cost instrumentation, so sentinel calls are no longer counted or traced",
+        "Test uses transmute_copy on COM pointers for barriers and copies, which risks refcount or lifetime errors",
+        "The claim that the unfixed path crashes is asserted in the PR text but not shown in the diff"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that ClearRenderTargetView with NumRects==u32::MAX and null pRects is skipped without crashing, and that the render target keeps its prior colour. Run the WARP child test and a short D3D12.X smoke run."
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",

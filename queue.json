@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T01:07:10Z",
+  "generated_at": "2026-11-29T01:08:38Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 381,
-    "needing_tests": 132,
+    "gate_passing_candidates": 383,
+    "needing_tests": 134,
     "ready_to_merge": 38,
-    "llm_cached": 132,
-    "llm_calls_this_run": 0
+    "llm_cached": 133,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1802,6 +1802,37 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3249,
+      "title": "D3D12.X: ignore console DCC-only ClearRenderTargetView sentinel",
+      "url": "https://github.com/xcl-dev/xcl/pull/3249",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "6e0a36afda5cdca079b97c01d7a625f31ff497d2",
+      "updated_at": "2026-11-29T00:57:09Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that ClearRenderTargetView with NumRects==u32::MAX and null pRects is skipped without crashing, and that the render target keeps its prior colour. Run the WARP child test and a short D3D12.X smoke run.",
+      "red_flags": [
+        "Early return sits before the existing trace, stall, and API-cost instrumentation, so sentinel calls are no longer counted or traced",
+        "Test uses transmute_copy on COM pointers for barriers and copies, which risks refcount or lifetime errors",
+        "The claim that the unfixed path crashes is asserted in the PR text but not shown in the diff"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3777,6 +3808,34 @@
         "Return value of GetModuleHandleExW is not checked; if it fails, the title's reference is silently not taken.",
         "system_module now calls LoadLibraryW on every path-based call, changing behavior for all callers of system_module, not just the title's Load",
         "Tests copy a system DLL into a temp directory and depend on Wine special-casing, making results environment-sensitive."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1217,
+      "title": "PE loader: LoadLibrary waits for a game DLL another thread is loading",
+      "url": "https://github.com/xcl-dev/xcl/pull/1217",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "8933d646234246d1e64aff9291f9d2fa712dfd03",
+      "updated_at": "2026-11-26T04:05:27Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "From a second thread, LoadLibrary of a game DLL still mid-load should block until its DllMain finishes, then return its base, or NULL if DllMain returns FALSE. Confirm a re-entrant load on the loading thread returns imme",
+      "red_flags": [
+        "Test asserts non-return with a fixed 300ms timeout, which can be flaky on loaded CI machines",
+        "Re-entrant return on the loading thread is claimed in the summary but no test covers it",
+        "Failure path (DllMain returns FALSE, NULL to the waiter) is not exercised by the added test"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
