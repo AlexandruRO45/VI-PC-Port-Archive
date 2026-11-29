@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use leonida_pipeline::{Cache, Converter};
-use leonida_shader::emit::{FormsFor, HostShader, StaticSampler, UserData};
+use leonida_shader::emit::{FormsFor, HostShader, PixelMask, StaticSampler, UserData};
 use leonida_shader::resource::RootIndexedView;
 use leonida_shader::{HwStage, RootType};
 
@@ -132,12 +132,29 @@ pub fn precompile(container: &[u8]) -> Result<bool, String> {
 /// The translation of a console shader container, from the cache when
 /// there is one.
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
+    host_shader_as(container, None)
+}
+
+/// The translation of a pixel shader container for draws under the console's sample mask, in
+/// the form `mask` (`leonida_shader::emit::with_pixel_mask`), cached apart from its plain one
+/// ([`mask_key`]).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn host_shader_masked(container: &[u8], mask: PixelMask) -> Result<HostShader, String> {
+    host_shader_as(container, Some(mask))
+}
+
+fn host_shader_as(container: &[u8], mask: Option<PixelMask>) -> Result<HostShader, String> {
     let forms = forms_for(container);
     let translate = |c: &[u8]| {
-        leonida_shader::emit::with_forms_for(forms, || leonida_shader::emit::translate(c)).map_err(|e| e.to_string())
+        let run = || leonida_shader::emit::with_forms_for(forms, || leonida_shader::emit::translate(c));
+        match mask {
+            Some(mask) => leonida_shader::emit::with_pixel_mask(mask, run),
+            None => run(),
+        }
+        .map_err(|e| e.to_string())
     };
     let shader = match CACHE.get() {
-        Some(cache) => cached(cache, &key_for(build(), forms), container, translate),
+        Some(cache) => cached(cache, &mask_key(key_for(build(), forms), mask), container, translate),
         None => translate(container),
     }?;
     #[cfg(feature = "diagnostics")]
@@ -206,6 +223,22 @@ fn key_for(build: [u8; 32], forms: FormsFor) -> [u8; 32] {
     hash.update(&build);
     hash.update(b"forms asked for this program");
     hash.update(&[u8::from(forms.paired_first), u8::from(forms.wide)]);
+    *hash.finalize().as_bytes()
+}
+
+/// The cache's key for a translation in the masked form `mask` (`host_shader_masked`): `key`
+/// itself for the plain form (every entry made before stays good), else one of its own for each
+/// row the position is read from, so that the masked and the plain translation of a program
+/// never share an entry. (`LEONIDA_SAMPLE_MASK` is not in [`build`]: it says which draws ask for
+/// the masked form, and no translation changes with it.)
+fn mask_key(key: [u8; 32], mask: Option<PixelMask>) -> [u8; 32] {
+    let Some(mask) = mask else {
+        return key;
+    };
+    let mut hash = blake3::Hasher::new();
+    hash.update(&key);
+    hash.update(b"pixel program under the console's sample mask");
+    hash.update(&mask.position_row.map_or(u64::MAX, u64::from).to_le_bytes());
     *hash.finalize().as_bytes()
 }
 
@@ -513,6 +546,28 @@ mod tests {
         }
         // (and still by the translation: another build, another key)
         assert_ne!(key_for([8u8; 32], paired), keys[0]);
+    }
+
+    /// The masked form of a pixel program (`host_shader_masked`) has keys of its own, one for
+    /// each row its position is read from, under every build and form; the plain one keeps its
+    /// key.
+    #[test]
+    fn the_masked_form_never_shares_a_key_with_the_plain_one() {
+        let rows = [None, Some(0), Some(1), Some(2)];
+        let mut seen = Vec::new();
+        for build in [[7u8; 32], [8u8; 32]] {
+            for forms in [FormsFor::default(), FormsFor { paired_first: true, wide: false }] {
+                let plain = key_for(build, forms);
+                assert_eq!(mask_key(plain, None), plain);
+                seen.push(plain);
+                for position_row in rows {
+                    seen.push(mask_key(plain, Some(PixelMask { position_row })));
+                }
+            }
+        }
+        for (i, k) in seen.iter().enumerate() {
+            assert!(seen[..i].iter().all(|other| other != k), "key {i} is another's");
+        }
     }
 
     fn shader() -> HostShader {
