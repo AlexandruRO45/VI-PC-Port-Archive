@@ -108,6 +108,7 @@ struct ResourceBinding {
     // D24_UNORM_S8_UINT stored as D32_SFLOAT_S8_UINT (the GPU has no D24): footprint copies of the depth plane convert
     // (depth24.h) and clears quantise to 24 bits.
     bool depth24_as_float = false;
+    bool sample_locations_depth = false;
     bool depth24 = false;  // a D24 family format, native or not: depth clears are quantised to 24 bits first
     // A D3D12 R32G32B32 texture (12 bytes a texel) held in an R32G32B32A32 image (16): footprints keep D3D12's 12
     // bytes, and copies between it and a buffer are repacked by the depth24 pass (Depth24Job::rgb96).
@@ -929,6 +930,7 @@ struct GraphicsPipeline {
     static constexpr std::uint32_t unbound_depth = 1u << 8;
     static constexpr std::uint32_t rectangle_stage = 1u << 9;
     static constexpr std::uint32_t sample_masked = 1u << 10;
+    static constexpr std::uint32_t custom_samples = 1u << 11;  // programmable sample positions are dynamic state
     // IA topology requiring a fourth-corner geometry stage. Zero when the PSO already contains the stage.
     std::uint32_t rectangle_variant_topology = 0;
     std::function<VkPipeline(std::uint32_t flags)> variant;
@@ -940,6 +942,7 @@ struct GraphicsPipeline {
     void* request_context = nullptr;
     bool large = false;  // as ComputePipeline::large
     std::uint32_t samples = 1;  // rasterizationSamples; every bound attachment must have this count
+    VkSampleCountFlags sample_grid_1 = 0, sample_grid_4 = 0;
     bool async_build = false;
     bool nonunit_vertex_divisor = false;  // an actual instance divisor > 1, not a zero-stride emulation
     std::uint64_t estimate = 0;  // as ComputePipeline::estimate
@@ -1268,6 +1271,7 @@ struct ReplayFunctions {
     PFN_vkCmdSetPrimitiveTopology set_primitive_topology = nullptr;
     PFN_vkCmdSetPrimitiveRestartEnable set_primitive_restart_enable = nullptr;
     PFN_vkCmdSetStencilReference set_stencil_reference = nullptr;
+    PFN_vkCmdSetSampleLocationsEXT set_sample_locations = nullptr;
     PFN_vkCmdSetBlendConstants set_blend_constants = nullptr;
     PFN_vkCmdSetDepthBounds set_depth_bounds = nullptr;  // for depth-bounds pipelines only
     PFN_vkCmdDraw draw = nullptr;
@@ -1925,14 +1929,53 @@ inline VkImageSubresourceRange layout_range(const ResourceBinding& resource, VkI
     return range;
 }
 
+// Vulkan's Standard Sample Locations table, expressed relative to the pixel centre in sixteenths.
+inline const SamplePosition* standard_sample_positions(unsigned samples) {
+    static constexpr SamplePosition one[] = {{0, 0}};
+    static constexpr SamplePosition two[] = {{4, 4}, {-4, -4}};
+    static constexpr SamplePosition four[] = {{-2, -6}, {6, -2}, {-6, 2}, {2, 6}};
+    static constexpr SamplePosition eight[] = {{1, -3}, {-1, 3}, {5, 1}, {-3, -5}, {-5, 5}, {-7, -1}, {3, 7}, {7, -7}};
+    static constexpr SamplePosition sixteen[] = {{1, 1}, {-1, -3}, {-3, 2}, {4, -1}, {-5, -2}, {2, 5}, {5, 3}, {3, -5},
+                                                  {-2, 6}, {0, -7}, {-4, -6}, {-6, 4}, {-8, 0}, {7, -4}, {6, 7}, {-7, -8}};
+    switch (samples) {
+    case 1: return one;
+    case 2: return two;
+    case 4: return four;
+    case 8: return eight;
+    case 16: return sixteen;
+    default: return nullptr;
+    }
+}
+
+struct VulkanSampleLocations {
+    std::array<VkSampleLocationEXT, 16> positions;
+    VkSampleLocationsInfoEXT info;
+
+    const VkSampleLocationsInfoEXT* set(unsigned samples, const SamplePositions* pattern) {
+        const bool custom = pattern && pattern->samples == samples && SamplePositions::valid_grid(samples, pattern->pixels);
+        const auto* source = custom ? pattern->positions.data() : standard_sample_positions(samples);
+        if (!source) return nullptr;
+        const unsigned side = custom && pattern->pixels == 4 ? 2 : 1;
+        const unsigned count = samples * side * side;
+        for (unsigned i = 0; i < count; ++i)
+            positions[i] = {(source[i].x + 8) / 16.f, (source[i].y + 8) / 16.f};
+        info = {VK_STRUCTURE_TYPE_SAMPLE_LOCATIONS_INFO_EXT, nullptr, VkSampleCountFlagBits(samples), {side, side},
+                count, positions.data()};
+        return &info;
+    }
+};
+
 inline void image_barrier(const ReplayFunctions& vk, VkCommandBuffer command_buffer, const ResourceBinding& resource,
                           const VkImageSubresourceRange& range, VkImageLayout old_layout, VkImageLayout new_layout,
                           VkAccessFlags src_access, VkPipelineStageFlags src_stages, VkAccessFlags dst_access,
-                          VkPipelineStageFlags dst_stages) {
+                          VkPipelineStageFlags dst_stages, const SamplePositions* active_samples = nullptr) {
     restrict_to_queue(vk, src_stages, src_access);
     restrict_to_queue(vk, dst_stages, dst_access);
     VkImageMemoryBarrier barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    VulkanSampleLocations locations;
+    if (resource.sample_locations_depth && old_layout != VK_IMAGE_LAYOUT_UNDEFINED && old_layout != new_layout)
+        barrier.pNext = locations.set(resource.samples, active_samples);
     barrier.srcAccessMask = src_access;
     barrier.dstAccessMask = dst_access;
     barrier.oldLayout = old_layout;
@@ -2122,7 +2165,7 @@ inline bool zero_compressed_image(const ReplayFunctions& vk, VkCommandBuffer com
 // when a zero page or transfer scratch is available) and moved to `layout`, the layout the operation about to run
 // expects; with not_zeroed, it is only moved. The tracker records it.
 inline void initialize(const ReplayFunctions& vk, VkCommandBuffer command_buffer, const ResourceBinding& resource,
-                       ResourceId id, LayoutPieces& pieces, VkImageLayout layout, LayoutTracker* tracker) {
+                       ResourceId id, LayoutPieces& pieces, VkImageLayout layout, LayoutTracker* tracker, const SamplePositions* active_samples = nullptr) {
     constexpr VkAccessFlags any_memory = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
     for (auto& piece : pieces) {
         if (piece.layout != VK_IMAGE_LAYOUT_UNDEFINED) continue;
@@ -2135,7 +2178,7 @@ inline void initialize(const ReplayFunctions& vk, VkCommandBuffer command_buffer
                                    (vk.compute_copy_aspects(resource.format) & piece.range.aspectMask) == piece.range.aspectMask;
         if (resource.not_zeroed || (!can_clear && !color && !compute_depth)) {
             image_barrier(vk, command_buffer, resource, piece.range, VK_IMAGE_LAYOUT_UNDEFINED, layout, 0,
-                          VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, any_memory, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+                          VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, any_memory, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, active_samples);
         } else if (fmt.block > 1 || !can_clear) {
             const bool can_zero =
                 vk.copy_buffer_to_image &&
@@ -2144,7 +2187,7 @@ inline void initialize(const ReplayFunctions& vk, VkCommandBuffer command_buffer
                 const VkImageLayout dst = image_layout(resource, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
                 image_barrier(vk, command_buffer, resource, piece.range, VK_IMAGE_LAYOUT_UNDEFINED, dst, 0,
                               VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                              VK_PIPELINE_STAGE_TRANSFER_BIT);
+                              VK_PIPELINE_STAGE_TRANSFER_BIT, active_samples);
                 bool zeroed = true;
                 for (auto aspect : {VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT})
                     if (piece.range.aspectMask & aspect)
@@ -2152,16 +2195,16 @@ inline void initialize(const ReplayFunctions& vk, VkCommandBuffer command_buffer
                 image_barrier(vk, command_buffer, resource, piece.range, dst, layout,
                               zeroed ? VK_ACCESS_TRANSFER_WRITE_BIT : 0,
                               zeroed ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, any_memory,
-                              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+                              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, active_samples);
             } else {
                 image_barrier(vk, command_buffer, resource, piece.range, VK_IMAGE_LAYOUT_UNDEFINED, layout, 0,
-                              VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, any_memory, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+                              VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, any_memory, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, active_samples);
             }
         } else {
             const VkImageLayout dst = image_layout(resource, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
             image_barrier(vk, command_buffer, resource, piece.range, VK_IMAGE_LAYOUT_UNDEFINED, dst, 0,
                           VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                          VK_PIPELINE_STAGE_TRANSFER_BIT);
+                          VK_PIPELINE_STAGE_TRANSFER_BIT, active_samples);
             if (piece.range.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) {
                 const VkClearColorValue zero{};
                 vk.clear_color_image(command_buffer, resource.image, dst, &zero, 1, &piece.range);
@@ -2170,7 +2213,7 @@ inline void initialize(const ReplayFunctions& vk, VkCommandBuffer command_buffer
                 vk.clear_depth_stencil_image(command_buffer, resource.image, dst, &zero, 1, &piece.range);
             }
             image_barrier(vk, command_buffer, resource, piece.range, dst, layout, VK_ACCESS_TRANSFER_WRITE_BIT,
-                          VK_PIPELINE_STAGE_TRANSFER_BIT, any_memory, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+                          VK_PIPELINE_STAGE_TRANSFER_BIT, any_memory, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, active_samples);
         }
         piece.layout = layout;
         if (tracker) tracker->set(id, piece.range, layout);
@@ -2769,10 +2812,10 @@ inline ReplayResult keep_around_resolve(const ReplayFunctions& vk, Prepared& p) 
 // promotion lets the copy run in place. Anything else is moved to `wanted` and tracked.
 inline VkImageLayout copy_layout(const ReplayFunctions& vk, VkCommandBuffer command_buffer,
                                  const ResourceBinding& resource, ResourceId id, const VkImageSubresourceRange& range,
-                                 VkImageLayout wanted, VkAccessFlags access, LayoutTracker* tracker) {
+                                 VkImageLayout wanted, VkAccessFlags access, LayoutTracker* tracker, const SamplePositions* active_samples = nullptr) {
     const VkImageLayout target = image_layout(resource, wanted);
     auto pieces = current(tracker, id, range, target);
-    initialize(vk, command_buffer, resource, id, pieces, target, tracker);
+    initialize(vk, command_buffer, resource, id, pieces, target, tracker, active_samples);
     // D3D12 orders back-to-back copies and resolves on a resource that stays in COPY_DEST or COPY_SOURCE without a
     // barrier from the application; Vulkan does not. A piece already in the transfer layout gets no layout
     // transition, so an earlier transfer write to it is ordered here instead (write-after-write and read-after-write,
@@ -2794,7 +2837,7 @@ inline VkImageLayout copy_layout(const ReplayFunctions& vk, VkCommandBuffer comm
         }
         image_barrier(vk, command_buffer, resource, piece.range, piece.layout, target,
                       VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, access,
-                      VK_PIPELINE_STAGE_TRANSFER_BIT);
+                      VK_PIPELINE_STAGE_TRANSFER_BIT, active_samples);
     }
     if (tracker) tracker->set(id, range, target);
     return target;
@@ -2805,14 +2848,14 @@ inline VkImageLayout copy_layout(const ReplayFunctions& vk, VkCommandBuffer comm
 template<typename Body>
 void round_trip(const ReplayFunctions& vk, VkCommandBuffer command_buffer, const ResourceBinding& resource,
                 const LayoutPieces& pieces, VkImageLayout target, const VulkanAccess& state,
-                VkAccessFlags target_access, VkPipelineStageFlags target_stages, Body&& body) {
+                VkAccessFlags target_access, VkPipelineStageFlags target_stages, Body&& body, const SamplePositions* active_samples = nullptr) {
     for (const auto& piece : pieces) {
         if (piece.layout == target) {
             memory_barrier(vk, command_buffer, state.access, state.stages, target_access, target_stages);
             continue;
         }
         image_barrier(vk, command_buffer, resource, piece.range, piece.layout, target, state.access, state.stages,
-                      target_access, target_stages);
+                      target_access, target_stages, active_samples);
     }
     body();
     for (const auto& piece : pieces) {
@@ -2821,7 +2864,7 @@ void round_trip(const ReplayFunctions& vk, VkCommandBuffer command_buffer, const
             continue;
         }
         image_barrier(vk, command_buffer, resource, piece.range, target, piece.layout, target_access, target_stages,
-                      state.access, state.stages);
+                      state.access, state.stages, active_samples);
     }
 }
 
@@ -2973,7 +3016,8 @@ struct PrepareViewCache {
 // typeless texture is viewed as the format the pipeline renders.
 template<typename Resolve>
 ReplayResult prepare_draw(const Draw& draw, const IndirectDrawArgs* arguments, Resolve&& resolve,
-                          const ReplayFunctions& vk, PreparedDraw& p, PrepareViewCache* view_cache = nullptr) {
+                          const ReplayFunctions& vk, PreparedDraw& p, const SamplePositions* pattern = nullptr,
+                          PrepareViewCache* view_cache = nullptr) {
     if (arguments) {
         const IndirectDrawArgs& arg = *arguments;
         const VkDeviceSize record_size = draw.mesh      ? sizeof(VkDrawMeshTasksIndirectCommandEXT)
@@ -3122,6 +3166,12 @@ ReplayResult prepare_draw(const Draw& draw, const IndirectDrawArgs* arguments, R
     if (pipeline->depth_format != VK_FORMAT_UNDEFINED && !p.depth.id) unbound |= GraphicsPipeline::unbound_depth;
     const bool want_sample_mask = (draw.pixel_mask & 0x0Fu) != 0x0Fu && pipeline->masked_layout != VK_NULL_HANDLE;
     if (want_sample_mask) unbound |= GraphicsPipeline::sample_masked;
+    if (pattern) {
+        const auto counts = pattern->pixels == 1 ? pipeline->sample_grid_1 : pipeline->sample_grid_4;
+        if (!vk.set_sample_locations || !SamplePositions::valid_grid(pattern->samples, pattern->pixels) ||
+            pattern->samples != pipeline->samples || !(counts & pattern->samples)) return unsupported_at(__LINE__);
+        unbound |= GraphicsPipeline::custom_samples;
+    }
     if (pipeline->requested) pipeline->requested(pipeline->request_context, unbound);
     if (unbound || !p.pipeline) {
         const bool indirect_rect_variant = arguments && (unbound & GraphicsPipeline::rectangle_stage);
@@ -3322,10 +3372,11 @@ inline void to_attachment(const ReplayFunctions& vk, VkCommandBuffer command_buf
                           VkImageSubresourceRange subrange, VkImageLayout layout, VkAccessFlags access,
                           VkPipelineStageFlags src_stages, VkPipelineStageFlags dst_stages, LayoutTracker* tracker,
                           bool separate, VkAccessFlags& pending_src_access, VkAccessFlags& pending_dst_access,
-                          VkPipelineStageFlags& pending_src_stages, VkPipelineStageFlags& pending_dst_stages) {
+                          VkPipelineStageFlags& pending_src_stages, VkPipelineStageFlags& pending_dst_stages,
+                          const SamplePositions* active_samples = nullptr) {
     const VkImageSubresourceRange range = planes_for_layout(a.binding, subrange, separate);
     auto pieces = current(tracker, a.id, range, layout);
-    initialize(vk, command_buffer, a.binding, a.id, pieces, layout, tracker);
+    initialize(vk, command_buffer, a.binding, a.id, pieces, layout, tracker, active_samples);
     for (const auto& piece : pieces) {
         if (piece.layout == layout) {
             // Attachment writes of an earlier rendering scope are not ordered with this one without a barrier.
@@ -3341,7 +3392,8 @@ inline void to_attachment(const ReplayFunctions& vk, VkCommandBuffer command_buf
             continue;
         }
         image_barrier(vk, command_buffer, a.binding, piece.range, piece.layout, layout,
-                      VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, access, dst_stages);
+                      VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, access, dst_stages,
+                      active_samples);
     }
     if (tracker) tracker->set(a.id, range, layout);
 }
@@ -3350,20 +3402,21 @@ inline void to_attachment(const ReplayFunctions& vk, VkCommandBuffer command_buf
                           VkImageLayout layout, VkAccessFlags access, VkPipelineStageFlags src_stages,
                           VkPipelineStageFlags dst_stages, LayoutTracker* tracker, bool separate,
                           VkAccessFlags& pending_src_access, VkAccessFlags& pending_dst_access,
-                          VkPipelineStageFlags& pending_src_stages, VkPipelineStageFlags& pending_dst_stages) {
+                          VkPipelineStageFlags& pending_src_stages, VkPipelineStageFlags& pending_dst_stages,
+                          const SamplePositions* active_samples = nullptr) {
     to_attachment(vk, command_buffer, a, a.range, layout, access, src_stages, dst_stages, tracker, separate,
-                  pending_src_access, pending_dst_access, pending_src_stages, pending_dst_stages);
+                  pending_src_access, pending_dst_access, pending_src_stages, pending_dst_stages, active_samples);
 }
 
 inline void to_attachment(const ReplayFunctions& vk, VkCommandBuffer command_buffer, const PreparedDraw::Attachment& a,
                           VkImageLayout layout, VkAccessFlags access, VkPipelineStageFlags stages,
-                          LayoutTracker* tracker, bool separate) {
+                          LayoutTracker* tracker, bool separate, const SamplePositions* active_samples = nullptr) {
     VkAccessFlags pending_src_access = 0;
     VkAccessFlags pending_dst_access = 0;
     VkPipelineStageFlags pending_src_stages = 0;
     VkPipelineStageFlags pending_dst_stages = 0;
     to_attachment(vk, command_buffer, a, layout, access, stages, stages, tracker, separate, pending_src_access,
-                  pending_dst_access, pending_src_stages, pending_dst_stages);
+                  pending_dst_access, pending_src_stages, pending_dst_stages, active_samples);
     if (pending_dst_stages)
         memory_barrier(vk, command_buffer, pending_src_access, pending_src_stages, pending_dst_access,
                        pending_dst_stages);
@@ -3991,6 +4044,7 @@ ReplayResult prepare(const CommandList& list, Resolve&& resolve, const ReplayFun
     out.wrote_readback = false;
     out.readback_src_stages = 0;
     out.wrote_buffer = false;
+    const SamplePositions* sample_positions = nullptr;
 
     // Successive plane transfers use the same transient range and order their buffer accesses in emit().
     VkBuffer plane_scratch = VK_NULL_HANDLE;
@@ -4633,6 +4687,8 @@ ReplayResult prepare(const CommandList& list, Resolve&& resolve, const ReplayFun
                 out.wrote_readback = true;
                 out.readback_src_stages |= VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT;
             }
+        } else if (const auto* pattern = std::get_if<SamplePositions>(&command)) {
+            sample_positions = pattern->samples ? pattern : nullptr;
         } else if (const auto* predication = std::get_if<Predication>(&command)) {
             predicated = predication->buffer != 0;
             if (!predicated) continue;
@@ -4924,7 +4980,8 @@ ReplayResult prepare(const CommandList& list, Resolve&& resolve, const ReplayFun
             auto& prepared_draw = out.draws[out.draw_count];
             prepared_draw.reset();
             p.draw = std::uint32_t(out.draw_count++);
-            if (const auto r = detail::prepare_draw(*draw.state, draw.arguments, resolve, vk, prepared_draw, &view_cache);
+            if (const auto r = detail::prepare_draw(*draw.state, draw.arguments, resolve, vk, prepared_draw,
+                                                    sample_positions, &view_cache);
                 r != ReplayResult::success) {
                 const bool strict = strict_replay();
                 if (r != ReplayResult::unresolved_resource || strict) return r;
@@ -5605,6 +5662,7 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                           ReplayStateCache* state_cache = nullptr, EmitScratch* emit_scratch = nullptr) {
     ReplayStateCache own_state;
     ReplayStateCache& cache = state_cache ? *state_cache : own_state;
+    const SamplePositions* active_samples = nullptr;
     std::uint32_t own_labels = 0;
     std::uint32_t& labels = open_labels ? *open_labels : own_labels;
     const auto commands = prepared.list->commands();
@@ -5812,7 +5870,7 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, tracker, separate,
                                           pending_src_access, pending_dst_access, pending_src_stages,
-                                          pending_dst_stages);
+                                          pending_dst_stages, active_samples);
                     colors[slot].imageView = a.view;
                     colors[slot].imageLayout = layout;
                     colors[slot].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
@@ -5835,7 +5893,7 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                         detail::to_attachment(vk, command_buffer, d.depth, d.depth.range, layout, access, depth_stages,
                                               any_ro ? depth_ro_stages : depth_stages, tracker, false,
                                               pending_src_access, pending_dst_access, pending_src_stages,
-                                              pending_dst_stages);
+                                              pending_dst_stages, active_samples);
                     } else if (has_d && has_s && depth_state.depth_layout == depth_state.stencil_layout &&
                                depth_state.read_only_depth == depth_state.read_only_stencil) {
                         detail::to_attachment(vk, command_buffer, d.depth, d.depth.range, depth_state.depth_layout,
@@ -5843,7 +5901,7 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                                               depth_stages,
                                               depth_state.read_only_depth ? depth_ro_stages : depth_stages, tracker,
                                               separate, pending_src_access, pending_dst_access, pending_src_stages,
-                                              pending_dst_stages);
+                                              pending_dst_stages, active_samples);
                     } else {
                         if (has_d) {
                             VkImageSubresourceRange r = d.depth.range;
@@ -5853,7 +5911,7 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                                                   depth_stages,
                                                   depth_state.read_only_depth ? depth_ro_stages : depth_stages, tracker,
                                                   separate, pending_src_access, pending_dst_access, pending_src_stages,
-                                                  pending_dst_stages);
+                                                  pending_dst_stages, active_samples);
                         }
                         if (has_s) {
                             VkImageSubresourceRange r = d.depth.range;
@@ -5863,7 +5921,7 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                                                   depth_stages,
                                                   depth_state.read_only_stencil ? depth_ro_stages : depth_stages,
                                                   tracker, separate, pending_src_access, pending_dst_access,
-                                                  pending_src_stages, pending_dst_stages);
+                                                  pending_src_stages, pending_dst_stages, active_samples);
                         }
                     }
                     if (has_d) {
@@ -5993,6 +6051,10 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                                       (graphics.strip_cut == 2 && d.index_type == VK_INDEX_TYPE_UINT32));
                 cache.set_primitive_restart(command_buffer, vk, restart ? VK_TRUE : VK_FALSE);
             }
+            if (active_samples) {
+                detail::VulkanSampleLocations locations;
+                vk.set_sample_locations(command_buffer, locations.set(active_samples->samples, active_samples));
+            }
             cache.set_stencil_reference(command_buffer, vk, draw->stencil_front, draw->stencil_back);
             cache.set_blend_constants(command_buffer, vk, draw->blend_factor);
             if (graphics.depth_bounds) {
@@ -6106,6 +6168,10 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
             if constexpr (Checkpoints) checkpoints->dispatched(command_buffer);
             continue;
         }
+        if (const auto* pattern = std::get_if<SamplePositions>(&command)) {
+            active_samples = pattern->samples ? pattern : nullptr;
+            continue;
+        }
         if (const auto* predication = std::get_if<Predication>(&command)) {
             // Conditional rendering cannot nest, so a new predicate ends the previous one first.
             if (predicate.buffer) vk.end_conditional_rendering(command_buffer);
@@ -6136,10 +6202,10 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
             const auto range = detail::planes_for_layout(p.binding, p.range, separate);
             const VkImageLayout new_layout = image_layout(p.binding, to.layout);
             auto pieces = detail::current(tracker, id, range, image_layout(p.binding, from.layout));
-            detail::initialize(vk, command_buffer, p.binding, id, pieces, image_layout(p.binding, from.layout), tracker);
+            detail::initialize(vk, command_buffer, p.binding, id, pieces, image_layout(p.binding, from.layout), tracker, active_samples);
             for (const auto& piece : pieces)
                 detail::image_barrier(vk, command_buffer, p.binding, piece.range, piece.layout, new_layout,
-                                      from.access, from.stages, to.access, to.stages);
+                                      from.access, from.stages, to.access, to.stages, active_samples);
             if (tracker) tracker->set(id, range, new_layout);
             finish_depth_uav_barrier(p, new_layout, end_statistics, begin_statistics);
         } else if (std::holds_alternative<UavBarrier>(command)) {
@@ -6207,7 +6273,7 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                     texture->layout_before == d3d12_layout::undefined ? VK_IMAGE_LAYOUT_GENERAL :
                     image_layout(p.binding, vulkan_layout(texture->layout_before, p.binding.presentable));
                 pieces = detail::current(tracker, id, range, before);
-                if (!release) detail::initialize(vk, command_buffer, p.binding, id, pieces, before, tracker);
+                if (!release) detail::initialize(vk, command_buffer, p.binding, id, pieces, before, tracker, active_samples);
             }
             const BarrierScope src = vulkan_barrier_scope(texture->sync_before, texture->access_before, predicates);
             const BarrierScope dst = vulkan_barrier_scope(texture->sync_after, texture->access_after, predicates);
@@ -6219,6 +6285,8 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                 barriers = many_barriers.data();
             }
             std::uint32_t barrier_count = 0;
+            detail::VulkanSampleLocations locations;
+            const auto* depth_locations = p.binding.sample_locations_depth ? locations.set(p.binding.samples, active_samples) : nullptr;
             for (const auto& piece : pieces) {
                 // Released before it was ever used (the tracker still has it in UNDEFINED): nothing to order.
                 if (release && piece.layout == VK_IMAGE_LAYOUT_UNDEFINED) continue;
@@ -6229,7 +6297,9 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                 b.srcAccessMask = src.access;
                 b.dstAccessMask = dst.access;
                 b.oldLayout = piece.layout;
-                b.newLayout = release ? piece.layout : new_layout;
+                const VkImageLayout to = release ? piece.layout : new_layout;
+                if (piece.layout != VK_IMAGE_LAYOUT_UNDEFINED && piece.layout != to) b.pNext = depth_locations;
+                b.newLayout = to;
                 b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
                 b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
                 b.image = p.binding.image;
@@ -6251,7 +6321,7 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
             if constexpr (Checkpoints) checkpoints->record(command_buffer, i, CheckpointKind::clear);
             const VulkanAccess state = vulkan_access(d3d12_state::render_target, false);
             auto pieces = detail::current(tracker, id, p.range, image_layout(p.binding, state.layout));
-            detail::initialize(vk, command_buffer, p.binding, id, pieces, image_layout(p.binding, state.layout), tracker);
+            detail::initialize(vk, command_buffer, p.binding, id, pieces, image_layout(p.binding, state.layout), tracker, active_samples);
             auto clear_value=color_clear->color;
             if(p.binding.rgba4_render_fallback)for(auto& channel:clear_value)
                 channel=std::nearbyint(std::clamp(channel,0.0f,1.0f)*15.0f)/15.0f;
@@ -6261,7 +6331,7 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                                    state, transfer_dst.access, transfer_dst.stages, [&] {
                     vk.clear_color_image(command_buffer, p.binding.image, image_layout(p.binding, transfer_dst.layout),
                                          &color, 1, &p.range);
-                });
+                }, active_samples);
                 continue;
             }
             const VkImageLayout attachment = image_layout(p.binding, state.layout);
@@ -6282,7 +6352,7 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                 attachment_clear.clearValue.color = color;
                 vk.clear_attachments(command_buffer, 1, &attachment_clear, std::uint32_t(p.rects.size()), p.rects.data());
                 vk.end_rendering(command_buffer);
-            });
+            }, active_samples);
         } else if (const auto* depth_clear = std::get_if<ClearDepthStencil>(&command)) {
             if (p.skip) continue;
             const ResourceId id = depth_clear->target.resource;
@@ -6291,7 +6361,7 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
             const auto range = detail::planes_for_layout(p.binding, p.range, separate);
             const VulkanAccess state = vulkan_access(d3d12_state::depth_write, false);
             auto pieces = detail::current(tracker, id, range, image_layout(p.binding, state.layout));
-            detail::initialize(vk, command_buffer, p.binding, id, pieces, image_layout(p.binding, state.layout), tracker);
+            detail::initialize(vk, command_buffer, p.binding, id, pieces, image_layout(p.binding, state.layout), tracker, active_samples);
             float depth = p.binding.xbox_depth16_stencil8 ? detail::quantize_depth16(depth_clear->depth)
                           : p.binding.depth24             ? depth24_clear_value(depth_clear->depth)  // see depth24.h
                           : p.binding.format == VK_FORMAT_D16_UNORM
@@ -6306,7 +6376,7 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                                    state, transfer_dst.access, transfer_dst.stages, [&] {
                     vk.clear_depth_stencil_image(command_buffer, p.binding.image,
                                                  image_layout(p.binding, transfer_dst.layout), &value, 1, &p.range);
-                });
+                }, active_samples);
                 continue;
             }
             const VkImageLayout attachment = image_layout(p.binding, state.layout);
@@ -6327,7 +6397,7 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                 attachment_clear.clearValue.depthStencil = value;
                 vk.clear_attachments(command_buffer, 1, &attachment_clear, std::uint32_t(p.rects.size()), p.rects.data());
                 vk.end_rendering(command_buffer);
-            });
+            }, active_samples);
         } else if (const auto* uav = std::get_if<ClearUnorderedAccess>(&command)) {
             if (p.skip) continue;
             const ResourceId id = uav->view.resource;
@@ -6355,7 +6425,7 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
             // Cleared in place in GENERAL, the UAV layout, which transfer clears and attachments both accept.
             const VkImageLayout layout = image_layout(p.binding, state.layout);
             auto pieces = detail::current(tracker, id, p.range, layout);
-            detail::initialize(vk, command_buffer, p.binding, id, pieces, layout, tracker);
+            detail::initialize(vk, command_buffer, p.binding, id, pieces, layout, tracker, active_samples);
             if (p.clear_pattern_bytes) {
                 detail::round_trip(vk, command_buffer, p.binding, pieces, layout, state, VK_ACCESS_TRANSFER_WRITE_BIT,
                                    VK_PIPELINE_STAGE_TRANSFER_BIT, [&] {
@@ -6388,14 +6458,14 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                             }
                         }
                     }
-                });
+                }, active_samples);
                 continue;
             }
             if (p.rects.empty()) {
                 detail::round_trip(vk, command_buffer, p.binding, pieces, layout, state,
                                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, [&] {
                     vk.clear_color_image(command_buffer, p.binding.image, layout, &p.clear_color, 1, &p.range);
-                });
+                }, active_samples);
                 continue;
             }
             detail::round_trip(vk, command_buffer, p.binding, pieces, layout, state,
@@ -6416,7 +6486,7 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                 attachment_clear.clearValue.color = p.clear_color;
                 vk.clear_attachments(command_buffer, 1, &attachment_clear, std::uint32_t(p.rects.size()), p.rects.data());
                 vk.end_rendering(command_buffer);
-            });
+            }, active_samples);
         } else if (std::holds_alternative<CopyBuffer>(command) || std::holds_alternative<CopyTexture>(command) ||
                    std::holds_alternative<CopyResource>(command)) {
             if constexpr (Checkpoints) checkpoints->record(command_buffer, i, CheckpointKind::copy);
@@ -6444,14 +6514,14 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                 // synchronization-validation run).
                 const VkImageLayout src_layout = detail::copy_layout(
                     vk, command_buffer, p.source, src_id, detail::planes_for_layout(p.source, p.source_range, separate),
-                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT, tracker);
+                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT, tracker, active_samples);
                 vk.copy_image_to_buffer(command_buffer, p.source.image, src_layout, p.staged,
                                         std::uint32_t(p.staged_reads.size()), p.staged_reads.data());
                 detail::memory_barrier(vk, command_buffer, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                                        VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
                 const VkImageLayout dst_layout = detail::copy_layout(
                     vk, command_buffer, p.binding, dst_id, detail::planes_for_layout(p.binding, p.range, separate),
-                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, tracker);
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, tracker, active_samples);
                 vk.copy_buffer_to_image(command_buffer, p.staged, p.binding.image, dst_layout,
                                         std::uint32_t(p.staged_writes.size()), p.staged_writes.data());
             } else if (!p.image_copies.empty()) {
@@ -6461,10 +6531,10 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                     vk, command_buffer, p.source, src_id, detail::planes_for_layout(p.source, p.source_range, separate),
                     self ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                     self ? VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT : VK_ACCESS_TRANSFER_READ_BIT,
-                    tracker);
+                    tracker, active_samples);
                 const VkImageLayout dst_layout = self ? src_layout : detail::copy_layout(
                     vk, command_buffer, p.binding, dst_id, detail::planes_for_layout(p.binding, p.range, separate),
-                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, tracker);
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, tracker, active_samples);
                 const auto count = std::uint32_t(p.image_copies.size());
                 const auto depth_stencil = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
                 if (std::holds_alternative<CopyResource>(command) &&
@@ -6518,14 +6588,14 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                     }
                     const VkImageLayout dst_layout = detail::copy_layout(
                         vk, command_buffer, p.binding, dst_id, detail::planes_for_layout(p.binding, p.range, separate),
-                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, tracker);
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, tracker, active_samples);
                     vk.copy_buffer_to_image(command_buffer, source, p.binding.image, dst_layout,
                                             std::uint32_t(regions->size()), regions->data());
                 } else {
                     const VkImageLayout src_layout = detail::copy_layout(
                         vk, command_buffer, p.source, src_id,
                         detail::planes_for_layout(p.source, p.source_range, separate),
-                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT, tracker);
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT, tracker, active_samples);
                     if (!p.has_depth24) {
                         const auto target = p.tile_scratch ? p.tile_scratch : p.binding.buffer;
                         vk.copy_image_to_buffer(command_buffer, p.source.image, src_layout, target,
@@ -6580,15 +6650,15 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                 const VkImageLayout dest_layout = image_layout(p.binding, dest_state.layout);
                 auto source_pieces = detail::current(
                     tracker, src_id, detail::planes_for_layout(p.source, p.source_range, separate), source_layout);
-                detail::initialize(vk, command_buffer, p.source, src_id, source_pieces, source_layout, tracker);
+                detail::initialize(vk, command_buffer, p.source, src_id, source_pieces, source_layout, tracker, active_samples);
                 auto dest_pieces = detail::current(
                     tracker, dst_id, detail::planes_for_layout(p.binding, p.range, separate), dest_layout);
-                detail::initialize(vk, command_buffer, p.binding, dst_id, dest_pieces, dest_layout, tracker);
+                detail::initialize(vk, command_buffer, p.binding, dst_id, dest_pieces, dest_layout, tracker, active_samples);
                 // The texels around the rectangle, kept in `staged` across the resolve (keep_around_resolve).
                 const auto keep = [&](VkImageLayout wanted, VkAccessFlags access, auto&& copy) {
                     const VkImageLayout layout = image_layout(p.binding, wanted);
                     detail::round_trip(vk, command_buffer, p.binding, dest_pieces, layout, dest_state, access,
-                                       VK_PIPELINE_STAGE_TRANSFER_BIT, [&] { copy(layout); });
+                                       VK_PIPELINE_STAGE_TRANSFER_BIT, [&] { copy(layout); }, active_samples);
                 };
                 const auto bands = std::uint32_t(p.staged_reads.size());
                 if (p.staged) {
@@ -6636,8 +6706,8 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                         else rendering.pStencilAttachment = &info;
                         vk.begin_rendering(command_buffer, &rendering);
                         vk.end_rendering(command_buffer);
-                    });
-                });
+                    }, active_samples);
+                }, active_samples);
                 if (p.staged) {
                     keep(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, [&](VkImageLayout layout) {
                         vk.copy_buffer_to_image(command_buffer, p.staged, p.binding.image, layout, bands,
@@ -6648,10 +6718,10 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
             }
             const VkImageLayout src_layout = detail::copy_layout(
                 vk, command_buffer, p.source, src_id, detail::planes_for_layout(p.source, p.source_range, separate),
-                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT, tracker);
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT, tracker, active_samples);
             const VkImageLayout dst_layout = detail::copy_layout(
                 vk, command_buffer, p.binding, dst_id, detail::planes_for_layout(p.binding, p.range, separate),
-                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, tracker);
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, tracker, active_samples);
             vk.resolve_image(command_buffer, p.source.image, src_layout, p.binding.image, dst_layout, 1, &p.resolve);
         } else if (const auto* marker = std::get_if<DebugMarker>(&command)) {
             if (!vk.insert_label || !vk.begin_label || !vk.end_label) continue;
@@ -6682,7 +6752,7 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                     if (piece.layout != VK_IMAGE_LAYOUT_UNDEFINED)
                         detail::image_barrier(vk, command_buffer, p.binding, piece.range, VK_IMAGE_LAYOUT_UNDEFINED,
                                               piece.layout, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                                              any_memory, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+                                              any_memory, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, active_samples);
             }
         } else if (const auto* label_write=std::get_if<label::Write>(&command)) {
             vk.gpu_label(command_buffer, *label_write);

@@ -4349,9 +4349,14 @@ fn joins_asked() -> (usize, usize) {
     static MOST: OnceLock<(usize, usize)> = OnceLock::new();
     let of = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse::<usize>().ok());
     let (parts, lists) = *MOST.get_or_init(|| (of("LEONIDA_JOIN_PARTS").unwrap_or(1).max(1), of("LEONIDA_JOIN_LISTS").unwrap_or(48).max(1)));
+    // Named in `LEONIDA_AB`: the parts asked for (8 when not asked) against
+    // `LEONIDA_JOIN_PARTS_AB` (1 when not set). ReZOnGithub/VIctory-lap
+    // f2c7109 measured 2 against 8 at -0.87 +-0.18 ms a frame there.
     #[cfg(feature = "diagnostics")]
     if let Some(on) = crate::ab::pick("LEONIDA_JOIN_PARTS") {
-        return (if on { 8 } else { 1 }, lists);
+        static OTHER: OnceLock<usize> = OnceLock::new();
+        let other = *OTHER.get_or_init(|| of("LEONIDA_JOIN_PARTS_AB").unwrap_or(1).max(1));
+        return (if on { if parts > 1 { parts } else { 8 } } else { other }, lists);
     }
     (parts, lists)
 }
@@ -8629,13 +8634,35 @@ impl HostList {
         let existing = deferred.back_wanted.iter_mut().find(|target| target.owner() == resource as usize);
         let renew = crate::toggled!("LEONIDA_BACK_RENEW");
         match crate::texback::again(existing.as_ref().map(|target| target.fresh()), renew) {
-            crate::texback::Again::Keep => {}
+            crate::texback::Again::Keep => {
+                // (Shaders may write any of its subresources: all go back,
+                // whatever a copy of this list wrote before.)
+                if let Some(entry) = existing {
+                    entry.also(None);
+                }
+            }
             crate::texback::Again::Renew => {
                 if let (Some(entry), Some(target)) = (existing, crate::texback::Target::new(resource)) {
                     *entry = target;
                 }
             }
             crate::texback::Again::Add => deferred.back_wanted.extend(crate::texback::Target::new(resource)),
+        }
+    }
+
+    /// A copy or resolve was recorded into title texture `resource`, one the
+    /// title fills, writing its subresource `sub` (all of them: `None`): the
+    /// list copies what it wrote back into title memory when it closes
+    /// ([`crate::texback`], `LEONIDA_COPY_BACK`).
+    pub(crate) fn texture_copied(&self, resource: crate::object::This, sub: Option<u32>) {
+        if !crate::texback::copies_back() {
+            return;
+        }
+        let mut deferred = self.deferred();
+        if let Some(target) = deferred.back_wanted.iter_mut().find(|target| target.owner() == resource as usize) {
+            target.also(sub);
+        } else if let Some(target) = crate::texback::Target::copied(resource, sub) {
+            deferred.back_wanted.push(target);
         }
     }
 
@@ -12340,6 +12367,17 @@ impl Meter {
                     crate::descriptor::host::STALE[4].load(Ordering::Relaxed)
                 );
             }
+            tracing::info!(
+                "slot writes past the lock of placed texture views (LEONIDA_SPANS_QUICK), since the start: {} of {}; \
+                 notes that left the texture queue's lock alone (LEONIDA_QUEUE_MARKS): {} slot records, {} table reads, \
+                 {} stale views",
+                crate::descriptor::host::SPANS_QUICK[0].load(Ordering::Relaxed),
+                crate::descriptor::host::SPANS_QUICK[0].load(Ordering::Relaxed)
+                    + crate::descriptor::host::SPANS_QUICK[1].load(Ordering::Relaxed),
+                crate::descriptor::host::QUEUE_SPARED[0].load(Ordering::Relaxed),
+                crate::descriptor::host::QUEUE_SPARED[1].load(Ordering::Relaxed),
+                crate::descriptor::host::QUEUE_SPARED[2].load(Ordering::Relaxed)
+            );
             tracing::info!(
                 "slots of textures made while lists sent before them ran, shown once those had run (LEONIDA_SHOW_NEW_LATER={}), since the start: {}",
                 u8::from(crate::descriptor::host::show_new_later()),

@@ -545,6 +545,15 @@ if(WIN32 AND LEONIDA_BUILD_WINDOWS_RUNTIME)
   target_link_options(lifecycle_test PRIVATE /OPT:NOREF)
   target_link_libraries(lifecycle_test PRIVATE user32)
 
+  # LEONIDA_IO_TRACE (shims/io_trace.h): read lines written through and readable while the trace is open. The test
+  # hands safe_name an unreadable pointer, and copy_name's load faults inline in its __try: clang-cl catches that only
+  # with asynchronous exceptions, as for dstorage.cpp above.
+  add_executable(io_trace_test test/io_trace_test.cpp)
+  target_include_directories(io_trace_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims)
+  target_compile_definitions(io_trace_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+  target_compile_options(io_trace_test PRIVATE /W4 /permissive- /utf-8 $<$<CXX_COMPILER_ID:Clang>:/EHa>)
+  add_test(NAME io_trace COMMAND io_trace_test)
+
   # Console paths (GAME:) and the write overlay: the file shims resolved through the registry, over temporary folders.
   add_executable(file_system_test
     test/file_system_test.cpp
@@ -1261,7 +1270,12 @@ if(BUILD_TESTING)
     target_link_libraries(tiny_game_fixed PRIVATE xgameruntime_stub)
     target_compile_definitions(tiny_game_fixed PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
     target_compile_options(tiny_game_fixed PRIVATE /W4 /permissive- /utf-8 /EHsc)
-    target_link_options(tiny_game_fixed PRIVATE /FIXED /DYNAMICBASE:NO /BASE:0x140000000)
+    # /INCREMENTAL:NO, here and on the fixtures linked with /NODEFAULTLIB below: such an image can have no base
+    # relocations, and VS 2026 18.6's linker (MSVC 14.51) crashes on an incremental relink of one ("LNK1000: Internal
+    # error during IncrCalcPtrs"). CMake's Ninja and Makefile generators relink every target once in each clean Debug
+    # or RelWithDebInfo build (/debug /INCREMENTAL by default), with only its manifest resource changed, to embed it.
+    # Fixed in VS 2026 18.7; tests/test_runtime_incremental_link.py keeps a new fixture of this kind covered.
+    target_link_options(tiny_game_fixed PRIVATE /FIXED /DYNAMICBASE:NO /BASE:0x140000000 /INCREMENTAL:NO)
     set_target_properties(tiny_game_fixed PROPERTIES
       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fixtures/game/$<CONFIG>"
     )
@@ -1381,7 +1395,7 @@ if(BUILD_TESTING)
     add_library(tiny_tls_cb_only SHARED test/fixtures/tiny_tls_cb_only.cpp)
     target_compile_definitions(tiny_tls_cb_only PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_compile_options(tiny_tls_cb_only PRIVATE /W4 /permissive- /utf-8 /GS-)
-    target_link_options(tiny_tls_cb_only PRIVATE /NODEFAULTLIB /ENTRY:DllMainCRTStartup)
+    target_link_options(tiny_tls_cb_only PRIVATE /NODEFAULTLIB /ENTRY:DllMainCRTStartup /INCREMENTAL:NO)
     target_link_libraries(tiny_tls_cb_only PRIVATE kernel32)
     set_target_properties(tiny_tls_cb_only PROPERTIES
       OUTPUT_NAME tiny_tls_cb_only
@@ -1466,7 +1480,7 @@ if(BUILD_TESTING)
     # DllMain's only work is that one call. No game files.
     add_library(dll_thread_calls SHARED test/fixtures/dll_thread_calls.cpp)
     target_compile_options(dll_thread_calls PRIVATE /W4 /permissive- /utf-8 /GS-)
-    target_link_options(dll_thread_calls PRIVATE /NODEFAULTLIB /ENTRY:dll_thread_calls_main)
+    target_link_options(dll_thread_calls PRIVATE /NODEFAULTLIB /ENTRY:dll_thread_calls_main /INCREMENTAL:NO)
     target_link_libraries(dll_thread_calls PRIVATE kernel32)
     set_target_properties(dll_thread_calls PROPERTIES
       OUTPUT_NAME dll_thread_calls
@@ -1500,7 +1514,7 @@ if(BUILD_TESTING)
     add_library(fixed_base_probe SHARED test/fixtures/fixed_base_probe.cpp)
     target_compile_options(fixed_base_probe PRIVATE /W4 /permissive- /utf-8 /GS-)
     target_link_options(fixed_base_probe PRIVATE /NODEFAULTLIB /ENTRY:fixed_base_probe_main /FIXED /DYNAMICBASE:NO
-                        /BASE:0x7E0000000)
+                        /BASE:0x7E0000000 /INCREMENTAL:NO)
     target_link_libraries(fixed_base_probe PRIVATE kernel32)
     set_target_properties(fixed_base_probe PROPERTIES
       OUTPUT_NAME fixed_base_probe
@@ -1536,7 +1550,7 @@ if(BUILD_TESTING)
     if(GAMEINPUT_LIBRARY)
       add_library(gameinput_host SHARED test/fixtures/gameinput_host.cpp)
       target_compile_options(gameinput_host PRIVATE /W4 /permissive- /utf-8 /GS-)
-      target_link_options(gameinput_host PRIVATE /NODEFAULTLIB /ENTRY:gameinput_host_main)
+      target_link_options(gameinput_host PRIVATE /NODEFAULTLIB /ENTRY:gameinput_host_main /INCREMENTAL:NO)
       target_link_libraries(gameinput_host PRIVATE kernel32 ${GAMEINPUT_LIBRARY})
       set_target_properties(gameinput_host PROPERTIES
         OUTPUT_NAME gameinput_host
@@ -2158,6 +2172,10 @@ if(TARGET Vulkan::Headers)
   add_executable(vulkan_device_fault_test test/vulkan_device_fault_test.cpp)
   target_link_libraries(vulkan_device_fault_test PRIVATE Vulkan::Headers)
   add_test(NAME vulkan_device_fault COMMAND vulkan_device_fault_test)
+  add_executable(address_binding_test test/address_binding_test.cpp)
+  target_link_libraries(address_binding_test PRIVATE Vulkan::Headers)
+  add_test(NAME address_binding COMMAND address_binding_test)
+
   # The AMD breadcrumbs (LEONIDA_DEVICE_MARKERS): seq numbering, marker writes and the likely-hang verdict, on the CPU.
   add_executable(vulkan_device_markers_test test/vulkan_device_markers_test.cpp)
   target_link_libraries(vulkan_device_markers_test PRIVATE Vulkan::Headers)
@@ -2236,6 +2254,11 @@ if(TARGET Vulkan::Headers)
   if(BUILD_TESTING)
     add_test(NAME xdxr_builder_validation COMMAND xdxr_builder_validation_test)
   endif()
+  add_executable(uav_clear_unit_test test/uav_clear_unit_test.cpp)
+  target_link_libraries(uav_clear_unit_test PRIVATE Vulkan::Headers)
+  if(BUILD_TESTING)
+    add_test(NAME uav_clear_unit COMMAND uav_clear_unit_test)
+  endif()
   # LEONIDA_VK_DEVICE names the GPU in every harness (docs/testing.md, "Choosing the GPU"): a filter that matches no
   # device fails the run in vk_descriptor_bench and vk_sandbox too, instead of testing another GPU (TEST-1141).
   find_package(Python3 COMPONENTS Interpreter QUIET)
@@ -2306,7 +2329,9 @@ if(TARGET Vulkan::Headers)
     if(Python3_FOUND)
       add_test(NAME xdxr_build_check COMMAND "${Python3_EXECUTABLE}" -I
                "${CMAKE_CURRENT_SOURCE_DIR}/../tools/xdxr_bvh.py" check-build "${LEONIDA_XDXR_OUT}" --rays 1000)
-      set_tests_properties(xdxr_build_check PROPERTIES FIXTURES_REQUIRED xdxr_build_cases SKIP_RETURN_CODE 77)
+      # CPU-bound (validates every case and traces 1000 rays in Python): 61-79 s on a desktop CPU, 212 s measured on a
+      # slower host. Its own TIMEOUT wins over a `ctest --timeout 120` (docs/testing.md), which would cut it short.
+      set_tests_properties(xdxr_build_check PROPERTIES FIXTURES_REQUIRED xdxr_build_cases SKIP_RETURN_CODE 77 TIMEOUT 600)
     endif()
   endif()
   # VulkanQueue/VulkanContext query-state synchronization (remove_query_pool vs commit, cross-queue plan/commit)
@@ -4537,7 +4562,9 @@ if(TARGET Vulkan::Headers)
                                  LEONIDA_TEST_VS_SPV="${LEONIDA_TEST_VS}" LEONIDA_TEST_PS_SPV="${LEONIDA_TEST_PS}")
       target_compile_options(d3d12_msaa_draw_test PRIVATE /W4 /permissive- /utf-8)
       add_test(NAME d3d12_msaa_draw COMMAND d3d12_msaa_draw_test)
-      set_tests_properties(d3d12_msaa_draw PROPERTIES SKIP_RETURN_CODE 77)
+      add_test(NAME d3d12_custom_samples COMMAND d3d12_msaa_draw_test --custom-samples)
+      add_test(NAME d3d12_sample_grid_reset COMMAND d3d12_msaa_draw_test --sample-grid)
+      set_tests_properties(d3d12_msaa_draw d3d12_custom_samples d3d12_sample_grid_reset PROPERTIES SKIP_RETURN_CODE 77)
       # Geometry shaders: a VS+GS+PS pipeline whose GS emits each triangle twice.
       add_executable(d3d12_geometry_test test/d3d12_geometry_test.cpp shims/d3d12_xs_device.cpp shims/d3d12_xs_pso_stream.cpp
                      ${LEONIDA_TEST_VS} ${LEONIDA_TEST_GS_DOUBLE} ${LEONIDA_TEST_PS})
