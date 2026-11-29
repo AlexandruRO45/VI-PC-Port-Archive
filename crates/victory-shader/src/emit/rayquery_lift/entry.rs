@@ -3,15 +3,13 @@
 use super::*;
 
 pub(crate) fn peel(p: &Program, st: &Structured, res: &Resources, threads: u32) -> Option<Program> {
-    if p.wave64 {
-        return None;
-    }
     if !res
         .bvh
         .iter()
         .any(|&((b, i), _)| p.blocks[b].insts[i].name() == "image_bvh64_intersect_ray")
     {
-        if threads == 0 || threads > 32 || res.bvh.len() < 2 {
+        // (the shared-TLAS version is wave32-only: `shared_entry`)
+        if p.wave64 || threads == 0 || threads > 32 || res.bvh.len() < 2 {
             return None;
         }
         let scalar = res.scalar.iter().copied().collect();
@@ -40,7 +38,10 @@ pub(crate) fn peel(p: &Program, st: &Structured, res: &Resources, threads: u32) 
         .into_iter()
         .filter_map(|(h, nodes, bvhs)| {
             let [site] = bvhs[..] else { return None };
-            let (pre, dispatch, root) = a.root_dispatch(h, &nodes, site)?;
+            let at = p.blocks[h].offset;
+            let (pre, dispatch, root) = super::why(a.root_dispatch(h, &nodes, site), || {
+                format!("loop B{h}@{at:#x}: no root dispatch (null-root / limit gate before the first intersection) to peel")
+            })?;
             super::initial::prefix(&a, (pre, h), dispatch, site.0, root, &nodes, threads)
         })
         .collect::<Vec<_>>();

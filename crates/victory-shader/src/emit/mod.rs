@@ -623,29 +623,64 @@ fn emit_rt(
     // Opt-in hardware DXR (`VICTORY_NATIVE_RT=1`): a dispatch prefix peeled
     // off so the traversal can be lifted; taken only when the result really
     // uses ray queries (SFI0 bit 20), otherwise the program goes on as always.
+    if rt_selected(c) && !res.bvh.is_empty() {
+        let hash = &blake3::hash(c.bytes).to_hex()[..16];
+        if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+            let group = match native.io {
+                crate::native::StageIo::Cs(cs) => cs.threads.iter().product::<u32>(),
+                _ => 0,
+            };
+            lower::set_rt_label(format!("hash={hash} wave64={} group={group}", native.wave64));
+        }
+        // `VICTORY_RT_DUMP=<16 hex>`: the trace program's IR (blocks, edges, GFX10 text), for
+        // reading why the recognizer gives up.
+        if std::env::var("VICTORY_RT_DUMP").is_ok_and(|h| h == hash) {
+            eprintln!("{}", rayquery_lift::dump(p));
+        }
+    }
     if rt_selected(c)
         && let crate::native::StageIo::Cs(cs) = native.io
         && let Some(q) = rayquery_lift::entry::peel(p, st, res, cs.threads.iter().product())
     {
+        if std::env::var("VICTORY_RT_DUMP").is_ok_and(|h| h == blake3::hash(c.bytes).to_hex()[..16]) {
+            eprintln!("RT-DUMP peeled\n{}", rayquery_lift::dump(&q));
+        }
         let again = (|| {
             let st = structure::structure(&q)?;
             let io = io::raise(&q, native)?;
             let res = resource::track(&q, &native.layout, native.stage, Some(&st))?;
             emit_once(c, native, &q, &st, &io, &res)
         })();
+        let rays = uses_ray_queries;
+        if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+            let what = match &again {
+                Ok(shader) if rays(shader) => "uses ray queries: taken".to_string(),
+                Ok(_) => "no ray query left: the unpeeled program is translated".to_string(),
+                Err(e) => format!("failed ({e}): the unpeeled program is translated"),
+            };
+            eprintln!(
+                "RayQuery peeled program: {what} [hash={}]",
+                &blake3::hash(c.bytes).to_hex()[..16]
+            );
+        }
         if let Ok(shader) = again
-            && Container::parse(&shader.dxil).is_ok_and(|c| {
-                c.part(FourCC::SFI0).is_some_and(|part| {
-                    part.data
-                        .get(..8)
-                        .is_some_and(|v| u64::from_le_bytes(v.try_into().unwrap()) & 0x10_0000 != 0)
-                })
-            })
+            && rays(&shader)
         {
             return Ok(shader);
         }
     }
     emit_once(c, native, p, st, io, res)
+}
+
+/// The translation uses ray queries (SFI0 bit 20): a lifted traversal.
+fn uses_ray_queries(shader: &HostShader) -> bool {
+    Container::parse(&shader.dxil).is_ok_and(|c| {
+        c.part(FourCC::SFI0).is_some_and(|part| {
+            part.data
+                .get(..8)
+                .is_some_and(|v| u64::from_le_bytes(v.try_into().unwrap()) & 0x10_0000 != 0)
+        })
+    })
 }
 
 thread_local! {
@@ -1093,12 +1128,67 @@ fn emit_program(
     if loops.is_empty() {
         return first;
     }
+    // Opt-in hardware DXR (`VICTORY_NATIVE_RT=1` only): a traversal the translation lifted is
+    // no loop of the output (a per-lane ray query stands in its place), so its branches need
+    // no host-wave form. When every branch this form would take wave-wide lies in such a
+    // traversal, the lifted translation is given; otherwise the form is tried with the other
+    // loops' branches only, and given if it still lifts (the recognizer refuses a lift inside
+    // a loop whose branches are taken wave-wide). Failing that, the form as always (with the
+    // traversals in software).
+    let why = std::env::var_os("VICTORY_WAVE_WHY").is_some();
+    if let Ok((shader, _)) = &first
+        && !res.bvh.is_empty()
+        && rt_selected(c)
+        && uses_ray_queries(shader)
+    {
+        let lifted = lower::lifted_blocks();
+        let outside: std::collections::HashSet<usize> =
+            loops.iter().copied().filter(|b| !lifted.contains(b)).collect();
+        if outside.is_empty() {
+            if why {
+                eprintln!(
+                    "WAVE-LOOPS left out: its {} loop branches are all in lifted traversals",
+                    loops.len()
+                );
+            }
+            return first;
+        }
+        let needs = lower::take_needs();
+        let again = structure::structure_wide_host(p, &st.wide, &outside).and_then(|st| {
+            let res = resource::track(p, &native.layout, native.stage, Some(&st))?;
+            emit_program_plain(c, native, p, &st, io, &res)
+        });
+        match again {
+            Ok((shader, Some(w))) if w <= *wave && w <= lower::host_max_wave() && uses_ray_queries(&shader) => {
+                if why {
+                    eprintln!(
+                        "WAVE-LOOPS {} loop branches outside the lifted traversals taken by each host wave together",
+                        outside.len()
+                    );
+                }
+                lower::take_needs();
+                return Ok((shader, Some(w)));
+            }
+            other => {
+                if why {
+                    let what = match &other {
+                        Ok((s, w)) => format!("wave {w:?}, ray queries {}", uses_ray_queries(s)),
+                        Err(e) => e.to_string(),
+                    };
+                    eprintln!(
+                        "WAVE-LOOPS with the {} loop branches outside the lifted traversals not taken: {what}",
+                        outside.len()
+                    );
+                }
+                lower::set_needs(needs);
+            }
+        }
+    }
     let needs = lower::take_needs();
     let again = structure::structure_wide_host(p, &st.wide, &loops).and_then(|st| {
         let res = resource::track(p, &native.layout, native.stage, Some(&st))?;
         emit_program_plain(c, native, p, &st, io, &res)
     });
-    let why = std::env::var_os("VICTORY_WAVE_WHY").is_some();
     match again {
         // A host-loop retry that still needs wave64 on a wave32 host did
         // not solve the original lowering failure. Preserve the original

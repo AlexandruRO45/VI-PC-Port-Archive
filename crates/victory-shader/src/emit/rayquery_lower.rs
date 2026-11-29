@@ -17,10 +17,12 @@ use super::*;
 /// construction (`rayquery_wave64_tests.rs`, all 64 lanes on the card). A
 /// wave-wide branch around the trace stays refused (`widened`), as do the
 /// counted and inactive-lane forms that only the paired lowering has.
-/// In the title (1.0.2.1) all 46 lifted programs are wave32 groups of 32; its
-/// 9 wave64 trace programs are refused by the recognizer itself (no peel for
+/// In the title (1.0.2.1) 46 lifted programs are wave32 groups of 32. Its 9
+/// wave64 trace programs were refused by the recognizer itself (no peel for
 /// wave64, so their Bvh64 loops write EXEC before the first intersection),
-/// in VIctory-RTX as well.
+/// in VIctory-RTX as well; the root-dispatch peel now takes a wave64 group of
+/// up to 64 (one console wave, `initial::prefix`), and one of them
+/// (`CS_CollisionRaytraced`) lifts (DXR-PORT.md, "Wave64 root dispatch").
 struct Unpaired;
 impl Unpaired {
     const fn get(&self) -> bool {
@@ -40,7 +42,7 @@ pub(in crate::emit) fn set_rt_label(label: String) {
     RT_LABEL.with(|l| *l.borrow_mut() = label);
 }
 
-pub(super) fn rt_label() -> String {
+pub(in crate::emit) fn rt_label() -> String {
     RT_LABEL.with(|l| l.borrow().clone())
 }
 
@@ -128,10 +130,15 @@ impl LiftPlan {
             }
         }
         let paired = PAIRED.get();
-        let widened = x.st.wide.iter().any(|b| {
+        // A branch the whole wave takes together could bring a lane whose EXEC bit is off to a
+        // lifted trace. Exempt: a loop branch each host wave of a console wave64 takes
+        // together (`structure_wide_host`, the WAVE-LOOPS form) in a loop that encloses no
+        // trace: its masked lanes stay in that loop and reach none, and leave it with the rest.
+        let widened = x.st.wide.iter().any(|&b| {
             !loops
                 .iter()
-                .any(|r| r.entry_block == *b || r.skipped_blocks.contains(b))
+                .any(|r| r.entry_block == b || r.skipped_blocks.contains(&b))
+                && !(x.st.host_wide.contains(&b) && !encloses_trace(x.p, b, &loops))
         });
         let mut inactive = HashMap::new();
         if (widened && !paired)
@@ -193,8 +200,14 @@ impl LiftPlan {
 
             return Self::software(PAIRED.get() && counted);
         }
+        // One console wave in the group. A wave64 group of up to 64 threads is one: it runs on
+        // a 32-lane host as two host waves, but the guest's LDS order is the console wave's
+        // program order (all 64 lanes in step), which is what the ordering proof below
+        // reasons about; a store it removes is one the other host half could only have seen
+        // out of that order.
         let single_wave = matches!(x.native.io, StageIo::Cs(cs)
-            if cs.threads.iter().product::<u32>() <= if PAIRED.get() { 64 } else { 32 });
+            if cs.threads.iter().product::<u32>()
+                <= if PAIRED.get() || x.p.wave64 { 64 } else { 32 });
         // Once a whole-wave outer branch has permanently bypassed this
         // non-reentrant version, its sibling's private traversal is disjoint.
         if isolated
@@ -330,9 +343,47 @@ impl LiftPlan {
         );
     }
 
+    /// The guest blocks of the lifted traversals: headers, removed scaffolding, AnyHit bodies.
+    pub(super) fn blocks(&self) -> HashSet<usize> {
+        let mut out: HashSet<usize> = self.entries.keys().copied().collect();
+        out.extend(&self.skipped);
+        for r in &self.loops {
+            if let RayLoopKind::AnyHit(ah) = &r.kind {
+                out.extend(&ah.body_blocks);
+            }
+        }
+        out
+    }
+
     pub(super) fn removed(&self, b: usize) -> bool {
         self.entries.contains_key(&b) || self.skipped.contains(&b)
     }
+}
+
+/// The loops through block `w` (the blocks on a cycle with it) hold a block of a lifted
+/// traversal; also true for a `w` on no cycle (not a loop branch: its arms are not known here).
+fn encloses_trace(p: &Program, w: usize, loops: &[RayLoop]) -> bool {
+    let walk = |next: &dyn Fn(usize) -> Vec<usize>| {
+        let mut seen = HashSet::new();
+        let mut work = next(w);
+        while let Some(b) = work.pop() {
+            if seen.insert(b) {
+                work.extend(next(b));
+            }
+        }
+        seen
+    };
+    let ahead = walk(&|b| p.blocks[b].exit.successors());
+    let behind = walk(&|b| p.blocks[b].preds.clone());
+    let cycle: HashSet<usize> = ahead.intersection(&behind).copied().collect();
+    if !cycle.contains(&w) {
+        return true;
+    }
+    loops.iter().any(|r| {
+        cycle.contains(&r.entry_block)
+            || r.skipped_blocks.iter().any(|b| cycle.contains(b))
+            || matches!(&r.kind, RayLoopKind::AnyHit(ah) if ah.body_blocks.iter().any(|b| cycle.contains(b)))
+    })
 }
 
 /// Prove that a lane missing at entry cannot acquire guest EXEC anywhere

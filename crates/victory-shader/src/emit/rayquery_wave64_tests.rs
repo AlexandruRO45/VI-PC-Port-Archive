@@ -72,6 +72,8 @@ fn native(body: &[u32], threads: u32) -> NativeProgram {
 
 /// The guest program of VIctory-RTX's fixture (`wide`: with an EXECZ skip around a real guest
 /// intersection, taken wave-wide), its matched region, and the parts to lower it from.
+/// `looped`: a guest loop after the trace whose closing branch each host wave takes together
+/// (the WAVE-LOOPS form, `structure_wide_host`), as in the title's wave64 trace programs.
 struct Fixture {
     native: NativeProgram,
     p: ir::Program,
@@ -80,7 +82,7 @@ struct Fixture {
     res: resource::Resources,
 }
 
-fn fixture(wide: bool) -> Fixture {
+fn fixture(wide: bool, looped: bool) -> Fixture {
     let mov = |dst: u32, src: u32| 0x7e00_0200 | dst << 17 | src;
     let cvt = |dst: u32, src: u32| 0x7e00_0c00 | dst << 17 | (256 + src);
     let op = |op: u32, dst: u32, a: u32, b: u32| op << 25 | dst << 17 | b << 9 | a;
@@ -125,11 +127,26 @@ fn fixture(wide: bool) -> Fixture {
     for reg in 0..=9 {
         code.extend([0xe070_1000 | (4 * reg), 0x8002_0000 | reg << 8 | 15]);
     }
+    if looped {
+        code.extend([
+            op(0x1b, 10, 131, 0),                   // v10 = lane & 3
+            0xbe92_047e,                            // s_mov_b64 s[18:19], exec
+            op(0x25, 10, 193, 10),                  // loop: v10 -= 1
+            0x7c00_0000 | 0x84 << 17 | 10 << 9 | 129, // v_cmp_gt_i32 vcc, 1, v10
+            0x8afe_6a7e,                            // s_andn2_b64 exec, exec, vcc
+            0xbf89_fffc,                            // s_cbranch_execnz loop
+            0xbefe_0412,                            // s_mov_b64 exec, s[18:19]
+            0xe070_1000 | 40,
+            0x8002_0000 | 10 << 8 | 15, // word 10: the loop's result
+        ]);
+    }
     let native = native(&code, 64);
     let p = ir::build(&native.code, true, native.vgprs).unwrap();
-    assert_eq!(p.blocks.len(), 3);
+    assert_eq!(p.blocks.len(), if looped { 5 } else { 3 });
     let st = if wide {
         structure::structure_wide(&p, &HashSet::from([0]))
+    } else if looped {
+        structure::structure_wide_host(&p, &HashSet::new(), &HashSet::from([3]))
     } else {
         structure::structure(&p)
     }
@@ -212,8 +229,8 @@ impl Fixture {
 }
 
 /// The fixture lowered for a host of 32-lane waves: (DXIL, root constants, its wave size).
-fn lowered() -> (Vec<u8>, usize, Option<u32>) {
-    let f = fixture(false);
+fn lowered(looped: bool) -> (Vec<u8>, usize, Option<u32>) {
+    let f = fixture(false, looped);
     let parts = f.parts();
     // The production admission rule for a matched region (no counted dispatch: this tree never
     // counts the threads of a console wave run as two host waves).
@@ -235,7 +252,7 @@ fn lowered() -> (Vec<u8>, usize, Option<u32>) {
 
 #[test]
 fn wave64_lift_is_admitted_and_lowers_for_32_lane_hosts() {
-    let (mut dxil, _, wave) = lowered();
+    let (mut dxil, _, wave) = lowered(false);
     // Two host waves of 32 for the console wave (not a 64-lane host wave).
     assert_ne!(wave, Some(64), "a console wave64 program must not need 64-lane host waves");
     if let Ok(mut v) = Validator::load(Validator::default_path().as_deref()) {
@@ -248,13 +265,49 @@ fn wave64_lift_refuses_a_wave_wide_branch_around_the_trace() {
     // VIctory-RTX's paired form admits this (its `paired_safe`): every branch is wave-wide
     // there. Here a wave-wide branch outside the region can bring a lane whose EXEC bit is off
     // into the trace's CFG, which this tree's lowering does not keep apart: software traversal.
-    let f = fixture(true);
+    let f = fixture(true, false);
     let plan = LiftPlan::admit(&f.parts(), vec![f.region()], false);
     assert!(plan.entries.is_empty());
 }
 
 #[test]
+fn wave64_lift_admits_a_host_wave_loop_that_encloses_no_trace() {
+    // The WAVE-LOOPS form takes the closing branch of a loop after the trace wave-wide per
+    // host wave. Its masked lanes stay in that loop, so it may not stop the lift; a loop
+    // around the trace would.
+    let f = fixture(false, true);
+    assert!(f.st.host_wide.contains(&3) && f.st.wide.contains(&3));
+    let region = f.region();
+    assert!(!encloses_trace(&f.p, 3, std::slice::from_ref(&region)));
+    let around = RayLoop {
+        entry_block: 3,
+        ..f.region()
+    };
+    assert!(encloses_trace(&f.p, 3, &[around]));
+    // (a block on no cycle is never exempt)
+    assert!(encloses_trace(&f.p, 0, std::slice::from_ref(&region)));
+    let plan = LiftPlan::admit(&f.parts(), vec![region], false);
+    assert_eq!(plan.entries.len(), 1);
+    let (mut dxil, _, wave) = lowered(true);
+    assert_ne!(wave, Some(64));
+    if let Ok(mut v) = Validator::load(Validator::default_path().as_deref()) {
+        v.validate(&mut dxil).unwrap();
+    }
+}
+
+#[test]
 fn ada_wave64_lift_all_64_lanes() {
+    ada_parity("ada_wave64_lift_all_64_lanes", false);
+}
+
+/// The same on the card with the WAVE-LOOPS loop after the trace (`fixture(_, true)`): every
+/// lane's ray results and the loop's result word.
+#[test]
+fn ada_wave64_lift_with_a_host_wave_loop() {
+    ada_parity("ada_wave64_lift_with_a_host_wave_loop", true);
+}
+
+fn ada_parity(name: &str, looped: bool) {
     // D3D12 requires enabling the debug layer before the first device; the rest of the suite
     // creates devices on parallel test threads, so this runs in a child process.
     const CHILD: &str = "VICTORY_TEST_WAVE64_RAYQUERY_CHILD";
@@ -262,7 +315,7 @@ fn ada_wave64_lift_all_64_lanes() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "emit::lower::rayquery_lower::wave64_tests::ada_wave64_lift_all_64_lanes",
+                &format!("emit::lower::rayquery_lower::wave64_tests::{name}"),
                 "--nocapture",
             ])
             .env(CHILD, "1")
@@ -346,7 +399,7 @@ fn ada_wave64_lift_all_64_lanes() {
         contrib: 0,
         flags: 0,
     });
-    let (mut dxil, n, wave) = lowered();
+    let (mut dxil, n, wave) = lowered(looped);
     Validator::load(Validator::default_path().as_deref())
         .unwrap()
         .validate(&mut dxil)
@@ -377,6 +430,10 @@ fn ada_wave64_lift_all_64_lanes() {
             masks[1],
         ];
         assert_eq!(&words[lane * 16..lane * 16 + 10], &want, "console lane {lane}");
+        if looped {
+            let loop_result = if lane & 3 == 0 { u32::MAX } else { 0 };
+            assert_eq!(words[lane * 16 + 10], loop_result, "console lane {lane}: the loop");
+        }
     }
     assert!(hits[0] > 0 && hits[1] > 0, "both halves hit: {hits:?}");
     host.check_debug_errors().unwrap();

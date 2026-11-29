@@ -42,6 +42,41 @@ use super::bitcode::{Bin, Cast, Term, V, pred};
 use super::ray_query::{Ray, RayQuery, rq_op};
 use super::shader::Shader;
 
+/// `VICTORY_RT_DUMP`: the program as text, a block a paragraph (`B<n> @<offset> preds [..]`,
+/// its phis, each instruction in SP3 syntax with the SSA values it reads and writes, its exit).
+pub(crate) fn dump(p: &Program) -> String {
+    use std::fmt::Write;
+    let mut s = String::new();
+    let _ = writeln!(s, "RT-DUMP wave64={} inputs={:?}", p.wave64, p.inputs);
+    for (b, blk) in p.blocks.iter().enumerate() {
+        let _ = writeln!(s, "B{b} @{:#x} preds {:?} -> {:?}", blk.offset, blk.preds, blk.exit);
+        for phi in &blk.phis {
+            let _ = writeln!(s, "    phi {:?} {:?} = {:?}", phi.reg, phi.value, phi.args);
+        }
+        for inst in &blk.insts {
+            let r: Vec<String> = inst.reads.iter().map(|(r, v)| format!("{r:?}={}", v.0)).collect();
+            let w: Vec<String> = inst.writes.iter().map(|(r, v)| format!("{r:?}={}", v.0)).collect();
+            let _ = writeln!(
+                s,
+                "  {:#06x} {:<48} w[{}] r[{}]",
+                inst.machine.offset,
+                inst.machine.text(p.wave64),
+                w.join(" "),
+                r.join(" ")
+            );
+        }
+    }
+    s
+}
+
+/// `VICTORY_WAVE_WHY=1`: why the recognizer gives up on a loop (`None` passes through).
+fn why<T>(x: Option<T>, what: impl FnOnce() -> String) -> Option<T> {
+    if x.is_none() && std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+        eprintln!("RayQuery recognizer: {} [{}]", what(), super::lower::rt_label());
+    }
+    x
+}
+
 /// DXR `D3D12_RAY_FLAGS` constants.
 #[allow(dead_code)]
 pub(crate) mod ray_flag {
@@ -633,6 +668,20 @@ impl<'a> Analyzer<'a> {
         }
     }
 
+    /// `VICTORY_WAVE_WHY`: a value as `%<n> <reg> (<offset> <instruction>)`.
+    fn describe(&self, v: Value) -> String {
+        let reg = self.value_reg(v).map_or_else(|| "?".into(), |r| format!("{r:?}"));
+        match self.defs.get(v.0 as usize).copied().flatten() {
+            Some(Def::Inst(b, i)) => {
+                let inst = &self.p.blocks[b].insts[i];
+                format!("%{} {reg} ({:#x} {})", v.0, inst.machine.offset, inst.machine.text(self.p.wave64))
+            }
+            Some(Def::Phi(b, _)) => format!("%{} {reg} (phi in B{b}@{:#x})", v.0, self.p.blocks[b].offset),
+            Some(Def::Input(_)) => format!("%{} {reg} (input)", v.0),
+            None => format!("%{}", v.0),
+        }
+    }
+
     fn candidates(&self) -> Vec<(usize, HashSet<usize>, Vec<Site>)> {
         // 1. Collect natural loops keyed by header from dominator back-edges.
         let mut by_header: HashMap<usize, HashSet<usize>> = HashMap::new();
@@ -952,7 +1001,10 @@ impl<'a> Analyzer<'a> {
         claimed_cand_meta: &HashSet<Site>,
     ) -> Option<RayLoop> {
         // 1. Determine template and primary (world-space) vs triangle-testing BVH site.
-        let (template, primary_bvh, tri_bvh) = self.classify_template(nodes, bvhs)?;
+        let at = self.p.blocks[entry_block].offset;
+        let w = |step: &'static str| move || format!("loop B{entry_block}@{at:#x}: {step}");
+        let (template, primary_bvh, tri_bvh) =
+            why(self.classify_template(nodes, bvhs), w("not a Bvh64 / shared-TLAS template"))?;
         if template == RayTemplate::Bvh64 {
             // Follow every path up to its *first* intersection. EXEC changes
             // after that point belong to traversal; an earlier gate additionally
@@ -974,13 +1026,9 @@ impl<'a> Analyzer<'a> {
                     .iter()
                     .any(|i| i.write(Reg::S(EXEC)).is_some() || i.write(Reg::S(EXEC + 1)).is_some())
                 {
-                    if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
-                        eprintln!(
-                            "Bvh64 @ {:#x}: nontrivial EXEC before first intersection in B{b}",
-                            bb.offset
-                        );
-                    }
-                    return None;
+                    return why(None, || {
+                        format!("loop B{entry_block}@{at:#x}: Bvh64 EXEC written before the first intersection in B{b}@{:#x}", bb.offset)
+                    });
                 }
                 if first.is_none() {
                     pending.extend(bb.exit.successors());
@@ -989,17 +1037,19 @@ impl<'a> Analyzer<'a> {
         }
 
         // 2. Fold pure-jump exit trampolines to verify a single canonical exit block.
-        let (exit_block, exit_pred, folded_tramps) = self.canonical_exit(nodes)?;
+        let (exit_block, exit_pred, folded_tramps) =
+            why(self.canonical_exit(nodes), w("no single canonical exit"))?;
         let mut loop_all = nodes.clone();
         loop_all.extend(folded_tramps.iter().copied());
 
         // 3. Reject forbidden side effects anywhere in `nodes`.
-        if !self.has_no_forbidden_side_effects(nodes) {
-            return None;
-        }
+        why(self.has_no_forbidden_side_effects(nodes).then_some(()), w("store/atomic/barrier/end inside the loop"))?;
 
         // 4. Trace TLAS descriptor load (`s_load_dwordx4` from Table/ResourceHeap); keep guest root loads and all branches that observe them.
-        let tlas_load = self.find_tlas_load(template, primary_bvh, nodes, entry_block)?;
+        let tlas_load = why(
+            self.find_tlas_load(template, primary_bvh, nodes, entry_block),
+            w("no unique TLAS descriptor load"),
+        )?;
         let tlas_base = self.p.blocks[tlas_load.0].insts[tlas_load.1]
             .writes
             .first()?
@@ -1014,23 +1064,23 @@ impl<'a> Analyzer<'a> {
                 .any(|i| i.name() == "s_and_saveexec_b32")
             && primary_bvh.0 != entry_block
         {
-            Some(self.shared_entry(entry_block, nodes, primary_bvh)?)
+            Some(why(self.shared_entry(entry_block, nodes, primary_bvh), w("shared-TLAS entry guard not recognized"))?)
         } else {
             None
         };
-        let (origin, dir, t_max, extent_val) =
-            self.extract_ray_vectors(template, primary_bvh, nodes, entry_block)?;
-        let active_ray_mask = self.extract_active_ray_mask(template, nodes, entry_block)?;
+        let (origin, dir, t_max, extent_val) = why(
+            self.extract_ray_vectors(template, primary_bvh, nodes, entry_block),
+            w("ray origin/direction/tmax not loop-invariant pre-loop values"),
+        )?;
+        let active_ray_mask = why(
+            self.extract_active_ray_mask(template, nodes, entry_block),
+            w("active-ray mask not resolved"),
+        )?;
 
         // 6. Locate triangle-hit commit site (pure opaque, FrontBackTrack, or AnyHit sub-CFG).
-        let tri_hit = self.find_triangle_hit(
-            tlas_base,
-            template,
-            tri_bvh,
-            extent_val,
-            t_max,
-            nodes,
-            entry_block,
+        let tri_hit = why(
+            self.find_triangle_hit(tlas_base, template, tri_bvh, extent_val, t_max, nodes, entry_block),
+            w("triangle-hit commit not recognized"),
         )?;
 
         // Verify no buffer/image fetches occur outside preserved any-hit blocks.
@@ -1038,17 +1088,20 @@ impl<'a> Analyzer<'a> {
             HitMode::AnyHit(ah) => ah.body_blocks.iter().copied().collect(),
             _ => HashSet::new(),
         };
-        if !self.has_no_scaffolding_fetches(nodes, &anyhit_set) {
-            return None;
-        }
+        why(
+            self.has_no_scaffolding_fetches(nodes, &anyhit_set).then_some(()),
+            w("buffer/image fetch inside the traversal outside an AnyHit body"),
+        )?;
 
         // 7. Extract `RayFlags` + `InstanceMask`.
-        let ray_flags =
-            self.extract_ray_flags(nodes, &tri_hit, entry_block, primary_bvh, tri_bvh)?;
+        let ray_flags = why(
+            self.extract_ray_flags(nodes, &tri_hit, entry_block, primary_bvh, tri_bvh),
+            w("ray flags not recognized"),
+        )?;
         let instance_mask = if let Some((guard, _, bit)) = shared_entry {
-            self.shared_filter(entry_block, tri_bvh, nodes, guard, bit)?
+            why(self.shared_filter(entry_block, tri_bvh, nodes, guard, bit), w("shared-TLAS instance filter not recognized"))?
         } else {
-            self.extract_instance_mask(template, nodes, entry_block)?
+            why(self.extract_instance_mask(template, nodes, entry_block), w("instance mask not recognized"))?
         };
 
         // Closest-hit `AnyHit` loops with `FORCE_NON_OPAQUE` (or dynamic flags) exit hardware
@@ -1063,19 +1116,19 @@ impl<'a> Analyzer<'a> {
             && is_force_non_opaque
             && !super::native_rt_anyhit()
         {
-            return None;
+            return why(None, w("AnyHit loop with FORCE_NON_OPAQUE/dynamic flags (VICTORY_NATIVE_RT_ANYHIT=1 lifts it)"));
         }
 
         // For FrontBackTrack, `RAY_FLAG_FORCE_NON_OPAQUE` must be set.
         if matches!(tri_hit.mode, HitMode::FrontBackTrack { .. })
             && !matches!(ray_flags, RayInput::Const(f) if (f & ray_flag::FORCE_NON_OPAQUE) != 0)
         {
-            return None;
+            return why(None, w("front/back tracking without constant FORCE_NON_OPAQUE"));
         }
 
         // 8. Compute true live-outs outside `loop_all`, classify every single one, and collect
         //    any verified post-loop committed BVH metadata loads.
-        let (outputs, committed_meta_loads, dead_exit_masks) = self.classify_live_outs(
+        let (outputs, committed_meta_loads, dead_exit_masks) = why(self.classify_live_outs(
             tlas_base,
             &loop_all,
             nodes,
@@ -1088,7 +1141,7 @@ impl<'a> Analyzer<'a> {
             lifted_blocks,
             claimed_committed_meta,
             claimed_cand_meta,
-        )?;
+        ), w("a live-out of the loop not classified"))?;
 
         let mut completed_timeouts = Vec::new();
         for out in &outputs {
@@ -1815,7 +1868,8 @@ impl<'a> Analyzer<'a> {
                 }
             }
         }
-        let ((hit_block, _), rcp_det) = rcp_det_site?;
+        let ((hit_block, _), rcp_det) = why(rcp_det_site, || "hit: no v_rcp_f32 of the determinant".into())?;
+        let hb = |what: &str| format!("hit B{hit_block}@{:#x}: {what}", self.p.blocks[hit_block].offset);
 
         // Find `t_hit = v_mul*_f32(rcp_det, t_num)` and optional barycentrics in `hit_block`.
         let mut t_hit_val: Option<Value> = None;
@@ -1839,7 +1893,7 @@ impl<'a> Analyzer<'a> {
                 bary_v_val = Some(w);
             }
         }
-        let t_hit = t_hit_val?;
+        let t_hit = why(t_hit_val, || hb("no t = rcp * t_num"))?;
 
         // --- Layout A: inline `v_cndmask_b32` commit in `hit_block` (pure opaque) ---
         let mut hit_mask: Option<Value> = None;
@@ -1895,10 +1949,10 @@ impl<'a> Analyzer<'a> {
             committed_t_reg,
             committed_t_old,
         ) {
-            let pre_ext = self.pre_loop_input(extent_val, nodes, entry_block, 0)?;
-            let pre_old = self.pre_loop_input(committed_t_old, nodes, entry_block, 0)?;
+            let pre_ext = why(self.pre_loop_input(extent_val, nodes, entry_block, 0), || hb("A: extent not pre-loop"))?;
+            let pre_old = why(self.pre_loop_input(committed_t_old, nodes, entry_block, 0), || hb("A: committed t not pre-loop"))?;
             if pre_ext != pre_old || pre_ext != t_max {
-                return None;
+                return why(None, || hb("A: extent / committed t / tmax differ"));
             }
             let t_min = self.extract_t_min_in_hit_block(
                 hit_block,
@@ -1907,7 +1961,8 @@ impl<'a> Analyzer<'a> {
                 miss_is_true,
                 nodes,
                 entry_block,
-            )?;
+            );
+            let t_min = why(t_min, || hb("A: t_min not recognized"))?;
 
             let mut accept_first_hit = false;
             let mut committed_tri_reg: Option<Reg> = None;
@@ -1979,18 +2034,21 @@ impl<'a> Analyzer<'a> {
         let saveexec_idx = self.p.blocks[hit_block]
             .insts
             .iter()
-            .position(|i| matches!(i.name(), "s_and_saveexec_b32" | "s_and_saveexec_b64"))?;
+            .position(|i| matches!(i.name(), "s_and_saveexec_b32" | "s_and_saveexec_b64"));
+        let saveexec_idx = why(saveexec_idx, || hb("no inline commit and no s_and_saveexec"))?;
 
         // Extract `committed_t_old` and `t_min` from `t_hit` range compares before `saveexec_idx`.
-        let (committed_t_old, t_min) = self.extract_range_bounds_in_hit_block(
+        let range = self.extract_range_bounds_in_hit_block(
             hit_block,
             saveexec_idx,
             t_hit,
             t_max,
             nodes,
             entry_block,
-        )?;
-        let committed_t_reg = self.value_reg(committed_t_old)?;
+        );
+        let (committed_t_old, t_min) =
+            why(range, || hb("t range compares before the saveexec not recognized"))?;
+        let committed_t_reg = why(self.value_reg(committed_t_old), || hb("committed t has no register"))?;
 
         // Check whether `hit_block` has straight-line commit after `saveexec_idx` (Layout B)
         // or branches via `s_cbranch_execz` to an `opacity_block` (Layouts C & D).
@@ -2054,7 +2112,7 @@ impl<'a> Analyzer<'a> {
                 }
             }
             if !saw_t_commit {
-                return None;
+                return why(None, || hb("B: no committed t move after the saveexec"));
             }
             let (committed_tri_reg, committed_inst_reg) =
                 self.disambiguate_tri_and_inst_regs(template, tri_bvh, nodes, &node_commits);
@@ -2080,17 +2138,18 @@ impl<'a> Analyzer<'a> {
             ..
         } = self.p.blocks[hit_block].exit
         else {
-            return None;
+            return why(None, || hb("C/D: no branch to an opacity block"));
         };
         if !nodes.contains(&opacity_block) {
-            return None;
+            return why(None, || hb("C/D: opacity block outside the loop"));
         }
 
         // Locate `v_bfe_u32 _, _, 4, 2` -> `v_and_or_b32 op, _, 1, bfe` -> `v_cmpx_ne_u32 exec, 1, op`.
         let cmpx_idx = self.find_opacity_cmpx_in_block(opacity_block).or_else(|| {
             self.hoisted_opacity_gate(hit_block, opacity_block)
                 .map(|(idx, _)| idx)
-        })?;
+        });
+        let cmpx_idx = why(cmpx_idx, || hb("C/D: no opacity compare"))?;
 
         let opacity_branches = self.p.blocks[opacity_block].insts[cmpx_idx + 1..]
             .iter()
@@ -2098,7 +2157,7 @@ impl<'a> Analyzer<'a> {
 
         if !opacity_branches {
             // --- Layout C: `FrontBackTrack` (straight-line masked front/back tracking) ---
-            return self.match_front_back_track(
+            return why(self.match_front_back_track(
                 template,
                 tri_bvh,
                 hit_block,
@@ -2110,7 +2169,7 @@ impl<'a> Analyzer<'a> {
                 committed_t_reg,
                 nodes,
                 entry_block,
-            );
+            ), || hb("C: front/back tracking not recognized"));
         }
 
         // --- Layout D: General `AnyHit` sub-CFG (`opacity_block` -> `anyhit_entry` .. `anyhit_tail` -> `commit_block`) ---
@@ -2119,16 +2178,16 @@ impl<'a> Analyzer<'a> {
             not_taken: anyhit_entry,
         } = self.p.blocks[opacity_block].exit
         else {
-            return None;
+            return why(None, || hb("D: opacity block does not branch"));
         };
         if !nodes.contains(&anyhit_entry)
             || !nodes.contains(&commit_block)
             || anyhit_entry == commit_block
         {
-            return None;
+            return why(None, || hb("D: AnyHit entry / commit block not in the loop"));
         }
 
-        self.analyze_anyhit_region(
+        why(self.analyze_anyhit_region(
             tlas_base,
             template,
             tri_bvh,
@@ -2148,7 +2207,7 @@ impl<'a> Analyzer<'a> {
             bary_v_val,
             nodes,
             entry_block,
-        )
+        ), || hb("D: AnyHit region not recognized"))
     }
 
     fn extract_t_min_in_hit_block(
@@ -3921,9 +3980,11 @@ impl<'a> Analyzer<'a> {
             .opacity_block
             .is_some_and(|b| self.hoisted_opacity_gate(tri_hit.hit_block, b).is_some())
         {
-            return self
-                .shadow_flags(nodes, tri_hit, header, primary_bvh, tri_bvh)
-                .map(RayInput::Val);
+            return why(
+                self.shadow_flags(nodes, tri_hit, header, primary_bvh, tri_bvh),
+                || "flags: the shadow form's flag word (hoisted opacity gate) not traced".into(),
+            )
+            .map(RayInput::Val);
         }
         let anyhit_set: HashSet<usize> = match &tri_hit.mode {
             HitMode::AnyHit(ah) => ah.body_blocks.iter().copied().collect(),
@@ -3963,7 +4024,9 @@ impl<'a> Analyzer<'a> {
                 }
                 let &(_, bfe_val) = inst.writes.first()?;
                 if Some(b) == tri_hit.opacity_block {
-                    let op_flag = self.decode_instance_opacity_flag(nodes, &anyhit_set)?;
+                    let op_flag = why(self.decode_instance_opacity_flag(nodes, &anyhit_set), || {
+                        "flags: instance opacity bits not decoded".into()
+                    })?;
                     if let Some(prev) = opacity_flag_override
                         && prev != op_flag
                     {
@@ -3974,7 +4037,7 @@ impl<'a> Analyzer<'a> {
                 }
                 // Must dominate `hit_block` (strictly) and gate `hit_block` on `((tri_w0 & 1) | inst_op) == 1`.
                 if b == tri_hit.hit_block || !self.dominates(b, tri_hit.hit_block) {
-                    return None;
+                    return why(None, || format!("flags: opacity bits read in B{b}, not a gate before the hit block"));
                 }
                 let mut op_val = None;
                 for &(ub, ui) in &self.uses[bfe_val.0 as usize] {
@@ -3992,7 +4055,7 @@ impl<'a> Analyzer<'a> {
                         op_val = uinst.writes.first().map(|&(_, w)| w);
                     }
                 }
-                let op_val = op_val?;
+                let op_val = why(op_val, || format!("flags: opacity bits in B{b} not ((w0 & 1) | bits)"))?;
                 let mut gated_opaque = false;
                 for &(ub, ui) in &self.uses[op_val.0 as usize] {
                     if ub != b {
@@ -4017,7 +4080,7 @@ impl<'a> Analyzer<'a> {
                     }
                 }
                 if !gated_opaque {
-                    return None;
+                    return why(None, || format!("flags: opacity test in B{b} gates no saveexec"));
                 }
                 opacity_flag_override = Some(ray_flag::CULL_NON_OPAQUE);
             }
@@ -4062,7 +4125,7 @@ impl<'a> Analyzer<'a> {
                             })
                     });
                     if !is_sign_norm {
-                        return None;
+                        return why(None, || format!("flags: face test at {:#x} not by a constant", inst.machine.offset));
                     }
                     continue;
                 };
@@ -4070,12 +4133,12 @@ impl<'a> Analyzer<'a> {
                     0 => 0,
                     1 => ray_flag::CULL_BACK_FACING_TRIANGLES,
                     0xFFFF_FFFF => ray_flag::CULL_FRONT_FACING_TRIANGLES,
-                    _ => return None,
+                    _ => return why(None, || format!("flags: face test at {:#x} by {k:#x}", inst.machine.offset)),
                 };
                 if let Some(prev) = cull_flag
                     && prev != mapped
                 {
-                    return None;
+                    return why(None, || "flags: two face tests that differ".into());
                 }
                 cull_flag = Some(mapped);
             }
@@ -4744,7 +4807,7 @@ impl<'a> Analyzer<'a> {
                         if let Some(av) = atom_value(atom)
                             && self.def_block(av).is_some_and(|db| loop_all.contains(&db))
                         {
-                            return None;
+                            return why(None, || format!("exit phi mask reads {} from the loop", self.describe(av)));
                         }
                     }
                 }
@@ -4755,7 +4818,7 @@ impl<'a> Analyzer<'a> {
                 .is_some_and(|db| loop_all.contains(&db))
             {
                 required.insert(canonical_arg);
-                Some(self.classify_value(
+                Some(why(self.classify_value(
                     canonical_arg,
                     nodes,
                     loop_all,
@@ -4764,7 +4827,7 @@ impl<'a> Analyzer<'a> {
                     tri_hit,
                     lifted,
                     &other_skipped_blocks,
-                )?)
+                ), || format!("exit phi value {} not classified", self.describe(canonical_arg)))?)
             } else {
                 None
             };
@@ -4773,7 +4836,7 @@ impl<'a> Analyzer<'a> {
                     continue;
                 }
                 if self.def_block(arg).is_some_and(|db| loop_all.contains(&db)) {
-                    let other_cls = self.classify_value(
+                    let other_cls = why(self.classify_value(
                         arg,
                         nodes,
                         loop_all,
@@ -4782,13 +4845,13 @@ impl<'a> Analyzer<'a> {
                         tri_hit,
                         lifted,
                         &other_skipped_blocks,
-                    )?;
+                    ), || format!("exit phi value {} (other exit) not classified", self.describe(arg)))?;
                     let canon = canonical_cls?;
                     if other_cls.output != canon.output || other_cls.fallback != canon.fallback {
-                        return None;
+                        return why(None, || format!("exit phi {} classified differently on two exits", self.describe(phi.value)));
                     }
                 } else if canonical_cls.is_some() && canonical_arg != arg {
-                    return None;
+                    return why(None, || format!("exit phi {} takes a pre-loop value on another exit", self.describe(phi.value)));
                 }
             }
         }
@@ -4830,7 +4893,9 @@ impl<'a> Analyzer<'a> {
 
         for v in sorted {
             if self.st.masks.contains_key(&v) || self.st.highs.contains_key(&v) {
-                let pre = self.pre_loop_value(v, nodes, entry_block, 0)?;
+                let pre = why(self.pre_loop_value(v, nodes, entry_block, 0), || {
+                    format!("live-out mask {} has no pre-loop value", self.describe(v))
+                })?;
                 bindings.push(RayOutputBinding {
                     value: v,
                     output: RayOutput::CopyOf(pre),
@@ -4838,7 +4903,7 @@ impl<'a> Analyzer<'a> {
                 });
                 continue;
             }
-            let binding = self.classify_value(
+            let binding = why(self.classify_value(
                 v,
                 nodes,
                 loop_all,
@@ -4847,7 +4912,7 @@ impl<'a> Analyzer<'a> {
                 tri_hit,
                 lifted,
                 &other_skipped_blocks,
-            )?;
+            ), || format!("live-out {} not classified", self.describe(v)))?;
             if binding.output == RayOutput::CommittedStatusTriNode {
                 let reg = self.value_reg(v);
                 if reg == tri_hit.committed_inst_reg
@@ -4887,7 +4952,8 @@ impl<'a> Analyzer<'a> {
                 Some((exit_block, exit_pred, loop_all)),
                 lifted,
                 lifted_blocks,
-            )?;
+            );
+            let meta = why(meta, || "post-loop uses of the committed node not verified metadata loads".into())?;
             if meta.loads.iter().any(|&(s, kind)| {
                 claimed_cand_meta.contains(&s)
                     || claimed_committed_meta

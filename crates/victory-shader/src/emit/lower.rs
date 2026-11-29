@@ -31,7 +31,7 @@ pub(super) mod intersect;
 #[path = "rayquery_lower.rs"]
 mod rayquery_lower;
 use rayquery_lower::{LiftPlan, RayState};
-pub(super) use rayquery_lower::set_rt_label;
+pub(super) use rayquery_lower::{rt_label, set_rt_label};
 
 type Why = &'static str;
 
@@ -129,11 +129,13 @@ pub(super) fn lower_counted(parts: &Parts, counted: bool) -> Result<Lowered, Sha
 /// queries where they are recognized (opt-in, `emit::rt_selected`); the
 /// software traversal again where the lifted lowering fails.
 pub(super) fn lower_rt(parts: &Parts) -> Result<Lowered, ShaderError> {
+    LIFTED.with(|l| l.borrow_mut().clear());
     let counted = counted_in_threads(parts);
     let plan = LiftPlan::recognize(parts, counted);
     let result = lower_impl(parts, counted, &plan);
     if let Ok(lowered) = &result {
         plan.report_emitted(&lowered.dxil);
+        LIFTED.with(|l| *l.borrow_mut() = plan.blocks());
     }
     if let Err(ref e) = result
         && !plan.entries.is_empty()
@@ -144,6 +146,17 @@ pub(super) fn lower_rt(parts: &Parts) -> Result<Lowered, ShaderError> {
         return lower_impl(parts, counted, &LiftPlan::software(plan.counted_pair));
     }
     result
+}
+
+thread_local! {
+    /// The guest blocks of the traversals [`lower_rt`]'s last translation on this thread
+    /// lifted (none when it kept them in software).
+    static LIFTED: std::cell::RefCell<HashSet<usize>> = std::cell::RefCell::new(HashSet::new());
+}
+
+/// See [`LIFTED`].
+pub(super) fn lifted_blocks() -> HashSet<usize> {
+    LIFTED.with(|l| l.borrow().clone())
 }
 
 fn lower_impl(parts: &Parts, counted: bool, plan: &LiftPlan) -> Result<Lowered, ShaderError> {
