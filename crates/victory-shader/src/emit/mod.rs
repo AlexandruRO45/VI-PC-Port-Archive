@@ -1725,10 +1725,12 @@ mod tests {
             eprintln!("no dxc.exe; DXIL check skipped");
             return;
         };
-        // The low-half write keeps the destination's high half.
-        assert!(low.contains("-65536"), "low write keeps the high half");
-        // The high-half write shifts the result up by 16.
-        assert!(high.contains("shl i32"), "op_sel[3] writes the high half");
+        // The low-half write inserts bits 0..16 and keeps the high half
+        // (Bfi, dx.op.quaternary.i32 opcode 53, width 16, offset 0).
+        let bfi = |offset: u32| format!("dx.op.quaternary.i32(i32 53, i32 16, i32 {offset},");
+        assert!(low.contains(&bfi(0)), "low write keeps the high half");
+        // The high-half write inserts bits 16..32.
+        assert!(high.contains(&bfi(16)), "op_sel[3] writes the high half");
         // omod mul:2 and clamp (dx.op.unary.f32, opcode 7) are applied.
         assert!(high.contains("2.000000e+00"), "omod multiplies by two");
         assert!(

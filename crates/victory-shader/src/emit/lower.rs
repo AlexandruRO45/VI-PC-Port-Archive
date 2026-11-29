@@ -60,6 +60,9 @@ pub(crate) struct Lowered {
     /// Heap handles written.
     #[cfg(test)]
     pub heap_handles: u32,
+    /// Instructions written to the DXIL function body.
+    #[cfg(test)]
+    pub instructions: usize,
     /// Whether the program uses wave operations.
     #[cfg(test)]
     pub wave_ops: bool,
@@ -1404,6 +1407,8 @@ impl<'a> Lower<'a> {
             nonuniform_handles: self.s.nonuniform_handles,
             #[cfg(test)]
             heap_handles: self.s.m.written_calls("dx.op.createHandleFromHeap") as u32,
+            #[cfg(test)]
+            instructions: self.s.m.written_instructions(),
             #[cfg(test)]
             wave_ops: self.s.flags & flags::WAVE_OPS != 0,
             #[cfg(test)]
@@ -6882,17 +6887,18 @@ impl<'a> Lower<'a> {
             Some(Ok(o)) if keep => o,
             _ => self.s.m.i32(0),
         };
-        let (k16, low) = (self.s.m.i32(16), self.s.m.i32(0xFFFF));
-        let x = self.s.m.bin(c, Bin::And, x, low);
-        let r = if high {
-            let o = self.s.m.bin(c, Bin::And, old, low);
-            let x = self.s.m.bin(c, Bin::Shl, x, k16);
-            self.s.m.bin(c, Bin::Or, o, x)
-        } else {
-            let keep = self.s.m.i32(0xFFFF_0000);
-            let o = self.s.m.bin(c, Bin::And, old, keep);
-            self.s.m.bin(c, Bin::Or, o, x)
-        };
+        // One Bfi puts x's low half into the chosen half of old: no
+        // masks, shift or Or.
+        let (width, offset) = (self.s.m.i32(16), self.s.m.i32(if high { 16 } else { 0 }));
+        let i32t = self.s.t.i32;
+        let r = self.s.op(
+            c,
+            "quaternary.i32",
+            Attr::ReadNone,
+            i32t,
+            53,
+            &[width, offset, x, old],
+        );
         self.write_placed(inst, Reg::V(reg), r, guard);
         Ok(())
     }
@@ -11089,6 +11095,18 @@ mod tests {
 
     fn lowers_valu(body: &[u32]) -> Result<(), crate::ShaderError> {
         lower_valu(body).map(|_| ())
+    }
+
+    #[test]
+    fn half_writes_insert_the_result_with_one_bfi() {
+        // v_add_f16 v0, v1, v2 (VOP3), into the low half and, with
+        // op_sel[3], into the high half; the other half of v0 is kept.
+        let low = [0xD532_0000, 0x101 | 0x102 << 9];
+        let high = [0xD532_4000, 0x101 | 0x102 << 9];
+        let count = |words: &[u32]| lower_valu(words).unwrap().instructions;
+        // Was 68 and 69: masks on both values, a shift for the high half
+        // and an Or.
+        assert_eq!((count(&low), count(&high)), (66, 66));
     }
 
     #[test]
