@@ -225,6 +225,7 @@ fn encode(translation: &Result<HostShader, String>) -> Vec<u8> {
         stage,
         dxil,
         user_data,
+        base_vertex,
         samplers,
         static_samplers,
         root_cbvs,
@@ -285,7 +286,8 @@ fn encode(translation: &Result<HostShader, String>) -> Vec<u8> {
             | u32::from(*view_addresses) << 2
             | u32::from(*heap) << 3
             | u32::from(*heap_writes) << 4
-            | u32::from(*view_marks) << 5,
+            | u32::from(*view_marks) << 5
+            | u32::from(*base_vertex) << 6,
     );
     out
 }
@@ -352,6 +354,7 @@ fn decode(bytes: &[u8]) -> Option<Result<HostShader, String>> {
         stage,
         dxil,
         user_data,
+        base_vertex: memory & 64 != 0,
         samplers,
         static_samplers,
         root_cbvs,
@@ -380,6 +383,7 @@ mod tests {
                 root: RootType::Table,
                 dword: 0,
             }],
+            base_vertex: true,
             samplers: vec![[0x400, 0xc0_0000, 0x18f0_0000, 0]],
             static_samplers: vec![StaticSampler::from_words([
                 0x400,

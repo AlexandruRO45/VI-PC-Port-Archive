@@ -60,6 +60,7 @@ fn host_shader(stage: &'static str, hw_stage: victory_shader::HwStage, bytes: &[
             stage: hw_stage,
             dxil: bytes.to_vec(),
             user_data: Vec::new(),
+            base_vertex: false,
             samplers: Vec::new(),
             static_samplers: Vec::new(),
             root_cbvs: Vec::new(),
