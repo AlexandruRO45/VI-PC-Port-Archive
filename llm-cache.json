@@ -722,19 +722,6 @@
       "test_tier": 2,
       "testing_hint": "Confirm the crate builds on the updated head, then run the GPU regression test for placed-texture overlap, unmap, and remap. Check that an uncovered texture re-uploads with unchanged CPU bytes, both with and without leve"
     },
-    "2597:76ae89623c570f5d5bfc1b37115dd0451050d24a": {
-      "gpu_targets": [
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test block is cut off mid-statement (\"VDS\") in the diff, so the final EXECZ assertion in the VOP3 test may not compile or run as shown.",
-        "Summary says use_plan_matches_fallback_across_all_rdna2_instructions is extended to Variant::Sdwa, but no hunk for that test appears in the ",
-        "uses_with_table drops the SRC2 skip for non-output per-lane operands and routes it through is_per_lane_mask; the lane-local SRC2 paths need "
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the x64_masks unit tests and confirm uses() matches uses_fallback() for S_MOVREL/S_MOVRELD with SSRC0 251, 252, and 124, and for VOP3 carry/cndmask ops with SRC2 251/252 versus 106/2."
-    },
     "2620:6acae83ad18727740cfbf2602ce0a10fbc3d8d73": {
       "gpu_targets": [
         "nvidia",

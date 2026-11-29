@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T02:07:24Z",
+  "generated_at": "2026-11-29T02:10:03Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 390,
-    "needing_tests": 138,
-    "ready_to_merge": 40,
-    "llm_cached": 138,
+    "needing_tests": 137,
+    "ready_to_merge": 41,
+    "llm_cached": 137,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -718,38 +718,6 @@
       "red_flags": [
         "MAXIMUM_ALLOWED now counts as write-capable, so read-only opens that request it may trigger copy-on-write and extra overlay copies.",
         "The test reads the overlay file directly after open_decision; confirm the copy is materialized by that call and not only by a later open."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2597,
-      "title": "Recompiler: mark SRC_VCCZ/SRC_EXECZ whole-live in x64_masks S_MOVREL and VOP3 mask ops",
-      "url": "https://github.com/xcl-dev/xcl/pull/2597",
-      "author": "Decodere",
-      "base": "main",
-      "head_sha": "76ae89623c570f5d5bfc1b37115dd0451050d24a",
-      "updated_at": "2026-11-29T02:01:34Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the x64_masks unit tests and confirm uses() matches uses_fallback() for S_MOVREL/S_MOVRELD with SSRC0 251, 252, and 124, and for VOP3 carry/cndmask ops with SRC2 251/252 versus 106/2.",
-      "red_flags": [
-        "Test block is cut off mid-statement (\"VDS\") in the diff, so the final EXECZ assertion in the VOP3 test may not compile or run as shown.",
-        "Summary says use_plan_matches_fallback_across_all_rdna2_instructions is extended to Variant::Sdwa, but no hunk for that test appears in the ",
-        "uses_with_table drops the SRC2 skip for non-output per-lane operands and routes it through is_per_lane_mask; the lane-local SRC2 paths need "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4540,6 +4508,16 @@
       "checked_by": [
         "thehollowedone",
         "throny"
+      ]
+    },
+    {
+      "number": 2597,
+      "title": "Recompiler: mark SRC_VCCZ/SRC_EXECZ whole-live in x64_masks S_MOVREL and VOP3 mask ops",
+      "url": "https://github.com/xcl-dev/xcl/pull/2597",
+      "head_sha": "76ae89623c570f5d5bfc1b37115dd0451050d24a",
+      "checked_by": [
+        "Kalmarv",
+        "fromthemoonx"
       ]
     },
     {
