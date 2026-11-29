@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T09:29:52Z",
+  "generated_at": "2026-11-29T09:37:17Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 396,
-    "needing_tests": 146,
-    "ready_to_merge": 55,
-    "llm_cached": 146,
+    "needing_tests": 143,
+    "ready_to_merge": 58,
+    "llm_cached": 143,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -264,6 +264,39 @@
         "lazy::mark visibility widened from pub(crate) to pub, expanding the crate's exported API surface",
         "ensure_segments issues a ReadProcessMemory syscall per segment entry on hot file I/O paths, with lazy-lock overhead on every call",
         "Hooks add a shared-lock ensure on every ReadFileEx/WriteFile call, including non-lazy buffers, so the cost on normal I/O is unmeasured"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3290,
+      "title": "D3D12.X: depth UAV twins on by default, stencil twins copied with the plane",
+      "url": "https://github.com/xcl-dev/xcl/pull/3290",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "3370d35f36a8138acdb473b8acde435fbd9b2f45",
+      "updated_at": "2026-11-29T09:36:08Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": true,
+      "testing_hint": "Compare rendering with XCL_DEPTH_UAV_TWIN unset versus =0 on a lighting-heavy scene, checking depth EQUAL results and stencil round-trips through the twin buffer. Confirm a debug build does not panic when subresource cou",
+      "red_flags": [
+        "Default-on flips behaviour for every title, but the doc says layout-naming titles depend on barrier_groups (#146), which is a separate unmer",
+        "Stencil copies run only on direct lists; compute and copy lists log a warning and skip, so the stencil twin can silently diverge there.",
+        "Format IDs 19 and 44 are bare magic numbers in the stencil check; `kept()` also changes from test-only to production code."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -654,134 +687,6 @@
         "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
         "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
         "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3300,
-      "title": "kernelx: title memory is not made uncached or write-combined on the PC",
-      "url": "https://github.com/xcl-dev/xcl/pull/3300",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "5f3e7250554aefdc2de7f29889a221ed16d2290b",
-      "updated_at": "2026-11-29T09:21:25Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 2,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the kernelx sanitize_protect unit tests, then a 60s smoke run covering texture and buffer uploads to confirm no data corruption or stale CPU reads after the protection bits change.",
-      "red_flags": [
-        "Dropping PAGE_NOCACHE/PAGE_WRITECOMBINE changes CPU caching of memory that is GPU-visible on console; coherence with GPU writes on PC is not",
-        "Description says the PAGE_GRAPHICS_NOACCESS handling is split into a separate PR, but the mask change still removes PAGE_GRAPHICS_* bits; th",
-        "Performance benefit (avoiding uncached reads) is asserted but not measured in the PR."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3294,
-      "title": "Frame clock: a 24 Hz frame interval (41,667 \u00b5s) is a valid one",
-      "url": "https://github.com/xcl-dev/xcl/pull/3294",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "036978af7fa0263c2866efabd6561ad2c32d27d1",
-      "updated_at": "2026-11-29T09:21:22Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm SetFrameIntervalX accepts a 41,667 \u00b5s interval and returns success instead of E_INVALIDARG, and that the frame clock actually paces at 24 Hz. Run interval_valid_accepts_24hz.",
-      "red_flags": [
-        "Coverage is unit-level only: interval_valid_accepts_24hz does not exercise SetFrameIntervalX or the runtime frame clock at 24 Hz",
-        "The \u00b142 \u00b5s window is slightly wider than the neighboring 16667 and 33333 windows; confirm the tolerance is intended"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3292,
-      "title": "D3D12.X: base pipelines keep their own copy of their shaders, shared by content",
-      "url": "https://github.com/xcl-dev/xcl/pull/3292",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "7e2423798475fb4bbd01f5ab382c463eaeb550b0",
-      "updated_at": "2026-11-29T09:21:20Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that depth-bias and derived PSO creation still succeed after the title frees its shader buffers, and that identical shaders across PSOs share one pooled copy that is released with the last PSO.",
-      "red_flags": [
-        "The added test is truncated mid-assignment in the diff, so it may not compile or may not run to completion.",
-        "Removing the hash-based revalidation means derivation no longer detects title shader changes; this is intentional but should be confirmed.",
-        "Shader bytecode is now copied and pooled per PSO, which may raise memory use for workloads with many unique shaders."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3290,
-      "title": "D3D12.X: depth UAV twins on by default, stencil twins copied with the plane",
-      "url": "https://github.com/xcl-dev/xcl/pull/3290",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "3370d35f36a8138acdb473b8acde435fbd9b2f45",
-      "updated_at": "2026-11-29T09:21:17Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Compare rendering with XCL_DEPTH_UAV_TWIN unset versus =0 on a lighting-heavy scene, checking depth EQUAL results and stencil round-trips through the twin buffer. Confirm a debug build does not panic when subresource cou",
-      "red_flags": [
-        "Default-on flips behaviour for every title, but the doc says layout-naming titles depend on barrier_groups (#146), which is a separate unmer",
-        "Stencil copies run only on direct lists; compute and copy lists log a warning and skip, so the stencil twin can silently diverge there.",
-        "Format IDs 19 and 44 are bare magic numbers in the stencil check; `kept()` also changes from test-only to production code."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4991,6 +4896,36 @@
       "title": "Recompiler: add BVH box-grow ULP, ray NaN/Inf inactivation, and triangle mode 0",
       "url": "https://github.com/xcl-dev/xcl/pull/3288",
       "head_sha": "a173b472930ab5b109eb8dff9f1c5a21563363a6",
+      "checked_by": [
+        "Kalmarv",
+        "throny"
+      ]
+    },
+    {
+      "number": 3292,
+      "title": "D3D12.X: base pipelines keep their own copy of their shaders, shared by content",
+      "url": "https://github.com/xcl-dev/xcl/pull/3292",
+      "head_sha": "7e2423798475fb4bbd01f5ab382c463eaeb550b0",
+      "checked_by": [
+        "Kalmarv",
+        "throny"
+      ]
+    },
+    {
+      "number": 3294,
+      "title": "Frame clock: a 24 Hz frame interval (41,667 \u00b5s) is a valid one",
+      "url": "https://github.com/xcl-dev/xcl/pull/3294",
+      "head_sha": "036978af7fa0263c2866efabd6561ad2c32d27d1",
+      "checked_by": [
+        "Kalmarv",
+        "throny"
+      ]
+    },
+    {
+      "number": 3300,
+      "title": "kernelx: title memory is not made uncached or write-combined on the PC",
+      "url": "https://github.com/xcl-dev/xcl/pull/3300",
+      "head_sha": "5f3e7250554aefdc2de7f29889a221ed16d2290b",
       "checked_by": [
         "Kalmarv",
         "throny"

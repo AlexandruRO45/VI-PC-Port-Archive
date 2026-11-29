@@ -1452,33 +1452,6 @@
       "test_tier": 2,
       "testing_hint": "Verify CreateReservedResource and CreateReservedResource1 with console-format descriptors succeed via the fallback, and that placed/committed retries no longer fail E_INVALIDARG when UAV flags are stripped. Run the new r"
     },
-    "3292:7e2423798475fb4bbd01f5ab382c463eaeb550b0": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The added test is truncated mid-assignment in the diff, so it may not compile or may not run to completion.",
-        "Removing the hash-based revalidation means derivation no longer detects title shader changes; this is intentional but should be confirmed.",
-        "Shader bytecode is now copied and pooled per PSO, which may raise memory use for workloads with many unique shaders."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify that depth-bias and derived PSO creation still succeed after the title frees its shader buffers, and that identical shaders across PSOs share one pooled copy that is released with the last PSO."
-    },
-    "3294:036978af7fa0263c2866efabd6561ad2c32d27d1": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Coverage is unit-level only: interval_valid_accepts_24hz does not exercise SetFrameIntervalX or the runtime frame clock at 24 Hz",
-        "The \u00b142 \u00b5s window is slightly wider than the neighboring 16667 and 33333 windows; confirm the tolerance is intended"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Confirm SetFrameIntervalX accepts a 41,667 \u00b5s interval and returns success instead of E_INVALIDARG, and that the frame clock actually paces at 24 Hz. Run interval_valid_accepts_24hz."
-    },
     "3296:537d0a06fb7a87dbe235821e7e9e554fccf4c773": {
       "gpu_targets": [
         "nvidia",
@@ -1534,17 +1507,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "With XCL_BARRIER_GROUPS on and off, confirm render targets are decompressed before sampling and depth buffers read as textures are expanded. Confirm an illegal barrier fails Close with E_INVALIDARG and the world renders "
-    },
-    "3300:5f3e7250554aefdc2de7f29889a221ed16d2290b": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Dropping PAGE_NOCACHE/PAGE_WRITECOMBINE changes CPU caching of memory that is GPU-visible on console; coherence with GPU writes on PC is not",
-        "Description says the PAGE_GRAPHICS_NOACCESS handling is split into a separate PR, but the mask change still removes PAGE_GRAPHICS_* bits; th",
-        "Performance benefit (avoiding uncached reads) is asserted but not measured in the PR."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run the kernelx sanitize_protect unit tests, then a 60s smoke run covering texture and buffer uploads to confirm no data corruption or stale CPU reads after the protection bits change."
     },
     "3305:a0519dfdc862c79d6921cb71dffa76a81c72f9b7": {
       "gpu_targets": [
