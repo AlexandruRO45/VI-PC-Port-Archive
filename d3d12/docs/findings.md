@@ -964,3 +964,10 @@ the card's own 55 ms.
   ran on through all of these with no fault (a look reads 48 KiB). And from VIctory-lap 2a31a14, whether a copy is
   asked about ahead is noted when its list closes (`Fronts::watched`) instead of asked of every copy at every
   submission.
+- **The approximate forms shaded the player wrong in sunlight.** Of the 34 compute programs the chain gives an
+  approximate form on 32-lane hosts (each half-wave its own results; listed above), eight are now in the launcher's
+  `LEONIDA_PAIRED_FOR` beside its three: the four opaque temporal resolves, the sun's two shadow masks and the
+  lights' two cluster passes. Two recorded tours of one build from the same save, these approximate against paired
+  (runs d33, d34, the standard tour, aligned to within a few frames): in sunlight the player's cap (a light grey
+  front, a dark brim) came out black as if in shadow with the approximate forms and lit with the paired ones, the
+  shirt and arms evenly lit; indoors both were alike. What the paired forms cost the card is being timed.
