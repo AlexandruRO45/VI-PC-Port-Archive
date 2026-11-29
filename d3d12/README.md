@@ -583,6 +583,10 @@ commits taken from elsewhere name the commit and its author.
   every view of a page (with Spexivus, joroyt and tightfall), and Joshua Odom's
   reads into title memory.
 - **Geckomacabre** and **cxy0072019-sketch**: the texture read-back.
+- **[ReZOnGithub/VIctory-lap](https://github.com/ReZOnGithub/VIctory-lap)** (GPL-3.0-or-later): a list's
+  fronts found once at its close and joined lean (0ced255, 91ca3fd, 9ea4cac), a submission's own bytes
+  copied beside its recording (003e55a), and what the submitting thread waits for translated first
+  (ac97e48).
 - **[XCL](https://github.com/xcl-dev/xcl)** (GPL-2.0-only) was read for how the same
   title behaves under another layer; no code of it is here.
 - This fork's changes were made with [Claude Code](https://claude.com/claude-code).
