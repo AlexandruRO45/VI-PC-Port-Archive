@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T03:42:54Z",
+  "generated_at": "2026-11-29T03:44:01Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 398,
+    "gate_passing_candidates": 397,
     "needing_tests": 149,
     "ready_to_merge": 41,
     "llm_cached": 149,
@@ -901,7 +901,7 @@
       "author": "Lakanya",
       "base": "main",
       "head_sha": "2c2bce36504a83b36ceece2abb8826855e2f9892",
-      "updated_at": "2026-11-29T03:41:40Z",
+      "updated_at": "2026-11-29T03:41:52Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
