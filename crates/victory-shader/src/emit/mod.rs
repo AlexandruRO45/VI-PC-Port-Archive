@@ -285,8 +285,13 @@ pub struct HostShader {
     pub stage: HwStage,
     /// The DXIL container, hashed as D3D12 expects.
     pub dxil: Vec<u8>,
-    /// The user-data dwords the shader reads.
+    /// The user-data dwords the shader reads from root parameters.
     pub user_data: Vec<UserData>,
+    /// Whether it reads user-data dword 2 as the draw's start/base vertex
+    /// offset (console vertex shaders' architectural `s2`). The host fills
+    /// that dword per draw; it is not a title root parameter, so it is not
+    /// in [`HostShader::user_data`].
+    pub base_vertex: bool,
     /// Immediate samplers: the four sampler words of `s<n>`.
     pub samplers: Vec<[u32; 4]>,
     /// The same samplers decoded, `s<n>` at position n: the static sampler
@@ -336,7 +341,9 @@ impl HostShader {
             .iter()
             .map(|u| u.index + 1)
             .max()
-            .unwrap_or(0);
+            .unwrap_or(0)
+            .max(if self.base_vertex { 3 } else { 0 })
+            .max(if self.memory { 2 } else { 0 });
         n.next_multiple_of(4)
     }
 }
@@ -515,6 +522,7 @@ pub fn emit_with(
         stage: native.stage,
         dxil: l.dxil,
         user_data: l.user_data,
+        base_vertex: l.base_vertex,
         static_samplers: l
             .samplers
             .iter()
@@ -1059,6 +1067,7 @@ mod tests {
             stage: crate::HwStage::Ps,
             dxil: constant_color(),
             user_data: Vec::new(),
+            base_vertex: false,
             samplers: Vec::new(),
             static_samplers: Vec::new(),
             root_cbvs: Vec::new(),
@@ -1076,6 +1085,7 @@ mod tests {
                 stage,
                 dxil: std::fs::read(p).unwrap(),
                 user_data: Vec::new(),
+                base_vertex: false,
                 samplers: Vec::new(),
                 static_samplers: Vec::new(),
                 root_cbvs: Vec::new(),
@@ -1520,6 +1530,63 @@ mod tests {
         assert!(e.to_string().contains("a conditional export"), "{e}");
     }
 
+    /// A compressed pixel color export carries R/G in the low/high f16
+    /// halves of its first packed source and B/A in the same halves of its
+    /// second. Lowering widens each half for the host's 32-bit output.
+    #[test]
+    fn a_compressed_color_export_widens_its_packed_f16_channels() {
+        let words = [
+            0x7E00_02FFu32,
+            0x3C00_3800, // v_mov_b32 v0, lit(0x3c003800): R 0.5, G 1.0
+            0x7E02_02FF,
+            0x4000_3400, // v_mov_b32 v1, lit(0x40003400): B 0.25, A 2.0
+            0xF800_1C0F,
+            0x8080_0100, // exp mrt0, v0, v0, v1, v1 done compr vm
+            0xBF81_0000,
+        ];
+        let isg1 = rows(&[("TEXCOORD", 0, false)], true);
+        let osg1 = rows(&[("SV_Target", 16, false)], false);
+        let out = emit_pixel(&words, vec![], 0, &isg1, &osg1).unwrap();
+        #[cfg(windows)]
+        if let Some(text) = dump_dxil(&out.dxil) {
+            let widens = text.matches("@dx.op.legacyF16ToF32(i32 131").count();
+            assert_eq!(widens, 4, "four compressed channels widen:\n{text}");
+            assert!(
+                text.contains("dx.op.storeOutput.f32"),
+                "widened channels store as f32:\n{text}"
+            );
+        }
+    }
+
+    /// COMPR's enable bits enable whole channel pairs: bits 0/1 the R/G
+    /// dword, bits 2/3 the B/A dword (the ISA's legal nonzero masks are 0x3,
+    /// 0xc and 0xf).
+    #[test]
+    fn a_compressed_export_enables_whole_channel_pairs() {
+        let emit = |en: u32| {
+            let words = [
+                0x7E00_02FFu32,
+                0x3C00_3800, // v_mov_b32 v0, lit(0x3c003800)
+                0x7E02_02FF,
+                0x4000_3400, // v_mov_b32 v1, lit(0x40003400)
+                0xF800_1C00 | en,
+                0x8080_0100, // exp mrt0, compressed, enabled pairs
+                0xBF81_0000,
+            ];
+            let isg1 = rows(&[("TEXCOORD", 0, false)], true);
+            let osg1 = rows(&[("SV_Target", 16, false)], false);
+            emit_pixel(&words, vec![], 0, &isg1, &osg1).unwrap()
+        };
+        for (en, widened) in [(0x3, 2), (0xC, 2), (0xF, 4)] {
+            let out = emit(en);
+            #[cfg(windows)]
+            if let Some(text) = dump_dxil(&out.dxil) {
+                let found = text.matches("@dx.op.legacyF16ToF32(i32 131").count();
+                assert_eq!(found, widened, "export enable {en:x}:\n{text}");
+            }
+        }
+    }
+
     /// The compiler reuses the j register (`v_mov` under a kill's EXEC) and
     /// interpolates in the other lanes: those still hold j, which
     /// structurisation's lane conditions prove. Interpolating in the lanes
@@ -1619,6 +1686,48 @@ mod tests {
         emit_pixel(&words, vec![color], 1 << 1, &isg1, &osg1).unwrap();
     }
 
+    /// Pipeline compilation can replace interpolation of an input it proves
+    /// constant by a provoking-vertex `v_interp_mov`. Other channels of the
+    /// row still interpolate normally; because the optimized value is
+    /// constant, reading it through the row's host interpolation mode is
+    /// exact. Both machine-code orders lower, while a genuinely flat input
+    /// sharing an interpolated row remains unsupported.
+    #[test]
+    fn a_constant_pipeline_input_may_take_the_rows_interpolation_mode() {
+        let program = |mov_first: bool, flat: bool| {
+            let mov = [0xC80E_0102u32]; // v_interp_mov_f32 v3, p0, attr0.y
+            let interp = [
+                0xC808_0000, // v_interp_p1_f32 v2, v0, attr0.x
+                0xC809_0001, // v_interp_p2_f32 v2, v1, attr0.x
+            ];
+            let mut words = Vec::new();
+            if mov_first {
+                words.extend(mov);
+                words.extend(interp);
+            } else {
+                words.extend(interp);
+                words.extend(mov);
+            }
+            words.extend([
+                0xF800_180F,
+                0x0302_0302, // exp mrt0, v2, v3, v2, v3 done vm
+                0xBF81_0000,
+            ]);
+            let input = crate::native::PsInput {
+                mask: 3,
+                flat,
+                ..texcoord(false)
+            };
+            let isg1 = rows(&[("COLOR", 0, false)], true);
+            let osg1 = rows(&[("SV_Target", 16, false)], false);
+            emit_pixel(&words, vec![input], 1 << 1, &isg1, &osg1)
+        };
+        program(true, false).unwrap();
+        program(false, false).unwrap();
+        let e = program(true, true).unwrap_err();
+        assert!(e.to_string().contains("interpolated two ways"), "{e}");
+    }
+
     /// The LLVM text `dxc -dumpbin` prints for a DXIL container, when dxc
     /// is installed.
     #[cfg(windows)]
@@ -1630,7 +1739,12 @@ mod tests {
         if !dxc.exists() {
             return None;
         }
-        let file = std::env::temp_dir().join(format!("victory-interp-{}.dxil", std::process::id()));
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let file = std::env::temp_dir().join(format!(
+            "victory-interp-{}-{n}.dxil",
+            std::process::id()
+        ));
         std::fs::write(&file, container).ok()?;
         let out = std::process::Command::new(dxc)
             .arg("-dumpbin")

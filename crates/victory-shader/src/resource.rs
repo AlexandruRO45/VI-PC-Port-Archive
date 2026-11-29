@@ -477,12 +477,7 @@ impl<'a> Tracer<'a> {
         {
             return Vec::new();
         }
-        let high = |t: Term| {
-            t == Term::Value(hi)
-                || matches!(t, Term::Value(v) if self.sop2(v, &["s_and_b32"]).is_some_and(
-                    |(_, [a, b])| matches!((a, b), (x, Term::Const(_)) | (Term::Const(_), x) if x == Term::Value(hi))
-                ))
-        };
+        let high = |t: Term| self.user_pointer_high(t, hi);
         let mut out = Vec::new();
         for (b, block) in self.p.blocks.iter().enumerate() {
             for (i, inst) in block.insts.iter().enumerate() {
@@ -510,6 +505,29 @@ impl<'a> Tracer<'a> {
             }
         }
         out
+    }
+
+    /// Whether `t` is user-data dword 1, possibly masked to the console's
+    /// 40-bit memory address. Compilers use either `s_and_b32` or an
+    /// equivalent bit-field extract for the mask.
+    fn user_pointer_high(&self, t: Term, hi: Value) -> bool {
+        t == Term::Value(hi)
+            || matches!(t, Term::Value(v) if self.sop2(v, &["s_and_b32", "s_bfe_u32"]).is_some_and(
+                |(_, [a, b])| matches!(
+                    (a, b),
+                    (x, Term::Const(_)) | (Term::Const(_), x) if x == Term::Value(hi)
+                )
+            ))
+    }
+
+    /// Whether `lo`/`hi` are the memory pointer the console leaves in user
+    /// data 0-1 (copy-propagated back to those input SGPRs).
+    fn user_pointer(&self, lo: Term, hi: Term) -> bool {
+        let input = |r| self.p.inputs.iter().find(|i| i.0 == r).map(|i| i.1);
+        let (Some(lo_in), Some(hi_in)) = (input(Reg::S(0)), input(Reg::S(1))) else {
+            return false;
+        };
+        lo == Term::Value(lo_in) && self.user_pointer_high(hi, hi_in)
     }
 
     /// The root parameter and dword that user-data dword `index` holds,
@@ -906,6 +924,18 @@ impl<'a> Tracer<'a> {
                 return Err("an address into a descriptor heap with two computed terms");
             }
             return Err("an address with two computed terms");
+        }
+        if self.user_pointer(lo, hi) {
+            // User data 0-1 is the console's memory-pointer argument even in
+            // graphics stages. Pipeline-library vertex programs use it for
+            // input/constant data whose descriptors are not root parameters;
+            // like any other title-memory pointer, reads through it use the
+            // host page table rather than a user-SGPR root binding.
+            return Ok(Address {
+                param: MEMORY,
+                offset: s.offset.wrapping_add(extra.offset),
+                dynamic: extra.dynamic,
+            });
         }
         let base = s.base.ok_or_else(|| self.why_no_base(s.dynamic))?;
         if let Some(pc) = self.getpc(base) {
@@ -2579,6 +2609,27 @@ pub(crate) mod tests {
         let mut params: Vec<_> = r.params.iter().map(|p| (p.1, p.2)).collect();
         params.sort_unstable();
         assert_eq!(params, [(1, 0), (1, 1)]);
+    }
+
+    /// Graphics programs also receive the console memory pointer in user
+    /// data 0-1. Pipeline-library vertex shaders copy it, mask the high
+    /// dword, and read input data through it; the pointer
+    /// itself is no root parameter, but it is a title-memory address.
+    #[test]
+    fn graphics_user_data_memory_pointer_is_title_memory() {
+        let r = track_words(
+            &[
+                0xBE8C_0400, // s_mov_b64 s[12:13], s[0:1]
+                0x870D_FF0D,
+                0x0000_00FF, // s_and_b32 s13, s13, 0xff
+                0xF408_0306,
+                0xFA00_0000, // s_load_dwordx4 s[12:15], s[12:13], null
+                S_ENDPGM,
+            ],
+            &[],
+            HwStage::Vs,
+        );
+        assert_eq!(r.scalar, [((0, 2), at(MEMORY, 0))]);
     }
 
     /// Pointers the program loads or takes from root constants address

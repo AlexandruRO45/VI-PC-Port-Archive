@@ -5,9 +5,11 @@
 //! order (barycentrics, then position, front face...). `v_interp_p1` and
 //! `v_interp_p2` (and their f16 forms) evaluate an attribute from a pair of
 //! barycentrics; `v_interp_mov` reads one vertex's value. After the 32-bit
-//! export patch ([`NativeProgram::patched_code`]) exports carry plain
-//! 32-bit values: `mrt<n>` is render target n, `mrtz` depth, stencil and
-//! sample mask, `null` nothing. A lane whose EXEC bit is clear at the
+//! export patch ([`NativeProgram::patched_code`]) uncompressed exports carry
+//! plain 32-bit values: `mrt<n>` is render target n, `mrtz` depth, stencil
+//! and sample mask, `null` nothing. A compressed color export instead carries
+//! two f16 channel values in each packed source dword (emission widens them
+//! to the host's 32-bit output). A lane whose EXEC bit is clear at the
 //! export that ends the program (`done`) is discarded: that export's guard
 //! after structurisation.
 //!
@@ -42,6 +44,14 @@ pub enum Input {
     VertexId,
     PrimitiveId,
     InstanceId,
+    /// The draw's start/base vertex offset, which the console driver leaves
+    /// in user-data dword 2 for a vertex shader (`s2`; SM 6.8's
+    /// `SV_StartVertexLocation`). The hardware vertex id in v0 does not
+    /// include it.
+    BaseVertex,
+    /// Dword `dword` of the console driver's memory pointer, in user-data
+    /// dwords 0-1 (a 40-bit title-memory address).
+    MemoryPointer(u8),
     /// A vertex attribute the fetch shader loads.
     Attribute {
         row: u8,
@@ -185,7 +195,9 @@ pub struct Export {
     pub target: Target,
     /// Per channel, as the instruction enables them.
     pub values: [Option<Value>; 4],
-    /// Two f16 values per dword.
+    /// Two f16 values per dword: channels 0/1 are the low/high halves of the
+    /// first packed source and channels 2/3 those of the second (decoding
+    /// repeats either packed source in both of its channels' operands).
     pub compressed: bool,
     /// The program's last export (for pixels: kills the lanes not in EXEC).
     pub done: bool,
@@ -229,6 +241,9 @@ pub fn raise(p: &Program, native: &NativeProgram) -> Result<Io, ShaderError> {
                 (Reg::V(0), Input::VertexId),
                 (Reg::V(2), Input::PrimitiveId),
                 (Reg::V(3), Input::InstanceId),
+                (Reg::S(0), Input::MemoryPointer(0)),
+                (Reg::S(1), Input::MemoryPointer(1)),
+                (Reg::S(2), Input::BaseVertex),
             ];
             for i in inputs {
                 for channel in (0..4).filter(|c| i.mask >> c & 1 != 0) {
@@ -792,5 +807,28 @@ mod tests {
                 (3, Input::Position(1)),
             ]
         );
+    }
+
+    #[test]
+    fn vertex_sgpr2_is_the_base_vertex() {
+        let p = program(&[
+            0x4A00_0002, // v_add_nc_u32 v0, s2, v0
+            S_ENDPGM,
+        ]);
+        let native = NativeProgram {
+            stage: HwStage::Vs,
+            wave64: false,
+            vgprs: 8,
+            layout: vec![],
+            used: vec![],
+            io: StageIo::Vs {
+                inputs: vec![],
+                outputs: vec![],
+            },
+            code: vec![],
+        };
+        let io = raise(&p, &native).unwrap();
+        let s2 = p.inputs.iter().find(|i| i.0 == Reg::S(2)).unwrap().1;
+        assert!(io.inputs.contains(&(s2, Input::BaseVertex)));
     }
 }

@@ -205,6 +205,7 @@ fn build(
         stage: HwStage::Cs,
         dxil: lowered.dxil,
         user_data: lowered.user_data,
+        base_vertex: lowered.base_vertex,
         static_samplers: lowered
             .samplers
             .iter()

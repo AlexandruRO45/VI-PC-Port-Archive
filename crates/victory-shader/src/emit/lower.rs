@@ -53,6 +53,8 @@ pub(crate) struct Lowered {
     /// marks").
     pub view_marks: bool,
     pub user_data: Vec<UserData>,
+    /// Reads user-data dword 2 as the draw's start/base vertex offset.
+    pub base_vertex: bool,
     pub samplers: Vec<[u32; 4]>,
     /// Heap handles made with a non-uniform index.
     #[cfg(test)]
@@ -206,6 +208,8 @@ struct Lower<'a> {
     params: HashMap<Value, (usize, u32)>,
     user_data: Option<V>,
     user_reads: BTreeMap<u32, UserData>,
+    /// The program reads user-data dword 2 as the draw's start/base vertex.
+    base_vertex: bool,
     /// Handles of root SRVs and UAVs read as bounded views, by user-data
     /// dword ([`Lower::root_view`]).
     root_views: HashMap<u32, V>,
@@ -669,6 +673,7 @@ impl<'a> Lower<'a> {
             params: x.res.params.iter().map(|&(v, p, d)| (v, (p, d))).collect(),
             user_data: None,
             user_reads: BTreeMap::new(),
+            base_vertex: false,
             root_views: HashMap::new(),
             samplers: Vec::new(),
             descriptors: x
@@ -1414,6 +1419,7 @@ impl<'a> Lower<'a> {
             has_half_wave_mask: self.s.m.has_i32_const(!31),
             dxil: self.s.finish(),
             user_data,
+            base_vertex: self.base_vertex,
             samplers: self.samplers,
         })
     }
@@ -1489,6 +1495,8 @@ impl<'a> Lower<'a> {
             }
             Input::Barycentric { .. } => return Val::Missing("barycentrics read directly"),
             Input::PrimitiveId => return Val::Missing("the primitive id"),
+            Input::BaseVertex => return Val::I32(self.base_vertex_value()),
+            Input::MemoryPointer(dword) => return Val::I32(self.user_data_dword(u32::from(dword))),
             // The console code tests it against 0 (`v_cmp_ne_u32`), as the
             // host's value can be.
             Input::FrontFace => (13, 0),
@@ -1737,6 +1745,11 @@ impl<'a> Lower<'a> {
     fn user_at(&mut self, u: UserData) -> V {
         let index = u.index;
         self.user_reads.insert(index, u);
+        self.user_data_dword(index)
+    }
+
+    /// User-data dword `index`, loaded in the entry block.
+    fn user_data_dword(&mut self, index: u32) -> V {
         self.s.user_data = self.s.user_data.max(index + 1);
         let h = match self.user_data {
             Some(h) => h,
@@ -1757,6 +1770,15 @@ impl<'a> Lower<'a> {
             &[h, row],
         );
         self.s.m.extract(entry, r, index % 4)
+    }
+
+    /// The console vertex shader's architectural user-data dword 2: the
+    /// draw's start/base vertex offset. It is a draw-time system value, not
+    /// a title root parameter, so it is reported in [`Lowered::base_vertex`]
+    /// rather than as a [`UserData`] root read.
+    fn base_vertex_value(&mut self) -> V {
+        self.base_vertex = true;
+        self.user_data_dword(2)
     }
 
     /// In a program that uses title memory, the address of the root SRV or
@@ -4903,6 +4925,126 @@ impl<'a> Lower<'a> {
             x = self.s.m.select(c, is, e, x);
         }
         x
+    }
+
+    /// Whether `src` is a real console descriptor loaded from title memory
+    /// (the memory-pointer data of pipeline-library vertex programs), not a
+    /// descriptor-heap slot.
+    fn memory_loaded_buffer(&self, src: &Source) -> bool {
+        let leaves = src.leaves();
+        !leaves.is_empty()
+            && leaves.iter().all(|l| match l {
+                Source::Loaded { load, .. } => self
+                    .scalar
+                    .get(load)
+                    .is_some_and(|a| a.param == MEMORY),
+                _ => false,
+            })
+    }
+
+    /// The raw host view and byte offset of a buffer access through a
+    /// descriptor loaded from title memory. Unlike a heap descriptor, its
+    /// bytes are real data the shader loaded: dword 0 is the base's low half,
+    /// dword 1 holds base bits 32-47 and the byte stride in bits 16-29. An
+    /// index is in records, so scale it by that stride before adding the
+    /// instruction's byte offset and the 48-bit base.
+    fn memory_buffer_address(
+        &mut self,
+        inst: &Inst,
+        index: Option<V>,
+        off: V,
+        bytes: u32,
+        write: bool,
+        active: Option<V>,
+    ) -> Result<(V, V), Why> {
+        let Fields::Buffer {
+            rsrc: Operand::Scalar { code, dwords: 4 },
+            ..
+        } = &inst.fields
+        else {
+            return Err("a memory buffer descriptor");
+        };
+        let mut words = [self.s.m.i32(0); 4];
+        for (k, word) in words.iter_mut().enumerate() {
+            let v = inst
+                .read(Reg::S(code + k as u8))
+                .ok_or("a memory buffer descriptor")?;
+            *word = self.i32_of(v)?;
+        }
+        let c = self.cur;
+        let k16 = self.s.m.i32(16);
+        let stride = self.s.m.bin(c, Bin::LShr, words[1], k16);
+        let stride_mask = self.s.m.i32(0x3FFF);
+        let stride = self.s.m.bin(c, Bin::And, stride, stride_mask);
+        let row = match index {
+            Some(index) => self.s.m.bin(c, Bin::Mul, index, stride),
+            None => self.s.m.i32(0),
+        };
+        let byte = self.s.m.bin(c, Bin::Add, row, off);
+        let mask = self.s.m.i32(0xFFFF);
+        let hi = self.s.m.bin(c, Bin::And, words[1], mask);
+        let (lo, hi) = self.add64(words[0], hi, byte, false);
+        let hi = self.s.m.bin(self.cur, Bin::And, hi, mask);
+        Ok(self.memory(lo, hi, bytes, write, active))
+    }
+
+    /// A load through a buffer descriptor loaded from title memory. The host
+    /// cannot make a view for such a descriptor (it is data, not a heap slot),
+    /// so the access goes to the memory it names through the page table.
+    #[allow(clippy::too_many_arguments)]
+    fn memory_buffer_load(
+        &mut self,
+        inst: &Inst,
+        data: &Option<Operand>,
+        index: Option<V>,
+        off: V,
+        count: u32,
+        format: Option<u8>,
+        sub: Option<(u32, bool)>,
+        d16: bool,
+        guard: Option<V>,
+    ) -> Result<(), Why> {
+        let Some(Operand::Vector { reg, .. }) = *data else {
+            return Err("a buffer result");
+        };
+        let bytes = if sub.is_some() { 4 } else { 4 * count };
+        let (h, at) = self.memory_buffer_address(inst, index, off, bytes, false, guard)?;
+        if let Some(f) = format {
+            let mut xs = self.format_load(h, at, f, count)?;
+            if d16 {
+                xs = self.d16_channels(f, xs)?;
+            }
+            for (k, x) in xs.into_iter().enumerate() {
+                self.write(inst, Reg::V(reg + k as u8), x, guard);
+            }
+            return Ok(());
+        }
+        if let Some((width, signed)) = sub {
+            // The dword holding the field, as the table/heap path below.
+            let c = self.cur;
+            let (not3, three) = (self.s.m.i32(!3), self.s.m.i32(3));
+            let aligned = self.s.m.bin(c, Bin::And, at, not3);
+            let w = self.raw_dword(h, aligned);
+            let byte = self.s.m.bin(c, Bin::And, at, three);
+            let sh = self.s.m.bin(c, Bin::Shl, byte, three);
+            let x = self.s.m.bin(c, Bin::LShr, w, sh);
+            let left = self.s.m.i32(32 - width);
+            let x = self.s.m.bin(c, Bin::Shl, x, left);
+            let x = self
+                .s
+                .m
+                .bin(c, if signed { Bin::AShr } else { Bin::LShr }, x, left);
+            self.write(inst, Reg::V(reg), x, guard);
+            return Ok(());
+        }
+        for k in 0..count {
+            let c = self.cur;
+            let four = self.s.m.i32(4 * k);
+            let a = self.s.m.bin(c, Bin::Add, at, four);
+            let x = self.raw_dword(h, a);
+            self.write(inst, Reg::V(reg + k as u8), x, guard);
+        }
+        Ok(())
     }
 
     /// `channels` channels of the element at byte `off` of raw buffer `h`,
@@ -8103,15 +8245,34 @@ impl<'a> Lower<'a> {
             return Err("an interpolation");
         };
         // A channel of an input element, interpolated as `mode` says.
+        let input_flat = match &self.x.native.io {
+            StageIo::Ps { inputs, .. } => inputs
+                .iter()
+                .any(|i| i.row == attribute.row && i.flat),
+            _ => false,
+        };
         let channel = |l: &mut Self, row: u8, ch: u8| -> Result<V, Why> {
             let (id, col) = l
                 .find_input(row, ch)
                 .ok_or("an input the signature lacks")?;
             let e = &mut l.s.inputs[id];
             if e.interp != mode && e.usage != 0 {
-                return Err("one input interpolated two ways");
+                // Pipeline compilation can replace interpolation of a value
+                // it proves constant by a provoking-vertex read. Since the
+                // value is constant, any interpolation mode gives the same
+                // result; keep or switch to the row's other mode. A truly
+                // flat input (`flat` in the stage data) still may not share
+                // an element with two interpolation modes.
+                let constant_mov = !input_flat && (e.interp == 1 || mode == 1);
+                if !constant_mov {
+                    return Err("one input interpolated two ways");
+                }
+                if mode != 1 {
+                    e.interp = mode;
+                }
+            } else {
+                e.interp = mode;
             }
-            e.interp = mode;
             match l.load_any_input(id, col) {
                 Val::I32(x) => Ok(x),
                 _ => Err("an input"),
@@ -9452,6 +9613,22 @@ impl<'a> Lower<'a> {
             .get(&(site, false))
             .copied()
             .ok_or("an untracked buffer")?;
+        if self.memory_loaded_buffer(src) {
+            if store || atomic.is_some() {
+                return Err("a buffer write through a memory descriptor");
+            }
+            return self.memory_buffer_load(
+                inst,
+                data,
+                index,
+                off,
+                count,
+                *format,
+                sub,
+                d16,
+                guard,
+            );
+        }
         let used = self.used_kind(src);
         let (base, extra) = self.built_offset(src)?;
         if base != 0 {
@@ -9888,9 +10065,6 @@ impl<'a> Lower<'a> {
             .exports
             .get(&(b, i))
             .ok_or("an export I/O raising did not see")?;
-        if e.compressed {
-            return Err("a compressed export");
-        }
         let guard = self.guard(b, i)?;
         let mesh = self.s.mesh.is_some();
         let c = self.cur;
@@ -9929,12 +10103,18 @@ impl<'a> Lower<'a> {
         };
         let by_kind = |kind: u8| outputs.iter().position(|o| o.kind == kind);
         // 16-bit vertex outputs: the halves each dword carries, as (output
-        // element, channel, high half) per channel.
-        let halves = match e.target {
-            Target::Param { usage, row } => {
-                param_row(usage, row).and_then(|r| self.half_outputs.get(&r).map(|&h| (r, h)))
+        // element, channel, high half) per channel. A compressed export is
+        // already packed as channel pairs in its source dwords, so it uses
+        // the compressed channel mapping below instead.
+        let halves = if e.compressed {
+            None
+        } else {
+            match e.target {
+                Target::Param { usage, row } => {
+                    param_row(usage, row).and_then(|r| self.half_outputs.get(&r).map(|&h| (r, h)))
+                }
+                _ => None,
             }
-            _ => None,
         };
         if let Some((row, pack2)) = halves {
             for ch in 0..4u8 {
@@ -10018,7 +10198,13 @@ impl<'a> Lower<'a> {
                 Target::Primitive => return Err("a primitive export"),
             };
             if let Some((id, col)) = found {
-                stores.push((id, col, value, None));
+                // COMPR packs channels 0/1 in the first source dword and
+                // channels 2/3 in the second, low half first (the decoder
+                // repeats either dword in both of its channels' operands).
+                // Widening each half here gives the host the 32-bit floats
+                // its output signature declares.
+                let half = e.compressed.then_some(ch & 1 != 0);
+                stores.push((id, col, value, half));
             }
         }
         fn elements<'l>(l: &'l mut Lower, primitive: bool) -> &'l mut Vec<SigElement> {

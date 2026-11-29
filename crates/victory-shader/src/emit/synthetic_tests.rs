@@ -108,6 +108,7 @@ fn build_wave(words: &[u32], wave64: bool) -> Result<HostShader, crate::ShaderEr
         stage: HwStage::Cs,
         dxil: lowered.dxil,
         user_data: lowered.user_data,
+        base_vertex: lowered.base_vertex,
         static_samplers: lowered
             .samplers
             .iter()
@@ -902,6 +903,7 @@ fn pops_wait_loop_exits_immediately_for_inactive_lanes() {
             stage: native.stage,
             dxil: l.dxil,
             user_data: l.user_data,
+            base_vertex: l.base_vertex,
             samplers: l.samplers,
             static_samplers: Vec::new(),
             root_cbvs: l.root_cbvs,
@@ -1026,4 +1028,34 @@ fn pops_wait_loop_exits_immediately_for_inactive_lanes() {
     // pixels (x >= 2.0) fall through once and exit immediately (1 iteration),
     // never spinning to LOOP_LIMIT (1 << 20).
     assert_eq!(pixels, vec![[0.0; 4], [0.0; 4], [1.0; 4], [1.0; 4]]);
+}
+
+#[test]
+fn vertex_sgpr2_lowers_as_draw_base_vertex() {
+    // Pipeline-library vertex shaders add the console's architectural s2
+    // (the draw's start/base vertex) to the hardware vertex id before their
+    // manual vertex-memory fetches. Make the position depend on that sum so
+    // lowering must materialize it.
+    let words: [u32; 5] = [
+        0x4A00_0002, // v_add_nc_u32 v0, s2, v0
+        0x7E02_02F2, // v_mov_b32 v1, 1.0
+        0xF800_08CF,
+        0x0101_0100, // exp pos0, v0, v1, v1, v1 done
+        0xBF81_0000, // s_endpgm
+    ];
+    let native = NativeProgram {
+        stage: HwStage::Vs,
+        wave64: false,
+        vgprs: 8,
+        layout: vec![],
+        used: vec![],
+        io: StageIo::Vs {
+            inputs: vec![],
+            outputs: vec![],
+        },
+        code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+    };
+    let lowered = lowered(&native).unwrap();
+    assert!(lowered.base_vertex);
+    assert!(lowered.user_data.is_empty());
 }

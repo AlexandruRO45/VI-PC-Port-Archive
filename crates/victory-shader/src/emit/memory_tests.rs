@@ -197,6 +197,7 @@ fn program() -> HostShader {
         stage: HwStage::Cs,
         dxil: l.dxil,
         user_data: l.user_data,
+        base_vertex: l.base_vertex,
         samplers: l.samplers,
         static_samplers: Vec::new(),
         root_cbvs: l.root_cbvs,
@@ -321,6 +322,76 @@ fn title_memory_is_read_and_written_at_computed_addresses() {
     assert!(ran > 0, "neither hardware nor WARP SM 6.6 device available");
 }
 
+/// Indexed raw and typed-format loads through a console buffer descriptor
+/// loaded from the architectural memory pointer lower through title memory:
+/// the descriptor itself supplies the element stride.
+#[test]
+fn indexed_loads_through_a_memory_buffer_descriptor_lower() {
+    const fn mubuf(
+        op: u32,
+        vdata: u8,
+        vaddr: u8,
+        srsrc: u8,
+        byte_off: u16,
+        idxen: bool,
+    ) -> [u32; 2] {
+        [
+            0x38 << 26 | op << 18 | (idxen as u32) << 13 | 1 << 12 | (byte_off as u32 & 0xFFF),
+            0x80 << 24 | ((srsrc as u32 >> 2) & 0x1F) << 16 | (vdata as u32) << 8 | vaddr as u32,
+        ]
+    }
+    const fn mtbuf(vdata: u8, vaddr: u8, srsrc: u8, byte_off: u16, format: u8) -> [u32; 2] {
+        [
+            0x3A << 26
+                | (format as u32 & 0x7F) << 19
+                | 3 << 16
+                | 1 << 13
+                | (byte_off as u32 & 0xFFF),
+            0x80 << 24 | ((srsrc as u32 >> 2) & 0x1F) << 16 | (vdata as u32) << 8 | vaddr as u32,
+        ]
+    }
+    let mut w = Vec::new();
+    w.extend(s_load(2, 8, 0, 0)); // memory descriptor from the pointer s[0:1]
+    w.push(S_WAITCNT_ALL);
+    w.extend(mubuf(0x0D, 1, 0, 8, 4, true)); // dwordx2, element v0 + byte 4
+    w.extend(mtbuf(4, 0, 8, 0, 56)); // 8_8_8_8_UNORM xyzw, element v0
+    w.push(S_ENDPGM);
+    let native = NativeProgram {
+        stage: HwStage::Cs,
+        wave64: false,
+        vgprs: 8,
+        layout: vec![RootParam {
+            root: RootType::Constants,
+            table_offset_dwords: 0,
+            sgprs: 4,
+            base_register: 0,
+            user_data: 0,
+            slot: 0,
+        }],
+        used: Vec::new(),
+        io: StageIo::Cs(ComputeIo { rsrc2: 3 << 1, threads: [32, 1, 1] }),
+        code: w.iter().flat_map(|w| w.to_le_bytes()).collect(),
+    };
+    let p = ir::build(&native.code, native.wave64, native.vgprs).unwrap();
+    let st = structure::structure(&p).unwrap();
+    let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
+    let io = io::raise(&p, &native).unwrap();
+    let lowered = lower::lower(&lower::Parts {
+        native: &native,
+        p: &p,
+        st: &st,
+        io: &io,
+        res: &res,
+        inputs: Vec::new(),
+        outputs: Vec::new(),
+        prims: Vec::new(),
+        mesh_stride: 0,
+        view_marks: false,
+    })
+    .expect("indexed memory-descriptor loads lower");
+    assert!(lowered.memory);
+}
+
 /// A root SRV in a program that does not use title memory is read through
 /// the host's view of its host copy (`emit`, "Root SRVs and root UAVs"): the
 /// view's index and the root address's offset in it come as user data, and
@@ -432,6 +503,7 @@ fn root_views_read_their_copy_and_zeros_past_it() {
         stage: HwStage::Cs,
         dxil: l.dxil,
         user_data: l.user_data,
+        base_vertex: l.base_vertex,
         samplers: l.samplers,
         static_samplers: Vec::new(),
         root_cbvs: l.root_cbvs,
@@ -567,6 +639,7 @@ fn writes_through_views_mark_their_pages() {
         stage: HwStage::Cs,
         dxil: l.dxil,
         user_data: l.user_data,
+        base_vertex: l.base_vertex,
         samplers: l.samplers,
         static_samplers: Vec::new(),
         root_cbvs: l.root_cbvs,
@@ -700,6 +773,7 @@ fn heap_direct_texture_reads_mark_their_heap_index() {
         stage: HwStage::Cs,
         dxil: l.dxil,
         user_data: l.user_data,
+        base_vertex: l.base_vertex,
         samplers: l.samplers,
         static_samplers: Vec::new(),
         root_cbvs: l.root_cbvs,
@@ -807,6 +881,7 @@ fn straddling_writes_across_256mib_and_4gib_boundaries_mark_exact_pages() {
         stage: HwStage::Cs,
         dxil: l.dxil,
         user_data: l.user_data,
+        base_vertex: l.base_vertex,
         samplers: l.samplers,
         static_samplers: Vec::new(),
         root_cbvs: l.root_cbvs,
