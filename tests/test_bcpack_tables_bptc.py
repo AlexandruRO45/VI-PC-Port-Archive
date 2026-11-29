@@ -15,6 +15,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOLS_DIR = os.path.join(ROOT, "tools")
@@ -133,7 +134,7 @@ class TestBc7ConfigAndStaticTables(unittest.TestCase):
             sorted(bptc._BC7_MODE2_HEAD, reverse=True),
         )
 
-    def test_bc7_config_bijection_bounds_and_order(self) -> None:
+    def test_bc7_config_structure_bounds_and_order(self) -> None:
         self.assertEqual(bptc._build_bc7_config(), bptc.BC7_CONFIG)
         self.assertIsInstance(bptc.BC7_CONFIG, tuple)
         self.assertEqual(len(bptc.BC7_CONFIG), 286)
@@ -150,8 +151,10 @@ class TestBc7ConfigAndStaticTables(unittest.TestCase):
             | {(7, p, 0, 0) for p in range(64)}
         )
         self.assertEqual(len(expected_configs), 285)
-        self.assertEqual(len(set(bptc.BC7_CONFIG[:-1])), 285)
-        self.assertEqual(set(bptc.BC7_CONFIG[:-1]), expected_configs)
+        # The table is NOT strictly bijective after the rank-152 override (it
+        # duplicates rank 119's (3, 21) and drops (2, 38)) — pinned in
+        # test_bc7_rank152_override_deviation below.
+        self.assertEqual(len(set(bptc.BC7_CONFIG[:-1])), 284)
 
         for rank, entry in enumerate(bptc.BC7_CONFIG[:-1]):
             mode, part, rot, isel = entry
@@ -172,7 +175,33 @@ class TestBc7ConfigAndStaticTables(unittest.TestCase):
             tuple((4, 0, (7 - r) >> 1, (7 - r) & 1) for r in range(8)),
         )
         self.assertEqual(bptc.BC7_CONFIG[77:141], tuple((3, 63 - r, 0, 0) for r in range(64)))
-        self.assertEqual(bptc.BC7_CONFIG[141:163], tuple((2, p, 0, 0) for p in bptc._BC7_MODE2_HEAD))
+        expected_head_block = [
+            (2, p, 0, 0) for p in bptc._BC7_MODE2_HEAD
+        ]
+        expected_head_block[152 - 141] = (3, 21, 0, 0)  # override, see next test
+        self.assertEqual(bptc.BC7_CONFIG[141:163], tuple(expected_head_block))
+
+    def test_bc7_rank152_override_deviation(self) -> None:
+        # Rank 152's mode is MEASURED — the ANCHOR status rule rejects every
+        # mode-2 reading of every corpus chunk that uses it (full 64-partition
+        # scan over the retail ttdb_* pools) — while partition 21 is INFERRED:
+        # colour-coherence top-1 of >=10 status-clean mode-3 partitions. A
+        # retail story-load run supports the mode-3 family, NOT the partition
+        # (the last standing `dstorage_failure 0x89240030` refusal cleared once
+        # 152 read as mode 3; any status-clean mode-3 reading would have). The
+        # override duplicates rank 119, which upstream does not treat as
+        # inferred: if 119 is ever confirmed at (3, 21), this entry or the
+        # mode-3 block order is wrong.
+        self.assertEqual(bptc.BC7_CONFIG[152], (3, 21, 0, 0))
+        self.assertEqual(bptc.BC7_CONFIG[119], (3, 21, 0, 0))
+        self.assertEqual(
+            sum(1 for e in bptc.BC7_CONFIG[:-1] if e == (3, 21, 0, 0)), 2
+        )
+        self.assertNotIn((2, 38, 0, 0), bptc.BC7_CONFIG[:-1])
+        self.assertEqual(len(set(bptc.BC7_CONFIG[:-1])), 284)
+        # Safety: the guess is not a skip list — 152 stays inferred, so strict
+        # decoding (tools/bcpack.py) still refuses chunks that reference it.
+        self.assertIn(152, bptc.BC7_CONFIG_INFERRED)
         self.assertEqual(bptc.BC7_CONFIG[163:227], tuple((1, 63 - r, 0, 0) for r in range(64)))
         self.assertEqual(
             bptc.BC7_CONFIG[227:241],
@@ -194,7 +223,14 @@ class TestBc7ConfigAndStaticTables(unittest.TestCase):
         )
         for rank in bptc.BC7_CONFIG_INFERRED:
             self.assertTrue(0 <= rank < 285)
-            self.assertEqual(bptc.BC7_CONFIG[rank][0], 2)
+            if rank == 152:
+                # Mode MEASURED (ANCHOR status rule refutes every mode-2
+                # reading); partition 21 INFERRED (top-1 of the status-clean
+                # mode-3 candidates). Details pinned by
+                # test_bc7_rank152_override_deviation.
+                self.assertEqual(bptc.BC7_CONFIG[rank], (3, 21, 0, 0))
+            else:
+                self.assertEqual(bptc.BC7_CONFIG[rank][0], 2)
 
     def test_bc7_static_tables_and_rank_of_grid(self) -> None:
         static = bptc._bc7_static()
@@ -636,6 +672,127 @@ class TestLoadBc7(unittest.TestCase):
             with self.subTest(bad_sec=bad_sec):
                 with self.assertRaises((ValueError, TypeError)):
                     bptc.load_bc7({"bc7": bad_sec})
+
+
+class TestSecurityAndEdgeValidation(unittest.TestCase):
+    """Regression tests for section validation, recursion bounds, bit-shift bounds, and cache identity."""
+
+    def test_non_dict_codec_section_raises_value_error(self) -> None:
+        for bad in ([], 123, "bad"):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(ValueError, "JSON object"):
+                    bptc.load_bc6h({"bc6h": bad})
+                with self.assertRaisesRegex(ValueError, "JSON object"):
+                    bptc.load_bc7({"bc7": bad})
+
+    def test_recursion_error_in_json_raises_value_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "deep.json")
+            with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write("{}")
+            bptc._FILE_CACHE.pop(os.path.realpath(path), None)
+            bptc._FILE_CACHE.pop(os.path.abspath(path), None)
+            with mock.patch.object(bptc.json, "load", side_effect=RecursionError("too deep")):
+                for fn in (
+                    lambda: bptc.load_bc6h(path),
+                    lambda: bptc.load_bc7(path),
+                    lambda: bptc.load_bc_history(1, path),
+                ):
+                    with self.assertRaisesRegex(ValueError, "too deep"):
+                        fn()
+
+    def test_bc7_low2_fit_confirmed_bits_above_8_raises_value_error_not_negative_shift(self) -> None:
+        sec = {
+            "historyEndpoints": {"0": [0x80] * 24},
+            "historyEndpointBits": {"0": [4] * 24},
+            "historyEndpointConfirmedBits": {"0": [9] + [0] * 23},
+            "historyEndpointLow2Fits": [[0, 0, 1]],
+        }
+        with self.assertRaisesRegex(ValueError, "out of bounds"):
+            bptc.load_bc7({"bc7": sec})
+        for bad_fits in (123, [[0, 0]], [[True, 0, 1]], [[0, 0, "1"]]):
+            with self.subTest(bad_fits=bad_fits):
+                bad_sec = {
+                    "historyEndpoints": {"0": [0x80] * 24},
+                    "historyEndpointBits": {"0": [4] * 24},
+                    "historyEndpointLow2Fits": bad_fits,
+                }
+                with self.assertRaises(ValueError):
+                    bptc.load_bc7({"bc7": bad_sec})
+
+    def test_bc7_last_resort_scalar_or_out_of_bounds_raises_value_error(self) -> None:
+        for bad_lr in (123, [123], [[256, 0]], [[-1, 0]], [[0, 24]], [[0, 3, 0, 0]], [[0, 0, 2, 0]], [[0, 0, 0, 4]]):
+            with self.subTest(bad_lr=bad_lr):
+                with self.assertRaises(ValueError):
+                    bptc.load_bc7({"bc7": {"historyEndpointLastResort": bad_lr}})
+
+    def test_bc6h_scalar_row_raises_value_error(self) -> None:
+        for bad_sec in (
+            {"endpointHistory": {"0": 123}},
+            {"endpointHistory": {"0": [123, [0] * 4, [0] * 4]}},
+            {"indexHistory": {"0": 123}},
+            {"endpointConfirmedBits": {"0": 123}},
+            {"indexConfirmedBits": {"0": 123}},
+        ):
+            with self.subTest(bad_sec=bad_sec):
+                with self.assertRaises(ValueError):
+                    bptc.load_bc6h({"bc6h": bad_sec})
+
+    def test_file_cache_invalidates_on_same_size_mtime_inode_replacement(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            hist = os.path.join(tmp, "hist.json")
+            staged = os.path.join(tmp, "staged.json")
+            payload_a = json.dumps({"bc6h": {"endpointClass": {"0": 1}}})
+            payload_b = json.dumps({"bc6h": {"endpointClass": {"0": 2}}})
+            self.assertEqual(len(payload_a), len(payload_b))
+            with open(hist, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(payload_a)
+            st = os.stat(hist)
+            self.assertEqual(bptc.load_bc6h(hist)[2][0], 1)
+
+            with open(staged, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(payload_b)
+            os.utime(staged, ns=(st.st_atime_ns, st.st_mtime_ns))
+            os.replace(staged, hist)
+            os.utime(hist, ns=(st.st_atime_ns, st.st_mtime_ns))
+            self.assertEqual(bptc.load_bc6h(hist)[2][0], 2)
+
+    def test_strict_int_rejects_bool_float_and_duplicate_or_malformed_dict_keys(self) -> None:
+        for bad_key in (True, 1.5, " 0 ", "+0", "\u0660", "bad"):
+            with self.subTest(bad_key=bad_key):
+                with self.assertRaises(ValueError):
+                    list(bptc._iter_entries({bad_key: 0}))
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            list(bptc._iter_entries({"01": 1, "1": 2}))
+        with self.assertRaises(ValueError):
+            bptc.load_bc6h({"bc6h": {"endpointClass": {"0": True}}})
+        with self.assertRaises(ValueError):
+            bptc.load_bc6h({"bc6h": {"indexHistory": {"0": [1.5] + [0] * 15}}})
+        with self.assertRaises(ValueError):
+            bptc.load_bc7({"bc7": {"historyEndpointBits": {"0": [True] + [0] * 23}}})
+        with self.assertRaises(ValueError):
+            bptc.load_bc7({"bc7": {"historyEndpointLastResort": [[0, True]]}})
+        with self.assertRaises(ValueError):
+            bptc.load_bc_history(1, {"bc1": {"confirmed": {"0": [True, 0, 0, 0, 0, 0]}}})
+
+    def test_bc6h_class_and_bc7_bit_depth_bounds(self) -> None:
+        for key in ("endpointClass", "indexClass"):
+            for bad_cls in (-1, 4):
+                with self.subTest(key=key, bad_cls=bad_cls):
+                    with self.assertRaisesRegex(ValueError, "outside 0..3"):
+                        bptc.load_bc6h({"bc6h": {key: {"0": bad_cls}}})
+
+        for key, bad_vals in (
+            ("historyEndpointBits", (-1,)),
+            ("historyEndpointConfirmedBits", (-1, 9)),
+            ("historyIndexBits", (-1, 5)),
+            ("historyIndexConfirmedBits", (-1, 5)),
+        ):
+            width = 24 if "Endpoint" in key else 32
+            for bad in bad_vals:
+                with self.subTest(key=key, bad=bad):
+                    with self.assertRaisesRegex(ValueError, "out of bounds"):
+                        bptc.load_bc7({"bc7": {key: {"0": [bad] + [0] * (width - 1)}}})
 
 
 if __name__ == "__main__":
