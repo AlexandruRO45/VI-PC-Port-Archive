@@ -1136,6 +1136,20 @@
       "test_tier": 2,
       "testing_hint": "Run with XCL_ADAPTER set to each vendor's adapter and confirm the adapter, tier, and DXGI budget output is reported, and that WARP or no-GPU hosts skip cleanly. Check the tiling and memory snapshots are plausible."
     },
+    "2856:a9e51cc4a56de0a61d1e9def7f2b4373e5b8991f": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test function logic_op_dropped_without_output_merger_logic_op is truncated mid-body in the diff and has no assertions.",
+        "logic_op_supported() returns false until probe_logic_op runs at device init, so earlier PSO creation clears logic ops.",
+        "Existing test case 3 was changed from UINT to SINT to fit the new rule, which alters prior coverage."
+      ],
+      "test_tier": 3,
+      "testing_hint": "On a UINT-only pipeline with IndependentBlendEnable FALSE, confirm the logic op survives when OutputMergerLogicOp is reported and is cleared with one warning when it is not. Also confirm mixed or non-UINT sets have it cl"
+    },
     "2873:cd1f42261ab6676a140be82e8a2d9c3b8387ff79": {
       "gpu_targets": [
         "nvidia",

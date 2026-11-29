@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T03:58:02Z",
+  "generated_at": "2026-11-29T04:01:56Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 396,
-    "needing_tests": 148,
+    "gate_passing_candidates": 397,
+    "needing_tests": 149,
     "ready_to_merge": 41,
-    "llm_cached": 148,
-    "llm_calls_this_run": 0
+    "llm_cached": 149,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1195,7 +1195,7 @@
       "author": "Decodere",
       "base": "main",
       "head_sha": "bd58663616a18dd2dca7fb1850f0ab41d528a180",
-      "updated_at": "2026-11-29T03:56:42Z",
+      "updated_at": "2026-11-29T03:56:54Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2957,6 +2957,37 @@
         "Summary text is truncated mid-sentence (\"this \") and omits the XCL_STALL_TRACE overlap explanation",
         "PresentRecord timer spans several early-return paths; confirm each drops the timer without skewing the recorded duration",
         "PresentSwap may double-report with the XCL_STALL_TRACE present timing; verify the two reports are not summed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2856,
+      "title": "D3D12.X: keep logic ops on pipelines whose render targets are all UINT",
+      "url": "https://github.com/xcl-dev/xcl/pull/2856",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "a9e51cc4a56de0a61d1e9def7f2b4373e5b8991f",
+      "updated_at": "2026-11-29T03:57:00Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "On a UINT-only pipeline with IndependentBlendEnable FALSE, confirm the logic op survives when OutputMergerLogicOp is reported and is cleared with one warning when it is not. Also confirm mixed or non-UINT sets have it cl",
+      "red_flags": [
+        "Test function logic_op_dropped_without_output_merger_logic_op is truncated mid-body in the diff and has no assertions.",
+        "logic_op_supported() returns false until probe_logic_op runs at device init, so earlier PSO creation clears logic ops.",
+        "Existing test case 3 was changed from UINT to SINT to fit the new rule, which alters prior coverage."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
