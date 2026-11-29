@@ -5001,6 +5001,8 @@ fn late_line(frames: f64) {
     #[cfg(feature = "diagnostics")]
     retire_waits_line(frames);
     #[cfg(feature = "diagnostics")]
+    buffers_made::line();
+    #[cfg(feature = "diagnostics")]
     crate::residency::line();
     crate::port_journal::line(frames);
     crate::port::log(frames);
@@ -5020,6 +5022,8 @@ fn late_line(frames: f64) {
 
 pub(crate) mod aside;
 pub(crate) mod awake;
+#[cfg(feature = "diagnostics")]
+pub(crate) mod buffers_made;
 mod card_steps;
 pub(crate) mod indirects;
 // Leonida: the dot letters of the panel and the F1 settings menu.
@@ -11219,8 +11223,16 @@ impl Host {
 
     #[cfg_attr(feature = "diagnostics", track_caller)]
     pub(crate) fn upload_buffer(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+        #[cfg(feature = "diagnostics")]
+        let began = std::time::Instant::now();
         MADE[0].fetch_add(1, Ordering::Relaxed);
         MADE[1].fetch_add(size, Ordering::Relaxed);
+        // A small one is placed in a block (`LEONIDA_SMALL_BUFFER_POOL`).
+        if let Some(placed) = crate::pool::small::buffer(&self.device, crate::pool::small::UPLOAD, size) {
+            #[cfg(feature = "diagnostics")]
+            buffers_made::made(buffers_made::UPLOAD, size, true, began, std::panic::Location::caller());
+            return Some(placed);
+        }
         let heap = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_UPLOAD,
             ..Default::default()
@@ -11267,6 +11279,8 @@ impl Host {
         {
             crate::book::made(b, || "an upload buffer".into());
         }
+        #[cfg(feature = "diagnostics")]
+        buffers_made::made(buffers_made::UPLOAD, size, false, began, std::panic::Location::caller());
         match made {
             Ok(()) => Some((buffer?, data.cast())),
             Err(e) => {
@@ -12362,8 +12376,16 @@ impl Host {
     /// the common state (buffers move out of it implicitly).
     #[cfg_attr(feature = "diagnostics", track_caller)]
     pub(crate) fn shared_buffer(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+        #[cfg(feature = "diagnostics")]
+        let began = std::time::Instant::now();
         MADE[2].fetch_add(1, Ordering::Relaxed);
         MADE[3].fetch_add(size, Ordering::Relaxed);
+        // A small one is placed in a block (`LEONIDA_SMALL_BUFFER_POOL`).
+        if let Some(placed) = crate::pool::small::buffer(&self.device, crate::pool::small::SHARED, size) {
+            #[cfg(feature = "diagnostics")]
+            buffers_made::made(buffers_made::SHARED, size, true, began, std::panic::Location::caller());
+            return Some(placed);
+        }
         let heap = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_CUSTOM,
             CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,
@@ -12414,6 +12436,8 @@ impl Host {
         {
             crate::book::made(b, || "a shared buffer".into());
         }
+        #[cfg(feature = "diagnostics")]
+        buffers_made::made(buffers_made::SHARED, size, false, began, std::panic::Location::caller());
         match made {
             Ok(()) => Some((buffer?, data.cast())),
             Err(e) => {

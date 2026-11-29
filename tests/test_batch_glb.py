@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOLS = os.path.join(ROOT, "tools")
@@ -150,6 +151,37 @@ class TestBatchGlb(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("converted 1/1 models", result.stdout)
+
+    def test_bounds_pending_models_and_preserves_report_order(self) -> None:
+        futures = batch_glb.concurrent.futures
+        outstanding = 0
+        peak = 0
+
+        class CountedFuture(futures.Future):
+            def result(self, timeout=None):
+                nonlocal outstanding
+                outstanding -= 1
+                return super().result(timeout)
+
+        class Pool(futures.Executor):
+            def submit(self, fn, task):
+                nonlocal outstanding, peak
+                outstanding += 1
+                peak = max(peak, outstanding)
+                future = CountedFuture()
+                future.set_result((False, task[0], "error", [("texture", "reason")]))
+                return future
+
+        with tempfile.TemporaryDirectory() as root:
+            for i in range(25):
+                (Path(root) / f"{i:02}.obj").touch()
+            order = [os.path.join(root, name) for name in os.listdir(root)]
+            with mock.patch.object(futures, "ThreadPoolExecutor", return_value=Pool()):
+                stats = batch_glb.batch_convert(root, root, jobs=2)
+        self.assertLessEqual(peak, 4)
+        self.assertEqual(stats["failed"], len(order))
+        self.assertEqual([path for path, _ in stats["failures"]], order)
+        self.assertEqual([path for path, _, _ in stats["dropped_textures"]], order)
 
     def test_batch_convert_synthetic(self) -> None:
         with tempfile.TemporaryDirectory() as in_dir, tempfile.TemporaryDirectory() as out_dir:
@@ -362,6 +394,35 @@ class TestBatchGlb(unittest.TestCase):
             self.assertTrue(all("synthetic decode failure" in d[2] for d in drops))
             with open(os.path.join(out_dir, "car_body.glb"), "rb") as f:
                 self.assertNotIn(b"image/png", f.read())     # no texture, and it says so
+
+    def test_distinct_texture_decodes_can_overlap(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest import mock
+
+        cache = batch_glb.TextureCache()
+        rendezvous = threading.Barrier(2, timeout=5)
+
+        def load(path, max_size):
+            rendezvous.wait()
+            return path.encode(), ""
+
+        with mock.patch.object(batch_glb, "_load_png_bytes", side_effect=load):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                self.assertEqual(list(pool.map(cache.get_or_load, ["a.dds", "b.dds"])),
+                                 [(b"a.dds", ""), (b"b.dds", "")])
+
+    def test_cached_decode_uses_the_requested_size_and_retries_exceptions(self) -> None:
+        from unittest import mock
+
+        cache = batch_glb.TextureCache()
+        with mock.patch.object(batch_glb, "_load_png_bytes",
+                               side_effect=[RuntimeError("interrupted"), (b"full", ""), (b"small", "")]) as load:
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                cache.get_or_load("a.dds")
+            self.assertEqual(cache.get_or_load("a.dds"), (b"full", ""))
+            self.assertEqual(cache.get_or_load("a.dds", 64), (b"small", ""))
+            self.assertEqual(cache.get_or_load("a.dds"), (b"full", ""))
+            self.assertEqual(load.call_count, 3)
 
     def test_broken_dds_shared_by_two_models_is_decoded_once_across_workers(self) -> None:
         with tempfile.TemporaryDirectory() as in_dir, \
