@@ -14,6 +14,7 @@
 mod abi;
 mod capture;
 mod commands;
+mod dump;
 mod geometry;
 mod memory;
 // (VIctory-RTX also writes these packets from a frame recording, under

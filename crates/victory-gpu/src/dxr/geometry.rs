@@ -28,6 +28,8 @@ pub(super) enum Native {
 
 impl Work {
     pub(super) fn prepare(op: Op, list: &HostList) -> Self {
+        // opt-in `VICTORY_NATIVE_RT_DUMP_INDICES`: compressed index streams to files
+        super::dump::observe(&op);
         Self::bind(op, |va, len| {
             // (VIctory-RTX admits new shadows against the DXR VRAM budget here,
             // `shadow::dxr_input`; this tree finds or makes the copy as for any
