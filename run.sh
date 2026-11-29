@@ -47,7 +47,9 @@ if [ "$mode" = play ]; then
   export VICTORY_VIEW_SHAPES=1
   export VICTORY_READ_POOL=1
   export VICTORY_PLACED_OBJECTS=1
-  export VICTORY_PORT_HEAP=1
+  # mimalloc's arenas sit far up the address space: the title's
+  # tagged pointers into them crash it at world entry. Off.
+  export VICTORY_PORT_HEAP="${VICTORY_PORT_HEAP:-0}"
   export MANGOHUD="${MANGOHUD:-1}"
   export MANGOHUD_CONFIG="${MANGOHUD_CONFIG:-fps,ram,vram}"
 fi
