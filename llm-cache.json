@@ -1267,6 +1267,20 @@
       "test_tier": 3,
       "testing_hint": "Verify CFG-folded shaders validate with DoubleExtensions consistent with surviving f64 ops, including the fuzz_validate seeds 33/641/1448, and that compute movrel shaders mask m0 and include max VGPR branches."
     },
+    "3276:b161ba8b1968519a0a218d977397cbe61cc599d4": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Relies on WARP placement reserving lazy levels; if placement falls back, the test asserts may pass or fail for the wrong reason.",
+        "Test adopts a raw device into global real:: state and depends on process-global VRAM state, so isolation depends on the child-process spawn.",
+        "map_levels(r, None) return value is ignored; a mapping failure would be silent beyond existing logs."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the new WARP child-process test and confirm a fmt 116 lazy texture rejected by title_textures gets mapped tiles while fmt 28 stays at 0. Also check the rate-limited warning still logs once."
+    },
     "3280:035b2b290ed1853cae4ae74f14b46babd027bc32": {
       "gpu_targets": [
         "nvidia",
