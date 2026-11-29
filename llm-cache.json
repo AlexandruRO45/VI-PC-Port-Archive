@@ -292,20 +292,6 @@
       "test_tier": 3,
       "testing_hint": "Verify v_add_f16(0x3C01, 0x1000) gives 0x3C02, fma(0x3C01, 0x0FFE, 0x3C01) gives 0x3C01, and v_ldexp_f16 into denormals gives 0x208. Run gpu_f16_arithmetic_rounds_to_nearest_even, then check f16-heavy shaders for regress"
     },
-    "1852:2a6feac29252a49af8553ed459f71b00883cde6d": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated, so the full compute_deps worklist logic and the module/opt.rs change cannot be fully reviewed",
-        "Leftover no-op `let _ = cx.block_of;` in the iterative dependency walker suggests unfinished cleanup",
-        "compute_deps_with_peak adds a tuple-returning variant alongside compute_deps, possibly only for test instrumentation"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the xcl DXIL unit tests, including the 2 MiB bounded-stack Ssa::read, deep_branch_chain_compiles_on_bounded_stack, and compute_deps tests. Confirm outputs match the prior recursive implementation."
-    },
     "1872:a477b388b4fe6733267ec8cc2758f13cb5d5d98f": {
       "gpu_targets": [
         "nvidia",
@@ -450,20 +436,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the partition.rs unit tests, especially the new lane_mask_taint test. Confirm VOP2/VOP3 v_cndmask and carry-op SRC2 decoding (EXEC, M0, null, constants) and WREXEC classification behave as described."
-    },
-    "2128:9e08a5a82b408f3272f7e340f56795946ba249ac": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "PR summary is truncated mid-item (third fix reads 'Bo'), so the readfirstlane/readlane change is not fully described",
-        "GPU-vs-HLSL equivalence test is skipped without a 32-lane-wave GPU and DXC, so hardware agreement is unverified",
-        "Unrelated-looking change from ssa.write(Var::Scc) to write_scc in the mask-count path; intent is not explained"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the recompiler unit tests for mbcnt_hi with a low-half mask, wave32 _B64 mask counts with a mixed SGPR pair, and readlane/readfirstlane on a mask SGPR. Confirm the stale-SCC partial-block case is still refused."
     },
     "2134:5ea738c9377b677733621fa33e85f11f386b962c": {
       "gpu_targets": [

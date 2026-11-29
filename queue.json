@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T00:59:47Z",
+  "generated_at": "2026-11-29T01:03:30Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 381,
-    "needing_tests": 134,
-    "ready_to_merge": 37,
-    "llm_cached": 134,
+    "needing_tests": 132,
+    "ready_to_merge": 38,
+    "llm_cached": 132,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -199,38 +199,6 @@
         "Test is GPU-gated: without a GPU it only checks compilation, so output parity is not exercised in CI.",
         "Depends on the DxilIr sync fix landed in #2203; confirm it is present on main before relying on this test.",
         "Hardcoded instruction encodings (e.g. V, V + 1, lane 37) and expected spot values are unexplained and hard to audit."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1852,
-      "title": "Direct DXIL: make Ssa::read iterative to avoid stack overflow (#1805)",
-      "url": "https://github.com/xcl-dev/xcl/pull/1852",
-      "author": "fixgep",
-      "base": "main",
-      "head_sha": "2a6feac29252a49af8553ed459f71b00883cde6d",
-      "updated_at": "2026-11-29T00:55:36Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the xcl DXIL unit tests, including the 2 MiB bounded-stack Ssa::read, deep_branch_chain_compiles_on_bounded_stack, and compute_deps tests. Confirm outputs match the prior recursive implementation.",
-      "red_flags": [
-        "Diff is truncated, so the full compute_deps worklist logic and the module/opt.rs change cannot be fully reviewed",
-        "Leftover no-op `let _ = cx.block_of;` in the iterative dependency walker suggests unfinished cleanup",
-        "compute_deps_with_peak adds a tuple-returning variant alongside compute_deps, possibly only for test instrumentation"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -719,6 +687,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2501,
+      "title": "dxil: prefer live lanes in PS v_readfirstlane and lane-mask SCC tests",
+      "url": "https://github.com/xcl-dev/xcl/pull/2501",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "de915b5adb519c9aa342107fb05fbe56540541ff",
+      "updated_at": "2026-11-29T01:02:21Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify the new wave32 and wave64 PS unit tests pass, and that the triangle-edge GPU test shows helper lanes excluded from v_readfirstlane and s_wqm lane-mask SCC checks while destination bits are preserved.",
+      "red_flags": [
+        "Diff of the GPU triangle-edge test is truncated mid-statement, so its full assertions cannot be reviewed.",
+        "Disassembly checks rely on string matching of LLVM IR text (select/firstbitlow pairing), which is brittle across DXC versions.",
+        "The GPU test is silently skipped when no GPU, DXC, or wave32/wave64 support is present, so rendering coverage may not run."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2451,
       "title": "dxil: emit InnerCoverage, ShadingRate, MeshDerivatives, and 64UAVs flags in graphics shaders",
       "url": "https://github.com/xcl-dev/xcl/pull/2451",
@@ -848,6 +849,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2167,
+      "title": "Tests: expand low_va integration tests for PE header and directory invariants",
+      "url": "https://github.com/xcl-dev/xcl/pull/2167",
+      "author": "heditrigui",
+      "base": "main",
+      "head_sha": "fa26aa785d51878afc6b95087fefd5253c0d58af",
+      "updated_at": "2026-11-29T01:02:21Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the low_va integration tests and confirm xcl.exe reports x64 machine type, LARGE_ADDRESS_AWARE, CUI subsystem, and non-empty TLS and exception directories. Confirm the xcl::pe API used compiles.",
+      "red_flags": [
+        "Second test depends on an xcl::pe API (Pe::parse, Layout, dir, DIR_TLS, DIR_EXCEPTION) that is not shown in the diff; verify it exists",
+        "Raw-offset parsing duplicates the logic of the Pe-based test; the two tests could diverge",
+        "Requires a fresh xcl build; the TLS and exception directory assertions fail if the linker config changes"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2148,
       "title": "Recompiler: fix trivial phi collapse, 0-pred phis, and chains in recomp::ssa",
       "url": "https://github.com/xcl-dev/xcl/pull/2148",
@@ -908,39 +939,6 @@
         "Diff is truncated; the special-mask test block and any remaining test assertions could not be reviewed",
         "Four separate soundness changes in one PR increase regression risk and make bisecting failures harder",
         "Direct indexing of state.sgpr[124] and fixed slots [106,107,126,127] assumes the array is at least 128 entries"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2128,
-      "title": "Recompiler: fix per-lane cross-lane mask lowering bugs",
-      "url": "https://github.com/xcl-dev/xcl/pull/2128",
-      "author": "Decodere",
-      "base": "main",
-      "head_sha": "9e08a5a82b408f3272f7e340f56795946ba249ac",
-      "updated_at": "2026-11-29T00:47:28Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the recompiler unit tests for mbcnt_hi with a low-half mask, wave32 _B64 mask counts with a mixed SGPR pair, and readlane/readfirstlane on a mask SGPR. Confirm the stale-SCC partial-block case is still refused.",
-      "red_flags": [
-        "PR summary is truncated mid-item (third fix reads 'Bo'), so the readfirstlane/readlane change is not fully described",
-        "GPU-vs-HLSL equivalence test is skipped without a 32-lane-wave GPU and DXC, so hardware agreement is unverified",
-        "Unrelated-looking change from ssa.write(Var::Scc) to write_scc in the mask-count path; intent is not explained"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3313,37 +3311,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2501,
-      "title": "dxil: prefer live lanes in PS v_readfirstlane and lane-mask SCC tests",
-      "url": "https://github.com/xcl-dev/xcl/pull/2501",
-      "author": "Decodere",
-      "base": "main",
-      "head_sha": "de915b5adb519c9aa342107fb05fbe56540541ff",
-      "updated_at": "2026-11-29T00:47:51Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify the new wave32 and wave64 PS unit tests pass, and that the triangle-edge GPU test shows helper lanes excluded from v_readfirstlane and s_wqm lane-mask SCC checks while destination bits are preserved.",
-      "red_flags": [
-        "Diff of the GPU triangle-edge test is truncated mid-statement, so its full assertions cannot be reviewed.",
-        "Disassembly checks rely on string matching of LLVM IR text (select/firstbitlow pairing), which is brittle across DXC versions.",
-        "The GPU test is silently skipped when no GPU, DXC, or wave32/wave64 support is present, so rendering coverage may not run."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2471,
       "title": "Scripts: keep launcher streams in smoke artifacts",
       "url": "https://github.com/xcl-dev/xcl/pull/2471",
@@ -3492,34 +3459,6 @@
       "red_flags": [
         "core_tests bfe_lowers_to_dxil_intrinsics returns early without DXC, so the opcode disassembly checks are skipped on machines lacking it",
         "Lowering changes shader codegen for all V_BFE paths; the n=1 synthetic shader grows by 20 bytes, so the size tradeoff should be checked"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2167,
-      "title": "Tests: expand low_va integration tests for PE header and directory invariants",
-      "url": "https://github.com/xcl-dev/xcl/pull/2167",
-      "author": "heditrigui",
-      "base": "main",
-      "head_sha": "fa26aa785d51878afc6b95087fefd5253c0d58af",
-      "updated_at": "2026-11-29T00:47:48Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the low_va integration tests and confirm xcl.exe reports x64 machine type, LARGE_ADDRESS_AWARE, CUI subsystem, and non-empty TLS and exception directories. Confirm the xcl::pe API used compiles.",
-      "red_flags": [
-        "Second test depends on an xcl::pe API (Pe::parse, Layout, dir, DIR_TLS, DIR_EXCEPTION) that is not shown in the diff; verify it exists",
-        "Raw-offset parsing duplicates the logic of the Pe-based test; the two tests could diverge",
-        "Requires a fresh xcl build; the TLS and exception directory assertions fail if the linker config changes"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4248,6 +4187,16 @@
       "head_sha": "00b5eef722359d70fd2549a12a5f87edb9b154f5",
       "checked_by": [
         "thehollowedone",
+        "throny"
+      ]
+    },
+    {
+      "number": 2128,
+      "title": "Recompiler: fix per-lane cross-lane mask lowering bugs",
+      "url": "https://github.com/xcl-dev/xcl/pull/2128",
+      "head_sha": "9e08a5a82b408f3272f7e340f56795946ba249ac",
+      "checked_by": [
+        "Kalmarv",
         "throny"
       ]
     },
