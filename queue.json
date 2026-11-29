@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T18:29:40Z",
+  "generated_at": "2026-11-29T18:31:05Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 379,
-    "needing_tests": 176,
+    "gate_passing_candidates": 378,
+    "needing_tests": 175,
     "ready_to_merge": 10,
     "llm_cached": 175,
     "llm_calls_this_run": 0
@@ -375,7 +375,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "16f2f5c106e11760eca77a0ada31ba7eee04804b",
-      "updated_at": "2026-11-29T18:28:14Z",
+      "updated_at": "2026-11-29T18:28:25Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1765,37 +1765,6 @@
         "Formats >77 now fall back to R32_FLOAT, which changes behavior from the previous modulo-128 wrap and may affect existing content.",
         "A8_UNORM stride change from 4 to 1 alters element offsets for any existing A8 buffer views.",
         "GPU test depends on DXC and wave32 hardware and skips otherwise, so runtime coverage may be absent; the diff's final assertions are truncate"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3414,
-      "title": "D3D12.X: sanitize PC resource flag invariants in pc_resource_desc",
-      "url": "https://github.com/xcl-dev/xcl/pull/3414",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "62de21cf4ce8aeed345de3875e172ea4464e885b",
-      "updated_at": "2026-11-29T15:31:16Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the pc_resource_desc unit tests and confirm the updated console_types_and_descs_become_pc_ones expectation (flags 0x14). Check that WARP CreateCommittedResource rejects raw invalid descs and accepts all sanitized one",
-      "red_flags": [
-        "Commit description is truncated mid-sentence at the console_types_and_descs_become_pc_ones reference",
-        "Test diff is cut off without closing braces, and the WARP block silently returns when no adapter or device is available, so it may pass with",
-        "Stripping ALLOW_CROSS_ADAPTER on all textures and changing an existing test expectation from 0x34 to 0x14 is a behavioral change to validate"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
