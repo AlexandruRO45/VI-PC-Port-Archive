@@ -130,6 +130,10 @@ pub(crate) const LANE_PHI_IN_CONSOLE_FLOW: &str =
 enum Stop {
     /// A phi whose incoming value has no DXIL form was read: redo with it missing.
     Retry(Value, Why),
+    /// Pair meetings: joins take these lane masks' numbers along an edge:
+    /// redo with the halves exchanging each where it is written
+    /// ([`Lower::exchange_joined`]).
+    Exchange(Vec<Value>),
     Fail(ShaderError),
 }
 
@@ -147,9 +151,12 @@ pub(crate) fn lower(parts: &Parts) -> Result<Lowered, ShaderError> {
 
 fn lower_program(parts: &Parts, numeric_selects: bool) -> Result<Lowered, ShaderError> {
     let mut bad = HashMap::new();
+    let mut joined = HashSet::new();
     loop {
-        match Lower::new(parts, &bad, numeric_selects).run() {
+        match Lower::new(parts, &bad, &joined, numeric_selects).run() {
             Ok(l) => return Ok(l),
+            // (never empty, and none of them asked for before)
+            Err(Stop::Exchange(masks)) => joined.extend(masks),
             Err(Stop::Retry(v, why)) => {
                 if bad.insert(v, why).is_some() {
                     return Err(ShaderError::Unsupported {
@@ -236,6 +243,9 @@ struct Lower<'a> {
     s: Shader,
     x: &'a Parts<'a>,
     bad: &'a HashMap<Value, Why>,
+    /// With [`Self::pairs`]: lane masks (their low dwords) whose numbers
+    /// joins take along an edge ([`Self::exchange_joined`]).
+    joined: &'a HashSet<Value>,
     lane_fail: HashMap<Value, Why>,
     vals: HashMap<Value, Val>,
     floats: HashMap<Value, V>,
@@ -708,7 +718,12 @@ fn code_table_start(p: &crate::ir::Program, addresses: &[&crate::resource::Addre
 }
 
 impl<'a> Lower<'a> {
-    fn new(x: &'a Parts<'a>, bad: &'a HashMap<Value, Why>, numeric_selects: bool) -> Self {
+    fn new(
+        x: &'a Parts<'a>,
+        bad: &'a HashMap<Value, Why>,
+        joined: &'a HashSet<Value>,
+        numeric_selects: bool,
+    ) -> Self {
         let p = x.p;
         let mut phi_at = HashMap::new();
         for (b, block) in p.blocks.iter().enumerate() {
@@ -945,6 +960,7 @@ impl<'a> Lower<'a> {
             s,
             x,
             bad,
+            joined,
             lane_fail: HashMap::new(),
             vals: HashMap::new(),
             floats: HashMap::new(),
@@ -1784,6 +1800,10 @@ impl<'a> Lower<'a> {
                 };
                 self.vals.insert(phi.value, val);
             }
+            if !self.joined.is_empty() {
+                let joins = p.blocks[b].phis.iter().map(|phi| phi.value);
+                self.exchange_joined(joins);
+            }
             let mut i = 0;
             self.mode16 = self.round16[b];
             while i < p.blocks[b].insts.len() {
@@ -1798,6 +1818,10 @@ impl<'a> Lower<'a> {
                         .op(at, "discard", Attr::NoUnwind, self.s.t.void, 82, &[kill]);
                 }
                 self.inst(b, i)?;
+                if !self.joined.is_empty() {
+                    let written = p.blocks[b].insts[i].writes.iter().map(|w| w.1);
+                    self.exchange_joined(written);
+                }
                 self.mode16 = round16_after(&p.blocks[b].insts[i], self.mode16);
                 if let Some(end) = self.sections.get(&b).and_then(|s| s.get(&i)).map(|s| s.end) {
                     for j in i + 1..end {
@@ -11690,6 +11714,7 @@ impl<'a> Lower<'a> {
     fn fill_phis(&mut self) -> Result<(), Stop> {
         let p = self.x.p;
         let live = self.live_edges();
+        let mut exchange = Vec::new();
         for (v, b, i) in std::mem::take(&mut self.data_phis) {
             let phi = &p.blocks[b].phis[i];
             let bit = phi.reg == Reg::Scc;
@@ -11731,7 +11756,15 @@ impl<'a> Lower<'a> {
                         && (self.x.st.masks.contains_key(&arg) || self.x.st.highs.contains_key(&arg))
                         && self.uniform_join(b) =>
                     {
-                        self.mask_dword(arg).map_err(|w| Stop::Retry(phi.value, w))?
+                        match self.join_exchange(arg) {
+                            Some(lo) => {
+                                exchange.push(lo);
+                                self.s.m.i32(0)
+                            }
+                            None => self
+                                .mask_dword(arg)
+                                .map_err(|w| Stop::Retry(phi.value, w))?,
+                        }
                     }
                     (Some(Val::Missing(why)), _) if read => {
                         return Err(Stop::Retry(phi.value, why));
@@ -11745,6 +11778,9 @@ impl<'a> Lower<'a> {
                 incoming.push((x, qb));
             }
             self.s.m.set_phi(v, incoming);
+        }
+        if !exchange.is_empty() {
+            return Err(Stop::Exchange(exchange));
         }
         for (phi, incoming) in std::mem::take(&mut self.counters).into_values() {
             self.s.m.set_phi(phi, incoming);

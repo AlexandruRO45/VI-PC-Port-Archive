@@ -139,6 +139,116 @@ fn several_console_waves_translate_with_pair_meetings() {
     assert_eq!(emit(&native, rdna, false), emit(&native, rdna, true));
 }
 
+/// A group of four console waves in which s[12:13] holds a number in the
+/// odd console waves (0x1234, 0x77) and a lane mask in the even ones (the
+/// lanes below 8 in the first, below 40 in the third: a compare the odd
+/// waves branch around), joined where the ways meet and read as a number
+/// there, as the title's tiled shadow programs keep masks in registers
+/// across wave-wide branches. Every thread stores the low dword at its
+/// own dword and the high one 256 dwords on.
+fn joining() -> crate::NativeProgram {
+    let words = [
+        0xBE82_0300u32, // s_mov_b32 s2, s0
+        0xBE83_0380,    // s_mov_b32 s3, 0
+        0xF408_0101,
+        0xFA00_0000, // s_load_dwordx4 s[4:7], s[2:3], null
+        0xBF8C_C07F, // s_waitcnt lgkmcnt(0)
+        0x3406_0082, // v_lshlrev_b32 v3, 2, v0
+        0x3602_00BF, // v_and_b32 v1, 63, v0
+        0x7E10_0500, // v_readfirstlane_b32 s8, v0
+        0xBE8B_107E, // s_bcnt1_i32_b64 s11, exec
+        0xBE8C_03FF,
+        0x0000_1234, // s_mov_b32 s12, 0x1234
+        0xBE8D_03FF,
+        0x0000_0077, // s_mov_b32 s13, 0x77
+        0x870A_C008, // s_and_b32 s10, s8, 64
+        0xBF85_0004, // s_cbranch_scc1 join
+        0x9009_8208, // s_lshr_b32 s9, s8, 2
+        0x8009_8809, // s_add_u32 s9, s9, 8
+        0xD4C4_000C,
+        0x0002_0209, // v_cmp_gt_u32 s[12:13], s9, v1
+        // join:
+        0x7E08_020C, // v_mov_b32 v4, s12
+        0x7E0A_020D, // v_mov_b32 v5, s13
+        0xE070_1000,
+        0x8001_0403, // buffer_store_dword v4, v3, s[4:7], 0 offen
+        0xE070_1400,
+        0x8001_0503, // buffer_store_dword v5, v3, s[4:7], 0 offen offset:1024
+        0xBF81_0000, // s_endpgm
+    ];
+    crate::NativeProgram {
+        stage: crate::HwStage::Cs,
+        wave64: true,
+        vgprs: 8,
+        layout: vec![RootParam {
+            root: RootType::Table,
+            table_offset_dwords: 0,
+            sgprs: 1,
+            base_register: 0,
+            user_data: 0,
+            slot: 0,
+        }],
+        used: vec![],
+        io: StageIo::Cs(ComputeIo {
+            rsrc2: 1 << 1,
+            threads: [256, 1, 1],
+        }),
+        code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+    }
+}
+
+/// A lane mask joined with a number along a wave-wide branch translates in
+/// a group of several console waves: the halves exchange the mask where it
+/// is written, not where the join is filled in (after the last block, where
+/// the exchange stood behind its own use and the program was refused).
+#[test]
+fn a_mask_joined_with_a_number_translates_with_pair_meetings() {
+    emit(&joining(), NVIDIA, true).expect("a lane mask joined with a number");
+}
+
+/// The join on a 32-lane host: every thread of an even console wave reads
+/// its wave's mask, both dwords (the third wave's mask has lanes of both
+/// halves), and every thread of an odd one the number.
+#[test]
+fn a_mask_joined_with_a_number_is_the_console_waves_mask() {
+    let Some(host) = hardware() else { return };
+    let _one = super::valu_tests::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let cs = emit(&joining(), host.target(), true).unwrap();
+    let (root, pso) = host.compute_pipeline(&cs).unwrap();
+    let views = [View::RawUav(2 * 256)];
+    let data = vec![0; (cs.user_data_dwords() as usize).max(1)];
+    let out = host
+        .dispatch(
+            &root,
+            &pso,
+            &Dispatch {
+                roots: vec![(0, Root::Constants(data))],
+                views: &views,
+                samplers: &[],
+                groups: [1, 1, 1],
+            },
+        )
+        .unwrap()
+        .remove(0);
+    let want = |t: usize| match t / 64 {
+        0 => [0xFF, 0],
+        2 => [u32::MAX, 0xFF],
+        _ => [0x1234, 0x77],
+    };
+    let bad: Vec<String> = (0..256usize)
+        .filter(|&t| [out[t], out[256 + t]] != want(t))
+        .map(|t| format!("{t}: {:x?} (want {:x?})", [out[t], out[256 + t]], want(t)))
+        .collect();
+    assert!(
+        bad.is_empty(),
+        "{} threads wrong: {}",
+        bad.len(),
+        bad.join(", ")
+    );
+}
+
 fn hardware() -> Option<Host> {
     match Host::new(false) {
         Ok(h) if h.target() == NVIDIA => Some(h),

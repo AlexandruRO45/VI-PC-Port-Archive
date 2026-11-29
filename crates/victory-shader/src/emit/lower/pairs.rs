@@ -317,4 +317,34 @@ impl Lower<'_> {
             let _ = self.scc_bit(v);
         }
     }
+
+    /// Pair meetings: the lane mask `arg`, whose number a join of data
+    /// takes along an edge (`fill_phis`), when the halves have not exchanged
+    /// it and the program has not been lowered with it in
+    /// [`Lower::joined`] yet: its low dword's value, to lower the program
+    /// again with. The phis are filled when no block is being lowered any
+    /// more, and a meeting is made only in the block being lowered: an
+    /// exchange made then would stand at the program's end, after the join
+    /// that reads it.
+    pub(super) fn join_exchange(&self, arg: Value) -> Option<Value> {
+        self.pairs?;
+        let lo = self.x.st.highs.get(&arg).copied().unwrap_or(arg);
+        (!self.ballots.contains_key(&lo) && !self.joined.contains(&lo)).then_some(lo)
+    }
+
+    /// Pair meetings: the halves exchange the ballots of those of `values`
+    /// (just written: by the instruction lowered last, or the phis of the
+    /// block entered) that are in [`Lower::joined`], here in the block that
+    /// writes them. The exchanged words are then made on every way to the
+    /// mask's uses (kept for the whole program, as when an instruction of
+    /// this block reads the mask as a number), and the join finds them.
+    /// Both halves run this block, so they meet in step. What fails here
+    /// fails again at the join, and is told there.
+    pub(super) fn exchange_joined(&mut self, values: impl Iterator<Item = Value>) {
+        for v in values {
+            if self.joined.contains(&v) {
+                let _ = self.mask_dword(v);
+            }
+        }
+    }
 }
