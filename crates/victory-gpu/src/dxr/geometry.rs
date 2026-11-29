@@ -2,24 +2,29 @@ use super::capture::{Build, Checked, Geometry, Inputs, Op};
 use crate::host::HostList;
 use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
 
-/// Bind and refresh exactly the same host copy, at record time. A later lookup
-/// by guest VA could resolve to a different buffer after the title reuses memory.
-/// A typeless index stream read as plain R16/R32 indices: the clamp pass
-/// reads `tris * 3` indices at `src + shift` and writes R32 triangles to a
-/// buffer of its own, any triangle with an index `>= vertices` as (0, 0, 0)
-/// (degenerate, never hit), so no build reads a vertex out of range.
+/// A typeless index stream that a GPU pass turns into R32 triangles in the
+/// sidecar's own buffer before the build (`Native::Blas`), every triangle
+/// checked: one that fails becomes (0, 0, 0), degenerate and never hit, so no
+/// build reads a vertex out of range.
+/// - `decode` (`VICTORY_NATIVE_RT_DECODE`): the console's compressed meshlet
+///   stream (format in `decode.hlsl` and tools/rtx4090/DXR-PORT.md),
+///   `len` bytes of it bound at `src + shift`.
+/// - else (`VICTORY_NATIVE_RT_TYPELESS_AS_UINT=1`, refuted experiment): plain
+///   R16/R32 indices (`clamp.hlsl`), `wide` for R32.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Clamp {
+pub(super) struct Expand {
     pub geom: usize,
-    /// 4-byte aligned host GPU address at or below the first index.
+    /// 4-byte aligned host GPU address at or below the stream's first byte.
     pub src: u64,
     pub shift: u32,
     pub wide: bool,
     pub tris: u32,
     pub vertices: u32,
+    pub len: u32,
+    pub decode: bool,
 }
 
-/// `VICTORY_NATIVE_RT_TYPELESS_AS_UINT=1`: experiment, see [`Clamp`].
+/// `VICTORY_NATIVE_RT_TYPELESS_AS_UINT=1`: experiment, see [`Expand`].
 pub(super) fn typeless_as_uint() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -27,6 +32,36 @@ pub(super) fn typeless_as_uint() -> bool {
     })
 }
 
+/// `VICTORY_NATIVE_RT_DECODE`: what is done with the console's compressed
+/// geometry (R16_TYPELESS index stream, 8-byte vertices named R32G32_FLOAT).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Decode {
+    /// Refused as before (unset).
+    Off,
+    /// `idx`: the index stream decoded, the vertices bound as the title names them.
+    Indices,
+    /// `1`: also the vertices read as R16G16B16A16_UNORM 2 bytes in (x, y, z
+    /// are the record's last three 16-bit words; the fourth read is ignored).
+    Full,
+}
+
+pub(super) fn decode_mode() -> Decode {
+    static MODE: std::sync::OnceLock<Decode> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("VICTORY_NATIVE_RT_DECODE").as_deref() {
+        Ok("1") | Ok("full") => Decode::Full,
+        Ok("idx") => Decode::Indices,
+        _ => Decode::Off,
+    })
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Opts {
+    pub as_uint: bool,
+    pub decode: Decode,
+}
+
+/// Bind and refresh exactly the same host copy, at record time. A later lookup
+/// by guest VA could resolve to a different buffer after the title reuses memory.
 pub(crate) struct Work {
     pub(super) op: Op,
     pub(super) input: Checked<Native>,
@@ -46,10 +81,10 @@ pub(super) struct Binding {
 }
 
 pub(super) enum Native {
-    /// The geometries, and the typeless index streams taken as plain indices
-    /// (`VICTORY_NATIVE_RT_TYPELESS_AS_UINT=1`) that a GPU pass first checks
-    /// and widens into a sidecar buffer ([`Clamp`]).
-    Blas(Vec<D3D12_RAYTRACING_GEOMETRY_DESC>, Vec<Clamp>),
+    /// The geometries, and the typeless index streams a GPU pass first
+    /// expands into a sidecar buffer ([`Expand`]; their `IndexBuffer` is 0
+    /// until then).
+    Blas(Vec<D3D12_RAYTRACING_GEOMETRY_DESC>, Vec<Expand>),
     Tlas(u32, u64),
     Copy,
 }
@@ -58,7 +93,9 @@ impl Work {
     pub(super) fn prepare(op: Op, list: &HostList) -> Self {
         // opt-in `VICTORY_NATIVE_RT_DUMP_INDICES`: compressed index streams to files
         let dumps = super::dump::observe(&op, list);
-        let mut w = Self::bind(op, |va, len| {
+        let mut w = Self::bind_with(
+            op,
+            |va, len| {
             // (VIctory-RTX admits new shadows against the DXR VRAM budget here,
             // `shadow::dxr_input`; this tree finds or makes the copy as for any
             // other GPU read: the budget only caps the sidecar's own allocations)
@@ -73,14 +110,32 @@ impl Work {
             }
             s.refresh(list, va, len);
             Ok((s.buffer.clone(), s.offset(va)))
-        });
+            },
+            // The compressed stream's header, from title memory (what the
+            // refresh copies): sizes the range bound for the decode pass.
+            |va| {
+                let mut h = [0u8; 12];
+                (crate::host::read_there(va as *const u8, &mut h) == 12).then(|| {
+                    std::array::from_fn(|i| u32::from_le_bytes(h[4 * i..4 * i + 4].try_into().unwrap()))
+                })
+            },
+        );
         w.dumps = std::sync::Mutex::new(dumps);
         w
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn bind(
         op: Op,
+        resolve: impl FnMut(u64, u64) -> Checked<(ID3D12Resource, u64)>,
+    ) -> Self {
+        Self::bind_with(op, resolve, |_| None)
+    }
+
+    pub(super) fn bind_with(
+        op: Op,
         mut resolve: impl FnMut(u64, u64) -> Checked<(ID3D12Resource, u64)>,
+        mut peek: impl FnMut(u64) -> Option<[u32; 3]>,
     ) -> Self {
         let mut buffers = Vec::new();
         let mut addr = |va: u64, len: u64, align: u64| -> Checked<u64> {
@@ -106,7 +161,15 @@ impl Work {
         let input = match &op {
             Op::Rejected { why, .. } => Err(*why),
             Op::Copy { .. } => Ok(Native::Copy),
-            Op::Build(b) => translate(b, &mut addr),
+            Op::Build(b) => translate_with(
+                b,
+                &mut addr,
+                Opts {
+                    as_uint: typeless_as_uint(),
+                    decode: decode_mode(),
+                },
+                &mut peek,
+            ),
         };
         Self {
             op,
@@ -117,17 +180,23 @@ impl Work {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn translate(
     b: &Build,
     addr: &mut impl FnMut(u64, u64, u64) -> Checked<u64>,
 ) -> Checked<Native> {
-    translate_with(b, addr, typeless_as_uint())
+    let opts = Opts {
+        as_uint: typeless_as_uint(),
+        decode: decode_mode(),
+    };
+    translate_with(b, addr, opts, &mut |_| None)
 }
 
 pub(super) fn translate_with(
     b: &Build,
     addr: &mut impl FnMut(u64, u64, u64) -> Checked<u64>,
-    as_uint: bool,
+    opts: Opts,
+    peek: &mut impl FnMut(u64) -> Option<[u32; 3]>,
 ) -> Checked<Native> {
     if let Some(r) = &b.rehydrate {
         if r.hr < 0 {
@@ -158,7 +227,7 @@ pub(super) fn translate_with(
             let mut clamps = Vec::new();
             let mut primitives = 0u64;
             for (i, g) in specs.iter().enumerate() {
-                let (desc, count, clamp) = geometry(g, addr, as_uint)?;
+                let (desc, count, clamp) = geometry(g, addr, opts, peek)?;
                 if let Some(mut c) = clamp {
                     c.geom = i;
                     clamps.push(c);
@@ -184,15 +253,44 @@ fn span(count: u64, stride: u64, element: u64) -> Checked<u64> {
         .ok_or("invalid geometry extent")
 }
 
+/// The bytes of a compressed stream with this header: 12, 16 per cluster, 4
+/// per triangle, 2 per vertex-list entry. `None` if the header does not fit
+/// `tris` triangles.
+pub(super) fn stream_len(header: [u32; 3], tris: u32) -> Option<u64> {
+    let clusters = header[0] & 0xffff;
+    let (t, v) = (header[1], header[2]);
+    if t != tris || clusters == 0 || clusters > t || v == 0 || u64::from(v) > 3 * u64::from(t) + 128 {
+        return None;
+    }
+    Some(12 + 16 * u64::from(clusters) + 4 * u64::from(t) + 2 * u64::from(v))
+}
+
 fn geometry(
     g: &Geometry,
     addr: &mut impl FnMut(u64, u64, u64) -> Checked<u64>,
-    as_uint: bool,
-) -> Checked<(D3D12_RAYTRACING_GEOMETRY_DESC, u64, Option<Clamp>)> {
+    opts: Opts,
+    peek: &mut impl FnMut(u64) -> Option<[u32; 3]>,
+) -> Checked<(D3D12_RAYTRACING_GEOMETRY_DESC, u64, Option<Expand>)> {
+    let as_uint = opts.as_uint;
     let mut clamp = None;
     let (ty, flags, data, count) = match *g {
         Geometry::Triangles(flags, t) => {
-            let vf = DXGI_FORMAT(crate::resource::pc_format(t.vertex_format) as i32);
+            let mut vf = DXGI_FORMAT(crate::resource::pc_format(t.vertex_format) as i32);
+            let raw_idx_fmt = DXGI_FORMAT(crate::resource::pc_format(t.index_format) as i32);
+            let compressed = opts.decode != Decode::Off
+                && raw_idx_fmt == DXGI_FORMAT_R16_TYPELESS
+                && t.index_count > 0;
+            // The compressed geometry's 8-byte vertex: x, y, z as UNORM16 in
+            // its last three words (`Decode::Full`).
+            let mut vskip = 0;
+            if compressed
+                && opts.decode == Decode::Full
+                && vf == DXGI_FORMAT_R32G32_FLOAT
+                && t.vertex_buffer_stride == 8
+            {
+                vf = DXGI_FORMAT_R16G16B16A16_UNORM;
+                vskip = 2;
+            }
             let (bytes, align) = match vf {
                 DXGI_FORMAT_R32G32B32_FLOAT => (12, 4),
                 DXGI_FORMAT_R32G32_FLOAT => (8, 4),
@@ -211,11 +309,10 @@ fn geometry(
                 return Err("invalid vertex stride");
             }
             let vb = addr(
-                t.vertex_buffer_va,
+                t.vertex_buffer_va + vskip,
                 span(u64::from(t.vertex_count), t.vertex_buffer_stride, bytes)?,
                 align,
             )?;
-            let raw_idx_fmt = DXGI_FORMAT(crate::resource::pc_format(t.index_format) as i32);
             // On Xbox Series X (`XboxBvhBuilder.dll`), `DXGI_FORMAT_R16_TYPELESS` (53)
             // carries an XDXR compressed meshlet index stream (header `[clusters,
             // 0x8000, num_tris, 0, num_verts, 0, ...]`), NOT raw 16-bit vertex indices.
@@ -240,6 +337,35 @@ fn geometry(
                     (DXGI_FORMAT_R32_UINT, va, n) if n > 0 => {
                         (DXGI_FORMAT_R32_UINT, addr(va, u64::from(n) * 4, 4)?, n, n)
                     }
+                    // The console's compressed meshlet stream, decoded on the card
+                    // into the sidecar's buffer before the build.
+                    (DXGI_FORMAT_R16_TYPELESS, va, n)
+                        if compressed && n % 3 == 0 && t.vertex_count > 0 =>
+                    {
+                        if va == 0 || !va.is_multiple_of(2) {
+                            return Err("invalid compressed index stream");
+                        }
+                        let tris = n / 3;
+                        let len = match peek(va) {
+                            Some(h) => stream_len(h, tris).ok_or("invalid compressed stream header")?,
+                            // (unread: the largest a stream of `tris` triangles can be)
+                            None => 12 + 16 * u64::from(tris) + 4 * u64::from(tris) + 6 * u64::from(tris) + 256,
+                        };
+                        let shift = va % 4;
+                        let bytes = (shift + len).next_multiple_of(4);
+                        let src = addr(va - shift, bytes, 4)?;
+                        clamp = Some(Expand {
+                            geom: 0,
+                            src,
+                            shift: shift as u32,
+                            wide: false,
+                            tris,
+                            vertices: t.vertex_count,
+                            len: u32::try_from(len).map_err(|_| "compressed stream too long")?,
+                            decode: true,
+                        });
+                        (DXGI_FORMAT_R32_UINT, 0, n, n)
+                    }
                     // Experiment: plain indices under a typeless format. The
                     // index buffer is the clamp pass's output, set at build time.
                     (f @ (DXGI_FORMAT_R16_TYPELESS | DXGI_FORMAT_R32_TYPELESS), va, n)
@@ -253,13 +379,15 @@ fn geometry(
                         let shift = va % 4;
                         let bytes = (shift + u64::from(n) * elem).next_multiple_of(4);
                         let src = addr(va - shift, bytes, 4)?;
-                        clamp = Some(Clamp {
+                        clamp = Some(Expand {
                             geom: 0,
                             src,
                             shift: shift as u32,
                             wide,
                             tris: n / 3,
                             vertices: t.vertex_count,
+                            len: 0,
+                            decode: false,
                         });
                         (DXGI_FORMAT_R32_UINT, 0, n, n)
                     }

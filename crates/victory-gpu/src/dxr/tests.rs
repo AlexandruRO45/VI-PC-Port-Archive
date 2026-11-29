@@ -1091,19 +1091,111 @@ fn read_patched(side: &Sidecar, src: &ID3D12Resource, len: usize) -> Vec<u8> {
     commands::read_bytes(&dst, len).unwrap()
 }
 
+
+/// A compressed index stream in the console's layout (`decode.hlsl`), made
+/// here from `clusters` of (vertex-list entries, local triangles), and the R32
+/// indices it decodes to. Synthetic, so that no title data is checked in; the
+/// shapes follow streams dumped from the title (one small cluster; two
+/// clusters; three clusters with an odd vertex-list length).
+fn xdxr_stream(clusters: &[(Vec<u16>, Vec<[u8; 3]>)]) -> (Vec<u8>, Vec<u8>) {
+    let tris: usize = clusters.iter().map(|c| c.1.len()).sum();
+    let listed: usize = clusters.iter().map(|c| c.0.len()).sum();
+    let mut s = Vec::new();
+    s.extend((clusters.len() as u16).to_le_bytes());
+    s.extend(0u16.to_le_bytes());
+    s.extend((tris as u32).to_le_bytes());
+    s.extend((listed as u32).to_le_bytes());
+    let (mut vbase, mut tbase) = (0u32, 0u32);
+    for (verts, t) in clusters {
+        let shape = (verts.len() as u32 - 1) | ((t.len() as u32 - 1) << 7);
+        s.extend(shape.to_le_bytes());
+        s.extend((vbase | (tbase << 16)).to_le_bytes());
+        s.extend([0u8; 8]);
+        vbase += verts.len() as u32;
+        tbase += t.len() as u32;
+    }
+    let mut indices = Vec::new();
+    for (c, (verts, t)) in clusters.iter().enumerate() {
+        for tri in t {
+            let w = u32::from(tri[0]) | (u32::from(tri[1]) << 7) | (u32::from(tri[2]) << 14) | ((c as u32) << 21);
+            s.extend(w.to_le_bytes());
+            for &l in tri {
+                indices.extend(u32::from(verts[usize::from(l)]).to_le_bytes());
+            }
+        }
+    }
+    for (verts, _) in clusters {
+        for v in verts {
+            s.extend(v.to_le_bytes());
+        }
+    }
+    (s, indices)
+}
+
+/// Synthetic compressed streams ([`xdxr_stream`]), their decoded indices and
+/// vertex counts: clusters of (vertices, triangles) over `vcount` vertices.
+fn xdxr_fixtures() -> Vec<(Vec<u8>, Vec<u8>, u32)> {
+    let mut seed = 0x2545_f491_u32;
+    let mut next = move |n: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) % n
+    };
+    let shapes: [(&[(u32, u32)], u32); 3] = [(&[(10, 6)], 10), (&[(100, 100), (46, 52)], 172), (&[(128, 200), (101, 150), (60, 80)], 538)];
+    shapes
+        .iter()
+        .map(|&(clusters, vcount)| {
+            let clusters: Vec<(Vec<u16>, Vec<[u8; 3]>)> = clusters
+                .iter()
+                .map(|&(nv, nt)| {
+                    let verts = (0..nv).map(|_| next(vcount) as u16).collect();
+                    let tris = (0..nt).map(|_| std::array::from_fn(|_| next(nv) as u8)).collect();
+                    (verts, tris)
+                })
+                .collect();
+            let (stream, indices) = xdxr_stream(&clusters);
+            (stream, indices, vcount)
+        })
+        .collect()
+}
+
+fn xdxr_header(stream: &[u8]) -> [u32; 3] {
+    std::array::from_fn(|i| u32::from_le_bytes(stream[4 * i..4 * i + 4].try_into().unwrap()))
+}
+
 #[test]
-fn typeless_as_uint_binds_an_aligned_clamp_source() {
+fn xdxr_stream_length_matches_the_fixtures() {
+    let fixtures = xdxr_fixtures();
+    assert_eq!(fixtures[0].0.len(), 72, "one cluster, 10 vertices, 6 triangles");
+    assert_eq!(fixtures[2].0.len() % 4, 2, "an odd vertex-list length");
+    for (stream, indices, _) in &fixtures {
+        let tris = (indices.len() / 12) as u32;
+        assert_eq!(geometry::stream_len(xdxr_header(stream), tris), Some(stream.len() as u64));
+        assert_eq!(geometry::stream_len(xdxr_header(stream), tris + 1), None);
+    }
+    assert_eq!(geometry::stream_len([0, 1, 3], 1), None, "no cluster");
+    assert_eq!(geometry::stream_len([1, 1, 200], 1), None, "list too long");
+}
+
+#[test]
+fn typeless_expansions_bind_an_aligned_source() {
     let mut mock_addr = |va: u64, len: u64, align: u64| -> Checked<u64> {
         if va == 0 || !va.is_multiple_of(align) || len == 0 || va.checked_add(len).is_none() {
             return Err("invalid GPU input range");
         }
         Ok(0x1_0000_0000 + va)
     };
-    let mut build_for = |index_format: DXGI_FORMAT, index_buffer: u64, index_count: u32| -> Checked<(D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC, Vec<geometry::Clamp>)> {
+    let mut build_for = |index_format: DXGI_FORMAT,
+                         index_buffer: u64,
+                         index_count: u32,
+                         opts: geometry::Opts,
+                         header: Option<[u32; 3]>|
+     -> Checked<(D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC, Vec<geometry::Expand>)> {
         let mut t = unsafe { triangle().data.triangles };
         t.index_format = index_format.0 as u32;
         t.index_buffer = index_buffer;
         t.index_count = index_count;
+        t.vertex_format = DXGI_FORMAT_R32G32_FLOAT.0 as u32;
+        t.vertex_buffer_stride = 8;
         let b = capture::Build {
             desc: guest(0x1000, 1, 1, 0).desc,
             inputs: Ok(capture::Inputs::Blas(vec![
@@ -1114,56 +1206,104 @@ fn typeless_as_uint_binds_an_aligned_clamp_source() {
             stream: vec![],
             rehydrate: None,
         };
-        match geometry::translate_with(&b, &mut mock_addr, true)? {
-            Native::Blas(geoms, clamps) => {
-                Ok((unsafe { geoms[1].Anonymous.Triangles }, clamps))
-            }
+        match geometry::translate_with(&b, &mut mock_addr, opts, &mut |_| header)? {
+            Native::Blas(geoms, ex) => Ok((unsafe { geoms[1].Anonymous.Triangles }, ex)),
             _ => panic!("expected BLAS"),
         }
     };
-    let (t, clamps) = build_for(DXGI_FORMAT_R16_TYPELESS, 0x20_0002, 6).unwrap();
+    let off = geometry::Opts {
+        as_uint: false,
+        decode: geometry::Decode::Off,
+    };
+    let clamp = geometry::Opts { as_uint: true, ..off };
+    let full = geometry::Opts {
+        decode: geometry::Decode::Full,
+        ..off
+    };
+    let idx = geometry::Opts {
+        decode: geometry::Decode::Indices,
+        ..off
+    };
+    // Off: refused as before.
     assert_eq!(
-        (t.IndexFormat, t.IndexCount, t.IndexBuffer),
-        (DXGI_FORMAT_R32_UINT, 6, 0)
+        build_for(DXGI_FORMAT_R16_TYPELESS, 0x20_0002, 6, off, None).unwrap_err(),
+        "compressed XDXR index format"
     );
+    // The plain-index experiment.
+    let (t, ex) = build_for(DXGI_FORMAT_R16_TYPELESS, 0x20_0002, 6, clamp, None).unwrap();
+    assert_eq!((t.IndexFormat, t.IndexCount, t.IndexBuffer), (DXGI_FORMAT_R32_UINT, 6, 0));
     assert_eq!(
-        clamps,
-        [geometry::Clamp {
+        ex,
+        [geometry::Expand {
             geom: 1,
             src: 0x1_0020_0000,
             shift: 2,
             wide: false,
             tris: 2,
             vertices: 3,
+            len: 0,
+            decode: false,
         }]
     );
-    let (_, clamps) = build_for(DXGI_FORMAT_R32_TYPELESS, 0x20_0004, 3).unwrap();
-    assert_eq!((clamps[0].src, clamps[0].shift, clamps[0].wide), (0x1_0020_0004, 0, true));
-    // Not a triangle list, or misaligned: still refused.
+    let (_, ex) = build_for(DXGI_FORMAT_R32_TYPELESS, 0x20_0004, 3, clamp, None).unwrap();
+    assert_eq!((ex[0].src, ex[0].shift, ex[0].wide), (0x1_0020_0004, 0, true));
     assert_eq!(
-        build_for(DXGI_FORMAT_R16_TYPELESS, 0x20_0002, 4).unwrap_err(),
+        build_for(DXGI_FORMAT_R16_TYPELESS, 0x20_0002, 4, clamp, None).unwrap_err(),
         "compressed XDXR index format"
     );
     assert_eq!(
-        build_for(DXGI_FORMAT_R32_TYPELESS, 0x20_0002, 3).unwrap_err(),
+        build_for(DXGI_FORMAT_R32_TYPELESS, 0x20_0002, 3, clamp, None).unwrap_err(),
         "invalid typeless index buffer"
+    );
+    // Decode: the header sizes the bound range; the vertices move to UNORM16 at +2.
+    let (t, ex) = build_for(DXGI_FORMAT_R16_TYPELESS, 0x20_0002, 6, full, Some([1, 2, 4])).unwrap();
+    assert_eq!((t.IndexFormat, t.IndexCount, t.IndexBuffer), (DXGI_FORMAT_R32_UINT, 6, 0));
+    assert_eq!(t.VertexFormat, DXGI_FORMAT_R16G16B16A16_UNORM);
+    assert_eq!(t.VertexBuffer.StartAddress, 0x1_0010_0002);
+    assert_eq!(
+        ex,
+        [geometry::Expand {
+            geom: 1,
+            src: 0x1_0020_0000,
+            shift: 2,
+            wide: false,
+            tris: 2,
+            vertices: 3,
+            len: 12 + 16 + 8 + 8,
+            decode: true,
+        }]
+    );
+    let (t, ex) = build_for(DXGI_FORMAT_R16_TYPELESS, 0x20_0000, 6, idx, None).unwrap();
+    assert_eq!(t.VertexFormat, DXGI_FORMAT_R32G32_FLOAT);
+    assert_eq!(t.VertexBuffer.StartAddress, 0x1_0010_0000);
+    assert_eq!((ex[0].shift, ex[0].len), (0, 12 + 26 * 2 + 256));
+    assert_eq!(
+        build_for(DXGI_FORMAT_R16_TYPELESS, 0x20_0002, 6, full, Some([1, 3, 4])).unwrap_err(),
+        "invalid compressed stream header"
+    );
+    // R32 streams are not seen yet: refused.
+    assert_eq!(
+        build_for(DXGI_FORMAT_R32_TYPELESS, 0x20_0004, 6, full, None).unwrap_err(),
+        "compressed XDXR index format"
     );
 }
 
-/// The clamp pass on hardware, under the debug layer: a typeless R16 stream
-/// at a 2-byte offset with one triangle out of range builds, that triangle
-/// made (0, 0, 0).
+/// The expansion passes on hardware under the debug layer: the three dumped
+/// streams decode to the reference indices (stream at a 2-byte offset,
+/// vertices as UNORM16), a corrupted stream fails closed per triangle, and
+/// the plain-index clamp makes its out-of-range triangle degenerate.
 #[test]
-fn dxr_typeless_clamp_on_hardware() {
-    const NAME: &str = "dxr::tests::dxr_typeless_clamp_on_hardware";
+fn dxr_typeless_expansion_on_hardware() {
+    const NAME: &str = "dxr::tests::dxr_typeless_expansion_on_hardware";
     if std::env::var_os("VICTORY_TEST_ISOLATED_DXR").is_none() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", NAME, "--nocapture"])
             .env("VICTORY_TEST_ISOLATED_DXR", "1")
             .env("VICTORY_NATIVE_RT_TYPELESS_AS_UINT", "1")
+            .env("VICTORY_NATIVE_RT_DECODE", "1")
             .status()
             .unwrap();
-        assert!(status.success(), "isolated clamp gate failed");
+        assert!(status.success(), "isolated expansion gate failed");
         return;
     }
     if victory_shader::emit::host::enable_debug_layer().is_err() {
@@ -1204,57 +1344,109 @@ fn dxr_typeless_clamp_on_hardware() {
     };
     let side = Sidecar::new(&h.device, &queue, Some(&adapter)).unwrap();
     const BASE: u64 = 0x10_0000;
-    let mut data: Vec<u8> = [0f32, 0., 0., 1., 0., 0., 0., 1., 0.]
-        .into_iter()
-        .flat_map(f32::to_le_bytes)
-        .collect();
-    data.resize(0x42, 0);
-    for i in [0u16, 1, 2, 0, 1, 7, 2, 1, 0] {
-        data.extend_from_slice(&i.to_le_bytes());
-    }
-    data.resize(data.len().next_multiple_of(16), 0);
-    let input = commands::upload(&mut side.lock().mem, &data).unwrap();
-    let mut geom = triangle();
-    unsafe {
-        let t = &mut geom.data.triangles;
-        t.vertex_buffer_va = BASE;
-        t.index_format = DXGI_FORMAT_R16_TYPELESS.0 as u32;
-        t.index_buffer = BASE + 0x42;
-        t.index_count = 9;
-    }
-    let work = capture_build(1, &guest(0x1000, 1, 1, &raw const geom as u64))
-        .0
-        .into_iter()
-        .map(|o| Work::bind(o, |va, _| Ok((input.clone(), va - BASE))))
-        .collect();
-    side.execute(work);
-    let out = {
-        let e = side.lock();
-        let f = e.pending.back().unwrap();
-        f.resources
-            .iter()
-            .find(|r| unsafe { r.GetDesc() }.Width == 36)
-            .expect("clamp output")
-            .clone()
+    // Builds one typeless geometry (vertices at BASE, the stream at BASE +
+    // `at`) and gives back the pass's output.
+    let run = |dest: u64,
+               fmt: DXGI_FORMAT,
+               vfmt: DXGI_FORMAT,
+               stride: u64,
+               vertices: &[u8],
+               vcount: u32,
+               stream: &[u8],
+               count: u32|
+     -> Vec<u32> {
+        let shift = if fmt == DXGI_FORMAT_R16_TYPELESS { 2 } else { 0 };
+        let at = (vertices.len() as u64 + 16).next_multiple_of(16) + shift;
+        let mut data = vertices.to_vec();
+        data.resize(at as usize, 0);
+        data.extend_from_slice(stream);
+        data.resize(data.len().next_multiple_of(16) + 16, 0);
+        let input = commands::upload(&mut side.lock().mem, &data).unwrap();
+        let mut geom = triangle();
+        unsafe {
+            let t = &mut geom.data.triangles;
+            t.vertex_buffer_va = BASE;
+            t.vertex_format = vfmt.0 as u32;
+            t.vertex_buffer_stride = stride;
+            t.vertex_count = vcount;
+            t.index_format = fmt.0 as u32;
+            t.index_buffer = BASE + at;
+            t.index_count = count;
+        }
+        let header = (stream.len() >= 12).then(|| xdxr_header(stream));
+        let work = capture_build(1, &guest(dest, 1, 1, &raw const geom as u64))
+            .0
+            .into_iter()
+            .map(|o| {
+                Work::bind_with(o, |va, _| Ok((input.clone(), va - BASE)), |_| header)
+            })
+            .collect();
+        side.execute(work);
+        let out = side.lock().pending.back().unwrap().expand.clone().expect("expansion ran");
+        finish(&side);
+        read_patched(&side, &out, count as usize * 4)
+            .chunks_exact(4)
+            .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+            .collect()
     };
-    finish(&side);
-    let words: Vec<u32> = read_patched(&side, &out, 36)
-        .chunks_exact(4)
-        .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
-        .collect();
-    assert_eq!(words, [0, 1, 2, 0, 0, 0, 2, 1, 0]);
+    let words = |b: &[u8]| -> Vec<u32> {
+        b.chunks_exact(4).map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect()
+    };
+    let unorm = |n: u32| -> Vec<u8> {
+        (0..n)
+            .flat_map(|i| [0u16, (i * 97 % 65536) as u16, (i * 31 % 65536) as u16, (i * 7 % 65536) as u16])
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    };
+    let mut tris = 0;
+    let fixtures = xdxr_fixtures();
+    for (k, (stream, indices, vcount)) in fixtures.iter().enumerate() {
+        let (vcount, stream, indices) = (*vcount, &stream[..], &indices[..]);
+        let count = (indices.len() / 4) as u32;
+        let got = run(
+            0x1000 * (k as u64 + 1),
+            DXGI_FORMAT_R16_TYPELESS,
+            DXGI_FORMAT_R32G32_FLOAT,
+            8,
+            &unorm(vcount),
+            vcount,
+            stream,
+            count,
+        );
+        assert_eq!(got, words(indices), "fixture {k}");
+        tris += u64::from(count / 3);
+    }
+    // Corrupt the second: triangle 5 names cluster 7, triangle 120 (cluster
+    // 1, 46 vertices) a local vertex 127.
+    let (stream, indices, vcount) = (&fixtures[1].0[..], &fixtures[1].1[..], fixtures[1].2);
+    let mut bad = stream.to_vec();
+    let tri_at = 12 + 16 * 2;
+    bad[tri_at + 4 * 5 + 2] |= 0xe0;
+    bad[tri_at + 4 * 120] |= 0x7f;
+    let count = (indices.len() / 4) as u32;
+    let got = run(0x8000, DXGI_FORMAT_R16_TYPELESS, DXGI_FORMAT_R32G32_FLOAT, 8, &unorm(vcount), vcount, &bad, count);
+    let mut want = words(indices);
+    want[15..18].fill(0);
+    want[360..363].fill(0);
+    assert_eq!(got, want);
+    tris += u64::from(count / 3);
+    // The plain-index clamp (R32 streams are not decoded).
+    let vb: Vec<u8> = [0f32, 0., 0., 1., 0., 0., 0., 1., 0.].into_iter().flat_map(f32::to_le_bytes).collect();
+    let plain: Vec<u8> = [0u32, 1, 2, 0, 1, 7, 2, 1, 0].into_iter().flat_map(u32::to_le_bytes).collect();
+    let got = run(0x9000, DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_R32G32B32_FLOAT, 12, &vb, 3, &plain[..], 9);
+    assert_eq!(got, [0, 1, 2, 0, 0, 0, 2, 1, 0]);
     {
         let e = side.lock();
         let s = &e.stats;
         assert_eq!(
-            (s.built, s.failed, s.clamped_blas, s.clamped_tris, s.clamped_degenerate),
-            (1, 0, 1, 3, 1)
+            (s.built, s.failed, s.decoded_blas, s.decoded_tris, s.decode_rejected),
+            (5, 0, 4, tris, 2)
         );
-        assert!(e.entries[&0x1000].compact_size.load(Relaxed) > 0);
+        assert_eq!((s.clamped_blas, s.clamped_tris, s.clamped_degenerate), (1, 3, 1));
+        assert!(!e.free_expand.is_empty(), "expansion buffer must return to the pool");
     }
-    drop(out);
     drop(side);
     unsafe { h.device.GetDeviceRemovedReason() }.unwrap();
     h.check_debug_errors().unwrap();
-    eprintln!("typeless clamp on hardware: 3 triangles, 1 degenerate, debug-layer errors 0");
+    eprintln!("typeless expansion on hardware: {tris} triangles decoded, 2 rejected, clamp 1 of 3, debug-layer errors 0");
 }
