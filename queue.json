@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T20:55:26Z",
+  "generated_at": "2026-11-29T21:01:12Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 393,
-    "needing_tests": 185,
+    "gate_passing_candidates": 394,
+    "needing_tests": 186,
     "ready_to_merge": 11,
     "llm_cached": 185,
     "llm_calls_this_run": 0
@@ -328,6 +328,36 @@
         "Diff is truncated mid-expression in the dxc_ms tuple, so the JSON/text output code and the full return path cannot be reviewed.",
         "measure_direct defaults from the XCL_DIRECT_DXIL environment flag, so an inherited env var can silently change the backend when --backend is",
         "Hard-to-verify claim that cache-disable hints are honored; the output fields are self-reported and cannot prove a cold compile."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1355,
+      "title": "VFS: ReadFileEx, WriteFile and scatter/gather commit lazy pages first",
+      "url": "https://github.com/xcl-dev/xcl/pull/1355",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "e5c2bc6e23664e79579fabb31cbbe1cb386c8b44",
+      "updated_at": "2026-11-26T05:03:16Z",
+      "goal": true,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:hle",
+        "area:memory",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the lazy_file_io tests on Windows: ReadFileEx into a reserved lazy page should complete with data, WriteFile from one should succeed, and scatter/gather with an invalid segment pointer should return the kernel error ",
+      "red_flags": [
+        "lazy::mark visibility widened from pub(crate) to pub, expanding the crate's exported API surface",
+        "ensure_segments issues a ReadProcessMemory syscall per segment entry on hot file I/O paths, with lazy-lock overhead on every call",
+        "Hooks add a shared-lock ensure on every ReadFileEx/WriteFile call, including non-lazy buffers, so the cost on normal I/O is unmeasured"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
