@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T02:47:21Z",
+  "generated_at": "2026-11-29T02:49:42Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 390,
-    "needing_tests": 139,
+    "gate_passing_candidates": 391,
+    "needing_tests": 140,
     "ready_to_merge": 41,
-    "llm_cached": 139,
-    "llm_calls_this_run": 0
+    "llm_cached": 140,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1933,6 +1933,38 @@
         "Adds DEFINE_ABBREV writer and reader to the bitstream, which goes beyond the stated compact-form scope and changes the container format",
         "Liveness-based store elision and far-jump veneer stripping can drop live state; needs runtime coverage beyond unit tests",
         "Stacked on unlanded #3250 and depends on #2604; NVIDIA compile-time gain is claimed but not measured here"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3260,
+      "title": "D3D12.X: fix RegisterPagePoolX 64-bit HANDLE write and CreateCommandQueueX (#48) desc layout",
+      "url": "https://github.com/xcl-dev/xcl/pull/3260",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "0d348b62e408cbf5b45a84b18fc73e16ca5cb88c",
+      "updated_at": "2026-11-29T02:38:42Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm RegisterPagePoolX writes all 64 bits of the HANDLE and that slot #48 maps Xbox queue flags, priority, and pipe/queue indices to the PC desc, then run the WARP device test and console_device_methods.",
+      "red_flags": [
+        "Diff is truncated mid-statement in tests/testtitle/src/gpu.rs, so that change cannot be reviewed as shown.",
+        "Unqualified `Ordering::Relaxed` in pc_queue_desc_xbox may fail to compile unless the import is present in scope.",
+        "The WARP test depends on adapter and driver availability and re-execs the test binary as a child process."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
