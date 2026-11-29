@@ -34,7 +34,7 @@ class CrashMonitorTest(unittest.TestCase):
         streams = dict((kind, pos) for kind, size, pos in
                        (struct.unpack_from("<III", data, offset + 12*i) for i in range(count)))
         self.assertIn(3, streams)  # ThreadListStream
-        trace = (self.report / "stack.txt").read_text(encoding="utf-8")
+        trace = (self.report / "stack.txt").read_text(encoding="utf-8", errors="replace")  # module names may be in the ANSI code page
         self.assertIn(f"code=0x{code:08x}", trace)
         if exception:
             pos = streams[6]  # ExceptionStream: thread ID, padding, exception record
