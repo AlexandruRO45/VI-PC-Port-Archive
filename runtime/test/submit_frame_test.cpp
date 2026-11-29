@@ -50,6 +50,7 @@ int scripted() {
     std::thread([] {
         const sp::WorkerScope busy(sp::worker_texture_reads);
         sp::add(sp::textures, 5 * ms);
+        while (sp::now_ns() == busy.start) std::this_thread::yield();
     }).join();
     // A title call that spends about 3 ms, 1 ms of it in a phase: about 2 ms of fences.
     const auto call_start = std::chrono::steady_clock::now();
