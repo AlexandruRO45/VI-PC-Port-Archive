@@ -1107,20 +1107,6 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests and confirm fine_timer_requests_the_finest_supported_period passes. Check that fine_timer still logs the requested resolution on Windows without relying on Sleep timing."
     },
-    "3200:1cd8d7fe1031723a9f7c4731ffec1dc629e5c0e5": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated: the recomp/mod.rs patch_ps_32bit_exports logic and pso.rs mask derivation are not fully visible for review",
-        "New translate_entry_rodata_rt32 and translate_pixel_rt32 are public API additions with no doc comment on the rodata variant",
-        "Direct-DXIL test asserts a specific decimal literal in disassembly, which is brittle to codegen changes"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify that render targets with 32-bit channels receive raw uncompressed exports while 16-bit targets stay compressed, and that shaders with no 32-bit RT (mask 0) produce unchanged HLSL and cache keys. Check the direct-D"
-    },
     "3216:b6c449087b80499088bdce247d041d532ffea17e": {
       "gpu_targets": [
         "nvidia",
@@ -1134,34 +1120,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify the new 2-D group direct-route test matches the HLSL path under thread limits (wave32 and wave64, with and without barrier), and that unmap_levels lowers the resident texel count after map_levels."
-    },
-    "3226:df22f108e1146812b73f6df9e1f021c83faa3b6c": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "When the pool is busy, the fallback runs all items serially on the caller, which is not the 'own independent batch' the summary describes an",
-        "The new test returns early without asserting when pool() is None, so it can pass without exercising the path.",
-        "The test depends on a 2-second recv_timeout and holds the static ONE lock, which may be timing-sensitive on loaded CI machines."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run two concurrent submits that use texture detiling or sparse scan/staging, and confirm the second caller completes without waiting on the copy pool and that output matches the single-threaded result. Then run the 60s D"
-    },
-    "3229:0ba1060ca196d0a937087307cfb750bb2c1e11ed": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated; the open_uma changes in real.rs (watched_regions split into non-local/local) are not fully visible for review",
-        "UMA_DXGI_BYTES stores a single device tuple, so a second device would overwrite the first's coherent UMA byte counts",
-        "Non-local vs local split is inferred from watched_regions lengths rather than DXGI-reported usage, so the subtraction in heap_charge may not"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Confirm a fresh process's memory snapshot does not allocate the UMA window, and that 'D3D12 heaps' and the DXGI 'UMA window' parts appear without double counting in driver CUSTOM, mixed:, and shadowed open_uma modes."
     },
     "3234:dfc05ff3f06c63f5fff72a73163e1e8b0d909350": {
       "gpu_targets": [
@@ -1190,19 +1148,6 @@
       "test_tier": 2,
       "testing_hint": "Verify that ResourceBarrier calls with BEGIN_ONLY/END_ONLY on UAV and aliasing barriers reach the PC driver with Flags==0, while transition barriers keep their split flags. Run the d3d12x unit tests and a smoke run."
     },
-    "3237:b11fe096e2dcb554b47044c6baa33d9e1931f30e": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Runs are written sequentially, so a mid-run failure (e.g. a read-only page after earlier runs) leaves partial writes; the 'fail closed' word",
-        "The write_changed_pages test calls VirtualProtect and leaves pages in modified protection states until VirtualFree, and it does not assert t"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify that publishing a multi-megabyte GPU-written texture produces correct title memory contents, leaves unchanged pages out of MEM_WRITE_WATCH, and that read-only or guard pages fail closed. Run the two new unit tests"
-    },
     "3245:ae474ad1d7b2736fcea85bce04db3369e29c8c10": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -1213,20 +1158,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the unit tests bink_frame_buffers_abi_offsets and neutralize_frame_buffers_fills_yuv_black_and_skips_null_planes. Then play a title with XCL_SKIP_BINK set and confirm skipped movies show black, not green."
-    },
-    "3247:5179437baef08f5c84bc15a85a7e7f7626c98022": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Doc comment for frame_dump_due now sits above parse_frame_dump_every, so frame_dump_due loses its documentation",
-        "Parser now trims whitespace, so values like \" 4 \" are accepted where they previously fell back to 120",
-        "No test covers frame_dump_due itself or the OnceLock caching path"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run the unit test, then launch a D3D12.X title with XCL_FRAME_DUMP set to 0, false, off, and empty (no frame_<n>.bmp should appear), and to 1 and 4 (dumps at every 120th and 4th frame)."
     },
     "3248:5a3a97c94a484d2a5a4c16b6596715f86e3cdd61": {
       "gpu_targets": [

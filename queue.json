@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T08:53:47Z",
+  "generated_at": "2026-11-29T09:01:56Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 397,
-    "needing_tests": 154,
-    "ready_to_merge": 47,
-    "llm_cached": 154,
+    "needing_tests": 149,
+    "ready_to_merge": 52,
+    "llm_cached": 149,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -951,173 +951,6 @@
         "Doc comments are misattached: the Chain doc block now sits above all_zero_bytes, and the map_levels_with_texels doc sits above map_levels_fr",
         "Diff is truncated, so the full map_levels_with_texels_in body and its error and empty-result handling cannot be fully reviewed.",
         "Unit tests cover only a few mode/element-size configs and 256x256 and 77x45 sizes; no runtime validation is included in the PR."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3247,
-      "title": "D3D12.X: honor XCL_FRAME_DUMP=0 to disable periodic frame dumps",
-      "url": "https://github.com/xcl-dev/xcl/pull/3247",
-      "author": "Saksukella",
-      "base": "main",
-      "head_sha": "5179437baef08f5c84bc15a85a7e7f7626c98022",
-      "updated_at": "2026-11-29T08:41:49Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the unit test, then launch a D3D12.X title with XCL_FRAME_DUMP set to 0, false, off, and empty (no frame_<n>.bmp should appear), and to 1 and 4 (dumps at every 120th and 4th frame).",
-      "red_flags": [
-        "Doc comment for frame_dump_due now sits above parse_frame_dump_every, so frame_dump_due loses its documentation",
-        "Parser now trims whitespace, so values like \" 4 \" are accepted where they previously fell back to 120",
-        "No test covers frame_dump_due itself or the OnceLock caching path"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3237,
-      "title": "D3D12.X: coalesce contiguous WriteProcessMemory runs in write_changed_pages",
-      "url": "https://github.com/xcl-dev/xcl/pull/3237",
-      "author": "Lakanya",
-      "base": "main",
-      "head_sha": "b11fe096e2dcb554b47044c6baa33d9e1931f30e",
-      "updated_at": "2026-11-29T08:41:46Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that publishing a multi-megabyte GPU-written texture produces correct title memory contents, leaves unchanged pages out of MEM_WRITE_WATCH, and that read-only or guard pages fail closed. Run the two new unit tests",
-      "red_flags": [
-        "Runs are written sequentially, so a mid-run failure (e.g. a read-only page after earlier runs) leaves partial writes; the 'fail closed' word",
-        "The write_changed_pages test calls VirtualProtect and leaves pages in modified protection states until VirtualFree, and it does not assert t"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3229,
-      "title": "D3D12.X: report UMA DXGI backing and D3D12 heap commit without allocating UMA",
-      "url": "https://github.com/xcl-dev/xcl/pull/3229",
-      "author": "lnqigr",
-      "base": "main",
-      "head_sha": "0ba1060ca196d0a937087307cfb750bb2c1e11ed",
-      "updated_at": "2026-11-29T08:41:43Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm a fresh process's memory snapshot does not allocate the UMA window, and that 'D3D12 heaps' and the DXGI 'UMA window' parts appear without double counting in driver CUSTOM, mixed:, and shadowed open_uma modes.",
-      "red_flags": [
-        "Diff is truncated; the open_uma changes in real.rs (watched_regions split into non-local/local) are not fully visible for review",
-        "UMA_DXGI_BYTES stores a single device tuple, so a second device would overwrite the first's coherent UMA byte counts",
-        "Non-local vs local split is inferred from watched_regions lengths rather than DXGI-reported usage, so the subtraction in heap_charge may not"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3226,
-      "title": "D3D12.X: let independent submits bypass a busy copy pool",
-      "url": "https://github.com/xcl-dev/xcl/pull/3226",
-      "author": "gefydev",
-      "base": "main",
-      "head_sha": "df22f108e1146812b73f6df9e1f021c83faa3b6c",
-      "updated_at": "2026-11-29T08:41:40Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run two concurrent submits that use texture detiling or sparse scan/staging, and confirm the second caller completes without waiting on the copy pool and that output matches the single-threaded result. Then run the 60s D",
-      "red_flags": [
-        "When the pool is busy, the fallback runs all items serially on the caller, which is not the 'own independent batch' the summary describes an",
-        "The new test returns early without asserting when pool() is None, so it can pass without exercising the path.",
-        "The test depends on a 2-second recv_timeout and holds the static ONE lock, which may be timing-sensitive on loaded CI machines."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3200,
-      "title": "Recompiler: patch console FP16 PS exports for 32-bit render targets",
-      "url": "https://github.com/xcl-dev/xcl/pull/3200",
-      "author": "Lakanya",
-      "base": "main",
-      "head_sha": "1cd8d7fe1031723a9f7c4731ffec1dc629e5c0e5",
-      "updated_at": "2026-11-29T08:41:37Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that render targets with 32-bit channels receive raw uncompressed exports while 16-bit targets stay compressed, and that shaders with no 32-bit RT (mask 0) produce unchanged HLSL and cache keys. Check the direct-D",
-      "red_flags": [
-        "Diff is truncated: the recomp/mod.rs patch_ps_32bit_exports logic and pso.rs mask derivation are not fully visible for review",
-        "New translate_entry_rodata_rt32 and translate_pixel_rt32 are public API additions with no doc comment on the rodata variant",
-        "Direct-DXIL test asserts a specific decimal literal in disassembly, which is brittle to codegen changes"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5179,6 +5012,56 @@
       "title": "D3D12.X: a split whose Close fails leaves that list out and goes on",
       "url": "https://github.com/xcl-dev/xcl/pull/2925",
       "head_sha": "9f92e8c8fb60f4d859d3891fe2fb75b862d154ec",
+      "checked_by": [
+        "Kalmarv",
+        "throny"
+      ]
+    },
+    {
+      "number": 3200,
+      "title": "Recompiler: patch console FP16 PS exports for 32-bit render targets",
+      "url": "https://github.com/xcl-dev/xcl/pull/3200",
+      "head_sha": "1cd8d7fe1031723a9f7c4731ffec1dc629e5c0e5",
+      "checked_by": [
+        "Kalmarv",
+        "throny"
+      ]
+    },
+    {
+      "number": 3226,
+      "title": "D3D12.X: let independent submits bypass a busy copy pool",
+      "url": "https://github.com/xcl-dev/xcl/pull/3226",
+      "head_sha": "df22f108e1146812b73f6df9e1f021c83faa3b6c",
+      "checked_by": [
+        "Kalmarv",
+        "throny"
+      ]
+    },
+    {
+      "number": 3229,
+      "title": "D3D12.X: report UMA DXGI backing and D3D12 heap commit without allocating UMA",
+      "url": "https://github.com/xcl-dev/xcl/pull/3229",
+      "head_sha": "0ba1060ca196d0a937087307cfb750bb2c1e11ed",
+      "checked_by": [
+        "Kalmarv",
+        "throny"
+      ]
+    },
+    {
+      "number": 3237,
+      "title": "D3D12.X: coalesce contiguous WriteProcessMemory runs in write_changed_pages",
+      "url": "https://github.com/xcl-dev/xcl/pull/3237",
+      "head_sha": "b11fe096e2dcb554b47044c6baa33d9e1931f30e",
+      "checked_by": [
+        "Kalmarv",
+        "throny"
+      ]
+    },
+    {
+      "number": 3247,
+      "title": "D3D12.X: honor XCL_FRAME_DUMP=0 to disable periodic frame dumps",
+      "url": "https://github.com/xcl-dev/xcl/pull/3247",
+      "head_sha": "5179437baef08f5c84bc15a85a7e7f7626c98022",
       "checked_by": [
         "Kalmarv",
         "throny"
