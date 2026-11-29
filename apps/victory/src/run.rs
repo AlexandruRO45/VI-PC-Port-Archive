@@ -179,6 +179,14 @@ pub fn run(
     victory_loader::report_crashes();
     victory_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     victory_hle::runtime::use_console_timers();
+    // The title's engine settings asked for (`VICTORY_LOW_SHADOWS`,
+    // `VICTORY_LOW_VOLUMETRIC`, `VICTORY_LOD_SCALE`, `VICTORY_SMALL_CULL`,
+    // `VICTORY_VEHICLE_LOD_BIAS`; each off without it), before any of its
+    // code runs. Each site is compared byte for byte first.
+    // SAFETY: the image stays mapped and nothing of it has run yet.
+    unsafe {
+        victory_loader::engine::apply_asked(image.base(), image.info().size_of_image as usize);
+    }
     #[cfg(feature = "diagnostics")]
     diagnostics(&image, &cfg);
     let late = LateDlls {
