@@ -574,6 +574,20 @@
       "test_tier": 1,
       "testing_hint": "Run the recompiler unit tests and suite, focusing on image_sample_b/d/cd/c_o offset tests with a two-mip texture and point mip filter. Check that the texel read matches the mip actually sampled in PS and non-PS paths."
     },
+    "2506:98566154f02cef5038cf104778100cf4f23afc51": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "own_write_meets returns true when no value is recorded, so writes of 3+ words or past MAX_WRITTEN_VALUES drop waits that should be kept",
+        "Write64 fallback path (SplitAfterWrite64) has no dedicated test",
+        "Diff is truncated in the provided text, so the full test coverage cannot be confirmed"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that a same-list counter reset to 0 followed by a wait for >=1 keeps the wait, while a wait the list's own last write meets is still dropped, including after a mid-list split. Run the D3D12.X smoke test."
+    },
     "2511:ba93ea4418e3b8440fc563ad3b270e4f328cd166": {
       "gpu_targets": [
         "nvidia",

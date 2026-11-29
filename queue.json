@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T11:41:43Z",
+  "generated_at": "2026-11-29T11:46:03Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 403,
-    "needing_tests": 155,
+    "gate_passing_candidates": 404,
+    "needing_tests": 156,
     "ready_to_merge": 58,
-    "llm_cached": 155,
+    "llm_cached": 156,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -4261,6 +4261,37 @@
         "Diff and description are truncated mid-sentence (index-scan change incomplete), so the full index-range caching behavior cannot be reviewed",
         "Per-thread INDEX_RANGES cache keyed on the mirror write count may return stale vertex ranges if writes race across threads",
         "Box::leak per mirror plus ReadProcessMemory on a hot per-draw path adds unbounded memory and syscall cost to measure"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2506,
+      "title": "D3D12.X: a same-list write drops a later wait only when its value meets it",
+      "url": "https://github.com/xcl-dev/xcl/pull/2506",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "98566154f02cef5038cf104778100cf4f23afc51",
+      "updated_at": "2026-11-29T11:33:03Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that a same-list counter reset to 0 followed by a wait for >=1 keeps the wait, while a wait the list's own last write meets is still dropped, including after a mid-list split. Run the D3D12.X smoke test.",
+      "red_flags": [
+        "own_write_meets returns true when no value is recorded, so writes of 3+ words or past MAX_WRITTEN_VALUES drop waits that should be kept",
+        "Write64 fallback path (SplitAfterWrite64) has no dedicated test",
+        "Diff is truncated in the provided text, so the full test coverage cannot be confirmed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
