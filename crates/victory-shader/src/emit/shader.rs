@@ -184,6 +184,10 @@ pub(crate) struct Shader {
     pub wave_size: Option<u32>,
     /// Thread-group shared memory, in dwords.
     pub lds_dwords: u32,
+    /// The console program's own LDS, in dwords: the first `lds_program`
+    /// of `lds_dwords` (the translation may keep dwords of its own after
+    /// them). The program's accesses past it read 0 and drop writes.
+    pub lds_program: u32,
     lds: Option<V>,
     main: V,
     pub entry: usize,
@@ -285,6 +289,7 @@ impl Shader {
             threads: None,
             wave_size: None,
             lds_dwords: 0,
+            lds_program: 0,
             lds: None,
             main,
             entry,

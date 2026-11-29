@@ -1214,6 +1214,135 @@ fn cvt_16bit_int_from_f16_saturates_and_honors_modifiers() {
 
 const S_BARRIER: u32 = 0xBF8A_0000;
 
+/// DS instruction `op` with both offset bytes (`offset0` | `offset1` << 8).
+const fn ds_at(op: u32, vdst: u8, addr: u8, data: u8, offset: u16) -> [u32; 2] {
+    [
+        0xD800_0000 | op << 18 | offset as u32,
+        (vdst as u32) << 24 | (data as u32) << 8 | addr as u32,
+    ]
+}
+
+/// LDS accesses past the program's allocation (512 bytes here) read 0 and
+/// drop writes, as the console's do, for dwords, bytes, `read2` and a
+/// returning atomic, with and without EXEC: a lane past the end gets 0, one
+/// EXEC leaves out keeps its register. A dropped write lands nowhere in
+/// bounds, and an address that wraps at 32 bits back inside is inside.
+/// Each probe writes `a` to the thread's dword (byte 0) first; `base` (an
+/// operand of `v_mov_b32`) is that dword's address, 0.
+fn lds_past_the_allocation(base: u16, from: &str) {
+    let (a, b) = (0x1234_5678u32, 0x0BAD_F00Du32);
+    let write_a = ds_at(0x0D, 0, 11, 1, 0); // ds_write_b32 [v11], v1
+    let probes: [(&str, Vec<u32>, u32); 10] = [
+        // ds_write_b32 [v11 + 512], v2; ds_read_b32 v5, [v11 + 512]
+        (
+            "a read past the end",
+            [ds_at(0x0D, 0, 11, 2, 512), ds_at(0x36, 5, 11, 0, 512)].concat(),
+            0,
+        ),
+        // ds_write_b32 [v11 + 512], v2; ds_read_b32 v5, [v11]
+        (
+            "a write past the end lands nowhere",
+            [ds_at(0x0D, 0, 11, 2, 512), ds_at(0x36, 5, 11, 0, 0)].concat(),
+            a,
+        ),
+        // ds_write_b8 [v11 + 513], v2; ds_read_b32 v5, [v11]
+        (
+            "a byte write past the end",
+            [ds_at(0x1E, 0, 11, 2, 513), ds_at(0x36, 5, 11, 0, 0)].concat(),
+            a,
+        ),
+        // ds_read_b32 v5, [v11 + 65532]
+        (
+            "a read far past the end",
+            ds_at(0x36, 5, 11, 0, 0xFFFC).to_vec(),
+            0,
+        ),
+        // ds_read_i8 v5, [v11 + 600]
+        (
+            "a byte read past the end",
+            ds_at(0x39, 5, 11, 0, 600).to_vec(),
+            0,
+        ),
+        // v_mov_b32 v5, v2; ds_add_rtn_u32 v5, [v11 + 512], v2: the old
+        // register is b, so a lane past the end that kept it would show.
+        (
+            "a returning atomic past the end",
+            [&[vop1(0x001, 5, vgpr(2))][..], &ds_at(0x20, 5, 11, 2, 512)].concat(),
+            0,
+        ),
+        // The same under EXEC from v_cmp_gt_u32 vcc, v1, v2 (a > b: every
+        // lane) and s_and_saveexec_b32 s20, vcc; then s_mov_b32 exec_lo, s20.
+        (
+            "a returning atomic past the end under EXEC",
+            [
+                &[vop1(0x001, 5, vgpr(2)), 0x7D88_0501, 0xBE94_3C6A][..],
+                &ds_at(0x20, 5, 11, 2, 512),
+                &[0xBEFE_0314],
+            ]
+            .concat(),
+            0,
+        ),
+        // With v_cmp_gt_u32 vcc, v2, v1 (b > a: no lane), the lanes EXEC
+        // leaves out keep their register.
+        (
+            "lanes EXEC leaves out keep their register",
+            [
+                &[vop1(0x001, 5, vgpr(2)), 0x7D88_0302, 0xBE94_3C6A][..],
+                &ds_at(0x20, 5, 11, 2, 512),
+                &[0xBEFE_0314],
+            ]
+            .concat(),
+            b,
+        ),
+        // ds_read2_b32 v[5:6], [v11], [v11 + 800]; v5 = v6
+        (
+            "read2's second dword past the end",
+            [
+                &ds_at(0x37, 5, 11, 0, 200 << 8)[..],
+                &[vop1(0x001, 5, vgpr(6))],
+            ]
+            .concat(),
+            0,
+        ),
+        // v_add_nc_u32 v12, -16, v11; ds_read_b32 v5, [v12 + 16]
+        (
+            "an address that wraps back inside",
+            [&[vop2(0x25, 12, 208, 11)][..], &ds_at(0x36, 5, 12, 0, 16)].concat(),
+            a,
+        ),
+    ];
+    for (what, probe, want) in probes {
+        let mut body = vec![vop1(0x001, 11, base)]; // v_mov_b32 v11, base
+        body.extend(write_a);
+        body.extend(probe);
+        body.push(vop1(0x001, 0, vgpr(5))); // v_mov_b32 v0, v5
+        // 64 threads, all at the same address with the same data: WARP
+        // refuses a one-thread program with LDS (see below), and every
+        // thread stores the same result.
+        let shader = build_cs(&body, 64, 512);
+        run_cases(&shader, &[[a, b, 0, 0]], |backend, _, _, got| {
+            assert_eq!(
+                got, want,
+                "{backend}, {from}: {what}: {got:#010x}, want {want:#010x}"
+            );
+        });
+    }
+}
+
+/// [`lds_past_the_allocation`] with the address known at translation: an
+/// index past the group-shared array failed DXIL validation.
+#[test]
+fn lds_past_the_allocation_at_a_constant_address() {
+    lds_past_the_allocation(128, "a constant base");
+}
+
+/// [`lds_past_the_allocation`] with the address computed (`v3`, an input
+/// that is 0).
+#[test]
+fn lds_past_the_allocation_at_a_computed_address() {
+    lds_past_the_allocation(vgpr(3), "a computed base");
+}
+
 /// VOP2 `op vdst, src0, vsrc1`.
 const fn vop2(op: u8, vdst: u8, src0: u16, vsrc1: u8) -> u32 {
     (op as u32 & 0x3F) << 25 | (vdst as u32) << 17 | (vsrc1 as u32) << 9 | (src0 as u32 & 0x1FF)
