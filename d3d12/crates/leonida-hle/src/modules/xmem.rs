@@ -114,7 +114,10 @@ pub extern "system" fn XMemVirtualAlloc(
     let placeholder = kind & PAGES_64K == PAGES_64K && kind & MEM_COMMIT == 0;
     if placeholder {
         if kind & MEM_REPLACE_PLACEHOLDER != 0 {
-            // Part of a placeholder the title split: it stays one.
+            // Part of a placeholder the title split: it stays one. (What the title asks of
+            // the part is said all the same: the five parts of its 32-bit graphics heap,
+            // which carry most of the bytes sent up and fetched a frame, come this way.)
+            note_protection(asked, kind, flags, base as usize, size);
             return base;
         }
         protect = PAGE_NOACCESS;
