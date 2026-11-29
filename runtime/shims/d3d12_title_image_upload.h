@@ -220,9 +220,11 @@ public:
     bool commit(Device& d, leonida::ResourceId id, const leonida::ResourceBinding& image,
                 const xg_xs::Texture& layout, Slot& slot, unsigned from = 0) {
         slot.reserved = false;
-        const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, from, layout.layout.mips - from, 0, layout.array};
+        const VkImageSubresourceRange full_range{VK_IMAGE_ASPECT_COLOR_BIT, 0, layout.layout.mips, 0, layout.array};
+        const VkImageSubresourceRange copy_range{VK_IMAGE_ASPECT_COLOR_BIT, from, layout.layout.mips - from, 0,
+                                                 layout.array};
         const auto result = d.context->write_staged_title_image(
-            id, range,
+            id, full_range,
             [&](const leonida::ReplayFunctions& replay, const leonida::LayoutPieces& pieces) -> VkResult {
                 auto& vk = d.context->vk;
                 VkResult r = vk.vkResetCommandBuffer(slot.command, 0);
@@ -230,16 +232,34 @@ public:
                 VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
                 begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
                 if ((r = vk.vkBeginCommandBuffer(slot.command, &begin)) != VK_SUCCESS) return r;
-                leonida::detail::image_barrier(replay, slot.command, image, range, VK_IMAGE_LAYOUT_UNDEFINED,
+                leonida::detail::image_barrier(replay, slot.command, image, copy_range, VK_IMAGE_LAYOUT_UNDEFINED,
                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                     VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
                 vk.vkCmdCopyBufferToImage(slot.command, slot.buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                           static_cast<std::uint32_t>(slot.regions.size()), slot.regions.data());
-                for (const auto& piece : pieces)
-                    leonida::detail::image_barrier(replay, slot.command, image, piece.range, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                        piece.layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_GENERAL : piece.layout,
-                        VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                        VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+                for (const auto& piece : pieces) {
+                    const std::uint32_t p_begin = piece.range.baseMipLevel;
+                    const std::uint32_t p_end = p_begin + piece.range.levelCount;
+                    // Move unfilled finer mips out of UNDEFINED so views with baseMipLevel=0 + VK_EXT_image_view_min_lod
+                    // keep every subresource in GENERAL (avoiding VUID-vkCmdDraw-None-09600).
+                    if (p_begin < from && piece.layout == VK_IMAGE_LAYOUT_UNDEFINED) {
+                        VkImageSubresourceRange uninit = piece.range;
+                        uninit.levelCount = (std::min)(p_end, std::uint32_t(from)) - p_begin;
+                        leonida::detail::image_barrier(replay, slot.command, image, uninit, VK_IMAGE_LAYOUT_UNDEFINED,
+                            VK_IMAGE_LAYOUT_GENERAL, 0, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                            VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+                    }
+                    if (p_end > from) {
+                        VkImageSubresourceRange filled = piece.range;
+                        filled.baseMipLevel = (std::max)(p_begin, std::uint32_t(from));
+                        filled.levelCount = p_end - filled.baseMipLevel;
+                        leonida::detail::image_barrier(replay, slot.command, image, filled,
+                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            piece.layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_GENERAL : piece.layout,
+                            VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+                    }
+                }
                 return vk.vkEndCommandBuffer(slot.command);
             },
             [&](const auto& waits) -> VkResult {
@@ -531,7 +551,9 @@ private:
                     mirror_val = item.mirror_value;
                 }
             }
-            batch_targets_.push_back({item.id, prep.range});
+            const VkImageSubresourceRange full_range{VK_IMAGE_ASPECT_COLOR_BIT, 0, item.layout->layout.mips, 0,
+                                                     item.layout->array};
+            batch_targets_.push_back({item.id, full_range});
             batch_prepared_.push_back(std::move(prep));
         }
 
@@ -604,18 +626,38 @@ private:
                 post_barriers_.reserve(n);
                 for (std::size_t k = 0; k < n; ++k) {
                     const auto& p = batch_prepared_[k];
+                    const std::uint32_t cut = p.range.baseMipLevel;
                     for (const auto& piece : all_pieces[k]) {
-                        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-                        b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-                        b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-                        b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-                        b.newLayout =
-                            piece.layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_GENERAL : piece.layout;
-                        b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                        b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                        b.image = items[p.index].image.image;
-                        b.subresourceRange = piece.range;
-                        post_barriers_.push_back(b);
+                        const std::uint32_t p_begin = piece.range.baseMipLevel;
+                        const std::uint32_t p_end = p_begin + piece.range.levelCount;
+                        if (p_begin < cut && piece.layout == VK_IMAGE_LAYOUT_UNDEFINED) {
+                            VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+                            b.srcAccessMask = 0;
+                            b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+                            b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                            b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+                            b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                            b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                            b.image = items[p.index].image.image;
+                            b.subresourceRange = piece.range;
+                            b.subresourceRange.levelCount = (std::min)(p_end, cut) - p_begin;
+                            post_barriers_.push_back(b);
+                        }
+                        if (p_end > cut) {
+                            VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+                            b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                            b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+                            b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                            b.newLayout =
+                                piece.layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_GENERAL : piece.layout;
+                            b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                            b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                            b.image = items[p.index].image.image;
+                            b.subresourceRange = piece.range;
+                            b.subresourceRange.baseMipLevel = (std::max)(p_begin, cut);
+                            b.subresourceRange.levelCount = p_end - b.subresourceRange.baseMipLevel;
+                            post_barriers_.push_back(b);
+                        }
                     }
                 }
                 vk.vkCmdPipelineBarrier(bcmd->command, VK_PIPELINE_STAGE_TRANSFER_BIT,

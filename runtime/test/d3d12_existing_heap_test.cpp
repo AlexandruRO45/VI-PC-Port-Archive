@@ -2083,6 +2083,477 @@ int check_gpu_copied_title_textures(ID3D12Device* device) {
     return 0;
 }
 
+// Per-mip partial residency (LEONIDA_TITLE_PARTIAL_MIPS default ON):
+//   (a) ResourceMinLODClamp > 0 with MostDetailedMip == 0 fills & binds resident mips when mip 0 is unmapped;
+//   (b) VK_EXT_image_view_min_lod clamps a MostDetailedMip == 0, ResourceMinLODClamp == 0 view to filled_from (while
+//       keeping views whose mip range ends before filled_from pending to satisfy
+//       VUID-VkImageViewMinLodCreateInfoEXT-minLod-06456), and upgrades the view in-place when mip 0 arrives;
+//   (c) packed SW_4KB_S mip-tail active_span does not collide with an adjacent gpu_owned neighbor, exact XG gpu_span
+//       for a single-sample 128x128 BC3 composite does not over-claim Vulkan alignment padding, and drop_gpu_owned
+//       re-indexes overlapping title textures at non-base offsets.
+int check_partial_mips(ID3D12Device* device, bool has_min_lod) {
+    const char* who = "partial mips & active_span";
+    if (!rt::d3d12::bindless_set_layout(device)) return 0;
+    if (const char* pm = std::getenv("LEONIDA_TITLE_PARTIAL_MIPS"); pm && std::strcmp(pm, "0") == 0) return 0;
+
+    auto index = [&](const leonida::gfx10::ImageWords& descriptor) {
+        std::uint32_t key[8];
+        std::memcpy(key, descriptor.data(), sizeof(key));
+        return rt::d3d12::bindless_hash_lookup(device, key);
+    };
+    auto submit_empty = [&](GpuReader& gpu) -> int {
+        ID3D12CommandList* lists[]{gpu.list.p};
+        gpu.queue->ExecuteCommandLists(1, lists);
+        EXPECT_HR(gpu.queue->Signal(gpu.fence.p, ++gpu.fence_value), S_OK);
+        EXPECT_HR(gpu.fence->SetEventOnCompletion(gpu.fence_value, gpu.done), S_OK);
+        EXPECT(WaitForSingleObject(gpu.done, 30000) == WAIT_OBJECT_0);
+        return 0;
+    };
+    auto write_view = [&](void* addr, const D3D12_RESOURCE_DESC& desc, UINT layout_word, UINT first_mip,
+                          UINT mip_levels, float min_lod, leonida::gfx10::ImageWords& out) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+        srv.Format = desc.Format;
+        srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        srv.Texture2D = {first_mip, mip_levels, 0, min_lod};
+        std::array<UINT, 14> resource{};
+        std::array<UINT, 16> words{};
+        std::memcpy(resource.data(), &desc, sizeof(desc));
+        resource[11] = layout_word;  // Xbox XG layout word (+44)
+        std::memcpy(words.data(), &srv, sizeof(srv));
+        return rt::d3d12::write_placed_texture_view(device, false, resource.data(), words.data(),
+                                                    reinterpret_cast<UINT64>(addr),
+                                                    {reinterpret_cast<SIZE_T>(out.data())});
+    };
+    auto retire_owned = [&](void* addr, const D3D12_RESOURCE_DESC& desc) -> int {
+        Ref<ID3D12Resource> placement;
+        D3D12_RESOURCE_DESC tmp = desc;
+        tmp.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        EXPECT_HR(rt::d3d12::create_buffer_at_host_address(device, addr, tmp, 6, IID_PPV_ARGS(&placement.p)), S_OK);
+        placement.p->Release();
+        placement.p = nullptr;
+        return 0;
+    };
+
+    GpuReader gpu;
+    EXPECT(!gpu.init(device, 4096));
+
+    // (a) ResourceMinLODClamp > 0 with MostDetailedMip == 0 fills & binds resident mips when mip 0 is unmapped.
+    {
+        rt::xg_xs::ResourceDesc x{};
+        x.dimension = rt::xg_xs::kTexture2D;
+        x.width = 512;
+        x.height = 512;
+        x.depth_or_array = 1;
+        x.mips = 8;
+        x.format = DXGI_FORMAT_BC7_UNORM;
+        x.samples = 1;
+        x.layout = rt::xg_xs::kSwizzled | rt::xg_xs::k64kbS;
+        rt::xg_xs::Texture tiled{};
+        EXPECT(rt::xg_xs::build_texture(x, tiled));
+        const SIZE_T partial_bytes = SIZE_T(rt::xg_xs::mip_chain_bytes(tiled, 2));
+        const SIZE_T full_bytes = SIZE_T(tiled.layout.size);
+        EXPECT(partial_bytes > 0 && partial_bytes < full_bytes);
+        EXPECT(rt::xg_xs::first_mip_within(tiled, partial_bytes) == 2u);
+
+        auto* pages = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, full_bytes, MEM_RESERVE, PAGE_NOACCESS));
+        EXPECT(pages);
+        EXPECT(VirtualAlloc(pages, partial_bytes, MEM_COMMIT, PAGE_READWRITE) == pages);
+        std::memset(pages, 0x3c, partial_bytes);
+
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        desc.Width = x.width;
+        desc.Height = x.height;
+        desc.DepthOrArraySize = 1;
+        desc.MipLevels = x.mips;
+        desc.Format = DXGI_FORMAT_BC7_UNORM;
+        desc.SampleDesc.Count = 1;
+
+        leonida::gfx10::ImageWords clamped_view{}, coarser_view{};
+        EXPECT(write_view(pages, desc, x.layout, 0, x.mips, 2.0f, clamped_view));
+        EXPECT(write_view(pages, desc, x.layout, 0, x.mips, 4.0f, coarser_view));
+        EXPECT(!submit_empty(gpu));
+        if (has_min_lod) {
+            EXPECT(index(clamped_view) != 0);
+            EXPECT(index(coarser_view) != 0);
+        }
+        EXPECT(!retire_owned(pages, desc));
+        VirtualFree(pages, 0, MEM_RELEASE);
+    }
+
+    // (b) VK_EXT_image_view_min_lod clamps MostDetailedMip=0, minLod=0 to filled_from (while leaving a top-only
+    //     view whose mip range ends before filled_from pending for VUID-06456 cleanliness), and upgrades when mip 0
+    //     arrives.
+    {
+        rt::xg_xs::ResourceDesc x{};
+        x.dimension = rt::xg_xs::kTexture2D;
+        x.width = 512;
+        x.height = 512;
+        x.depth_or_array = 1;
+        x.mips = 8;
+        x.format = DXGI_FORMAT_BC7_UNORM;
+        x.samples = 1;
+        x.layout = rt::xg_xs::kSwizzled | rt::xg_xs::k64kbS;
+        rt::xg_xs::Texture tiled{};
+        EXPECT(rt::xg_xs::build_texture(x, tiled));
+        const SIZE_T partial_bytes = SIZE_T(rt::xg_xs::mip_chain_bytes(tiled, 2));
+        const SIZE_T full_bytes = SIZE_T(tiled.layout.size);
+        EXPECT(partial_bytes > 0 && partial_bytes < full_bytes);
+
+        auto* pages = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, full_bytes, MEM_RESERVE, PAGE_NOACCESS));
+        EXPECT(pages);
+        EXPECT(VirtualAlloc(pages, partial_bytes, MEM_COMMIT, PAGE_READWRITE) == pages);
+        std::memset(pages, 0x55, partial_bytes);
+
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        desc.Width = x.width;
+        desc.Height = x.height;
+        desc.DepthOrArraySize = 1;
+        desc.MipLevels = x.mips;
+        desc.Format = DXGI_FORMAT_BC7_UNORM;
+        desc.SampleDesc.Count = 1;
+
+        leonida::gfx10::ImageWords full_view{}, top_only_view{};
+        EXPECT(write_view(pages, desc, x.layout, 0, x.mips, 0.0f, full_view));
+        EXPECT(write_view(pages, desc, x.layout, 0, 2, 0.0f, top_only_view));  // only mips 0..1 (< filled_from 2)
+        EXPECT(!submit_empty(gpu));
+
+        const std::uint32_t idx_partial = index(full_view);
+        if (has_min_lod) {
+            EXPECT(idx_partial != 0);
+            EXPECT(index(top_only_view) == 0);  // cannot clamp beyond last_mip (1)
+        } else {
+            EXPECT(idx_partial == 0);
+        }
+
+        // Now commit the remaining bytes (mips 0..1) and notify map changes (NO texel write note yet), then issue
+        // another slot-70 view BEFORE submitting: refresh_title_texture() must mark stale & touch the watch WITHOUT
+        // unclamping `full_view` or publishing `top_only_view` prematurely before mip 0 uploads (MUST-FIX #2).
+        EXPECT(VirtualAlloc(pages + partial_bytes, full_bytes - partial_bytes, MEM_COMMIT, PAGE_READWRITE) ==
+               pages + partial_bytes);
+        std::memset(pages + partial_bytes, 0xaa, full_bytes - partial_bytes);
+        leonida::title_memory_map::changed(pages + partial_bytes, full_bytes - partial_bytes);
+        {
+            D3D12_SHADER_RESOURCE_VIEW_DESC probe_srv{};
+            probe_srv.Format = desc.Format;
+            probe_srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+            probe_srv.Shader4ComponentMapping = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(0, 1, 2, 0);
+            probe_srv.Texture2D = {0, x.mips, 0, 0.0f};
+            std::array<UINT, 14> rwords{};
+            std::array<UINT, 16> vwords{};
+            std::memcpy(rwords.data(), &desc, sizeof(desc));
+            rwords[11] = x.layout;
+            std::memcpy(vwords.data(), &probe_srv, sizeof(probe_srv));
+            leonida::gfx10::ImageWords probe_slot{};
+            EXPECT(rt::d3d12::write_placed_texture_view(device, false, rwords.data(), vwords.data(),
+                                                        reinterpret_cast<UINT64>(pages),
+                                                        {reinterpret_cast<SIZE_T>(probe_slot.data())}));
+        }
+        if (has_min_lod) {
+            EXPECT(index(full_view) == idx_partial);
+            EXPECT(index(top_only_view) == 0);
+        }
+        EXPECT(!submit_empty(gpu));
+
+        const std::uint32_t idx_full = index(full_view);
+        EXPECT(idx_full != 0);
+        if (has_min_lod) EXPECT(idx_full != idx_partial);  // upgraded from minLod=2.0f view to unclamped view
+        EXPECT(index(top_only_view) != 0);
+
+        EXPECT(!retire_owned(pages, desc));
+        VirtualFree(pages, 0, MEM_RELEASE);
+    }
+
+    // (c) Packed SW_4KB_S mip-tail active_span does NOT collide with an adjacent gpu_owned neighbor, and
+    //     drop_gpu_owned re-indexes overlapping title textures at non-base offsets.
+    {
+        rt::xg_xs::ResourceDesc x{};
+        x.dimension = rt::xg_xs::kTexture2D;
+        x.width = 512;
+        x.height = 512;
+        x.depth_or_array = 1;
+        x.mips = 8;
+        x.format = DXGI_FORMAT_BC7_UNORM;
+        x.samples = 1;
+        x.layout = rt::xg_xs::kSwizzled | rt::xg_xs::k4kbS;
+        rt::xg_xs::Texture tiled{};
+        EXPECT(rt::xg_xs::build_texture(x, tiled));
+        const SIZE_T active = SIZE_T(rt::xg_xs::mip_chain_bytes(tiled, 2));
+        EXPECT(active == 0x6000u && tiled.layout.size > 0x40000u);
+
+        constexpr SIZE_T total = 512 * 1024;
+        auto* pages = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, total, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        EXPECT(pages);
+        std::memset(pages, 0x22, total);
+
+        // Place a gpu_owned render target immediately at pages + 0x6000 (exact end of the mip-2 active_span,
+        // deep inside the full 344 KiB logical layout.size!).
+        D3D12_RESOURCE_DESC rt_desc{};
+        rt_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        rt_desc.Width = 256;
+        rt_desc.Height = 256;
+        rt_desc.DepthOrArraySize = 1;
+        rt_desc.MipLevels = 1;
+        rt_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        rt_desc.SampleDesc.Count = 1;
+        rt_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        Ref<ID3D12Resource> neighbor_rt;
+        EXPECT_HR(rt::d3d12::create_buffer_at_host_address(device, pages + active, rt_desc, 6,
+                                                           IID_PPV_ARGS(&neighbor_rt.p)),
+                  S_OK);
+
+        D3D12_RESOURCE_DESC tail_desc{};
+        tail_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        tail_desc.Width = x.width;
+        tail_desc.Height = x.height;
+        tail_desc.DepthOrArraySize = 1;
+        tail_desc.MipLevels = x.mips;
+        tail_desc.Format = DXGI_FORMAT_BC7_UNORM;
+        tail_desc.SampleDesc.Count = 1;
+
+        leonida::gfx10::ImageWords tail_view{};
+        EXPECT(write_view(pages, tail_desc, x.layout, 2, x.mips - 2, 0.0f, tail_view));
+        EXPECT(!submit_empty(gpu));
+        // Previously over_gpu_owned checked [pages, pages + 344 KiB) against pages + 0x6000 and refused to fill!
+        EXPECT(index(tail_view) != 0);
+
+        EXPECT(!retire_owned(pages, tail_desc));
+        neighbor_rt.p->Release();
+        neighbor_rt.p = nullptr;
+        VirtualFree(pages, 0, MEM_RELEASE);
+    }
+
+    // (d) drop_gpu_owned re-indexes overlapping textures at non-base interior offsets when the gpu_owned target goes.
+    {
+        constexpr SIZE_T bytes = 4 * 65536;
+        auto* pages = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        EXPECT(pages);
+        std::memset(pages, 0x11, bytes);
+
+        D3D12_RESOURCE_DESC target{};
+        target.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        target.Width = 256;
+        target.Height = 256;
+        target.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        target.SampleDesc.Count = target.DepthOrArraySize = target.MipLevels = 1;
+        target.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        Ref<ID3D12Resource> rendered;
+        EXPECT_HR(rt::d3d12::create_buffer_at_host_address(device, pages, target, 6, IID_PPV_ARGS(&rendered.p)), S_OK);
+
+        constexpr UINT width = 256, height = 256;
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        desc.Width = width;
+        desc.Height = height;
+        desc.Format = DXGI_FORMAT_R8_UNORM;
+        desc.SampleDesc.Count = desc.DepthOrArraySize = desc.MipLevels = 1;
+        leonida::title_xg_layouts::note({UINT(desc.Dimension), UINT(desc.Format), height, 1, 1, width}, 1);
+        auto* over = pages + 65536;  // interior offset (not exact base `pages`)
+        Ref<ID3D12Resource> texture;
+        EXPECT_HR(rt::d3d12::create_buffer_at_host_address(device, over, desc, 6, IID_PPV_ARGS(&texture.p)), S_OK);
+        void* mapped = nullptr;
+        EXPECT_HR(texture->Map(0, nullptr, &mapped), S_OK);
+        Ref<ID3D12DescriptorHeap> named;
+        EXPECT(!name_texture(device, texture.p, named));
+
+        std::memset(over, 0x55, 65536);
+        EXPECT(!submit_empty(gpu));
+        std::vector<std::uint8_t> pixels(width * height, 0);
+        EXPECT_HR(texture->ReadFromSubresource(pixels.data(), width, UINT(pixels.size()), 0, nullptr), S_OK);
+        EXPECT(std::none_of(pixels.begin(), pixels.end(), [](auto v) { return v == 0x55; }));
+
+        // Release the render target: drop_gpu_owned must re-index the interior overlapping texture at pages + 65536!
+        rendered.p->Release();
+        rendered.p = nullptr;
+        EXPECT(!submit_empty(gpu));
+        EXPECT_HR(texture->ReadFromSubresource(pixels.data(), width, UINT(pixels.size()), 0, nullptr), S_OK);
+        EXPECT(std::all_of(pixels.begin(), pixels.end(), [](auto v) { return v == 0x55; }));
+
+        texture->Unmap(0, nullptr);
+        texture.p->Release();
+        texture.p = nullptr;
+        VirtualFree(pages, 0, MEM_RELEASE);
+    }
+
+    // (e) MUST-FIX #1 regression: full CopyResource onto an unbound deferred shared_zero_ slot-133 BC7 texture with
+    //     a pre-existing SRV must NOT call publish_streamed_texture(0) while unbound (0 VUID-01020 errors).
+    {
+        constexpr SIZE_T bytes = 2 * 65536;
+        void* pages = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        EXPECT(pages);
+        std::memset(pages, 0, bytes);
+
+        D3D12_RESOURCE_DESC bc7{};
+        bc7.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        bc7.Width = 64;
+        bc7.Height = 64;
+        bc7.DepthOrArraySize = 1;
+        bc7.MipLevels = 4;
+        bc7.Format = DXGI_FORMAT_BC7_UNORM;
+        bc7.SampleDesc.Count = 1;
+        Ref<ID3D12Resource> dst, src;
+        EXPECT_HR(rt::d3d12::create_buffer_at_host_address(device, pages, bc7, 6, IID_PPV_ARGS(&dst.p)), S_OK);
+
+        D3D12_HEAP_PROPERTIES default_heap{D3D12_HEAP_TYPE_DEFAULT};
+        EXPECT_HR(device->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &bc7,
+                                                  D3D12_RESOURCE_STATE_COPY_SOURCE, nullptr, IID_PPV_ARGS(&src.p)),
+                  S_OK);
+
+        // Create an SRV BEFORE CopyResource while dst is still on shared_zero_ (unbound_bytes() > 0).
+        D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+        srv.Format = DXGI_FORMAT_BC7_UNORM;
+        srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        srv.Texture2D = {0, 4, 0, 0.0f};
+        leonida::gfx10::ImageWords srv_words{};
+        device->CreateShaderResourceView(dst.p, &srv, {reinterpret_cast<SIZE_T>(srv_words.data())});
+
+        GpuReader copy_gpu;
+        EXPECT(!copy_gpu.init(device, 4096));
+        EXPECT_HR(copy_gpu.allocator->Reset(), S_OK);
+        EXPECT_HR(copy_gpu.list->Reset(copy_gpu.allocator.p, nullptr), S_OK);
+        copy_gpu.list->CopyResource(dst.p, src.p);
+        EXPECT_HR(copy_gpu.list->Close(), S_OK);
+        EXPECT(!submit_empty(copy_gpu));
+        EXPECT(index(srv_words) != 0);
+
+        dst.p->Release();
+        dst.p = nullptr;
+        src.p->Release();
+        src.p = nullptr;
+        VirtualFree(pages, 0, MEM_RELEASE);
+    }
+
+    // (f) MUST-FIX #3 regression: already-backed non-GPU-written slot-133 RGBA8 texture with pre-existing API SRVs
+    //     (full view + top-only view covering only mips 0..1) partially uploaded from mip 2 must clamp the full view
+    //     and detach the top-only view until mips 0..1 arrive.
+    if (has_min_lod) {
+        rt::xg_xs::ResourceDesc x{};
+        x.dimension = rt::xg_xs::kTexture2D;
+        x.width = 256;
+        x.height = 256;
+        x.depth_or_array = 1;
+        x.mips = 6;
+        x.format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        x.samples = 1;
+        x.layout = rt::xg_xs::kSwizzled | rt::xg_xs::k64kbS;
+        rt::xg_xs::Texture tiled{};
+        EXPECT(rt::xg_xs::build_texture(x, tiled));
+        const SIZE_T partial_bytes = SIZE_T(rt::xg_xs::mip_chain_bytes(tiled, 2));
+        const SIZE_T full_bytes = SIZE_T(tiled.layout.size);
+        EXPECT(partial_bytes > 0 && partial_bytes < full_bytes);
+
+        auto* pages = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, full_bytes, MEM_RESERVE, PAGE_NOACCESS));
+        EXPECT(pages);
+        EXPECT(VirtualAlloc(pages, partial_bytes, MEM_COMMIT, PAGE_READWRITE) == pages);
+        std::memset(pages, 0x44, partial_bytes);
+
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        desc.Width = x.width;
+        desc.Height = x.height;
+        desc.DepthOrArraySize = 1;
+        desc.MipLevels = x.mips;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        Ref<ID3D12Resource> placed;
+        EXPECT_HR(rt::d3d12::create_buffer_at_host_address(device, pages, desc, 6, IID_PPV_ARGS(&placed.p)), S_OK);
+
+        D3D12_SHADER_RESOURCE_VIEW_DESC full_srv{};
+        full_srv.Format = desc.Format;
+        full_srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        full_srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        full_srv.Texture2D = {0, x.mips, 0, 0.0f};
+        leonida::gfx10::ImageWords api_full{}, api_top_only{};
+        device->CreateShaderResourceView(placed.p, &full_srv, {reinterpret_cast<SIZE_T>(api_full.data())});
+
+        D3D12_SHADER_RESOURCE_VIEW_DESC top_srv = full_srv;
+        top_srv.Texture2D = {0, 2, 0, 0.0f};  // mips 0..1 only (< filled_from 2)
+        device->CreateShaderResourceView(placed.p, &top_srv, {reinterpret_cast<SIZE_T>(api_top_only.data())});
+
+        const std::uint32_t idx_full_before = index(api_full);
+        EXPECT(idx_full_before != 0 && index(api_top_only) != 0);
+
+        // Give the slot-133 placement its exact non-guessed SW_64KB_S layout via a slot-70 view, then submit.
+        leonida::gfx10::ImageWords s70{};
+        EXPECT(write_view(pages, desc, x.layout, 0, x.mips, 0.0f, s70));
+        EXPECT(!submit_empty(gpu));
+
+        const std::uint32_t idx_full_clamped = index(api_full);
+        EXPECT(idx_full_clamped != 0 && idx_full_clamped != idx_full_before);
+        EXPECT(index(api_top_only) == 0);  // detached instead of sampling unfilled mips 0..1
+
+        // Commit mips 0..1 and notify: both views must upgrade / rebind.
+        EXPECT(VirtualAlloc(pages + partial_bytes, full_bytes - partial_bytes, MEM_COMMIT, PAGE_READWRITE) ==
+               pages + partial_bytes);
+        std::memset(pages + partial_bytes, 0x88, full_bytes - partial_bytes);
+        leonida::title_memory_map::changed(pages + partial_bytes, full_bytes - partial_bytes);
+        leonida::title_texel_writes::note(pages + partial_bytes, full_bytes - partial_bytes);
+        EXPECT(!submit_empty(gpu));
+
+        EXPECT(index(api_full) != 0 && index(api_full) != idx_full_clamped);
+        EXPECT(index(api_top_only) != 0);
+
+        placed.p->Release();
+        placed.p = nullptr;
+        VirtualFree(pages, 0, MEM_RELEASE);
+    }
+
+    // (g) MUST-FIX #4 regression: small single-sample RT (64x64 RGBA8, no title_xg_layout) must claim its full
+    //     backing span (64 KiB tile) rather than under-claiming a guessed SW_4KB_S 16 KiB span.
+    {
+        constexpr SIZE_T bytes = 2 * 65536;
+        auto* pages = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        EXPECT(pages);
+        std::memset(pages, 0x11, bytes);
+
+        D3D12_RESOURCE_DESC small_rt{};
+        small_rt.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        small_rt.Width = 64;
+        small_rt.Height = 64;
+        small_rt.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        small_rt.SampleDesc.Count = small_rt.DepthOrArraySize = small_rt.MipLevels = 1;
+        small_rt.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        Ref<ID3D12Resource> rt;
+        EXPECT_HR(rt::d3d12::create_buffer_at_host_address(device, pages, small_rt, 6, IID_PPV_ARGS(&rt.p)), S_OK);
+
+        // Place a plain mapped texture at +16 KiB (outside guessed 16 KiB SW_4KB_S, inside the RT's 64 KiB backing).
+        constexpr UINT side = 64;
+        D3D12_RESOURCE_DESC plain{};
+        plain.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        plain.Width = side;
+        plain.Height = side;
+        plain.Format = DXGI_FORMAT_R8_UNORM;
+        plain.SampleDesc.Count = plain.DepthOrArraySize = plain.MipLevels = 1;
+        leonida::title_xg_layouts::note({UINT(plain.Dimension), UINT(plain.Format), side, 1, 1, side}, 1);
+        auto* over = pages + 0x4000;
+        Ref<ID3D12Resource> tex;
+        EXPECT_HR(rt::d3d12::create_buffer_at_host_address(device, over, plain, 6, IID_PPV_ARGS(&tex.p)), S_OK);
+        void* mapped = nullptr;
+        EXPECT_HR(tex->Map(0, nullptr, &mapped), S_OK);
+        Ref<ID3D12DescriptorHeap> named;
+        EXPECT(!name_texture(device, tex.p, named));
+
+        std::memset(over, 0x66, side * side);
+        EXPECT(!submit_empty(gpu));
+        std::vector<std::uint8_t> pixels(side * side, 0);
+        EXPECT_HR(tex->ReadFromSubresource(pixels.data(), side, UINT(pixels.size()), 0, nullptr), S_OK);
+        EXPECT(std::none_of(pixels.begin(), pixels.end(), [](auto v) { return v == 0x66; }));
+
+        tex->Unmap(0, nullptr);
+        tex.p->Release();
+        tex.p = nullptr;
+        rt.p->Release();
+        rt.p = nullptr;
+        VirtualFree(pages, 0, MEM_RELEASE);
+    }
+
+    std::puts("partial mips (ResourceMinLODClamp, VK_EXT_image_view_min_lod clamp/upgrade, SW_4KB_S active_span, drop_gpu_owned): passed");
+    return 0;
+}
+
 // A persistent Map can become readable without notifying xmem or calling Map a second time.
 int check_mapped_plane(ID3D12Device* device) {
     const char* who = "persistent slot-133 plane";
@@ -2825,7 +3296,8 @@ int main(int argc, char** argv) {
     const bool prefix_only = argc == 2 && std::strcmp(argv[1], "--host-prefix-only") == 0;
     const bool async_plane = argc == 2 && std::strcmp(argv[1], "--mapped-plane-async") == 0;
     const bool gpu_copied_only = argc == 2 && std::strcmp(argv[1], "--gpu-copied-textures") == 0;
-    if (argc != 1 && !prefix_only && !async_plane && !gpu_copied_only) return 2;
+    const bool partial_mips_only = argc == 2 && std::strcmp(argv[1], "--partial-mips") == 0;
+    if (argc != 1 && !prefix_only && !async_plane && !gpu_copied_only && !partial_mips_only) return 2;
     vktest::Device vk;
     const auto status = vk.initialize();
     if (status == vktest::DeviceStatus::unavailable) return 77;
@@ -2844,6 +3316,7 @@ int main(int argc, char** argv) {
         info.host_image_copy = vk.host_image_copy;
         info.bindless = vk.bindless;
         info.bindless_partially_bound = vk.partially_bound;
+        info.image_view_min_lod = vk.image_view_min_lod;
         info.robust_image_access = vk.robust_image_access;  // a Texture3D UAV is bound only with it
         if (FAILED(rt::d3d12::create_vulkan_device(info, IID_PPV_ARGS(&ours.p)))) return 1;
         if (prefix_only) {
@@ -2869,6 +3342,15 @@ int main(int argc, char** argv) {
             result += check_gpu_copied_title_textures(staged.p);
             return result || vk.validation_errors() ? 1 : 0;
         }
+        if (partial_mips_only) {
+            int result = vk.host_image_copy ? check_partial_mips(ours.p, vk.image_view_min_lod) : 0;
+            auto no_host_copy = info;
+            no_host_copy.host_image_copy = false;
+            Ref<ID3D12Device> staged;
+            if (FAILED(rt::d3d12::create_vulkan_device(no_host_copy, IID_PPV_ARGS(&staged.p)))) return 1;
+            result += check_partial_mips(staged.p, vk.image_view_min_lod);
+            return result || vk.validation_errors() ? 1 : 0;
+        }
         failures += check(ours.p, "vulkan");
         const std::vector<Case> vulkan_cases = open_cases(ours.p);
         print_cases(vulkan_cases, "vulkan");
@@ -2883,6 +3365,7 @@ int main(int argc, char** argv) {
             failures += check_texture_over_render_target(ours.p);
             failures += check_view_over_render_target(ours.p);
             failures += check_gpu_copied_title_textures(ours.p);
+            failures += check_partial_mips(ours.p, vk.image_view_min_lod);
             for (const DWORD modifier : {DWORD(0), DWORD(PAGE_WRITECOMBINE)})
                 failures += check_mapped_plane_byte(ours.p, modifier);
             failures += check_mapped_bc_array(ours.p);
@@ -2896,6 +3379,7 @@ int main(int argc, char** argv) {
             failures += check_placed_view_map_changes(staged.p);
             failures += check_shared_bc_placements(staged.p, true);
             failures += check_gpu_copied_title_textures(staged.p);
+            failures += check_partial_mips(staged.p, vk.image_view_min_lod);
             failures += check_mapped_plane(staged.p);
             failures += check_mapped_bc_array(staged.p);
         }

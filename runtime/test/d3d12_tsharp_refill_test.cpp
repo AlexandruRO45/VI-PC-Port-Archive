@@ -18,7 +18,9 @@
 #include "d3d12_test_shaders.h"
 #include "../shims/d3d12_com.h"
 #include "../shims/d3d12_xs_device.h"
+#include "../shims/xg_xs_layout.h"
 #include "../src/shader_library.h"
+#include "../src/title_texture_memory.h"
 
 #include <array>
 #include <cstdint>
@@ -321,6 +323,125 @@ int main() {
         EXPECT(SUCCEEDED(queue->Signal(fence.p, 3)));
         EXPECT(SUCCEEDED(fence->SetEventOnCompletion(3, nullptr)));
         EXPECT(rt::d3d12::bindless_hash_lookup(device.p, key) == 0);
+
+        // Partial-mip GPU sampling + upgrade via VK_EXT_image_view_min_lod:
+        // A 256x256 RGBA8 6-mip SW_64KB_S texture with only mips 2..5 committed (filled green) and mips 0..1 unmapped:
+        // a MostDetailedMip=0, ResourceMinLODClamp=0 view samples green (mip 2) instead of black fallback with 0
+        // validation errors, and upgrades to red (mip 0) as soon as mips 0..1 are committed.
+        const char* pm_env = std::getenv("LEONIDA_TITLE_PARTIAL_MIPS");
+        if (d.image_view_min_lod && (!pm_env || std::strcmp(pm_env, "0") != 0)) {
+            rt::xg_xs::ResourceDesc x{};
+            x.dimension = rt::xg_xs::kTexture2D;
+            x.width = 256;
+            x.height = 256;
+            x.depth_or_array = 1;
+            x.mips = 6;
+            x.format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            x.samples = 1;
+            x.layout = rt::xg_xs::kSwizzled | rt::xg_xs::k64kbS;
+            rt::xg_xs::Texture tiled{};
+            EXPECT(rt::xg_xs::build_texture(x, tiled));
+            const SIZE_T partial_bytes = SIZE_T(rt::xg_xs::mip_chain_bytes(tiled, 2));
+            const SIZE_T full_bytes = SIZE_T(tiled.layout.size);
+            EXPECT(partial_bytes > 0 && partial_bytes < full_bytes);
+            EXPECT(rt::xg_xs::first_mip_within(tiled, partial_bytes) == 2u);
+
+            auto* pages = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, full_bytes, MEM_RESERVE, PAGE_NOACCESS));
+            EXPECT(pages);
+            EXPECT(VirtualAlloc(pages, partial_bytes, MEM_COMMIT, PAGE_READWRITE) == pages);
+            std::memset(pages, 0, partial_bytes);
+
+            constexpr Texel kGreen{0, 220, 40, 255};
+            constexpr Texel kRed{240, 20, 10, 255};
+            std::vector<std::uint64_t> cols;
+            auto fill_mip = [&](unsigned level, Texel color) {
+                const auto& m = tiled.layout.plane[0].mips[level];
+                const std::uint32_t row = m.width_elements * 4u;
+                std::vector<std::uint8_t> src(std::size_t(row) * m.height_elements);
+                for (std::size_t i = 0; i < src.size(); i += 4) std::memcpy(src.data() + i, color.data(), 4);
+                rt::xg_xs::copy_elements<true>(tiled, level, 0, src.data(), pages, row, std::uint32_t(src.size()), cols);
+            };
+            for (unsigned m = 2; m < x.mips; ++m) fill_mip(m, kGreen);
+
+            D3D12_RESOURCE_DESC pdesc{};
+            pdesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            pdesc.Width = x.width;
+            pdesc.Height = x.height;
+            pdesc.DepthOrArraySize = 1;
+            pdesc.MipLevels = x.mips;
+            pdesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            pdesc.SampleDesc.Count = 1;
+            D3D12_SHADER_RESOURCE_VIEW_DESC psrv{};
+            psrv.Format = pdesc.Format;
+            psrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+            psrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            psrv.Texture2D = {0, x.mips, 0, 0.0f};
+            std::array<UINT, 14> rwords{};
+            std::array<UINT, 16> vwords{};
+            std::memcpy(rwords.data(), &pdesc, sizeof(pdesc));
+            rwords[11] = x.layout;
+            std::memcpy(vwords.data(), &psrv, sizeof(psrv));
+
+            const std::uint64_t view_gpu = reinterpret_cast<XboxHeapHandleFn>(slot(view_heap.p, 10))(view_heap.p);
+            EXPECT(view_gpu && view_gpu < (1ull << 32));
+            EXPECT(rt::d3d12::write_placed_texture_view(inner, false, rwords.data(), vwords.data(),
+                                                        reinterpret_cast<UINT64>(pages),
+                                                        D3D12_CPU_DESCRIPTOR_HANDLE{SIZE_T(view_cpu)}));
+
+            auto sample_view = [&](UINT64 fence_val, std::vector<std::uint8_t>& out) -> bool {
+                if (FAILED(allocator->Reset()) || FAILED(list->Reset(allocator.p, nullptr))) return false;
+                D3D12_RESOURCE_BARRIER to_uav = transition(output.p, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                                           D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                list->ResourceBarrier(1, &to_uav);
+                ID3D12DescriptorHeap* h[] = {view_heap.p, sampler_heap.p};
+                list->SetDescriptorHeaps(2, h);
+                list->SetComputeRootSignature(root.p);
+                list->SetPipelineState(pso.p);
+                list->SetComputeRootUnorderedAccessView(1, output_va);
+                list->SetComputeRootDescriptorTable(2, D3D12_GPU_DESCRIPTOR_HANDLE{view_gpu});
+                list->SetComputeRootDescriptorTable(3, D3D12_GPU_DESCRIPTOR_HANDLE{sampler_gpu});
+                const std::uint32_t c[2] = {0, 0};
+                list->SetComputeRoot32BitConstants(0, 2, c, 0);
+                list->Dispatch(1, 1, 1);
+                D3D12_RESOURCE_BARRIER b = transition(output.p, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                                      D3D12_RESOURCE_STATE_COPY_SOURCE);
+                list->ResourceBarrier(1, &b);
+                list->CopyBufferRegion(readback.p, 0, output.p, 0, out.size());
+                if (list->Close() != S_OK) return false;
+                queue->ExecuteCommandLists(1, lists);
+                if (rt::d3d12::last_execute_result(queue.p) != leonida::ReplayResult::success) return false;
+                if (FAILED(queue->Signal(fence.p, fence_val)) || FAILED(fence->SetEventOnCompletion(fence_val, nullptr)))
+                    return false;
+                void* p = nullptr;
+                if (FAILED(readback->Map(0, nullptr, &p))) return false;
+                std::memcpy(out.data(), p, out.size());
+                readback->Unmap(0, nullptr);
+                return true;
+            };
+
+            std::vector<std::uint8_t> partial_px(run_bytes), full_px(run_bytes);
+            EXPECT(sample_view(4, partial_px));
+            for (UINT i = 0; i < texels; ++i)
+                EXPECT(std::memcmp(partial_px.data() + i * 4, kGreen.data(), 4) == 0);
+
+            // Commit mips 0..1, write solid red into mips 0..1, notify map + texel writes, and re-sample.
+            EXPECT(VirtualAlloc(pages + partial_bytes, full_bytes - partial_bytes, MEM_COMMIT, PAGE_READWRITE) ==
+                   pages + partial_bytes);
+            fill_mip(1, kRed);
+            fill_mip(0, kRed);
+            leonida::title_memory_map::changed(pages + partial_bytes, full_bytes - partial_bytes);
+            leonida::title_texel_writes::note(pages + partial_bytes, full_bytes - partial_bytes);
+            EXPECT(sample_view(5, full_px));
+            for (UINT i = 0; i < texels; ++i)
+                EXPECT(std::memcmp(full_px.data() + i * 4, kRed.data(), 4) == 0);
+
+            // Retire the owned slot-70 texture before releasing the CPU pages.
+            Ref<ID3D12Resource> retire;
+            EXPECT(SUCCEEDED(rt::d3d12::create_buffer_at_host_address(inner, pages, pdesc, 6, IID_PPV_ARGS(&retire.p))));
+            retire.reset();
+            VirtualFree(pages, 0, MEM_RELEASE);
+            std::printf("partial-mip GPU sample: clamped to mip 2 (green) while mip 0 unmapped, upgraded to mip 0 (red)\n");
+        }
 
         for (auto* r : {&probe, &upload, &output, &readback}) r->reset();
         pso.reset();

@@ -109,6 +109,7 @@
 #include <cctype>
 #include <chrono>
 #include <climits>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -4160,10 +4161,16 @@ struct DeviceState {
     // any lock: this one is a leaf).
     std::mutex titles_named_mutex;
     std::vector<std::uint64_t> titles_named;
+    std::vector<std::pair<std::uint64_t, std::uint32_t>> titles_view_mips;
     std::atomic<bool> titles_named_pending{false};
     void title_texture_named(std::uint64_t address) {
         std::lock_guard lock(titles_named_mutex);
         titles_named.push_back(address);
+        titles_named_pending.store(true, std::memory_order_release);
+    }
+    void title_texture_view_mip(std::uint64_t address, std::uint32_t min_mip) {
+        std::lock_guard lock(titles_named_mutex);
+        titles_view_mips.emplace_back(address, min_mip);
         titles_named_pending.store(true, std::memory_order_release);
     }
     void title_texture_mapped(const void* resource, std::uint64_t address);
@@ -12943,6 +12950,12 @@ struct DeviceState {
         return bind_image_locked(words, image, vk_image, image_format, aspects, storage, allow_channel_cast,
                                  uint_backed, nullptr, evictable);
     }
+    static bool supports_min_lod_clamp(leonida::gfx10::ImageType type) {
+        using T = leonida::gfx10::ImageType;
+        return type == T::image_1d || type == T::image_2d || type == T::image_2d_array || type == T::cube ||
+               type == T::image_3d;
+    }
+
     bool bind_image_locked(const leonida::gfx10::ImageWords& words, const leonida::gfx10::Image& image,
                            VkImage vk_image, VkFormat image_format, VkImageAspectFlags aspects, bool storage,
                            bool allow_channel_cast = false, VkFormat uint_backed = VK_FORMAT_UNDEFINED,
@@ -12951,13 +12964,28 @@ struct DeviceState {
         if (!bindless) return false;
         const bool effective_evictable = evictable || binding_from_title_heap;
         bool is_zero_view = false;
+        float partial_min_lod = 0.0f;
         auto pending = pending_image_keys.find(vk_image);
-        if (pending != pending_image_keys.end() && image.first_mip < pending->second.first_mip) {
-            auto [it, inserted] = pending->second.keys.try_emplace(words, PendingImageKey{image, effective_evictable});
-            if (!inserted && !effective_evictable) it->second.evictable = false;
-            if (!pending->second.zero) return true;
-            vk_image = pending->second.zero;
-            is_zero_view = true;
+        if (pending != pending_image_keys.end()) {
+            const std::uint32_t filled_from = pending->second.first_mip;
+            const std::uint32_t view_min_mip = leonida::effective_min_mip(image.first_mip, g::image_min_lod(words));
+            if (view_min_mip < filled_from) {
+                auto [it, inserted] =
+                    pending->second.keys.try_emplace(words, PendingImageKey{image, effective_evictable});
+                if (!inserted && !effective_evictable) it->second.evictable = false;
+                const std::uint32_t last_mip = image.mip_count ? image.first_mip + image.mip_count - 1 : image.first_mip;
+                const bool can_partial_clamp =
+                    !pending->second.zero && filled_from != UINT32_MAX && info.image_view_min_lod && !storage &&
+                    supports_min_lod_clamp(image.type) && (aspects & VK_IMAGE_ASPECT_COLOR_BIT) != 0 &&
+                    image.mip_count > 0 && filled_from <= last_mip;
+                if (can_partial_clamp) {
+                    partial_min_lod = float(filled_from);
+                } else {
+                    if (!pending->second.zero) return true;
+                    vk_image = pending->second.zero;
+                    is_zero_view = true;
+                }
+            }
         }
         const bool depth_or_stencil = (aspects & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) != 0;
         // A T# of 8_UINT on a depth-stencil image is a view of its stencil plane (image_descriptor, D3D-75). Vulkan
@@ -12995,7 +13023,7 @@ struct DeviceState {
         const bool sampled_only = uint_backed || (view_format != image_format && view_format != VK_FORMAT_UNDEFINED);
         return bind_image_views_locked(words, image, vk_image, view_format, channels_format,
                                        uint_backed ? image_format : view_format, aspects, true, storage, {},
-                                       sampled_only, why, effective_evictable, is_zero_view);
+                                       sampled_only, why, effective_evictable, is_zero_view, partial_min_lod);
     }
     // The same for a view whose formats the caller has worked out: `view_format` of the sampled view (made when
     // `sampled`), `channels_format` whose channels the T#'s swizzle selects from, `storage_format` of the storage view.
@@ -13010,32 +13038,67 @@ struct DeviceState {
             evictable = (it != images_by_address.end() && it->second == evictable_owner);
         }
         return bind_image_views_locked(words, image, vk_image, view_format, channels_format, storage_format, aspects,
-                                       sampled, storage, slices, true, nullptr, evictable, false);
+                                       sampled, storage, slices, true, nullptr, evictable, false, 0.0f);
     }
     bool bind_image_views_locked(const leonida::gfx10::ImageWords& words, const leonida::gfx10::Image& image,
                                  VkImage vk_image, VkFormat view_format, VkFormat channels_format,
                                  VkFormat storage_format, VkImageAspectFlags aspects, bool sampled, bool storage,
                                  VolumeSlices slices, bool sampled_only, const char** why = nullptr,
-                                 bool evictable = false, bool is_zero_view = false) {
+                                 bool evictable = false, bool is_zero_view = false, float partial_min_lod = 0.0f) {
         namespace g = leonida::gfx10;
         if (!bindless) {
             if (storage) log_once("unordered-access view needs the Vulkan bindless set; type", int(image.type));
             return false;
         }
         const bool effective_evictable = evictable || binding_from_title_heap;
-        if (!is_zero_view) {
-            if (const auto pending = pending_image_keys.find(vk_image);
-                pending != pending_image_keys.end() && image.first_mip < pending->second.first_mip) {
-                auto [it, inserted] =
-                    pending->second.keys.try_emplace(words, PendingImageKey{image, effective_evictable});
-                if (!inserted && !effective_evictable) it->second.evictable = false;
-                if (!pending->second.zero) return true;
-                vk_image = pending->second.zero;
-                is_zero_view = true;
+        if (!is_zero_view && partial_min_lod == 0.0f) {
+            if (const auto pending = pending_image_keys.find(vk_image); pending != pending_image_keys.end()) {
+                const std::uint32_t filled_from = pending->second.first_mip;
+                const std::uint32_t view_min_mip = leonida::effective_min_mip(image.first_mip, g::image_min_lod(words));
+                if (view_min_mip < filled_from) {
+                    auto [it, inserted] =
+                        pending->second.keys.try_emplace(words, PendingImageKey{image, effective_evictable});
+                    if (!inserted && !effective_evictable) it->second.evictable = false;
+                    const std::uint32_t last_mip =
+                        image.mip_count ? image.first_mip + image.mip_count - 1 : image.first_mip;
+                    const bool can_partial_clamp =
+                        !pending->second.zero && filled_from != UINT32_MAX && info.image_view_min_lod && sampled &&
+                        !storage && supports_min_lod_clamp(image.type) && (aspects & VK_IMAGE_ASPECT_COLOR_BIT) != 0 &&
+                        image.mip_count > 0 && filled_from <= last_mip;
+                    if (can_partial_clamp) {
+                        partial_min_lod = float(filled_from);
+                    } else {
+                        if (!pending->second.zero) return true;
+                        vk_image = pending->second.zero;
+                        is_zero_view = true;
+                    }
+                }
+            }
+        }
+        VkImageViewMinLodCreateInfoEXT clamp{VK_STRUCTURE_TYPE_IMAGE_VIEW_MIN_LOD_CREATE_INFO_EXT};
+        bool has_min_lod = false;
+        std::uint32_t min_lod_bits = 0;
+        bool empty_lod_range = false;
+        if (!storage && supports_min_lod_clamp(image.type) && (aspects & VK_IMAGE_ASPECT_COLOR_BIT)) {
+            // Use the clamp in the T# itself: views with identical keys must sample identically.
+            // For a partially-filled streamed texture, raise minLod to filled_from until finer mips arrive.
+            clamp.minLod = (std::max)(g::image_min_lod(words), partial_min_lod);
+            if (clamp.minLod > float(image.first_mip + image.mip_count - 1)) {
+                empty_lod_range = true;
+            } else if (clamp.minLod > float(image.first_mip)) {
+                if (!info.image_view_min_lod) {
+                    log_once("SRV requires VK_EXT_image_view_min_lod; first mip", int(image.first_mip));
+                    return false;
+                }
+                has_min_lod = true;
+                min_lod_bits = std::bit_cast<std::uint32_t>(clamp.minLod);
             }
         }
         const auto existing = image_entries.find(words);
-        if (existing != image_entries.end() && (existing->second.storage || !storage)) {
+        if (existing != image_entries.end() && (existing->second.storage || !storage) &&
+            existing->second.view_key.vk_image == vk_image &&
+            existing->second.view_key.has_min_lod == has_min_lod &&
+            existing->second.view_key.min_lod_bits == min_lod_bits) {
             const std::uint64_t gen = ++tsharp_use_gen;
             existing->second.last_seen_gen = gen;
             const auto sv_it = shared_views.find(existing->second.view_key);
@@ -13099,29 +13162,13 @@ struct DeviceState {
         view_info.viewType = g::vulkan_view_type(image.type);
         view_info.format = view_format;
         auto swizzle = image.swizzle;
-        VkImageViewMinLodCreateInfoEXT clamp{VK_STRUCTURE_TYPE_IMAGE_VIEW_MIN_LOD_CREATE_INFO_EXT};
-        bool has_min_lod = false;
-        std::uint32_t min_lod_bits = 0;
-        const bool supports_lod_clamp = image.type == g::ImageType::image_1d || image.type == g::ImageType::image_2d ||
-                                        image.type == g::ImageType::image_2d_array || image.type == g::ImageType::cube ||
-                                        image.type == g::ImageType::image_3d;
-        if (!storage && supports_lod_clamp && (aspects & VK_IMAGE_ASPECT_COLOR_BIT)) {
-            // Use the clamp in the T# itself: views with identical keys must sample identically.
-            clamp.minLod = g::image_min_lod(words);
-            if (clamp.minLod > float(image.first_mip + image.mip_count - 1)) {
-                // The accessible mip set is empty. Keep the dimensions and constant/missing channels.
-                for (auto& channel : swizzle)
-                    if (channel != g::select_one) channel = g::select_zero;
-            } else if (clamp.minLod > float(image.first_mip)) {
-                if (!info.image_view_min_lod) {
-                    log_once("SRV requires VK_EXT_image_view_min_lod; first mip", int(image.first_mip));
-                    return false;
-                }
-                clamp.pNext = view_info.pNext;
-                view_info.pNext = &clamp;
-                has_min_lod = true;
-                min_lod_bits = std::bit_cast<std::uint32_t>(clamp.minLod);
-            }
+        if (empty_lod_range) {
+            // The accessible mip set is empty. Keep the dimensions and constant/missing channels.
+            for (auto& channel : swizzle)
+                if (channel != g::select_one) channel = g::select_zero;
+        } else if (has_min_lod) {
+            clamp.pNext = view_info.pNext;
+            view_info.pNext = &clamp;
         }
         view_info.components = g::vulkan_swizzle(swizzle, channels_format);
         view_info.subresourceRange = g::vulkan_subresource_range(
@@ -14370,12 +14417,29 @@ public:
     // Map and the destructor notify the registry for a slot-133 placement.
     void mark_title_texture() { title_texture_ = true; }
     // Every descriptor of the texture (a D3D12 view, a slot-70 view, a T# the title wrote into a console heap) comes
-    // here. The first one of a title texture tells the registry, which fills it from memory only from then on.
-    void note_shader_view() const {
-        if (!shader_views_.fetch_add(1, std::memory_order_relaxed) && title_texture_ && title_address_)
-            device_.title_texture_named(reinterpret_cast<std::uint64_t>(title_address_));
+    // here. The first one of a title texture tells the registry, which fills it from memory only from then on; a
+    // finer min_mip than previously seen notifies the registry so active_span expands before the next draw.
+    void note_shader_view(std::uint32_t min_mip = 0) const {
+        const std::uint32_t prev_count = shader_views_.fetch_add(1, std::memory_order_relaxed);
+        std::uint32_t prev_mip = min_shader_view_mip_.load(std::memory_order_relaxed);
+        bool lowered = false;
+        while (min_mip < prev_mip) {
+            if (min_shader_view_mip_.compare_exchange_weak(prev_mip, min_mip, std::memory_order_acq_rel,
+                                                           std::memory_order_relaxed)) {
+                lowered = (prev_mip != UINT32_MAX);
+                break;
+            }
+        }
+        if (title_address_) {
+            if (!prev_count && title_texture_)
+                device_.title_texture_named(reinterpret_cast<std::uint64_t>(title_address_));
+            if (lowered || (!prev_count && title_texture_))
+                device_.title_texture_view_mip(reinterpret_cast<std::uint64_t>(title_address_), min_mip);
+        }
     }
     std::uint32_t shader_views() const { return shader_views_.load(std::memory_order_relaxed); }
+    std::uint32_t min_shader_view_mip() const { return min_shader_view_mip_.load(std::memory_order_acquire); }
+    bool host_transfer() const { return host_transfer_; }
     // The element a CPU copy moves (a 4x4 block for block-compressed formats), as WriteToSubresource takes it.
     leonida::BlockFormat copy_element() const { return leonida::copy_block_format(binding_, VK_IMAGE_ASPECT_COLOR_BIT); }
 
@@ -15344,28 +15408,115 @@ public:
         return true;
     }
 
-    // The mips from `from` on are filled: the views that start there or later get their T#s, the others wait on.
+    // Backs a deferred slot-133 placement before uploading from `publish_from` on.
+    bool back_placed_texture(unsigned publish_from = 0) {
+        if (publish_from && deferred_attachment_ && !deferred_attachment_->bound())
+            placed_publish_from_.store(publish_from, std::memory_order_release);
+        return image() != VK_NULL_HANDLE;
+    }
+    void clear_placed_publish_from() { placed_publish_from_.store(0, std::memory_order_release); }
+
+    // For an already-backed non-GPU-written texture whose first upload fills only [from .. mips-1], clamp existing and
+    // future views that request finer mips via VK_EXT_image_view_min_lod (and detach top-only views whose mip range
+    // ends before `from` so they read the fallback until their mips arrive).
+    void enable_partial_stream(unsigned from) {
+        if (!from || deferred_stream_ || !image_ || !device_.info.image_view_min_lod) return;
+        std::lock_guard lock(device_.descriptor_mutex);
+        deferred_stream_ = true;
+        auto& p = device_.pending_image_keys[image_];
+        p.first_mip = from;
+        std::vector<std::pair<leonida::DescriptorKey, DeviceState::PendingImageKey>> to_clamp;
+        bool detached_top_only = false;
+        const auto [first, last] = device_.image_keys.equal_range(image_address_);
+        for (auto it = first; it != last;) {
+            const auto entry = device_.image_entries.find(it->second);
+            if (entry == device_.image_entries.end() || entry->second.storage ||
+                entry->second.view_key.vk_image != image_) {
+                ++it;
+                continue;
+            }
+            leonida::gfx10::Image decoded{};
+            if (!leonida::gfx10::decode(it->second, decoded)) {
+                ++it;
+                continue;
+            }
+            decoded.address = image_address_;  // match bind_title_image_to normalization
+            const std::uint32_t min_mip =
+                leonida::effective_min_mip(decoded.first_mip, leonida::gfx10::image_min_lod(it->second));
+            if (min_mip < from) {
+                const std::uint32_t last_mip =
+                    decoded.mip_count ? decoded.first_mip + decoded.mip_count - 1 : decoded.first_mip;
+                DeviceState::PendingImageKey pk{decoded, entry->second.from_title_heap};
+                p.keys.try_emplace(it->second, pk);
+                if (from <= last_mip) {
+                    to_clamp.emplace_back(it->second, pk);
+                    ++it;
+                } else {
+                    // Accessible mip range ends before `from`: detach pre-existing view so it reads fallback until
+                    // `filled_from <= last_mip` (never sampling unfilled mips 0..from-1).
+                    if (device_.bindless) device_.bindless->erase_key(it->second);
+                    const auto vk_key = entry->second.view_key;
+                    const std::size_t key_pos = entry->second.sv_key_pos;
+                    const bool from_title = entry->second.from_title_heap;
+                    if (from_title && device_.title_heap_image_keys > 0) --device_.title_heap_image_keys;
+                    device_.image_entries.erase(entry);
+                    device_.detach_view_key_locked(vk_key, key_pos, from_title, /*upgrading=*/false, 0);
+                    it = device_.image_keys.erase(it);
+                    detached_top_only = true;
+                }
+            } else {
+                ++it;
+            }
+        }
+        if (detached_top_only && device_.tsharp_index_words)
+            device_.note_texture_change(leonida::SlotChange::texture_gone, image_address_);
+        for (const auto& [words, pk] : to_clamp)
+            device_.bind_image_locked(words, pk.image, image_, format_, aspects_, false, has_view_format_list(),
+                                      uint_backed_, nullptr, pk.evictable);
+    }
+
+    // The mips from `from` on are filled: views whose effective minimum mip is at or above `from` leave
+    // `pending_image_keys` and are finalized. When `VK_EXT_image_view_min_lod` is available and `from > 0`, views
+    // wanting finer mips stay in `pending_image_keys` (so a later finer fill upgrades them) and are published now
+    // clamped to `from` (provided `from` lies within the view's accessible mip range).
     void publish_streamed_texture(unsigned from = 0) {
         if (!deferred_stream_) return;
         std::lock_guard lock(device_.descriptor_mutex);
-        DeviceState::PendingImage ready;
+        VkImage had_zero = VK_NULL_HANDLE;
+        std::map<leonida::DescriptorKey, DeviceState::PendingImageKey> to_bind;
         if (const auto pending = device_.pending_image_keys.find(image_); pending != device_.pending_image_keys.end()) {
-            ready = pending->second;
-            std::erase_if(ready.keys, [&](const auto& key) { return key.second.image.first_mip < from; });
-            if (from) {
-                pending->second.first_mip = from;
-                std::erase_if(pending->second.keys, [&](const auto& key) { return key.second.image.first_mip >= from; });
-            } else {
+            // Never regress an already-published finer fill.
+            if (from >= pending->second.first_mip && !pending->second.zero) {
+                if (!from) deferred_stream_ = false;
+                return;
+            }
+            had_zero = pending->second.zero;
+            if (from == 0) {
+                to_bind = std::move(pending->second.keys);
                 device_.pending_image_keys.erase(pending);
+            } else {
+                pending->second.zero = VK_NULL_HANDLE;
+                pending->second.first_mip = from;
+                for (auto it = pending->second.keys.begin(); it != pending->second.keys.end();) {
+                    const std::uint32_t min_mip = leonida::effective_min_mip(
+                        it->second.image.first_mip, leonida::gfx10::image_min_lod(it->first));
+                    if (min_mip >= from) {
+                        to_bind.emplace(it->first, it->second);
+                        it = pending->second.keys.erase(it);
+                    } else {
+                        if (device_.info.image_view_min_lod) to_bind.emplace(it->first, it->second);
+                        ++it;
+                    }
+                }
             }
         }
         const auto owner = device_.images_by_address.find(image_address_);
         if (owner != device_.images_by_address.end() && owner->second == this) {
-            if (ready.zero) device_.forget_image_views_locked(image_address_);
-            for (const auto& [words, pending_key] : ready.keys)
+            if (had_zero) device_.forget_image_views_locked(image_address_);
+            for (const auto& [words, pending_key] : to_bind)
                 device_.bind_image_locked(words, pending_key.image, image_, format_, aspects_, false,
                                           has_view_format_list(), uint_backed_, nullptr, pending_key.evictable);
-            // Its image is there now: title-written T#s refused while it had none are fixed again.
+            // Its image is there now (or finer mips arrived): title-written T#s refused while it had none are fixed again.
             device_.note_texture_change(leonida::SlotChange::texture_added, image_address_);
         }
         if (!from) deferred_stream_ = false;
@@ -15378,6 +15529,8 @@ public:
 
 private:
     bool bind_placed_memory() {
+        // Always consume `placed_publish_from_` up front so a failed bind cannot leak a stale clamp to a later call.
+        const unsigned publish_from = placed_publish_from_.exchange(0, std::memory_order_acq_rel);
         VkMemoryRequirements requirements{};
         std::uint32_t type = UINT32_MAX;
         const bool pool = !(desc_.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET |
@@ -15389,7 +15542,7 @@ private:
         if (shared_zero_) {
             if (host_transfer_ && !host_initialize()) return false;
             if (!host_transfer_) device_.context->note_shader_image(id());  // zeros until something fills it
-            publish_streamed_texture();
+            publish_streamed_texture(publish_from);
         }
         return true;
     }
@@ -16130,6 +16283,7 @@ private:
     void* title_address_ = nullptr;    // where the title placed this texture (place_at_title_address), or null
     bool title_texture_ = false;       // mark_title_texture
     mutable std::atomic<std::uint32_t> shader_views_{0};  // T#s written for it (write_image_descriptor), for the census
+    mutable std::atomic<std::uint32_t> min_shader_view_mip_{UINT32_MAX};
     std::atomic<bool> title_mapped_{false};  // Map told the registry
     bool rgb96_ = false;
     VkImageAspectFlags aspects_ = 0;
@@ -16152,6 +16306,7 @@ private:
     std::atomic<bool> replay_seen_{false};
     bool staged_title_ = false;
     std::atomic<bool> deferred_stream_{false};  // keys stay unpublished until the mips they name are uploaded
+    std::atomic<unsigned> placed_publish_from_{0};
     VkDeviceSize deferred_bytes_ = 0;
     std::uint32_t deferred_types_ = 0;
     bool host_transfer_ = false;          // created with VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT
@@ -20036,7 +20191,9 @@ struct TitleTexture {
         gpu_upload_cached_ok = false;
     }
     std::uint64_t fills = 0;
-    unsigned view_mip = 0;                  // first mip of the last slot-70 view
+    unsigned view_mip = 0;                  // minimum effective_min_mip seen across views
+    bool view_mip_set = false;
+    bool partial_budget_counted = false;    // backing_bytes currently accounted in title_partial_bytes_
     // The last probe: the first mip readable with every smaller one (the mip count: none; only a 2D texture of one
     // slice has other values than 0 and the mip count). memory.pending(): above fill_limit, no use yet.
     unsigned readable_from = 0;
@@ -20053,6 +20210,37 @@ struct TitleTexture {
         return write_combined;
     }
 };
+
+// LEONIDA_TITLE_PARTIAL_MIPS (default ON; set 0 to opt out). A 2D single-slice texture whose larger mips are not
+// readable is filled from the first mip that is, honoring both MostDetailedMip and ResourceMinLODClamp.
+inline bool title_partial_mips_enabled() {
+    static const bool enabled = [] {
+        const char* v = std::getenv("LEONIDA_TITLE_PARTIAL_MIPS");
+        return !v || std::strcmp(v, "0") != 0;
+    }();
+    return enabled;
+}
+
+// First mip of a 2D single-slice non-GPU-written texture with known non-guessed layout whose views all start below
+// mip 0 (e.g., packed SW_4KB_S mip-tail sub-allocations). Zero for all other textures or when partial mips are off.
+inline unsigned title_texture_active_from(const TitleTexture& t) {
+    if (!title_partial_mips_enabled() || t.gpu_written || !t.layout_known || t.layout_guessed) return 0;
+    if (t.layout.layout.dimension != rt::xg_xs::kTexture2D || t.layout.array != 1 || t.layout.layout.mips <= 1)
+        return 0;
+    if (!t.view_mip_set || t.view_mip == 0) return 0;
+    unsigned from = (std::min)(t.view_mip, t.layout.layout.mips - 1);
+    if (t.fills) from = (std::min)(from, t.filled_from);
+    return from;
+}
+
+// Byte prefix actually owned by `t` from its base address: mip_chain_bytes(layout, active_from) when bounded by
+// view_mip > 0, else full layout.size. Prevents packed SW_4KB_S mip-tail textures from falsely colliding with
+// adjacent gpu_owned textures or reading/watching neighboring textures' bytes.
+inline std::uint64_t title_texture_active_span(const TitleTexture& t) {
+    const unsigned from = title_texture_active_from(t);
+    if (!from) return t.layout.layout.size;
+    return (std::min)(rt::xg_xs::mip_chain_bytes(t.layout, from), t.layout.layout.size);
+}
 
 // The layout of a slot-133 texture as the title's own XG computer for its shape says (title_xg_layouts): how the title
 // lays out what it writes through Map. False when the title made none, or its layout does not fit the image.
@@ -20090,7 +20278,8 @@ void DeviceState::add_gpu_owned(const void* owner, std::uint64_t address, std::u
     texture_watch.for_each_over(cpu, cpu + span, [&](std::uint64_t k) { over.push_back(k); });
     for (const std::uint64_t k : over) {
         const auto it = title_textures.find(k);
-        if (it != title_textures.end() && over_gpu_owned(it->second->cpu, it->second->cpu + it->second->layout.layout.size))
+        if (it != title_textures.end() &&
+            over_gpu_owned(it->second->cpu, it->second->cpu + title_texture_active_span(*it->second)))
             texture_watch.untrack(k);
     }
 }
@@ -20098,11 +20287,20 @@ void DeviceState::add_gpu_owned(const void* owner, std::uint64_t address, std::u
 void DeviceState::drop_gpu_owned(const void* owner) {
     const auto it = gpu_owned.find(owner);
     if (it == gpu_owned.end()) return;
-    const std::uint64_t address = it->second.address;
+    const std::uintptr_t old_begin = it->second.begin;
+    const std::uintptr_t old_end = it->second.end;
     gpu_owned.erase(it);
-    for (const std::uint64_t at : {address, std::uint64_t(leonida::title_gpu_views::other_view(address))}) {
-        const auto t = at ? title_textures.find(at) : title_textures.end();
-        if (t != title_textures.end() && t->second->resource && t->second->resource != owner) index_texture(*t->second);
+    // Re-index every title texture whose active span overlapped [old_begin, old_end), not just an exact address match.
+    for (const auto& [addr, entry] : title_textures) {
+        if (!entry || !entry->resource || entry->resource == owner || entry->gpu_written || !entry->layout_known)
+            continue;
+        const std::uint64_t span = title_texture_active_span(*entry);
+        if (!span) continue;
+        const std::uintptr_t t_begin = static_cast<std::uintptr_t>(entry->cpu);
+        const std::uintptr_t t_end =
+            span > (std::numeric_limits<std::uintptr_t>::max)() - t_begin ? (std::numeric_limits<std::uintptr_t>::max)()
+                                                                          : t_begin + static_cast<std::uintptr_t>(span);
+        if (t_begin < old_end && old_begin < t_end) index_texture(*entry);
     }
 }
 
@@ -20113,13 +20311,14 @@ void DeviceState::drop_gpu_owned(const void* owner) {
 void DeviceState::index_texture(const TitleTexture& t) {
     const bool filled = !t.gpu_written && t.layout_known && t.resource && (t.owned || t.resource->shader_views()) &&
                         !((t.layout_guessed || t.layout_from_xg) && !t.mapped && !t.stale);
-    if (filled && over_gpu_owned(t.cpu, t.cpu + t.layout.layout.size)) {
+    const std::uint64_t span = title_texture_active_span(t);
+    if (filled && over_gpu_owned(t.cpu, t.cpu + span)) {
         ++gpu_owned_refusals;
         texture_watch.untrack(t.address);
         return;
     }
     if (filled) {
-        texture_watch.track(t.address, t.cpu, t.layout.layout.size);
+        texture_watch.track(t.address, t.cpu, span);
         if (!t.hashed || t.stale) texture_watch.touch(t.address);  // never filled, or known changed: read it
     } else {
         texture_watch.untrack(t.address);
@@ -20559,7 +20758,8 @@ bool bind_title_image_to(DeviceState& device, const leonida::gfx10::ImageWords& 
     if (!device.bind_image_locked(words, image, r.descriptor_image(), r.format(), r.aspects(), storage,
                                   r.has_view_format_list(), r.uint_backed(), &reason))
         return false;
-    r.note_shader_view();  // Include descriptors written directly into title heaps.
+    // Include descriptors written directly into title heaps and propagate lowered MIN_LOD / BASE_LEVEL to active_span.
+    r.note_shader_view(leonida::effective_min_mip(image.first_mip, g::image_min_lod(words)));
     if (r.sparse_image()) sparse = r.id();
     return true;
 }
@@ -22999,6 +23199,41 @@ public:
         return false;
     }
 
+    // Console byte footprint claimed by a GPU-written texture in `gpu_owned`. For single-sample textures with an exact
+    // known XG layout (non-guessed `existing_entry` or `title_xg_layout()`), return that exact footprint so packed
+    // composites like 128x128 BC3 claim only their exact console span instead of Vulkan's padded alignment. On the
+    // guessed `title_layout()` fallback (RTs, depth-stencil, unknown-layout SW_64KB_S, MSAA, D24S8/D32S8), keep
+    // `max(layout.size, max(image_backing_bytes, unbound_bytes))` so we never under-claim a 64 KiB tile or deferred
+    // allocation.
+    static std::uint64_t gpu_owned_span(const Resource& res, const TitleTexture* existing_entry) {
+        const D3D12_RESOURCE_DESC& desc = res.desc();
+        const std::uint64_t backing = (std::max)(res.image_backing_bytes(), res.unbound_bytes());
+        if (desc.SampleDesc.Count <= 1) {
+            if (existing_entry && existing_entry->layout_known && !existing_entry->layout_guessed &&
+                existing_entry->layout.layout.size)
+                return existing_entry->layout.layout.size;
+            rt::xg_xs::Texture xg_layout{};
+            std::array<std::uint32_t, 14> xg_words{};
+            if (title_xg_layout(res, xg_layout, xg_words) && xg_layout.layout.size) return xg_layout.layout.size;
+        }
+        rt::xg_xs::ResourceDesc d{};
+        d.dimension = std::uint32_t(desc.Dimension);
+        d.width = desc.Width;
+        d.height = desc.Height;
+        d.depth_or_array = desc.DepthOrArraySize;
+        d.mips = desc.MipLevels;
+        d.format = std::uint32_t(desc.Format);
+        d.samples = 1;
+        rt::xg_xs::Texture layout{};
+        const char* why = nullptr;
+        std::uint64_t span = (std::max)(std::uint64_t(title_layout(d, layout, why) ? layout.layout.size : 0), backing);
+        // On Xbox Series, render targets (SW_64KB_R_X) and depth-stencil targets (SW_64KB_Z_X) occupy 64 KiB tiles
+        // even when a PC Vulkan driver's image memory requirement is smaller (e.g. 16 KiB for a 64x64 RGBA8 RT).
+        if (span && (desc.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)))
+            span = (span + rt::xg_xs::kTileBytes - 1) & ~std::uint64_t(rt::xg_xs::kTileBytes - 1);
+        return span;
+    }
+
     // A slot-133 texture the title placed at `address` (create_at_host_address): slot-70 views at that address are
     // of its image; unless the GPU writes it, the image is filled from the memory with the view's layout.
     void register_title_texture(Resource* texture, std::uint64_t address) {
@@ -23034,21 +23269,11 @@ public:
             }
         }
         // The memory a GPU-written texture covers: what the console's GPU renders there, our GPU renders into the image
-        // instead. Its console footprint (XG's default layout), or its image's size if larger or unknown.
+        // instead. For single-sample textures use the exact XG console footprint when known (so packed composites like
+        // 128x128 BC3 claim only their exact 0x6000 span rather than Vulkan's padded image_backing_bytes alignment).
         std::uint64_t gpu_span = 0;
         if (entry->gpu_written) {
-            rt::xg_xs::ResourceDesc d{};
-            d.dimension = std::uint32_t(desc.Dimension);
-            d.width = desc.Width;
-            d.height = desc.Height;
-            d.depth_or_array = desc.DepthOrArraySize;
-            d.mips = desc.MipLevels;
-            d.format = std::uint32_t(desc.Format);
-            d.samples = 1;
-            rt::xg_xs::Texture layout{};
-            const char* why = nullptr;
-            gpu_span = std::max<std::uint64_t>(title_layout(d, layout, why) ? layout.layout.size : 0,
-                                               texture->image_backing_bytes());
+            gpu_span = gpu_owned_span(*texture, nullptr);
         }
         texture->mark_title_texture();
         {
@@ -23105,20 +23330,19 @@ public:
         }
         entry.gpu_written = true;
         entry.stale = false;
+        entry.filled_from = 0;
+        if (entry.partial_budget_counted) {
+            title_partial_bytes_ =
+                title_partial_bytes_ >= entry.backing_bytes ? title_partial_bytes_ - entry.backing_bytes : 0;
+            entry.partial_budget_counted = false;
+        }
         state_.texture_watch.untrack(entry.address);
-        const D3D12_RESOURCE_DESC& desc = r->desc();
-        rt::xg_xs::ResourceDesc d{};
-        d.dimension = std::uint32_t(desc.Dimension);
-        d.width = desc.Width;
-        d.height = desc.Height;
-        d.depth_or_array = desc.DepthOrArraySize;
-        d.mips = desc.MipLevels;
-        d.format = std::uint32_t(desc.Format);
-        d.samples = 1;
-        rt::xg_xs::Texture layout{};
-        const char* why = nullptr;
-        const std::uint64_t gpu_span =
-            std::max<std::uint64_t>(title_layout(d, layout, why) ? layout.layout.size : 0, r->image_backing_bytes());
+        // Never publish views on an unbound deferred VkImage (VUID-vkCreateImageView-image-01020): clear any pending
+        // partial clamp so prepare() / bind_placed_memory() binds, initializes, and publishes at mip 0, and only
+        // unclamp directly when the image is already backed.
+        r->clear_placed_publish_from();
+        if (r->deferred_stream() && !r->unbound_bytes()) r->publish_streamed_texture(0);
+        const std::uint64_t gpu_span = gpu_owned_span(*r, &entry);
         if (gpu_span) state_.add_gpu_owned(r, entry.address, entry.cpu, gpu_span);
         if (!(entry.address & 0xff)) {
             std::lock_guard descriptors(state_.descriptor_mutex);
@@ -23191,8 +23415,13 @@ public:
         // key each time, and one without a resource is passed over.
         if (partial_mips()) {
             title_partial_bytes_ = 0;
-            for (const auto& [address, entry] : state_.title_textures)
-                if (entry->fills && entry->filled_from) title_partial_bytes_ += entry->backing_bytes;
+            for (const auto& [address, entry] : state_.title_textures) {
+                const bool partial_live =
+                    !entry->gpu_written && entry->resource && entry->backing_bytes &&
+                    ((entry->fills && entry->filled_from) || (!entry->fills && entry->partial_budget_counted));
+                entry->partial_budget_counted = partial_live;
+                if (partial_live) title_partial_bytes_ += entry->backing_bytes;
+            }
         }
         bool overflow = false;
         auto written = leonida::title_texel_writes::take(overflow);
@@ -23215,7 +23444,7 @@ public:
                 t.memory.retry();
                 t.write_combined_known = false;
                 if (partial_mips() && !t.gpu_written && t.layout_known && !t.stale && t.resource &&
-                    !t.layout_guessed && !t.layout_from_xg && (!t.fills || t.filled_from) &&
+                    !t.layout_guessed && (!t.fills || t.filled_from) &&
                     title_texture_readable(t) && (!t.fills || t.readable_from < t.filled_from))
                     t.stale = true;
             }
@@ -23230,7 +23459,7 @@ public:
                 if (t.memory.pending() || t.filled_from != 0 || !t.fills) {
                     t.memory.retry();
                     if (partial_mips() && !t.gpu_written && t.layout_known && !t.stale && t.resource &&
-                        !t.layout_guessed && !t.layout_from_xg && (!t.fills || t.filled_from) &&
+                        !t.layout_guessed && (!t.fills || t.filled_from) &&
                         title_texture_readable(t) && (!t.fills || t.readable_from < t.filled_from))
                         t.stale = true;
                 }
@@ -23254,10 +23483,31 @@ public:
         }
         if (state_.titles_named_pending.load(std::memory_order_acquire)) {
             std::vector<std::uint64_t> named;
+            std::vector<std::pair<std::uint64_t, std::uint32_t>> view_mips;
             {
                 std::lock_guard named_lock(state_.titles_named_mutex);
                 named.swap(state_.titles_named);
+                view_mips.swap(state_.titles_view_mips);
                 state_.titles_named_pending.store(false, std::memory_order_release);
+            }
+            for (const auto& [address, min_mip] : view_mips) {
+                auto it = state_.title_textures.find(address);
+                if (it == state_.title_textures.end()) {
+                    if (const std::uint64_t other = leonida::title_gpu_views::other_view(address))
+                        it = state_.title_textures.find(other);
+                }
+                if (it == state_.title_textures.end() || !it->second->resource || it->second->gpu_written) continue;
+                TitleTexture& t = *it->second;
+                const bool lowered = t.view_mip_set && min_mip < t.view_mip;
+                if (!t.view_mip_set || lowered) {
+                    t.view_mip = min_mip;
+                    t.view_mip_set = true;
+                    if (lowered) {
+                        t.memory.retry();
+                        t.stale = true;
+                        state_.index_texture(t);
+                    }
+                }
             }
             for (const std::uint64_t address : named) {
                 const auto it = state_.title_textures.find(address);
@@ -23278,7 +23528,7 @@ public:
         const auto not_filled = [&](TitleTexture& t) {
             if ((t.stale || !t.hashed) && t.resource) {
                 if (t.mapped)
-                    watch.note_changed(t.cpu, t.cpu + t.layout.layout.size, true);
+                    watch.note_changed(t.cpu, t.cpu + title_texture_active_span(t), true);
                 else if (!t.memory.pending())
                     watch.touch(t.address);
             }
@@ -23596,8 +23846,9 @@ public:
                             continue;
                         const TitleTexture& t = *title_candidates_[idx].entry;
                         if (t.mapped || !t.memory.needs_probe(0, true, true)) continue;
+                        if (title_texture_active_from(t) > fill_limit(t)) continue;
                         const std::uintptr_t cpu = static_cast<std::uintptr_t>(t.cpu);
-                        const std::uint64_t size = t.layout.layout.size;
+                        const std::uint64_t size = title_texture_active_span(t);
                         if (!cpu || !size || size > (std::numeric_limits<std::uintptr_t>::max)() - cpu) continue;
                         const std::uintptr_t first_tile = cpu & ~(kTile - 1);
                         const std::uintptr_t last_tile = (cpu + static_cast<std::uintptr_t>(size) - 1) & ~(kTile - 1);
@@ -23635,7 +23886,7 @@ public:
                 ++stats.checked;
                 bool readable = false;
                 if (!tile_proven_readable.empty() && tile_proven_readable[idx]) {
-                    t.readable_from = 0;
+                    t.readable_from = title_texture_active_from(t);
                     readable = t.memory.check(0, true, [&] { return true; }, true);
                 } else {
                     readable = title_texture_readable(t, &stage2_vq_cache);
@@ -23656,7 +23907,7 @@ public:
                 if (t.unbound_bytes) {
                     const auto back_start = clock::now();
                     bool did_back = false, did_raw = false;
-                    const bool backed_ok = back_title_texture(t, &did_back, &did_raw);
+                    const bool backed_ok = back_title_texture(t, &did_back, &did_raw, from);
                     pass_back_ns += std::uint64_t(
                         std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - back_start).count());
                     if (did_back) {
@@ -24491,7 +24742,29 @@ private:
             return written;
         };
         auto& textures = state_.title_textures;
-        const unsigned view_mip = srv.ViewDimension == D3D12_SRV_DIMENSION_TEXTURE2D ? srv.Texture2D.MostDetailedMip : 0;
+        unsigned view_mip = 0;
+        if (srv.ViewDimension == D3D12_SRV_DIMENSION_TEXTURE2D) {
+            view_mip = leonida::effective_min_mip(srv.Texture2D.MostDetailedMip, srv.Texture2D.ResourceMinLODClamp);
+        } else if (srv.ViewDimension == D3D12_SRV_DIMENSION_TEXTURE2DARRAY) {
+            view_mip =
+                leonida::effective_min_mip(srv.Texture2DArray.MostDetailedMip, srv.Texture2DArray.ResourceMinLODClamp);
+        }
+        const auto note_view_mip = [&](TitleTexture& tex, bool already_reindexed) {
+            unsigned effective_mip = view_mip;
+            // If an API SRV or console-heap T# already bound this slot-133 texture before its first slot-70 view,
+            // never narrow active_span past the finest mip already seen by those descriptors.
+            if (!tex.owned && !tex.view_mip_set && tex.resource && tex.resource->shader_views() > 0)
+                effective_mip = (std::min)(effective_mip, tex.resource->min_shader_view_mip());
+            const bool first_nonzero = !tex.view_mip_set && effective_mip > 0;
+            const bool lowered = tex.view_mip_set && effective_mip < tex.view_mip;
+            if (!tex.view_mip_set || lowered) {
+                tex.view_mip = effective_mip;
+                tex.view_mip_set = true;
+                if (lowered || first_nonzero || !tex.fills) tex.memory.retry();
+                if (lowered) tex.stale = true;
+                if (!already_reindexed && (lowered || first_nonzero)) state_.index_texture(tex);
+            }
+        };
         const auto it = textures.find(address);
         // An entry without a resource is one destroyed inside the registry, waiting for drain_titles_gone.
         TitleTexture* t = it == textures.end() || !it->second->resource ? nullptr : it->second.get();
@@ -24577,9 +24850,10 @@ private:
                         t->layout = layout;
                         t->desc = words;
                         t->layout_known = true;
-                        state_.index_texture(*t);
                         t->layout_guessed = t->layout_from_xg = false;
                         t->hashed = false;
+                        note_view_mip(*t, /*already_reindexed=*/true);
+                        state_.index_texture(*t);
                     }
                 } else if (have_layout && can_replace) {
                     shape_incompatible = true;
@@ -24594,7 +24868,10 @@ private:
                     shape_incompatible = true;
             }
             if (shape_incompatible) return evict_and_replace();
-            if (!t->gpu_written && t->layout_known) refresh_title_texture(*t);
+            if (!t->gpu_written && t->layout_known) {
+                note_view_mip(*t, /*already_reindexed=*/false);
+                refresh_title_texture(*t);
+            }
             const bool written = write_title_srv(*t->resource, srv, destination, d, address, /*count_refusal=*/!can_replace);
             if (written) {
                 if (!t->gpu_written && t->memory.pending()) ++title_stats_.pending_views;
@@ -24618,10 +24895,7 @@ private:
             t = make_title_texture(d, words, srv, address, view_mip, same_shape ? formats : std::vector<DXGI_FORMAT>{});
         } else if (t) {
             ++title_stats_.of_cache;
-            if (t->view_mip != view_mip) {
-                t->view_mip = view_mip;
-                if (!t->fills) t->memory.retry();  // what is readable may do for this view
-            }
+            note_view_mip(*t, /*already_reindexed=*/false);
             refresh_title_texture(*t);
         } else {
             t = make_title_texture(d, words, srv, address, view_mip, {});
@@ -24653,11 +24927,15 @@ private:
         auto entry = std::make_shared<TitleTexture>();
         const char* why = nullptr;
         if (!title_layout(d, entry->layout, why)) return refuse_title_view(why, d, address), nullptr;
+        entry->address = address;
         entry->cpu = leonida::title_gpu_views::to_cpu(address);
+        entry->layout_known = true;
+        entry->owned = true;
+        entry->view_mip = view_mip;
+        entry->view_mip_set = true;
         // A streamed texture can have views before its pages arrive. Keep the descriptor stable across its first fill.
         entry->memory.check(0, check_pages_before_read(),
                             [&] { return probe_title_texture(*entry, false); });
-        title_stats_.unreadable += entry->memory.pending();
         // The image takes the view's format too when the element is the same size (five-star-recomp does the same);
         // views in other formats of the same description add theirs (place_title_view).
         const auto add = [&](DXGI_FORMAT f) {
@@ -24692,7 +24970,9 @@ private:
             const char* value = std::getenv("LEONIDA_TITLE_IMAGE_DEFER");
             return !value || std::strcmp(value, "0");
         }();
-        const auto origin = defer && entry->memory.pending() ? TitleImageOrigin::pending_stream : TitleImageOrigin::streamed;
+        const auto origin =
+            defer && (entry->memory.pending() || entry->readable_from > 0) ? TitleImageOrigin::pending_stream
+                                                                           : TitleImageOrigin::streamed;
         void* made = nullptr;
         const HRESULT hr = create_committed(&heap, D3D12_HEAP_FLAG_NONE, &pc, D3D12_RESOURCE_STATE_COMMON,
                                             formats.size() > 1 ? UINT32(formats.size()) : 0, formats.data(),
@@ -24712,15 +24992,12 @@ private:
         // COM refcount cycle that prevents ~Device() from running. ~Device() releases all owned/retired entries.
         if (IUnknown* self_ref = r->detach_device()) self_ref->Release();
         r->place_at_title_address(reinterpret_cast<void*>(static_cast<std::uintptr_t>(address)));
-        entry->address = address;
         entry->desc = words;
-        entry->layout_known = true;
         entry->set_resource(r);
-        entry->owned = true;
         entry->formats = std::move(formats);
-        entry->view_mip = view_mip;
         if (entry->memory.pending() && entry->readable_from <= fill_limit(*entry))
             entry->memory.retry();  // some mips do for this view
+        title_stats_.unreadable += entry->memory.pending();
         // Defer slot-70 uploads to batched refresh_title_textures() (GPU detile + single batched vkQueueSubmit
         // before GPU submission) instead of running a synchronous single-texture CPU upload inside CreateSRV.
         // state_.index_texture(*entry) tracks and touches the watch since entry->stale == true.
@@ -24740,6 +25017,11 @@ private:
         // a few seconds later, when no submission can still read it. Only while it still holds the address: a
         // slot-133 texture placed there since (register_title_texture retires this entry right after the placement
         // took the address over) keeps it, or every T# naming the address would find no texture.
+        if (t.partial_budget_counted) {
+            title_partial_bytes_ =
+                title_partial_bytes_ >= t.backing_bytes ? title_partial_bytes_ - t.backing_bytes : 0;
+            t.partial_budget_counted = false;
+        }
         if (t.resource->image_address()) state_.forget_image_of(t.resource->image_address(), t.resource);
         retired_backing_ += t.resource->image_backing_bytes();
         const auto retired_at = std::chrono::steady_clock::now();
@@ -24753,19 +25035,12 @@ private:
         ++title_stats_.retired;
     }
 
-    // LEONIDA_TITLE_PARTIAL_MIPS=1 (off by default). A slot-70 2D texture whose larger mips are not readable is filled from the
-    // first mip that is, with every smaller one, when its last view starts there or later. The T#s of views that start
-    // above stay on the fallback (PendingImage::first_mip), so no shader samples a mip that was not filled. Larger
-    // mips come with a later fill; one whose filled mips are gone keeps them.
-    // shortcut: the image has memory for every mip, LEONIDA_TITLE_PARTIAL_MIPS_MB in all; make it without the missing
-    // mips when that limit is what keeps textures on the fallback.
-    static bool partial_mips() {
-        static const bool enabled = [] {
-            const char* v = std::getenv("LEONIDA_TITLE_PARTIAL_MIPS");
-            return v && std::strcmp(v, "1") == 0;
-        }();
-        return enabled;
-    }
+    // LEONIDA_TITLE_PARTIAL_MIPS (default ON; set 0 to opt out). A 2D single-slice texture whose larger mips are not
+    // readable is filled from the first mip that is, with every smaller one. Views whose effective minimum mip
+    // (MostDetailedMip and ResourceMinLODClamp) is at or above that mip finalize immediately; finer views either clamp
+    // to the filled mip via VK_EXT_image_view_min_lod (and upgrade when finer mips arrive) or stay on the fallback.
+    // LEONIDA_TITLE_PARTIAL_MIPS_MB bounds the image memory held by textures filled in part.
+    static bool partial_mips() { return title_partial_mips_enabled(); }
     static VkDeviceSize partial_mips_budget() {
         static const VkDeviceSize bytes = [] {
             const char* v = std::getenv("LEONIDA_TITLE_PARTIAL_MIPS_MB");
@@ -24773,26 +25048,46 @@ private:
         }();
         return bytes;
     }
-    // Only an image whose T#s are published with its fills (deferred_stream) may hold a part of its mips.
+    // 2D single-slice non-GPU-written textures with a known non-guessed layout (slot-70 deferred streams and
+    // non-GPU-written slot-133 textures) may hold a resident mip tail [from .. mips-1].
     static bool partial_texture(const TitleTexture& t) {
-        return partial_mips() && t.owned && t.resource && t.resource->deferred_stream() &&
-               t.layout.layout.dimension == rt::xg_xs::kTexture2D && t.layout.array == 1;
+        if (!partial_mips() || t.gpu_written || !t.layout_known || t.layout_guessed || !t.resource) return false;
+        if (t.layout.layout.dimension != rt::xg_xs::kTexture2D || t.layout.array != 1 || t.layout.layout.mips <= 1)
+            return false;
+        if (t.owned) return t.resource->deferred_stream() || (t.view_mip_set && t.view_mip > 0);
+        return t.resource->deferred_stream() || t.resource->image_backing_bytes() != 0 ||
+               t.resource->unbound_bytes() != 0;
     }
     // The largest first mip a fill may start at: what is filled already is never left half old.
-    static unsigned fill_limit(const TitleTexture& t) {
+    // With VK_EXT_image_view_min_lod, any partially readable mip chain (readable_from < mips) can be filled and views
+    // requesting finer mips are clamped to filled_from until finer mips arrive; otherwise require view_mip >= from.
+    unsigned fill_limit(const TitleTexture& t) const {
         if (!partial_texture(t)) return 0;
-        return t.fills ? t.filled_from : std::min(t.view_mip, t.layout.layout.mips - 1);
+        if (t.fills) return t.filled_from;
+        const unsigned max_mip = t.layout.layout.mips - 1;
+        if (state_.info.image_view_min_lod && (t.resource->deferred_stream() || !t.owned)) return max_mip;
+        return (std::min)(t.view_mip, max_mip);
     }
-    static unsigned fill_from(const TitleTexture& t) { return std::min(t.readable_from, fill_limit(t)); }
-    static std::uint64_t fill_bytes(const TitleTexture& t) { return rt::xg_xs::mip_chain_bytes(t.layout, fill_from(t)); }
+    unsigned fill_from(const TitleTexture& t) const { return (std::min)(t.readable_from, fill_limit(t)); }
+    std::uint64_t fill_bytes(const TitleTexture& t) const { return rt::xg_xs::mip_chain_bytes(t.layout, fill_from(t)); }
 
     // After an upload of the mips from `from` on, before ++t.fills.
     void note_filled_from(TitleTexture& t, unsigned from) {
-        if (t.owned && (!t.fills || from < t.filled_from)) t.resource->publish_streamed_texture(from);
+        if (t.resource && (!t.fills || from < t.filled_from)) {
+            if (t.resource->deferred_stream()) t.resource->publish_streamed_texture(from);
+            else if (from > 0) t.resource->enable_partial_stream(from);
+        }
         title_stats_.partial_fills += from != 0;
         title_stats_.partial_textures += from && !t.fills;
         title_stats_.partial_upgrades += t.fills && from < t.filled_from;
-        if (from && !t.fills) title_partial_bytes_ += t.backing_bytes;
+        if (from && t.backing_bytes && !t.partial_budget_counted) {
+            title_partial_bytes_ += t.backing_bytes;
+            t.partial_budget_counted = true;
+        } else if (!from && t.partial_budget_counted) {
+            title_partial_bytes_ =
+                title_partial_bytes_ >= t.backing_bytes ? title_partial_bytes_ - t.backing_bytes : 0;
+            t.partial_budget_counted = false;
+        }
         t.filled_from = from;
     }
 
@@ -24825,9 +25120,9 @@ private:
     bool probe_title_texture(TitleTexture& t, bool waited, leonida::TexturePageCommitter commit = nullptr,
                              leonida::TextureVqCache* vq_cache = nullptr) {
         const auto start = std::chrono::steady_clock::now();
+        const std::uint64_t probe_bytes = title_texture_active_span(t);
         t.readable_from = rt::xg_xs::first_mip_within(
-            t.layout, leonida::texture_memory_readable_bytes(std::uintptr_t(t.cpu), t.layout.layout.size, commit,
-                                                             vq_cache));
+            t.layout, leonida::texture_memory_readable_bytes(std::uintptr_t(t.cpu), probe_bytes, commit, vq_cache));
         const bool readable = t.readable_from <= fill_limit(t);
         const std::size_t where = title_pass_ ? 0 : 1;
         TitleTextureStats& s = title_stats_;
@@ -24845,7 +25140,7 @@ private:
         if (!guard && !t.memory.pending()) return true;
         const bool mapped = t.mapped && refresh_mapped_pages();
         if (!title_pass_ && guard)
-            t.memory.sync_map(title_map_generation_, static_cast<std::uintptr_t>(t.cpu), t.layout.layout.size);
+            t.memory.sync_map(title_map_generation_, static_cast<std::uintptr_t>(t.cpu), title_texture_active_span(t));
         const auto commit = mapped ? leonida::kernel_writes::state().committer.load(std::memory_order_acquire) : nullptr;
         const bool waited = t.memory.pending();
         // The answer is kept (generation 0) until a map change over the texture, a write into it or the periodic
@@ -24870,18 +25165,32 @@ private:
         // texel upload to the batched refresh_title_textures() pass before GPU submission.
         bool checked_readable = false;
         bool is_readable = false;
+        bool need_upgrade = false;
         if (t.unbound_bytes || (t.resource && t.resource->deferred_stream())) {
             checked_readable = true;
             is_readable = title_texture_readable(t);
             if (is_readable) {
                 const unsigned from = fill_from(t);
-                if ((!from || !t.unbound_bytes || title_partial_bytes_ + t.unbound_bytes <= partial_mips_budget()) &&
-                    back_title_texture(t)) {
-                    if (t.resource && t.resource->deferred_stream()) t.resource->publish_streamed_texture(from);
+                if (t.fills && from < t.filled_from) {
+                    // Finer mips just became readable for an already-filled partial texture: mark stale so the next
+                    // refresh uploads them and note_filled_from() upgrades the views AFTER the texels land.
+                    need_upgrade = true;
+                } else if (!t.fills) {
+                    if ((!from || !t.unbound_bytes ||
+                         title_partial_bytes_ + t.unbound_bytes <= partial_mips_budget()) &&
+                        back_title_texture(t, nullptr, nullptr, from)) {
+                        if (t.resource && t.resource->deferred_stream()) {
+                            // On the staged (!host_transfer) path, register_bound_texture() leaves the image in
+                            // VK_IMAGE_LAYOUT_UNDEFINED: ensure note_shader_image() moves it out of UNDEFINED ahead of
+                            // any shader submission even if the subsequent texture upload is deferred.
+                            if (!t.resource->host_transfer()) state_.context->note_shader_image(t.resource->id());
+                            t.resource->publish_streamed_texture(from);
+                        }
+                    }
                 }
             }
         }
-        if ((!t.hashed || t.stale) &&
+        if ((!t.hashed || t.stale || need_upgrade) &&
             (!t.memory.pending() || (checked_readable ? is_readable : title_texture_readable(t)))) {
             t.stale = true;
             state_.texture_watch.touch(t.address);
@@ -24911,7 +25220,7 @@ private:
             t.stale = true;
             return 0;
         }
-        if (!back_title_texture(t)) return 0;
+        if (!back_title_texture(t, nullptr, nullptr, from)) return 0;
         // Every byte: a texture is read only when something says it changed, so this is its one read; bytes equal to
         // the last fill's (a write to another texture in the same 64 KiB tile, or the same texels again) are not
         // uploaded again. Uses 4-lane 256-byte piece hashing so both per-tile hashes and the full-texture mirror_hash
@@ -24966,9 +25275,10 @@ private:
     }
 
     // A texture whose image has no memory yet gets it before its first fill. False (and stale) when it cannot.
-    bool back_title_texture(TitleTexture& t, bool* did_back = nullptr, bool* did_raw_alloc = nullptr) {
+    bool back_title_texture(TitleTexture& t, bool* did_back = nullptr, bool* did_raw_alloc = nullptr,
+                            unsigned publish_from = 0) {
         if (!t.unbound_bytes) return true;
-        if (t.owned ? !t.resource->back_streamed_texture() : !t.resource->image()) {
+        if (t.owned ? !t.resource->back_streamed_texture() : !t.resource->back_placed_texture(publish_from)) {
             t.stale = true;
             return false;
         }
@@ -24976,6 +25286,10 @@ private:
         if (did_raw_alloc && t.resource) *did_raw_alloc = !t.resource->pooled_image();
         t.mirror_hash_valid = false;
         t.set_resource(t.resource);
+        if (publish_from && t.backing_bytes && !t.partial_budget_counted) {
+            title_partial_bytes_ += t.backing_bytes;
+            t.partial_budget_counted = true;
+        }
         return true;
     }
 
@@ -29088,7 +29402,7 @@ private:
         }
         // The CPU UAV used by ClearUnorderedAccessView is independent of set 0.
         std::memcpy(reinterpret_cast<void*>(destination.ptr), words.data(), sizeof(words));
-        resource.note_shader_view();
+        resource.note_shader_view(leonida::effective_min_mip(image.first_mip, g::image_min_lod(words)));
     }
 
     // Validation shared by CreateCommittedResource and CreateCommittedResource3; internal callers pass null `method`

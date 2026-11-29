@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <map>
 #include <memory>
 #include <vector>
@@ -127,6 +128,30 @@ int main() {
         visited.clear();
         poll_title_textures(snap, cursor, [&](FakeTexture& t) { visited.push_back(t.id); }, [] { return true; });
         CHECK(visited.size() == 1 && visited[0] == 1 && cursor == 0x1001);
+    }
+
+    // 4. effective_min_mip: combines BASE_LEVEL (`first_mip`) and MIN_LOD (`min_lod`), using floor() and handling
+    //    negative, NaN, +/-Inf, and huge floats without UB.
+    {
+        CHECK(effective_min_mip(0, 0.0f) == 0u);
+        CHECK(effective_min_mip(0, -1.5f) == 0u);
+        CHECK(effective_min_mip(2, 0.0f) == 2u);
+        CHECK(effective_min_mip(2, -4.0f) == 2u);
+        CHECK(effective_min_mip(0, 0.75f) == 0u);  // trilinear blends mip 0 and mip 1
+        CHECK(effective_min_mip(0, 1.0f) == 1u);
+        CHECK(effective_min_mip(0, 1.75f) == 1u);  // trilinear blends mip 1 and mip 2
+        CHECK(effective_min_mip(3, 1.75f) == 3u);
+        CHECK(effective_min_mip(1, 4.25f) == 4u);
+        const float qnan = std::numeric_limits<float>::quiet_NaN();
+        const float inf = std::numeric_limits<float>::infinity();
+        const float flt_max = (std::numeric_limits<float>::max)();
+        CHECK(effective_min_mip(0, qnan) == 0u);
+        CHECK(effective_min_mip(2, qnan) == 2u);
+        CHECK(effective_min_mip(0, -inf) == 0u);
+        CHECK(effective_min_mip(2, -inf) == 2u);
+        CHECK(effective_min_mip(0, inf) == 64u);
+        CHECK(effective_min_mip(0, flt_max) == 64u);
+        CHECK(effective_min_mip(100, inf) == 100u);
     }
 
     std::printf("title_texture_refresh_test: all checks passed\n");

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -402,6 +403,15 @@ void visit_marked_title_textures(const std::vector<Entry>& entries, std::uint64_
         }
         index = index + 1 == entries.size() ? 0 : index + 1;
     }
+}
+
+// Effective finest mip level a shader view can sample, honoring both BASE_LEVEL (`first_mip`) and
+// T#.MIN_LOD / D3D12 ResourceMinLODClamp (`min_lod`). Uses floor() because fractional clamps like 1.75 still sample
+// mip 1 under trilinear filtering. Handles NaN, negative, +Inf, and huge floats without UB.
+inline std::uint32_t effective_min_mip(std::uint32_t first_mip, float min_lod) {
+    if (!(min_lod > 0.0f)) return first_mip;
+    if (min_lod >= 64.0f) return (std::max)(first_mip, std::uint32_t(64));
+    return (std::max)(first_mip, static_cast<std::uint32_t>(std::floor(min_lod)));
 }
 
 }  // namespace leonida
