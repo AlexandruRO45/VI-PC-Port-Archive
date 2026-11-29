@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T17:45:12Z",
+  "generated_at": "2026-11-29T17:46:17Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 375,
-    "needing_tests": 171,
+    "gate_passing_candidates": 371,
+    "needing_tests": 167,
     "ready_to_merge": 10,
-    "llm_cached": 171,
-    "llm_calls_this_run": 5
+    "llm_cached": 167,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -113,39 +113,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2018,
-      "title": "Recompiler: XCL_COMPACT_NEST=auto nests programs of 512 cases or more",
-      "url": "https://github.com/xcl-dev/xcl/pull/2018",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "1c747ab6f8b54a36be23f9d61d70a381f4a061d7",
-      "updated_at": "2026-11-29T03:18:35Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that XCL_COMPACT_NEST=auto nests only programs of 512+ distinct cases, that unset, 0 and power-of-two sizes behave as before, and that PSO creation succeeds on both NVIDIA and RADV.",
-      "red_flags": [
-        "Diff is truncated mid-function in resolve_nest; the remainder of the change is not visible for review",
-        "Description says auto may become the default, but the default-on change is cut off; scope of default behaviour is unclear",
-        "NEST_MIN_CASES=512 sits below the smallest measured program, and the notes report RADV builds up to 28% slower nested near 700 cases"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2010,
       "title": "Scripts: smoke block v2 adds draws, video memory and pipeline counters",
       "url": "https://github.com/xcl-dev/xcl/pull/2010",
@@ -235,39 +202,6 @@
         "Journal open may truncate a file with a mismatched magic (set_len(0)) while another process could be reading it",
         "Diff excerpt is cut off mid-file; the pipelines.rs sharding logic and the journal's append and locking paths are not fully visible",
         "Concurrent reader (xcl pipelines --watch) against a live writer has no visible guard beyond torn-frame trimming at open"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1692,
-      "title": "Recompiler: compact dispatch can switch in two levels (XCL_COMPACT_NEST)",
-      "url": "https://github.com/xcl-dev/xcl/pull/1692",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "db0158aca754c82592a738308210033ca6d02611",
-      "updated_at": "2026-11-29T03:18:33Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify compact and normal forms of a large compute shader produce matching output, with XCL_COMPACT_NEST unset, 0, and power-of-two values. Confirm PSO creation succeeds and compile time drops on a large program.",
-      "red_flags": [
-        "MAX_TABLE_WORDS (8192) is tuned from one NVIDIA device and one failure point; it may not hold on other drivers",
-        "Diff is truncated mid-function in translate_compact, so the full dispatch and fallback paths could not be reviewed",
-        "XCL_COMPACT_NEST is read once via OnceLock and warns on bad values; the nesting path needs tests for invalid and boundary inputs"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2939,71 +2873,6 @@
         "Diff is truncated mid-function in transitions_of; unknown_layout and the rest of the tail (note_legacy_state, depth_uav PARK coordination) c",
         "read() closure tests access & 0x8000_0000, the SYNC_SPLIT bit, as a depth-read access flag; this looks like a mixed-up sync/access constant.",
         "Full-range barriers map to ALL_SUBRESOURCES while partial ranges use a plane-major index formula; both paths need validation for multi-plane"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3282,
-      "title": "D3D12.X: XCL_PAIR_PAGES=1 puts a GPU-owned texture on pages at an address its layout allows",
-      "url": "https://github.com/xcl-dev/xcl/pull/3282",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "ab6adf3710b9c708bf776d83378d7c80a0260913",
-      "updated_at": "2026-11-29T14:58:06Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:hle",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_PAIR_PAGES=1, check that a GPU-owned UAV texture at a non-64 KiB-aligned address shares pages with an overlapping R9G9B9E5 view and that the view still reads correct data after a later placement at +0x384000. Wi",
-      "red_flags": [
-        "Diff is truncated mid-hunk in title_textures.rs, so the full cpu_filled_small_target body and remaining changes cannot be reviewed",
-        "Page-alignment rule relies on XG layout alignment values measured from one GDK DLL version; no cross-version validation shown",
-        "Failure path of retire_overlapping now uses owned_extent, changing behaviour when register_gpu_owned fails; only a registry-level unit test "
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3281,
-      "title": "D3D12.X: XCL_PAIR_PAGES=1 caps a texture in a live one's memory to its pages",
-      "url": "https://github.com/xcl-dev/xcl/pull/3281",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "28f947b1fd5c41868727f45ae514d2c6e5fb320b",
-      "updated_at": "2026-11-29T04:06:58Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_PAIR_PAGES unset, confirm behavior matches main. With it set, check that an R9G9B9E5 view placed over a live R32_UINT 1280x720 texture still reads non-zero after a later placement, and run the new placements tes",
-      "red_flags": [
-        "No direct test covers the title_textures cap or the owned_extent retire fallback in device_x.rs; only the placements Same/Around case is tes",
-        "Behavior change is opt-in via env var, but enabling it alters texture supersession for every placed texture in live memory, a broad scope.",
-        "Overlaps with the alternative #3094 (XCL_ALIAS_COPY) and has a known conflict with #3179 in placements.rs."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
