@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T03:15:24Z",
+  "generated_at": "2026-11-29T03:16:51Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 390,
-    "needing_tests": 144,
+    "gate_passing_candidates": 391,
+    "needing_tests": 145,
     "ready_to_merge": 41,
-    "llm_cached": 144,
-    "llm_calls_this_run": 2
+    "llm_cached": 145,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1976,7 +1976,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "b97cdff57c05f005a3e04aa6054642eb5b8e5012",
-      "updated_at": "2026-11-29T02:59:21Z",
+      "updated_at": "2026-11-29T03:14:23Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2039,7 +2039,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "44be66d4c340e734724b161535354f6ae057ff5f",
-      "updated_at": "2026-11-29T03:14:06Z",
+      "updated_at": "2026-11-29T03:14:21Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2093,6 +2093,38 @@
         "Diff is truncated; the full BitWriter abbreviation emission and the lower.rs/kernel.rs/module.rs changes were not reviewed.",
         "Threshold lowering changes output for every program above 2000 blocks; no driver compile-time or DXIL validation evidence is included.",
         "Abbreviated-record encoding is new and only partly covered by the reader test, which mirrors the writer's own layout assumptions."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3261,
+      "title": "Recompiler: compact form splits out repeated memory ops and dead SGPR stores",
+      "url": "https://github.com/xcl-dev/xcl/pull/3261",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "16f2f5c106e11760eca77a0ada31ba7eee04804b",
+      "updated_at": "2026-11-29T03:14:04Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify large (64+ block) compact-form shaders validate and render identically to the non-compact path, and that sdwa_sgpr_sources_are_uses passes. Confirm dead SGPR/SCC store elision does not drop reads.",
+      "red_flags": [
+        "Dead-store elision and far-jump veneer stripping change emitted shader code on large programs; a missed live read would cause silent renderi",
+        "Diff also adds DEFINE_ABBREV bitstream encoding and relaxes an emit debug_assert, which the summary does not mention",
+        "Stacked on #3250 and depends on code from #2604; cannot be validated in isolation"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
