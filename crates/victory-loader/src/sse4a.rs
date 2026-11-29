@@ -60,9 +60,9 @@ fn jump(at: usize, to: usize) -> Option<[u8; 5]> {
 }
 
 /// The instruction `f` at `at` as SSE2 code placed at `stub`, entered 16 bytes in (the first
-/// 16 are the bits `insertq` keeps, for its `pand`), then a jump back past it. Only the
-/// destination changes, its high quadword zeroed as the emulation does; `insertq` borrows a
-/// third register, saved on the stack and put back.
+/// 16 are the bits the destination keeps, for its `pand`), then a jump back past it. Only the
+/// destination's low quadword changes, as in the emulation; the field is worked on in a third
+/// register, saved on the stack and put back.
 fn stub(f: Field, at: usize, place: usize) -> Option<Vec<u8>> {
     // `prefix [rex] 0f code` with registers `reg` and `rm`.
     fn op(prefix: u8, code: u8, reg: u8, rm: u8) -> Vec<u8> {
@@ -83,59 +83,57 @@ fn stub(f: Field, at: usize, place: usize) -> Option<Vec<u8>> {
         v.push(by as u8);
         v
     }
-    let mut code = vec![0; 16];
+    let mut code = vec![0xff; 16];
     let x = f.dst;
+    let t = (0..3).find(|&t| t != f.dst && t != f.src)?;
+    code.extend([0x48, 0x8d, 0x64, 0x24, 0xf0]); // lea rsp, [rsp - 16]
+    code.extend([0xf3, 0x0f, 0x7f, t << 3 | 4, 0x24]); // movdqu [rsp], t
+    code.extend(op(0xf3, 0x7e, t, f.src)); // movq t, src
     if !f.insert {
-        code.extend(shift(true, x, f.idx));
-        code.extend(shift(false, x, 64 - f.len));
-        code.extend(shift(true, x, 64 - f.len));
-        code.extend(op(0xf3, 0x7e, x, x)); // movq x, x
+        code[..8].fill(0);
+        code.extend(shift(true, t, f.idx));
+        code.extend(shift(false, t, 64 - f.len));
+        code.extend(shift(true, t, 64 - f.len));
     } else {
         let ones = if f.len == 64 { u64::MAX } else { (1 << f.len) - 1 };
         code[..8].copy_from_slice(&(!(ones << f.idx)).to_le_bytes());
-        let t = (0..3).find(|&t| t != f.dst && t != f.src)?;
-        code.extend([0x48, 0x8d, 0x64, 0x24, 0xf0]); // lea rsp, [rsp - 16]
-        code.extend([0xf3, 0x0f, 0x7f, t << 3 | 4, 0x24]); // movdqu [rsp], t
-        code.extend(op(0xf3, 0x7e, t, f.src)); // movq t, src
         code.extend(shift(false, t, 64 - f.len));
         code.extend(shift(true, t, 64 - f.len));
         code.extend(shift(false, t, f.idx));
-        // pand dst, [the kept bits]
-        code.extend(if x >= 8 { &[0x66, 0x44][..] } else { &[0x66] });
-        let disp = -i32::try_from(code.len() + 7).ok()?;
-        code.extend([0x0f, 0xdb, (x & 7) << 3 | 5]);
-        code.extend(disp.to_le_bytes());
-        code.extend(op(0x66, 0xeb, x, t)); // por dst, t
-        code.extend([0xf3, 0x0f, 0x6f, t << 3 | 4, 0x24]); // movdqu t, [rsp]
-        code.extend([0x48, 0x8d, 0x64, 0x24, 0x10]); // lea rsp, [rsp + 16]
     }
+    // pand dst, [the kept bits]
+    code.extend(if x >= 8 { &[0x66, 0x44][..] } else { &[0x66] });
+    let disp = -i32::try_from(code.len() + 7).ok()?;
+    code.extend([0x0f, 0xdb, (x & 7) << 3 | 5]);
+    code.extend(disp.to_le_bytes());
+    code.extend(op(0x66, 0xeb, x, t)); // por dst, t
+    code.extend([0xf3, 0x0f, 0x6f, t << 3 | 4, 0x24]); // movdqu t, [rsp]
+    code.extend([0x48, 0x8d, 0x64, 0x24, 0x10]); // lea rsp, [rsp + 16]
     let end = place + code.len();
     code.extend(jump(end, at + f.size)?);
     Some(code)
 }
 
 const STUBS_LEN: usize = 64 << 10;
+const PAGE: usize = 4096;
 
-/// The memory new stubs go in, near the title's code, and the bytes used. Its lock is held
+/// The memory new stubs go in, near the title's code, and the bytes used. Each stub has a page
+/// of its own, written while nothing runs on it and then made read-execute. Its lock is held
 /// while code is changed: one thread at a time.
 static STUBS: Mutex<Option<(usize, usize)>> = Mutex::new(None);
 
-/// Memory for code within reach of a `jmp rel32` at `at`.
+/// Address space for code within reach of a `jmp rel32` at `at`, reserved only.
 fn near(at: usize) -> Option<usize> {
-    use windows_sys::Win32::System::Memory::{
-        MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc,
-    };
+    use windows_sys::Win32::System::Memory::{MEM_RESERVE, PAGE_NOACCESS, VirtualAlloc};
     let at = at & !0xffff;
     let mut places = (0x10_0000..0x7000_0000)
         .step_by(0x10_0000)
         .flat_map(|d| [at.checked_sub(d), at.checked_add(d)])
         .flatten();
     places.find_map(|place| {
-        let rights = PAGE_EXECUTE_READWRITE;
-        // SAFETY: reserves free memory at that address or fails.
-        let got = unsafe {
-            VirtualAlloc(place as *const _, STUBS_LEN, MEM_COMMIT | MEM_RESERVE, rights)
-        };
+        // SAFETY: reserves free address space at that address or fails.
+        let got =
+            unsafe { VirtualAlloc(place as *const _, STUBS_LEN, MEM_RESERVE, PAGE_NOACCESS) };
         (!got.is_null()).then_some(got as usize)
     })
 }
@@ -147,6 +145,11 @@ fn near(at: usize) -> Option<usize> {
 /// # Safety
 /// `at` is in code that stays mapped, at an instruction that just faulted.
 pub(crate) unsafe fn replace(at: usize) {
+    use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc, VirtualProtect,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
     if (at & 15) + 5 > 16 || !std::is_x86_feature_detected!("cmpxchg16b") {
         return;
     }
@@ -166,7 +169,7 @@ pub(crate) unsafe fn replace(at: usize) {
     let fits = |&(place, used): &(usize, usize)| {
         let body = stub(f, at, place + used)?;
         let jump = jump(at, place + used + 16)?;
-        (used + body.len() <= STUBS_LEN).then_some((body, jump))
+        (used + PAGE <= STUBS_LEN && body.len() <= PAGE).then_some((body, jump))
     };
     // A full block, or one out of reach of this code, is kept for the stubs in it and a new
     // one made.
@@ -178,9 +181,21 @@ pub(crate) unsafe fn replace(at: usize) {
         return;
     };
     let at_stub = *place + *used;
-    // SAFETY: memory made for the stubs, past those in use, which nothing runs yet.
-    unsafe { std::ptr::copy_nonoverlapping(body.as_ptr(), at_stub as *mut u8, body.len()) };
-    *used += body.len().next_multiple_of(16);
+    *used += PAGE;
+    // SAFETY: a page of the reserved block past those in use, which nothing runs yet, written
+    // and then made read-execute before the jump to it is placed.
+    unsafe {
+        let page = VirtualAlloc(at_stub as *const _, PAGE, MEM_COMMIT, PAGE_READWRITE);
+        if page.is_null() {
+            return;
+        }
+        std::ptr::copy_nonoverlapping(body.as_ptr(), at_stub as *mut u8, body.len());
+        let mut old = 0;
+        if VirtualProtect(page, PAGE, PAGE_EXECUTE_READ, &mut old) == 0 {
+            return;
+        }
+        FlushInstructionCache(GetCurrentProcess(), page, PAGE);
+    }
     let mut was = [0; 5];
     was.copy_from_slice(&code[..5]);
     // SAFETY: as for this function; the stub does what the instruction does.
@@ -194,8 +209,6 @@ pub(crate) unsafe fn replace(at: usize) {
 /// `at` is in code that stays mapped, the 5 bytes inside its aligned 16, and the caller holds
 /// [`STUBS`]'s lock.
 unsafe fn patch(at: usize, was: [u8; 5], jump: [u8; 5]) {
-    use std::arch::x86_64::cmpxchg16b;
-    use std::sync::atomic::Ordering::SeqCst;
     use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
     use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -210,14 +223,14 @@ unsafe fn patch(at: usize, was: [u8; 5], jump: [u8; 5]) {
             return;
         }
         // What is there (zeros are replaced by zeros).
-        let mut now = cmpxchg16b(word, 0, 0, SeqCst, SeqCst);
+        let mut now = cmpxchg16b(word, 0, 0);
         loop {
             let mut bytes = now.to_le_bytes();
             if bytes[here.clone()] != was {
                 break;
             }
             bytes[here.clone()].copy_from_slice(&jump);
-            let there = cmpxchg16b(word, now, u128::from_le_bytes(bytes), SeqCst, SeqCst);
+            let there = cmpxchg16b(word, now, u128::from_le_bytes(bytes));
             if there == now {
                 break;
             }
@@ -226,6 +239,30 @@ unsafe fn patch(at: usize, was: [u8; 5], jump: [u8; 5]) {
         VirtualProtect(base, 16, old, &mut old);
         FlushInstructionCache(GetCurrentProcess(), base, 16);
     }
+}
+
+/// `lock cmpxchg16b` on `word`: `new` stored if it held `old`; what it held either way.
+///
+/// # Safety
+/// `word` is 16-byte aligned, readable and writable, and the CPU has cmpxchg16b.
+unsafe fn cmpxchg16b(word: *mut u128, old: u128, new: u128) -> u128 {
+    let (lo, hi): (u64, u64);
+    // SAFETY: as for this function. rbx is the compiler's, so the new low half goes in
+    // through another register and rbx is put back.
+    unsafe {
+        std::arch::asm!(
+            "xchg {new_lo}, rbx",
+            "lock cmpxchg16b xmmword ptr [{word}]",
+            "mov rbx, {new_lo}",
+            word = in(reg) word,
+            new_lo = inout(reg) new as u64 => _,
+            in("rcx") (new >> 64) as u64,
+            inout("rax") old as u64 => lo,
+            inout("rdx") (old >> 64) as u64 => hi,
+            options(nostack),
+        );
+    }
+    u128::from(hi) << 64 | u128::from(lo)
 }
 
 #[cfg(test)]
@@ -241,7 +278,7 @@ mod tests {
 
     /// Each case run twice: the first pass faults on a CPU without SSE4a, is emulated and
     /// replaced, the second runs the SSE2. Both leave the destination as the instruction
-    /// does, its high quadword zeroed, and every other register as it was.
+    /// does, its high quadword as it was, and every other register as it was.
     #[test]
     fn an_extrq_or_insertq_becomes_sse2() {
         crate::crash::report_crashes();
@@ -271,7 +308,7 @@ mod tests {
             // source and xmm0-2 stored.
             let (r, low) = (|x: u8| (x & 8) >> 1, |x: u8| (x & 7) << 3);
             let movq = |x: u8, gpr: u8| [0x66, 0x48 | r(x), 0x0f, 0x6e, 0xc0 | low(x) | gpr];
-            let both = |x: u8| [0x66, 0x40 | r(x) | r(x) >> 2, 0x0f, 0x6c, 0xc0 | (x & 7) * 9];
+            let both = |x: u8| [0x66, 0x40 | r(x) | r(x) >> 2, 0x0f, 0x6c, 0xc0 | ((x & 7) * 9)];
             let store = |x: u8, at: u8| [0xf3, 0x41 | r(x), 0x0f, 0x7f, 0x40 | low(x), at];
             let mut code = vec![0x48, 0x8d, 0x64, 0x24, 0xd8];
             code.extend([0xf3, 0x44, 0x0f, 0x7f, 0x04, 0x24]);
@@ -307,7 +344,7 @@ mod tests {
                 for pass in 0..2 {
                     let mut out = [0u64; 10];
                     run(d_in, s_in, &mut out);
-                    assert_eq!(out[..2], [expected, 0], "{f:?}, pass {pass}");
+                    assert_eq!(out[..2], [expected, d_in], "{f:?}, pass {pass}");
                     if src != dst {
                         assert_eq!(out[2..4], [s_in, s_in], "source kept: {f:?}, pass {pass}");
                     }
