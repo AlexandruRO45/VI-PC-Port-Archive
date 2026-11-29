@@ -51,6 +51,16 @@ pub const SLOT_FAULTS: u8 = 253;
 /// Root SRV of guest buffer and acceleration-structure addresses by view-heap
 /// slot. The header gives the number of slots, entry zero is the null value.
 pub const SLOT_VIEW_ADDRESSES: u8 = 252;
+/// With [`crate::emit::with_write_marks`]: the root UAV `u<SLOT_MARKS>` in
+/// [`ROOT_CBV_SPACE`] is a bitmap of the title-memory pages shaders write by
+/// address ([`SLOT_MEMORY`]), a bit per directory page: page `p` is bit
+/// `p & 31` of dword `p >> 5` ([`MARK_DWORDS`] dwords). Every store or atomic
+/// that runs on a page with a copy sets the bits of the pages of its first
+/// and last byte, so that after the submission the host can look for what
+/// shaders wrote in those pages only.
+pub const SLOT_MARKS: u8 = 251;
+/// Dwords of the [`SLOT_MARKS`] bitmap.
+pub const MARK_DWORDS: u32 = MEMORY_PAGES / 32;
 /// Entries of the [`SLOT_MEMORY`] directory: title addresses below 128 GiB.
 pub const MEMORY_PAGES: u32 = 1 << 21;
 /// Dwords of the [`SLOT_FAULTS`] buffer.

@@ -1321,11 +1321,22 @@ static BACK_CLASS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 /// where the card does the search (`VICTORY_CARD_BUFFERS_MIN_MB`); a
 /// window outside buffers cannot as the code stands.
 pub(crate) fn back_line(frames: f64) {
+    let mb = |v: f64| v / (1 << 20) as f64;
+    // Declared ranges no shader marked (`crate::host::marked_compare`).
+    let [left_out, missed] = &crate::host::MARKS_LEFT_OUT;
+    let (left_out, missed) = (left_out.swap(0, Ordering::Relaxed), missed.swap(0, Ordering::Relaxed));
+    if left_out != 0 || missed != 0 {
+        tracing::info!(
+            "shader writes looked for at marked pages only, per frame: {:.1} MB of declared ranges left out (no shader \
+             marked their pages); {:.1} pieces there differed all the same (counted with VICTORY_MARKS_VERIFY=1)",
+            mb(left_out as f64 / frames),
+            missed as f64 / frames,
+        );
+    }
     let c: Vec<f64> = BACK_CLASS.iter().map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames).collect();
     if c.iter().all(|&v| v == 0.0) {
         return;
     }
-    let mb = |v: f64| v / (1 << 20) as f64;
     tracing::info!(
         "shader writes looked for on the CPU per frame: {:.1} MB compared in {:.0} ranges of windows outside buffers ({:.1} MB \
          snapshotted), {:.1} MB in {:.0} ranges of title buffers' copies ({:.1} MB snapshotted), of them {:.1} MB in copies \
@@ -1864,6 +1875,19 @@ impl Shadow {
         }
         let len = len.min(self.left(address));
         list.defer_gpu_write(self, address as usize, len as usize);
+    }
+
+    /// As [`Shadow::gpu_writes`], for a range declared only because a
+    /// shader that marks the pages it writes may write anywhere through
+    /// title memory by address (`crate::memory::Writes::All`): once the
+    /// list has run, only the pages it marked are looked through
+    /// (`HostList::marks`).
+    pub(crate) fn gpu_writes_marked(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
+        if self.place.is_some() {
+            return;
+        }
+        let len = len.min(self.left(address));
+        list.defer_raw_gpu_write(self, address as usize, len as usize);
     }
 
     /// At submission, after the range's refresh: a submitted list's shaders

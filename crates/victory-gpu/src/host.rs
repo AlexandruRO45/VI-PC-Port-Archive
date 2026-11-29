@@ -545,6 +545,19 @@ pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
     }
 }
 
+/// The GPU address of a bitmap the size of a list's page marks
+/// ([`HostList::marks`]) that nothing reads: what a shader marks its pages
+/// in when its list has no bitmap of its own. The pages it writes are then
+/// looked for as before (every declared range).
+pub(crate) fn mark_sink() -> Option<u64> {
+    static SINK: OnceLock<Option<ID3D12Resource>> = OnceLock::new();
+    let sink = SINK
+        .get_or_init(|| host()?.uav_buffer(u64::from(victory_shader::emit::MARK_DWORDS) * 4))
+        .as_ref()?;
+    // SAFETY: a live buffer, kept for the rest of the process.
+    Some(unsafe { sink.GetGPUVirtualAddress() })
+}
+
 /// The host GPU, created on first use; `None` without one (a run then
 /// behaves as before: nothing executes).
 pub(crate) fn host() -> Option<&'static Host> {
@@ -771,13 +784,13 @@ mod tests {
     fn raw_memory_reads_follow_each_list_and_guest_copies() {
         let mut first = super::Deferred::default();
         let mut second = super::Deferred::default();
-        assert_eq!(first.raw_copies.advance(2, false), (0..2, 2..2));
-        assert_eq!(second.raw_copies.advance(5, true), (0..5, 0..5));
-        assert_eq!(first.raw_copies.advance(5, true), (2..5, 0..5));
-        assert_eq!(first.raw_copies.advance(5, true), (5..5, 5..5));
+        assert_eq!(first.raw_copies.advance(2, false, false), (0..2, 2..2));
+        assert_eq!(second.raw_copies.advance(5, true, false), (0..5, 0..5));
+        assert_eq!(first.raw_copies.advance(5, true, false), (2..5, 0..5));
+        assert_eq!(first.raw_copies.advance(5, true, false), (5..5, 5..5));
         first.invalidate_refreshes();
-        assert_eq!(first.raw_copies.advance(5, false), (0..5, 5..5));
-        assert_eq!(first.raw_copies.advance(6, true), (5..6, 5..6));
+        assert_eq!(first.raw_copies.advance(5, false, false), (0..5, 5..5));
+        assert_eq!(first.raw_copies.advance(6, true, false), (5..6, 5..6));
     }
 
     #[test]
@@ -805,7 +818,7 @@ mod tests {
         list.defer_gpu_write(&shadow, at, 16);
         let deferred = list.deferred();
         let steps: Vec<_> = deferred.copies.iter().filter_map(|step| match step {
-            Step::GpuWrite(_, _, len) => Some(*len),
+            Step::GpuWrite(_, _, len, _) => Some(*len),
             Step::Copy(..) | Step::Run(_) => Some(0),
             _ => None,
         }).collect();
@@ -967,6 +980,9 @@ pub(crate) struct HostList {
     /// The work its indirect executions may still do (`indirect`): a
     /// shader-writable word, zeroed when the list is submitted.
     budget: OnceLock<Option<(ID3D12Resource, usize)>>,
+    /// The pages of title memory its shaders write by address
+    /// (`victory_shader::emit::SLOT_MARKS`, [`HostList::marks`]).
+    marks: OnceLock<Option<(ID3D12Resource, usize)>>,
     /// Device-local scratch buffer for clamped indirect arguments (`indirect`),
     /// grown to the largest indirect execution recorded on the list.
     indirect_args: Mutex<Option<(ID3D12Resource, u64)>>,
@@ -2014,8 +2030,12 @@ enum Step {
     Run(Box<dyn Fn() + Send>),
     /// Work that writes host memory only.
     Host(Box<dyn Fn() + Send>),
-    /// Shaders write a range (address, bytes) of a buffer's host copy.
-    GpuWrite(std::sync::Arc<crate::shadow::Shadow>, usize, usize),
+    /// Shaders write a range (address, bytes) of a buffer's host copy. With
+    /// the flag, the range is declared only because a shader may write
+    /// anywhere through title memory by address (`crate::memory::Writes::All`):
+    /// once the list has run, only the pages its shaders marked are looked
+    /// through ([`HostList::marks`]).
+    GpuWrite(std::sync::Arc<crate::shadow::Shadow>, usize, usize, bool),
     /// Brings a texture's staging buffer up to date: once per submission,
     /// whichever lists sample it, until a `Copy` or `Run` intervenes. If
     /// the list copies those bytes into the texture, record its upload.
@@ -2053,8 +2073,9 @@ struct Deferred {
     /// Buffer ranges refreshed since the last title copy (host copy,
     /// address, bytes): refreshing them again would find the same bytes.
     refreshed: std::collections::HashSet<(usize, usize, usize)>,
-    /// Exact buffer write declarations already recorded since the last title copy.
-    gpu_written: std::collections::HashSet<(usize, usize, usize)>,
+    /// Exact buffer write declarations already recorded since the last title
+    /// copy, with whether each is one to look through at marked pages only.
+    gpu_written: std::collections::HashSet<(usize, usize, usize, bool)>,
     /// Resources whose preparation is recorded once on this list.
     textures: std::collections::HashSet<usize>,
     /// First mip covered by the list's upload or refresh, by host texture.
@@ -2077,6 +2098,10 @@ struct Deferred {
     texture_backs: Vec<crate::texback::Back>,
     /// Whether a step zeroes the indirect-work budget.
     budget_zeroed: bool,
+    /// Whether a step zeroes the bitmap of pages written by address.
+    marks_zeroed: bool,
+    /// Whether a shader marked its pages into the sink ([`HostList::note_mark_sink`]).
+    marks_sink: bool,
     /// Work once the GPU has completed the list and its readbacks are visible.
     after: Vec<Box<dyn Fn() + Send>>,
 }
@@ -2086,22 +2111,66 @@ struct RawCopyCoverage {
     directory: usize,
     revision: u64,
     read: usize,
+    /// Copies declared written plainly so far (looked through whole).
     written: usize,
+    /// Copies declared written at all so far, plainly or for shaders that
+    /// mark the pages they write (looked through at marked pages): at
+    /// least `written`.
+    marked: usize,
 }
 
 impl RawCopyCoverage {
+    /// The copies to bring up to date and those to declare written, of
+    /// `count`, for a shader that `writes` anywhere, and whether it marks
+    /// the pages it writes (`marked`). A plain declaration covers what a
+    /// marked one would; a marked one does not cover a plain one, so a
+    /// shader that does not mark gets a plain declaration of every copy
+    /// even after marked ones of the same copies.
     fn advance(
         &mut self,
         count: usize,
         writes: bool,
+        marked: bool,
     ) -> (std::ops::Range<usize>, std::ops::Range<usize>) {
         let reads = self.read..count;
         self.read = count;
-        let new_writes = if writes { self.written..count } else { count..count };
-        if writes {
-            self.written = count;
-        }
+        let new_writes = match (writes, marked) {
+            (false, _) => count..count,
+            (true, false) => {
+                let new = self.written..count;
+                self.written = count;
+                self.marked = self.marked.max(count);
+                new
+            }
+            (true, true) => {
+                let new = self.marked..count;
+                self.marked = count;
+                new
+            }
+        };
         (reads, new_writes)
+    }
+}
+
+#[cfg(test)]
+mod raw_copy_coverage_tests {
+    use super::RawCopyCoverage;
+
+    #[test]
+    fn a_shader_that_does_not_mark_is_declared_plainly_after_marked_declarations() {
+        let mut coverage = RawCopyCoverage::default();
+        // A marking shader declares copies 0-3 (to look through at marks).
+        assert_eq!(coverage.advance(4, true, true).1, 0..4);
+        // A shader that does not mark then needs them declared plainly.
+        assert_eq!(coverage.advance(4, true, false).1, 0..4);
+        // After a plain declaration neither kind declares them again.
+        assert_eq!(coverage.advance(4, true, false).1, 4..4);
+        assert_eq!(coverage.advance(4, true, true).1, 4..4);
+        // New copies: each kind from where it stands.
+        assert_eq!(coverage.advance(6, true, true).1, 4..6);
+        assert_eq!(coverage.advance(6, true, false).1, 4..6);
+        // A shader that only reads declares nothing.
+        assert_eq!(coverage.advance(8, false, false), (6..8, 8..8));
     }
 }
 
@@ -2618,6 +2687,102 @@ mod relay_tests {
         }
     }
 
+    /// Ranges declared only for a shader that marks the pages it writes are
+    /// looked through at the pages marked in the list's bitmap: the card's
+    /// write in a marked page reaches title memory, one in a page nothing
+    /// marked is not looked for, and a range declared plainly as well is
+    /// looked through whole. The card writes the copy and the bitmap with
+    /// copies, as shaders would.
+    #[test]
+    fn declared_ranges_for_marking_shaders_are_looked_through_at_marked_pages() {
+        use super::*;
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+
+        let Some(host) = host() else { return };
+        const PAGE: usize = 1 << 16;
+        // Title memory below 128 GiB, which the shaders' directory covers.
+        let at = (0x1600..0x1700usize)
+            .map(|i| i << 24)
+            .find(|&at| unsafe { !VirtualAlloc(at as _, 3 * PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE).is_null() })
+            .expect("reserve three pages of title memory");
+        struct Release(usize);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                // SAFETY: the reservation this test made.
+                unsafe { VirtualFree(self.0 as _, 0, MEM_RELEASE) };
+            }
+        }
+        let _release = Release(at);
+        let (address, len) = (at as u64, 3 * PAGE as u64);
+        // `late`: sent ahead and landed by the relay (`VICTORY_RELAY=1`, on
+        // outside tests); otherwise waited for (`Host::execute`).
+        let run = |plain_page_2: bool, late: bool| -> [u8; 2] {
+            // SAFETY: the test's own committed pages.
+            unsafe { std::ptr::write_bytes(at as *mut u8, 0x11, 3 * PAGE) };
+            crate::watch::wrote(at, 3 * PAGE);
+            struct Registration(u64);
+            impl Drop for Registration {
+                fn drop(&mut self) {
+                    crate::shadow::unregister(self.0 as usize, self.0)
+                }
+            }
+            crate::shadow::register(at, address, len);
+            let _registration = Registration(address);
+            let shadow = crate::shadow::find(address, len).expect("a copy of the test's title memory");
+            assert!(!shadow.carded(), "the copy must be in the PC's memory");
+            let list = host.new_list().unwrap();
+            let (_, _) = list.marks().expect("a bitmap for the list");
+            let marks = list.marks.get().unwrap().as_ref().unwrap().0.clone();
+            shadow.refresh(&list, address, len);
+            shadow.gpu_writes_marked(&list, address, len);
+            if plain_page_2 {
+                shadow.gpu_writes(&list, address + 2 * PAGE as u64, PAGE as u64);
+            }
+            let (upload, bytes) = host.upload_buffer(256).unwrap();
+            let page = at / PAGE;
+            // SAFETY: the test's upload mapping; the queue is idle.
+            unsafe {
+                bytes.write_bytes(0x97, 16);
+                (bytes.add(64) as *mut u32).write(1 << (page & 31));
+            }
+            // SAFETY: the buffers are retained through the flight and the
+            // copies lie within them.
+            unsafe {
+                let l = &list.list;
+                l.ResourceBarrier(&[
+                    transition(&shadow.buffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST),
+                    transition(&marks, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST),
+                ]);
+                let offset = shadow.offset(address);
+                l.CopyBufferRegion(&shadow.buffer, offset + 256, &upload, 0, 16);
+                l.CopyBufferRegion(&shadow.buffer, offset + 2 * PAGE as u64 + 256, &upload, 0, 16);
+                l.CopyBufferRegion(&marks, (page >> 5) as u64 * 4, &upload, 64, 4);
+                l.ResourceBarrier(&[
+                    transition(&shadow.buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON),
+                    transition(&marks, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON),
+                ]);
+            }
+            list.close();
+            if late {
+                host.execute_late(vec![crate::list::Detached::for_test(list)], vec![0]);
+                settle_for_fence();
+            } else {
+                host.execute(&[&list]);
+            }
+            // SAFETY: the test's own committed pages.
+            unsafe { [*(at as *const u8).add(256), *(at as *const u8).add(2 * PAGE + 256)] }
+        };
+        for late in [false, true] {
+            if late && !relay() {
+                continue;
+            }
+            let left_before = MARKS_LEFT_OUT[0].load(Ordering::Relaxed);
+            assert_eq!(run(false, late), [0x97, 0x11], "only the marked page is looked through (late {late})");
+            assert!(MARKS_LEFT_OUT[0].load(Ordering::Relaxed).saturating_sub(left_before) >= 2 * PAGE as u64);
+            assert_eq!(run(true, late), [0x97, 0x97], "a page declared plainly as well is looked through (late {late})");
+        }
+    }
+
     #[test]
     fn readback_packs_dirty_ranges_without_reordering_their_landings() {
         let mut pieces = [
@@ -3047,7 +3212,7 @@ fn blocked_by_detail(
                 // Buffer-shadow flights have their own merge logic. A texture
                 // lands through CPU tiling and can supply bytes to refresh or
                 // to the before-image of a later partial buffer write.
-                Step::Refresh(_, at, len) | Step::GpuWrite(_, at, len) => {
+                Step::Refresh(_, at, len) | Step::GpuWrite(_, at, len, _) => {
                     if crate::writeback::needs_new_snapshot(*at, at + len, &written.buffers) {
                         return Some(WHY_READ);
                     }
@@ -3698,7 +3863,7 @@ fn declared_writes(runs: &[&HostList], card_only: bool) -> Vec<Declared> {
     let mut back = WriteGroups::new();
     for list in runs {
         for step in &list.deferred().copies {
-            if let Step::GpuWrite(shadow, address, len) = step
+            if let Step::GpuWrite(shadow, address, len, _) = step
                 && (!card_only || shadow.carded())
             {
                 back.add(shadow, &[(*address, *address + *len)]);
@@ -3706,6 +3871,254 @@ fn declared_writes(runs: &[&HostList], card_only: bool) -> Vec<Declared> {
         }
     }
     back.groups
+}
+
+/// Of the ranges [`declared_writes`] gives for copies in the PC's memory:
+/// those declared plainly, and those declared only for shaders that mark
+/// the pages they write (`Step::GpuWrite` with its flag), per host copy.
+/// None when no range is of the second kind.
+fn marked_writes(runs: &[&HostList]) -> Option<MarkedWrites> {
+    let (mut plain, mut marked) = (WriteGroups::new(), WriteGroups::new());
+    let mut any = false;
+    for list in runs {
+        for step in &list.deferred().copies {
+            if let Step::GpuWrite(shadow, address, len, raw) = step
+                && !shadow.carded()
+            {
+                let range = [(*address, *address + *len)];
+                if *raw {
+                    any = true;
+                    marked.add(shadow, &range);
+                } else {
+                    plain.add(shadow, &range);
+                }
+            }
+        }
+    }
+    any.then(|| MarkedWrites { plain: plain.groups, marked: marked.groups })
+}
+
+/// A submission's declared ranges split by how they are looked through
+/// ([`marked_writes`]).
+struct MarkedWrites {
+    plain: Vec<Declared>,
+    marked: Vec<Declared>,
+}
+
+/// `VICTORY_MARKS_VERIFY=1`: every declared range is looked through whole,
+/// as without marks, and the pieces that differ in parts no shader marked
+/// are counted (they should be none).
+fn marks_verify() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_MARKS_VERIFY").is_some_and(|v| v == "1"))
+}
+
+/// Of the declared ranges of submissions looked through since the last
+/// frame-rate line: bytes left out because no shader marked their pages,
+/// and (with [`marks_verify`]) pieces that differed there all the same.
+pub(crate) static MARKS_LEFT_OUT: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// The parts of `[from, to)` (title addresses) in pages `marked` names
+/// (with `in_page` true) or does not (false), joined, onto `out`. A page is
+/// 64 KiB of title memory, numbered as the shaders' directory numbers it
+/// (`victory_shader::emit::MEMORY_PAGES`; addresses past the directory are
+/// its last page, which has no copy).
+fn cut_to_pages(from: usize, to: usize, in_page: bool, marked: &impl Fn(usize) -> bool, out: &mut Vec<(usize, usize)>) {
+    const PAGE: usize = 1 << 16;
+    let last = victory_shader::emit::MEMORY_PAGES as usize - 1;
+    let mut at = from;
+    while at < to {
+        let page = at / PAGE;
+        let end = page.saturating_add(1).saturating_mul(PAGE).min(to).max(at + 1);
+        if marked(page.min(last)) == in_page {
+            match out.last_mut() {
+                Some(last) if last.1 == at => last.1 = end,
+                _ => out.push((at, end)),
+            }
+        }
+        at = end;
+    }
+}
+
+/// What to look through of a landed submission's declared ranges `back`,
+/// given its lists `runs`, aligned with `back`: the ranges declared plainly
+/// whole, and those declared only for shaders that mark the pages they
+/// write ([`marked_writes`]) cut down to the pages marked in the lists'
+/// bitmaps ([`HostList::marks`]). None: look through `back` whole (no range
+/// of the second kind, a list with such ranges and no bitmap of its own,
+/// or [`marks_verify`]).
+fn marked_compare(back: &[Declared], runs: &[&HostList], bitmaps: &[&[u32]]) -> Option<Vec<Declared>> {
+    let split = marked_writes(runs)?;
+    // Ranges for marking shaders on a list without a bitmap of its own
+    // cannot be (they are declared plainly then): looked through whole.
+    if runs.iter().any(|list| {
+        list.marks_words().is_none()
+            && list.deferred().copies.iter().any(|s| matches!(s, Step::GpuWrite(_, _, _, true)))
+    }) {
+        return None;
+    }
+    let marked = |page: usize| bitmaps.iter().any(|w| w[page >> 5] & (1 << (page & 31)) != 0);
+    let key = |shadow: &std::sync::Arc<crate::shadow::Shadow>| std::sync::Arc::as_ptr(shadow) as usize;
+    let (mut look, mut skipped) = (std::collections::HashMap::<usize, Vec<(usize, usize)>>::new(), Vec::new());
+    for (shadow, ranges) in &split.plain {
+        look.entry(key(shadow)).or_default().extend(ranges.iter().copied());
+    }
+    for (shadow, ranges) in &split.marked {
+        // A part left out here may lie in a range declared plainly as well:
+        // that one is looked through whole, so it is not left out.
+        let mut plain = look.get(&key(shadow)).cloned().unwrap_or_default();
+        plain.sort_unstable();
+        let mut left = Vec::new();
+        let out = look.entry(key(shadow)).or_default();
+        for &(from, to) in ranges {
+            cut_to_pages(from, to, true, &marked, out);
+            let mut part = Vec::new();
+            cut_to_pages(from, to, false, &marked, &mut part);
+            left.extend(without(&part, &plain));
+        }
+        skipped.push((shadow.clone(), left));
+    }
+    let left_out: u64 = skipped
+        .iter()
+        .flat_map(|(_, left)| left.iter())
+        .map(|&(from, to)| (to - from) as u64)
+        .sum();
+    if marks_verify() {
+        let work: Vec<_> = skipped
+            .iter()
+            .flat_map(|(shadow, left)| left.iter().map(move |&(from, to)| (shadow.clone(), from, to)))
+            .collect();
+        let differing: usize = crate::shadow::find_all(&work).iter().map(Vec::len).sum();
+        MARKS_LEFT_OUT[1].fetch_add(differing as u64, Ordering::Relaxed);
+        if differing != 0 {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| {
+                tracing::warn!(
+                    pieces = differing,
+                    "shaders wrote title memory in pages they did not mark (VICTORY_MARKS_VERIFY=1): those pages are looked through whole"
+                );
+            });
+        }
+        return None;
+    }
+    MARKS_LEFT_OUT[0].fetch_add(left_out, Ordering::Relaxed);
+    Some(
+        back.iter()
+            .map(|(shadow, ranges)| {
+                if shadow.carded() {
+                    return (shadow.clone(), ranges.clone());
+                }
+                (shadow.clone(), look.remove(&key(shadow)).unwrap_or_default())
+            })
+            .collect(),
+    )
+}
+
+/// The parts of the ranges `parts` outside every range of `minus` (sorted
+/// by start; both half-open).
+fn without(parts: &[(usize, usize)], minus: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for &(from, to) in parts {
+        let mut at = from;
+        for &(lo, hi) in minus {
+            if hi <= at || lo >= to {
+                continue;
+            }
+            if lo > at {
+                out.push((at, lo));
+            }
+            at = at.max(hi);
+            if at >= to {
+                break;
+            }
+        }
+        if at < to {
+            out.push((at, to));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod marked_compare_tests {
+    use super::{cut_to_pages, without};
+    const PAGE: usize = 1 << 16;
+
+    #[test]
+    fn a_range_is_cut_to_the_marked_pages_and_the_rest_is_left_out() {
+        // Pages 2 and 4 marked; a range from inside page 1 to inside page 5.
+        let marked = |page: usize| page == 2 || page == 4;
+        let (from, to) = (PAGE + 100, 5 * PAGE + 7);
+        let (mut kept, mut left) = (Vec::new(), Vec::new());
+        cut_to_pages(from, to, true, &marked, &mut kept);
+        cut_to_pages(from, to, false, &marked, &mut left);
+        assert_eq!(kept, [(2 * PAGE, 3 * PAGE), (4 * PAGE, 5 * PAGE)]);
+        assert_eq!(left, [(from, 2 * PAGE), (3 * PAGE, 4 * PAGE), (5 * PAGE, to)]);
+        // Marked pages next to each other give one range.
+        let mut joined = Vec::new();
+        cut_to_pages(2 * PAGE, 5 * PAGE, true, &|page| (2..5).contains(&page), &mut joined);
+        assert_eq!(joined, [(2 * PAGE, 5 * PAGE)]);
+        // A range inside one page.
+        let mut inside = Vec::new();
+        cut_to_pages(4 * PAGE + 8, 4 * PAGE + 24, true, &marked, &mut inside);
+        assert_eq!(inside, [(4 * PAGE + 8, 4 * PAGE + 24)]);
+    }
+
+    #[test]
+    fn addresses_past_the_directory_are_its_last_page() {
+        // Shaders clamp the page number to the directory's last entry,
+        // which never has a copy, so nothing there is ever marked.
+        let last = victory_shader::emit::MEMORY_PAGES as usize - 1;
+        let far = (last + 10) * PAGE;
+        let mut kept = Vec::new();
+        cut_to_pages(far, far + 16, true, &|page| page == last, &mut kept);
+        assert_eq!(kept, [(far, far + 16)]);
+        let mut none = Vec::new();
+        cut_to_pages(far, far + 16, true, &|page| page != last, &mut none);
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn what_is_declared_plainly_as_well_is_not_left_out() {
+        let parts = [(0, 100), (200, 300), (400, 500)];
+        let plain = [(50, 250), (260, 270), (450, 600)];
+        assert_eq!(without(&parts, &plain), [(0, 50), (250, 260), (270, 300), (400, 450)]);
+        assert_eq!(without(&parts, &[]), parts);
+        assert!(without(&parts, &[(0, 1000)]).is_empty());
+    }
+}
+
+/// The page marks of every list of the submissions landing together, for
+/// [`marked_compare`]: a shader of one may have written a page only
+/// another declared. None if a shader marked into the sink
+/// ([`HostList::note_mark_sink`]): its marks are lost, so every declared
+/// range is looked through whole.
+fn landing_marks<'a>(runs: impl IntoIterator<Item = &'a HostList>) -> Option<Vec<&'a [u32]>> {
+    let mut out = Vec::new();
+    for list in runs {
+        if list.deferred().marks_sink {
+            return None;
+        }
+        out.extend(list.marks_words());
+    }
+    Some(out)
+}
+
+/// For several landed submissions whose declared ranges are joined per
+/// copy in `back`: what to look through of it, aligned with it, from each
+/// submission's own ([`marked_compare`], or all its ranges).
+fn joined_compare(back: &[Declared], parts: &[Vec<Declared>]) -> Vec<Declared> {
+    let key = |shadow: &std::sync::Arc<crate::shadow::Shadow>| std::sync::Arc::as_ptr(shadow) as usize;
+    let mut look = std::collections::HashMap::<usize, Vec<(usize, usize)>>::new();
+    for part in parts {
+        for (shadow, ranges) in part {
+            look.entry(key(shadow)).or_default().extend(ranges.iter().copied());
+        }
+    }
+    back.iter()
+        .map(|(shadow, _)| (shadow.clone(), look.remove(&key(shadow)).unwrap_or_default()))
+        .collect()
 }
 
 /// `VICTORY_DECLARE_ONCE=0` keeps repeated declarations for comparisons.
@@ -3931,12 +4344,15 @@ mod landings_tests {
 
 /// After the card ran what declared `back`: what shaders wrote there goes
 /// into title memory, and the ranges are done with.
-fn hand_back(back: &[Declared], owners: &crate::writeback::Owners) {
+fn hand_back(back: &[Declared], compare: &[Declared], owners: &crate::writeback::Owners) {
+    // `compare` is aligned with `back`: what of each copy's declared ranges
+    // to look through ([`marked_compare`]); `back` whole is done with.
+    debug_assert_eq!(back.len(), compare.len());
     if crate::shadow::wide_back() {
         // Every range first (the pieces that differ, found on several
         // threads), then the merges, in order, as below.
         let mut work: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)> = Vec::new();
-        for (shadow, declared) in back {
+        for (shadow, declared) in compare {
             if shadow.carded() {
                 continue;
             }
@@ -3968,7 +4384,7 @@ fn hand_back(back: &[Declared], owners: &crate::writeback::Owners) {
         }
         return;
     }
-    for (shadow, declared) in back {
+    for ((shadow, declared), (_, look)) in back.iter().zip(compare) {
         if shadow.carded() {
             // Done before (`Host::card_back`).
             shadow.copy_back_done(declared);
@@ -3980,7 +4396,7 @@ fn hand_back(back: &[Declared], owners: &crate::writeback::Owners) {
         // MB shaders wrote. Only ranges that overlap or touch are
         // joined: what lies between two was not given to shaders (the
         // snapshot does not hold it).
-        let mut sorted = declared.clone();
+        let mut sorted = look.clone();
         sorted.sort_unstable();
         let mut spans: Vec<(usize, usize)> = Vec::new();
         for (from, to) in sorted {
@@ -4128,6 +4544,7 @@ impl Host {
                 prelude,
                 pipelines: Mutex::default(),
                 budget: OnceLock::new(),
+                marks: OnceLock::new(),
                 indirect_args: Mutex::default(),
                 _alive: Counted::new(),
                 #[cfg(feature = "diagnostics")]
@@ -4880,12 +5297,20 @@ impl Host {
                 let owners = writeback_owners(flights.iter().copied());
                 self.relay_card_back(&plans, fetch, &owners);
                 let mut back = WriteGroups::new();
-                for flight in &flights {
+                let runs: Vec<Vec<&HostList>> = flights
+                    .iter()
+                    .map(|flight| flight.order.iter().map(|&i| flight.lists[i].host()).collect())
+                    .collect();
+                let marks = landing_marks(runs.iter().flatten().copied());
+                let mut parts = Vec::new();
+                for (flight, runs) in flights.iter().zip(&runs) {
                     for (shadow, ranges) in &flight.back {
                         back.add(shadow, ranges);
                     }
+                    let part = marks.as_deref().and_then(|marks| marked_compare(&flight.back, runs, marks));
+                    parts.push(part.unwrap_or_else(|| flight.back.clone()));
                 }
-                relay_hand_back(&back.groups, &owners);
+                relay_hand_back(&joined_compare(&back.groups, &parts), &owners);
                 // Only now, and flight by flight: a range another flight
                 // in the air declared too stays closed to refreshes.
                 for flight in &flights {
@@ -5322,18 +5747,27 @@ impl Host {
                 }));
                 let mut seen = std::collections::HashSet::new();
                 let mut back = WriteGroups::new();
-                for item in &items {
-                    let Late::Run(flight) = item else {
-                        continue;
-                    };
+                let landed: Vec<&Flight> = items
+                    .iter()
+                    .filter_map(|item| if let Late::Run(flight) = item { Some(flight) } else { None })
+                    .collect();
+                let runs: Vec<Vec<&HostList>> = landed
+                    .iter()
+                    .map(|flight| flight.order.iter().map(|&i| flight.lists[i].host()).collect())
+                    .collect();
+                let marks = landing_marks(runs.iter().flatten().copied());
+                let mut parts = Vec::new();
+                for (flight, runs) in landed.iter().zip(&runs) {
                     if let Some(card) = &flight.card {
                         self.card_back(card, submitted, &mut seen, &owners);
                     }
                     for (shadow, ranges) in &flight.back {
                         back.add(shadow, ranges);
                     }
+                    let part = marks.as_deref().and_then(|marks| marked_compare(&flight.back, runs, marks));
+                    parts.push(part.unwrap_or_else(|| flight.back.clone()));
                 }
-                hand_back(&back.groups, &owners);
+                hand_back(&back.groups, &joined_compare(&back.groups, &parts), &owners);
                 COPY_BACK[0].fetch_add(copying.elapsed().as_micros() as u64, Ordering::Relaxed);
             }
             // In the order given: what tells the title the card is done.
@@ -5726,7 +6160,8 @@ impl Host {
             );
         }
         let back = declared_writes(runs, false);
-        hand_back(&back, &owners);
+        let compare = landing_marks(runs.iter().copied()).and_then(|marks| marked_compare(&back, runs, &marks));
+        hand_back(&back, compare.as_deref().unwrap_or(&back), &owners);
         crate::writeback::published(this_submission);
         if let Some(card) = card {
             self.card_done(card);
@@ -6626,10 +7061,35 @@ impl HostList {
         address: usize,
         len: usize,
     ) {
+        self.defer_gpu_write_as(shadow, address, len, false);
+    }
+
+    /// As [`HostList::defer_gpu_write`], for a range declared only because a
+    /// shader that marks the pages it writes (`victory_shader::emit::SLOT_MARKS`,
+    /// [`HostList::marks`]) may write anywhere through title memory by
+    /// address: once the list has run, only its marked pages are looked
+    /// through. The same range declared plainly as well is looked through
+    /// whole.
+    pub(crate) fn defer_raw_gpu_write(
+        &self,
+        shadow: &std::sync::Arc<crate::shadow::Shadow>,
+        address: usize,
+        len: usize,
+    ) {
+        self.defer_gpu_write_as(shadow, address, len, true);
+    }
+
+    fn defer_gpu_write_as(
+        &self,
+        shadow: &std::sync::Arc<crate::shadow::Shadow>,
+        address: usize,
+        len: usize,
+        raw: bool,
+    ) {
         let mut deferred = self.deferred();
-        let key = (std::sync::Arc::as_ptr(shadow) as usize, address, len);
+        let key = (std::sync::Arc::as_ptr(shadow) as usize, address, len, raw);
         if !declare_writes_once() || deferred.gpu_written.insert(key) {
-            deferred.copies.push(Step::GpuWrite(shadow.clone(), address, len));
+            deferred.copies.push(Step::GpuWrite(shadow.clone(), address, len, raw));
         }
     }
 
@@ -6738,6 +7198,44 @@ impl HostList {
         Some(unsafe { buffer.GetGPUVirtualAddress() })
     }
 
+    /// The list's bitmap of the title-memory pages its shaders write by
+    /// address (`victory_shader::emit::SLOT_MARKS`): its GPU address and
+    /// its mapped words, a shader-writable buffer in the PC's memory, zeroed
+    /// when the list is submitted from the first use after a reset on, and
+    /// read once the list has run. None if the host cannot make one.
+    pub(crate) fn marks(&self) -> Option<(u64, usize)> {
+        let bytes = victory_shader::emit::MARK_DWORDS as usize * 4;
+        let (buffer, data) = self
+            .marks
+            .get_or_init(|| {
+                let (b, d) = host()?.shared_buffer(bytes as u64)?;
+                Some((b, d as usize))
+            })
+            .as_ref()?;
+        let mut deferred = self.deferred();
+        if !deferred.marks_zeroed {
+            deferred.marks_zeroed = true;
+            let at = *data;
+            // SAFETY: the list's own mapped words, written before it runs.
+            deferred.copies.push(Step::Host(Box::new(move || unsafe {
+                std::ptr::write_bytes(at as *mut u8, 0, bytes);
+            })));
+        }
+        // SAFETY: a live buffer.
+        Some((unsafe { buffer.GetGPUVirtualAddress() }, *data))
+    }
+
+    /// The list's page marks as its shaders left them ([`HostList::marks`]),
+    /// for once it has run; None if it has no bitmap of its own.
+    fn marks_words(&self) -> Option<&[u32]> {
+        let (_, data) = self.marks.get()?.as_ref()?;
+        // SAFETY: the list's own mapped words, `MARK_DWORDS` of them, which
+        // the card wrote before the fence the caller has waited for.
+        Some(unsafe {
+            std::slice::from_raw_parts(*data as *const u32, victory_shader::emit::MARK_DWORDS as usize)
+        })
+    }
+
     /// A device-local unordered-access buffer of at least `size` bytes for
     /// clamped indirect arguments, reused across executions and resets of the
     /// list. Smaller buffers replaced mid-list stay alive until
@@ -6797,6 +7295,7 @@ impl HostList {
         revision: u64,
         count: usize,
         writes: bool,
+        marked: bool,
     ) -> (std::ops::Range<usize>, std::ops::Range<usize>) {
         let mut deferred = self.deferred();
         let id = directory.as_raw() as usize;
@@ -6806,7 +7305,14 @@ impl HostList {
         if deferred.raw_copies.directory != id || deferred.raw_copies.revision != revision {
             deferred.raw_copies = RawCopyCoverage { directory: id, revision, ..Default::default() };
         }
-        deferred.raw_copies.advance(count, writes)
+        deferred.raw_copies.advance(count, writes, marked)
+    }
+
+    /// A shader of the list marks the pages it writes into the sink
+    /// ([`mark_sink`]), its list having no bitmap of its own: a submission
+    /// with this list looks through every declared range whole.
+    pub(crate) fn note_mark_sink(&self) {
+        self.deferred().marks_sink = true;
     }
 
     /// Runs `work` when the list is submitted, in order with its copies.
@@ -6914,7 +7420,7 @@ impl HostList {
                     }
                     continue;
                 }
-                Step::GpuWrite(shadow, address, len) => {
+                Step::GpuWrite(shadow, address, len, _) => {
                     // The shaders start from the title's data: this copy's
                     // pending refresh first. The other copies' wait for
                     // the next flush of all (flushing all of them at every

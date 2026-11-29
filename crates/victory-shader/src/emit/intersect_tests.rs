@@ -1129,6 +1129,123 @@ fn warp_raw_store_probe_reports_mapped_stores_and_bounds_overflow() {
     assert_eq!(&overflow[last..last + stride], &[0, 0xabcd_ef01, 12, 1, 16]);
 }
 
+/// With write marks, a raw-address store or atomic that runs on a page with
+/// a copy sets the bits of the directory pages of its first and last byte in
+/// `SLOT_MARKS`; lanes EXEC leaves out and pages without a copy set none. A
+/// translation without write marks has no such view.
+#[test]
+fn warp_write_marks_name_the_pages_raw_stores_and_atomics_write() {
+    use super::{MARK_DWORDS, MEMORY_FAULTS, SLOT_MARKS};
+
+    let head = [
+        0xBE85_0380, // s_mov_b32 s5, 0
+        0xF408_0202,
+        0xFA00_0000, // s_load_dwordx4 s[8:11], s[4:5], 0x0
+        0x3428_0086, // v_lshlrev_b32 v20, 6, v0
+        0xE038_1000,
+        0x8002_0114, // buffer_load_dwordx4 v[1:4], v20, s[8:11], 0 offen
+        0xE030_1030,
+        0x8002_1114, // buffer_load_dword v17, v20, s[8:11], 0 offen offset:48
+        0xBE94_037E, // s_mov_b32 s20, exec_lo
+        0x7DAA_2280, // v_cmpx_ne_u32 exec_lo, 0, v17
+    ];
+    let tail = [
+        0xBEFE_0314, // s_mov_b32 exec_lo, s20
+        0xBF81_0000, // s_endpgm
+    ];
+    let stores = [
+        (0x37 << 26) | (0x1f << 18) | (2 << 14) | 4, // global_store_dwordx3 offset:4
+        (125 << 16) | (1 << 8) | 1,                   // v[1:2], v[1:3], null
+        (0x37 << 26) | (0x1e << 18) | (2 << 14) | 16, // global_store_dwordx4 offset:16
+        (125 << 16) | (1 << 8) | 1,                   // v[1:2], v[1:4], null
+    ];
+    let atomic = [
+        (0x37 << 26) | (0x32 << 18) | (2 << 14), // global_atomic_add offset:0
+        (125 << 16) | (3 << 8) | 1,              // v[1:2], v3, null
+    ];
+    // Pages 0x10000 + n of the address 0xabcd_ef01_000n_xxxx: 0, 2 and 4 have
+    // a copy (copy 1, at byte 16), 1 and 3 have none.
+    let page = 0x1_0000usize;
+    let mut directory = vec![0; (page + 6) * 2];
+    for p in [page, page + 2, page + 4] {
+        directory[p * 2..p * 2 + 2].copy_from_slice(&[1, 16]);
+    }
+    // Each lane: the low address dword and whether it runs.
+    let run = |body: &[u32], lanes: &[(u32, u32)]| -> (Vec<u32>, Vec<u32>) {
+        let words = [&head[..], body, &tail[..]].concat();
+        let (plain, _) = build_words(&words).unwrap();
+        assert!(!plain.root_uavs.contains(&SLOT_MARKS));
+        let (marked, _) = super::with_write_marks(|| build_words(&words)).unwrap();
+        assert!(marked.root_uavs.contains(&SLOT_MARKS));
+        assert_eq!(plain.dxil, build_words(&words).unwrap().0.dxil);
+
+        let mut constants = vec![0; marked.user_data_dwords() as usize];
+        for dword in 0..2 {
+            let word = marked
+                .user_data
+                .iter()
+                .find(|u| u.root == RootType::Other(super::USER_MEMORY_BASE) && u.dword == dword)
+                .unwrap();
+            constants[word.index as usize] = 1;
+        }
+        let mut input = vec![0; (THREADS * RECORD / 4) as usize];
+        for (lane, &(lo, active)) in lanes.iter().enumerate() {
+            let start = lane * (RECORD / 4) as usize;
+            input[start..start + 4].copy_from_slice(&[lo, 0xabcd_ef01, 3, 4]);
+            input[start + 12] = active;
+        }
+        let _one = super::valu_tests::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let host = Host::new(true).expect("WARP is required to validate write marks");
+        let (root, pso) = host.compute_pipeline(&marked).unwrap();
+        // Root parameters: the user data, then the views by slot (u251 the
+        // marks, u253 the faults, t254 the directory).
+        let mut outputs = host
+            .dispatch(
+                &root,
+                &pso,
+                &Dispatch {
+                    roots: vec![
+                        (0, Root::Constants(constants)),
+                        (1, Root::Uav(3)),
+                        (2, Root::Uav(2)),
+                        (3, Root::View { srv: true, data: directory.clone() }),
+                    ],
+                    views: &[
+                        View::Buffer { data: &input, stride: Stride::Raw },
+                        View::RawUav(16),
+                        View::RawUav(32),
+                        View::RawUav(MEMORY_FAULTS),
+                        View::RawUav(MARK_DWORDS),
+                    ],
+                    samplers: &[],
+                    groups: [1, 1, 1],
+                },
+            )
+            .unwrap();
+        let marks = outputs.pop().unwrap();
+        assert_eq!(marks.len(), MARK_DWORDS as usize);
+        (marks, outputs.swap_remove(1))
+    };
+    let word = page / 32;
+    let only = |marks: &[u32]| -> Vec<(usize, u32)> {
+        marks.iter().copied().enumerate().filter(|&(_, m)| m != 0).collect()
+    };
+
+    // Lane 0 stores in page 0; lane 1's dwordx3 runs from 0xfffc of page 0
+    // into page 1, which has no copy, and its dwordx4 starts in page 1;
+    // lane 2 is left out by EXEC; lane 3 runs on page 3, which has no copy.
+    let (marks, copy) = run(&stores, &[(0, 1), (0xfff8, 1), (0x2_0000, 0), (0x3_0000, 1)]);
+    assert_eq!(only(&marks), [(word, 0b11)]);
+    assert_eq!(&copy[5..12], &[0, 0xabcd_ef01, 3, 0, 0xabcd_ef01, 3, 4]);
+
+    // An atomic in page 4 marks it; the lane left out in page 2 and the one
+    // in page 3 without a copy do not.
+    let (marks, _) = run(&atomic, &[(0x4_0000, 1), (0x2_0000, 0), (0x3_0000, 1)]);
+    assert_eq!(only(&marks), [(word, 1 << 4)]);
+}
+
 #[test]
 fn a_structure_that_returns_triangle_ids_is_refused_by_name() {
     // Triangle return mode 0 (bit 24 of dword 3 clear): the last two

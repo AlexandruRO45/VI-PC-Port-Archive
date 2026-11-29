@@ -118,7 +118,7 @@ pub use lower::{host_max_wave, set_host_max_wave};
 
 pub use rect::rect_list_gs;
 pub use shader::{
-    MEMORY_FAULTS, MEMORY_PAGES, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES,
+    MARK_DWORDS, MEMORY_FAULTS, MEMORY_PAGES, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MARKS, SLOT_MEMORY, SLOT_STRIDES,
     SLOT_STRIDES_COUNT, SLOT_VIEW_ADDRESSES, USER_DATA_SPACE, USER_GROUP_BASE, USER_MEMORY_BASE, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
     USER_VIEW_RECORDS, USER_DISPATCH_THREADS_X, set_view_heap_limit, view_heap_limit,
 };
@@ -185,6 +185,20 @@ pub fn raw_store_probe_enabled() -> bool {
 
 thread_local! {
     static RAW_STORE_PROBE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static WRITE_MARKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Translations made in `work` mark the title-memory pages their stores and
+/// atomics write by address in the [`SLOT_MARKS`] bitmap (`shader.rs`).
+pub fn with_write_marks<T>(work: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            WRITE_MARKS.set(self.0);
+        }
+    }
+    let _restore = Reset(WRITE_MARKS.replace(true));
+    work()
 }
 
 fn with_raw_store_probe<T>(work: impl FnOnce() -> T) -> T {

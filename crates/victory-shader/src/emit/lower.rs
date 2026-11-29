@@ -2818,6 +2818,63 @@ impl<'a> Lower<'a> {
         (sum, hi)
     }
 
+    /// The directory page of the 40-bit address `lo`, `hi` (`shader.rs`
+    /// `SLOT_MEMORY`), inside the directory whatever the address (lanes that
+    /// do not run compute one too); its last entry is never filled.
+    fn directory_page(&mut self, lo: V, hi: V) -> V {
+        use super::shader::MEMORY_PAGES;
+        let c = self.cur;
+        let i32t = self.s.t.i32;
+        let (k16, k8) = (self.s.m.i32(16), self.s.m.i32(0xFF));
+        let low = self.s.m.bin(c, Bin::LShr, lo, k16);
+        let high = self.s.m.bin(c, Bin::And, hi, k8);
+        let high = self.s.m.bin(c, Bin::Shl, high, k16);
+        let page = self.s.m.bin(c, Bin::Or, low, high);
+        let last = self.s.m.i32(MEMORY_PAGES - 1);
+        let page = self
+            .s
+            .op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[page, last]);
+        self.s.m.tag(page, Tag::Clamp);
+        page
+    }
+
+    /// With [`super::with_write_marks`]: the bits of the directory pages of
+    /// the first and the last byte of a store or atomic of `bytes` bytes at
+    /// `lo`, `hi`, set in the `SLOT_MARKS` bitmap (`shader.rs`) when the
+    /// access runs (the caller's guard) on a page with a copy (`mapped`).
+    fn mark_raw_write(&mut self, [lo, hi]: [V; 2], bytes: u32, mapped: V) {
+        use super::shader::SLOT_MARKS;
+        let at = self.begin_guarded(Some(mapped));
+        let marks = self.s.root_uav_handle(SLOT_MARKS);
+        let last = self.address_plus(lo, hi, bytes as i32 - 1);
+        let undef = self.s.m.undef(self.s.t.i32);
+        for (lo, hi) in [(lo, hi), last] {
+            let page = self.directory_page(lo, hi);
+            let c = self.cur;
+            let (k5, k2, k31, one, or) = (
+                self.s.m.i32(5),
+                self.s.m.i32(2),
+                self.s.m.i32(31),
+                self.s.m.i32(1),
+                self.s.m.i32(2),
+            );
+            let word = self.s.m.bin(c, Bin::LShr, page, k5);
+            let byte = self.s.m.bin(c, Bin::Shl, word, k2);
+            let low = self.s.m.bin(c, Bin::And, page, k31);
+            let bit = self.s.m.bin(c, Bin::Shl, one, low);
+            // `dx.op.atomicBinOp`: or is 2.
+            self.s.op(
+                c,
+                "atomicBinOp.i32",
+                Attr::NoUnwind,
+                self.s.t.i32,
+                78,
+                &[marks, or, byte, undef, undef, bit],
+            );
+        }
+        self.end_guarded(at, &[]);
+    }
+
     /// Title memory at the 40-bit address `lo`, `hi` (`shader.rs`
     /// `SLOT_MEMORY`): the handle of the raw view of the host copy holding
     /// it, the byte in that view, whether the page is mapped, and its copy
@@ -2825,22 +2882,11 @@ impl<'a> Lower<'a> {
     /// (and drops writes) through the null view at the first slot, and its
     /// number is left for the host, for lanes that run (`guard`).
     fn memory(&mut self, lo: V, hi: V, guard: Option<V>) -> (V, V, V, V) {
-        use super::shader::{MEMORY_FAULTS, MEMORY_PAGES, SLOT_FAULTS, SLOT_MEMORY, USER_MEMORY_BASE};
+        use super::shader::{MEMORY_FAULTS, SLOT_FAULTS, SLOT_MEMORY, USER_MEMORY_BASE};
         let c = self.cur;
         let (i32t, res) = (self.s.t.i32, self.s.t.res_ret);
         let k = |l: &mut Self, v: u32| l.s.m.i32(v);
-        let (k16, k8) = (k(self, 16), k(self, 0xFF));
-        let low = self.s.m.bin(c, Bin::LShr, lo, k16);
-        let high = self.s.m.bin(c, Bin::And, hi, k8);
-        let high = self.s.m.bin(c, Bin::Shl, high, k16);
-        let page = self.s.m.bin(c, Bin::Or, low, high);
-        // Inside the directory whatever the address (lanes that do not run
-        // compute one too); its last entry is never filled.
-        let last = k(self, MEMORY_PAGES - 1);
-        let page = self
-            .s
-            .op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[page, last]);
-        self.s.m.tag(page, Tag::Clamp);
+        let page = self.directory_page(lo, hi);
         let k3 = k(self, 3);
         let at = self.s.m.bin(c, Bin::Shl, page, k3);
         let directory = self.s.root_srv_handle(SLOT_MEMORY);
@@ -3028,6 +3074,9 @@ impl<'a> Lower<'a> {
             if super::RAW_STORE_PROBE.get() {
                 self.trace_raw_store([lo, hi], copy, byte, mapped, u32::from(n) * 4);
             }
+            if super::WRITE_MARKS.get() {
+                self.mark_raw_write([lo, hi], u32::from(n) * 4, mapped);
+            }
             self.end_guarded(at, &[]);
             self.s.writes_guest_memory = true;
             return Ok(());
@@ -3047,7 +3096,7 @@ impl<'a> Lower<'a> {
             Some(x) => self.i32_of(x)?,
             None => self.s.m.i32(0),
         };
-        let (h, byte, ..) = self.memory(lo, hi, guard);
+        let (h, byte, mapped, _) = self.memory(lo, hi, guard);
         // DXIL's atomic operations: add 0, and 1, or 2, xor 3, signed
         // minimum 4 and maximum 5, unsigned 6 and 7, exchange 8.
         let simple = match op {
@@ -3133,6 +3182,9 @@ impl<'a> Lower<'a> {
                 found
             }
         };
+        if super::WRITE_MARKS.get() {
+            self.mark_raw_write([lo, hi], 4, mapped);
+        }
         let was = self.end_guarded(at, &[(was, old)])[0];
         self.s.writes_guest_memory = true;
         if let Some(reg) = back {

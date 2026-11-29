@@ -72,6 +72,8 @@ fn build() -> &'static [u8; 32] {
             u32::from(victory_shader::emit::ambient_fallback_enabled()),
             // And which clean-up passes ran over the translated code.
             victory_shader::emit::shader_opt(),
+            // And whether raw-address writes mark their pages.
+            u32::from(write_marks()),
         ] {
             hash.update(&n.to_le_bytes());
         }
@@ -98,6 +100,14 @@ fn build() -> &'static [u8; 32] {
     })
 }
 
+/// Whether shaders that write title memory by address mark the pages they
+/// write (`victory_shader::emit::SLOT_MARKS`, bound per list by
+/// `HostList::marks`): on unless `VICTORY_WRITE_MARKS=0`.
+pub(crate) fn write_marks() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WRITE_MARKS").is_none_or(|v| v != "0"))
+}
+
 /// The translation of a console shader container, from the cache when
 /// there is one.
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
@@ -115,7 +125,10 @@ pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
             return emit::translate_raw_store_probe(container).map_err(|e| e.to_string());
         }
     }
-    let translate = |c: &[u8]| victory_shader::emit::translate(c).map_err(|e| e.to_string());
+    let translate = |c: &[u8]| {
+        let run = || victory_shader::emit::translate(c).map_err(|e| e.to_string());
+        if write_marks() { victory_shader::emit::with_write_marks(run) } else { run() }
+    };
     match CACHE.get() {
         Some(cache) => cached(cache, build(), container, translate),
         None => translate(container),

@@ -532,6 +532,7 @@ pub(crate) fn ready(
     addresses: &[u64],
     constants: &[u32],
     writes: Writes,
+    marks: bool,
 ) -> Option<Ready> {
     let mut guard = MEMORY.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
@@ -569,7 +570,7 @@ pub(crate) fn ready(
     // A bounded writer still reads every mapped copy. It must not advance
     // the coverage of a later writer with indirect destinations.
     let (reads, written) = list.raw_memory_ranges(
-        &m.directory.0, m.coverage_revision, count as usize, writes == Writes::All,
+        &m.directory.0, m.coverage_revision, count as usize, writes == Writes::All, marks,
     );
     for i in reads {
         for &(start, len) in &m.ranges[i] {
@@ -582,7 +583,15 @@ pub(crate) fn ready(
     let mut new_broad = [0, 0];
     for i in written {
         for &(start, len) in &m.ranges[i] {
-            m.copies[i].gpu_writes(list, start, len);
+            // With `marks` (the shader marks the pages it writes and the
+            // list has a bitmap of its own), these declarations, made only
+            // because it may write anywhere, are looked through at its
+            // marked pages only once the list has run.
+            if marks {
+                m.copies[i].gpu_writes_marked(list, start, len);
+            } else {
+                m.copies[i].gpu_writes(list, start, len);
+            }
             #[cfg(feature = "diagnostics")]
             if measure_broad {
                 new_broad[0] += 1;

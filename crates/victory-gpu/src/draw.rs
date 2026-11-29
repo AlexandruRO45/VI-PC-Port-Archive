@@ -1039,7 +1039,11 @@ impl State {
             }
         }
         let constants = raw_constants(roots, &shader.user_data);
-        crate::memory::ready(list, heap, &addresses, &constants, writes)
+        // A shader that marks the pages it writes, on a list with a bitmap
+        // of its own: what it may write anywhere is looked through at its
+        // marked pages only.
+        let marks = shader.root_uavs.contains(&victory_shader::emit::SLOT_MARKS) && list.marks().is_some();
+        crate::memory::ready(list, heap, &addresses, &constants, writes, marks)
     }
 
     /// The bound heap holding `handle`.
@@ -1390,6 +1394,33 @@ impl State {
                 }
             }
             for &(slot, param) in &stage.root_uavs {
+                if slot == victory_shader::emit::SLOT_MARKS {
+                    // Ours: the list's bitmap of the pages its shaders write
+                    // by address, or a sink nothing reads.
+                    let at = match list.marks() {
+                        Some((gpu, _)) => Some(gpu),
+                        None => {
+                            // Its marks are lost: the submission looks
+                            // through every declared range whole.
+                            list.note_mark_sink();
+                            crate::host::mark_sink()
+                        }
+                    };
+                    let Some(at) = at else {
+                        once!("a shader that marks the pages it writes without a bitmap to mark them in: the draw is dropped");
+                        return false;
+                    };
+                    // SAFETY: an open list; the list holds its bitmap, and
+                    // the sink lives as long as the process.
+                    unsafe {
+                        if compute {
+                            l.SetComputeRootUnorderedAccessView(param, at);
+                        } else {
+                            l.SetGraphicsRootUnorderedAccessView(param, at);
+                        }
+                    }
+                    continue;
+                }
                 if slot == victory_shader::emit::SLOT_FAULTS {
                     // Ours: where shaders note the pages they found empty.
                     if let Some(m) = &memory {
