@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T02:49:42Z",
+  "generated_at": "2026-11-29T02:57:24Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 391,
-    "needing_tests": 140,
+    "gate_passing_candidates": 392,
+    "needing_tests": 141,
     "ready_to_merge": 41,
-    "llm_cached": 140,
+    "llm_cached": 141,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -655,6 +655,39 @@
         "Very dense one-line control flow in analyze() and partial_blocks() makes the eligibility proof hard to review; split into named helpers befo",
         "File header carries a future-dated adaptation stamp (2026-11-27) and a copyright line that names upstream projects; verify attribution and d",
         "Several rejects return pc 0 (empty program, LDS, analyzer errors), which weakens diagnostics for the census and tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2925,
+      "title": "D3D12.X: a split whose Close fails leaves that list out and goes on",
+      "url": "https://github.com/xcl-dev/xcl/pull/2925",
+      "author": "KOLESNiii",
+      "base": "main",
+      "head_sha": "9f92e8c8fb60f4d859d3891fe2fb75b862d154ec",
+      "updated_at": "2026-11-29T02:55:58Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": false,
+      "testing_hint": "Force a mid-list split Close failure and confirm recording continues in the next segment, later segments submit, and the device stays alive. Also confirm the fail-closed path when no stand-in can be recorded.",
+      "red_flags": [
+        "Stand-in list is reserved on every split, even when Close succeeds, adding allocation cost on the common path.",
+        "Failed list's GPU work is silently dropped, so output may be wrong without a visible error beyond a warn log.",
+        "Test rig needs a real GPU and returns Err (skips) when unavailable, so coverage may be absent in CI."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1905,6 +1938,38 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3264,
+      "title": "Recompiler: early-exit-safe multi-wave s_barrier in direct DXIL",
+      "url": "https://github.com/xcl-dev/xcl/pull/3264",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "44be66d4c340e734724b161535354f6ae057ff5f",
+      "updated_at": "2026-11-29T02:55:40Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Compile multi-wave CS and MS programs with s_barrier directly to DXIL (no HLSL fallback), then run on NVIDIA and AMD, including waves that exit early. Compare against XCL_SAFE_BARRIER=0 for output and hang behavior.",
+      "red_flags": [
+        "NVIDIA hang risk: a missing wave on a plain bar.sync hangs the GPU, and the NVIDIA run is not yet done",
+        "Overlaps PR #1793 and conflicts with main; maintainers must choose one implementation",
+        "Diff is truncated inside safe_barrier_sync; the barrier spin loop and timeout paths cannot be fully reviewed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3261,
       "title": "Recompiler: compact form splits out repeated memory ops and dead SGPR stores",
       "url": "https://github.com/xcl-dev/xcl/pull/3261",
@@ -2557,37 +2622,6 @@
         "Summary text is truncated mid-sentence (\"this \") and omits the XCL_STALL_TRACE overlap explanation",
         "PresentRecord timer spans several early-return paths; confirm each drops the timer without skewing the recorded duration",
         "PresentSwap may double-report with the XCL_STALL_TRACE present timing; verify the two reports are not summed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2925,
-      "title": "D3D12.X: a split whose Close fails leaves that list out and goes on",
-      "url": "https://github.com/xcl-dev/xcl/pull/2925",
-      "author": "KOLESNiii",
-      "base": "main",
-      "head_sha": "9f92e8c8fb60f4d859d3891fe2fb75b862d154ec",
-      "updated_at": "2026-11-29T01:49:09Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Force a mid-list split Close failure and confirm recording continues in the next segment, later segments submit, and the device stays alive. Also confirm the fail-closed path when no stand-in can be recorded.",
-      "red_flags": [
-        "Stand-in list is reserved on every split, even when Close succeeds, adding allocation cost on the common path.",
-        "Failed list's GPU work is silently dropped, so output may be wrong without a visible error beyond a warn log.",
-        "Test rig needs a real GPU and returns Err (skips) when unavailable, so coverage may be absent in CI."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

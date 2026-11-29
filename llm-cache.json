@@ -1502,6 +1502,20 @@
       "test_tier": 1,
       "testing_hint": "Run the recompiler unit and suite tests, including sdwa_sgpr_sources_are_uses and abbreviated_records_decode_to_the_plain_layout. Confirm compact-form DXIL on a 64+ block program still validates and matches the unmodifie"
     },
+    "3264:44be66d4c340e734724b161535354f6ae057ff5f": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "NVIDIA hang risk: a missing wave on a plain bar.sync hangs the GPU, and the NVIDIA run is not yet done",
+        "Overlaps PR #1793 and conflicts with main; maintainers must choose one implementation",
+        "Diff is truncated inside safe_barrier_sync; the barrier spin loop and timeout paths cannot be fully reviewed"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Compile multi-wave CS and MS programs with s_barrier directly to DXIL (no HLSL fallback), then run on NVIDIA and AMD, including waves that exit early. Compare against XCL_SAFE_BARRIER=0 for output and hang behavior."
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",
