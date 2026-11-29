@@ -1559,6 +1559,20 @@
       "test_tier": 1,
       "testing_hint": "Verify that sub-dword flat/global loads (ubyte, sbyte, ushort, sshort, short_d16, short_d16_hi) return shader .rodata bytes, including 4-byte boundary crossings, on both HLSL and Direct DXIL paths, while non-rodata addre"
     },
+    "3371:c77051198204cb16e953f6e409df2746302f5938": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Silent PATCH-to-TRIANGLE rewrite when HS is absent may mask tessellation pipelines that should have kept HS/DS, changing rendered output wit",
+        "HS presence is checked as non-null pointer plus BytecodeLength != 0 in pc_topology_type but via payload_shader in rewrite_graphics_stream, s",
+        "WARP tests use fake non-DXIL HS bytes and skip when no WARP adapter is available, so the device-level coverage may not run"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify tessellated PSOs with HS/DS still keep PATCH and render correctly, while PATCH without HS and console RECT_LIST/UNDEFINED topologies create successfully as TRIANGLE. Run pso_topology_sanitize_tests, including the "
+    },
     "3376:3ba24ec54168192856c057471265779af59a66b3": {
       "gpu_targets": [
         "nvidia",

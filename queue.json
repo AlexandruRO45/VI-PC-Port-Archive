@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T14:03:48Z",
+  "generated_at": "2026-11-29T14:05:04Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 363,
-    "needing_tests": 149,
+    "needing_tests": 150,
     "ready_to_merge": 9,
-    "llm_cached": 149,
-    "llm_calls_this_run": 0
+    "llm_cached": 150,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1885,6 +1885,37 @@
       "red_flags": [
         "Test diff is truncated, so the WARP child-process assertions could not be fully reviewed",
         "WARP tests return early via skip_test when no adapter exists, which can hide coverage gaps on CI machines"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3371,
+      "title": "D3D12.X: sanitize PATCH without HS and console topology types in graphics PSO fallbacks",
+      "url": "https://github.com/xcl-dev/xcl/pull/3371",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "c77051198204cb16e953f6e409df2746302f5938",
+      "updated_at": "2026-11-29T12:57:17Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify tessellated PSOs with HS/DS still keep PATCH and render correctly, while PATCH without HS and console RECT_LIST/UNDEFINED topologies create successfully as TRIANGLE. Run pso_topology_sanitize_tests, including the ",
+      "red_flags": [
+        "Silent PATCH-to-TRIANGLE rewrite when HS is absent may mask tessellation pipelines that should have kept HS/DS, changing rendered output wit",
+        "HS presence is checked as non-null pointer plus BytecodeLength != 0 in pc_topology_type but via payload_shader in rewrite_graphics_stream, s",
+        "WARP tests use fake non-DXIL HS bytes and skip when no WARP adapter is available, so the device-level coverage may not run"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
