@@ -1403,6 +1403,20 @@
       "test_tier": 2,
       "testing_hint": "Verify that ClearRenderTargetView with NumRects==u32::MAX and null pRects is skipped without crashing, and that the render target keeps its prior colour. Run the WARP child test and a short D3D12.X smoke run."
     },
+    "3251:29871ad6869ee67eb042e66a3fac1531e6a7c4a3": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Enables depth bounds test by default on every PSO with a DSV, changing rendering output for titles that never call OMSetDepthBounds.",
+        "Layout selection depends on the global QUEUE_SHIFTED flag at call time; set_depth_bounds_older_x silently drops calls when it is set.",
+        "Static pointer-keyed CACHE in depth_bounds_supported can return stale results if a device address is reused after release."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify PSOs with a DSV format get DepthBoundsTestEnable and that OMSetDepthBounds reaches the driver on both the classic (#107) and newer (#109) layouts. Check depth-tested rendering for regressions."
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",

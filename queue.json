@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T01:15:45Z",
+  "generated_at": "2026-11-29T01:16:59Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 383,
-    "needing_tests": 133,
+    "gate_passing_candidates": 384,
+    "needing_tests": 134,
     "ready_to_merge": 39,
-    "llm_cached": 133,
-    "llm_calls_this_run": 0
+    "llm_cached": 134,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -118,7 +118,7 @@
       "author": "thisguyStan",
       "base": "main",
       "head_sha": "b6b6ad5d7c2b43376c1b27f6cf2361d6ee40974f",
-      "updated_at": "2026-11-29T00:58:25Z",
+      "updated_at": "2026-11-29T01:15:26Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -1774,6 +1774,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3251,
+      "title": "D3D12.X: hook OMSetDepthBounds (#107/#109) and enable depth bounds by default",
+      "url": "https://github.com/xcl-dev/xcl/pull/3251",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "29871ad6869ee67eb042e66a3fac1531e6a7c4a3",
+      "updated_at": "2026-11-29T01:05:20Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify PSOs with a DSV format get DepthBoundsTestEnable and that OMSetDepthBounds reaches the driver on both the classic (#107) and newer (#109) layouts. Check depth-tested rendering for regressions.",
+      "red_flags": [
+        "Enables depth bounds test by default on every PSO with a DSV, changing rendering output for titles that never call OMSetDepthBounds.",
+        "Layout selection depends on the global QUEUE_SHIFTED flag at call time; set_depth_bounds_older_x silently drops calls when it is set.",
+        "Static pointer-keyed CACHE in depth_bounds_supported can return stale results if a device address is reused after release."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3249,
       "title": "D3D12.X: ignore console DCC-only ClearRenderTargetView sentinel",
       "url": "https://github.com/xcl-dev/xcl/pull/3249",
@@ -1900,7 +1931,7 @@
       "author": "Lakanya",
       "base": "main",
       "head_sha": "b11fe096e2dcb554b47044c6baa33d9e1931f30e",
-      "updated_at": "2026-11-29T01:14:35Z",
+      "updated_at": "2026-11-29T01:14:45Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
