@@ -130,13 +130,15 @@ def put(state, a, k, wave64=True):
 
 def _maskable_b32(x):
     return x["k"] in ("sgpr", "imm") or (
-        x["k"] == "special" and (x.get("t", "").startswith(("exec", "vcc")) or x.get("t") == "null")
+        x["k"] == "special" and (x.get("t", "").startswith(("exec", "vcc")) or x.get("t") in ("null", "m0", "scc", "src_scc"))
     )
 
 
 def lane_slot(vgpr, lane, wave64=True):
     """State key for a mask parked in one lane of a VGPR, or None unless both operands are plain."""
-    if vgpr["k"] != "vgpr" or lane["k"] != "imm":
+    if vgpr["k"] != "vgpr" or vgpr.get("n", 1) != 1 or lane["k"] != "imm":
+        return None
+    if vgpr.get("abs") or vgpr.get("neg") or lane.get("abs") or lane.get("neg"):
         return None
     return ("lane", vgpr["r"], lane["v"] & (63 if wave64 else 31))
 
@@ -176,15 +178,16 @@ def step(state, ins, wave64=True):
     if op == "v_readfirstlane_b32" and len(a) == 2:                             # sD = vS, the same in every lane
         put(state, a[0], kind(state, a[1], wave64), wave64)
         return
-    if op == "v_writelane_b32" and len(a) == 3 and lane_slot(a[0], a[2], wave64):  # vD[lane] = sS
-        state.pop(("v", a[0]["r"]), None)
-        k = kind(state, a[1], wave64)
+    if op == "v_writelane_b32" and len(a) == 3:                                 # vD[lane] = sS
         slot = lane_slot(a[0], a[2], wave64)
-        if k is None:
-            state.pop(slot, None)
-        else:
-            state[slot] = k
-        return
+        if slot is not None:
+            state.pop(("v", a[0]["r"]), None)
+            k = kind(state, a[1], wave64)
+            if k is None:
+                state.pop(slot, None)
+            else:
+                state[slot] = k
+            return
     if op == "v_readlane_b32" and len(a) == 3:                                  # sD = vS[lane]
         put(state, a[0], state.get(lane_slot(a[1], a[2], wave64)), wave64)
         return

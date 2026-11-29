@@ -4405,9 +4405,8 @@ private:
         if (statistics_segments && can_resolve_occlusion) {
             if (!segment_pool(VK_QUERY_TYPE_PIPELINE_STATISTICS, statistics_segments, statistics))
                 return queue_unsupported(__LINE__);
-            for (std::size_t i = 0; i < lists.size(); ++i)
-                statistics->mesh.insert(statistics->mesh.end(), prepared[i].statistics_mesh.begin(),
-                                        prepared[i].statistics_mesh.end());
+            // This batch's lists only: `prepared` keeps the entries of a larger batch past lists.size().
+            statistics->mesh = batch_statistics_mesh(std::span<const PreparedList>(prepared).first(lists.size()));
             if (std::find(statistics->mesh.begin(), statistics->mesh.end(), 1) == statistics->mesh.end()) {
                 statistics->mesh.clear();
             } else {

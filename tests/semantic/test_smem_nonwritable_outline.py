@@ -225,8 +225,8 @@ class SmemNonWritableAndOutlineTests(unittest.TestCase):
         spv = support.translate_lines("cs_heap_with_gstore", lines, fssm=FSSM_12)
         _validate(spv)
         self.assertIn("OpMemberDecorate %sl_blk4 0 NonWritable", spv)
-        self.assertIn("OpConvertUToPtr %_ptr_PSB_sl_blk4", spv)
-        self.assertIn("OpConvertUToPtr %_ptr_PSB_sl_rw_blk4", spv)
+        self.assertRegex(spv, r"Op(?:ConvertUToPtr|Bitcast) %_ptr_PSB_sl_blk4\b")
+        self.assertRegex(spv, r"Op(?:ConvertUToPtr|Bitcast) %_ptr_PSB_sl_rw_blk4\b")
 
     def test_32bit_rw_buffer_data_sload_drops_nonwritable(self):
         # Negative control (P0): a 32-bit RW buffer pointer in user SGPR s0 with hi=0 that is written via

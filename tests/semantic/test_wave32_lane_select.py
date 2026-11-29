@@ -51,15 +51,17 @@ class Wave32LaneSelect(unittest.TestCase):
         # Negative control: put the wave64 mask back on the lane selects; lane 40 no longer wraps to lane 8
         # (writelane(40) misses lane 8 and present-lane guarded readlane(40) redirects to lane 0 instead of lane 8).
         spv = translate()
-        c31 = re.search(r"^(%\S+) = OpConstant %uint 31$", spv, re.M).group(1)
+        # every constant 31 (lower_addr64 declares its own for its shift masks, which stay as they are)
+        c31s = re.findall(r"^(%\S+) = OpConstant %uint 31$", spv, re.M)
         lines = spv.splitlines()
         sels = [i for i, ln in enumerate(lines)
-                if re.search(r"= OpBitwiseAnd %uint \S+ " + re.escape(c31) + "$", ln)]
+                if any(re.search(r"= OpBitwiseAnd %uint \S+ " + re.escape(c31) + "$", ln) for c31 in c31s)
+                and not ln.lstrip().startswith("%a64_")]
         # Two non-spill reads on v2 and the write on v10 select a lane (plus wave_lane & 31).
         self.assertGreaterEqual(len(sels), 3)
         for i in sels:
-            lines[i] = lines[i][:-len(c31)] + "%neg_c63"
-        k = next(i for i, ln in enumerate(lines) if ln.startswith(c31 + " = OpConstant"))
+            lines[i] = re.sub(r"%\S+$", "%neg_c63", lines[i])
+        k = next(i for i, ln in enumerate(lines) if ln.startswith(c31s[0] + " = OpConstant"))
         lines.insert(k + 1, "%neg_c63 = OpConstant %uint 63")
         got = run("\n".join(lines) + "\n")
         self.assertNotEqual(got, EXPECTED)

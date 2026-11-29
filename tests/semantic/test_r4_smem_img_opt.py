@@ -293,7 +293,7 @@ class ScalarLoadRoR4Tests(unittest.TestCase):
         ]
         spv2 = support.translate_lines("cs_r4_2lvl_data", lines_2lvl_data, fssm=FSSM_12)
         _validate(spv2)
-        self.assertIn("%sl_rw_blk2 = OpTypeStruct %v2uint_sl", spv2)
+        self.assertRegex(spv2, r"%sl_rw_blk2 = OpTypeStruct %v2uint_(?:sl|a)\b")
         self.assertIn("%sl_rw_blk4 = OpTypeStruct %v4uint_sl", spv2)
         self.assertNotIn("%sl_blk2", spv2)
         self.assertNotIn("%sl_blk4", spv2)

@@ -54,8 +54,18 @@ pub(crate) fn on() -> bool {
 
 /// `LEONIDA_PICKED_WRITES`: 0 (off), 1 (what is found is declared, so that
 /// no refresh sends title memory over it while a flight may write it, and
-/// not landed), 2 (landed too).
+/// not landed), 2 (landed too). Leonida: `LEONIDA_AB` can turn it between 0 and
+/// 1 while the title runs (aki-gta6/aki-runtime 975f161 turned its own on for
+/// skinned characters' torn and flashing triangles: a refresh had put title
+/// memory's older bytes over what the skinning passes wrote).
 fn stage() -> u8 {
+    #[cfg(feature = "diagnostics")]
+    {
+        static BIT: OnceLock<Option<u32>> = OnceLock::new();
+        if let Some(bit) = *BIT.get_or_init(|| crate::ab::bit("LEONIDA_PICKED_WRITES")) {
+            return u8::from(crate::ab::on(bit));
+        }
+    }
     static STAGE: OnceLock<u8> = OnceLock::new();
     *STAGE.get_or_init(|| match std::env::var("LEONIDA_PICKED_WRITES").as_deref() {
         Ok("1") => 1,

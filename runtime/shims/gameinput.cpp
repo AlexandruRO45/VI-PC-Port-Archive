@@ -189,12 +189,15 @@ rt::gameinput::Config read_config() {
     }
     if (env("LEONIDA_RUMBLE") == "0") c.rumble = false;
     if (env("LEONIDA_GAMEINPUT_THREAD") == "0") c.background_thread = false;
+    // On by default in the focused mode: the title reads gamepads only, so without it a player with no pad has no
+    // input at all. Keys and the mouse count only while this process's window has focus (docs/gameinput.md).
     const std::string k = env("LEONIDA_KEYBOARD_PAD");
-    if (k == "1" || k == "on" || k == "focus") c.keyboard_pad = rt::gameinput::KeyboardPadMode::Focused;
+    if (k.empty() || k == "1" || k == "on" || k == "focus") c.keyboard_pad = rt::gameinput::KeyboardPadMode::Focused;
     else if (k == "always") c.keyboard_pad = rt::gameinput::KeyboardPadMode::Always;
-    else if (!k.empty() && k != "0" && k != "off")
-        std::fprintf(stderr, "[rt] gameinput: LEONIDA_KEYBOARD_PAD=%s unknown (1, always or off), keyboard pad off\n",
-                     k.c_str());
+    else if (k == "0" || k == "off") c.keyboard_pad = rt::gameinput::KeyboardPadMode::Off;
+    else
+        std::fprintf(stderr, "[rt] gameinput: LEONIDA_KEYBOARD_PAD=%s unknown (1, focus, always or off), keyboard pad "
+                             "off\n", k.c_str());
     using leonida::InputFamily;
     const std::string p = env("LEONIDA_PROMPTS");
     if (p == "xbox") c.prompts = InputFamily::Xbox;
@@ -272,13 +275,13 @@ public:
     uint32_t STDMETHODCALLTYPE GetControllerAxisCount() override { return kAxisCount; }
     uint32_t STDMETHODCALLTYPE GetControllerAxisState(uint32_t count, float* out) override {
         const uint32_t n = out ? std::min(count, kAxisCount) : 0;
-        std::memcpy(out, s_.axes, n * sizeof(float));
+        if (n) std::memcpy(out, s_.axes, n * sizeof(float));  // never with a null buffer, even for 0 bytes
         return n;
     }
     uint32_t STDMETHODCALLTYPE GetControllerButtonCount() override { return kButtonCount; }
     uint32_t STDMETHODCALLTYPE GetControllerButtonState(uint32_t count, bool* out) override {
         const uint32_t n = out ? std::min(count, kButtonCount) : 0;
-        std::memcpy(out, s_.buttons, n * sizeof(bool));
+        if (n) std::memcpy(out, s_.buttons, n * sizeof(bool));
         return n;
     }
     uint32_t STDMETHODCALLTYPE GetControllerSwitchCount() override { return 0; }
@@ -2224,16 +2227,22 @@ void Device::SetRumbleState(const GameInputRumbleParams* params) {
 HRESULT Device::CreateForceFeedbackEffect(uint32_t motorIndex, const void* params, void** effect) {
     if (!effect) return E_POINTER;
     *effect = nullptr;
-    if (!params || motorIndex >= info.forceFeedbackMotorCount) return E_INVALIDARG;
+    if (!params) return E_INVALIDARG;
     const auto* p = static_cast<const GameInputForceFeedbackParams*>(params);
-    // Only what the motor reported. SDL is not asked here: this is a title call, so the cached feature mask decides,
-    // and the poll thread is what finds out if SDL refuses the effect anyway.
-    if (!valid_kind(p->kind) || !(ff_features & kind_feature(p->kind))) return E_INVALIDARG;
+    {
+        // The motor count and features are the poll thread's (open_pad, close_pad), written under g().mu.
+        std::lock_guard lock(g().mu);
+        if (motorIndex >= info.forceFeedbackMotorCount) return E_INVALIDARG;
+        // Only what the motor reported. SDL is not asked here: this is a title call, so the cached feature mask
+        // decides, and the poll thread is what finds out if SDL refuses the effect anyway.
+        if (!valid_kind(p->kind) || !(ff_features & kind_feature(p->kind))) return E_INVALIDARG;
+    }
     *effect = new ForceFeedbackEffect(this, motorIndex, *p);
     return S_OK;
 }
 
 bool Device::IsForceFeedbackMotorPoweredOn(uint32_t motorIndex) {
+    std::lock_guard lock(g().mu);  // haptic and the motor count change on the poll thread
     return motorIndex < info.forceFeedbackMotorCount && haptic != nullptr && status.load() != GameInputDeviceNoStatus;
 }
 
@@ -2336,6 +2345,10 @@ void STDMETHODCALLTYPE ForceFeedbackEffect::GetParams(GameInputForceFeedbackPara
 bool STDMETHODCALLTYPE ForceFeedbackEffect::SetParams(const GameInputForceFeedbackParams* params) {
     if (!params || !valid_kind(params->kind)) return false;
     std::lock_guard lock(g().mu);
+    // The kind is the effect's for life: SetParams changes the parameters of that kind only, and another kind is
+    // refused with the effect left as it was (a title makes a second effect for it). The motor reported this kind
+    // when the effect was created, so SDL's effect keeps its type and is only ever updated.
+    if (params->kind != params_.kind) return false;
     params_ = *params;
     ++version_;
     return true;

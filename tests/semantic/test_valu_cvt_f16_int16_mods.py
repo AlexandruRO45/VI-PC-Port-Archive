@@ -70,10 +70,13 @@ class CvtF16Int16OutputMods(unittest.TestCase):
         self.assertEqual(words[0], 0x0000FFFE)  # -2 clamped to +0.0 in WORD_1, WORD_0 preserved
         self.assertEqual(words[1], 0x00003C00)  # 2 clamped to 1.0 in WORD_0, WORD_1 padded with 0
 
-    def test_f16_to_int16_output_modifiers_still_rejected(self):
+    def test_f16_to_int16_output_modifiers_noop_and_invalid_rejected(self):
+        # Measured on gfx1036 (3cc3c6c2e): VOP3 clamp/mul:*/div:* are hardware no-ops on v_cvt_{u16,i16}_f16,
+        # while _e32 modifiers and unknown modifiers remain rejected.
         for op in ("v_cvt_u16_f16", "v_cvt_i16_f16"):
-            with self.subTest(op=op), self.assertRaises(rdna2spirv.Unsupported):
-                translate_lines("ps_cvt_f16_reject", [f"{op} v0, v0 clamp", "exp mrt0 v0, v0, v0, v0 done vm", "s_endpgm"])
+            for bad in (f"{op}_e32 v0, v0 clamp", f"{op} v0, v0 bogus:1"):
+                with self.subTest(bad=bad), self.assertRaises(rdna2spirv.Unsupported):
+                    translate_lines("ps_cvt_f16_reject", [bad, "exp mrt0 v0, v0, v0, v0 done vm", "s_endpgm"])
 
 
 if __name__ == "__main__":
