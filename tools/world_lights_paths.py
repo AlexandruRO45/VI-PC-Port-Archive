@@ -50,6 +50,7 @@ if _TOOLS_DIR not in sys.path:
 
 from pool_workers import process_workers  # noqa: E402
 from report_paths import same_report_path  # noqa: E402
+from file_mode import published_mode  # noqa: E402
 import world_census as WC  # noqa: E402
 import world_index as WI  # noqa: E402
 
@@ -138,10 +139,11 @@ class Meta:
         return None if m is None else m[0]
 
     def ref(self, v):
-        """Resolve a pointer: a pool reference (1-based block number in bits 0..11, byte offset from bit 20),
-        or a 0x5xxxxxxx system pointer. Returns (block struct hash or None, offset) or None."""
-        bi, off = v & 0xFFF, v >> 20
-        if (v >> 12) & 0xFF == 0 and 1 <= bi <= len(self.blocks):
+        """Resolve a pointer: a pool reference (1-based block number in bits 0..19, byte offset from bit 20,
+        world_index.split_pointer), or a 0x5xxxxxxx system pointer. Returns (block struct hash or None, offset) or
+        None."""
+        bi, off = WI.split_pointer(v)
+        if 1 <= bi <= len(self.blocks):
             name, size, base = self.blocks[bi - 1]
             if base is not None and off < size:
                 # A pool offset of 0x500..0x5ff makes the value look like a 0x5xxxxxxx pointer as well.
@@ -776,6 +778,10 @@ def summarize(total, entities=None, lights_out=None):
                 pass
             out = None
         if staged is not None and os.path.exists(staged):
+            try:
+                os.chmod(staged, 0o600)
+            except OSError:
+                pass
             os.remove(staged)
         raise
     finally:
@@ -783,10 +789,15 @@ def summarize(total, entities=None, lights_out=None):
             out.close()
     if staged is not None:
         try:
+            os.chmod(staged, published_mode(lights_out))
             os.replace(staged, lights_out)
         except BaseException:
             # A destination that is a directory (or read-only) must not leave the staged copy behind.
             if os.path.exists(staged):
+                try:
+                    os.chmod(staged, 0o600)
+                except OSError:
+                    pass
                 os.remove(staged)
             raise
     summary["placement"] = dict(placed)

@@ -263,11 +263,14 @@ class EndToEnd(unittest.TestCase):
         self.skipTest("v_sad_u8's UMax line moved")
 
     def run_tool(self, extra, main_block=True):
-        line = self.umax_line()
         source = SAD_TEST.format(semantic=os.path.join(ROOT, "tests", "semantic"), extra=extra)
         if not main_block:
             source = source.replace(MAIN_BLOCK, "")
             self.assertNotIn("__main__", source)
+        return self.run_source(source)
+
+    def run_source(self, source):
+        line = self.umax_line()
         with tempfile.TemporaryDirectory() as tmp:
             test = os.path.join(tmp, "test_sad_probe.py")
             with open(test, "w", encoding="utf-8", newline="\n") as f:
@@ -293,15 +296,73 @@ class EndToEnd(unittest.TestCase):
         self.assertRegex(out, r"caught\s+line \d+: last operand \{ya\} -> \{xa\}")
 
     def test_file_with_no_tests_is_a_baseline_error(self):
-        line = self.umax_line()
-        with tempfile.TemporaryDirectory() as tmp:
-            test = os.path.join(tmp, "test_empty_probe.py")
-            with open(test, "w", encoding="utf-8", newline="\n") as f:
-                f.write("import unittest\n")
-            p = subprocess.run([sys.executable, "-I", TOOL, test, "--lines", f"{line}-{line}"],
-                               capture_output=True, text=True, timeout=600)
-        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
-        self.assertIn("no tests ran", p.stderr)
+        code, out = self.run_source("import unittest\n")
+        self.assertEqual(code, 2, out)
+        self.assertIn("no tests ran", out)
+
+    def test_class_skipped_before_any_test_is_a_baseline_error(self):
+        code, out = self.run_source(textwrap.dedent('''\
+            import unittest
+
+            class T(unittest.TestCase):
+                @classmethod
+                def setUpClass(cls):
+                    raise unittest.SkipTest("synthetic fixture unavailable")
+
+                def test_probe(self):
+                    raise AssertionError("fixture is required")
+            '''))
+        self.assertEqual(code, 2, out)
+        self.assertIn("no tests ran", out)
+        self.assertNotIn("SURVIVED", out)
+
+
+class SourceOption(unittest.TestCase):
+    """--source mutates another tools/ file; a test outside tests/semantic runs from a copy of the repository."""
+
+    def test_source_must_be_a_python_file_under_tools(self):
+        path, rel = sm.resolve_source(os.path.join("tools", "cfg_structure.py"))
+        self.assertEqual(rel, "cfg_structure.py")
+        self.assertTrue(os.path.isfile(path))
+        for bad in (os.path.join("docs", "design.md"), os.path.join("tools", "no_such_tool.py"),
+                    os.path.join("tools", os.pardir, "make_game.py")):
+            with self.subTest(source=bad), self.assertRaises(LookupError):
+                sm.resolve_source(bad)
+
+    def run_probe(self, checks):
+        # A plain script in tests/ (not tests/semantic) that imports tools/ by path, as test_cfg_structure.py does:
+        # LEONIDA_TOOLS_DIR cannot reach it, so the mutant has to sit in the tools/ of the copy it runs from.
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import cfg_structure as S
+        graphs = ([[1, 2], [3], [3], []], [[0, 1], []], [[1], [1, 2], [0, 3], []], [[1], [2], []])
+        cases = [(succ, S.depth(S.structure(succ))) for succ in graphs]
+        body = ("import os, sys\n"
+                "sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tools'))\n"
+                "import cfg_structure as S\n"
+                f"CASES = {cases!r}\n"
+                "if __name__ == '__main__':\n"
+                "    for succ, want in CASES:\n"
+                + ("        assert S.depth(S.structure(succ)) == want, (succ, want)\n" if checks else "        pass\n"))
+        probe = os.path.join(ROOT, "tests", f"_semantic_mutants_source_probe_{os.getpid()}.py")
+        try:
+            with open(probe, "w", encoding="utf-8", newline="\n") as f:
+                f.write(body)
+            p = subprocess.run([sys.executable, "-I", TOOL, probe, "--source", os.path.join("tools", "cfg_structure.py"),
+                                "--function", "depth"], capture_output=True, text=True, timeout=600)
+        finally:
+            os.remove(probe)
+        return p.returncode, p.stdout + p.stderr
+
+    def test_a_script_outside_tests_semantic_sees_the_mutant(self):
+        code, out = self.run_probe(checks=True)
+        self.assertNotEqual(code, 2, out)
+        self.assertIn("cfg_structure.py lines", out)
+        self.assertRegex(out, r"caught\s+line \d+")
+
+    def test_a_script_that_checks_nothing_lets_every_mutant_survive(self):
+        code, out = self.run_probe(checks=False)
+        self.assertEqual(code, 1, out)
+        self.assertNotRegex(out, r"caught\s+line \d+")
 
 
 class RunTestEncoding(unittest.TestCase):
