@@ -27,7 +27,7 @@ No tools, no build, no AI assistant. You need your own copy of the title and abo
 
    | Setting | Choices |
    |---|---|
-   | Resolution | 1080p class (Series S profile: lightest, no DLSS), 1440p (Series X profile, the tested one), 4K (Series X profile) |
+   | Resolution | 1080p class (Series S profile: lightest), 1440p (Series X profile, the tested one), 4K (Series X profile) |
    | DLSS | Off, DLAA, Quality, Balanced, Performance (NVIDIA; needs the Streamline folder, see *Set up*) |
    | Frame Generation | Off / On (RTX 40 or later, with DLSS) |
    | Display | Fullscreen (borderless), borderless window, window with a title bar |
