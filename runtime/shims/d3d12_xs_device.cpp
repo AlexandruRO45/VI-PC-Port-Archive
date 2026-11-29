@@ -4032,6 +4032,7 @@ void WINAPI list_om_set_depth_bounds(ListProxy* self, FLOAT min, FLOAT max) {
         return;
     }
     if (kPcOMSetDepthBounds >= self->pc_slot_count) return;
+    if (self->track_state) self->state.depth_bounds(min, max);
     using Fn = void(WINAPI*)(IUnknown*, FLOAT, FLOAT);
     auto** const real_vtable = *reinterpret_cast<void***>(self->real);
     reinterpret_cast<Fn>(real_vtable[kPcOMSetDepthBounds])(self->real, min, max);

@@ -3437,9 +3437,10 @@ constexpr const char* kTsharpNoTextureLow32Other = "no texture at the T# address
 constexpr const char* kTsharpNoTextureLow32Gone = "no texture at the T# address: its low 32 bits name a texture of ours that is gone";
 constexpr const char* kTsharpNoTextureNothing = "no texture at the T# address: no title memory and no texture of ours";
 struct TitleTexture;  // a texture the title keeps in its own memory (TitleTexture, after Resource)
-// Overload returning the bindless index word under the same descriptor_mutex hold (null to skip).
+// Overload returning the bindless index word (and optionally the bound owner's texture address when a high==0x10
+// rebuilt T# matched a committed layer texture) under the same descriptor_mutex hold (null to skip).
 TitleImage bind_title_image(DeviceState& device, const leonida::gfx10::ImageWords& words, const char** why,
-                            std::uint32_t* out_index_word);
+                            std::uint32_t* out_index_word, std::uint64_t* out_texture_address = nullptr);
 
 // The first refused T#s of each reason, with where they sit in the heap and their words, and counts of the
 // distinct slots refused overall and per reason (a slot is scanned again every pass over the heap).
@@ -8190,8 +8191,9 @@ struct DeviceState {
             if (leonida::gfx10::is_image(words)) {
                 const char* why = nullptr;
                 std::uint32_t index_word = 0;
-                const TitleImage result =
-                    bind_title_image(*this, words, &why, tsharp_index_words ? &index_word : nullptr);
+                std::uint64_t bound_address = 0;
+                const TitleImage result = bind_title_image(*this, words, &why,
+                                                           tsharp_index_words ? &index_word : nullptr, &bound_address);
                 const bool unbound = result == TitleImage::unknown || result == TitleImage::refused;
                 if (unbound) {
                     note_refused_tsharp(heap, slot * kDescriptorSize, words, why);
@@ -8204,7 +8206,7 @@ struct DeviceState {
                     leonida::gfx10::Image image{};
                     leonida::gfx10::decode(words, image);
                     // Waits under the address its texture is registered and announced at (note_texture_change).
-                    texture_address = tsharp_texture_key(image.address);
+                    texture_address = bound_address ? bound_address : tsharp_texture_key(image.address);
                     texture = !unbound ? Records::texture_bound
                               : why == kTsharpArrayFull || why == kTsharpStorageFull ? Records::texture_waiting_room
                                                                                      : Records::texture_waiting;
@@ -9584,8 +9586,9 @@ struct DeviceState {
                 if (leonida::gfx10::is_image(words)) {
                     const char* why = nullptr;
                     std::uint32_t index_word = 0;
-                    const TitleImage result =
-                        bind_title_image(*this, words, &why, tsharp_index_words ? &index_word : nullptr);
+                    std::uint64_t bound_address = 0;
+                    const TitleImage result = bind_title_image(
+                        *this, words, &why, tsharp_index_words ? &index_word : nullptr, &bound_address);
                     const bool unbound = result == TitleImage::unknown || result == TitleImage::refused;
                     bool counted_capped = false;
                     if (unbound) {
@@ -9605,7 +9608,7 @@ struct DeviceState {
                     } else {
                         leonida::gfx10::Image image{};
                         leonida::gfx10::decode(words, image);
-                        entry.texture_address = tsharp_texture_key(image.address);
+                        entry.texture_address = bound_address ? bound_address : tsharp_texture_key(image.address);
                         done[i].texture_address = entry.texture_address;
                         done[i].texture = !unbound ? Records::texture_bound
                                           : why == kTsharpArrayFull || why == kTsharpStorageFull
@@ -13369,6 +13372,17 @@ struct DeviceState {
         if (next_image_address.load(std::memory_order_relaxed) >= ours + ours) return address;
         std::uint64_t lo = 0, hi = 0;
         if (leonida::title_va_aliases().title_memory(address, lo, hi)) return address;
+        return ours | low;
+    }
+    // Fallback for rebuilt T#s of committed layer textures (1 << 32 and up) whose upper byte is 0x10
+    // (title_mirror_space::kLow >> 40) with bits 32-39 clear and non-zero low 32 bits. Only consulted by
+    // bind_title_image() when no title texture (images_by_address or gpu_placements, at address or its other_view)
+    // owns the address, because 0x100000000000..0x100400000000 is registered as title_memory.
+    std::uint64_t tsharp_high10_low32_key(std::uint64_t address) const {
+        constexpr std::uint64_t ours = std::uint64_t(1) << 32;
+        const std::uint64_t high = address >> 40, mid = (address >> 32) & 0xff, low = address & 0xffffffffull;
+        if (high != 0x10 || mid || !low) return address;
+        if (next_image_address.load(std::memory_order_relaxed) >= ours + ours) return address;
         return ours | low;
     }
     // LEONIDA_TRACE_TEXTURE=<address>[,<address>...] (hex, the base a T# names): the resource id of an image registered
@@ -20429,9 +20443,10 @@ bool bind_title_image_to(DeviceState& device, const leonida::gfx10::ImageWords& 
 }
 
 TitleImage bind_title_image(DeviceState& device, const leonida::gfx10::ImageWords& words, const char** why,
-                            std::uint32_t* out_index_word) {
+                            std::uint32_t* out_index_word, std::uint64_t* out_texture_address) {
     namespace g = leonida::gfx10;
     if (out_index_word) *out_index_word = 0;
+    if (out_texture_address) *out_texture_address = 0;
     const auto refuse = [why](const char* reason) {
         if (why) *why = reason;
         return TitleImage::refused;
@@ -20464,34 +20479,51 @@ TitleImage bind_title_image(DeviceState& device, const leonida::gfx10::ImageWord
             if (out_index_word)
                 *out_index_word = g::tsharp_index_word(
                     it->second.index, device.bindless->image_kind_at(it->second.dimension, it->second.index));
+            if (out_texture_address && (image.address >> 32) == 0x1000ull &&
+                it->second.address == ((std::uint64_t(1) << 32) | (image.address & 0xffffffffull)))
+                *out_texture_address = it->second.address;
             return TitleImage::known;
         }
         auto found = device.images_by_address.find(image.address);
+        // Null/zero-offset CPU-window T# (0x100000000000, title_mirror_space::kLow + 0): never alias via other_view
+        // to the GPU-only stream pool base (0x100400000000), where an unrelated streamed texture lives.
+        const bool zero_cpu_window = words[0] == 0 && (words[1] & 0xFFu) == 0x10u;
         // Memory of the texture stream pool has two addresses, the CPU view's and the GPU-only alias the title hands
         // to the GPU (title_gpu_views): a T# naming either finds a texture registered under the other.
-        if (found == device.images_by_address.end())
+        if (found == device.images_by_address.end() && !zero_cpu_window)
             if (const std::uint64_t other = leonida::title_gpu_views::other_view(image.address))
                 found = device.images_by_address.find(other);
-        // A T# the title rebuilt from the low 32 bits of the layer's texture address (tsharp_texture_key): taken only
-        // with the texture's shape, as those bits alone are a weaker sign than the whole address.
-        bool by_low_bits = false;
-        if (found == device.images_by_address.end())
-            if (const std::uint64_t key = device.tsharp_texture_key(image.address); key != image.address) {
-                found = device.images_by_address.find(key);
-                by_low_bits = true;
-            }
-        const Resource* owner = found == device.images_by_address.end()
-                                    ? nullptr : static_cast<const Resource*>(found->second);
         const auto matches = [&](const Resource& r) { return TitleGpuPlacements<Resource>::matches(image, r.desc()); };
-        if (owner && by_low_bits && !matches(*owner)) owner = nullptr;
         // A GPU-written texture placed at the address (a render target, depth or UAV texture) answers before any
         // other texture there: its image holds what the GPU rendered, and the title's pages under it do not, so a
         // texture filled from them shows nothing the GPU drew. Compatible: the T#'s extent and samples, and mips and
         // layers within the target's (TitleGpuPlacements::matches); the format is any the target's image takes a view
         // in (bind_image_locked: its own, a castable one, or one of the same block size its view list allows). With
         // none, the other texture answers as before (counted by reason in the title texture refresh's line).
-        const auto alias = leonida::title_gpu_views::other_view(image.address);
-        Resource* gpu = by_low_bits ? nullptr : device.gpu_placements.find(image.address, alias, matches);
+        const auto alias = zero_cpu_window ? std::uint64_t(0) : leonida::title_gpu_views::other_view(image.address);
+        Resource* gpu = device.gpu_placements.find(image.address, alias, matches);
+        if (zero_cpu_window && found == device.images_by_address.end() && !gpu) {
+            if (why) *why = "not a valid T# (zero-offset CPU-window address)";
+            return TitleImage::not_tsharp;
+        }
+        // A T# the title rebuilt from the low 32 bits of the layer's texture address (tsharp_texture_key): taken only
+        // with the texture's shape, as those bits alone are a weaker sign than the whole address. Also allow the
+        // high == 0x10, mid == 0 fallback (title_mirror_space::kLow upper byte) ONLY when no title texture owns
+        // image.address or its other_view (neither images_by_address nor gpu_placements).
+        bool by_low_bits = false;
+        if (found == device.images_by_address.end() && !gpu) {
+            if (const std::uint64_t key = device.tsharp_texture_key(image.address); key != image.address) {
+                found = device.images_by_address.find(key);
+                by_low_bits = true;
+            } else if (const std::uint64_t key10 = device.tsharp_high10_low32_key(image.address);
+                       key10 != image.address) {
+                found = device.images_by_address.find(key10);
+                by_low_bits = true;
+            }
+        }
+        const Resource* owner = found == device.images_by_address.end()
+                                    ? nullptr : static_cast<const Resource*>(found->second);
+        if (owner && by_low_bits && !matches(*owner)) owner = nullptr;
         const Resource* plain = owner && owner != gpu ? owner : nullptr;
         if (gpu) {
             owner = gpu;
@@ -20552,13 +20584,15 @@ TitleImage bind_title_image(DeviceState& device, const leonida::gfx10::ImageWord
             return refuse(reason);
         }
         if (out_index_word) *out_index_word = device.tsharp_index_word_locked(words);
+        if (out_texture_address && by_low_bits && (image.address >> 32) == 0x1000ull)
+            *out_texture_address = owner->image_address();
     }
     if (sparse) device.context->note_shader_image(sparse);
     return TitleImage::bound;
 }
 
 TitleImage bind_title_image(DeviceState& device, const leonida::gfx10::ImageWords& words, const char** why) {
-    return bind_title_image(device, words, why, nullptr);
+    return bind_title_image(device, words, why, nullptr, nullptr);
 }
 
 bool image_descriptor(const Resource& resource, const TextureView& asked, bool storage, leonida::gfx10::Image& out,
@@ -24234,10 +24268,50 @@ private:
         }
         if (t && !t->owned) {  // the title's slot-133 texture
             ++title_stats_.of_slot133;
+            // When a non-GPU-written slot-70 view reuses a VA still held by a stale non-owned slot-133 texture of an
+            // incompatible shape or format, evict the stale registry mapping and create an owned slot-70 texture
+            // instead of emitting a null view. The old slot-133 Resource* remains title-owned (COM refcount untouched,
+            // never destroyed while in flight; title_texture_gone/forget_image_of check resource identity).
+            const bool can_replace =
+                !(d.flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL |
+                             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)) &&
+                d.dimension >= rt::xg_xs::kTexture1D && d.dimension <= rt::xg_xs::kTexture3D && d.samples <= 1;
+            const auto evict_and_replace = [&]() -> bool {
+                const auto cur = textures.find(address);
+                if (cur == textures.end()) return false;
+                std::shared_ptr<TitleTexture> evicted = cur->second;
+                state_.texture_watch.untrack(address);
+                textures.erase(cur);
+                TitleTexture* replacement = make_title_texture(d, words, srv, address, view_mip, {});
+                if (!replacement) {
+                    textures[address] = std::move(evicted);
+                    state_.index_texture(*textures[address]);
+                    return false;
+                }
+                if (evicted->gpu_written && evicted->resource) {
+                    state_.drop_gpu_owned(evicted->resource);
+                    state_.index_texture(*replacement);
+                }
+                static std::atomic<int> evicted_logged{0};
+                if (evicted_logged.fetch_add(1, std::memory_order_relaxed) < 32 && evicted->resource) {
+                    const D3D12_RESOURCE_DESC& old_d = evicted->resource->desc();
+                    std::fprintf(stderr,
+                                 "[rt] d3d12: evicted stale slot-133 texture at 0x%llx (%llux%ux%u mips %u fmt %d) "
+                                 "for incompatible slot-70 view (%llux%ux%u mips %u fmt %u)\n",
+                                 static_cast<unsigned long long>(address),
+                                 static_cast<unsigned long long>(old_d.Width), old_d.Height,
+                                 unsigned(old_d.DepthOrArraySize), unsigned(old_d.MipLevels), int(old_d.Format),
+                                 static_cast<unsigned long long>(d.width), d.height, unsigned(d.depth_or_array),
+                                 unsigned(d.mips), d.format);
+                }
+                return write(*replacement);
+            };
+            bool shape_incompatible = false;
             if (!t->gpu_written && (t->layout_guessed || t->layout_from_xg || !t->layout_known || t->desc != words)) {
                 const char* why = nullptr;
                 rt::xg_xs::Texture layout;
-                if (title_layout(d, layout, why) && title_layout_fits(layout, d, *t->resource, why)) {
+                const bool have_layout = title_layout(d, layout, why);
+                if (have_layout && title_layout_fits(layout, d, *t->resource, why)) {
                     const bool same_layout = t->layout_known && !t->layout_guessed && !t->layout_from_xg &&
                                              title_layout_equal(t->layout, layout);
                     if (same_layout) {
@@ -24262,12 +24336,27 @@ private:
                         t->layout_guessed = t->layout_from_xg = false;
                         t->hashed = false;
                     }
+                } else if (have_layout && can_replace) {
+                    shape_incompatible = true;
                 } else {
                     refuse_title_view(why, d, address);  // counted; the view of its image is still written
                 }
+            } else if (t->gpu_written && can_replace) {
+                const char* why = nullptr;
+                rt::xg_xs::Texture layout;
+                if (title_layout(d, layout, why) &&
+                    (t->resource->desc().SampleDesc.Count > 1 || !title_layout_fits(layout, d, *t->resource, why)))
+                    shape_incompatible = true;
             }
+            if (shape_incompatible) return evict_and_replace();
             if (!t->gpu_written && t->layout_known) refresh_title_texture(*t);
-            return write(*t);
+            const bool written = write_title_srv(*t->resource, srv, destination, d, address, /*count_refusal=*/!can_replace);
+            if (written) {
+                if (!t->gpu_written && t->memory.pending()) ++title_stats_.pending_views;
+                return true;
+            }
+            if (can_replace) return evict_and_replace();
+            return false;
         }
         if (t && !title_texture_matches(*t, words, srv)) {
             std::vector<DXGI_FORMAT> formats = t->formats;
@@ -24895,7 +24984,7 @@ private:
     }
 
     bool write_title_srv(Resource& r, const D3D12_SHADER_RESOURCE_VIEW_DESC& srv, D3D12_CPU_DESCRIPTOR_HANDLE dest,
-                         const rt::xg_xs::ResourceDesc& d, std::uint64_t address) {
+                         const rt::xg_xs::ResourceDesc& d, std::uint64_t address, bool count_refusal = true) {
         CreateShaderResourceView(static_cast<ID3D12Resource*>(&r), &srv, dest);
         const auto* w = reinterpret_cast<const std::uint32_t*>(dest.ptr);
         const auto written = [w] { return (w[0] | w[1] | w[2] | w[3] | w[4] | w[5] | w[6] | w[7]) != 0; };
@@ -24913,6 +25002,7 @@ private:
                 return true;
             }
         }
+        if (!count_refusal) return false;
         static std::atomic<int> logged{0};
         if (logged.fetch_add(1, std::memory_order_relaxed) < 16)
             std::fprintf(stderr,

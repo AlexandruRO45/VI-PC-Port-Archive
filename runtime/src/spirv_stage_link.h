@@ -401,15 +401,24 @@ inline ShaderEntry remap_ps_f16_halves_entry(const ShaderEntry& ps_entry,
     std::map<std::uint32_t, std::uint32_t> attr_map(attr_to_param.begin(), attr_to_param.end());
     std::map<std::uint32_t, std::uint32_t> loc_map(location_remap.begin(), location_remap.end());
 
-    out.f16_halves.clear();
-    for (const auto& [attr, pair] : ps_entry.f16_halves) {
-        const auto ait = attr_map.find(attr);
-        const std::uint32_t key = (ait != attr_map.end()) ? ait->second : attr;
-        std::array<std::uint32_t, 2> remapped_pair = pair;
-        for (std::uint32_t& loc : remapped_pair) {
+    const auto remap_pair = [&](std::array<std::uint32_t, 2> pair) {
+        for (std::uint32_t& loc : pair) {
             if (const auto lit = loc_map.find(loc); lit != loc_map.end()) loc = lit->second;
         }
-        out.f16_halves.emplace(key, remapped_pair);
+        return pair;
+    };
+
+    out.f16_halves.clear();
+    // Insert mapped entries before unmapped entries so an unmapped attr A < B cannot block a mapped B -> A.
+    for (const auto& [attr, pair] : ps_entry.f16_halves) {
+        if (const auto ait = attr_map.find(attr); ait != attr_map.end()) {
+            out.f16_halves.emplace(ait->second, remap_pair(pair));
+        }
+    }
+    for (const auto& [attr, pair] : ps_entry.f16_halves) {
+        if (!attr_map.count(attr)) {
+            out.f16_halves.emplace(attr, remap_pair(pair));
+        }
     }
     return out;
 }
@@ -649,10 +658,15 @@ inline StageLinkResult link_stage_varyings(ProducerStage producer_stage,
     // f16_halves-only). `attr_to_param` is still populated for `remap_ps_f16_halves_entry()`.
     if (!any_var_moved) return result;
 
-    // Partition unmapped PS inputs into untouched (no collision) and colliding (must relocate).
+    std::set<std::uint32_t> prod_params;
+    for (const FssmProducerOutput& r : prod_recs) prod_params.insert(r.param);
+
+    // Partition unmapped PS inputs into untouched (no collision) and colliding (must relocate). Treat an unmapped PS
+    // input as colliding both when another PS input claims its Location AND when the producer exports an unrelated
+    // param there, so it never accidentally reads an unrelated producer output.
     std::vector<PsInputVar> colliding_unmapped;
     for (const PsInputVar& v : unmapped_vars) {
-        if (target_owner.count(v.orig_loc)) {
+        if (target_owner.count(v.orig_loc) || prod_params.count(v.orig_loc)) {
             colliding_unmapped.push_back(v);
         } else {
             target_owner[v.orig_loc] = v.var_id;
@@ -662,7 +676,7 @@ inline StageLinkResult link_stage_varyings(ProducerStage producer_stage,
     if (!colliding_unmapped.empty()) {
         std::set<std::uint32_t> occupied;
         for (const auto& [loc, vid] : target_owner) occupied.insert(loc);
-        for (const FssmProducerOutput& r : prod_recs) occupied.insert(r.param);
+        occupied.insert(prod_params.begin(), prod_params.end());
         if (!producer_words.empty()) {
             Module prod_mod;
             if (prod_mod.parse(producer_words)) {

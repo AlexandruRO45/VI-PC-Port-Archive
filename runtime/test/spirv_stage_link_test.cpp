@@ -695,6 +695,50 @@ int main() {
         CHECK(remapped.f16_halves.size() == 2);
         CHECK(remapped.f16_halves.at(2) == (std::array<std::uint32_t, 2>{25, 29}));
         CHECK(remapped.f16_halves.at(0) == (std::array<std::uint32_t, 2>{26, 27}));
+
+        // Unmapped attr A < B must not block mapped B -> A; non-colliding unmapped entries stay intact.
+        ShaderEntry ps_e2;
+        ps_e2.f16_halves = {{0, {28, 29}}, {1, {26, 27}}, {3, {24, 25}}};
+        const std::vector<std::pair<std::uint32_t, std::uint32_t>> attr_to_param2 = {{1, 0}};
+        const std::vector<std::pair<std::uint32_t, std::uint32_t>> loc_remap2 = {{26, 22}, {24, 20}};
+        const ShaderEntry remapped2 = remap_ps_f16_halves_entry(ps_e2, attr_to_param2, loc_remap2);
+        CHECK(remapped2.f16_halves.size() == 2);
+        CHECK(remapped2.f16_halves.at(0) == (std::array<std::uint32_t, 2>{22, 27}));
+        CHECK(remapped2.f16_halves.at(3) == (std::array<std::uint32_t, 2>{20, 25}));
+    }
+
+    // 12. Unmapped PS Input at a Location exported by an unrelated producer param (not in target_owner) must relocate
+    //     so it never accidentally reads that unrelated producer output.
+    {
+        const auto vs_dxbc = build_dxbc({{"OSG1", build_sig_part({{"TEXCOORD", 0, 0, 1, 0xF},
+                                                                  {"NORMAL", 0, 0, 2, 0xF}})}});
+        const auto ps_dxbc = build_dxbc({{"ISG1", build_sig_part({{"TEXCOORD", 0, 0, 1, 0xF},
+                                                                  {"COLOR", 0, 0, 2, 0xF}})}});
+        // VS exports TEXCOORD0 at param 1 and NORMAL0 at param 2.
+        // PS reads TEXCOORD0 at attr 0 (-> moves to 1) and unmapped COLOR0 at attr 2 (not in target_owner {1},
+        // but collides with VS prod_recs param 2!). Unmapped COLOR0 must relocate to top_location (29).
+        const auto vs_fssm = build_producer_fssm(ProducerStage::vertex, {{6, 1, 1}, {6, 2, 2}});
+        const auto ps_fssm = build_ps_fssm({{6, 1, 0}, {6, 2, 2}});
+        const auto vs_spv = build_vs_spirv({1, 2});
+        std::vector<std::uint32_t> ps_vars;
+        auto ps_spv = build_ps_spirv({{0, PsInputKind::vec4}, {2, PsInputKind::vec4}}, ps_vars);
+        auto ps_lazy = ps_spv;
+
+        const StageLinkResult res =
+            link_stage_varyings(ProducerStage::vertex, vs_dxbc, vs_fssm, vs_spv, ps_dxbc, ps_fssm, ps_spv, 29);
+        CHECK(res.ok);
+        CHECK(res.remapped);
+
+        std::map<std::uint32_t, std::uint32_t> in_locs, out_locs;
+        std::set<std::uint32_t> pv;
+        CHECK(inspect_ps_locations(ps_spv, in_locs, out_locs, pv));
+        CHECK(in_locs[ps_vars[0]] == 1);   // mapped TEXCOORD0: 0 -> 1
+        CHECK(in_locs[ps_vars[1]] == 29);  // unmapped COLOR0: 2 -> 29 (relocated away from VS NORMAL0 at param 2)
+        CHECK(validate_with_spirv_val(ps_spv, "relocate_prod_param", spirv_val_ok));
+
+        std::string replay_err;
+        CHECK(apply_ps_location_remap(ps_lazy, res.location_remap, &replay_err));
+        CHECK(ps_lazy == ps_spv);
     }
 
     std::printf("spirv_stage_link_test: all checks passed (spirv-val=%s)\n", spirv_val_ok ? "enabled" : "unavailable");

@@ -1525,6 +1525,8 @@ public:
 
     void clear() {
         set_ = 0;
+        depth_bounds_[0] = 0.0f;
+        depth_bounds_[1] = 1.0f;
         viewport_count_ = scissor_count_ = heap_count_ = 0;
         vb_mask_ = so_mask_ = 0;
         for (Side& side : sides_) side.clear();
@@ -1546,6 +1548,11 @@ public:
         set_ |= kBlend;
         blend_null_ = !factor;
         if (factor) std::memcpy(blend_, factor, sizeof(blend_));
+    }
+    void depth_bounds(FLOAT min, FLOAT max) {
+        depth_bounds_[0] = min;
+        depth_bounds_[1] = max;
+        set_ |= kDepthBounds;
     }
     void viewports(UINT count, const D3D12_VIEWPORT* viewports) {
         viewport_count_ = viewports ? (std::min)(count, UINT(kMaxViewports)) : 0;
@@ -1629,6 +1636,7 @@ public:
         if (bundle.set_ & kTopology) topology(bundle.topology_);
         if (bundle.set_ & kStencil) stencil_ref(bundle.stencil_);
         if (bundle.set_ & kBlend) blend_factor(bundle.blend_null_ ? nullptr : bundle.blend_);
+        if (bundle.set_ & kDepthBounds) depth_bounds(bundle.depth_bounds_[0], bundle.depth_bounds_[1]);
         if (bundle.set_ & kIndexBuffer) index_buffer(bundle.ib_null_ ? nullptr : &bundle.ib_);
         for (UINT i = 0; i < kMaxVertexBuffers; ++i)
             if (bundle.vb_mask_ >> i & 1) vertex_buffers(i, 1, &bundle.vbs_[i]);
@@ -1710,6 +1718,14 @@ public:
         if (scissor_count_) list->RSSetScissorRects(scissor_count_, scissors_);
         if (set_ & kBlend) list->OMSetBlendFactor(blend_null_ ? nullptr : blend_);
         if (set_ & kStencil) list->OMSetStencilRef(static_cast<UINT>(stencil_));
+        if (set_ & kDepthBounds) {
+            ID3D12GraphicsCommandList1* list1 = nullptr;
+            if (SUCCEEDED(list->QueryInterface(__uuidof(ID3D12GraphicsCommandList1),
+                                               reinterpret_cast<void**>(&list1))) && list1) {
+                list1->OMSetDepthBounds(depth_bounds_[0], depth_bounds_[1]);
+                list1->Release();
+            }
+        }
         if (set_ & kIndexBuffer) list->IASetIndexBuffer(ib_null_ ? nullptr : &ib_);
         for (UINT i = 0; i < kMaxVertexBuffers; ++i)
             if (vb_mask_ >> i & 1) list->IASetVertexBuffers(i, 1, &vbs_[i]);
@@ -1731,6 +1747,7 @@ private:
     static constexpr UINT kMaxSoTargets = 4;
     enum : std::uint32_t {
         kPipeline = 1, kTopology = 2, kStencil = 4, kBlend = 8, kIndexBuffer = 16, kTargets = 32, kPredication = 64,
+        kDepthBounds = 128,
     };
     struct Side {
         bool signature_set = false;
@@ -1755,6 +1772,7 @@ private:
     std::uint32_t set_ = 0;
     std::uint64_t pso_ = 0, topology_ = 0, stencil_ = 0;
     FLOAT blend_[4] = {};
+    FLOAT depth_bounds_[2] = {0.0f, 1.0f};
     bool blend_null_ = false, ib_null_ = false, rt_has_dsv_ = false;
     BOOL rt_single_ = FALSE;
     UINT viewport_count_ = 0, scissor_count_ = 0, heap_count_ = 0, rt_count_ = 0;

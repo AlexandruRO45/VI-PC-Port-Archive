@@ -254,8 +254,10 @@ inline bool decode(const ImageWords& words, Image& out) {
         image.depth = last + 1;
     } else if (image.type == ImageType::image_1d || image.type == ImageType::image_2d ||
                image.type == ImageType::image_2d_msaa) {
-        // Non-array 1D/2D/2D_MSAA T#s carry linear PITCH-1 (when SW_MODE==0) or ignored depth in WORD4[12:0],
-        // never >1 array layer. Keep first_layer for single-slice views of array textures.
+        // Non-array 1D/2D/2D_MSAA T#s carry linear PITCH-1 (when SW_MODE==0) or ignored depth in WORD4[12:0] and
+        // non-layer metadata/garbage in WORD4[28:16] (BASE_ARRAY, e.g. 0x701 on a 1-layer 2D texture in live
+        // captures); hardware ignores BASE_ARRAY for non-array image types.
+        image.first_layer = 0;
         image.layer_count = 1;
     } else {
         if (last < image.first_layer) return false;

@@ -153,32 +153,49 @@ int main() {
     const auto array_range = vulkan_subresource_range(images[2], VK_IMAGE_ASPECT_COLOR_BIT);
     CHECK(array_range.baseArrayLayer == 3 && array_range.layerCount == 7);
 
-    // Non-array 1D/2D/2D_MSAA T#s carry linear PITCH-1 (SW_MODE==0) or ignored depth in WORD4[12:0], never >1 layer.
+    // Non-array 1D/2D/2D_MSAA T#s carry linear PITCH-1 (SW_MODE==0) or ignored depth in WORD4[12:0] and can carry
+    // non-layer metadata/garbage in WORD4[28:16] (BASE_ARRAY); both first_layer=0 and layer_count=1 are forced.
     {
-        // (a) Linear SW_MODE=0 image_2d with WORD4=511 (pitch 512) -> layer_count == 1.
+        // (a) Linear SW_MODE=0 image_2d with WORD4=511 (pitch 512) -> first_layer == 0, layer_count == 1.
         ImageWords linear2d = encode(Image{.format = 56, .type = ImageType::image_2d, .width = 512, .height = 64});
         linear2d[3] &= ~(0x1Fu << 20);  // SW_MODE = 0 (linear)
         linear2d[4] = 511u;             // PITCH - 1 = 511
         Image out{};
         CHECK(decode(linear2d, out) && out.type == ImageType::image_2d && out.first_layer == 0 && out.layer_count == 1);
 
-        // (b) Tiled image_2d with BASE_ARRAY=3, DEPTH=0 -> first_layer == 3, layer_count == 1 (does not fail last < first).
-        ImageWords slice2d = encode(Image{.format = 56, .type = ImageType::image_2d, .width = 128, .height = 128});
-        slice2d[3] |= 9u << 20;  // tiled SW_MODE
-        slice2d[4] = 3u << 16;   // BASE_ARRAY = 3, DEPTH = 0
+        // (b) Tiled image_2d with non-zero BASE_ARRAY=0x701 (1793, live capture on 640x360 R32_UINT) -> first_layer == 0, layer_count == 1.
+        ImageWords slice2d = encode(Image{.format = 20, .type = ImageType::image_2d, .width = 640, .height = 360});
+        slice2d[3] |= 9u << 20;      // tiled SW_MODE
+        slice2d[4] = 0x701u << 16;   // BASE_ARRAY = 0x701, DEPTH = 0
         out = {};
-        CHECK(decode(slice2d, out) && out.type == ImageType::image_2d && out.first_layer == 3 && out.layer_count == 1);
+        CHECK(decode(slice2d, out) && out.type == ImageType::image_2d && out.first_layer == 0 && out.layer_count == 1);
+        const auto range2d = vulkan_subresource_range(out, VK_IMAGE_ASPECT_COLOR_BIT);
+        CHECK(range2d.baseArrayLayer == 0 && range2d.layerCount == 1);
 
         // Same for non-array image_1d and image_2d_msaa.
         ImageWords non_arr_1d = encode(Image{.format = 13, .type = ImageType::image_1d, .width = 256});
         non_arr_1d[4] = (2u << 16) | 255u;
         out = {};
-        CHECK(decode(non_arr_1d, out) && out.first_layer == 2 && out.layer_count == 1);
+        CHECK(decode(non_arr_1d, out) && out.first_layer == 0 && out.layer_count == 1);
 
         ImageWords non_arr_ms = encode(Image{.format = 56, .type = ImageType::image_2d_msaa, .width = 64, .height = 64, .samples = 4});
         non_arr_ms[4] = (4u << 16) | 0u;
         out = {};
-        CHECK(decode(non_arr_ms, out) && out.first_layer == 4 && out.layer_count == 1);
+        CHECK(decode(non_arr_ms, out) && out.first_layer == 0 && out.layer_count == 1);
+
+        // Array, cube, and 3D types keep BASE_ARRAY / first_layer decoding intact.
+        ImageWords arr1d = encode(Image{.format = 13, .type = ImageType::image_1d_array, .width = 32, .first_layer = 2, .layer_count = 3});
+        out = {};
+        CHECK(decode(arr1d, out) && out.first_layer == 2 && out.layer_count == 3);
+        ImageWords arr2d = encode(Image{.format = 56, .type = ImageType::image_2d_array, .width = 32, .height = 32, .first_layer = 5, .layer_count = 4});
+        out = {};
+        CHECK(decode(arr2d, out) && out.first_layer == 5 && out.layer_count == 4);
+        ImageWords arr_ms = encode(Image{.format = 56, .type = ImageType::image_2d_msaa_array, .width = 32, .height = 32, .first_layer = 3, .layer_count = 2, .samples = 4});
+        out = {};
+        CHECK(decode(arr_ms, out) && out.first_layer == 3 && out.layer_count == 2);
+        ImageWords cube_w = encode(Image{.format = 56, .type = ImageType::cube, .width = 32, .height = 32, .first_layer = 6, .layer_count = 6});
+        out = {};
+        CHECK(decode(cube_w, out) && out.first_layer == 6 && out.layer_count == 6);
     }
 
     // Bits this header does not encode are ignored: SW_MODE and BC_SWIZZLE (word 3), PITCH_MSB (word 4), PERF_MOD
