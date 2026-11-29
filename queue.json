@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T19:11:54Z",
+  "generated_at": "2026-11-29T19:15:43Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 378,
-    "needing_tests": 177,
+    "gate_passing_candidates": 379,
+    "needing_tests": 178,
     "ready_to_merge": 10,
-    "llm_cached": 177,
+    "llm_cached": 178,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -1679,6 +1679,34 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3453,
+      "title": "Scripts: keep smoke runs on the JIT path",
+      "url": "https://github.com/xcl-dev/xcl/pull/3453",
+      "author": "bmjask",
+      "base": "main",
+      "head_sha": "3ad7e458c01a25883bbc907bb7d68a7604a2566c",
+      "updated_at": "2026-11-29T19:12:42Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test-smoke-artifacts.tests.ps1 and confirm the child sees XCL_PREPARE=0 while the caller's value is unchanged. Optionally check that a real smoke run skips startup preparation.",
+      "red_flags": [
+        "Smoke no longer exercises startup preparation, so AOT regressions are only covered if the separate AOT test actually runs.",
+        "Test only checks XCL_PREPARE in run 1; the unset-caller case and other runs are not asserted."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
