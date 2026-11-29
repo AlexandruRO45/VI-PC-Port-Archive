@@ -266,8 +266,8 @@ pub(crate) fn pc_format(format: u32) -> u32 {
 /// itself in the 16-bit format are skipped ([`stands_in`]); convert them
 /// if a pass turns out to need one.
 pub(crate) fn target_format(format: u32) -> u32 {
-    const STAND_INS: [(u32, u32); 3] = [(86, 28), (115, 28), (67, 10)];
-    let Some(i) = STAND_INS.iter().position(|&(f, _)| f == format) else {
+    let stand_ins: [(u32, u32); 3] = [(86, 28), (115, 28), (67, e5_stand_in())];
+    let Some(i) = stand_ins.iter().position(|&(f, _)| f == format) else {
         return format;
     };
     #[cfg(windows)]
@@ -275,7 +275,7 @@ pub(crate) fn target_format(format: u32) -> u32 {
         use windows::Win32::Graphics::Direct3D12::*;
         static REFUSED: std::sync::OnceLock<[bool; 3]> = std::sync::OnceLock::new();
         let refused = REFUSED.get_or_init(|| {
-            STAND_INS.map(|(f, to)| {
+            stand_ins.map(|(f, to)| {
                 let Some(host) = crate::host::host() else {
                     return false;
                 };
@@ -301,10 +301,83 @@ pub(crate) fn target_format(format: u32) -> u32 {
             })
         });
         if refused[i] {
-            return STAND_INS[i].1;
+            return stand_ins[i].1;
         }
     }
     format
+}
+
+/// The stand-in for the title's R9G9B9E5 (67) targets ([`target_format`]), which no PC GPU
+/// renders to: R16G16B16A16_FLOAT (10), 64 bits a texel, or with `LEONIDA_E5_TARGETS=r11g11b10`
+/// R11G11B10_FLOAT (26): 32 bits a texel as on the console, unsigned and without alpha as
+/// R9G9B9E5 is, with 6, 6 and 5 bits of mantissa against its 9 (each channel its own exponent
+/// instead of one shared, so dark channels beside a bright one keep more). Half the bytes of
+/// every pass that writes or reads such a target: on a card with a narrow memory bus that is
+/// what those passes wait for. R11G11B10 only where the host renders to it and writes it as
+/// unordered access; else 10, as before.
+///
+/// From VIctoryUnified (Keel62155, GPL-3.0; there `VICTORY_E5_TARGETS`, after the "willy"
+/// cool_fox build and Neptune-VE), whose notes measure an RTX 4060 8 GB at one place: 60.2 ->
+/// 51.2 ms a frame, no banding. Here (RTX 4060 Ti 16 GB, Series X, 1440p, standing at the
+/// waterside save, four starts, 2026-11-28 series e5a) no gain: off 80.7 and 71.8 ms a frame
+/// (median), on 77.9 and 77.7, within what one start differs from the next. So it stays asked for.
+pub(crate) fn e5_stand_in() -> u32 {
+    static STAND_IN: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *STAND_IN.get_or_init(|| {
+        let asked = std::env::var("LEONIDA_E5_TARGETS").ok();
+        #[cfg(windows)]
+        let host_takes = || {
+            use windows::Win32::Graphics::Direct3D12::*;
+            let Some(host) = crate::host::host() else {
+                return false;
+            };
+            let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
+                Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R11G11B10_FLOAT,
+                ..Default::default()
+            };
+            // SAFETY: a plain query into our own structure.
+            let asked = unsafe {
+                host.device.CheckFeatureSupport(
+                    D3D12_FEATURE_FORMAT_SUPPORT,
+                    (&raw mut support).cast(),
+                    size_of_val(&support) as u32,
+                )
+            };
+            let both = D3D12_FORMAT_SUPPORT1_RENDER_TARGET.0 | D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW.0;
+            asked.is_ok() && support.Support1.0 & both == both
+        };
+        #[cfg(not(windows))]
+        let host_takes = || true;
+        let chosen = e5_stand_in_for(asked.as_deref(), host_takes);
+        if asked.is_some() {
+            tracing::info!(format = chosen, "R9G9B9E5 targets: the stand-in (LEONIDA_E5_TARGETS; 26 R11G11B10_FLOAT, 10 R16G16B16A16_FLOAT)");
+        }
+        chosen
+    })
+}
+
+/// [`e5_stand_in`] for the switch's value and whether the host renders to and writes
+/// R11G11B10_FLOAT (asked only when the switch wants it).
+fn e5_stand_in_for(asked: Option<&str>, host_takes: impl FnOnce() -> bool) -> u32 {
+    match asked {
+        Some(v) if v.trim().eq_ignore_ascii_case("r11g11b10") && host_takes() => 26,
+        _ => 10,
+    }
+}
+
+#[cfg(test)]
+mod e5_tests {
+    use super::e5_stand_in_for;
+
+    #[test]
+    fn the_shared_exponent_stand_in_is_r11g11b10_only_when_asked_and_taken() {
+        assert_eq!(e5_stand_in_for(None, || true), 10);
+        assert_eq!(e5_stand_in_for(Some("r11g11b10"), || true), 26);
+        assert_eq!(e5_stand_in_for(Some(" R11G11B10 "), || true), 26);
+        assert_eq!(e5_stand_in_for(Some("r11g11b10"), || false), 10);
+        assert_eq!(e5_stand_in_for(Some("rgba16"), || true), 10);
+        assert_eq!(e5_stand_in_for(Some(""), || panic!("not asked")), 10);
+    }
 }
 
 /// Whether the host copy of the title texture `this` is in a stand-in
@@ -2786,8 +2859,12 @@ fn host_texture_as(
     };
     // A texture the title fills, whose every subresource is uploaded before
     // anything reads it: cut from a block (what the piece held before shows
-    // in no texel).
-    if fills(desc)
+    // in no texel). Not one asked for as reserved: cut from a block, it was
+    // never reserved, the card gave it no tiles and it was made whole again
+    // (`crate::tiles`; found by aki-gta6/aki-runtime ad214cd, KeethSmith: 1,596
+    // of 1,596 refused there).
+    if !reserved
+        && fills(desc)
         && d.sample_count <= 1
         && clear_value.is_none()
         && texture_layout(desc).is_some_and(|t| !t.planes[0].layout.desc.swizzle.xor())
@@ -4166,7 +4243,9 @@ mod tests {
         let readback = readback.unwrap();
         let host_image = host_resource(image).unwrap();
         let back = host.new_list().unwrap();
-        let (_, before) = host_transition(image, 0x800).unwrap();
+        // (In the copy-source state already when the copy went back into
+        // title memory as the list closed: `crate::texback`.)
+        let before = host_transition(image, 0x800).map(|(_, before)| before);
         // The upload list holds the texture until it is reset.
         assert!(std::sync::Arc::strong_count(&host_copy(image).unwrap()) > 2);
         use windows::core::Interface;
@@ -4182,11 +4261,13 @@ mod tests {
         };
         // SAFETY: an open list, live resources, locations in the host layout.
         unsafe {
-            back.list.ResourceBarrier(&[crate::host::transition(
-                host_image,
-                D3D12_RESOURCE_STATES(before as i32),
-                D3D12_RESOURCE_STATE_COPY_SOURCE,
-            )]);
+            if let Some(before) = before {
+                back.list.ResourceBarrier(&[crate::host::transition(
+                    host_image,
+                    D3D12_RESOURCE_STATES(before as i32),
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                )]);
+            }
             back.list.CopyTextureRegion(
                 (&raw const out_to).cast(),
                 0,
@@ -4949,9 +5030,7 @@ mod tests {
         // The draws: a triangle over the target at the depth of a class,
         // as the title's lighting places its rectangles.
         const SOURCE: &str = r#"
-#define RS "RootConstants(num32BitConstants = 1, b0)"
 cbuffer Drawn : register(b0) { uint number; };
-[RootSignature(RS)]
 float4 corner(uint i : SV_VertexID) : SV_Position {
     float z = float(number) * asfloat(0x37800080);
     return float4(float(i & 1) * 4.0 - 1.0, float(i >> 1) * 4.0 - 1.0, z, 1.0);
@@ -4968,10 +5047,21 @@ float4 lit() : SV_Target { return 1.0; }
         blend.RenderTarget[0].RenderTargetWriteMask = 0xf;
         let mut formats = [DXGI_FORMAT(0); 8];
         formats[0] = DXGI_FORMAT(61);
-        // SAFETY: plain creation; the description points at live data.
+        let parameter = D3D12_ROOT_PARAMETER1 {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+            Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                Constants: D3D12_ROOT_CONSTANTS {
+                    ShaderRegister: 0,
+                    RegisterSpace: 0,
+                    Num32BitValues: 1,
+                },
+            },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+        };
+        // SAFETY: the parameter has no descriptor ranges and the pipeline description
+        // points at live data.
         let (signature, pipeline) = unsafe {
-            let signature: ID3D12RootSignature =
-                host.device.CreateRootSignature(0, &vs[..]).unwrap();
+            let signature = crate::host::plane_root_signature(&host.device, &parameter).unwrap();
             let desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
                 pRootSignature: std::mem::transmute_copy(&signature),
                 VS: code(&vs[..]),
