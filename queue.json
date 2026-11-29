@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T20:23:34Z",
+  "generated_at": "2026-11-29T20:29:00Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 390,
+    "gate_passing_candidates": 389,
     "needing_tests": 180,
     "ready_to_merge": 11,
     "llm_cached": 180,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1729,7 +1729,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "fb594f1539b4bd4796d9801782af247bbfab0582",
-      "updated_at": "2026-11-29T15:46:51Z",
+      "updated_at": "2026-11-29T20:24:19Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
