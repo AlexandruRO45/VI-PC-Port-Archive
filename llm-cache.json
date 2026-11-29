@@ -1712,6 +1712,20 @@
       "test_tier": 2,
       "testing_hint": "Verify that a UAV on a placed buffer with non-zero buffer_delta gets a null PC UAV and publishes 0, while the console slot still receives the exact UMA V# via buffer_view. Check the buffer-dimension null UAV path on both"
     },
+    "3298:4270faa28b06ea7b6c9ad2d8e463051a16899173": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated, so the full lowering logic and the test body could not be fully reviewed",
+        "Large new emulation path (per-tap textureLoad, PCF, address modes) changes pixel shader output and needs rendering validation",
+        "Functions take 15+ arguments and rely on clippy allow attributes, which raises maintenance and miscompile risk"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that 2D and 2DArray image_sample_c_l and image_sample_c_l_o shaders validate as SM 6.6 DXIL and produce correct shadow-comparison results across explicit LOD values, mip filter modes, and pixel versus non-pixel st"
+    },
     "3299:fb72af55960d621dbf6c93e73d18200fb1bbe4cd": {
       "gpu_targets": [
         "nvidia",

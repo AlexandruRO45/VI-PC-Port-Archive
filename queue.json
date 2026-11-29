@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T07:09:34Z",
+  "generated_at": "2026-11-29T07:10:58Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 409,
-    "needing_tests": 160,
+    "gate_passing_candidates": 410,
+    "needing_tests": 161,
     "ready_to_merge": 46,
-    "llm_cached": 160,
+    "llm_cached": 161,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -2277,7 +2277,7 @@
       "author": "grahamster2",
       "base": "main",
       "head_sha": "8d89ba9e36ae5a069c54791ce2fbd763e6b954ee",
-      "updated_at": "2026-11-29T07:06:13Z",
+      "updated_at": "2026-11-29T07:08:28Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2423,6 +2423,37 @@
         "Diff is truncated mid-function in barrier_groups.rs, so the rest of transitions_of and the list_x/real.rs wiring cannot be reviewed",
         "Commit message is cut off mid-sentence ('without that commit's'), so the omitted part of the port is unclear",
         "state_of treats access bit 0x8000_0000 as a read flag, the same value as SYNC_SPLIT; possible constant conflation"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3298,
+      "title": "Direct DXIL: emulate explicit-LOD comparison sampling for image_sample_c_l(_o)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3298",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "4270faa28b06ea7b6c9ad2d8e463051a16899173",
+      "updated_at": "2026-11-29T06:58:07Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that 2D and 2DArray image_sample_c_l and image_sample_c_l_o shaders validate as SM 6.6 DXIL and produce correct shadow-comparison results across explicit LOD values, mip filter modes, and pixel versus non-pixel st",
+      "red_flags": [
+        "Diff is truncated, so the full lowering logic and the test body could not be fully reviewed",
+        "Large new emulation path (per-tap textureLoad, PCF, address modes) changes pixel shader output and needs rendering validation",
+        "Functions take 15+ arguments and rely on clippy allow attributes, which raises maintenance and miscompile risk"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
