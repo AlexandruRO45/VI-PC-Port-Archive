@@ -39,7 +39,7 @@ pub struct Face {
 }
 
 impl Face {
-    /// The face's file in `launcher/fonts`; `None` for a face the launcher doesn't ship.
+    /// The face's file in `launcher/native/fonts`; `None` for a face the launcher doesn't ship.
     pub const fn file(self) -> Option<&'static str> {
         Some(match (self.family, self.weight, self.slant) {
             (Family::Display, 600, Slant::Upright) => "ChakraPetch-SemiBold.ttf",

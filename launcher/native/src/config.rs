@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The launcher's settings: one small JSON file in the platform's per-user configuration folder
-//! (`%APPDATA%\Leonida\launcher.json` on Windows, `$XDG_CONFIG_HOME/leonida/launcher.json` or
-//! `~/.config/leonida/launcher.json` on Linux), never in the repository.
+//! (`%APPDATA%\Leonida\native-launcher.json` on Windows, `$XDG_CONFIG_HOME/leonida/native-launcher.json` or
+//! `~/.config/leonida/native-launcher.json` on Linux), never in the repository. Kept separate from
+//! the HTML/Tkinter launcher's `launcher.json`.
 //!
 //! The file carries a `version`. A missing, unreadable or broken file gives the defaults; so does
 //! one from a newer launcher, which is then left alone until something is changed and saved.
@@ -21,7 +22,7 @@ pub const VERSION: u32 = 1;
 /// Where the settings live, under the platform's per-user configuration folder.
 pub fn path() -> Option<PathBuf> {
     let folder = if cfg!(windows) { "Leonida" } else { "leonida" };
-    dirs::config_dir().map(|config| config.join(folder).join("launcher.json"))
+    dirs::config_dir().map(|config| config.join(folder).join("native-launcher.json"))
 }
 
 /// The wave64 translation mode, `make_game.py --wave64-emulate`.
@@ -260,7 +261,7 @@ mod tests {
     #[test]
     fn settings_go_round_the_file() {
         let folder = scratch("round");
-        let path = folder.join("leonida").join("launcher.json");
+        let path = folder.join("leonida").join("native-launcher.json");
         let settings = Settings {
             package: "D:\\Games\\package".to_owned(),
             output: "/home/player/Leonida".to_owned(),
@@ -334,7 +335,7 @@ mod tests {
     #[test]
     fn the_file_is_in_the_users_configuration_folder() {
         if let Some(path) = path() {
-            assert!(path.ends_with("launcher.json"));
+            assert!(path.ends_with("native-launcher.json"));
             assert!(path.parent().unwrap().ends_with(if cfg!(windows) {
                 "Leonida"
             } else {

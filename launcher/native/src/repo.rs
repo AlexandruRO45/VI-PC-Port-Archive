@@ -81,7 +81,7 @@ mod tests {
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("launcher/target/release")).unwrap();
+        fs::create_dir_all(root.join("launcher/native/target/release")).unwrap();
         fs::write(root.join(MARKER), "").unwrap();
         root
     }
@@ -89,11 +89,11 @@ mod tests {
     #[test]
     fn the_repository_is_found_above_the_executable() {
         let root = tree("exe");
-        let exe = root.join("launcher/target/release/leonida-launcher");
+        let exe = root.join("launcher/native/target/release/leonida-launcher");
         assert_eq!(find(None, Some(&exe), None), Ok(root.clone()));
         // Not above the executable: from the current folder.
         let elsewhere = std::env::temp_dir().join("leonida-launcher-nowhere/bin/x");
-        let cwd = root.join("launcher");
+        let cwd = root.join("launcher/native");
         assert_eq!(find(None, Some(&elsewhere), Some(&cwd)), Ok(root.clone()));
         let _ = fs::remove_dir_all(root);
     }
@@ -102,7 +102,7 @@ mod tests {
     fn repo_given_must_hold_make_game() {
         let root = tree("given");
         assert_eq!(find(Some(&root), None, None), Ok(root.clone()));
-        let wrong = root.join("launcher");
+        let wrong = root.join("launcher/native");
         let error = find(Some(&wrong), None, None).unwrap_err();
         assert!(error.contains("no make_game.py"), "{error}");
         let none = find(None, None, None).unwrap_err();

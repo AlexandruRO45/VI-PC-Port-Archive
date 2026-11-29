@@ -1,8 +1,8 @@
 # Leonida launcher
 
 A small desktop window over the repository's own commands. It checks your copy of the game with
-`make_game.py`, builds the port, and starts the loader as [docs/boot.md](../docs/boot.md) (section 2)
-and the [README](../README.md) ("How to build", "Running the loader on Linux") describe. It
+`make_game.py`, builds the port, and starts the loader as [docs/boot.md](../../docs/boot.md) (section 2)
+and the [README](../../README.md) ("How to build", "Running the loader on Linux") describe. It
 draws nothing from the game, reads no game file itself, and never goes online: no telemetry, no
 update check.
 
@@ -70,8 +70,9 @@ with `LEONIDA_D3D12=vulkan`; on Linux the output folder's `gta6rt.sh` (Wine) run
 folder, `--run ./game_scarlett_master.exe --game-dir Z:\<package>`. The executable's name is
 the version manifest's `expected_exe` (`game/*.json`).
 
-Settings are saved to `launcher.json` in `%APPDATA%\Leonida` (Windows) or `~/.config/leonida`
-(Linux), with a version; a missing, broken or newer file gives the defaults.
+Settings are saved to `native-launcher.json` in `%APPDATA%\Leonida` (Windows) or `~/.config/leonida`
+(Linux), with a version (kept separate from the HTML/Tkinter launcher's `launcher.json`); a missing,
+broken or newer file gives the defaults.
 
 ## Keys
 

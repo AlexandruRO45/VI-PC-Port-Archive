@@ -46,7 +46,7 @@ const fn weight(css: u16) -> Weight {
 }
 
 /// The font files, in the order of [`FACES`], under the SIL Open Font License 1.1 (their licence
-/// texts are beside them in launcher/fonts, with SHA256SUMS).
+/// texts are beside them in launcher/native/fonts, with SHA256SUMS).
 pub const SHIPPED: [&[u8]; 4] = [
     include_bytes!("../../fonts/ChakraPetch-SemiBold.ttf"),
     include_bytes!("../../fonts/ChakraPetch-Bold.ttf"),

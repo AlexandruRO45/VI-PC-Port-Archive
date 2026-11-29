@@ -33,7 +33,7 @@ impl Platform {
     }
 
     /// The loader the runtime stage writes into the output folder: `gta6rt.exe`, or on Linux the
-    /// `gta6rt.sh` beside it that starts it with Wine (make_game.py's `WINE_LAUNCHER`).
+    /// `gta6rt.sh` beside it that starts it with Wine (make_game.py's `wine_launcher()`).
     pub const fn loader(self) -> &'static str {
         match self {
             Self::Windows => "gta6rt.exe",

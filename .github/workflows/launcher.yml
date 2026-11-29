@@ -1,4 +1,4 @@
-# Builds and tests the optional launcher (launcher/, Rust) when it changes, so a change that breaks its build, its
+# Builds and tests the optional launcher (launcher/native/, Rust) when it changes, so a change that breaks its build, its
 # lints or its tests shows up in CI. It needs no GPU, no display and no game files: the tests draw the window
 # offscreen on the CPU (iced's tiny-skia renderer) and run a stand-in script in place of make_game.py.
 name: Launcher
@@ -9,12 +9,12 @@ on:
   push:
     branches: [main]
     paths:
-      - "launcher/**"
+      - "launcher/native/**"
       - "assets/logo.png"
       - ".github/workflows/launcher.yml"
   pull_request:
     paths:
-      - "launcher/**"
+      - "launcher/native/**"
       - "assets/logo.png"
       - ".github/workflows/launcher.yml"
   workflow_dispatch:
@@ -39,7 +39,7 @@ jobs:
     timeout-minutes: 40
     defaults:
       run:
-        working-directory: launcher
+        working-directory: launcher/native
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

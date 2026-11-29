@@ -215,7 +215,7 @@ impl Launcher {
             backdrop: Backdrop::default(),
             synchronous: false,
             scale: 1.0,
-            logo: image::Handle::from_bytes(include_bytes!("../../assets/logo.png").as_slice()),
+            logo: image::Handle::from_bytes(include_bytes!("../../../assets/logo.png").as_slice()),
             veils: Palette::ALL
                 .iter()
                 .map(|palette| {
