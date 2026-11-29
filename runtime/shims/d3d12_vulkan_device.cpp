@@ -15369,6 +15369,7 @@ public:
                     if (get_grid && props.properties.limits.standardSampleLocations && locations.variableSampleLocations && locations.sampleLocationSubPixelBits >= 4 &&
                         locations.sampleLocationCoordinateRange[0] <= 0 && locations.sampleLocationCoordinateRange[1] >= 15.f / 16) {
                         for (unsigned samples = 1; samples <= 16; samples *= 2) {
+                            if (!leonida::SamplePositions::programmable_count(samples)) continue;
                             if (!(locations.sampleLocationSampleCounts & samples)) continue;
                             VkMultisamplePropertiesEXT grid{VK_STRUCTURE_TYPE_MULTISAMPLE_PROPERTIES_EXT};
                             get_grid(info.physical, VkSampleCountFlagBits(samples), &grid);
@@ -15382,9 +15383,11 @@ public:
                                              props.properties.limits.framebufferStencilSampleCounts |
                                              props.properties.limits.framebufferNoAttachmentsSampleCounts) & 31u;
                         // Four repeating pixels can name at most sixteen sample locations altogether.
-                        const auto grid_counts = counts & (VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT);
+                        // Only multisampled counts take programmable positions (1x is kept out of the grids above).
+                        const auto multisample_counts = counts & ~VkSampleCountFlags(VK_SAMPLE_COUNT_1_BIT);
+                        const auto grid_counts = multisample_counts & (VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT);
                         const auto tier1_counts = counts & (VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT | VK_SAMPLE_COUNT_8_BIT);
-                        if (counts && (state_.sample_grid_1 & counts) == counts &&
+                        if (multisample_counts && (state_.sample_grid_1 & multisample_counts) == multisample_counts &&
                             (state_.sample_grid_4 & grid_counts) == grid_counts)
                             state_.sample_positions_tier = D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_2;
                         else if (tier1_counts && (state_.sample_grid_1 & tier1_counts) == tier1_counts)
