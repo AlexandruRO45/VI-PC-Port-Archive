@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T03:56:07Z",
+  "generated_at": "2026-11-29T03:58:02Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 398,
-    "needing_tests": 150,
+    "gate_passing_candidates": 396,
+    "needing_tests": 148,
     "ready_to_merge": 41,
-    "llm_cached": 150,
-    "llm_calls_this_run": 1
+    "llm_cached": 148,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1189,6 +1189,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2447,
+      "title": "D3D12.X: strip console-only root-signature flags in D3D12SerializeRootSignature",
+      "url": "https://github.com/xcl-dev/xcl/pull/2447",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "bd58663616a18dd2dca7fb1850f0ab41d528a180",
+      "updated_at": "2026-11-29T03:56:42Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that both serializers strip console-only flag bits (e.g. 0x3000000) while preserving PC flags, leave the caller's descriptor unchanged, and handle NULL and non-NULL error pointers. Confirm the truncated test modul",
+      "red_flags": [
+        "Diff is truncated mid-test (ends at 'uns'), so the new test module may not compile as submitted",
+        "Test depends on the host d3d12.dll deserializer and loosely accepts error-blob text, so results may vary across Windows/Agility runtimes",
+        "Caller's *err is now zeroed before forwarding, a behavior change for the 1.0 serializer that previously passed err through unmodified"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2418,
       "title": "D3D12.X: harden PresentX compositor and single-plane sub-rect scaling",
       "url": "https://github.com/xcl-dev/xcl/pull/2418",
@@ -2304,37 +2337,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3279,
-      "title": "Recompiler: sign-extend 16-bit SINT lanes in D16 image_store",
-      "url": "https://github.com/xcl-dev/xcl/pull/3279",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "1ff6d7c2a85f4170fff92483bc5f79cd4579cdca",
-      "updated_at": "2026-11-29T03:27:17Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run gpu_image_store_d16_sign_extends_sint on a GPU-ready machine and confirm negative SINT D16 lanes keep their sign on both Direct DXIL and HLSL paths, while UINT and FLOAT outputs are unchanged.",
-      "red_flags": [
-        "Test returns early when gpu_ready() is false, so without a GPU only the translation checks run",
-        "R8G8B8A8_SINT is exercised with 16-bit lane encoding; confirm the D16 lane layout for 8-bit formats matches hardware"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3273,
       "title": "Recompiler: unpatch Xbox FP16 placeholder exports for integer SV_Target in direct DXIL",
       "url": "https://github.com/xcl-dev/xcl/pull/3273",
@@ -2955,37 +2957,6 @@
         "Summary text is truncated mid-sentence (\"this \") and omits the XCL_STALL_TRACE overlap explanation",
         "PresentRecord timer spans several early-return paths; confirm each drops the timer without skewing the recorded duration",
         "PresentSwap may double-report with the XCL_STALL_TRACE present timing; verify the two reports are not summed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2856,
-      "title": "D3D12.X: keep logic ops on pipelines whose render targets are all UINT",
-      "url": "https://github.com/xcl-dev/xcl/pull/2856",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "a9e51cc4a56de0a61d1e9def7f2b4373e5b8991f",
-      "updated_at": "2026-11-28T16:08:30Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "On a device reporting OutputMergerLogicOp, confirm slot-0 logic ops survive only when all bound RTs are UINT, and BlendEnable stays cleared. Check that SINT, float, or mixed sets drop the logic op, with a single warning ",
-      "red_flags": [
-        "Diff ends mid-test (logic_op_dropped_without_output_merger_logic_op body is truncated), so the new tests cannot be verified as submitted.",
-        "Logic op drops on non-UINT sets log no warning; the warning fires only when all targets are UINT, so the drop is silent in the SINT/float ca",
-        "Logic-op capability is cached in a global probed at device creation; PSO paths that run before probe_logic_op returns see logic ops cleared."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3993,37 +3964,6 @@
       "red_flags": [
         "On an early failure with a reused OutDir, xcl.log, report.json and manifest.json from the previous run remain alongside the new stream files",
         "Stream files are written before the log path is validated, so a failed run can leave a mix of new and stale artifacts in the same directory."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2447,
-      "title": "D3D12.X: strip console-only root-signature flags in D3D12SerializeRootSignature",
-      "url": "https://github.com/xcl-dev/xcl/pull/2447",
-      "author": "Decodere",
-      "base": "main",
-      "head_sha": "bd58663616a18dd2dca7fb1850f0ab41d528a180",
-      "updated_at": "2026-11-29T03:38:52Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that both serializers strip console-only flag bits (e.g. 0x3000000) while preserving PC flags, leave the caller's descriptor unchanged, and handle NULL and non-NULL error pointers. Confirm the truncated test modul",
-      "red_flags": [
-        "Diff is truncated mid-test (ends at 'uns'), so the new test module may not compile as submitted",
-        "Test depends on the host d3d12.dll deserializer and loosely accepts error-blob text, so results may vary across Windows/Agility runtimes",
-        "Caller's *err is now zeroed before forwarding, a behavior change for the 1.0 serializer that previously passed err through unmodified"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
