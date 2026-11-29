@@ -43,6 +43,8 @@ namespace leonida::label { struct Write; }
 namespace rt::d3d12 {
 bool record_gpu_label(ID3D12GraphicsCommandList* list, const leonida::label::Write& write);
 bool record_copy_memory(ID3D12GraphicsCommandList* list, std::uint64_t dst, std::uint64_t src, std::uint64_t size);
+bool record_sample_mask(ID3D12GraphicsCommandList* list, std::uint64_t mask);
+std::uint8_t current_sample_mask(ID3D12GraphicsCommandList* list);
 
 // How a queue answers GetClockCalibration. With `calibrated` (vkGetCalibratedTimestampsKHR or its EXT alias, on a
 // device whose time domains include DEVICE and QUERY_PERFORMANCE_COUNTER) both clocks are read in one call. Without
@@ -677,7 +679,8 @@ std::uintptr_t graphics_pipeline_id(ID3D12PipelineState* pipeline);
 // submitted, without waiting (PipelineState::queue_build). `id` is what compute_pipeline_id or graphics_pipeline_id gave (0:
 // nothing). Compute: at SetPipelineState; graphics: at each draw, with the render-target slots it binds (bit per slot)
 // and whether it binds a depth buffer.
-void request_pipeline_build(std::uintptr_t id, std::uint32_t bound_targets, bool depth_bound);
+void request_pipeline_build(std::uintptr_t id, std::uint32_t bound_targets, bool depth_bound,
+                            bool sample_masked = false);
 // A LEONIDA_STUB_PIPELINES compute or mesh stub that `device` (a command list's attached device; null: any) created,
 // without a pipeline and so without an id above: its dispatches or mesh draws record nothing. none for every other
 // PSO, including a stub of another device and a PSO of another implementation, whose draws stay recording errors.

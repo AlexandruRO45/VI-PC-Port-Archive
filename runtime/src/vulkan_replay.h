@@ -908,6 +908,9 @@ struct ComputePipeline {
 struct GraphicsPipeline {
     VkPipeline pipeline = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
+    // 148-byte push-constant layout (ShaderUserData + uint32 pixel_mask at offset 144) for sample_masked variants.
+    // Null for depth-only PSOs (no fragment shader) or devices whose maxPushConstantsSize < 148.
+    VkPipelineLayout masked_layout = VK_NULL_HANDLE;
     VkShaderStageFlags push_stages = 0;   // the layout's push-constant range; vkCmdPushConstants must name the same
     std::uint64_t code_base = 0;
     VkDescriptorSet bindless_set = VK_NULL_HANDLE;  // set 0 of the layout, bound at every draw; null: none
@@ -925,6 +928,7 @@ struct GraphicsPipeline {
     // and stencil. Null when it cannot be built.
     static constexpr std::uint32_t unbound_depth = 1u << 8;
     static constexpr std::uint32_t rectangle_stage = 1u << 9;
+    static constexpr std::uint32_t sample_masked = 1u << 10;
     // IA topology requiring a fourth-corner geometry stage. Zero when the PSO already contains the stage.
     std::uint32_t rectangle_variant_topology = 0;
     std::function<VkPipeline(std::uint32_t flags)> variant;
@@ -1054,15 +1058,17 @@ public:
     }
     std::size_t size() const { return jobs_.size(); }
     VkPipeline built(Ticket ticket) const { return jobs_[ticket - 1].built; }
+    bool fell_back_plain(Ticket ticket) const { return jobs_[ticket - 1].fell_back_plain; }
     const std::vector<Use>& uses() const { return uses_; }  // in the order of the commands
 
     // Whether this batch already attempted (pipeline, flags); writes its outcome (built handle or VK_NULL_HANDLE) to `out`.
     bool lookup(const GraphicsPipeline* graphics, const ComputePipeline* compute, std::uint32_t flags,
-                VkPipeline& out) const {
+                VkPipeline& out, bool* fell_back = nullptr) const {
         const void* const pipeline = graphics ? static_cast<const void*>(graphics) : compute;
         const auto it = tickets_.find({pipeline, flags});
         if (it == tickets_.end()) return false;
         out = jobs_[it->second - 1].built;
+        if (fell_back) *fell_back = jobs_[it->second - 1].fell_back_plain;
         return true;
     }
 
@@ -1081,7 +1087,9 @@ public:
                const PipelineCompiles* prior = nullptr) {
         std::vector<std::size_t> single, large;
         for (std::size_t i = 0; i < jobs_.size(); ++i) {
-            if (prior && prior->lookup(jobs_[i].graphics, jobs_[i].compute, jobs_[i].flags, jobs_[i].built)) continue;
+            if (prior && prior->lookup(jobs_[i].graphics, jobs_[i].compute, jobs_[i].flags, jobs_[i].built,
+                                       &jobs_[i].fell_back_plain))
+                continue;
             (is_large(jobs_[i]) ? large : single).push_back(i);
         }
         if (single.empty() && large.empty()) return;
@@ -1096,10 +1104,7 @@ public:
             std::uint64_t sum = estimate(jobs_[large.back()]);
             while (lanes < large.size() && (sum += estimate(jobs_[large[large.size() - 1 - lanes]])) <= budget) ++lanes;
         }
-        const auto compile = [this](std::size_t i) {
-            Job& job = jobs_[i];
-            job.built = job.graphics ? job.graphics->variant(job.flags) : job.compute->build(job.compute->build_context);
-        };
+        const auto compile = [this](std::size_t i) { compile_job(jobs_[i]); };
         std::mutex mutex;  // guards the four below
         std::size_t next_single = 0, next_large = 0, compiling = 0;
         std::uint64_t reserved = 0;  // the estimates of the large ones compiling
@@ -1144,9 +1149,8 @@ public:
             if (!done[i]) {
                 done[i] = true;
                 Job& job = jobs_[i];
-                if (!prior || !prior->lookup(job.graphics, job.compute, job.flags, job.built)) {
-                    job.built =
-                        job.graphics ? job.graphics->variant(job.flags) : job.compute->build(job.compute->build_context);
+                if (!prior || !prior->lookup(job.graphics, job.compute, job.flags, job.built, &job.fell_back_plain)) {
+                    compile_job(job);
                 }
             }
             if (!jobs_[i].built && (use.user == User::draw || use.user == User::indirect_dispatch || strict_replay()))
@@ -1160,7 +1164,23 @@ private:
         const ComputePipeline* compute;
         std::uint32_t flags;
         VkPipeline built = VK_NULL_HANDLE;
+        bool fell_back_plain = false;  // sample_masked build failed; `built` holds the plain variant instead
     };
+    static void compile_job(Job& job) {
+        if (job.graphics) {
+            job.built = job.graphics->variant(job.flags);
+            if (!job.built && (job.flags & GraphicsPipeline::sample_masked)) {
+                const std::uint32_t plain = job.flags & ~GraphicsPipeline::sample_masked;
+                if (!plain && job.graphics->pipeline)
+                    job.built = job.graphics->pipeline;
+                else
+                    job.built = job.graphics->variant(plain);
+                if (job.built) job.fell_back_plain = true;
+            }
+        } else {
+            job.built = job.compute->build(job.compute->build_context);
+        }
+    }
     static bool is_large(const Job& job) { return job.graphics ? job.graphics->large : job.compute->large; }
     static std::uint64_t estimate(const Job& job) {
         return job.graphics ? job.graphics->estimate : job.compute->estimate;
@@ -1630,10 +1650,12 @@ struct PreparedDraw {
     // The draw is dropped at emit: its pipeline, a vertex buffer or its index buffer could not be resolved (see
     // skip_unresolved in prepare).
     bool skipped = false;
+    bool sample_masked = false;  // true when `pipeline` is a sample_masked twin using graphics->masked_layout (148 B push)
 
     // Back to a new draw's state, keeping the vectors' storage.
     void reset() {
         skipped = false;
+        sample_masked = false;
         graphics = nullptr;
         pipeline = VK_NULL_HANDLE;
         compile = 0;
@@ -3009,25 +3031,56 @@ ReplayResult prepare_draw(const Draw& draw, const IndirectDrawArgs* arguments, R
     for (std::size_t slot = 0; slot < p.colors.size(); ++slot)
         if (pipeline->color_formats[slot] != VK_FORMAT_UNDEFINED && !p.colors[slot].id) unbound |= 1u << slot;
     if (pipeline->depth_format != VK_FORMAT_UNDEFINED && !p.depth.id) unbound |= GraphicsPipeline::unbound_depth;
+    const bool want_sample_mask = (draw.pixel_mask & 0x0Fu) != 0x0Fu && pipeline->masked_layout != VK_NULL_HANDLE;
+    if (want_sample_mask) unbound |= GraphicsPipeline::sample_masked;
     if (pipeline->requested) pipeline->requested(pipeline->request_context, unbound);
     if (unbound || !p.pipeline) {
         const bool indirect_rect_variant = arguments && (unbound & GraphicsPipeline::rectangle_stage);
         if (vk.compiles && pipeline->variant && pipeline->built && !pipeline->async_build && !indirect_rect_variant) {
             p.pipeline = pipeline->built(unbound);
             if (!p.pipeline) p.compile = vk.compiles->add(*pipeline, unbound);
+            p.sample_masked = want_sample_mask;
         } else {
             p.pipeline = pipeline->variant ? pipeline->variant(unbound) : VK_NULL_HANDLE;
-            if (!p.pipeline && pipeline->async_build && !strict_replay()) {
-                if (arguments) indirect_stats::skip(indirect_stats::Event::replay_skip, indirect_stats::pending_pipeline);
-                p.skipped = true;
-                return ReplayResult::success;
+            if (p.pipeline) {
+                p.sample_masked = want_sample_mask;
+            } else if (want_sample_mask) {
+                // Masked twin is compiling asynchronously or could not be patched: fall back to the plain
+                // variant (draws every pixel meanwhile) rather than dropping or failing the draw.
+                const std::uint32_t plain_unbound = unbound & ~GraphicsPipeline::sample_masked;
+                if (!plain_unbound && pipeline->pipeline) {
+                    p.pipeline = pipeline->pipeline;
+                } else if (pipeline->async_build) {
+                    p.pipeline = pipeline->built ? pipeline->built(plain_unbound) : VK_NULL_HANDLE;
+                    if (!p.pipeline && pipeline->variant) p.pipeline = pipeline->variant(plain_unbound);
+                } else if (pipeline->variant) {
+                    p.pipeline = pipeline->variant(plain_unbound);
+                }
+                p.sample_masked = false;
+                if (!p.pipeline && pipeline->async_build && !strict_replay()) {
+                    if (arguments) indirect_stats::skip(indirect_stats::Event::replay_skip, indirect_stats::pending_pipeline);
+                    p.skipped = true;
+                    return ReplayResult::success;
+                }
+                if (!p.pipeline && !pipeline->async_build && indirect_rect_variant) {
+                    indirect_stats::skip(indirect_stats::Event::replay_skip, indirect_stats::topology);
+                    p.skipped = true;
+                    return ReplayResult::success;
+                }
+                if (!p.pipeline) return unsupported_at(__LINE__);
+            } else {
+                if (!p.pipeline && pipeline->async_build && !strict_replay()) {
+                    if (arguments) indirect_stats::skip(indirect_stats::Event::replay_skip, indirect_stats::pending_pipeline);
+                    p.skipped = true;
+                    return ReplayResult::success;
+                }
+                if (!p.pipeline && !pipeline->async_build && indirect_rect_variant) {
+                    indirect_stats::skip(indirect_stats::Event::replay_skip, indirect_stats::topology);
+                    p.skipped = true;
+                    return ReplayResult::success;
+                }
+                if (!p.pipeline) return unsupported_at(__LINE__);
             }
-            if (!p.pipeline && !pipeline->async_build && indirect_rect_variant) {
-                indirect_stats::skip(indirect_stats::Event::replay_skip, indirect_stats::topology);
-                p.skipped = true;
-                return ReplayResult::success;
-            }
-            if (!p.pipeline) return unsupported_at(__LINE__);
         }
     }
 
@@ -3416,8 +3469,12 @@ inline ReplayResult finish_compiled_pipelines(const PipelineCompiles& compiles, 
     for (PreparedList& list : lists) {
         for (detail::Prepared& command : list.commands)
             if (command.compile) command.pipeline.pipeline = compiles.built(command.compile);
-        for (std::size_t i = 0; i < list.draw_count; ++i)
-            if (list.draws[i].compile) list.draws[i].pipeline = compiles.built(list.draws[i].compile);
+        for (std::size_t i = 0; i < list.draw_count; ++i) {
+            if (list.draws[i].compile) {
+                list.draws[i].pipeline = compiles.built(list.draws[i].compile);
+                if (compiles.fell_back_plain(list.draws[i].compile)) list.draws[i].sample_masked = false;
+            }
+        }
     }
     return checked;
 }
@@ -3458,6 +3515,8 @@ inline std::uint32_t draw_unbound_mask(const GraphicsPipeline& pipeline, const D
     }
     if (pipeline.depth_format != VK_FORMAT_UNDEFINED && !draw.depth.resource)
         unbound |= GraphicsPipeline::unbound_depth;
+    if ((draw.pixel_mask & 0x0Fu) != 0x0Fu && pipeline.masked_layout != VK_NULL_HANDLE)
+        unbound |= GraphicsPipeline::sample_masked;
     return unbound;
 }
 
@@ -5022,6 +5081,7 @@ inline void begin_statistics_segment(const PreparedList& list, std::uint32_t seg
 // touches Vulkan pipeline/descriptor/push-constant state calls invalidate_compute() so cached state never goes stale.
 struct ReplayStateCache {
     static constexpr std::size_t kPushWords = sizeof(ShaderUserData) / sizeof(std::uint32_t);
+    static constexpr std::size_t kMaskedPushWords = kPushWords + 1;
     static constexpr std::size_t kMaxVertexSlots = 32;
     static_assert(sizeof(ShaderUserData) == kPushWords * sizeof(std::uint32_t));
 
@@ -5050,7 +5110,8 @@ struct ReplayStateCache {
     bool push_valid = false;
     VkPipelineLayout push_layout = VK_NULL_HANDLE;
     VkShaderStageFlags push_stages = 0;
-    std::array<std::uint32_t, kPushWords> push_words{};
+    std::size_t push_word_count = 0;
+    std::array<std::uint32_t, kMaskedPushWords> push_words{};
 
     // Dynamic graphics state.
     ViewportMode viewport_mode = ViewportMode::none;
@@ -5159,23 +5220,36 @@ struct ReplayStateCache {
 
     void push_user_data(VkCommandBuffer cb, const ReplayFunctions& vk, VkPipelineLayout layout,
                         VkShaderStageFlags stages, const std::array<std::uint32_t, 32>& user_data,
-                        std::uint64_t heap_base, std::uint64_t code_base) {
-        alignas(std::uint64_t) std::uint32_t next[kPushWords];
+                        std::uint64_t heap_base, std::uint64_t code_base,
+                        std::optional<std::uint32_t> pixel_mask = std::nullopt) {
+        alignas(std::uint64_t) std::uint32_t next[kMaskedPushWords];
         std::memcpy(next, user_data.data(), 32 * sizeof(std::uint32_t));
         std::memcpy(next + 32, &heap_base, sizeof(std::uint64_t));
         std::memcpy(next + 34, &code_base, sizeof(std::uint64_t));
-        if (!push_valid || push_layout != layout || push_stages != stages) {
-            vk.push_constants(cb, layout, stages, 0, sizeof(ShaderUserData), next);
-            std::memcpy(push_words.data(), next, sizeof(ShaderUserData));
+        const std::size_t word_count = pixel_mask ? kMaskedPushWords : kPushWords;
+        if (pixel_mask) next[36] = *pixel_mask;
+        const std::uint32_t byte_count = static_cast<std::uint32_t>(word_count * sizeof(std::uint32_t));
+        if (!push_valid || push_layout != layout || push_stages != stages || push_word_count != word_count) {
+            vk.push_constants(cb, layout, stages, 0, byte_count, next);
+            std::memcpy(push_words.data(), next, byte_count);
             push_layout = layout;
             push_stages = stages;
+            push_word_count = word_count;
             push_valid = true;
+            // Per Vulkan spec §14.2.2, vkCmdPushConstants with an incompatible layout disturbs bound
+            // descriptor sets on the matching bind point (e.g. switching between 144B plain layout and
+            // 148B masked_layout on graphics without disturbing the independent compute bind point).
+            if (stages == VK_SHADER_STAGE_COMPUTE_BIT) {
+                if (compute_desc_valid && compute_desc_layout != layout) compute_desc_valid = false;
+            } else {
+                if (graphics_desc_valid && graphics_desc_layout != layout) graphics_desc_valid = false;
+            }
             return;
         }
         std::size_t lo = 0;
-        while (lo < kPushWords && next[lo] == push_words[lo]) ++lo;
-        if (lo == kPushWords) return;  // completely unchanged
-        std::size_t hi = kPushWords - 1;
+        while (lo < word_count && next[lo] == push_words[lo]) ++lo;
+        if (lo == word_count) return;  // completely unchanged
+        std::size_t hi = word_count - 1;
         while (hi > lo && next[hi] == push_words[hi]) --hi;
         const std::uint32_t count = static_cast<std::uint32_t>(hi - lo + 1);
         vk.push_constants(cb, layout, stages, static_cast<std::uint32_t>(lo * sizeof(std::uint32_t)),
@@ -5753,13 +5827,17 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
             if (d.pipeline && graphics.writes_buffer && vk.on_buffer_write)
                 vk.on_buffer_write(vk.on_buffer_write_context);
 
+            const VkPipelineLayout draw_layout =
+                d.sample_masked && graphics.masked_layout ? graphics.masked_layout : graphics.layout;
             cache.bind_graphics_pipeline(command_buffer, vk, d.pipeline, graphics, draw->mesh);
             if (graphics.bindless_set) {
                 const VkDescriptorSet set0 = vk.bindless_set ? vk.bindless_set : graphics.bindless_set;
-                cache.bind_graphics_set0(command_buffer, vk, graphics.layout, set0);
+                cache.bind_graphics_set0(command_buffer, vk, draw_layout, set0);
             }
-            cache.push_user_data(command_buffer, vk, graphics.layout, graphics.push_stages, draw->user_data,
-                                 vk.heap_base, graphics.code_base);
+            cache.push_user_data(command_buffer, vk, draw_layout, graphics.push_stages, draw->user_data,
+                                 vk.heap_base, graphics.code_base,
+                                 d.sample_masked ? std::optional<std::uint32_t>(draw->pixel_mask & 0x0Fu)
+                                                 : std::nullopt);
             // Translated vertex shaders write D3D clip coordinates (y up); a negative-height viewport keeps the
             // image upright, and winding as D3D12 sees it.
             if (graphics.viewport_with_count) {

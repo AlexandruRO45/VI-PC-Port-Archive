@@ -41,6 +41,7 @@
 #include "../src/depth24_fragment.h"
 #include "../src/rgba4_fragment.h"
 #include "../src/dual_source_fragment.h"
+#include "../src/sample_mask_fragment.h"
 #include "../src/rect_list_geometry.h"
 #include "../src/stub_pipeline.h"
 #include "../src/uav_clear.h"
@@ -17654,6 +17655,7 @@ public:
         if (module_) vk.vkDestroyShaderModule(dev, module_, nullptr);
         if (graphics_.pipeline) vk.vkDestroyPipeline(dev, graphics_.pipeline, nullptr);
         for (const auto& [unbound, built] : variants_) vk.vkDestroyPipeline(dev, built, nullptr);
+        if (graphics_.masked_layout) vk.vkDestroyPipelineLayout(dev, graphics_.masked_layout, nullptr);
         if (graphics_.layout) vk.vkDestroyPipelineLayout(dev, graphics_.layout, nullptr);
         modules_.clear();
         if (code_bytes_) device_.arena_release(code_base_, code_bytes_, DeviceState::arena_shader);
@@ -18062,6 +18064,7 @@ public:
         rgba4_mask_ = packed_color_mask;
         dual_source_ = dual_source;
         bool uses_bindless = false;  // a stage declares set-0 bindings: the layout holds the device's set 0
+        bool fragment_post_depth = false;  // PostDepthCoverage requires EarlyFragmentTests, so sample_mask is skipped
         std::vector<VkPipelineShaderStageCreateInfo> stage_infos;
         // Chained from stage_infos, which the recipe keeps for variants built at draw time: so they live in the recipe.
         auto& required_sizes = recipe_.required_sizes;
@@ -18195,6 +18198,7 @@ public:
                  (inner.post_depth && !device_.conservative_post_depth_coverage))) {
                 return stream_unsupported("FullyCoveredEXT needs an enabled Tier 3 shader ABI and device properties; stage", int(stage.bit));
             }
+            if (stage.bit == VK_SHADER_STAGE_FRAGMENT_BIT && inner.post_depth) fragment_post_depth = true;
         }
         const bool stub_cover = stubbed && stub_pipelines_cover();  // also overrides the fixed-function state below
         if (packed_blend_refused && !stub_cover) return E_NOTIMPL;  // translated after all: the refusal stands
@@ -18333,6 +18337,10 @@ public:
                 topology_type == D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE) {
                 rectangle_capable_ = true;
                 if (!lazy_) rectangle_vertex_ = modules_.back();
+            }
+            if (stage.bit == VK_SHADER_STAGE_FRAGMENT_BIT) {
+                has_fragment_ = true;
+                if (!lazy_) fragment_module_ref_ = modules_.back();
             }
             VkPipelineShaderStageCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
             info.stage = stage.bit;
@@ -18706,6 +18714,18 @@ public:
             graphics_.bindless_set = device_.bindless->set();
         }
         if (vk.vkCreatePipelineLayout(dev, &layout_info, nullptr, &graphics_.layout) != VK_SUCCESS) return E_FAIL;
+        // Separate 148-byte push-constant layout for on-demand OMSetSampleMaskX masked twin variants.
+        // Depth-only PSOs (!has_fragment_), PostDepthCoverage shaders, and devices with maxPushConstantsSize < 148
+        // keep masked_layout null.
+        const std::uint32_t push_limit = device_.info.max_push_constants_size;
+        if (has_fragment_ && !fragment_post_depth &&
+            (push_limit == 0 || push_limit >= leonida::kPixelMaskPushBytes)) {
+            const VkPushConstantRange masked_push{graphics_.push_stages, 0, leonida::kPixelMaskPushBytes};
+            VkPipelineLayoutCreateInfo masked_layout_info = layout_info;
+            masked_layout_info.pPushConstantRanges = &masked_push;
+            if (vk.vkCreatePipelineLayout(dev, &masked_layout_info, nullptr, &graphics_.masked_layout) != VK_SUCCESS)
+                return E_FAIL;
+        }
 
         // Kept for variants: a draw that leaves a slot unbound needs this pipeline with that format undefined.
         graphics_.mesh = mesh;
@@ -19184,7 +19204,7 @@ public:
     // Record time (SetPipelineState for compute, a draw for graphics, with the render-target slots it binds and
     // whether it binds a depth buffer): asynchronous builds start on the compile worker before the list is submitted.
     // Never waits; nothing to do when the variant is the last one asked for here.
-    void request_early(std::uint32_t bound_targets, bool depth_bound) {
+    void request_early(std::uint32_t bound_targets, bool depth_bound, bool sample_masked = false) {
         if (!async_replay_compile() || !registered_) return;
         // A pipeline under LEONIDA_ASYNC_MIN_BYTES is built where it is needed, as without asynchronous builds.
         if (!(is_graphics_ ? graphics_.async_build : pipeline_.async_build)) return;
@@ -19195,6 +19215,8 @@ public:
                     unbound |= 1u << slot;
             if (graphics_.depth_format != VK_FORMAT_UNDEFINED && !depth_bound)
                 unbound |= leonida::GraphicsPipeline::unbound_depth;
+            if (sample_masked && graphics_.masked_layout != VK_NULL_HANDLE)
+                unbound |= leonida::GraphicsPipeline::sample_masked;
             if (!unbound && graphics_.pipeline) return;
         } else if (!pipeline_.build || pipeline_.skipped) {
             return;  // an eager pipeline has no build
@@ -19334,6 +19356,9 @@ private:
 
         // A lazy pipeline's stages get their modules here, for this one call (Vulkan lets a module go once the
         // pipeline exists), so the driver holds no SPIR-V for pipelines that are not drawn.
+        const bool want_sample_mask = (unbound & leonida::GraphicsPipeline::sample_masked) != 0;
+        if (want_sample_mask && (!has_fragment_ || !graphics_.masked_layout || sample_mask_failed_))
+            return VK_NULL_HANDLE;
         auto bytes = stage_bytes_;
         std::vector<VkPipelineShaderStageCreateInfo> stages;
         std::vector<VkShaderModule> made;
@@ -19347,6 +19372,24 @@ private:
                 std::fprintf(stderr, "[rt] d3d12: a pipeline built at its first draw lost its SPIR-V: %s\n",
                              why.empty() ? "stage count" : why.c_str());
                 return VK_NULL_HANDLE;
+            }
+            if (want_sample_mask) {
+                std::size_t ps_idx = SIZE_MAX;
+                for (std::size_t i = 0; i < r.stages.size(); ++i)
+                    if (r.stages[i].stage == VK_SHADER_STAGE_FRAGMENT_BIT && sources_[i].kind == StageSource::library)
+                        ps_idx = i;
+                if (ps_idx == SIZE_MAX) return VK_NULL_HANDLE;
+                std::vector<std::uint32_t> patched = leonida::sample_mask_patch_fragment(words[ps_idx], why);
+                if (patched.empty()) {
+                    if (!sample_mask_failed_) {
+                        sample_mask_failed_ = true;
+                        std::fprintf(stderr, "[rt] d3d12: sample-mask patch failed for %s: %s (falling back to plain)\n",
+                                     sources_[ps_idx].entry ? sources_[ps_idx].entry->name.c_str() : "(fragment)",
+                                     why.c_str());
+                    }
+                    return VK_NULL_HANDLE;
+                }
+                words[ps_idx] = std::move(patched);
             }
             bytes = 0;
             stages = r.stages;
@@ -19368,6 +19411,33 @@ private:
                 made.push_back(module);
                 stages[i].module = module;
             }
+        } else if (want_sample_mask) {
+            if (!fragment_module_ref_) return VK_NULL_HANDLE;
+            if (!masked_fragment_module_) {
+                std::string why;
+                const std::vector<std::uint32_t> patched =
+                    leonida::sample_mask_patch_fragment(fragment_module_ref_->words, why);
+                if (patched.empty()) {
+                    if (!sample_mask_failed_) {
+                        sample_mask_failed_ = true;
+                        std::fprintf(stderr, "[rt] d3d12: sample-mask patch failed: %s (falling back to plain)\n",
+                                     why.c_str());
+                    }
+                    return VK_NULL_HANDLE;
+                }
+                masked_fragment_module_ = shader_module(patched);
+                if (!masked_fragment_module_) return VK_NULL_HANDLE;
+            }
+            stages = r.stages;
+            bool replaced = false;
+            for (auto& s : stages) {
+                if (s.stage == VK_SHADER_STAGE_FRAGMENT_BIT) {
+                    s.module = masked_fragment_module_;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) return VK_NULL_HANDLE;
         }
         VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &rendering};
         // A triangle-family pipeline drawn as a rectangle list: the same stages plus the generated geometry stage.
@@ -19411,7 +19481,7 @@ private:
                     if (!rectangle_module_) return VK_NULL_HANDLE;
                 }
                 rectangle = rectangle_module_;
-                rectangle_stages = r.stages;
+                rectangle_stages = !stages.empty() ? stages : r.stages;
             }
             VkPipelineShaderStageCreateInfo geometry{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
             geometry.stage = VK_SHADER_STAGE_GEOMETRY_BIT;
@@ -19419,7 +19489,7 @@ private:
             geometry.pName = "main";
             rectangle_stages.push_back(geometry);
         }
-        const auto& pipeline_stages = !rectangle_stages.empty() ? rectangle_stages : lazy_ ? stages : r.stages;
+        const auto& pipeline_stages = !rectangle_stages.empty() ? rectangle_stages : !stages.empty() ? stages : r.stages;
         info.stageCount = std::uint32_t(pipeline_stages.size());
         info.pStages = pipeline_stages.data();
         info.pVertexInputState = r.mesh ? nullptr : &vertex_input;  // ignored with a mesh stage; null for clarity
@@ -19431,7 +19501,7 @@ private:
         info.pColorBlendState = &blend;
         info.pDynamicState = &dynamic;
         info.flags=flags;
-        info.layout = graphics_.layout;
+        info.layout = want_sample_mask ? graphics_.masked_layout : graphics_.layout;
         info.flags |= fast_pipeline_flags(false);
         VkPipeline pipeline = VK_NULL_HANDLE;
         const auto cache = device_.pipeline_cache();
@@ -19576,16 +19646,21 @@ private:
     VkPipeline variant(std::uint32_t unbound, const char* trigger) {
         std::unique_lock lock(variants_mutex_, std::defer_lock);
         const bool budgeted = graphics_.large && big_compiles() == BigCompiles::budget;
-        const auto place = enter_build(lock, budgeted ? graphics_.estimate : 0, Work::demand,
-                                       [&] { return variants_.contains(unbound); });
+        const auto place = enter_build(lock, budgeted ? graphics_.estimate : 0, Work::demand, [&] {
+            return variants_.contains(unbound) ||
+                   ((unbound & leonida::GraphicsPipeline::sample_masked) && sample_mask_failed_);
+        });
         if (const auto it = variants_.find(unbound); it != variants_.end()) return it->second;
+        if ((unbound & leonida::GraphicsPipeline::sample_masked) && sample_mask_failed_) return VK_NULL_HANDLE;
         const ULONGLONG build_started = device_.order_log ? GetTickCount64() : 0;
         const VkPipeline pipeline = build(unbound, trigger);
         if (pipeline && device_.order_log) order_note_build(unbound, GetTickCount64() - build_started);
         if (!pipeline) {
+            if (unbound & leonida::GraphicsPipeline::sample_masked) sample_mask_failed_ = true;
             if (leonida::pipeline_profile::enabled())
                 std::fprintf(stderr, "[rt] pso-variant failed stage=%s mask=%u\n", recipe_.mesh ? "ms" : "vs", unbound);
-            log_once("a pipeline variant for unbound attachment slots could not be built; slots", int(unbound));
+            if (!(unbound & leonida::GraphicsPipeline::sample_masked))
+                log_once("a pipeline variant for unbound attachment slots could not be built; slots", int(unbound));
             return VK_NULL_HANDLE;
         }
         variants_.emplace(unbound, pipeline);
@@ -19636,6 +19711,10 @@ private:
     leonida::GraphicsShaderModules::Reference rectangle_vertex_;
     VkShaderModule rectangle_module_ = VK_NULL_HANDLE;
     bool rectangle_capable_ = false;  // graphics: a vertex stage the rectangle-list geometry stage can follow
+    leonida::GraphicsShaderModules::Reference fragment_module_ref_;
+    VkShaderModule masked_fragment_module_ = VK_NULL_HANDLE;
+    bool has_fragment_ = false;        // graphics: has a real pixel shader (depth-only PSOs are not sample-masked)
+    bool sample_mask_failed_ = false;  // guarded by variants_mutex_: patch/build failed once; skip future retries
     VkShaderModule shader_module(std::span<const std::uint32_t> words) {
         auto& vk=device_.context->vk;
         auto object = device_.graphics_modules.acquire(device_.info.device, vk.vkCreateShaderModule,
@@ -29985,11 +30064,11 @@ std::uintptr_t graphics_pipeline_id(ID3D12PipelineState* pipeline) {
     return p && p->resolve_type(true) ? p->id() : 0;
 }
 
-void request_pipeline_build(std::uintptr_t id, std::uint32_t bound_targets, bool depth_bound) {
+void request_pipeline_build(std::uintptr_t id, std::uint32_t bound_targets, bool depth_bound, bool sample_masked) {
     if (!id || !async_replay_compile()) return;
     // The id is the PSO's own ID3D12PipelineState pointer (PipelineState::id), which the list keeps a reference to.
     auto* pso = static_cast<PipelineState*>(reinterpret_cast<ID3D12PipelineState*>(id));
-    pso->request_early(bound_targets, depth_bound);
+    pso->request_early(bound_targets, depth_bound, sample_masked);
 }
 
 StubPipelineKind stub_pipeline_kind(ID3D12PipelineState* pipeline, IUnknown* device) {

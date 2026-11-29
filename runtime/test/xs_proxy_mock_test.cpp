@@ -5288,6 +5288,64 @@ int check_console_command_list() {
                cap.dst == 0x200000 && cap.src == 0x300000 && cap.size == 0x100);
         EXPECT(old_real_list->calls[58] == 0);
         xs::set_copy_memory_hook(nullptr);
+        // Console slot 142 (0x470, OMSetSampleMaskX) in the newer/default layout:
+        //   - forwards 64-bit mask to the list hook,
+        //   - does NOT mark part_has_work on its own, and replays onto the next part after a cut,
+        //   - LEONIDA_SAMPLE_MASK=0 ignores slot 142,
+        //   - older console layout does NOT route slot 142 to OMSetSampleMaskX.
+        {
+            static struct SampleMaskCapture {
+                unsigned calls = 0;
+                ID3D12GraphicsCommandList* list = nullptr;
+                std::uint64_t mask = 0;
+            } sm;
+            sm = {};
+            xs::set_sample_mask_hook([](ID3D12GraphicsCommandList* l, std::uint64_t mask) -> bool {
+                ++sm.calls;
+                sm.list = l;
+                sm.mask = mask;
+                return true;
+            });
+            SetEnvironmentVariableW(L"LEONIDA_SAMPLE_MASK", nullptr);
+            xs::refresh_sample_mask_env();
+
+            EXPECT(hr_of(raw(list7_proxy, 139, word(allocator), 0)) == S_OK && xs::list_proxy_part_count(list7_proxy) == 1);
+            raw(list7_proxy, 142, 0x0000000100000001ull, 0, 0, 0);
+            EXPECT(sm.calls == 1 && sm.list == reinterpret_cast<ID3D12GraphicsCommandList*>(real_list7) &&
+                   sm.mask == 0x0000000100000001ull);
+            // State-only call: a wait right after slot 142 alone does not cut the list.
+            volatile std::uint64_t wait_cell2 = 1;
+            raw(list7_proxy, 74, word(&wait_cell2), 7, 1, 1);
+            EXPECT(xs::list_proxy_part_count(list7_proxy) == 1);
+            // After real work (DispatchMesh slot 129) + wait, the cut replays sample_mask onto the new part!
+            raw(list7_proxy, 129, 4, 1, 1, 0);
+            raw(list7_proxy, 74, word(&wait_cell2), 7, 1, 1);
+            EXPECT(xs::list_proxy_part_count(list7_proxy) == 2);
+            EXPECT(sm.calls == 2 && sm.mask == 0x0000000100000001ull &&
+                   sm.list != reinterpret_cast<ID3D12GraphicsCommandList*>(real_list7));
+            EXPECT(hr_of(raw(list7_proxy, 9)) == S_OK);
+
+            // LEONIDA_SAMPLE_MASK=0 disables slot 142 completely.
+            SetEnvironmentVariableW(L"LEONIDA_SAMPLE_MASK", L"0");
+            xs::refresh_sample_mask_env();
+            const unsigned before_off = sm.calls;
+            raw(list7_proxy, 142, 0x0001000000010000ull, 0, 0, 0);
+            EXPECT(sm.calls == before_off);
+            // Any value other than "0" (including unset) leaves slot 142 enabled.
+            SetEnvironmentVariableW(L"LEONIDA_SAMPLE_MASK", L"1");
+            xs::refresh_sample_mask_env();
+            raw(list7_proxy, 142, 0x0001000000010000ull, 0, 0, 0);
+            EXPECT(sm.calls == before_off + 1 && sm.mask == 0x0001000000010000ull);
+            SetEnvironmentVariableW(L"LEONIDA_SAMPLE_MASK", nullptr);
+            xs::refresh_sample_mask_env();
+
+            // Older console layout does NOT forward slot 142 to OMSetSampleMaskX.
+            const unsigned before_old = sm.calls;
+            raw(old_list, 142, 0x0000000100000001ull, 0, 0, 0);
+            EXPECT(sm.calls == before_old);
+
+            xs::set_sample_mask_hook(nullptr);
+        }
         EXPECT(release(old_list) == 0 && release(old_alloc) == 0 && release(old_fence) == 0 &&
                release(old_queue) == 0 && release(old_dev) == 0);
     }

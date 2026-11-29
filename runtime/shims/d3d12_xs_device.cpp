@@ -42,6 +42,7 @@
 #include "xmem.h"  // PageBatch, PageRange (queue slot 31)
 #include "../src/frame_pacer.h"
 #include "../src/local_diagnostics.h"
+#include "../src/sample_mask_fragment.h"
 #include "d3d12_xs_pso_stream.h"
 #include "../src/shader_library.h"  // leonida::fspx_payload_from_parts for slot 67
 #include "../src/title_page_watch.h"  // leonida::kernel_writes for slot 14
@@ -3204,6 +3205,7 @@ constexpr unsigned kConsoleClearRenderTargetView = 52;
 constexpr unsigned kConsoleClearUavUint = 53;
 constexpr unsigned kConsoleClearUavFloat = 54;
 constexpr unsigned kConsoleReset = 139;
+constexpr unsigned kConsoleOMSetSampleMask = 142;
 constexpr unsigned kConsoleBarrier = 146;
 constexpr unsigned kConsoleAllocateUpload = 148;
 
@@ -3535,7 +3537,8 @@ bool cut_list(ListProxy* self, const list_values::Wait& wait) {
     self->real = next;
     self->real_closed = false;
     self->part_has_work = false;
-    self->state.replay(next);
+    void dispatch_sample_mask(ID3D12GraphicsCommandList*, std::uint64_t);
+    self->state.replay(next, &dispatch_sample_mask);
     const std::uint64_t cuts = list_values::counters().cuts.fetch_add(1, std::memory_order_relaxed) + 1;
     if (cuts == 1 || (cuts & (cuts - 1)) == 0)  // the first cut, then at powers of two
         std::fprintf(stderr, "[rt] d3d12_xs: a list is cut at a wait for a memory value (%llu cuts so far)\n",
@@ -3737,6 +3740,51 @@ void log_refused_barrier(const char* reason, UINT32 count, const void* groups) {
                  reason, count, groups);
 }
 
+using SampleMaskHook = bool (*)(ID3D12GraphicsCommandList*, std::uint64_t);
+std::atomic<SampleMaskHook> g_sample_mask_hook{nullptr};
+std::atomic<int> g_sample_mask_env{-1};
+
+bool sample_mask_enabled() {
+    int cached = g_sample_mask_env.load(std::memory_order_acquire);
+    if (cached < 0) {
+        wchar_t v[4]{};
+        const DWORD n = GetEnvironmentVariableW(L"LEONIDA_SAMPLE_MASK", v, 4);
+        cached = (n == 1 && v[0] == L'0') ? 0 : 1;
+        g_sample_mask_env.store(cached, std::memory_order_release);
+    }
+    return cached != 0;
+}
+
+void dispatch_sample_mask(ID3D12GraphicsCommandList* real, std::uint64_t mask) {
+    if (!sample_mask_enabled()) return;
+    if (SampleMaskHook hook = g_sample_mask_hook.load(std::memory_order_acquire)) {
+        hook(real, mask);
+        return;
+    }
+#ifdef LEONIDA_VULKAN_DEVICE
+    rt::d3d12::record_sample_mask(real, mask);
+#else
+    (void)real;
+    (void)mask;
+#endif
+}
+
+// OMSetSampleMaskX(mask): console list slot 142 (0x470) in the newer console layout.
+void record_console_sample_mask(ListProxy* self, std::uint64_t mask) {
+    if (!sample_mask_enabled()) return;
+    const std::uint8_t pixels = leonida::quad_pixels(mask);
+    if (pixels != leonida::kFullPixelMask) {
+        static std::atomic<bool> logged{false};
+        if (first_call(logged))
+            std::fprintf(stderr,
+                         "[rt] d3d12_xs: list slot 142 (OMSetSampleMaskX) active (first non-trivial mask "
+                         "0x%llx -> quad 0x%x; LEONIDA_SAMPLE_MASK=0 disables)\n",
+                         static_cast<unsigned long long>(mask), unsigned(pixels));
+    }
+    if (self->track_state) self->state.sample_mask(mask);
+    dispatch_sample_mask(self->real, mask);
+}
+
 using CopyMemoryHook = bool (*)(ID3D12GraphicsCommandList*, std::uint64_t, std::uint64_t, std::uint64_t);
 std::atomic<CopyMemoryHook> g_copy_memory_hook{nullptr};
 
@@ -3812,6 +3860,12 @@ std::uint64_t WINAPI list_slot(ListProxy* self, std::uint64_t a1, std::uint64_t 
             if constexpr (Slot == 62) {
                 if (layout != kConsoleLayoutOlder) {
                     record_console_copy_memory(self, a1, a2, a3);
+                    return 0;
+                }
+            }
+            if constexpr (Slot == kConsoleOMSetSampleMask) {
+                if (layout != kConsoleLayoutOlder) {
+                    record_console_sample_mask(self, a1);
                     return 0;
                 }
             }
@@ -7277,6 +7331,12 @@ void set_list_value_signal_submitted_hook(bool (*hook)(ID3D12Fence*, std::uint64
 void set_copy_memory_hook(bool (*hook)(ID3D12GraphicsCommandList*, std::uint64_t, std::uint64_t, std::uint64_t)) {
     g_copy_memory_hook.store(hook, std::memory_order_release);
 }
+
+void set_sample_mask_hook(bool (*hook)(ID3D12GraphicsCommandList*, std::uint64_t)) {
+    g_sample_mask_hook.store(hook, std::memory_order_release);
+}
+
+void refresh_sample_mask_env() { g_sample_mask_env.store(-1, std::memory_order_release); }
 
 void note_list_value_present() { list_values::Pump::get().note_present(); }
 

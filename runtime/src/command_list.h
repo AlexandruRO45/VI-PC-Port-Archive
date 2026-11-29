@@ -466,6 +466,7 @@ struct Draw {
     bool mesh = false;
     std::shared_ptr<const DrawViewports> viewports;  // non-null when >1 viewport or >1 scissor was bound
     std::array<float, 2> depth_bounds{0, 1};  // OMSetDepthBounds (min, max); used by depth-bounds pipelines only
+    std::uint8_t pixel_mask = 0x0Fu;          // OMSetSampleMaskX 2x2 quad mask (0xF: all pixels kept, unmasked)
 };
 
 // Only indirect draws allocate this extra payload. Copies of the IR share both its

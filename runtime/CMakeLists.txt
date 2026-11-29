@@ -970,6 +970,10 @@ if(BUILD_TESTING)
   add_executable(depth24_fragment_test test/depth24_fragment_test.cpp)
   add_test(NAME depth24_fragment COMMAND depth24_fragment_test)
 
+  # OMSetSampleMaskX quad_pixels() and fragment SPIR-V patcher (runtime/src/sample_mask_fragment.h): pure stdlib.
+  add_executable(sample_mask_fragment_test test/sample_mask_fragment_test.cpp)
+  add_test(NAME sample_mask_fragment COMMAND sample_mask_fragment_test)
+
   add_executable(xdxr_build_output_test test/xdxr_build_output_test.cpp)
   add_test(NAME xdxr_build_output COMMAND xdxr_build_output_test)
 
@@ -4604,6 +4608,14 @@ if(TARGET Vulkan::Headers)
       target_compile_options(d3d12_depth24_draw_test PRIVATE /W4 /permissive- /utf-8)
       add_test(NAME d3d12_depth24_draw COMMAND d3d12_depth24_draw_test)
       set_tests_properties(d3d12_depth24_draw PROPERTIES SKIP_RETURN_CODE 77)
+      # OMSetSampleMaskX (slot 142): end-to-end D3D12 -> Vulkan masked-twin draw, depth discard, and PSO lifecycle.
+      add_executable(d3d12_sample_mask_test test/d3d12_sample_mask_test.cpp shims/d3d12_xs_device.cpp
+                     shims/d3d12_xs_pso_stream.cpp)
+      target_link_libraries(d3d12_sample_mask_test PRIVATE gta6rt_d3d12_com)
+      target_compile_definitions(d3d12_sample_mask_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+      target_compile_options(d3d12_sample_mask_test PRIVATE /W4 /permissive- /utf-8)
+      add_test(NAME d3d12_sample_mask COMMAND d3d12_sample_mask_test)
+      set_tests_properties(d3d12_sample_mask PROPERTIES SKIP_RETURN_CODE 77)
       # Set 0 from the compute bind point: a compute PSO whose shader declares set-0 bindings samples through the
       # device's bindless set, which nothing but the layer binds.
       set(LEONIDA_TEST_CS_SET0_SAMPLE ${CMAKE_CURRENT_BINARY_DIR}/generated/cs_set0_sample.spv)
@@ -5001,6 +5013,14 @@ if(TARGET Vulkan::Headers)
       target_compile_definitions(replay_copy_memory_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     endif()
     add_test(NAME replay_copy_memory COMMAND replay_copy_memory_test)
+    # OMSetSampleMaskX (slot 142) Vulkan GPU rendering test: color + depth discard under 2x2 quad masks.
+    add_executable(vk_sample_mask_test test/vk_sample_mask_test.cpp)
+    target_link_libraries(vk_sample_mask_test PRIVATE Vulkan::Headers Threads::Threads ${CMAKE_DL_LIBS})
+    if(WIN32)
+      target_compile_definitions(vk_sample_mask_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    endif()
+    add_test(NAME vk_sample_mask COMMAND vk_sample_mask_test)
+    set_tests_properties(vk_sample_mask PROPERTIES SKIP_RETURN_CODE 77)
     # KHR CopyRaytracingAccelerationStructure (CLONE, COMPACT) and COMPACTED_SIZE postbuild (no GPU).
     add_executable(replay_khr_as_copy_postbuild_test test/replay_khr_as_copy_postbuild_test.cpp)
     target_link_libraries(replay_khr_as_copy_postbuild_test PRIVATE Vulkan::Headers)

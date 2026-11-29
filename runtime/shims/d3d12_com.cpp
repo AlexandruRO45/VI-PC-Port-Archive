@@ -9,6 +9,7 @@
 #include "d3d12_trace.h"
 #include "d3d12_xs_device.h"
 #include "../src/gfx10_descriptors.h"
+#include "../src/sample_mask_fragment.h"
 #include "../src/title_va_alias.h"
 #include "../src/title_page_watch.h"  // title_gpu_views::to_host_view
 #include "../src/fsdraw_probe.h"  // LOCAL DIAGNOSTIC
@@ -1314,6 +1315,14 @@ public:
         note_write_va(dst, size);
         return list_->copy_memory(resolved_dst, resolved_src, size);
     }
+    bool xbox_sample_mask(std::uint64_t mask) {
+        if (list_->closed()) return false;
+        const std::uint8_t pixels = leonida::quad_pixels(mask);
+        if (defer([=](GraphicsCommandList& l) { l.set_sample_mask_pixels(pixels); })) return true;
+        set_sample_mask_pixels(pixels);
+        return true;
+    }
+    std::uint8_t current_sample_mask() const { return pixel_mask_; }
     static GraphicsCommandList* from(IUnknown* object) { return Child::from<GraphicsCommandList>(object); }
 
 private:
@@ -1822,6 +1831,7 @@ private:
     leonida::TargetView depth_{};
     std::array<float, 4> blend_factor_{1, 1, 1, 1};
     std::array<float, 2> depth_bounds_{0, 1};
+    std::uint8_t pixel_mask_ = leonida::kFullPixelMask;
 
     // The root signatures and pipeline states this recording uses. D3D12 lets an application release them right
     // after Set*RootSignature / SetPipelineState; the list keeps them until Reset or its own release, so the root
@@ -1867,6 +1877,18 @@ private:
         held_.clear();
     }
 
+    void set_sample_mask_pixels(std::uint8_t pixels) {
+        pixel_mask_ = pixels & 0x0Fu;
+        if (pixel_mask_ != leonida::kFullPixelMask) {
+            static std::atomic<bool> logged{false};
+            if (!logged.exchange(true, std::memory_order_relaxed))
+                std::fprintf(stderr,
+                             "[rt] d3d12: OMSetSampleMaskX active (first non-trivial quad mask 0x%x; "
+                             "LEONIDA_SAMPLE_MASK=0 disables)\n",
+                             unsigned(pixel_mask_));
+        }
+    }
+
     void set_pipeline(ID3D12PipelineState* state) {
         hold(state);
         compute_pipeline_ = compute_pipeline_id(state);
@@ -1879,6 +1901,9 @@ private:
         // D3D-482).
         unregistered_pipeline_ = state && !compute_pipeline_ && !graphics_pipeline_;
         stub_kind_ = unregistered_pipeline_ ? stub_pipeline_kind(state, attached_device()) : StubPipelineKind::none;
+        // Xbox OMSetSampleMaskX lasts until the next graphics SetPipelineState, which restores that pipeline's own
+        // full-quad mask (0xF); a compute SetPipelineState leaves the graphics sample mask unchanged.
+        if (graphics_pipeline_ || stub_kind_ == StubPipelineKind::mesh) pixel_mask_ = leonida::kFullPixelMask;
         if (unregistered_pipeline_ && stub_kind_ == StubPipelineKind::none)
             stub("ID3D12GraphicsCommandList::SetPipelineState(pipeline from another device)");
     }
@@ -2042,6 +2067,7 @@ private:
         depth_ = {};
         blend_factor_ = {1, 1, 1, 1};
         depth_bounds_ = {0, 1};
+        pixel_mask_ = leonida::kFullPixelMask;
         set_pipeline(state);
     }
 
@@ -2291,7 +2317,8 @@ private:
         std::uint32_t bound = 0;
         for (UINT slot = 0; slot < render_target_count_ && slot < render_targets_.size(); ++slot)
             if (render_targets_[slot].resource) bound |= 1u << slot;
-        request_pipeline_build(graphics_pipeline_, bound, depth_.resource != 0);
+        request_pipeline_build(graphics_pipeline_, bound, depth_.resource != 0,
+                               pixel_mask_ != leonida::kFullPixelMask);
     }
 
     // One recorder for both entry points: the direct ExecuteIndirect call and a bundle call deferred into its
@@ -2321,6 +2348,7 @@ private:
             draw.mesh = true;
             draw.viewports = draw_viewports();
             draw.depth_bounds = depth_bounds_;
+            draw.pixel_mask = pixel_mask_;
             request_draw_pipeline();
             const bool recorded = list_->draw_indirect(std::move(draw), args);
             if (recorded) {
@@ -2479,6 +2507,7 @@ private:
                            first, base_vertex, first_instance};
         draw.viewports = draw_viewports();
         draw.depth_bounds = depth_bounds_;
+        draw.pixel_mask = pixel_mask_;
         request_draw_pipeline();
         const bool recorded = indirect ? list_->draw_indirect(std::move(draw), *indirect) : list_->draw(std::move(draw));
         if (recorded) {
@@ -2500,6 +2529,7 @@ private:
         draw.mesh = true;
         draw.viewports = draw_viewports();
         draw.depth_bounds = depth_bounds_;
+        draw.pixel_mask = pixel_mask_;
         request_draw_pipeline();
         if (list_->draw(std::move(draw))) has_draw_or_dispatch_ = true;
         else check(false);
@@ -3240,6 +3270,16 @@ bool record_gpu_label(ID3D12GraphicsCommandList* list,const leonida::label::Writ
 bool record_copy_memory(ID3D12GraphicsCommandList* list, std::uint64_t dst, std::uint64_t src, std::uint64_t size) {
     auto* own = GraphicsCommandList::from(list);
     return own && own->xbox_copy_memory(dst, src, size);
+}
+
+bool record_sample_mask(ID3D12GraphicsCommandList* list, std::uint64_t mask) {
+    auto* own = GraphicsCommandList::from(list);
+    return own && own->xbox_sample_mask(mask);
+}
+
+std::uint8_t current_sample_mask(ID3D12GraphicsCommandList* list) {
+    auto* own = GraphicsCommandList::from(list);
+    return own ? own->current_sample_mask() : leonida::kFullPixelMask;
 }
 
 HRESULT create_command_queue(leonida::VulkanContext& context, VkQueue queue, std::uint32_t queue_family,

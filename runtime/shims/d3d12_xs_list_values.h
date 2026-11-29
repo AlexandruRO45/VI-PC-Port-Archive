@@ -1527,6 +1527,8 @@ public:
         set_ = 0;
         depth_bounds_[0] = 0.0f;
         depth_bounds_[1] = 1.0f;
+        sample_mask_ = ~std::uint64_t{0};
+        sample_mask_after_pipeline_ = false;
         viewport_count_ = scissor_count_ = heap_count_ = 0;
         vb_mask_ = so_mask_ = 0;
         for (Side& side : sides_) side.clear();
@@ -1535,6 +1537,7 @@ public:
     void pipeline(std::uint64_t pso) {
         pso_ = pso;
         set_ |= kPipeline;
+        sample_mask_after_pipeline_ = false;
     }
     void topology(std::uint64_t topology) {
         topology_ = topology;
@@ -1553,6 +1556,11 @@ public:
         depth_bounds_[0] = min;
         depth_bounds_[1] = max;
         set_ |= kDepthBounds;
+    }
+    void sample_mask(std::uint64_t mask) {
+        sample_mask_ = mask;
+        set_ |= kSampleMask;
+        sample_mask_after_pipeline_ = true;
     }
     void viewports(UINT count, const D3D12_VIEWPORT* viewports) {
         viewport_count_ = viewports ? (std::min)(count, UINT(kMaxViewports)) : 0;
@@ -1632,7 +1640,9 @@ public:
     // descriptor heaps and cannot set targets, viewports, stream output or predication). A bundle that sets no root
     // signature works on this list's, whose arguments it changes.
     void inherit(const ListState& bundle) {
+        if ((bundle.set_ & kSampleMask) && !bundle.sample_mask_after_pipeline_) sample_mask(bundle.sample_mask_);
         if (bundle.set_ & kPipeline) pipeline(bundle.pso_);
+        if ((bundle.set_ & kSampleMask) && bundle.sample_mask_after_pipeline_) sample_mask(bundle.sample_mask_);
         if (bundle.set_ & kTopology) topology(bundle.topology_);
         if (bundle.set_ & kStencil) stencil_ref(bundle.stencil_);
         if (bundle.set_ & kBlend) blend_factor(bundle.blend_null_ ? nullptr : bundle.blend_);
@@ -1657,7 +1667,8 @@ public:
 
     // Sets everything recorded on `list`, a list fresh from Reset: heaps and root signatures before the arguments
     // that depend on them.
-    void replay(ID3D12GraphicsCommandList* list) const {
+    void replay(ID3D12GraphicsCommandList* list,
+                void (*replay_sample_mask)(ID3D12GraphicsCommandList*, std::uint64_t) = nullptr) const {
         if (heap_count_) list->SetDescriptorHeaps(heap_count_, heaps_);
         for (int graphics = 0; graphics < 2; ++graphics) {
             const Side& side = sides_[graphics];
@@ -1712,7 +1723,11 @@ public:
                 }
             }
         }
+        if ((set_ & kSampleMask) && !sample_mask_after_pipeline_ && replay_sample_mask)
+            replay_sample_mask(list, sample_mask_);
         if (set_ & kPipeline) list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(pso_));
+        if ((set_ & kSampleMask) && sample_mask_after_pipeline_ && replay_sample_mask)
+            replay_sample_mask(list, sample_mask_);
         if (set_ & kTopology) list->IASetPrimitiveTopology(static_cast<D3D12_PRIMITIVE_TOPOLOGY>(topology_));
         if (viewport_count_) list->RSSetViewports(viewport_count_, viewports_);
         if (scissor_count_) list->RSSetScissorRects(scissor_count_, scissors_);
@@ -1747,7 +1762,7 @@ private:
     static constexpr UINT kMaxSoTargets = 4;
     enum : std::uint32_t {
         kPipeline = 1, kTopology = 2, kStencil = 4, kBlend = 8, kIndexBuffer = 16, kTargets = 32, kPredication = 64,
-        kDepthBounds = 128,
+        kDepthBounds = 128, kSampleMask = 256,
     };
     struct Side {
         bool signature_set = false;
@@ -1773,6 +1788,8 @@ private:
     std::uint64_t pso_ = 0, topology_ = 0, stencil_ = 0;
     FLOAT blend_[4] = {};
     FLOAT depth_bounds_[2] = {0.0f, 1.0f};
+    std::uint64_t sample_mask_ = ~std::uint64_t{0};
+    bool sample_mask_after_pipeline_ = false;
     bool blend_null_ = false, ib_null_ = false, rt_has_dsv_ = false;
     BOOL rt_single_ = FALSE;
     UINT viewport_count_ = 0, scissor_count_ = 0, heap_count_ = 0, rt_count_ = 0;
