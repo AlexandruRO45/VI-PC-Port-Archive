@@ -1614,6 +1614,20 @@
       "test_tier": 2,
       "testing_hint": "Verify CreateDepthStencilView with NULL desc and with DXGI_FORMAT_UNKNOWN on MSAA, 1D, and array typeless depth buffers succeeds without device removal, and that D16_UNORM over R24G8_TYPELESS maps to D24."
     },
+    "3281:28f947b1fd5c41868727f45ae514d2c6e5fb320b": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The test hunk in placements.rs is truncated mid-line in the Entry literal (\"D3D12_RESOURCE_STATE_\"), so the diff may not compile as shown.",
+        "Cap logic is duplicated in register and register_gpu_owned; the gpu-owned path needs its own default-off check.",
+        "Default-off equivalence to main is asserted but not evidenced by any test covering the switch-off path."
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_PAIR_PAGES=1, confirm a 1280x720 R9G9B9E5 view placed over a live R32_UINT target keeps its contents after the next texture is placed at +0x384000. With the switch off, confirm behavior matches main."
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",

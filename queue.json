@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T04:13:37Z",
+  "generated_at": "2026-11-29T04:16:57Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 395,
-    "needing_tests": 148,
+    "gate_passing_candidates": 396,
+    "needing_tests": 149,
     "ready_to_merge": 41,
-    "llm_cached": 148,
-    "llm_calls_this_run": 0
+    "llm_cached": 149,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2301,6 +2301,38 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3281,
+      "title": "D3D12.X: XCL_PAIR_PAGES=1 caps a texture in a live one's memory to its pages",
+      "url": "https://github.com/xcl-dev/xcl/pull/3281",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "28f947b1fd5c41868727f45ae514d2c6e5fb320b",
+      "updated_at": "2026-11-29T04:06:58Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_PAIR_PAGES=1, confirm a 1280x720 R9G9B9E5 view placed over a live R32_UINT target keeps its contents after the next texture is placed at +0x384000. With the switch off, confirm behavior matches main.",
+      "red_flags": [
+        "The test hunk in placements.rs is truncated mid-line in the Entry literal (\"D3D12_RESOURCE_STATE_\"), so the diff may not compile as shown.",
+        "Cap logic is duplicated in register and register_gpu_owned; the gpu-owned path needs its own default-off check.",
+        "Default-off equivalence to main is asserted but not evidenced by any test covering the switch-off path."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
