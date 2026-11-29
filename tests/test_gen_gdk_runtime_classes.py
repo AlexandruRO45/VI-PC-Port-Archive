@@ -2,7 +2,10 @@
 import json
 import os
 from pathlib import Path
-import resource
+try:
+    import resource  # POSIX only: the failed-write tests cap the child's file size with it
+except ImportError:
+    resource = None
 import signal
 import subprocess
 import sys
@@ -32,7 +35,11 @@ def fail_after_bytes(limit: int):
     return set_file_limit
 
 
+NEEDS_RLIMIT = unittest.skipIf(resource is None, "needs POSIX resource limits (RLIMIT_FSIZE)")
+
+
 class GenGdkRuntimeClassesTests(unittest.TestCase):
+    @NEEDS_RLIMIT
     def test_failed_write_preserves_existing_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -52,6 +59,7 @@ class GenGdkRuntimeClassesTests(unittest.TestCase):
             self.assertNotEqual(failed.returncode, 0, failed.stdout.decode(errors="replace"))
             self.assertEqual(output.read_bytes(), original)
 
+    @NEEDS_RLIMIT
     def test_failed_write_leaves_no_temporary_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

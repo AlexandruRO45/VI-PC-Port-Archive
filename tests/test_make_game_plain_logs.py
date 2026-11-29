@@ -151,7 +151,9 @@ class PlainStageLogsTest(unittest.TestCase):
                     make_game.run(child("import os; print(os.getcwd()); print(os.environ['LEONIDA_PLAIN_LOG_TEST'])"),
                                   cwd=self.dir.name, env=env, text=True)
         lines = self.read("pipelines")
-        self.assertEqual(os.path.normcase(lines[1]), os.path.normcase(os.path.realpath(self.dir.name)))
+        # samefile, not a string compare: on Windows the temp folder can be an 8.3 short name (RUNNER~1)
+        # while the child's getcwd() returns the long one.
+        self.assertTrue(os.path.samefile(lines[1], self.dir.name), (lines[1], self.dir.name))
         self.assertEqual(lines[2], "from the caller")
 
     def test_inactive_after_the_build_and_appends_like_the_board(self):
