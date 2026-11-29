@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T10:26:56Z",
+  "generated_at": "2026-11-29T10:47:00Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 403,
-    "needing_tests": 149,
+    "gate_passing_candidates": 404,
+    "needing_tests": 150,
     "ready_to_merge": 58,
-    "llm_cached": 149,
+    "llm_cached": 150,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -1807,6 +1807,37 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3366,
+      "title": "d3d12x: clear tracked viewports, scissors, and title index buffer on unbind",
+      "url": "https://github.com/xcl-dev/xcl/pull/3366",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "d56525a003417dd09d9462dbe6f36b63e7b85712",
+      "updated_at": "2026-11-29T10:34:05Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new unit test, then confirm that unbinding viewports, scissors, or the index buffer on a command list leaves no stale state to replay after KickoffX or a mid-list split. Include a short smoke run.",
+      "red_flags": [
+        "Diff is truncated, so the full test body and its final index-buffer assertions cannot be verified from the excerpt",
+        "apply_scissors now always stores bindings, and the deferred scissor path gained a new clear branch; both change replay behavior beyond the s",
+        "Test relies on a hand-built fake vtable with raw pointer offsets (add(1)) and VirtualAlloc'd VA, which is fragile"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

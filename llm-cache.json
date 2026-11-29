@@ -1688,6 +1688,20 @@
       "test_tier": 1,
       "testing_hint": "Run the recompiler unit tests and the new hlsl_msaa_image_ops_translate_and_run_on_gpu test; confirm unsupported MSAA ops are rejected and out-of-range sample loads return 0 for DIM 6/7 with D16 packing."
     },
+    "3366:d56525a003417dd09d9462dbe6f36b63e7b85712": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated, so the full test body and its final index-buffer assertions cannot be verified from the excerpt",
+        "apply_scissors now always stores bindings, and the deferred scissor path gained a new clear branch; both change replay behavior beyond the s",
+        "Test relies on a hand-built fake vtable with raw pointer offsets (add(1)) and VirtualAlloc'd VA, which is fragile"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the new unit test, then confirm that unbinding viewports, scissors, or the index buffer on a command list leaves no stale state to replay after KickoffX or a mid-list split. Include a short smoke run."
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",
