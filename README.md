@@ -104,6 +104,7 @@ Useful switches of `scripts\play-d3d12.ps1` (the launcher's Settings page has th
 |---|---|
 | `-Resolution 1080` | render 1920x1080 instead of 2560x1440: faster, softer |
 | `-NoFrameGen` | no frame generation: only the frames the game renders |
+| `-MotionBlur` | the game's own motion blur (off by default: at this frame rate it smears in blocks on camera turns) |
 | `-FrameGen 2`…`6` with `-Dlss quality\|balanced\|performance\|ultra` | DLSS makes the output and frame generation shows 2 to 6 times the frames |
 | `-SeriesS` | the lighter Series S profile (720p rendered, DLSS to 1080p) |
 | `-RayTracing` | the game's real ray tracing: slower, shaders build for minutes the first time, not with frame generation |
@@ -124,10 +125,12 @@ It has not been measured by the maintainer.
 ## Known problems
 
 - **The frame rate**: 12 to 14 rendered frames a second at the default settings on an RTX 4060 Ti (above).
-- **The picture**, reported and being worked on: flashes, ghosting and blocky smears when the camera turns, and
-  plants that flicker in and out. Fixed on 2026-11-28: eyes that glowed white and wooden floors with an oily white
-  sheen (reflections are held to half the room's light, `LEONIDA_REFLECT_MOST`), and white specks all over rooms
-  (the light of particles and dust is held to the light around, `LEONIDA_AMBIENT_ALPHA`).
+- **The picture**, reported and being worked on: one-frame flashes, and plants that flicker in and out. Fixed on
+  2026-11-28: eyes that glowed white and wooden floors with an oily white sheen (reflections are held to half the
+  room's light, `LEONIDA_REFLECT_MOST`); white specks all over rooms (the light of particles and dust is held to the
+  light around, `LEONIDA_AMBIENT_ALPHA`); and the ghosting and blocky smears on camera turns, which were the game's
+  own motion blur: it blurs by one frame's movement, so at this frame rate its smears were twice as long as at 30
+  and broke into blocks. It is off by default; `-MotionBlur` brings it back.
 - **Ray-traced light is stood in for** (with ray tracing off, every ray of the game misses): its stand-in estimates
   the light that bounces from what is on screen. Rooms lit mostly by bounced light (Jason's house, most interiors)
   were nearly black from 2026-11-27 because that stand-in had stopped running; it runs again since 2026-11-28

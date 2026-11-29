@@ -22,6 +22,7 @@
 #                RTX 40 and 50 cards with NVIDIA's files there, d3d12\scripts\play-nvidia.ps1 turns 2x on by itself
 #                on the title's own upscaler, held to 28 shown frames a second.
 # -NoFrameGen    no DLSS frame generation at all, the frames the game renders only
+# -MotionBlur    the game's own motion blur (left out by default: at this frame rate it smears in blocks on turns)
 # -Aspect        the window's shape: 21:9, 32:9, 16:9, W:H or auto (the screen's). The game still draws 16:9, shown
 #                centred with black bars (-PresentScale fit, the default with -Aspect) or stretched (stretch).
 # -Resolution    the older path: the game renders at this height and the title's own upscaler does the rest
@@ -45,6 +46,7 @@ param(
     [ValidateSet('', 'quality', 'balanced', 'performance', 'ultra')][string]$Dlss = '',
     [ValidateSet(0, 2, 3, 4, 5, 6)][int]$FrameGen = 0,
     [switch]$NoFrameGen,
+    [switch]$MotionBlur,
     [string]$Aspect = '',
     [ValidateSet('', 'fit', 'stretch')][string]$PresentScale = '',
     [string]$Adapter = '',
@@ -89,7 +91,7 @@ if ($Dlss) { $launch.Dlss = $Dlss }
 if ($FrameGen) { $launch.FrameGen = $FrameGen }
 if ($Aspect) { $launch.Aspect = $Aspect }
 if ($PresentScale) { $launch.PresentScale = $PresentScale }
-foreach ($switch in 'Quality', 'NoDlss', 'NoFrameGen', 'RayTracing', 'Capture', 'NoPrecompile', 'Log', 'DryRun') {
+foreach ($switch in 'Quality', 'NoDlss', 'NoFrameGen', 'MotionBlur', 'RayTracing', 'Capture', 'NoPrecompile', 'Log', 'DryRun') {
     if ($PSBoundParameters[$switch]) { $launch[$switch] = $true }
 }
 if ($Resolution) { $launch.Resolution = $Resolution }
