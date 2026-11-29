@@ -561,6 +561,34 @@
       "test_tier": 2,
       "testing_hint": "Verify mirrored buffers render identically with and without the change, including a title that frees or protects pages under a mirror. With XCL_ACTIVITY set, check that the write and copy counters move as expected."
     },
+    "2548:3407d22183bda181f3d90f9122bb0a518d040c07": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated; the device_x.rs change and the rest of the new tests are not fully visible for review",
+        "New test depends on WARP or a GPU plus DXC and skips otherwise, so it may not run in CI",
+        "Timing assertions (700 ms) and a 10 s build wait in the test may be flaky on loaded machines"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Confirm Reset and CreateCommandList return promptly while a compute pipeline is still building, and that the following dispatch defers to submit. Run the new no-wait test and the KickoffX re-bind regression test."
+    },
+    "2550:f169911a9e5d53faebca1b5b56958bfc5c49a5b0": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The diff is truncated mid-file in pso_async.rs, so that change cannot be reviewed.",
+        "graphics_bound changes is_pending to is_stand_in, which alters which pending pipelines count as dropped draws.",
+        "The test hardcodes raw vtable slot indices and uses forget/forget_pso_for_test cleanup helpers, which are brittle."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that an occlusion query around a skipped ExecuteIndirect (pending pipeline, two-pass, root-changing) reads as visible, while a Dispatch-signature ExecuteIndirect does not. Run the new unit test and a rendering smo"
+    },
     "2565:97376ee13636653cf6d1853dd330fe0290285cab": {
       "gpu_targets": [
         "nvidia",
