@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T10:22:08Z",
+  "generated_at": "2026-11-29T10:25:32Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 401,
-    "needing_tests": 147,
+    "gate_passing_candidates": 402,
+    "needing_tests": 148,
     "ready_to_merge": 58,
-    "llm_cached": 147,
+    "llm_cached": 148,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -1807,6 +1807,37 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3357,
+      "title": "Recompiler: add HLSL parity for MSAA image load, msaa_load, and get_resinfo",
+      "url": "https://github.com/xcl-dev/xcl/pull/3357",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "bf03c4b3c8e83ca40deba1f21a992127d9d4e31b",
+      "updated_at": "2026-11-29T10:15:42Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the recompiler unit tests and the new hlsl_msaa_image_ops_translate_and_run_on_gpu test; confirm unsupported MSAA ops are rejected and out-of-range sample loads return 0 for DIM 6/7 with D16 packing.",
+      "red_flags": [
+        "Diff is truncated; the full emit.rs load/msaa_load path and its write_result handling cannot be fully reviewed",
+        "GPU execution test is skipped when gpu_ready() is false, so GPU-side coverage depends on hardware availability"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
