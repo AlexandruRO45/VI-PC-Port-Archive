@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T04:51:52Z",
+  "generated_at": "2026-11-29T04:58:08Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 399,
+    "gate_passing_candidates": 400,
     "needing_tests": 152,
-    "ready_to_merge": 41,
+    "ready_to_merge": 42,
     "llm_cached": 152,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1755,38 +1755,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1631,
-      "title": "D3D12.X: fix null device allocation info null-deref, overflow, and RowPitch truncation",
-      "url": "https://github.com/xcl-dev/xcl/pull/1631",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "ef0cb29e0ac9513a1ee641013bc5bf1d23bab0aa",
-      "updated_at": "2026-11-29T04:41:55Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the new null_alloc_info_and_footprints_guard_null_and_overflow test and confirm null descs with n>=2 do not fault and a 1 GiB buffer reports RowPitch 1<<30 rather than 0. Check the D3D12.X smoke run for regressions.",
-      "red_flags": [
-        "RowPitch is clamped to u32::MAX & !255 but row_sizes still reports unclamped row_bytes, so the two outputs disagree for large widths",
-        "Saturating fetch_add on the fake GPU VA bump allocator can wrap or hand out overlapping addresses once the counter nears u64::MAX"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1350,
       "title": "Recompiler: a VS's layer and viewport index reach the rasteriser",
       "url": "https://github.com/xcl-dev/xcl/pull/1350",
@@ -2335,6 +2303,38 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3284,
+      "title": "D3D12.X: prioritize ranked pipeline preloads",
+      "url": "https://github.com/xcl-dev/xcl/pull/3284",
+      "author": "bmjask",
+      "base": "main",
+      "head_sha": "4dc371bd5b29c83e53a31d535263972e64cb5c0b",
+      "updated_at": "2026-11-29T04:51:30Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "On a run with a populated earlier-use cache, confirm ranked preloads build before unknown build-ahead starts, and that build-ahead resumes once the ranked queue drains. Also confirm demanded pipelines are not delayed.",
+      "red_flags": [
+        "ahead_room() now scans the whole job map under the queue lock on each call; cost with thousands of queued jobs is unmeasured",
+        "If a ranked preload stays queued indefinitely, unknown build-ahead is starved with no timeout or fallback"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4722,6 +4722,16 @@
       "head_sha": "5b1518fc5de20c10c2e87ba584e0ca750d682866",
       "checked_by": [
         "KOLESNiii",
+        "throny"
+      ]
+    },
+    {
+      "number": 1631,
+      "title": "D3D12.X: fix null device allocation info null-deref, overflow, and RowPitch truncation",
+      "url": "https://github.com/xcl-dev/xcl/pull/1631",
+      "head_sha": "ef0cb29e0ac9513a1ee641013bc5bf1d23bab0aa",
+      "checked_by": [
+        "thehollowedone",
         "throny"
       ]
     },
