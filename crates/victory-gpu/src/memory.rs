@@ -109,6 +109,20 @@ const BACK: u64 = 256 << 10;
 /// structure that is not right goes anywhere, and 2,048 a frame took all the
 /// pages there are in the first seconds (run light-4).
 const FAULTS: usize = 128;
+/// A stretch of title memory with one view ([`Memory::map_in_place`]), and
+/// the most of them.
+const SLICE: u64 = 128 << 20;
+const SLICES: usize = 1024;
+/// The first stretch's copy number: stretches count down from just below the
+/// numbers of the card's pages, which count down from the last.
+const SLICE_TOP: usize = COPIES as usize - 1 - card::LIMIT;
+
+/// Shaders that go through title memory by address reach title memory
+/// itself, with no copy (`VICTORY_BVH_IN_PLACE=1`; needs unified memory).
+fn in_place() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BVH_IN_PLACE").is_some_and(|v| v == "1"))
+}
 const FAULTS_ALL: usize = 2048;
 
 /// Pages taken from the faults in all (`VICTORY_BVH_FAULTS_ALL=<n>`; unset:
@@ -166,6 +180,13 @@ struct Memory {
     /// Copy `n` is `copies[n - 1]`.
     copies: Vec<Arc<Shadow>>,
     card_pages: Vec<(u64,ID3D12Resource)>,
+    /// Stretches of title memory the shaders read and write where the title
+    /// has it ([`in_place`]): the address, our buffer over it, the view's
+    /// offset and length in the buffer. Stretch `i` is copy [`SLICE_TOP`]` - i`.
+    slices: Vec<(u64, ID3D12Resource, u64, u64)>,
+    slice_numbers: HashMap<u64, usize>,
+    /// Pages whose directory entry names title memory itself.
+    placed_pages: usize,
     /// Places of title buffers' copies among `copies`.
     numbers: HashMap<usize, usize>,
     /// Arenas: place in `copies`, address.
@@ -190,7 +211,7 @@ struct Memory {
     faulted: usize,
     /// Per host view heap (by address): the first slot of its run, and how
     /// many copies have their view there.
-    heaps: HashMap<usize, (u32, u32, usize)>,
+    heaps: HashMap<usize, (u32, u32, usize, usize)>,
     /// The frame the faults were last read in.
     frame: u64,
     /// Pages asked for this frame that are not the title's memory.
@@ -261,6 +282,9 @@ impl Memory {
             faults: (faults, data.cast::<u32>(), gpu),
             copies: Vec::new(),
             card_pages: Vec::new(),
+            slices: Vec::new(),
+            slice_numbers: HashMap::new(),
+            placed_pages: 0,
             numbers: HashMap::new(),
             arenas: Vec::new(),
             pages: HashMap::new(),
@@ -325,7 +349,8 @@ impl Memory {
         if let Some(&n) = self.numbers.get(&key) {
             return Some(n);
         }
-        if self.copies.len() >= COPIES as usize - self.card_pages.len() {
+        let top = if in_place() { SLICE_TOP + 1 - SLICES } else { COPIES as usize - self.card_pages.len() };
+        if self.copies.len() >= top {
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| tracing::warn!(COPIES, "title memory by address: no number left for another copy; its pages read zeros"));
             return None;
@@ -352,6 +377,9 @@ impl Memory {
         }
         if !self.possible(page) {
             return false;
+        }
+        if in_place() && self.map_in_place(page) {
+            return true;
         }
         let start = page * PAGE;
         if crate::shadow::in_buffer(start, PAGE).is_some() {
@@ -422,6 +450,44 @@ impl Memory {
             return false;
         };
         self.hold(page, at, copy);
+        true
+    }
+
+    /// Points `page`'s entry at title memory itself, where the card sees it:
+    /// no copy, nothing to compare or send, and what the builder stores is in
+    /// title memory at once, as on the console. A page that is unmapped later
+    /// reads zeros (the driver's mirror of the title's addresses).
+    fn map_in_place(&mut self, page: u64) -> bool {
+        let at = page * PAGE;
+        if !crate::um::placeable(at, PAGE) {
+            return false;
+        }
+        // A title buffer that has a copy of its own keeps it: what shaders
+        // bind and what they reach by address must be one memory.
+        if crate::shadow::in_buffer(at, PAGE).is_some() && !crate::shadow::find(at, PAGE).is_some_and(|s| s.in_place()) {
+            return false;
+        }
+        let Some((buffer, offset)) = crate::um::mirror_at(at, PAGE) else {
+            return false;
+        };
+        let from = offset & !(SLICE - 1);
+        let key = at - offset + from;
+        let i = match self.slice_numbers.get(&key) {
+            Some(&i) => i,
+            None => {
+                if self.slices.len() >= SLICES {
+                    return false;
+                }
+                // SAFETY: a live buffer.
+                let width = unsafe { buffer.GetDesc() }.Width;
+                self.slices.push((key, buffer, from, SLICE.min(width - from)));
+                let i = self.slices.len() - 1;
+                self.slice_numbers.insert(key, i);
+                i
+            }
+        };
+        self.placed_pages += 1;
+        fill(self.entry(page), SLICE_TOP - i, offset - from);
         true
     }
 
@@ -516,7 +582,8 @@ impl Memory {
         let Some(n) = self.map(address / PAGE).then(|| self.copy_of(address / PAGE)).flatten() else {
             return;
         };
-        if self.pages.contains_key(&(address / PAGE)) || !self.open.insert(n) {
+        // (Past the copies: title memory itself, open as it is.)
+        if n >= self.copies.len() || self.pages.contains_key(&(address / PAGE)) || !self.open.insert(n) {
             return;
         }
         // (Its pages hold what the CPU writes beside the builder's scratch.)
@@ -812,6 +879,7 @@ impl Memory {
             let n = ((page + 1) * PAGE).min(start + len) - at;
             self.map(page);
             if let Some(k) = self.copy_of(page)
+                && k < self.copies.len()
                 && !self.pages.contains_key(&page)
             {
                 self.copies[k].refresh(list, at, n);
@@ -842,6 +910,14 @@ impl Memory {
         }
         let frames = self.frame.wrapping_sub(frame).max(1) as f64;
         let s = std::mem::take(&mut self.stats);
+        if in_place() {
+            tracing::info!(
+                "title memory by address in place (VICTORY_BVH_IN_PLACE=1): {} pages named in title memory itself, in {} stretches; {} pages held as copies",
+                self.placed_pages,
+                self.slices.len(),
+                self.pages.len()
+            );
+        }
         tracing::info!(
             "title memory by address: {} pages ({} MB) in {} arenas, {} copies in all; per frame {:.0} dispatches that read, {:.0} that build, \
              {:.1} pages that had no copy, {:.1} pages turned down, {:.1} results brought back; {:.0} pages looked at, {:.1} KB changed, \
@@ -1136,7 +1212,7 @@ pub(crate) fn ready(
         *sum += n;
     }
     let key = std::ptr::from_ref(heap) as usize;
-    let (base, made, card_made) = match m.heaps.get(&key) {
+    let (base, made, card_made, slices_made) = match m.heaps.get(&key) {
         Some(&run) => run,
         None => {
             // Held for the heap's life: not given back with a list's slots.
@@ -1145,7 +1221,7 @@ pub(crate) fn ready(
             for n in 0..=COPIES {
                 heap.null_raw_uav_at(base + n);
             }
-            (base, 0, 0)
+            (base, 0, 0, 0)
         }
     };
     for (n, shadow) in m.copies.iter().enumerate().skip(made as usize) {
@@ -1156,7 +1232,11 @@ pub(crate) fn ready(
         heap.raw_uav_at(base+COPIES-i as u32,buffer,0,PAGE);
     }
     if !m.card_pages.is_empty(){ list.arena_uses.store(true,std::sync::atomic::Ordering::Release); }
-    m.heaps.insert(key, (base, m.copies.len() as u32,m.card_pages.len()));
+    for i in slices_made..m.slices.len() {
+        let (_, buffer, from, len) = m.slices[i].clone();
+        heap.raw_uav_at(base + 1 + (SLICE_TOP - i) as u32, &buffer, from, len);
+    }
+    m.heaps.insert(key, (base, m.copies.len() as u32,m.card_pages.len(), m.slices.len()));
     // Every copy by every list that has come to by-address memory, whoever
     // numbered it: an arena another list made while this one was being
     // recorded was brought up to date by that list's submission alone, which
