@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T02:21:16Z",
+  "generated_at": "2026-11-29T02:23:51Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 390,
-    "needing_tests": 138,
+    "needing_tests": 139,
     "ready_to_merge": 41,
-    "llm_cached": 138,
-    "llm_calls_this_run": 0
+    "llm_cached": 139,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1835,6 +1835,38 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3261,
+      "title": "Recompiler: compact form splits out repeated memory ops and dead SGPR stores",
+      "url": "https://github.com/xcl-dev/xcl/pull/3261",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "16f2f5c106e11760eca77a0ada31ba7eee04804b",
+      "updated_at": "2026-11-29T02:19:49Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the recompiler unit and suite tests, including sdwa_sgpr_sources_are_uses and abbreviated_records_decode_to_the_plain_layout. Confirm compact-form DXIL on a 64+ block program still validates and matches the unmodifie",
+      "red_flags": [
+        "Adds DEFINE_ABBREV writer and reader to the bitstream, which goes beyond the stated compact-form scope and changes the container format",
+        "Liveness-based store elision and far-jump veneer stripping can drop live state; needs runtime coverage beyond unit tests",
+        "Stacked on unlanded #3250 and depends on #2604; NVIDIA compile-time gain is claimed but not measured here"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

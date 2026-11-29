@@ -1474,6 +1474,20 @@
       "test_tier": 3,
       "testing_hint": "Verify 4x MSAA pixel shaders receive the correct SV_SampleIndex in v0[11:8] and POS_FIXED_PT yields integer (x,y) packed in v0, and that no sampleIndex is emitted unless SV_SampleIndex (sv=10) is in the input signature."
     },
+    "3261:16f2f5c106e11760eca77a0ada31ba7eee04804b": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Adds DEFINE_ABBREV writer and reader to the bitstream, which goes beyond the stated compact-form scope and changes the container format",
+        "Liveness-based store elision and far-jump veneer stripping can drop live state; needs runtime coverage beyond unit tests",
+        "Stacked on unlanded #3250 and depends on #2604; NVIDIA compile-time gain is claimed but not measured here"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the recompiler unit and suite tests, including sdwa_sgpr_sources_are_uses and abbreviated_records_decode_to_the_plain_layout. Confirm compact-form DXIL on a 64+ block program still validates and matches the unmodifie"
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",
