@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T06:06:52Z",
+  "generated_at": "2026-11-29T06:12:48Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 403,
-    "needing_tests": 155,
+    "gate_passing_candidates": 404,
+    "needing_tests": 156,
     "ready_to_merge": 42,
-    "llm_cached": 155,
-    "llm_calls_this_run": 0
+    "llm_cached": 156,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1162,7 +1162,7 @@
       "author": "AngeloMaiale",
       "base": "main",
       "head_sha": "1bcfd76b626c9d84cac881e51149fe9800e45deb",
-      "updated_at": "2026-11-29T06:04:12Z",
+      "updated_at": "2026-11-29T06:09:11Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2336,6 +2336,37 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3291,
+      "title": "D3D12.X: sanitize reserved and placed resource descriptions and initial states",
+      "url": "https://github.com/xcl-dev/xcl/pull/3291",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "37fc811b087ae6067493e8865613017c24add47e",
+      "updated_at": "2026-11-29T06:00:36Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify CreateReservedResource and CreateReservedResource1 with console-format descriptors succeed via the fallback, and that placed/committed retries no longer fail E_INVALIDARG when UAV flags are stripped. Run the new r",
+      "red_flags": [
+        "clear pointer is read via read_unaligned in the fallback without a readable check, unlike the desc read",
+        "The new tests rely on a child-process re-exec via an env var and skip when no WARP device is available, so coverage may silently skip",
+        "Diff is truncated, so the full test suite contents and their assertions could not be reviewed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

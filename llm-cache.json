@@ -1712,6 +1712,20 @@
       "test_tier": 3,
       "testing_hint": "Compare rendering with XCL_DEPTH_UAV_TWIN unset versus =0 on a lighting-heavy scene, checking depth EQUAL results and stencil round-trips through the twin buffer. Confirm a debug build does not panic when subresource cou"
     },
+    "3291:37fc811b087ae6067493e8865613017c24add47e": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "clear pointer is read via read_unaligned in the fallback without a readable check, unlike the desc read",
+        "The new tests rely on a child-process re-exec via an env var and skip when no WARP device is available, so coverage may silently skip",
+        "Diff is truncated, so the full test suite contents and their assertions could not be reviewed"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify CreateReservedResource and CreateReservedResource1 with console-format descriptors succeed via the fallback, and that placed/committed retries no longer fail E_INVALIDARG when UAV flags are stripped. Run the new r"
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",
