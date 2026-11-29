@@ -2089,6 +2089,20 @@
       "test_tier": 0,
       "testing_hint": "Confirm CONTRIBUTING.md renders with the new bullet in the Licence and provenance list, and that the PR template shows the new unchecked checkbox above 'What is in it' with placeholders intact."
     },
+    "3442:178241b713fb58a168ae1d329fb11dea538d472a": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "whole_blob_path has a cfg(test) branch that resolves the blob path differently from production, so the on-disk check is not exercised on the",
+        "Skipping the chain-root whole after a refused or capped ABI-root whole assumes the same failure under every root; this is not verified in th",
+        "The test diff is truncated, so the e2e expectations and the non-split path's behavior cannot be fully confirmed"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Run startup preparation on a split compute program and confirm only the whole driver blob is written when it is kept, with no chain pieces. Then force the whole over XCL_PIPELINE_MAX_KB and confirm the pieces are built i"
+    },
     "3443:7afecf845184279013bac99796d4d5b0417d6e4e": {
       "gpu_targets": [
         "nvidia",

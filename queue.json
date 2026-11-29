@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T20:32:54Z",
+  "generated_at": "2026-11-29T20:35:41Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 389,
-    "needing_tests": 180,
+    "gate_passing_candidates": 390,
+    "needing_tests": 181,
     "ready_to_merge": 11,
-    "llm_cached": 180,
-    "llm_calls_this_run": 0
+    "llm_cached": 181,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1632,6 +1632,39 @@
         "Bounded ranges outside any view heap read count*32 bytes from an unvalidated address via read_committed; confirm it cannot touch unmapped me",
         "view_heap_remaining_slots takes the global HEAPS lock on each table bind, which may add contention on a hot path.",
         "Diff is truncated; RTS0 1.0/1.1 range parsing in console_list.rs could not be fully reviewed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3442,
+      "title": "Shaders: startup preparation builds a split program's whole, not its chain",
+      "url": "https://github.com/xcl-dev/xcl/pull/3442",
+      "author": "KOLESNiii",
+      "base": "main",
+      "head_sha": "178241b713fb58a168ae1d329fb11dea538d472a",
+      "updated_at": "2026-11-29T20:34:01Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:docs-ci",
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run startup preparation on a split compute program and confirm only the whole driver blob is written when it is kept, with no chain pieces. Then force the whole over XCL_PIPELINE_MAX_KB and confirm the pieces are built i",
+      "red_flags": [
+        "whole_blob_path has a cfg(test) branch that resolves the blob path differently from production, so the on-disk check is not exercised on the",
+        "Skipping the chain-root whole after a refused or capped ABI-root whole assumes the same failure under every root; this is not verified in th",
+        "The test diff is truncated, so the e2e expectations and the non-split path's behavior cannot be fully confirmed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
