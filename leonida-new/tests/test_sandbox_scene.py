@@ -217,6 +217,7 @@ class TestCliErrors(unittest.TestCase):
             self.assertEqual(f.read(4), b"LSB1")
 
 
+@unittest.skipIf(os.name == "nt", "POSIX only: runs the tool through a shell, uses RLIMIT_FSIZE and checks POSIX file modes")
 class TestAtomicSceneOutput(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

@@ -2,8 +2,8 @@
  "leonida-new": {
   "issues": 77,
   "prs": 542,
-  "comments": 13479,
-  "updated": 1795978961
+  "comments": 13573,
+  "updated": 1795982388
  },
  "leonida-old": {
   "issues": 371,
@@ -14,31 +14,31 @@
  "xcl": {
   "issues": 615,
   "prs": 658,
-  "comments": 19859,
+  "comments": 19886,
   "updated": 1795969459
  },
  "victory": {
   "issues": 728,
   "prs": 612,
-  "comments": 18910,
+  "comments": 18912,
   "updated": 1795649262
  },
  "xbox2windows": {
-  "issues": 483,
+  "issues": 485,
   "prs": 1137,
-  "comments": 8065,
-  "updated": 1795979536
+  "comments": 8071,
+  "updated": 1795983186
  },
  "tuxbox": {
-  "issues": 51,
+  "issues": 52,
   "prs": 68,
-  "comments": 600,
-  "updated": 1795976278
+  "comments": 628,
+  "updated": 1795983607
  },
  "hyphenn": {
   "issues": 334,
   "prs": 15,
-  "comments": 3481,
+  "comments": 3484,
   "updated": 1795872344
  },
  "anyxboxx": {
@@ -78,10 +78,10 @@
   "updated": 1795674794
  },
  "victory-nvidia": {
-  "issues": 1398,
+  "issues": 1496,
   "prs": 20,
-  "comments": 6171,
-  "updated": 1795981000
+  "comments": 6596,
+  "updated": 1795984510
  },
  "kelvaroq": {
   "issues": 38,

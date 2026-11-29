@@ -971,7 +971,8 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
                 // buffer_load_format_*: read as Buffer<uint4>; bytes is the widest load (4 per component).
                 srv_lines << "srv " << b.shader_register << " typed table " << b.root_parameter << ' ' << b.byte_offset
                           << " bytes " << b.required_bytes << '\n';
-            } else if (b.kind == ComputeViewKind::texture_srv && b.array_count == 1 &&
+            } else if ((b.kind == ComputeViewKind::texture_srv || b.kind == ComputeViewKind::d16_sample_srv) &&
+                       b.array_count == 1 &&
                        (b.image_dimension == 0 || b.image_dimension == 1 || b.image_dimension == 2 ||
                         b.image_dimension == 5)) {
                 const char *tex = b.image_dimension == 0   ? "tex1d"

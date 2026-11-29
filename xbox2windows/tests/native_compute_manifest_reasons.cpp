@@ -67,6 +67,18 @@ int main() {
              p.bindings[0].kind = K::texture_srv;
              p.bindings[0].array_count = 4;
          }},
+        {"SRV kind d16_sample_srv cube", [](auto &p) {
+             p.bindings[0].kind = K::d16_sample_srv;
+             p.bindings[0].image_dimension = 3;
+         }},
+        {"SRV kind d16_sample_srv 2d array", [](auto &p) {
+             p.bindings[0].kind = K::d16_sample_srv;
+             p.bindings[0].array_count = 4;
+         }},
+        {"comparison sampler", [](auto &p) {
+             p.bindings[0].kind = K::d16_sample_srv;
+             p.samplers.push_back({{0, 0, 0, 0}, true, true});
+         }},
         {"SRV kind typed_buffer_srv", [](auto &p) {  // wider than four 32-bit components
              p.bindings[0].kind = K::typed_buffer_srv;
              p.bindings[0].required_bytes = 20;
@@ -131,6 +143,8 @@ int main() {
     }
     // Texture bindings are published under the dimension names the runtime's reader takes. A cube sample names
     // `texcubearr`: the program declares a TextureCubeArray (`texcube` stays the draw route's TextureCube).
+    // A D16 sample SRV publishes the same line as a texture SRV: the runtime binds the view the same way, and the
+    // translator packs the sampled f32 channels into f16 halves.
     const struct {
         unsigned binding;
         K kind;
@@ -146,6 +160,10 @@ int main() {
         {1, K::texture_uav, 1, "uav 0 tex2d float table 1 32 channels 4\n"},
         {1, K::texture_uav, 2, "uav 0 tex3d float table 1 32 channels 4\n"},
         {1, K::texture_uav, 5, "uav 0 tex2da float table 1 32 channels 4\n"},
+        {0, K::d16_sample_srv, 0, "srv 0 tex1d table 1 64\n"},
+        {0, K::d16_sample_srv, 1, "srv 0 tex2d table 1 64\n"},
+        {0, K::d16_sample_srv, 2, "srv 0 tex3d table 1 64\n"},
+        {0, K::d16_sample_srv, 5, "srv 0 tex2da table 1 64\n"},
     };
     for (const auto &c : published) {
         auto program = base();

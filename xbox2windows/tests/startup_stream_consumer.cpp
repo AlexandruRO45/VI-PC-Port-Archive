@@ -426,12 +426,21 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
         std::memcpy(reinterpret_cast<void*>(cpu + 64), window, sizeof(window));
         std::memcpy(reinterpret_cast<void*>(cpu + 32), descriptors[1], sizeof(descriptors[1]));
     }
+    // X2W_TEST_RECORDS32=1 moves the output descriptor to byte 32 for programs whose descriptor loads are
+    // split into aligned dwordx4 loads (the D16 sample tests); every other mode keeps byte 16.
+    const char* records32 = std::getenv("X2W_TEST_RECORDS32");
     if (mode == "dispatch-records32" || typed_output_offset || input_offset || shared_uav ||
         mode == "dispatch-srv-token-typed" || mode == "dispatch-records32-input-null" ||
-        mode.rfind("dispatch-cube", 0) == 0) {  // output at byte 32, none at byte 16
+        mode.rfind("dispatch-cube", 0) == 0 ||
+        (records32 && std::strcmp(records32, "1") == 0)) {  // output at byte 32, none at byte 16
         std::memset(reinterpret_cast<void*>(cpu + sizeof(descriptors[0])), 0, sizeof(descriptors[1]));
         std::memcpy(reinterpret_cast<void*>(cpu + 32), descriptors[1], sizeof(descriptors[1]));
     }
+    // X2W_TEST_FULL_WAVE=1 dispatches 3x3x1 groups instead of 3x2x2, so a program whose group is a
+    // full 32-thread wave covers the same 288 words without a partial wave under WaveSize(32)
+    // (WARP 1.0.22 partial-wave ballot failure, #3160); every other caller keeps 3x2x2.
+    const char* full_wave_env = std::getenv("X2W_TEST_FULL_WAVE");
+    const bool full_wave = full_wave_env && std::strcmp(full_wave_env, "1") == 0;
     char input_mapping[16]{};
     const auto mapping_chars = GetEnvironmentVariableA("X2W_TEST_DISPATCH_INPUT_VIEW", input_mapping, sizeof(input_mapping));
     if (mode == "dispatch-records32" && mapping_chars && mapping_chars < sizeof(input_mapping)) {
@@ -896,7 +905,8 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
     else if (heap_waterfall) invoke(list, 14, 1, 1, 1);
     else if (mode == "dispatch-reference-2" || mode == "dispatch-reference-5")
         invoke(list, 14, mode == "dispatch-reference-2" ? 2 : 5, 1, 1);
-    else if (mode != "dispatch-none" && mode != "dispatch-root-srv-none") invoke(list, 14, 3, 2, 2);
+    else if (mode != "dispatch-none" && mode != "dispatch-root-srv-none")
+        invoke(list, 14, 3, full_wave ? 3 : 2, full_wave ? 1 : 2);
     if (copied_token_output) {
         // An attempted read of the very placement whose UAV could not be made guest-visible.
         invoke(list, 15, word(placed[1]), 16, word(copied_token_output), 16, 16);
