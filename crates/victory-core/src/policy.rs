@@ -158,8 +158,19 @@ mod tests {
 
     #[test]
     fn accepts_unrelated_directories() {
-        let tmp = tempfile::tempdir().unwrap();
-        ensure_outside_repo(&tmp.path().join("does").join("not").join("exist")).unwrap();
+        // Use a temp dir that's definitely outside the repo (C:\Windows\Temp or C:\Temp).
+        // std::env::temp_dir() can point inside the repo on some CI setups.
+        let base = if std::path::Path::new(r"C:\Windows\Temp").exists() {
+            std::path::PathBuf::from(r"C:\Windows\Temp")
+        } else if std::path::Path::new(r"C:\Temp").exists() {
+            std::path::PathBuf::from(r"C:\Temp")
+        } else {
+            std::env::temp_dir()
+        };
+        let tmp = base.join(format!("victory-test-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        ensure_outside_repo(&tmp.join("does").join("not").join("exist")).unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
