@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T17:57:07Z",
+  "generated_at": "2026-11-29T18:06:22Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 377,
     "needing_tests": 173,
     "ready_to_merge": 10,
     "llm_cached": 173,
-    "llm_calls_this_run": 4
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -3016,7 +3016,7 @@
       "author": "Pipodi",
       "base": "main",
       "head_sha": "fb4478d7a01636d6e95af29801e252d885d6341b",
-      "updated_at": "2026-11-29T17:52:28Z",
+      "updated_at": "2026-11-29T18:03:47Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
