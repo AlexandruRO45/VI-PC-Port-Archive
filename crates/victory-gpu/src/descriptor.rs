@@ -423,7 +423,7 @@ const DSV_TAG: u32 = u32::from_le_bytes(*b"vDSV");
 
 /// A shader view or sampler as the title described it (descriptions in the
 /// host's layout, kept as words), for the host to build its own from.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum View {
     /// Constant buffer: GPU address and size.
     Constant(u64, u32),
@@ -442,32 +442,590 @@ pub(crate) enum View {
     Placed(bool, [u32; 14], [u32; 16]),
 }
 
-/// Every distinct view in use; a descriptor holds a tag, an index into it
-/// and the entry's generation, which survive titles copying descriptors as
-/// bytes. A view of a resource lives as long as the resource: when the
-/// title releases it, its entries are freed for reuse under a new
-/// generation, so descriptors (and host slots made from them) naming the
-/// old one go stale instead of naming whatever is made at the same address
-/// next.
-/// shortcut: views without a resource object (constant buffers, memory
-/// views, samplers) are kept for the run; they are bounded by the title's
-/// memory and sampler states.
-struct Views {
-    /// Each entry's view and generation.
-    list: Vec<(View, u32)>,
-    index: std::collections::BTreeMap<View, u32>,
-    /// Entries naming each resource.
-    by_resource: std::collections::BTreeMap<usize, Vec<u32>>,
-    free: Vec<u32>,
+const VIEW_TAG: u32 = u32::from_le_bytes(*b"vVIE");
+
+/// A record is [`VIEW_TAG`] and two words, `i` and `generation` (kept by the
+/// host as one 64-bit key per slot). The top two bits of `generation` name
+/// the payload kind of the remaining 62 bits:
+/// - `0`: entry `i` of [`Views`] at `generation`;
+/// - [`CONSTANT`]: an inline constant buffer view (address and size);
+/// - [`PLACED`]: a view of placed memory (its 40-bit title address and 22-bit
+///   interned [`Shape`] index).
+const KIND_SHIFT: u32 = 30;
+/// Table generations stay below the kind bits and above 0.
+const GENERATIONS: u32 = (1 << KIND_SHIFT) - 1;
+const CONSTANT: u32 = 1;
+const PLACED: u32 = 2;
+/// Bits of a constant buffer view's address in its record (47-bit VA); the
+/// 15 bits above them encode its size.
+const CONSTANT_ADDRESS_BITS: u32 = 47;
+/// Bits of a placed view's address in its record (below 1 TiB); the 22 bits
+/// above them name its interned [`Shape`].
+const PLACED_ADDRESS_BITS: u32 = 40;
+const SHAPES: usize = 1 << (62 - PLACED_ADDRESS_BITS);
+
+/// A placed view without its address: `(unordered, resource_desc, view_words_without_address)`.
+type Shape = (bool, [u32; 14], [u32; 14]);
+
+fn kind_words(kind: u32, payload: u64) -> [u32; 2] {
+    [payload as u32, kind << KIND_SHIFT | (payload >> 32) as u32]
 }
 
-static VIEWS: std::sync::Mutex<Views> = std::sync::Mutex::new(Views {
-    list: Vec::new(),
-    index: std::collections::BTreeMap::new(),
-    by_resource: std::collections::BTreeMap::new(),
-    free: Vec::new(),
-});
-const VIEW_TAG: u32 = u32::from_le_bytes(*b"vVIE");
+fn payload(i: u32, generation: u32) -> u64 {
+    u64::from(generation & GENERATIONS) << 32 | u64::from(i)
+}
+
+/// Inline record words for `View::Constant(address, size)`, or `None` when the
+/// address exceeds 47 bits or `size >= 16 KiB` is either unaligned to 256 bytes
+/// or `>= 4 MiB` (falling back to a table entry).
+fn constant_words(address: u64, size: u32) -> Option<[u32; 2]> {
+    if address >> CONSTANT_ADDRESS_BITS != 0 {
+        return None;
+    }
+    let code = if size < 1 << 14 {
+        u64::from(size)
+    } else if size.is_multiple_of(256) && size >> 8 < 1 << 14 {
+        1 << 14 | u64::from(size >> 8)
+    } else {
+        return None;
+    };
+    Some(kind_words(
+        CONSTANT,
+        code << CONSTANT_ADDRESS_BITS | address,
+    ))
+}
+
+fn constant_of(i: u32, generation: u32) -> View {
+    let bits = payload(i, generation);
+    let code = (bits >> CONSTANT_ADDRESS_BITS) as u32;
+    let size = if code >> 14 == 0 {
+        code
+    } else {
+        (code & 0x3fff) << 8
+    };
+    View::Constant(bits & ((1 << CONSTANT_ADDRESS_BITS) - 1), size)
+}
+
+fn shape_of(unordered: bool, resource: &[u32; 14], desc: &[u32; 16]) -> (Shape, u64) {
+    let mut rest = [0u32; 14];
+    rest[..10].copy_from_slice(&desc[..10]);
+    rest[10..].copy_from_slice(&desc[12..]);
+    (
+        (unordered, *resource, rest),
+        u64::from(desc[10]) | u64::from(desc[11]) << 32,
+    )
+}
+
+fn placed_words(shape: u32, address: u64) -> [u32; 2] {
+    kind_words(PLACED, u64::from(shape) << PLACED_ADDRESS_BITS | address)
+}
+
+const HASH_K0: u64 = 0xa076_1d64_78bd_642f;
+const HASH_K1: u64 = 0xe703_7ed1_a0b4_28db;
+const HASH_K2: u64 = 0x8ebc_6af0_9c88_c6e3;
+const HASH_K3: u64 = 0x5899_65cc_7537_4cc3;
+
+#[inline]
+fn fold_mul(a: u64, b: u64) -> u64 {
+    let wide = u128::from(a) * u128::from(b);
+    (wide as u64) ^ ((wide >> 64) as u64)
+}
+
+/// Precomputed 64-bit word-level hash of a placed view's [`Shape`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct ShapeKey(u64);
+
+impl ShapeKey {
+    /// Hashes `shape` field-by-field (`shape.0`, `shape.1`, `shape.2`) without
+    /// reading struct padding bytes.
+    #[inline]
+    fn of(shape: &Shape) -> Self {
+        let mut acc = fold_mul(u64::from(shape.0) ^ HASH_K0, HASH_K1);
+        for &[lo, hi] in shape.1.as_chunks::<2>().0 {
+            let word = u64::from(lo) | (u64::from(hi) << 32);
+            acc = fold_mul(acc ^ word, HASH_K2);
+        }
+        for &[lo, hi] in shape.2.as_chunks::<2>().0 {
+            let word = u64::from(lo) | (u64::from(hi) << 32);
+            acc = fold_mul(acc ^ word, HASH_K3);
+        }
+        Self(fold_mul(acc ^ HASH_K0, HASH_K1))
+    }
+}
+
+/// Pass-through hasher for already-mixed 64-bit keys ([`ShapeKey`]).
+#[derive(Default)]
+struct IdentityHash(u64);
+
+impl std::hash::Hasher for IdentityHash {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = ViewHash(self.0);
+        h.write(bytes);
+        self.0 = h.finish();
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = i;
+    }
+}
+
+/// Word-level hasher for [`View`] and resource-pointer keys.
+#[derive(Default)]
+struct ViewHash(u64);
+
+impl ViewHash {
+    #[inline]
+    fn mix(&mut self, word: u64) {
+        self.0 = fold_mul(self.0 ^ word ^ HASH_K1, HASH_K2);
+    }
+}
+
+impl std::hash::Hasher for ViewHash {
+    #[inline]
+    fn finish(&self) -> u64 {
+        fold_mul(self.0 ^ HASH_K0, HASH_K3)
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut state = self.0;
+        let (chunks, rem) = bytes.as_chunks::<8>();
+        for &chunk in chunks {
+            let word = u64::from_le_bytes(chunk);
+            state = fold_mul(state ^ word ^ HASH_K1, HASH_K2);
+        }
+        if !rem.is_empty() {
+            let mut tail = 0u64;
+            for (shift, &byte) in rem.iter().enumerate() {
+                tail |= u64::from(byte) << (shift * 8);
+            }
+            state = fold_mul(state ^ tail ^ HASH_K1, HASH_K3);
+        }
+        self.0 = fold_mul(state ^ (bytes.len() as u64).wrapping_add(HASH_K1), HASH_K0);
+    }
+
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.mix(u64::from(i));
+    }
+
+    #[inline]
+    fn write_u16(&mut self, i: u16) {
+        self.mix(u64::from(i));
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.mix(u64::from(i));
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.mix(i);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.mix(i as u64);
+    }
+}
+
+type ShapeMap<V> =
+    std::collections::HashMap<ShapeKey, V, std::hash::BuildHasherDefault<IdentityHash>>;
+type ViewMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<ViewHash>>;
+
+#[repr(align(64))]
+struct CacheAlignedU32(std::sync::atomic::AtomicU32);
+
+type ShapeSlab<const SLAB_LEN: usize> =
+    [std::cell::UnsafeCell<std::mem::MaybeUninit<Shape>>; SLAB_LEN];
+
+fn alloc_slab<const SLAB_LEN: usize>() -> *mut ShapeSlab<SLAB_LEN> {
+    let mut vec = Vec::with_capacity(SLAB_LEN);
+    vec.resize_with(SLAB_LEN, || {
+        std::cell::UnsafeCell::new(std::mem::MaybeUninit::uninit())
+    });
+    let boxed: Box<ShapeSlab<SLAB_LEN>> = vec
+        .into_boxed_slice()
+        .try_into()
+        .expect("slab length matches SLAB_LEN");
+    Box::into_raw(boxed)
+}
+
+/// Wait-free append-only segmented arena of placed-view [`Shape`]s.
+///
+/// Readers load `published` with `Acquire` and index directly into fixed-size
+/// heap slabs without taking any lock or performing atomic writes.
+struct ShapeArenaCore<const SLAB_BITS: u32, const SLAB_LEN: usize, const MAX_SLABS: usize> {
+    published: CacheAlignedU32,
+    slabs: [std::sync::atomic::AtomicPtr<ShapeSlab<SLAB_LEN>>; MAX_SLABS],
+}
+
+impl<const SLAB_BITS: u32, const SLAB_LEN: usize, const MAX_SLABS: usize>
+    ShapeArenaCore<SLAB_BITS, SLAB_LEN, MAX_SLABS>
+{
+    const CAPACITY: usize = SLAB_LEN * MAX_SLABS;
+    const SLAB_MASK: usize = SLAB_LEN - 1;
+
+    const fn new() -> Self {
+        assert!(SLAB_BITS < usize::BITS);
+        assert!(SLAB_LEN > 0 && SLAB_LEN == (1usize << SLAB_BITS));
+        assert!(MAX_SLABS > 0);
+        assert!(matches!(
+            SLAB_LEN.checked_mul(MAX_SLABS),
+            Some(c) if c <= u32::MAX as usize
+        ));
+        Self {
+            published: CacheAlignedU32(std::sync::atomic::AtomicU32::new(0)),
+            slabs: [const { std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()) }; MAX_SLABS],
+        }
+    }
+
+    #[inline]
+    fn published(&self) -> u32 {
+        self.published.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    #[inline]
+    fn get(&self, idx: u32) -> Option<Shape> {
+        if idx >= self.published() {
+            return None;
+        }
+        let slab_idx = (idx as usize) >> SLAB_BITS;
+        let slot_idx = (idx as usize) & Self::SLAB_MASK;
+        let ptr = self.slabs[slab_idx].load(std::sync::atomic::Ordering::Acquire);
+        debug_assert!(!ptr.is_null());
+        // SAFETY: `idx < published` (`Acquire`, paired with `Release` in
+        // `push_exclusive`) guarantees `slabs[slab_idx]` was allocated and
+        // stored before `published` advanced, and `slot_idx` was initialized
+        // and stays immutable for the lifetime of `self`. Raw slot projection
+        // avoids creating a slice reference overlapping concurrent writes at
+        // slots `>= published`.
+        Some(unsafe {
+            let cell = ptr
+                .cast::<std::cell::UnsafeCell<std::mem::MaybeUninit<Shape>>>()
+                .add(slot_idx);
+            std::cell::UnsafeCell::raw_get(cell).read().assume_init()
+        })
+    }
+
+    /// Appends `shape` and publishes it to wait-free readers.
+    ///
+    /// # Safety
+    /// The caller must hold exclusive writer access to this arena.
+    unsafe fn push_exclusive(&self, shape: Shape) -> Option<u32> {
+        let at = self.published.0.load(std::sync::atomic::Ordering::Relaxed);
+        if at as usize >= Self::CAPACITY {
+            return None;
+        }
+        let slab_idx = (at as usize) >> SLAB_BITS;
+        let slot_idx = (at as usize) & Self::SLAB_MASK;
+        let mut ptr = self.slabs[slab_idx].load(std::sync::atomic::Ordering::Relaxed);
+        if ptr.is_null() {
+            ptr = alloc_slab::<SLAB_LEN>();
+            self.slabs[slab_idx].store(ptr, std::sync::atomic::Ordering::Release);
+        }
+        // SAFETY: `ptr` points to a live `ShapeSlab<SLAB_LEN>`, `slot_idx < SLAB_LEN`,
+        // the caller holds exclusive write access, and readers only ever read
+        // slots `< published` (`<= at`).
+        unsafe {
+            let cell = ptr
+                .cast::<std::cell::UnsafeCell<std::mem::MaybeUninit<Shape>>>()
+                .add(slot_idx);
+            std::cell::UnsafeCell::raw_get(cell).write(std::mem::MaybeUninit::new(shape));
+        }
+        self.published
+            .0
+            .store(at + 1, std::sync::atomic::Ordering::Release);
+        Some(at)
+    }
+}
+
+impl<const SLAB_BITS: u32, const SLAB_LEN: usize, const MAX_SLABS: usize> Drop
+    for ShapeArenaCore<SLAB_BITS, SLAB_LEN, MAX_SLABS>
+{
+    fn drop(&mut self) {
+        for slab in &mut self.slabs {
+            let ptr = *slab.get_mut();
+            if !ptr.is_null() {
+                // SAFETY: every non-null slab pointer came from `Box::into_raw`
+                // in `alloc_slab`, and `&mut self` guarantees exclusive access.
+                drop(unsafe { Box::from_raw(ptr) });
+            }
+        }
+    }
+}
+
+type ShapeArena = ShapeArenaCore<11, 2048, 2048>;
+const _: () = assert!(ShapeArena::CAPACITY == SHAPES);
+
+/// Every distinct table-backed view in use; resource-backed views live as long
+/// as their resource and advance their generation when freed, while most
+/// constant buffer and placed-memory views are encoded inline via
+/// [`constant_words`] and [`placed_words`].
+struct Views {
+    /// Each entry's view.
+    list: Vec<View>,
+    /// Each entry's generation, kept separate from `list` so batch liveness
+    /// scans touch packed 4-byte generations instead of 128-byte view records.
+    current: Vec<u32>,
+    index: ViewMap<View, u32>,
+    /// Entries naming each resource.
+    by_resource: ViewMap<usize, Vec<u32>>,
+    free: Vec<u32>,
+    /// Primary arena index by 64-bit [`ShapeKey`].
+    shape_index: ShapeMap<u32>,
+    /// Overflow chain for distinct shapes sharing a 64-bit [`ShapeKey`].
+    shape_collisions: ShapeMap<Vec<u32>>,
+}
+
+impl Views {
+    const fn new() -> Self {
+        Self {
+            list: Vec::new(),
+            current: Vec::new(),
+            index: std::collections::HashMap::with_hasher(std::hash::BuildHasherDefault::new()),
+            by_resource: std::collections::HashMap::with_hasher(
+                std::hash::BuildHasherDefault::new(),
+            ),
+            free: Vec::new(),
+            shape_index: std::collections::HashMap::with_hasher(
+                std::hash::BuildHasherDefault::new(),
+            ),
+            shape_collisions: std::collections::HashMap::with_hasher(
+                std::hash::BuildHasherDefault::new(),
+            ),
+        }
+    }
+
+    fn known_shape<const SLAB_BITS: u32, const SLAB_LEN: usize, const MAX_SLABS: usize>(
+        &self,
+        shapes: &ShapeArenaCore<SLAB_BITS, SLAB_LEN, MAX_SLABS>,
+        key: ShapeKey,
+        shape: &Shape,
+    ) -> Option<u32> {
+        let &first = self.shape_index.get(&key)?;
+        if shapes.get(first).as_ref() == Some(shape) {
+            return Some(first);
+        }
+        let extra = self.shape_collisions.get(&key)?;
+        extra
+            .iter()
+            .copied()
+            .find(|&at| shapes.get(at).as_ref() == Some(shape))
+    }
+
+    fn entry_of(&self, view: &View) -> Option<[u32; 2]> {
+        let &i = self.index.get(view)?;
+        Some([i, self.current[i as usize]])
+    }
+
+    fn entry(&mut self, view: View) -> [u32; 2] {
+        let i = match self.index.get(&view) {
+            Some(&i) => i,
+            None => {
+                let i = match self.free.pop() {
+                    Some(i) => {
+                        self.list[i as usize] = view.clone();
+                        i
+                    }
+                    None => {
+                        self.list.push(view.clone());
+                        self.current.push(1);
+                        self.list.len() as u32 - 1
+                    }
+                };
+                for r in view.resources().into_iter().filter(|&r| r != 0) {
+                    self.by_resource.entry(r).or_default().push(i);
+                }
+                self.index.insert(view, i);
+                i
+            }
+        };
+        [i, self.current[i as usize]]
+    }
+}
+
+struct ViewRegistryCore<const SLAB_BITS: u32, const SLAB_LEN: usize, const MAX_SLABS: usize> {
+    shapes: ShapeArenaCore<SLAB_BITS, SLAB_LEN, MAX_SLABS>,
+    state: std::sync::RwLock<Views>,
+}
+
+type ViewRegistry = ViewRegistryCore<11, 2048, 2048>;
+
+static VIEWS: ViewRegistry = ViewRegistry::new();
+
+impl<const SLAB_BITS: u32, const SLAB_LEN: usize, const MAX_SLABS: usize>
+    ViewRegistryCore<SLAB_BITS, SLAB_LEN, MAX_SLABS>
+{
+    const fn new() -> Self {
+        assert!(ShapeArenaCore::<SLAB_BITS, SLAB_LEN, MAX_SLABS>::CAPACITY <= SHAPES);
+        Self {
+            shapes: ShapeArenaCore::new(),
+            state: std::sync::RwLock::new(Views::new()),
+        }
+    }
+
+    #[inline]
+    fn read_state(&self) -> std::sync::RwLockReadGuard<'_, Views> {
+        self.state.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[inline]
+    fn write_state(&self) -> std::sync::RwLockWriteGuard<'_, Views> {
+        self.state.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn intern_shape(&self, shape: Shape) -> Option<u32> {
+        let key = ShapeKey::of(&shape);
+        self.intern_shape_with_key(shape, key)
+    }
+
+    fn intern_shape_with_key(&self, shape: Shape, key: ShapeKey) -> Option<u32> {
+        if let Some(at) = self.read_state().known_shape(&self.shapes, key, &shape) {
+            return Some(at);
+        }
+        let mut views = self.write_state();
+        if let Some(at) = views.known_shape(&self.shapes, key, &shape) {
+            return Some(at);
+        }
+        // SAFETY: `self.state`'s exclusive write lock serializes all writers to
+        // `self.shapes`.
+        let at = unsafe { self.shapes.push_exclusive(shape) }?;
+        match views.shape_index.entry(key) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(at);
+            }
+            std::collections::hash_map::Entry::Occupied(_) => {
+                views.shape_collisions.entry(key).or_default().push(at);
+            }
+        }
+        Some(at)
+    }
+
+    #[inline]
+    fn placed_of(&self, i: u32, generation: u32) -> Option<View> {
+        let bits = payload(i, generation);
+        let address = bits & ((1 << PLACED_ADDRESS_BITS) - 1);
+        let (unordered, resource, rest) = self.shapes.get((bits >> PLACED_ADDRESS_BITS) as u32)?;
+        let mut desc = [0u32; 16];
+        desc[..10].copy_from_slice(&rest[..10]);
+        (desc[10], desc[11]) = (address as u32, (address >> 32) as u32);
+        desc[12..].copy_from_slice(&rest[10..]);
+        Some(View::Placed(unordered, resource, desc))
+    }
+
+    #[inline]
+    fn view_at(&self, i: u32, generation: u32) -> Option<View> {
+        match generation >> KIND_SHIFT {
+            0 => {
+                let views = self.read_state();
+                if views.current.get(i as usize) != Some(&generation) {
+                    return None;
+                }
+                views.list.get(i as usize).cloned()
+            }
+            CONSTANT => Some(constant_of(i, generation)),
+            PLACED => self.placed_of(i, generation),
+            _ => None,
+        }
+    }
+
+    fn views_current(&self, records: &[[u32; 3]]) -> Vec<bool> {
+        let published = self.shapes.published();
+        let needs_table = records
+            .iter()
+            .any(|&[tag, _, generation]| tag == VIEW_TAG && (generation >> KIND_SHIFT) == 0);
+        if !needs_table {
+            return records
+                .iter()
+                .map(|&[tag, i, generation]| {
+                    tag == VIEW_TAG
+                        && match generation >> KIND_SHIFT {
+                            CONSTANT => true,
+                            PLACED => {
+                                ((payload(i, generation) >> PLACED_ADDRESS_BITS) as u32) < published
+                            }
+                            _ => false,
+                        }
+                })
+                .collect();
+        }
+        let views = self.read_state();
+        let published = self.shapes.published();
+        records
+            .iter()
+            .map(|&[tag, i, generation]| {
+                tag == VIEW_TAG
+                    && match generation >> KIND_SHIFT {
+                        0 => views.current.get(i as usize) == Some(&generation),
+                        CONSTANT => true,
+                        PLACED => {
+                            ((payload(i, generation) >> PLACED_ADDRESS_BITS) as u32) < published
+                        }
+                        _ => false,
+                    }
+            })
+            .collect()
+    }
+
+    fn words_for(&self, view: View) -> [u32; 2] {
+        match &view {
+            View::Constant(address, size) => {
+                if let Some(words) = constant_words(*address, *size) {
+                    return words;
+                }
+            }
+            View::Placed(unordered, resource, desc) => {
+                let (shape, address) = shape_of(*unordered, resource, desc);
+                if address >> PLACED_ADDRESS_BITS == 0
+                    && let Some(at) = self.intern_shape(shape)
+                {
+                    return placed_words(at, address);
+                }
+            }
+            _ => {}
+        }
+        if let Some(words) = self.read_state().entry_of(&view) {
+            return words;
+        }
+        self.write_state().entry(view)
+    }
+
+    fn forget(&self, resource: usize) {
+        let mut views = self.write_state();
+        let Some(entries) = views.by_resource.remove(&resource) else {
+            return;
+        };
+        for i in entries {
+            let view = views.list[i as usize].clone();
+            let generation = views.current[i as usize];
+            // Entries freed through a view's other resource may hold another
+            // view by now.
+            if views.index.get(&view) != Some(&i) || !view.resources().contains(&resource) {
+                continue;
+            }
+            views.index.remove(&view);
+            // Wrap within `1..=GENERATIONS` so a recycled entry never sets
+            // `0` or spills into the top two kind bits.
+            views.current[i as usize] = if generation >= GENERATIONS {
+                1
+            } else {
+                generation + 1
+            };
+            // The view's other resource (a counter) keeps a stale entry, which
+            // `forget` of that resource skips.
+            views.free.push(i);
+        }
+    }
+}
 
 impl View {
     /// The resource objects the view names.
@@ -484,74 +1042,29 @@ fn record(handle: u64, view: View) {
     if handle == 0 {
         return;
     }
-    let mut views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
-    let i = match views.index.get(&view) {
-        Some(&i) => i,
-        None => {
-            let i = match views.free.pop() {
-                Some(i) => {
-                    views.list[i as usize].0 = view.clone();
-                    i
-                }
-                None => {
-                    views.list.push((view.clone(), 1));
-                    views.list.len() as u32 - 1
-                }
-            };
-            for r in view.resources().into_iter().filter(|&r| r != 0) {
-                views.by_resource.entry(r).or_default().push(i);
-            }
-            views.index.insert(view, i);
-            i
-        }
-    };
-    let generation = views.list[i as usize].1;
+    let [i, generation] = VIEWS.words_for(view);
     // SAFETY: the handle is a descriptor slot, at least 16 bytes.
     unsafe { (handle as *mut [u32; 3]).write_unaligned([VIEW_TAG, i, generation]) };
-    drop(views);
     #[cfg(windows)]
     mirror(handle);
 }
 
 /// The title released `resource`: the views naming it go stale.
 pub(crate) fn forget(resource: usize) {
-    let mut views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(entries) = views.by_resource.remove(&resource) else {
-        return;
-    };
-    for i in entries {
-        let (view, generation) = views.list[i as usize].clone();
-        // Entries freed through a view's other resource may hold another
-        // view by now.
-        if views.index.get(&view) != Some(&i) || !view.resources().contains(&resource) {
-            continue;
-        }
-        views.index.remove(&view);
-        views.list[i as usize].1 = generation.wrapping_add(1).max(1);
-        // The view's other resource (a counter) keeps a stale entry, which
-        // `forget` of that resource skips.
-        views.free.push(i);
-    }
+    VIEWS.forget(resource);
 }
 
-/// The view of entry `i` if `generation` is still its own.
-#[cfg(windows)]
+/// The view the record words `i` and `generation` name, if `generation` is
+/// still current.
 fn view_at(i: u32, generation: u32) -> Option<View> {
-    let views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
-    let (view, current) = views.list.get(i as usize)?;
-    (*current == generation).then(|| view.clone())
+    VIEWS.view_at(i, generation)
 }
 
 /// For each record (tag, index, generation): whether it names a view that
-/// is current, as [`view_at`] would find it (one lock for them all).
+/// is current, as [`view_at`] would find it (one shared lock at most).
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 fn views_current(records: &[[u32; 3]]) -> Vec<bool> {
-    let views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
-    records
-        .iter()
-        .map(|&[tag, i, generation]| {
-            tag == VIEW_TAG && views.list.get(i as usize).is_some_and(|(_, current)| *current == generation)
-        })
-        .collect()
+    VIEWS.views_current(records)
 }
 
 /// The view recorded at `handle`, if one is (and its resource is alive).
@@ -561,9 +1074,7 @@ pub(crate) fn view(handle: u64) -> Option<View> {
     }
     // SAFETY: the handle is a descriptor slot the title passes back.
     let [tag, i, generation] = unsafe { (handle as *const [u32; 3]).read_unaligned() };
-    let views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
-    let (view, current) = views.list.get(i as usize)?;
-    (tag == VIEW_TAG && *current == generation).then(|| view.clone())
+    (tag == VIEW_TAG).then(|| view_at(i, generation)).flatten()
 }
 
 /// A description of `N` words, if the title passes one.
@@ -1054,5 +1565,176 @@ pub(crate) mod tests {
             release(h);
             assert!(queued, "the descriptor write reached the heap at the reused address");
         }
+    }
+
+    #[test]
+    fn inline_constant_and_placed_records_avoid_table_growth() {
+        let reg = ViewRegistryCore::<4, 16, 4>::new();
+
+        // Small CBV (< 16 KiB) and 256-byte-aligned large CBV (< 4 MiB) stay inline.
+        let w_small = reg.words_for(View::Constant(0x12_0000_4080, 16_383));
+        let w_aligned = reg.words_for(View::Constant(0x34_0000_9000, 65_536));
+        assert_eq!(w_small[1] >> KIND_SHIFT, CONSTANT);
+        assert_eq!(w_aligned[1] >> KIND_SHIFT, CONSTANT);
+        assert_eq!(
+            reg.view_at(w_small[0], w_small[1]),
+            Some(View::Constant(0x12_0000_4080, 16_383))
+        );
+        assert_eq!(
+            reg.view_at(w_aligned[0], w_aligned[1]),
+            Some(View::Constant(0x34_0000_9000, 65_536))
+        );
+        assert_eq!(reg.read_state().list.len(), 0);
+
+        // Unaligned >= 16 KiB CBV falls back to a table entry cleanly.
+        let w_fallback = reg.words_for(View::Constant(0x1000, 16_385));
+        assert_eq!(w_fallback[1] >> KIND_SHIFT, 0);
+        assert_eq!(
+            reg.view_at(w_fallback[0], w_fallback[1]),
+            Some(View::Constant(0x1000, 16_385))
+        );
+        assert_eq!(reg.read_state().list.len(), 1);
+
+        // Two placed SRVs with identical shape at distinct < 1 TiB addresses
+        // intern one shape, allocate zero table entries, and round-trip through
+        // `create_placed_srv` / `view`.
+        let res = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
+        let mut d0 = [0u32; 16];
+        d0[0] = 42;
+        d0[10] = 0x2000;
+        d0[11] = 0x5;
+        d0[15] = 0x99;
+        let mut d1 = d0;
+        d1[10] = 0x8000;
+        d1[11] = 0x7;
+
+        let p0 = reg.words_for(View::Placed(false, res, d0));
+        let p1 = reg.words_for(View::Placed(false, res, d1));
+        assert_eq!(p0[1] >> KIND_SHIFT, PLACED);
+        assert_eq!(p1[1] >> KIND_SHIFT, PLACED);
+        assert_eq!(reg.shapes.published(), 1);
+        assert_eq!(reg.read_state().list.len(), 1);
+        assert_eq!(reg.view_at(p0[0], p0[1]), Some(View::Placed(false, res, d0)));
+        assert_eq!(reg.view_at(p1[0], p1[1]), Some(View::Placed(false, res, d1)));
+
+        let null = std::ptr::null();
+        let mut slots = [0u64; 2 * 4];
+        let (s0, s1) = (slots.as_mut_ptr() as u64, slots.as_mut_ptr() as u64 + 32);
+        create_placed_srv(null, &res, &d0, s0);
+        create_placed_srv(null, &res, &d1, s1);
+        assert_eq!(view(s0), Some(View::Placed(false, res, d0)));
+        assert_eq!(view(s1), Some(View::Placed(false, res, d1)));
+    }
+
+    #[test]
+    fn recycled_table_generations_wrap_below_kind_bits() {
+        let mut slot_mem = [0u64; 4];
+        let at = slot_mem.as_mut_ptr() as u64;
+        let resource = 0x7788_9900usize;
+        record(at, View::Shader(resource, None));
+        // SAFETY: `at` points to `slot_mem`.
+        let [_, i, _] = unsafe { *(at as *const [u32; 3]) };
+        VIEWS.write_state().current[i as usize] = GENERATIONS;
+
+        record(at, View::Shader(resource, None));
+        assert_eq!(view(at), Some(View::Shader(resource, None)));
+        forget(resource);
+        assert_eq!(view(at), None);
+        assert_eq!(
+            VIEWS.read_state().current[i as usize],
+            1,
+            "generation wrapped to 1 without entering KIND_SHIFT"
+        );
+    }
+
+    #[test]
+    fn shape_key_collisions_and_views_current_resolve_accurately() {
+        let reg = ViewRegistryCore::<4, 16, 4>::new();
+        let shape_a: Shape = (false, [1; 14], [2; 14]);
+        let shape_b: Shape = (true, [3; 14], [4; 14]);
+        let forced_key = ShapeKey(0x1234_5678_9abc_def0);
+
+        let idx_a = reg.intern_shape_with_key(shape_a, forced_key).unwrap();
+        let idx_b = reg.intern_shape_with_key(shape_b, forced_key).unwrap();
+        assert_ne!(idx_a, idx_b);
+        assert_eq!(reg.intern_shape_with_key(shape_a, forced_key), Some(idx_a));
+        assert_eq!(reg.intern_shape_with_key(shape_b, forced_key), Some(idx_b));
+
+        let cbv = constant_words(0x4000, 256).unwrap();
+        let placed_ok = placed_words(idx_b, 0x10_0000);
+        let placed_oob = placed_words(99, 0x10_0000);
+        let table = reg.words_for(View::Shader(0x4242, None));
+        let records = [
+            [VIEW_TAG, cbv[0], cbv[1]],
+            [VIEW_TAG, placed_ok[0], placed_ok[1]],
+            [VIEW_TAG, placed_oob[0], placed_oob[1]],
+            [VIEW_TAG, table[0], table[1]],
+            [0, cbv[0], cbv[1]],
+        ];
+        assert_eq!(
+            reg.views_current(&records),
+            vec![true, true, false, true, false]
+        );
+        reg.forget(0x4242);
+        assert_eq!(
+            reg.views_current(&records),
+            vec![true, true, false, false, false]
+        );
+    }
+
+    #[test]
+    fn shape_arena_wait_free_reads_across_slab_boundaries() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Barrier};
+
+        const SLAB_LEN: usize = 16;
+        const TOTAL: u32 = 80;
+        let reg = Arc::new(ViewRegistryCore::<4, SLAB_LEN, 8>::new());
+        let start = Arc::new(Barrier::new(3));
+        let done = Arc::new(AtomicBool::new(false));
+
+        let make_shape = |id: u32| -> Shape {
+            let mut r = [0u32; 14];
+            r[0] = id;
+            r[13] = !id;
+            let mut d = [0u32; 14];
+            d[0] = id.wrapping_mul(0x9e37_79b9);
+            d[13] = id ^ 0x5a5a_a5a5;
+            ((id & 1) != 0, r, d)
+        };
+
+        let w_reg = Arc::clone(&reg);
+        let w_start = Arc::clone(&start);
+        let writer = std::thread::spawn(move || {
+            w_start.wait();
+            for id in 0..TOTAL {
+                assert_eq!(w_reg.intern_shape(make_shape(id)), Some(id));
+            }
+        });
+
+        let mut readers = Vec::new();
+        for _ in 0..2 {
+            let r_reg = Arc::clone(&reg);
+            let r_start = Arc::clone(&start);
+            let r_done = Arc::clone(&done);
+            readers.push(std::thread::spawn(move || {
+                r_start.wait();
+                while !r_done.load(Ordering::Acquire) {
+                    let len = r_reg.shapes.published();
+                    for idx in [0, len.saturating_sub(1)] {
+                        if idx < len {
+                            assert_eq!(r_reg.shapes.get(idx), Some(make_shape(idx)));
+                        }
+                    }
+                }
+            }));
+        }
+
+        writer.join().unwrap();
+        done.store(true, Ordering::Release);
+        for reader in readers {
+            reader.join().unwrap();
+        }
+        assert_eq!(reg.shapes.published(), TOTAL);
     }
 }
