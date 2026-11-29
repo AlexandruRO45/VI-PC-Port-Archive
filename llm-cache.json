@@ -629,6 +629,33 @@
       "test_tier": 2,
       "testing_hint": "Verify mirrored buffers render identically with and without the change, including a title that frees or protects pages under a mirror. With XCL_ACTIVITY set, check that the write and copy counters move as expected."
     },
+    "2548:3407d22183bda181f3d90f9122bb0a518d040c07": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "New test asserts wall-clock bounds (700 ms) that may be flaky on loaded or slow hosts",
+        "Diff is truncated in the test section, so the remainder of the new tests and the device_x.rs hunk cannot be fully reviewed"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that Reset and CreateCommandList with a compute pipeline still being built return without waiting, and that the following dispatch defers to submit. Check that a pipeline that is already built still binds as befor"
+    },
+    "2550:f169911a9e5d53faebca1b5b56958bfc5c49a5b0": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-hunk at pso_async.rs, so that file's changes cannot be reviewed.",
+        "Test depends on hard-coded vtable slot indices and a manual vtable offset copy, which is fragile.",
+        "forget_list_for_test calls map() for its side effect, which may trigger an unused-result lint."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Confirm an occlusion query around a skipped ExecuteIndirect (pending pipeline, two-pass, or root-changing signature) reads visible, while a Dispatch signature reads not visible. Run the D3D12.X smoke test."
+    },
     "2565:97376ee13636653cf6d1853dd330fe0290285cab": {
       "gpu_targets": [
         "nvidia",
@@ -1055,6 +1082,17 @@
       "test_tier": 2,
       "testing_hint": "Run with XCL_LOOK_STATS=2 and confirm the four new present entries appear in the submitter summary and the completed total counts each present once. With the switch off, confirm no output or timing change, then run the u"
     },
+    "3027:dd6ea9199a0568ea9e5be9afeb7495e272183fda": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-statement inside fault_dump::log (the lock and recursion guard are cut off), so the final logging path cannot be revie",
+        "Memory reads via ReadProcessMemory run inside the unhandled exception filter on possibly corrupted state; the reentrancy guard that handles ",
+        "The 'fault under upper half' candidate rule and 256-byte window are only covered by pure-function unit tests; no end-to-end test of the filt"
+      ],
+      "test_tier": 1,
+      "testing_hint": "With XCL_FAULT_DUMP=1, force an unhandled access fault and confirm 'fault dump:' lines follow the page lines, with the '<==' marker on the pointer's line. Confirm nothing is logged when the variable is unset and that onl"
+    },
     "3032:1bebee092551be87a0df87d9d79e000e5934d82a": {
       "gpu_targets": [
         "nvidia",
@@ -1068,6 +1106,20 @@
       ],
       "test_tier": 2,
       "testing_hint": "Run the new unit test a_released_resource_is_forgotten_by_the_resource_map and the D3D12.X smoke test with XCL_TRACE_FRAME set, confirming no GetDesc call on a released resource. Check the res_release ordering after the "
+    },
+    "3038:c9f14cf4abb4403b7a40e86fbbed1c8af75e2aa0": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Off-branch DXIL lowering bytes are not proven equal to main by any test",
+        "Watertight tie behavior on exact-zero edge functions is unknown, so shared-edge hits may differ from the target console",
+        "Ported GPL-3.0-or-later code with a 'changed 2026-11-27' note needs license and provenance review; the test body in the diff is truncated"
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_BVH_WATERTIGHT unset, confirm BVH shader output and DXC cache keys match main. With =1, check that a ray through a shared triangle edge hits at least one triangle and that programs without bvh_intersect are unch"
     },
     "3040:c56cfcdd3b11ed13d894bdc4eff0edbf34ae2781": {
       "gpu_targets": [
