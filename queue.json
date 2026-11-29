@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T12:03:11Z",
+  "generated_at": "2026-11-29T12:04:58Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 404,
-    "needing_tests": 161,
+    "gate_passing_candidates": 400,
+    "needing_tests": 158,
     "ready_to_merge": 58,
-    "llm_cached": 161,
-    "llm_calls_this_run": 3
+    "llm_cached": 158,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -3320,40 +3320,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3038,
-      "title": "Recompiler: watertight ray/triangle test for BVH triangle nodes, behind XCL_BVH_WATERTIGHT",
-      "url": "https://github.com/xcl-dev/xcl/pull/3038",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "81f7d76a2591653634330cf7c944dcbf07daad2e",
-      "updated_at": "2026-11-28T18:17:51Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_BVH_WATERTIGHT unset, confirm emitted HLSL and DXC cache keys match main. With it set, trace rays through shared triangle edges and confirm one triangle reports a hit with no holes.",
-      "red_flags": [
-        "Test body for the watertight agreement check is empty in the diff, so the new tests are not yet verified.",
-        "Off-branch DXIL bytes are not proven equal to main by any test, despite the description's implication.",
-        "Ported GPL-3.0-or-later code is added to the tree; license compatibility with the project needs review."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3032,
       "title": "D3D12.X: forget a released resource in the console heap's resource map",
       "url": "https://github.com/xcl-dev/xcl/pull/3032",
@@ -3382,35 +3348,6 @@
         "forget_resource scans the whole RES map under a global lock on every release when diagnostics are enabled",
         "The test mutates the shared global RES map and may interfere with other tests running in parallel",
         "The call sits between park_recyclable and late_release::hold inside a conflict-resolved rebase; ordering needs review"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3027,
-      "title": "xcl run: dump the memory around an unhandled exception's pointers (XCL_FAULT_DUMP)",
-      "url": "https://github.com/xcl-dev/xcl/pull/3027",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "865d69ea461294f9c22c205608a3e78205816bc7",
-      "updated_at": "2026-11-28T18:42:51Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:docs-ci",
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_FAULT_DUMP unset, confirm no extra output. With =1 and a forced access violation on a truncated pointer, confirm the fault-dump headers and <== marked lines appear, capped at 2 faults.",
-      "red_flags": [
-        "Diff is truncated inside fault_dump::log(), so the reentrancy lock, fault counter, and log writing cannot be reviewed",
-        "Reads and string formatting run inside an unhandled exception filter, where heap or loader state may be unsafe",
-        "Candidate and format logic is pure and reader-injected, but the ReadProcessMemory path has no visible test coverage"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4360,37 +4297,6 @@
         "Rounding-tie check for V_CVT_RPI relies on an f32 add being exact; the guard may not hold for all large inputs.",
         "sin/cos use a loose 4e-3 absolute tolerance, so moderate precision regressions may pass unnoticed.",
         "Denormal lanes are skipped rather than checked, so denormal-mode behavior is untested."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2549,
-      "title": "D3D12.X: a reused spare keeps the allocator of deferred work still on the GPU",
-      "url": "https://github.com/xcl-dev/xcl/pull/2549",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "8459f9792f12133f9de196427de83ca70082f060",
-      "updated_at": "2026-11-28T16:08:24Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify a split that reuses a spare keeps its deferred-segment allocator alive while the GPU runs it after a Wait64 block, and releases it once done. Run the two new list_x tests on a GPU and a D3D12.X smoke run.",
-      "red_flags": [
-        "New tests assert exact COM refcounts (refs == 3 / 2) via raw vtable calls, which is brittle to unrelated reference changes",
-        "Tests depend on GPU timing via fence waits with a 5000ms timeout and an allocator_in_flight check, so they may be flaky",
-        "PR summary is truncated mid-sentence ('releas'), so the release-path behavior is not fully documented"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
