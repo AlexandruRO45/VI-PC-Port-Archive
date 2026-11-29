@@ -102,7 +102,10 @@ class BenchTranslateTest(unittest.TestCase):
             written = run("--runs", "1", "--size", "20", "--write-baseline", path)
             self.assertEqual(written.returncode, 0, written.stderr)
             self.assertTrue(os.path.isfile(path))
-            result = run("--runs", "1", "--size", "20", "--baseline", path, "--max-slowdown", "5", "--json")
+            # The limit is not what this case is about: it checks that a local baseline replaces the committed one, and
+            # the over-limit behaviour has its own test (--max-slowdown 0.01 must report one). A 5x threshold on a
+            # shared runner measures CPU contention rather than this code, and produced its only observed failure.
+            result = run("--runs", "1", "--size", "20", "--baseline", path, "--max-slowdown", "1000", "--json")
             self.assertEqual(result.returncode, 0, result.stderr)
             report = json.loads(result.stdout)
             self.assertEqual(report["baseline_source"], os.path.abspath(path))
