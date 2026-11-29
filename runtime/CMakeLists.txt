@@ -415,6 +415,24 @@ if(WIN32 AND LEONIDA_BUILD_WINDOWS_RUNTIME)
   target_compile_definitions(cpu_emulation_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
   target_compile_options(cpu_emulation_test PRIVATE /W4 /permissive- /utf-8)
 
+  # BMI1, BMI2, MOVBE and legacy LZCNT/TZCNT emulation on pre-Haswell AVX1 + SSE4.2 hosts (src/bmi_emulation.h).
+  add_executable(bmi_emulation_test test/bmi_emulation_test.cpp)
+  target_include_directories(bmi_emulation_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_compile_definitions(bmi_emulation_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+  target_compile_options(bmi_emulation_test PRIVATE /W4 /permissive- /utf-8)
+
+  # F16C, FMA3 and AVX2 256-bit XSTATE_AVX emulation on pre-Haswell AVX1 + SSE4.2 hosts (src/avx2_emulation.h).
+  add_executable(avx2_emulation_test test/avx2_emulation_test.cpp)
+  target_include_directories(avx2_emulation_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_compile_definitions(avx2_emulation_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+  target_compile_options(avx2_emulation_test PRIVATE /W4 /permissive- /utf-8)
+
+  # Ahead-of-time AVX1 + SSE4.2 native stub compiler and in-place VEX rewriter (src/isa_jit_patch.h).
+  add_executable(isa_jit_patch_test test/isa_jit_patch_test.cpp)
+  target_include_directories(isa_jit_patch_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_compile_definitions(isa_jit_patch_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+  target_compile_options(isa_jit_patch_test PRIVATE /W4 /permissive- /utf-8)
+
   # Xbox DirectStorage (DStorageGetFactory under dstorage_xs.dll, xcrdapi.dll and dstorage.dll) over synthetic files:
   # GAME: paths through the file shims, queues, status arrays, fences and errors. No GPU, no game data.
   set(dstorage_vectors "${CMAKE_CURRENT_BINARY_DIR}/dstorage_vectors.inc")
@@ -844,8 +862,18 @@ if(BUILD_TESTING)
   target_link_libraries(image_memory_test PRIVATE Threads::Threads)
   add_test(NAME image_memory COMMAND image_memory_test)
 
+  # Synchronized one-time image binding (runtime/src/deferred_image_binding.h): pure stdlib, concurrent threads.
+  add_executable(deferred_image_binding_test test/deferred_image_binding_test.cpp)
+  target_link_libraries(deferred_image_binding_test PRIVATE Threads::Threads)
+  add_test(NAME deferred_image_binding COMMAND deferred_image_binding_test)
+
   add_executable(xbox_present_readback_size_test test/xbox_present_readback_size_test.cpp)
   add_test(NAME xbox_present_readback_size COMMAND xbox_present_readback_size_test)
+  # XboxPresentation's SDR white level: the first HDR10 present wakes its reader at once (src/display_white_cache.h).
+  add_executable(display_white_cache_test test/display_white_cache_test.cpp)
+  find_package(Threads REQUIRED)
+  target_link_libraries(display_white_cache_test PRIVATE Threads::Threads)
+  add_test(NAME display_white_cache COMMAND display_white_cache_test)
 
   # The title's own window, where PresentX shows its frames (shims/title_window.h): user32 only, no device.
   if(WIN32)
@@ -1728,6 +1756,15 @@ if(BUILD_TESTING)
   endif()
   if(WIN32 AND TARGET cpu_emulation_test)
     add_test(NAME cpu_emulation COMMAND cpu_emulation_test)
+  endif()
+  if(WIN32 AND TARGET bmi_emulation_test)
+    add_test(NAME bmi_emulation COMMAND bmi_emulation_test)
+  endif()
+  if(WIN32 AND TARGET avx2_emulation_test)
+    add_test(NAME avx2_emulation COMMAND avx2_emulation_test)
+  endif()
+  if(WIN32 AND TARGET isa_jit_patch_test)
+    add_test(NAME isa_jit_patch COMMAND isa_jit_patch_test)
   endif()
   if(WIN32 AND TARGET xmem_test)
     add_test(NAME xmem COMMAND xmem_test)
@@ -2824,6 +2861,11 @@ if(TARGET Vulkan::Headers)
     # XboxBvhBuilder.dll served by the layer's builder (RT-5, boot stop 18): the seven exports the executable imports,
     # through the shim registry as the title binds them; the structures are checked like d3d12_xdxr_rt's.
     set(LEONIDA_XBOX_BVH_BUILDER_OUT "${CMAKE_CURRENT_BINARY_DIR}/xbox_bvh_builder_cases")
+    # The postbuild filter and scratch regions of the XboxBvhBuilder shim, on the CPU (xbox_bvh_builder_rules.h).
+    add_executable(xbox_bvh_builder_rules_test test/xbox_bvh_builder_rules_test.cpp)
+    target_compile_definitions(xbox_bvh_builder_rules_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_options(xbox_bvh_builder_rules_test PRIVATE /W4 /permissive- /utf-8)
+    add_test(NAME xbox_bvh_builder_rules COMMAND xbox_bvh_builder_rules_test)
     add_executable(xbox_bvh_builder_test test/xbox_bvh_builder_test.cpp shims/xbox_bvh_builder.cpp shims/registry.cpp)
     target_link_libraries(xbox_bvh_builder_test PRIVATE gta6rt_d3d12_com)
     # LEONIDA_VULKAN_DEVICE: the shim hands its rehydration scratch to the layer's list, as in gta6rt.
