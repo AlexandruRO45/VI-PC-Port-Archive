@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T00:29:02Z",
+  "generated_at": "2026-11-29T00:30:41Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 378,
-    "needing_tests": 135,
+    "needing_tests": 133,
     "ready_to_merge": 37,
-    "llm_cached": 135,
-    "llm_calls_this_run": 16
+    "llm_cached": 133,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -85,7 +85,7 @@
       "author": "saintwolf",
       "base": "main",
       "head_sha": "ec6b695409e66eda2a2a9af1dcaee6bd944ac038",
-      "updated_at": "2026-11-28T23:26:27Z",
+      "updated_at": "2026-11-29T00:29:34Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -810,6 +810,38 @@
       "red_flags": [
         "Expected sizes 123 and 456 depend on fixture files created elsewhere in the test; the diff does not show that setup.",
         "Attribute checks only assert the result is not INVALID_FILE_ATTRIBUTES and do not verify expected attribute bits."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2148,
+      "title": "Recompiler: fix trivial phi collapse, 0-pred phis, and chains in recomp::ssa",
+      "url": "https://github.com/xcl-dev/xcl/pull/2148",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "a7f059b9972bda022a825b6bf3e079b143082b50",
+      "updated_at": "2026-11-29T00:12:29Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the recomp SSA unit tests, including the new trivial-phi, 0-predecessor, and deep-chain cases, then check that lowered DXIL for affected shaders has no leftover trivial phis and matches prior output.",
+      "red_flags": [
+        "read() is restructured into an iterative chain walk with new undef and write-back behavior on 0-pred and cyclic 1-pred blocks; this changes ",
+        "PR description and test module appear truncated mid-sentence, so the full 0-pred fix rationale and final test assertions could not be verifi"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3391,36 +3423,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2148,
-      "title": "Recompiler: fix trivial phi collapse, 0-pred phis, and chains in recomp::ssa",
-      "url": "https://github.com/xcl-dev/xcl/pull/2148",
-      "author": "Decodere",
-      "base": "main",
-      "head_sha": "a7f059b9972bda022a825b6bf3e079b143082b50",
-      "updated_at": "2026-11-29T00:12:29Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the recomp SSA unit tests, including the new trivial-phi, 0-predecessor, and deep-chain cases, then check that lowered DXIL for affected shaders has no leftover trivial phis and matches prior output.",
-      "red_flags": [
-        "read() is restructured into an iterative chain walk with new undef and write-back behavior on 0-pred and cyclic 1-pred blocks; this changes ",
-        "PR description and test module appear truncated mid-sentence, so the full 0-pred fix rationale and final test assertions could not be verifi"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2147,
       "title": "Recompiler: close four mask-taint soundness holes in mesh_wave::transfer",
       "url": "https://github.com/xcl-dev/xcl/pull/2147",
@@ -3598,60 +3600,6 @@
         "Emitted HLSL-side text uses lane_id and {d3} identifiers; confirm they are in scope at all five sites, including the atomic paths.",
         "Behavior change is keyed to one gfx1036 measurement cited by external issue links; no in-repo verification of the RDNA2 rule beyond the sing",
         "Changes DXIL lowering for every MUBUF buffer access, so shader codegen regressions are possible even though the test only covers loads."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2041,
-      "title": "hle/acphal: track cumulative XApu enqueued and dequeued totals",
-      "url": "https://github.com/xcl-dev/xcl/pull/2041",
-      "author": "Decodere",
-      "base": "main",
-      "head_sha": "b591ccc73547b072cdf854ebf8e56dfdb0d58b1d",
-      "updated_at": "2026-11-29T00:12:24Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the xcl acphal unit tests, including the new cumulative-totals and u32 wrap tests. Confirm XApuEnqueueCommand's count and XApuGetResultCount's total report cumulative values while the return value stays the pending l",
-      "red_flags": [
-        "XApuGetResultCount's total out-parameter semantics change from pending length to dequeued total; any caller relying on the old value will ob",
-        "Wrap test writes private XApuResults fields directly, so it depends on internal layout rather than the public API"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2032,
-      "title": "XAudio2: compute mixed stereo and mono XMA2WAVEFORMATEX stream layouts",
-      "url": "https://github.com/xcl-dev/xcl/pull/2032",
-      "author": "Decodere",
-      "base": "main",
-      "head_sha": "b32eadfea2c6897bc41b2e4a90ae58c30e25ba56",
-      "updated_at": "2026-11-29T00:12:26Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the xcl XMA2 unit tests, including stream_config_xma2_wfx_assigns_mixed_stereo_and_mono_streams. Confirm 34-byte headers with mixed stereo/mono stream counts map correctly and out-of-range counts still error.",
-      "red_flags": [
-        "End-to-end 5.1 4-stream test depends on fixed packet prefixes and frame-index comparisons, which may be brittle",
-        "Invalid-case list mixes stream-count and channel-count failures, so the error path being exercised is not explicit"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
