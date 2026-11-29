@@ -1104,19 +1104,6 @@
       "test_tier": 2,
       "testing_hint": "Verify that ResourceBarrier calls with BEGIN_ONLY/END_ONLY on UAV and aliasing barriers reach the PC driver with Flags==0, while transition barriers keep their split flags. Run the d3d12x unit tests and a smoke run."
     },
-    "3241:65d6bbccf4ed3050e45cb87f6c6712ae92712581": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated; the new cache_key test's remaining assertions and the pso.rs/shaders.rs changes could not be reviewed",
-        "Changing key derivation alters existing cache file names and may leave stale or orphaned entries; confirm invalidation and migration behavio"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify that comment- and whitespace-only variants of generated HLSL share one DXIL cache entry, while __LINE__, #line, backslash splices, and debug-hook sources keep full-text keys. Confirm DXIL output is unchanged."
-    },
     "3245:ae474ad1d7b2736fcea85bce04db3369e29c8c10": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",

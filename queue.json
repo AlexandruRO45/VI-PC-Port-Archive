@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T16:28:56Z",
+  "generated_at": "2026-11-29T16:32:39Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 368,
-    "needing_tests": 160,
+    "gate_passing_candidates": 367,
+    "needing_tests": 159,
     "ready_to_merge": 9,
-    "llm_cached": 160,
-    "llm_calls_this_run": 1
+    "llm_cached": 159,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -3070,37 +3070,6 @@
         "Fallback reads a frame-buffer pointer at a hardcoded handle offset (0xB0) that is not verified in the visible diff",
         "Writes to registered plane memory on Windows depend on VirtualQuery checks; a wrong pointer could corrupt game memory",
         "Diff is truncated, so BinkClose cleanup of OPENED_HANDLES and REGISTERED_BUFFERS cannot be confirmed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3241,
-      "title": "Recompiler: the DXIL cache key leaves out comments and indentation",
-      "url": "https://github.com/xcl-dev/xcl/pull/3241",
-      "author": "KOLESNiii",
-      "base": "main",
-      "head_sha": "65d6bbccf4ed3050e45cb87f6c6712ae92712581",
-      "updated_at": "2026-11-29T14:50:08Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:recompiler",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that comment- and whitespace-only variants of generated HLSL share one DXIL cache entry, while __LINE__, #line, backslash splices, and debug-hook sources keep full-text keys. Confirm DXIL output is unchanged.",
-      "red_flags": [
-        "Diff is truncated; the new cache_key test's remaining assertions and the pso.rs/shaders.rs changes could not be reviewed",
-        "Changing key derivation alters existing cache file names and may leave stale or orphaned entries; confirm invalidation and migration behavio"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
