@@ -1504,6 +1504,19 @@ impl Player {
     }
 
     fn load_contents(&mut self) -> Result<()> {
+        // `VICTORY_REPLAY_WHERE=<res>,...`: where in `contents.bin` and `deltas.bin` the bytes of
+        // these resources lie (to change a value of the captured frame in a copy of its files).
+        if let Ok(v) = std::env::var("VICTORY_REPLAY_WHERE") {
+            let wanted: HashSet<u32> = v.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+            for c in self.frame.contents.iter().filter(|c| wanted.contains(&c.res)) {
+                println!("where {} contents first {} count {} len {} file {}", c.res, c.first, c.count, c.len, c.file);
+            }
+            for (i, s) in self.frame.submits.iter().enumerate() {
+                for d in s.deltas.iter().filter(|d| wanted.contains(&d.res)) {
+                    println!("where {} delta submission {i} at {} len {} file {}", d.res, d.at, d.len, d.file);
+                }
+            }
+        }
         // Idle aliases first: a change of their state may write memory the
         // one in use holds.
         let known: HashSet<u32> = self.frame.contents.iter().map(|c| c.res).collect();

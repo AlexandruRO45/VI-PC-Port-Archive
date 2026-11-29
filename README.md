@@ -6,8 +6,10 @@ DLSS Frame Generation in place of the title's own upscaling, the Series X profil
 stalls at scene cuts.
 
 > **This repository contains no game files, code or assets.** You need your own legally obtained copy of the
-> title. foxhound is not affiliated with or endorsed by the title's developer or publisher, nor by NVIDIA.
-> See [docs/asset-policy.md](docs/asset-policy.md).
+> title. foxhound is not affiliated with or endorsed by the title's developer or publisher, Microsoft/Xbox,
+> NVIDIA or AMD. Official downloads come only from this repository's
+> [Releases](https://github.com/readmet3xt-lab/foxhound/releases); bundles elsewhere that include game files are
+> not ours. See [What is and is not here](#what-is-and-is-not-here) and [docs/asset-policy.md](docs/asset-policy.md).
 
 ## Quick start: the ready-made program
 
@@ -133,10 +135,11 @@ What is known to be wrong:
   at night (both may have been the memory leak fixed below; tell us if they still show); objects that show or
   vanish for an instant; pixelated faces in some cutscenes; black patches on water around floating objects
   (first public build).
-- **Phone screens are black** where the title shows a video on them (the first such scene is in the opening).
-  Traced in a captured frame: the screen's draw samples the right picture, but at the brightness the title gives
-  it and the exposure the title fixes for that sunlit scene it comes out black. Which value differs from the
-  console is not found yet.
+- **Phone screens are black or very dark** where the title shows a video on them in bright scenes (the first is
+  in the opening; players report phones working in other scenes). Traced in a captured frame: the screen's draw
+  samples the right picture, and the brightness the title itself gives it (video x the material's 1.0 x the
+  object's 2.0) reaches the lighting unchanged, but it is about 70 times weaker than the light around it in that
+  sunlit room, so the glass's reflection covers it. Which input differs from the console is not found yet.
 - **Left out:** the heat-haze / in-scattering pass (it smears blocks of pixels, also on water) and the decal
   heap's defragmentation (5.6 ms of GPU a frame). `VICTORY_LEAVE_OUT` names them.
 - **Frame rate:** see above. The launcher's 40 and 60 fps settings tell the title to run faster; the layer does
@@ -148,6 +151,20 @@ What is known to be wrong:
   (Lossless Scaling) see uneven frame times and look unstable.
 
 Fixed since the first public build:
+
+- **Text cut off in the launcher and the F1 menu above 100 % display scaling** (issue #38): the windows are laid
+  out for 96 DPI and now scale with the display (checked at 150 % and 175 %; a window taller than the screen
+  scrolls).
+- **A call to the system's async API could be seen as still running after it had failed** (PR #23, by
+  Jineggegg): its status is now published before a waiter can miss it.
+- **Shader cache mixed up two water switches** (PR #25, by tv7): `VICTORY_LOOPS_WAVE` and `VICTORY_LDS_FIRST_INIT`
+  are part of the cache's key, so a cache made with them is not served to a run without them. Shaders are
+  translated once more on the first start of v0.8.1.
+- **Pipeline names hashed with fewer copies** (PR #22, by Jineggegg); libraries on disk still load.
+- **Less work per frame on the submitting and refresh threads** (PR #36, by Dilim0n): textures kept in the
+  PC's memory come from a pool of 16 MiB blocks, upload buffers are reused, large copies to the card use AVX2
+  streaming stores, and the refresh and descriptor paths take fewer locks and allocations. In the opening on
+  the test PC: median frame time 33.5 against 36.8 ms, frames over 50 ms 87 against 102 in 80 s.
 
 - **TV, phone-call and in-world radio sound was silent, reverb dry** (issue #24): the title sends that sound
   through the console's audio DSP, whose convolution streams gave zeros. Mono 1024-frame convolutions are
@@ -474,6 +491,10 @@ Every `VICTORY_...` switch is described in a comment where the code reads it. Th
 | `VICTORY_ALLOCATOR` | mimalloc (in the code) | the allocator of the layer's own code (`system`: the Windows heap, as before); the title's and the driver's memory are not touched |
 | `VICTORY_ROOM_REAL` | on (in the code) | no room for new textures while the card's memory in use is within 256 MB of its budget, whatever lies free inside texture blocks (`0`: as before) |
 | `VICTORY_DSP_CONVOLVE`, `VICTORY_DSP_GAIN` | on, `2` | the audio DSP's mono convolutions (TVs, phone calls, reverb); `0` turns them off, the gain sets their level |
+| `VICTORY_SPLIT_SUBMIT` | off | `N`: a submission goes to the card as one call per N runs instead of one call; against device losses near a full card on AMD RDNA2 (PR #30, by Ingenioeren, after Belobug) |
+| `VICTORY_RESIDENCY_LIMITED` | RAM test | `1`: the memory budgets of a PC with 32 GB or less, whatever the RAM (`0`: never); against device losses as the world streams in on AMD RDNA2 (PR #31, by Ingenioeren, after Belobug) |
+| `VICTORY_FSR_RESET` | off | `1`: the title's own FidelityFX upscaling runs with its history reset every frame, against trails behind moving people on that path (PR #32, by Ingenioeren) |
+| `VICTORY_HDR_INFO`, `VICTORY_HDR_ENABLED` | off | tests only: fill the title's HDR display information, or answer that HDR is on (the picture is still SDR) |
 | `VICTORY_ASK_HOLD_ALL` | off | `1`: a write-watch asking holds all memory, as before |
 | `VICTORY_SCRATCH_WB` | on (in the code) | the lists' scratch memory is write-back memory the card reads (`0`: write-combined, as before) |
 | `VICTORY_EXACT_POOL_MB` | 256-320 | buffers for card compares kept for reuse (`0`: none) |
@@ -529,6 +550,12 @@ before it is in the projects named here, whose authors wrote most of this code.
 - NVIDIA Streamline, DLSS and Reflex are NVIDIA's; they are loaded at run time from a folder you supply.
 - Much of this fork's code was written with [Claude Code](https://claude.com/claude-code).
 
+## Mods
+
+Every `.dll` in `%LOCALAPPDATA%\victory\mods` is loaded, in name order, just before the title starts (PR #37, by
+openragee). Each is named in the log, loaded or not. A mod runs inside the game's process with full access: only
+put DLLs there that you trust, and say so when you report a crash.
+
 ## What is and is not here
 
 - **No part of the title is in this repository or its releases**: no files, code, shaders, textures, audio,
@@ -538,9 +565,15 @@ before it is in the projects named here, whose authors wrote most of this code.
 - foxhound is a compatibility layer: it reads the files of **your own, legally obtained copy**, translates its
   graphics commands and shaders on your PC while it runs, and keeps the translations in a cache folder on your PC.
   Nothing it makes from your copy is uploaded or shared, and the title's own crash uploads are blocked.
-- Requests for game files, or posts that link to them, are deleted.
-- foxhound is not affiliated with or endorsed by the title's developer or publisher, Microsoft or NVIDIA. Names
-  and trademarks belong to their owners.
+- It is meant only for a copy of the title that you own and may run. It contains no game files, keys or
+  decryption, and no tools or instructions to obtain, decrypt or extract a copy. Requests for game files, or posts
+  that link to them, are deleted.
+- **Official downloads come only from this repository's
+  [Releases](https://github.com/readmet3xt-lab/foxhound/releases).** Repacks or bundles distributed elsewhere,
+  especially ones that include game files, are not made, checked or endorsed by this project.
+- foxhound is not affiliated with or endorsed by the title's developer or publisher, Microsoft/Xbox, NVIDIA or AMD.
+  Names and trademarks belong to their owners.
+- It is provided as is, without warranty of any kind (see [LICENSE](LICENSE)). Nothing here is legal advice.
 
 ## License
 

@@ -36,8 +36,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Settings and start for the foxhound layer")]
 [assembly: AssemblyCompany("readmet3xt-lab")]
 [assembly: AssemblyCopyright("GPL-3.0-or-later")]
-[assembly: AssemblyVersion("0.8.0.0")]
-[assembly: AssemblyFileVersion("0.8.0.0")]
+[assembly: AssemblyVersion("0.8.1.0")]
+[assembly: AssemblyFileVersion("0.8.1.0")]
 
 namespace Foxhound
 {
@@ -817,6 +817,67 @@ namespace Foxhound
         }
     }
 
+    // Display scaling (issue #38). The forms are laid out by hand in pixels of a 96-DPI screen, while their
+    // fonts, given in points, grow with the display's scaling; at 150 % the text no longer fitted its places.
+    // Each form's finished layout is scaled once by the display's DPI before it is shown (WinForms' own
+    // automatic scaling is off, so nothing is scaled twice). FOXHOUND_TEST_DPI=<dpi> lays the windows out as
+    // at that DPI on any screen (fonts made bigger to match), to check them without changing Windows.
+    static class Scaling
+    {
+        static readonly float screen = ScreenDpi();
+        public static readonly float Dpi = TestDpi() > 0 ? TestDpi() : screen;
+
+        static float ScreenDpi()
+        {
+            try { using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) return g.DpiX > 0 ? g.DpiX : 96f; }
+            catch (Exception) { return 96f; }
+        }
+
+        static float TestDpi()
+        {
+            float v;
+            string t = Environment.GetEnvironmentVariable("FOXHOUND_TEST_DPI");
+            return t != null && float.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out v) && v >= 72f && v <= 480f ? v : 0f;
+        }
+
+        // A font of `points` as it looks at Dpi (the screen's own unless testing).
+        public static Font Font(string name, float points)
+        {
+            return new Font(name, points * Dpi / screen);
+        }
+
+        public static void Fit(Form f)
+        {
+            float k = Dpi / 96f;
+            if (Math.Abs(k - 1f) < 0.01f) return;
+            Point at = f.Location;
+            Size before = f.ClientSize;
+            f.Scale(new SizeF(k, k));
+            f.Location = at;
+            // Windows keeps a window within the screen: what does not fit is reached by scrolling.
+            Size full = new Size((int)Math.Round(before.Width * k), (int)Math.Round(before.Height * k));
+            Rectangle work = Screen.FromPoint(at).WorkingArea;
+            int chromeW = f.Width - f.ClientSize.Width, chromeH = f.Height - f.ClientSize.Height;
+            if (full.Width + chromeW > work.Width || full.Height + chromeH > work.Height)
+            {
+                f.Size = new Size(Math.Min(full.Width + chromeW, work.Width), Math.Min(full.Height + chromeH, work.Height));
+                f.AutoScroll = true;
+                f.AutoScrollMinSize = full;
+            }
+        }
+    }
+
+    class ScaledForm : Form
+    {
+        bool fitted;
+
+        protected override void OnLoad(EventArgs e)
+        {
+            if (!fitted) { fitted = true; Scaling.Fit(this); }
+            base.OnLoad(e);
+        }
+    }
+
     static class Theme
     {
         public static readonly Color Back = Color.FromArgb(24, 26, 31);
@@ -825,9 +886,9 @@ namespace Foxhound
         public static readonly Color Dim = Color.FromArgb(160, 166, 178);
         public static readonly Color Accent = Color.FromArgb(232, 142, 48);
         public static readonly Color Good = Color.FromArgb(120, 200, 130);
-        public static readonly Font Body = new Font("Segoe UI", 9.5f);
-        public static readonly Font Small = new Font("Segoe UI", 8.5f);
-        public static readonly Font Head = new Font("Segoe UI Semibold", 17f);
+        public static readonly Font Body = Scaling.Font("Segoe UI", 9.5f);
+        public static readonly Font Small = Scaling.Font("Segoe UI", 8.5f);
+        public static readonly Font Head = Scaling.Font("Segoe UI Semibold", 17f);
 
         public static Button Button(string text, bool accent)
         {
@@ -837,7 +898,7 @@ namespace Foxhound
             b.FlatAppearance.BorderColor = accent ? Accent : Color.FromArgb(70, 75, 88);
             b.BackColor = accent ? Accent : Panel;
             b.ForeColor = accent ? Color.Black : Text;
-            b.Font = accent ? new Font("Segoe UI Semibold", 10.5f) : Body;
+            b.Font = accent ? Scaling.Font("Segoe UI Semibold", 10.5f) : Body;
             b.Height = 34;
             return b;
         }
@@ -953,7 +1014,7 @@ namespace Foxhound
         }
     }
 
-    class LoadingForm : Form
+    class LoadingForm : ScaledForm
     {
         readonly Label stage, detail;
         readonly ProgressBar bar;
@@ -967,7 +1028,7 @@ namespace Foxhound
             MaximizeBox = false; MinimizeBox = false; ControlBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Theme.Back;
-            AutoScaleDimensions = new SizeF(96f, 96f); AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleMode = AutoScaleMode.None;
             ClientSize = new Size(560, 236);
             Label head = Theme.Label("Getting ready", Theme.Head, Theme.Text);
             head.Location = new Point(24, 18);
@@ -1127,7 +1188,7 @@ namespace Foxhound
 
     // Keys and mouse buttons for each pad function, and the mouse's camera settings. Each change
     // is saved at once (a running game takes it within half a second).
-    class ControlsForm : Form
+    class ControlsForm : ScaledForm
     {
         readonly ControlSet set = ControlSet.Load();
         readonly Button[] cells = new Button[48];
@@ -1145,7 +1206,7 @@ namespace Foxhound
             ShowInTaskbar = false; TopMost = overGame; KeyPreview = true;
             StartPosition = FormStartPosition.CenterParent;
             BackColor = Theme.Back; ForeColor = Theme.Text; Font = Theme.Body;
-            AutoScaleDimensions = new SizeF(96f, 96f); AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleMode = AutoScaleMode.None;
             Label head = Theme.Label("Controls: keyboard and mouse", Theme.Head, Theme.Text);
             head.Location = new Point(24, 16);
             hint = Theme.Label("Click a key, then press a key or a mouse button for it. Delete clears it. A gamepad works beside these.", Theme.Small, Theme.Dim);
@@ -1253,7 +1314,7 @@ namespace Foxhound
         }
     }
 
-    class MenuForm : Form
+    class MenuForm : ScaledForm
     {
         readonly OptionsPanel panel;
         readonly Label waiting;
@@ -1267,7 +1328,7 @@ namespace Foxhound
             ShowInTaskbar = false; TopMost = true; KeyPreview = true;
             StartPosition = FormStartPosition.Manual;
             BackColor = Theme.Back;
-            AutoScaleDimensions = new SizeF(96f, 96f); AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleMode = AutoScaleMode.None;
             ClientSize = new Size(680, 520);
             Padding = new Padding(1);
             Label head = Theme.Label("Settings", Theme.Head, Theme.Text);
@@ -1324,7 +1385,7 @@ namespace Foxhound
         public void Refill() { panel.Fill(); Count(); }
     }
 
-    class MainForm : Form
+    class MainForm : ScaledForm
     {
         readonly Store store = Store.Load();
         readonly Card card = Card.Detect();
@@ -1371,7 +1432,7 @@ namespace Foxhound
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Theme.Back;
-            AutoScaleDimensions = new SizeF(96f, 96f); AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleMode = AutoScaleMode.None;
             const int w = 600, x = 28;
             Label head = Theme.Label("Foxhound", Theme.Head, Theme.Text);
             head.Location = new Point(x, 18);
@@ -1394,7 +1455,7 @@ namespace Foxhound
             extraBox = new TextBox();
             extraBox.Multiline = true; extraBox.ScrollBars = ScrollBars.Vertical;
             extraBox.BackColor = Theme.Panel; extraBox.ForeColor = Theme.Text; extraBox.BorderStyle = BorderStyle.FixedSingle;
-            extraBox.Font = new Font("Consolas", 9f);
+            extraBox.Font = Scaling.Font("Consolas", 9f);
             extraBox.Location = new Point(x + 130, y); extraBox.Size = new Size(w - 130, 50);
             extraBox.Text = store.Get("extra", "").Replace("\n", "\r\n");
             extraBox.Enter += delegate { panel.Hint.Text = "One NAME=value a line, for example AMBIENT=0.6 (VICTORY_ is put in front). The switches are described in the README and in the code where each is read. They override the lists above."; };
