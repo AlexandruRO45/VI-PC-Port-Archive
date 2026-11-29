@@ -1591,6 +1591,34 @@
       "test_tier": 2,
       "testing_hint": "Verify console-list buffer and texture copies on shifted UMA buffers land at the correct offsets, and that null-pointer recordings are skipped without crashing. Then run the D3D12.X smoke test."
     },
+    "3319:ea2aead7aadaa1505eb83c4a92a1832ee51e8baa": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Format remapping in the SRV path uses raw numeric DXGI values (0, 19, 39, 44, 53, 118) instead of named constants, which hurts maintainabili",
+        "The null_view_format_tests harness spawns a child process of the test binary with env vars and depends on WARP and the debug layer, so it ma",
+        "RTV UNKNOWN and promoted-format remapping now applies to null resources, changing behavior that could mask real application format errors."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify null-resource SRV, image UAV, and RTV creation with depth, typeless, sRGB, promoted, and unsupported formats completes without D3D12 error-severity messages or device removal. Confirm non-null views are unchanged."
+    },
+    "3339:c5a9a05614d0666a61564221577cedc96b58e4e4": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Sort key change in sig_part alters signature row ordering for all graphics shaders, not only clip/cull, so regressions may appear broadly",
+        "Diff is truncated; the emit.rs and mesh_passthrough_for changes cannot be fully reviewed from the provided text",
+        "Part 2 GPU test silently skips when no wave32/wave64 GPU or DXC is present, so CI coverage may be absent"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify packed SV_ClipDistance/SV_CullDistance clip and cull results on a GPU for both direct DXIL and HLSL paths, checking each element reads its own channel (.x/.y/.w) with no bleed. Confirm the 6-component signature va"
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",
