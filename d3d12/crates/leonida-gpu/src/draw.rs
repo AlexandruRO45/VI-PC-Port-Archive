@@ -976,6 +976,10 @@ fn wait_needed(waited: bool, merge: bool) -> bool {
 #[derive(Default)]
 pub(crate) struct State {
     pipeline: usize,
+    /// The pixels of each 2x2 quad the title's sample mask keeps (`OMSetSampleMaskX`,
+    /// [`State::set_sample_mask`]), when it leaves some out: draws then take their pipeline's
+    /// masked twin (`crate::pipeline::host_pipeline_masked`). `None`: every pixel.
+    pixel_mask: Option<u32>,
     /// View heap, sampler heap.
     heaps: [usize; 2],
     graphics: Vec<Root>,
@@ -1979,6 +1983,32 @@ impl State {
         self.pipeline = pipeline as usize;
     }
 
+    /// `OMSetSampleMaskX(mask)`: the mask the later draws are made under, as the pixels of each
+    /// quad it keeps (`leonida_shader::emit::quad_pixels`; a list's reset keeps every pixel).
+    pub(crate) fn set_sample_mask(&mut self, mask: u64) {
+        self.pixel_mask = leonida_shader::emit::quad_pixels(mask);
+    }
+
+    /// The host pipeline for a graphics draw: the one for the bound formats
+    /// (`crate::pipeline::host_pipeline_for`), or under a sample mask that leaves pixels out its
+    /// masked twin once that is made (the title's pipeline draws every pixel meanwhile).
+    fn graphics_pipeline<'a>(&self) -> Option<&'a HostPipeline> {
+        let p = crate::pipeline::host_pipeline_for(self.pipeline as This, &self.target_formats)?;
+        if self.pixel_mask.is_none() {
+            return Some(p);
+        }
+        match crate::pipeline::host_pipeline_masked(self.pipeline as This, &self.target_formats) {
+            Some(masked) => {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    tracing::info!("a draw under a sample mask is drawn with a pixel shader that discards the pixels the mask leaves out (LEONIDA_SAMPLE_MASK=0: every pixel)")
+                });
+                Some(masked)
+            }
+            None => Some(p),
+        }
+    }
+
     pub(crate) fn set_heaps(&mut self, heaps: &[This]) {
         self.heaps = [0; 2];
         for &h in heaps {
@@ -2284,6 +2314,10 @@ impl State {
         if kind == USER_MEMORY_BASE {
             return memory.map_or(0, |m| m.base);
         }
+        // The pixels of each quad a masked pixel shader keeps (all four without a mask).
+        if kind == leonida_shader::emit::USER_PIXEL_MASK {
+            return self.pixel_mask.unwrap_or(0xf);
+        }
         // All of every group, unless the dispatch says otherwise.
         if kind == leonida_shader::emit::USER_DISPATCH_THREADS_X {
             return 0;
@@ -2414,7 +2448,7 @@ impl State {
             crate::drops::note(Why::SkipList);
             return false;
         }
-        let Some(p) = crate::pipeline::host_pipeline_for(self.pipeline as This, &self.target_formats) else {
+        let Some(p) = self.graphics_pipeline() else {
             crate::drops::note(crate::pipeline::why_gone(self.pipeline as This));
             return false;
         };
@@ -6174,6 +6208,39 @@ mod pack_tests {
         assert_eq!(pack_grid([240, 135, 1], 2), ([16_200, 1, 1], [240, 135, 32_400]));
         assert_eq!(pack_grid([3, 1, 1], 4), ([1, 1, 1], [3, 1, 3]));
         assert_eq!(pack_grid([0, 1, 1], 4), ([0, 1, 1], [0, 1, 0]));
+    }
+}
+
+#[cfg(test)]
+mod sample_mask_tests {
+    use super::*;
+
+    /// `OMSetSampleMaskX`: the pixels of each quad the title's mask keeps reach the masked pixel
+    /// shader's dword (`USER_PIXEL_MASK`) by their sample 0 bits; a mask that keeps every pixel's
+    /// sample 0, and a list's reset, keep all four (draws then take the title's pipeline).
+    #[test]
+    fn the_sample_mask_reaches_the_masked_pixel_shader() {
+        let word = |s: &State| s.host_word(false, leonida_shader::emit::USER_PIXEL_MASK, 0, 0, None);
+        let mut s = State::default();
+        assert_eq!((s.pixel_mask, word(&s)), (None, 0xf));
+        // The fade's complementary pairs.
+        s.set_sample_mask(0x0000_ffff_ffff_0000);
+        assert_eq!((s.pixel_mask, word(&s)), (Some(0b0110), 0b0110));
+        s.set_sample_mask(0xffff_0000_0000_ffff);
+        assert_eq!((s.pixel_mask, word(&s)), (Some(0b1001), 0b1001));
+        s.set_sample_mask(0x0000_0000_0000_ffff);
+        assert_eq!(word(&s), 0b0001);
+        s.set_sample_mask(0);
+        assert_eq!((s.pixel_mask, word(&s)), (Some(0), 0));
+        // Every pixel's sample 0: no mask for the host.
+        s.set_sample_mask(0x0001_0001_0001_0001);
+        assert_eq!((s.pixel_mask, word(&s)), (None, 0xf));
+        s.set_sample_mask(0x0000_ffff_ffff_0000);
+        s.set_sample_mask(u64::MAX);
+        assert_eq!((s.pixel_mask, word(&s)), (None, 0xf));
+        s.set_sample_mask(0x0000_ffff_ffff_0000);
+        s.reset(std::ptr::null());
+        assert_eq!((s.pixel_mask, word(&s)), (None, 0xf));
     }
 }
 
