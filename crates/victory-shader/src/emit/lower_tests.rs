@@ -235,6 +235,43 @@ pub(super) fn root(root: RootType, user_data: u8, slot: u8) -> RootParam {
     }
 }
 
+/// A negated `v_dot4_i32_i8` and a `v_dot4c_i32_i8` with SDWA or in VOP3
+/// form stop by name; the plain forms lower.
+#[test]
+fn dot4_forms_not_lowered_are_named() {
+    let refusal = |dot: &[u32]| {
+        let mut words = vec![0x7E02_0300]; // v_mov_b32 v1, v0
+        words.extend_from_slice(dot);
+        words.extend([
+            0x7E04_0501, // v_readfirstlane_b32 s2, v1
+            0xBF07_8002, // s_cmp_lg_u32 s2, 0
+            0xBF85_0001, // s_cbranch_scc1 -> s_endpgm
+            0xBE83_0380, // s_mov_b32 s3, 0
+            S_ENDPGM,
+        ]);
+        match lowers(&words, 0) {
+            Ok(()) => None,
+            Err(crate::ShaderError::Unsupported { what, .. }) => Some(what),
+            Err(error) => panic!("{error}"),
+        }
+    };
+    // v_dot4_i32_i8 v1, v0, v0, v0
+    let plain = crate::emit::valu_tests::dot4(1, 256, 256, 256, 0, 7);
+    assert_eq!(refusal(&plain), None);
+    let (mut neg_lo, mut neg_hi) = (plain, plain);
+    neg_lo[1] |= 1 << 29;
+    neg_hi[0] |= 1 << 8;
+    assert_eq!(refusal(&neg_lo), Some("a negated dot product"));
+    assert_eq!(refusal(&neg_hi), Some("a negated dot product"));
+    // v_dot4c_i32_i8 v1, v0, v0, then the same with SDWA (every select a
+    // whole dword) and as VOP3 (opcode 0x10d), forms GFX10 does not have.
+    assert_eq!(refusal(&[0x1A02_0100]), None);
+    let sdwa = [0x1A02_00F9, 0x0606_0600];
+    assert_eq!(refusal(&sdwa), Some("modifiers on v_dot4c_i32_i8"));
+    let vop3 = [0xD50D_0001, 0x0002_0100];
+    assert_eq!(refusal(&vop3), Some("modifiers on v_dot4c_i32_i8"));
+}
+
 #[test]
 fn buffer_cache_invalidations_lower_as_no_ops() {
     // MUBUF opcode 0x071/0x072 with no data operand: the title asks the

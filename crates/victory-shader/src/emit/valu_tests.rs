@@ -1026,6 +1026,223 @@ fn v_sin_and_v_cos_f16_reduce_large_turns() {
     });
 }
 
+/// VOP3P `v_dot4_i32_i8 vdst, src0, src1, src2`, `opsel` and `opsel_hi`
+/// one bit per source (upstream 0b35b7f).
+pub(super) const fn dot4(
+    vdst: u8,
+    src0: u16,
+    src1: u16,
+    src2: u16,
+    opsel: u32,
+    opsel_hi: u32,
+) -> [u32; 2] {
+    [
+        0xCC16_0000 | (opsel_hi >> 2 & 1) << 14 | (opsel & 7) << 11 | vdst as u32,
+        (opsel_hi & 3) << 27
+            | (src2 as u32 & 0x1FF) << 18
+            | (src1 as u32 & 0x1FF) << 9
+            | (src0 as u32 & 0x1FF),
+    ]
+}
+
+/// The four signed byte products of `a` and `b` plus `acc`, wrapping, or
+/// clamped to i32's range with `clamp` (Mesa's `sdot_4x8_iadd` and
+/// `sdot_4x8_iadd_sat`).
+fn dot4_ref(a: u32, b: u32, acc: u32, clamp: bool) -> u32 {
+    let sum = (0..4).fold(i64::from(acc as i32), |s, k| {
+        let (x, y) = ((a >> (8 * k)) as i8, (b >> (8 * k)) as i8);
+        s + i64::from(x) * i64::from(y)
+    });
+    if clamp {
+        sum.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as u32
+    } else {
+        sum as u32
+    }
+}
+
+/// `v_dot4_i32_i8` (VOP3P) and `v_dot4c_i32_i8` (VOP2): the four signed
+/// byte products of the multiplicands plus the accumulator, wrapping or,
+/// with clamp, saturated. op_sel and op_sel_hi pick the halves of src0 and
+/// src1 (an inline float constant is its f32 bits) and are ignored for
+/// src2. The operands from registers are the root constants (v1 to v3, s0
+/// and s1), known only at run time; the constants are literals and inline
+/// constants.
+#[test]
+fn dot4_sums_signed_byte_products_and_the_accumulator() {
+    // (a, b, acc): upstream's, past i32's top and bottom, the byte ends,
+    // and halves that differ in every operand.
+    let inputs = [
+        [0x0302_FB02, 0x80FF_7F01, 0x7FFF_FFF0, 0],
+        [0x7F7F_7F7F, 0x7F7F_7F7F, 0x7FFF_FFF0, 0],
+        [0x8080_8080, 0x7F7F_7F7F, 0x8000_0010, 0],
+        [0x8080_8080, 0x8080_8080, 0, 0],
+        [0xFFFF_FFFF, 0x0102_0304, 0x1234_5678, 0],
+        [0, 0xFFFF_FFFF, 0xFFFF_FFFF, 0],
+        [0x7F80_01FF, 0xC040_20E0, 0x0000_0100, 0],
+        [0x0180_FF7F, 0x8001_7FFF, 0xFFFF_FF00, 0],
+    ];
+    type Pick = fn(u32) -> u32;
+    let same: Pick = |x| x;
+    let clamped = |mut w: [u32; 2]| {
+        w[0] |= 1 << 15;
+        w.to_vec()
+    };
+    // (what, words, src0 and src1 as read, the accumulator if a constant, clamp)
+    let cases: [(&str, Vec<u32>, Pick, Pick, Option<u32>, bool); 16] = [
+        (
+            "plain",
+            dot4(0, vgpr(1), vgpr(2), vgpr(3), 0, 7).to_vec(),
+            same,
+            same,
+            None,
+            false,
+        ),
+        // op_sel on src1 and op_sel_hi off for it, on an inline 2.0
+        // (0x4000_0000): the halves swapped.
+        (
+            "inline 2.0, halves swapped",
+            dot4(0, vgpr(1), 244, vgpr(3), 0b010, 0b101).to_vec(),
+            same,
+            |_| 0x4000,
+            None,
+            false,
+        ),
+        (
+            "src0's halves swapped",
+            dot4(0, vgpr(1), vgpr(2), vgpr(3), 0b001, 0b110).to_vec(),
+            |x| x.rotate_left(16),
+            same,
+            None,
+            false,
+        ),
+        (
+            "src0's low half twice",
+            dot4(0, vgpr(1), vgpr(2), vgpr(3), 0b000, 0b110).to_vec(),
+            |x| (x & 0xFFFF) * 0x1_0001,
+            same,
+            None,
+            false,
+        ),
+        (
+            "src1's high half twice",
+            dot4(0, vgpr(1), vgpr(2), vgpr(3), 0b010, 0b111).to_vec(),
+            same,
+            |x| (x >> 16) * 0x1_0001,
+            None,
+            false,
+        ),
+        (
+            "a literal src1",
+            [
+                dot4(0, vgpr(1), 0xFF, vgpr(3), 0, 7).as_slice(),
+                &[0x80FF_7F01],
+            ]
+            .concat(),
+            same,
+            |_| 0x80FF_7F01,
+            None,
+            false,
+        ),
+        (
+            "an inline -1 accumulator",
+            dot4(0, vgpr(1), vgpr(2), 0xC1, 0, 7).to_vec(),
+            same,
+            same,
+            Some(u32::MAX),
+            false,
+        ),
+        (
+            "SGPR multiplicands",
+            dot4(0, sgpr(0), sgpr(1), vgpr(3), 0, 7).to_vec(),
+            same,
+            same,
+            None,
+            false,
+        ),
+        (
+            "clamp",
+            clamped(dot4(0, vgpr(1), vgpr(2), vgpr(3), 0, 7)),
+            same,
+            same,
+            None,
+            true,
+        ),
+        (
+            "clamp, src0's halves swapped",
+            clamped(dot4(0, vgpr(1), vgpr(2), vgpr(3), 0b001, 0b110)),
+            |x| x.rotate_left(16),
+            same,
+            None,
+            true,
+        ),
+        // op_sel on src2 and op_sel_hi off for it: read whole all the same.
+        (
+            "src2's selects",
+            dot4(0, vgpr(1), vgpr(2), vgpr(3), 0b100, 0b011).to_vec(),
+            same,
+            same,
+            None,
+            false,
+        ),
+        (
+            "a literal src1, halves swapped",
+            [
+                dot4(0, vgpr(1), 0xFF, vgpr(3), 0b010, 0b101).as_slice(),
+                &[0x80FF_7F01],
+            ]
+            .concat(),
+            same,
+            |_| 0x7F01_80FF,
+            None,
+            false,
+        ),
+        // An inline -16 (0xFFFF_FFF0), its halves swapped.
+        (
+            "an inline -16, halves swapped",
+            dot4(0, vgpr(1), 0xD0, vgpr(3), 0b010, 0b101).to_vec(),
+            same,
+            |_| 0xFFF0_FFFF,
+            None,
+            false,
+        ),
+        // v_mov_b32 v0, v3; v_dot4c_i32_i8 v0, src0, v2
+        (
+            "v_dot4c_i32_i8",
+            vec![vop1(0x001, 0, vgpr(3)), vop2(0x0D, 0, vgpr(1), 2)],
+            same,
+            same,
+            None,
+            false,
+        ),
+        (
+            "v_dot4c_i32_i8, SGPR src0",
+            vec![vop1(0x001, 0, vgpr(3)), vop2(0x0D, 0, sgpr(0), 2)],
+            same,
+            same,
+            None,
+            false,
+        ),
+        (
+            "v_dot4c_i32_i8, literal src0",
+            vec![vop1(0x001, 0, vgpr(3)), vop2(0x0D, 0, 0xFF, 2), 0x80FF_7F01],
+            |_| 0x80FF_7F01,
+            same,
+            None,
+            false,
+        ),
+    ];
+    for (what, body, src0, src1, acc, clamp) in cases {
+        let shader = build_valu_cs(&body);
+        run_cases(&shader, &inputs, |backend, _, [a, b, c, _], got| {
+            let want = dot4_ref(src0(a), src1(b), acc.unwrap_or(c), clamp);
+            assert_eq!(
+                got, want,
+                "{backend}: {what}: a {a:#010x}, b {b:#010x}, acc {c:#010x} gives {got:#010x}, want {want:#010x}",
+            );
+        });
+    }
+}
+
 #[test]
 fn bfe_signed_and_unsigned_match_rdna2() {
     // v_bfe_i32 v0, v1, v2, v3 (VOP3 opcode 0x149)

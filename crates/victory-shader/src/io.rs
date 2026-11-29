@@ -281,7 +281,7 @@ pub fn raise(p: &Program, native: &NativeProgram) -> Result<Io, ShaderError> {
             // first lane reads it. A write to v5 reads its old value too, which
             // only lanes outside EXEC keep.
             // shortcut: writes that may keep the old v5 in active lanes
-            // (v_fmac_f32's accumulator, a 16-bit half or d16 load,
+            // (v_fmac_f32's or v_dot4c_i32_i8's accumulator, a 16-bit half or d16 load,
             // v_writelane_b32, v_movreld_b32, DPP that skips lanes) and
             // partial-EXEC writes pass; check those too if a mesh program
             // writes v5 that way.

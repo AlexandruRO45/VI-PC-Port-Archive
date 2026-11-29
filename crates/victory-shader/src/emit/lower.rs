@@ -7249,6 +7249,73 @@ impl<'a> Lower<'a> {
                 };
                 float(self, r)
             }
+            "v_dot4c_i32_i8" => {
+                // D += the dot product of the four signed bytes of src0 and
+                // src1, wrapping. GFX10 has it as VOP2 (and DPP) only: not
+                // SDWA, not VOP3.
+                let vop3 = inst.machine.encoding == crate::gfx10::Encoding::Vop3;
+                if vop3 || v.sdwa.is_some() || v.abs != 0 || v.neg != 0 || v.clamp || v.omod != 0 {
+                    return Err("modifiers on v_dot4c_i32_i8");
+                }
+                let (a, bb) = (s(self, 0)?, s(self, 1)?);
+                let Some(Operand::Vector { reg, .. }) = v.dst else {
+                    return Err("an accumulator");
+                };
+                let acc = inst.read(Reg::V(reg)).ok_or("an accumulator")?;
+                let acc = self.i32_of(acc)?;
+                let r = self.dot4_i8(acc, a, bb);
+                int(self, r)
+            }
+            "v_dot4_i32_i8" => {
+                // VOP3P: a multiplicand's low half is the half of it op_sel
+                // names, its high half the one op_sel_hi names, and src2's
+                // selects are ignored, as measured on gfx10.3 and gfx11 in
+                // LLVM's pull request 100485 (where an AMD reviewer wrote that
+                // dot4 has no op_sel); Mesa's ACO takes these sources as
+                // packed halves too. Clamp saturates the sum to i32's range
+                // (Mesa's sdot_4x8_iadd_sat, which ACO selects as this
+                // instruction with clamp). neg is not lowered.
+                if v.neg != 0 || v.neg_hi != 0 {
+                    return Err("a negated dot product");
+                }
+                let mut xs = Vec::new();
+                for k in 0..2 {
+                    if v.opsel >> k & 1 == 0 && v.opsel_hi >> k & 1 != 0 {
+                        xs.push(s(self, k)?);
+                        continue;
+                    }
+                    let lo = self.packed_src(inst, k, false, false)?;
+                    let hi = self.packed_src(inst, k, true, false)?;
+                    let k16 = self.s.m.i32(16);
+                    let hi = self.s.m.bin(c, Bin::Shl, hi, k16);
+                    xs.push(self.s.m.bin(c, Bin::Or, lo, hi));
+                }
+                let acc = s(self, 2)?;
+                let r = if v.clamp {
+                    // The products' sum (at most 2^16 in size) cannot
+                    // overflow; adding the accumulator overflows when both
+                    // have a sign the sum does not.
+                    let zero = self.s.m.i32(0);
+                    let dot = self.dot4_i8(zero, xs[0], xs[1]);
+                    let sum = self.s.m.bin(c, Bin::Add, acc, dot);
+                    let x = self.s.m.bin(c, Bin::Xor, acc, sum);
+                    let y = self.s.m.bin(c, Bin::Xor, dot, sum);
+                    let both = self.s.m.bin(c, Bin::And, x, y);
+                    let over = self.s.m.cmp(c, pred::SLT, both, zero);
+                    let below = self.s.m.cmp(c, pred::SLT, acc, zero);
+                    let (min, max) = (self.s.m.i32(0x8000_0000), self.s.m.i32(0x7FFF_FFFF));
+                    let end = self.s.m.select(c, below, min, max);
+                    self.s.m.select(c, over, end, sum)
+                } else {
+                    self.dot4_i8(acc, xs[0], xs[1])
+                };
+                // self.write: write_i refuses clamp, applied above.
+                let Some(Operand::Vector { reg, .. }) = v.dst else {
+                    return Err("a result without a register");
+                };
+                self.write(inst, Reg::V(reg), r, guard);
+                Ok(())
+            }
             "v_mad_f32" | "v_madak_f32" | "v_madmk_f32" | "v_mad_legacy_f32" => {
                 let (a, bb, cc) = (f(self, 0)?, f(self, 1)?, f(self, 2)?);
                 let m = if name == "v_mad_legacy_f32" {
@@ -8440,6 +8507,20 @@ impl<'a> Lower<'a> {
         };
         let m16 = k(self, 0xFFFF);
         Ok(self.s.m.bin(c, Bin::And, r, m16))
+    }
+
+    /// `acc` plus the dot product of the four signed bytes of `a` and `b`,
+    /// wrapping: DXIL's Dot4AddI8Packed.
+    fn dot4_i8(&mut self, acc: V, a: V, b: V) -> V {
+        let i32t = self.s.t.i32;
+        self.s.op(
+            self.cur,
+            "dot4AddPacked.i32",
+            Attr::ReadNone,
+            i32t,
+            163,
+            &[acc, a, b],
+        )
     }
 
     /// Half `high` of source `k` of a packed (VOP3P) operation, in the low
