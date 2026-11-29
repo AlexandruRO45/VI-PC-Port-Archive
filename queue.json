@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T22:32:04Z",
+  "generated_at": "2026-11-29T22:35:39Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 385,
-    "needing_tests": 170,
+    "gate_passing_candidates": 386,
+    "needing_tests": 171,
     "ready_to_merge": 11,
-    "llm_cached": 170,
-    "llm_calls_this_run": 0
+    "llm_cached": 171,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -3455,6 +3455,37 @@
         "Diff is truncated mid-statement inside fault_dump::log (the lock and recursion guard are cut off), so the final logging path cannot be revie",
         "Memory reads via ReadProcessMemory run inside the unhandled exception filter on possibly corrupted state; the reentrancy guard that handles ",
         "The 'fault under upper half' candidate rule and 256-byte window are only covered by pure-function unit tests; no end-to-end test of the filt"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2955,
+      "title": "D3D12.X: with XCL_LOOK_STATS=2 split a present's time on the submitter",
+      "url": "https://github.com/xcl-dev/xcl/pull/2955",
+      "author": "thisguyStan",
+      "base": "main",
+      "head_sha": "2aeec61c045fe315ae3f0ed6e6d4f1e03b05417b",
+      "updated_at": "2026-11-29T22:23:23Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run a 60s smoke with XCL_LOOK_STATS=2 and confirm the four new present entries appear and 'completed' does not double-count presents. With the switch off, confirm the output is unchanged.",
+      "red_flags": [
+        "Sub-call nesting for presents inside ExecuteCommandLists on the fallback path is asserted by comment; the unit test only checks summary arit",
+        "Diagnostics-only change, but it adds timers to the present hot path; confirm no measurable overhead with the switch off."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
