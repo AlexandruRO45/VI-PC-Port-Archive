@@ -7,6 +7,7 @@
 #include "../src/gfx10_descriptors.h"
 
 #include <cstdio>
+#include <cstring>
 #include <set>
 
 #define CHECK(condition) do {                                    \
@@ -537,6 +538,41 @@ int main() {
     CHECK(!decode(wrong, read) && read == kept);
     // And a V# in a 32-byte heap slot is not taken for an image.
     CHECK(!is_image(ImageWords{v[0], v[1], v[2], v[3], 0, 0, 0, 0}));
+
+    // Hardware S# descriptors are 16 bytes (4 dwords), matching Xbox Series directly-indexed sampler heap stride
+    // (even/odd 16-byte slots such as 0x420/0x430 and 0x4a0/0x4b0 must pack without overlap).
+    static_assert(sizeof(SamplerWords) == 16);
+    {
+        constexpr std::size_t kSlots = 80;
+        std::array<std::uint8_t, kSlots * 16> heap{};
+        Sampler wrap_linear{};
+        wrap_linear.address_u = AddressMode::wrap;
+        wrap_linear.address_v = wrap_linear.address_w = AddressMode::clamp_last_texel;
+        wrap_linear.mag_filter = wrap_linear.min_filter = Filter::bilinear;
+        wrap_linear.mip_filter = MipFilter::linear;
+        Sampler clamp_point{};
+        clamp_point.address_u = clamp_point.address_v = clamp_point.address_w = AddressMode::clamp_last_texel;
+        clamp_point.mag_filter = clamp_point.min_filter = Filter::point;
+        clamp_point.mip_filter = MipFilter::point;
+
+        const SamplerWords w_even = encode(wrap_linear);
+        const SamplerWords w_odd = encode(clamp_point);
+        CHECK(w_even != w_odd);
+        for (const std::size_t idx : {std::size_t{0}, std::size_t{66}, std::size_t{74}})
+            std::memcpy(heap.data() + idx * 16, w_even.data(), 16);
+        for (const std::size_t idx : {std::size_t{1}, std::size_t{3}, std::size_t{67}, std::size_t{75}})
+            std::memcpy(heap.data() + idx * 16, w_odd.data(), 16);
+        for (const std::size_t idx : {std::size_t{0}, std::size_t{66}, std::size_t{74}}) {
+            SamplerWords got{};
+            std::memcpy(got.data(), heap.data() + idx * 16, 16);
+            CHECK(got == w_even && decode(got).address_u == AddressMode::wrap);
+        }
+        for (const std::size_t idx : {std::size_t{1}, std::size_t{3}, std::size_t{67}, std::size_t{75}}) {
+            SamplerWords got{};
+            std::memcpy(got.data(), heap.data() + idx * 16, 16);
+            CHECK(got == w_odd && decode(got).address_u == AddressMode::clamp_last_texel);
+        }
+    }
 
     std::printf("GFX10 descriptors: T#, S# and V# fields, round trips, %zu format rows and the Vulkan mappings OK\n",
                 std::size(format_table));

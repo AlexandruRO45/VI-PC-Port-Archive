@@ -737,8 +737,15 @@ bool resolve_acceleration_structure_postbuild(IUnknown* device, leonida::Acceler
 bool bound_descriptor_heap_bases(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS& cbv_srv_uav,
                                  D3D12_GPU_VIRTUAL_ADDRESS& sampler);
 
-// The size of every descriptor slot (GetDescriptorHandleIncrementSize), for handle ranges.
+// Descriptor slot sizes (GetDescriptorHandleIncrementSize), for handle ranges.
+// CBV/SRV/UAV, RTV and DSV use 32-byte slots; SAMPLER uses 16-byte hardware S# slots (4 dwords), matching Xbox
+// Series shaders that index directly-indexed sampler heaps at 16-byte stride.
 inline constexpr UINT descriptor_size = 32;
+inline constexpr UINT sampler_descriptor_size = 16;
+
+inline constexpr UINT descriptor_increment(D3D12_DESCRIPTOR_HEAP_TYPE type) {
+    return type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER ? sampler_descriptor_size : descriptor_size;
+}
 
 // ExecuteCommandLists returns void; this is what the last call on the queue did.
 leonida::ReplayResult last_execute_result(ID3D12CommandQueue* queue);

@@ -141,9 +141,10 @@
 namespace rt::d3d12 {
 namespace {
 
-// Every descriptor slot is this many bytes; an RTV or DSV slot holds a leonida::TargetView. The console's own
-// increments are open question 4 in docs/d3d12_vulkan.md; the application reads them from the device, as it must.
+// CBV/SRV/UAV, RTV and DSV slots are 32 bytes (`kDescriptorSize`); an RTV or DSV slot holds a leonida::TargetView.
+// SAMPLER slots are 16 bytes (`sampler_descriptor_size`, one hardware 4-dword S#), matching Xbox Series shaders.
 constexpr UINT kDescriptorSize = descriptor_size;
+constexpr UINT kSamplerDescriptorSize = sampler_descriptor_size;
 // The first 64 KiB of the GPU address arena are never handed out: VA 0 stays invalid, and the page is kept zero
 // for unbound vertex and index buffers to read (D3D12 reads zeros there).
 constexpr VkDeviceSize kZeroPage = 64 * 1024;  // zeroed: what unbound vertex and index buffers read
@@ -153,6 +154,7 @@ constexpr VkDeviceSize kArenaReserved = kZeroPage + VkDeviceSize(kQuadIndexCount
 // LEONIDA_ADDRESS_GUARD's header and sinks follow the quad indices (src/address_guard.h).
 static_assert(kArenaReserved <= leonida::address_guard::kGuardHeader);
 static_assert(sizeof(leonida::TargetView) <= kDescriptorSize);
+static_assert(sizeof(leonida::gfx10::SamplerWords) == kSamplerDescriptorSize);
 // pipeline_cache_store.h reads this layout without vulkan.h (D3D-704); remember the two.
 static_assert(sizeof(VkPipelineCacheHeaderVersionOne) == leonida::pipeline_cache_store::header_bytes);
 
@@ -5465,10 +5467,11 @@ struct DeviceState {
             if (it == visible_heaps.begin()) return;
             --it;
             const auto& heap = it->second;
-            if (table_va >= heap.end || (table_va - it->first) % kDescriptorSize != 0) return;
+            const UINT step = descriptor_increment(heap.type);
+            if (table_va >= heap.end || (table_va - it->first) % step != 0) return;
             sampler = heap.type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER;
             const auto slots = sampler ? descriptors : std::min(descriptors, kViewScanLimit);
-            end = table_va + std::min<VkDeviceSize>(heap.end - table_va, VkDeviceSize(slots) * kDescriptorSize);
+            end = table_va + std::min<VkDeviceSize>(heap.end - table_va, VkDeviceSize(slots) * step);
         }
         auto& aliases = leonida::title_va_aliases();
         // The table is in a live shader-visible heap (visible_heaps), one arena allocation: one mapping.
@@ -9838,10 +9841,12 @@ struct DeviceState {
         heap.pages->for_each_zeroed([&](std::size_t offset, std::size_t bytes) {
             std::memset(heap.copy + offset, 0, bytes);
             std::memset(heap.previous + offset, 0, bytes);
-            const auto first = std::uint32_t(offset / kDescriptorSize);
-            const auto end = std::uint32_t((offset + bytes) / kDescriptorSize);
-            for (auto slot = first; slot < end; ++slot) heap.retry[slot] = 0;
-            if (heap.resource_heap) heap.records.clear_range(first, end);
+            if (heap.resource_heap) {
+                const auto first = std::uint32_t(offset / kDescriptorSize);
+                const auto end = std::uint32_t((offset + bytes) / kDescriptorSize);
+                for (auto slot = first; slot < end; ++slot) heap.retry[slot] = 0;
+                heap.records.clear_range(first, end);
+            }
         });
         const auto t1 = clock::now();
         heap.fix_start = t1;
@@ -10367,8 +10372,8 @@ struct DeviceState {
                 heap->input = heap->mirror.data();
                 heap->previous = heap->made.data();
             }
-            heap->retry.assign(std::size_t(bytes / kDescriptorSize), 0);
             if (resource_heap) {
+                heap->retry.assign(std::size_t(bytes / kDescriptorSize), 0);
                 heap->records.set_texture_live_callback(&DeviceState::on_console_texture_live, this);
                 heap->records.reset(std::size_t(bytes / kDescriptorSize));
                 // Changes are kept from now on, before the first refresh writes a record.
@@ -14073,7 +14078,7 @@ public:
                    std::uint64_t console_size = 0)
         : device_(device), desc_(desc), console_address_(console_address), console_size_(console_size),
           console_addressed_(console_address != 0) {
-        const VkDeviceSize bytes = VkDeviceSize(desc_.NumDescriptors) * kDescriptorSize;
+        const VkDeviceSize bytes = VkDeviceSize(desc_.NumDescriptors) * descriptor_increment(desc_.Type);
         if (console_addressed_) {
             // The retail boot checks GetCPUDescriptorHandleForHeapStart() == address, so the CPU handles are the
             // title's memory and the GPU handles its console VA. A shader-visible heap there is read by shaders from
@@ -14138,11 +14143,12 @@ public:
             std::lock_guard lock(device_.visible_heap_mutex);
             device_.visible_heaps.erase(arena_offset_);
         }
+        const VkDeviceSize bytes = VkDeviceSize(desc_.NumDescriptors) * descriptor_increment(desc_.Type);
         if (in_arena_ && desc_.Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) {
-            device_.forget_nulled_table_slots(arena_offset_, VkDeviceSize(desc_.NumDescriptors) * kDescriptorSize);
+            device_.forget_nulled_table_slots(arena_offset_, bytes);
         }
         if (in_arena_) device_.arena_release(arena_offset_,
-                                            VkDeviceSize(desc_.NumDescriptors) * kDescriptorSize + guard_,
+                                            bytes + guard_,
                                             DeviceState::arena_descriptor_heap);
         if (guard_) device_.arena_guard_bytes.fetch_sub(guard_, std::memory_order_relaxed);
     }
@@ -14167,7 +14173,7 @@ public:
 
     bool owns_mapped_span(SIZE_T start, SIZE_T bytes) const {
         return in_arena_ && start == reinterpret_cast<SIZE_T>(cpu_) &&
-               bytes == SIZE_T(desc_.NumDescriptors) * kDescriptorSize;
+               bytes == SIZE_T(desc_.NumDescriptors) * descriptor_increment(desc_.Type);
     }
 
     const D3D12_DESCRIPTOR_HEAP_DESC& raw_desc() const { return desc_; }
@@ -16392,9 +16398,10 @@ bool DeviceState::materialize_table(std::uint64_t address, std::uint32_t slots) 
         auto it = visible_heaps.upper_bound(address);
         if (it != visible_heaps.begin()) {
             --it;
-            if (address < it->second.end && (address-it->first)%kDescriptorSize==0) {
-                if(it->second.type==D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) return true;
-                end = address + std::min<std::uint64_t>(it->second.end-address, std::uint64_t(slots)*kDescriptorSize);
+            const UINT step = descriptor_increment(it->second.type);
+            if (address < it->second.end && (address - it->first) % step == 0) {
+                if (it->second.type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) return true;
+                end = address + std::min<std::uint64_t>(it->second.end - address, std::uint64_t(slots) * step);
             }
         }
     }
@@ -26304,8 +26311,8 @@ public:
         return finish(result);
     }
 
-    UINT STDMETHODCALLTYPE GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE) override {
-        return kDescriptorSize;
+    UINT STDMETHODCALLTYPE GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE type) override {
+        return descriptor_increment(type);
     }
 
     void STDMETHODCALLTYPE CreateRenderTargetView(ID3D12Resource* resource, const D3D12_RENDER_TARGET_VIEW_DESC* desc,
@@ -26500,8 +26507,9 @@ public:
     void STDMETHODCALLTYPE CopyDescriptors(UINT destination_ranges, const D3D12_CPU_DESCRIPTOR_HANDLE* destinations,
                                            const UINT* destination_sizes, UINT source_ranges,
                                            const D3D12_CPU_DESCRIPTOR_HANDLE* sources, const UINT* source_sizes,
-                                           D3D12_DESCRIPTOR_HEAP_TYPE) override {
+                                           D3D12_DESCRIPTOR_HEAP_TYPE type) override {
         if (!destinations || !sources) return;
+        const UINT step = descriptor_increment(type);
         UINT d = 0, s = 0, d_at = 0, s_at = 0;  // the range on each side, and the position in it
         while (d < destination_ranges && s < source_ranges) {
             if (d_at >= (destination_sizes ? destination_sizes[d] : 1) || !destinations[d].ptr) {
@@ -26511,20 +26519,21 @@ public:
                 ++s;
                 s_at = 0;
             } else {
-                std::memmove(reinterpret_cast<std::uint8_t*>(destinations[d].ptr) + std::size_t(d_at) * kDescriptorSize,
-                             reinterpret_cast<const std::uint8_t*>(sources[s].ptr) + std::size_t(s_at++) * kDescriptorSize,
-                             kDescriptorSize);
-                state_.probe_api(destinations[d].ptr + SIZE_T(d_at++) * kDescriptorSize, 1);  // LOCAL DIAGNOSTIC
+                std::memmove(reinterpret_cast<std::uint8_t*>(destinations[d].ptr) + std::size_t(d_at) * step,
+                             reinterpret_cast<const std::uint8_t*>(sources[s].ptr) + std::size_t(s_at++) * step,
+                             step);
+                state_.probe_api(destinations[d].ptr + SIZE_T(d_at++) * step, 1);  // LOCAL DIAGNOSTIC
             }
         }
     }
 
     void STDMETHODCALLTYPE CopyDescriptorsSimple(UINT count, D3D12_CPU_DESCRIPTOR_HANDLE destination,
                                                  D3D12_CPU_DESCRIPTOR_HANDLE source,
-                                                 D3D12_DESCRIPTOR_HEAP_TYPE) override {
+                                                 D3D12_DESCRIPTOR_HEAP_TYPE type) override {
         if (!destination.ptr || !source.ptr) return;
+        const UINT step = descriptor_increment(type);
         std::memmove(reinterpret_cast<void*>(destination.ptr), reinterpret_cast<const void*>(source.ptr),
-                     std::size_t(count) * kDescriptorSize);
+                     std::size_t(count) * step);
         state_.probe_api(destination.ptr, count);  // LOCAL DIAGNOSTIC
         state_.probe_view("CopyDescriptorsSimple", destination.ptr, count);
     }
@@ -27022,12 +27031,12 @@ public:
         state_.context->note_shader_image(r->id());
     }
 
-    // A sampler is an S# in the first 16 bytes of the slot; the shader finds the sampler by those four dwords.
+    // A sampler is a 16-byte S# (kSamplerDescriptorSize); the shader finds the sampler by those four dwords.
     void STDMETHODCALLTYPE CreateSampler(const D3D12_SAMPLER_DESC* desc,
                                          D3D12_CPU_DESCRIPTOR_HANDLE destination) override {
         d3d12_trace::record("ID3D12Device::CreateSampler");
         if (!destination.ptr) return;
-        std::memset(reinterpret_cast<void*>(destination.ptr), 0, kDescriptorSize);
+        std::memset(reinterpret_cast<void*>(destination.ptr), 0, kSamplerDescriptorSize);
         if (!desc) return;
         const leonida::gfx10::SamplerWords words = leonida::gfx10::encode(sampler_descriptor(*desc, &state_));
         std::memcpy(reinterpret_cast<void*>(destination.ptr), words.data(), sizeof(words));
@@ -27047,7 +27056,7 @@ public:
             return;
         }
         const leonida::gfx10::SamplerWords words = sampler2_words(*desc);
-        std::memset(reinterpret_cast<void*>(destination.ptr), 0, kDescriptorSize);
+        std::memset(reinterpret_cast<void*>(destination.ptr), 0, kSamplerDescriptorSize);
         std::memcpy(reinterpret_cast<void*>(destination.ptr), words.data(), sizeof(words));
         state_.bind_sampler(words);
     }

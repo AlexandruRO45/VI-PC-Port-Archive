@@ -1705,7 +1705,7 @@ private:
                 va - cbv_srv_uav_base_ < std::uint64_t(cbv_srv_uav_num_descriptors_) * descriptor_size) {
                 va = cbv_srv_uav_shader_va_ + (va - cbv_srv_uav_base_);
             } else if (sampler_shader_va_ != sampler_base_ && sampler_num_descriptors_ && va >= sampler_base_ &&
-                       va - sampler_base_ < std::uint64_t(sampler_num_descriptors_) * descriptor_size) {
+                       va - sampler_base_ < std::uint64_t(sampler_num_descriptors_) * sampler_descriptor_size) {
                 va = sampler_shader_va_ + (va - sampler_base_);
             } else {
                 va = console_descriptor_table_va(va);
@@ -1909,14 +1909,15 @@ private:
         if (!va) return;
         D3D12_GPU_VIRTUAL_ADDRESS bases[3]{cbv_srv_uav_base_, sampler_base_, 0};
         std::uint64_t counts[3]{heap_slots_[0], heap_slots_[1], 0};
+        const std::uint64_t steps[3]{descriptor_size, sampler_descriptor_size, descriptor_size};
         int heap = -1;
         for (int h = 0; h < 2; ++h)
-            if (bases[h] && counts[h] && va >= bases[h] && va < bases[h] + counts[h] * descriptor_size)
+            if (bases[h] && counts[h] && va >= bases[h] && va < bases[h] + counts[h] * steps[h])
                 heap = h;
         std::uint64_t console_bytes = 0;
         if (heap < 0 && console_descriptor_heap_range(va, bases[2], console_bytes)) {
             heap = 2;  // a console descriptor heap (Xbox slot 14) in title memory, read from its arena copy
-            counts[2] = console_bytes / descriptor_size;
+            counts[2] = console_bytes / steps[2];
         }
         if (heap < 0) {
             static std::atomic<int> outside{0};
@@ -1927,7 +1928,7 @@ private:
                              (unsigned long long)bases[1], heap_slots_[1]);
             return;
         }
-        const std::uint64_t first = (va - bases[heap]) / descriptor_size;
+        const std::uint64_t first = (va - bases[heap]) / steps[heap];
         const std::uint64_t end = first + (declared ? declared : 1);
         if (heap == 2 && console_high_base_ != bases[2]) {
             console_high_base_ = bases[2];

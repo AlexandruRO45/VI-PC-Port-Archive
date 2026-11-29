@@ -342,15 +342,28 @@ void local_write_through(const DeviceProxy* device, D3D12_CPU_DESCRIPTOR_HANDLE 
 }
 
 // Caller holds descriptor_range_mutex, keeping the backing alive for the complete copy.
-std::uint64_t copy_title_slots(std::uint8_t* dest, SIZE_T source, SIZE_T bytes) {
-    const SIZE_T slots = bytes / kLocalDescriptorBytes;
-    if (!local_accessible(source, bytes, false)) return 0;
+std::uint64_t copy_title_slots(std::uint8_t* dest, SIZE_T source, SIZE_T bytes, SIZE_T stride) {
+    if (!stride) return 0;
+    const SIZE_T slots = bytes / stride;
+    if (!slots || !local_accessible(source, bytes, false)) return 0;
     std::uint64_t copied = 0;
     for (SIZE_T i = 0; i < slots; ++i) {
-        const SIZE_T at = i * kLocalDescriptorBytes;
-        const auto* from = reinterpret_cast<const std::uint64_t*>(source + at);
-        if (!(from[0] | from[1] | from[2] | from[3])) continue;  // keep slots populated only in the real heap
-        std::memcpy(dest + at, from, kLocalDescriptorBytes);
+        const SIZE_T at = i * stride;
+        const auto* from = reinterpret_cast<const std::uint8_t*>(source + at);
+        std::uint64_t nonzero = 0;
+        if (stride == 16) {
+            std::uint64_t q[2];
+            std::memcpy(q, from, sizeof(q));
+            nonzero = q[0] | q[1];
+        } else if (stride == 32) {
+            std::uint64_t q[4];
+            std::memcpy(q, from, sizeof(q));
+            nonzero = q[0] | q[1] | q[2] | q[3];
+        } else {
+            for (SIZE_T b = 0; b < stride; ++b) nonzero |= from[b];
+        }
+        if (!nonzero) continue;  // keep slots populated only in the real heap
+        std::memcpy(dest + at, from, stride);
         ++copied;
     }
     return copied;
@@ -365,10 +378,11 @@ std::uint64_t pull_title_descriptors(void*, std::uint8_t* real, std::size_t byte
     for (const DescriptorRange& range : descriptor_ranges()) {
         const SIZE_T size = range.custom_end - range.custom_start;
         if (addr < range.real_start || addr - range.real_start >= size) continue;
+        const SIZE_T stride = range.stride ? range.stride : kLocalDescriptorBytes;
         const SIZE_T offset = addr - range.real_start;
-        if (offset % kLocalDescriptorBytes) return 0;
+        if (offset % stride) return 0;
         // real is the queue's live vkMapMemory destination. Wine can report it as free to VirtualQuery.
-        return copy_title_slots(real, range.custom_start + offset, std::min(bytes, size - offset));
+        return copy_title_slots(real, range.custom_start + offset, std::min(bytes, size - offset), stride);
     }
     return 0;
 }
@@ -383,18 +397,19 @@ void local_mirror_table(const DeviceProxy* device, std::uint64_t gpu_handle) {
         const std::uint64_t gpu_start = local_real_gpu_start(range.heap).ptr;
         const std::uint64_t bytes = range.custom_end - range.custom_start;
         if (!gpu_start || gpu_handle < gpu_start || gpu_handle >= gpu_start + bytes) continue;
-        const std::uint64_t offset = (gpu_handle - gpu_start) / kLocalDescriptorBytes * kLocalDescriptorBytes;
-        const std::uint64_t slots = (std::min<std::uint64_t>)(kLocalMirrorSlots, (bytes - offset) / kLocalDescriptorBytes);
-        const SIZE_T copy_bytes = slots * kLocalDescriptorBytes;
         // A mapped real range is the Vulkan device's live arena: shaders of lists already submitted read it, and the
         // queue rewrites the slots it pulls there in place (buffer addresses rebased) when it submits. A raw copy made
         // here, while a list is recorded, could overwrite a translated slot an earlier submission is still reading.
         // The queue pulls the title's slots for every bound table itself (pull_title_descriptors), so a mapped range
         // is left to it.
         if (range.mapped) return;
+        const SIZE_T stride = range.stride ? range.stride : kLocalDescriptorBytes;
+        const std::uint64_t offset = (gpu_handle - gpu_start) / stride * stride;
+        const std::uint64_t slots = (std::min<std::uint64_t>)(kLocalMirrorSlots, (bytes - offset) / stride);
+        const SIZE_T copy_bytes = slots * stride;
         if (!local_accessible(range.real_start + offset, copy_bytes, true)) return;
         const auto copied = copy_title_slots(reinterpret_cast<std::uint8_t*>(range.real_start + offset),
-                                             range.custom_start + offset, copy_bytes);
+                                             range.custom_start + offset, copy_bytes, stride);
         static std::atomic<int> said{0};
         if (said.fetch_add(1) < 4)
             std::fprintf(stderr, "[rt] d3d12_xs: local: table at heap offset 0x%llx: %llu of %llu slots taken from the "
@@ -4801,15 +4816,14 @@ HRESULT proxy_unwrapping_call(DeviceProxy* self, std::uint64_t a1, std::uint64_t
     return static_cast<HRESULT>(static_cast<std::uint32_t>(forward_device<Slot>(self, r1, r2, r3, r4, a5)));
 }
 
-// A console descriptor heap carries a size as well as an address, and that size is 32 bytes per descriptor. A PC
-// desc's trailing words are whatever the caller holds next; they do not encode NumDescriptors * 32, so this
-// separates the two layouts without guessing anything about the address itself.
+// A console descriptor heap carries a size as well as an address, and that size is NumDescriptors * stride (16 bytes
+// per sampler S#, 32 bytes per view/RTV/DSV). A PC desc's trailing words are whatever the caller holds next; they do
+// not encode NumDescriptors * stride, so this separates the two layouts without guessing anything about the address.
 static bool console_heap_range_plausible(const D3D12_DESCRIPTOR_HEAP_DESC* desc, std::uint64_t address,
-                                         std::uint64_t size) {
-    constexpr std::uint64_t kConsoleDescriptorSize = 32;
-    if (address == 0 || size == 0) return false;
-    if (desc->NumDescriptors == 0 || desc->NumDescriptors > (0xFFFFFFFFull / kConsoleDescriptorSize)) return false;
-    if (size != static_cast<std::uint64_t>(desc->NumDescriptors) * kConsoleDescriptorSize) return false;
+                                         std::uint64_t size, std::uint64_t stride) {
+    if (address == 0 || size == 0 || stride == 0) return false;
+    if (desc->NumDescriptors == 0 || desc->NumDescriptors > (0xFFFFFFFFull / stride)) return false;
+    if (size != static_cast<std::uint64_t>(desc->NumDescriptors) * stride) return false;
     return true;
 }
 
@@ -4880,14 +4894,14 @@ HRESULT proxy_create_descriptor_heap(DeviceProxy* self, const D3D12_DESCRIPTOR_H
             }
             // A non-zero word is not evidence of that layout - the bytes after a PC desc are whatever the caller holds
             // next, and they are almost always readable and non-zero. The size has to agree with the descriptor count
-            // (32 bytes each, the console's and this layer's stride), and the range has to be the title's writable
+            // (16 bytes per sampler S#, 32 bytes per view/RTV/DSV), and the range has to be the title's writable
             // memory; otherwise the PC heap stands (a read-only or mismatched range falls back). Physical pages are
             // committed on first touch (xmem), so the range's pages are committed first, as slot 133 does: a range the
             // title mapped but has not written yet is still reserved and would read as not writable.
             // The range may also lie under a slot-133 shadow or a title window whose write watch made its pages
             // read-only (the title places a buffer over the memory it carves the heap from); those pages are the
             // title's writable memory all the same, so they are pinned writable while the range is checked.
-            const bool plausible = console_heap_range_plausible(desc, address, size) && address <= UINTPTR_MAX - size;
+            const bool plausible = console_heap_range_plausible(desc, address, size, stride) && address <= UINTPTR_MAX - size;
             std::uint64_t pin = 0;
             if (plausible) {
                 if (const PlacedAtVaPagesHook pages = g_placed_at_va_pages.load(std::memory_order_acquire))
@@ -5106,8 +5120,10 @@ void proxy_copy_descriptors_simple(DeviceProxy* self, UINT num_descriptors, D3D1
         const std::uint64_t n = ++copies;
         if (n <= 24 || n % 600 == 0 || n % 600 == 1) {
             std::uint32_t w[8]{};
-            if (dest.ptr && num_descriptors && accessible_range(reinterpret_cast<const void*>(dest.ptr), sizeof w, false))
-                std::memcpy(w, reinterpret_cast<const void*>(dest.ptr), sizeof w);  // a handle need not be CPU memory (mocks)
+            const std::size_t preview_bytes = type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER ? 16 : sizeof w;
+            if (dest.ptr && num_descriptors &&
+                accessible_range(reinterpret_cast<const void*>(dest.ptr), preview_bytes, false))
+                std::memcpy(w, reinterpret_cast<const void*>(dest.ptr), preview_bytes);  // a handle need not be CPU memory (mocks)
             std::fprintf(stderr, "[rt] fsdraw: CopyDescriptorsSimple #%llu n %u type %d dest 0x%llx -> 0x%llx src 0x%llx -> "
                                  "0x%llx first slot now [%08x %08x %08x %08x %08x %08x %08x %08x]\n",
                          static_cast<unsigned long long>(n), num_descriptors, int(type),
@@ -5214,13 +5230,13 @@ void proxy_create_sampler_x(DeviceProxy* self, const D3D12_SAMPLER_DESC* desc, s
             std::fprintf(stderr, "[rt] d3d12_xs: slot 61 CreateSamplerX without a description (skipped)\n");
         return;
     }
-    D3D12_CPU_DESCRIPTOR_HANDLE handle{};
+    const D3D12_CPU_DESCRIPTOR_HANDLE custom{static_cast<SIZE_T>(dest)};
     // A destination in the title's own descriptor range is translated to the real heap's, as device slots 17 to 24 do.
-    handle = translate_cpu_handle(self, D3D12_CPU_DESCRIPTOR_HANDLE{static_cast<SIZE_T>(dest)});
+    const D3D12_CPU_DESCRIPTOR_HANDLE handle = translate_cpu_handle(self, custom);
     self->real->CreateSampler(desc, handle);
     // And stored at the title's address for a title-backed heap, as slot 22 does: a title that copies its samplers
     // from that memory would otherwise copy zeros.
-    local_write_through(self, D3D12_CPU_DESCRIPTOR_HANDLE{static_cast<SIZE_T>(dest)}, 1);
+    local_write_through(self, custom, 1);
 }
 
 // The Xbox slot 67 creates a compute pipeline from native GPU code: (desc, riid, out), named
