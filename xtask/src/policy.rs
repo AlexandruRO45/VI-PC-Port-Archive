@@ -13,8 +13,13 @@ use anyhow::{Context, Result, bail};
 const MAX_FILE_SIZE: usize = 512 * 1024;
 const MAX_ENCODED_RUN: usize = 512;
 
+// "c" and "py": source of small tools for running under Linux/Proton (an
+// LD_PRELOAD shim and a profiler that need no root), each under 10 KB and
+// readable as text, like the "sh" and "ps1" scripts. They are built or run by
+// the user on their own machine; no binaries or game data come with them.
 const ALLOWED_EXTENSIONS: &[&str] = &[
     "rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "hlsl", "hlsli", "ps1", "cmd", "sh",
+    "c", "py",
 ];
 const ALLOWED_NAMES: &[&str] = &[
     ".gitignore",
