@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T01:12:51Z",
+  "generated_at": "2026-11-29T01:15:45Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 383,
     "needing_tests": 133,
     "ready_to_merge": 39,
     "llm_cached": 133,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -124,16 +124,18 @@
         "nvidia",
         "amd"
       ],
-      "needs_nvidia": true,
+      "needs_nvidia": false,
       "needs_amd": true,
       "test_tier": 2,
       "areas": [
         "area:d3d12",
         "area:shaders"
       ],
-      "safe_checks": 0,
+      "safe_checks": 1,
       "not_yet_checks": 0,
-      "checked_by": [],
+      "checked_by": [
+        "Kalmarv"
+      ],
       "disagrees": false,
       "testing_hint": "Run `xcl shaders --measure-pso` and `--precompile --pipelines` on the largest compute programs, and confirm they complete without stack overflow and that `xcl run` launch preparation starts normally. Check the named thre",
       "red_flags": [
@@ -1898,7 +1900,7 @@
       "author": "Lakanya",
       "base": "main",
       "head_sha": "b11fe096e2dcb554b47044c6baa33d9e1931f30e",
-      "updated_at": "2026-11-28T23:40:27Z",
+      "updated_at": "2026-11-29T01:14:35Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
