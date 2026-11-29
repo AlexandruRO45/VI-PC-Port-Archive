@@ -1516,6 +1516,20 @@
       "test_tier": 3,
       "testing_hint": "Compile multi-wave CS and MS programs with s_barrier directly to DXIL (no HLSL fallback), then run on NVIDIA and AMD, including waves that exit early. Compare against XCL_SAFE_BARRIER=0 for output and hang behavior."
     },
+    "3269:b97cdff57c05f005a3e04aa6054642eb5b8e5012": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Commit message is truncated mid-sentence ('the loop keeps main's fold_guarded_selects, the'), so the intended port scope is unclear.",
+        "The movrel test's disassembly assertions are wrapped in `if let Ok`, so they silently pass if disassembly fails.",
+        "uses_double_extensions now scans only reachable blocks, a behavior change that affects shader feature flags and needs checking."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify translated shaders still validate and render identically with the new optimizer loop, including the new passes and the XCL_DXIL_NO_OPT toggles. Also run the three new opt tests and the movrel test, checking NaN or"
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",

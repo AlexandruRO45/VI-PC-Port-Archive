@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T02:57:24Z",
+  "generated_at": "2026-11-29T03:00:33Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 392,
-    "needing_tests": 141,
+    "gate_passing_candidates": 393,
+    "needing_tests": 142,
     "ready_to_merge": 41,
-    "llm_cached": 141,
+    "llm_cached": 142,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -1934,6 +1934,38 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3269,
+      "title": "Recompiler: direct DXIL optimizer runs to a fixed point with new passes",
+      "url": "https://github.com/xcl-dev/xcl/pull/3269",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "b97cdff57c05f005a3e04aa6054642eb5b8e5012",
+      "updated_at": "2026-11-29T02:59:08Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify translated shaders still validate and render identically with the new optimizer loop, including the new passes and the XCL_DXIL_NO_OPT toggles. Also run the three new opt tests and the movrel test, checking NaN or",
+      "red_flags": [
+        "Commit message is truncated mid-sentence ('the loop keeps main's fold_guarded_selects, the'), so the intended port scope is unclear.",
+        "The movrel test's disassembly assertions are wrapped in `if let Ok`, so they silently pass if disassembly fails.",
+        "uses_double_extensions now scans only reachable blocks, a behavior change that affects shader feature flags and needs checking."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
