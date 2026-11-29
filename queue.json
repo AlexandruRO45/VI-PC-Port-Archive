@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T09:01:56Z",
+  "generated_at": "2026-11-29T09:03:26Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 397,
@@ -724,7 +724,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "a173b472930ab5b109eb8dff9f1c5a21563363a6",
-      "updated_at": "2026-11-29T07:54:09Z",
+      "updated_at": "2026-11-29T09:01:36Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -759,7 +759,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "a343eafc067773f013fc2a8df8e730a21e2e23c3",
-      "updated_at": "2026-11-29T06:39:44Z",
+      "updated_at": "2026-11-29T09:01:33Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -793,7 +793,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "cb7fe9bd79ca8d2b55c229190a0dc8572749a1e9",
-      "updated_at": "2026-11-29T03:23:17Z",
+      "updated_at": "2026-11-29T09:01:29Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -826,7 +826,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "44be66d4c340e734724b161535354f6ae057ff5f",
-      "updated_at": "2026-11-29T03:23:16Z",
+      "updated_at": "2026-11-29T09:01:25Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -928,7 +928,7 @@
       "author": "Lakanya",
       "base": "main",
       "head_sha": "da008306ccefa1e79b8c2a58a037e6f8b749a2e1",
-      "updated_at": "2026-11-29T03:23:28Z",
+      "updated_at": "2026-11-29T09:01:23Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
