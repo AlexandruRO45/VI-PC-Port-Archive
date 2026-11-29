@@ -317,7 +317,12 @@ if (-not $FrameGen -and -not $NoFrameGen -and ($Resolution -or $Lowest) -and -no
         # Reflex holds the frames shown to 28 a second (14 rendered, 71.4 ms apart), so that the made frames fall
         # evenly between the rendered ones (fg.rs, limit_us). Same save, 1080 lines, RTX 4060 Ti (2026-11-28): rendered
         # frames 70.6 ms mean, 68.8 median, 76.6 p90 without it; 72.5, 71.4, 76.7 with 28 (the spread of a phase's
-        # p90 over its median 7.8 -> 5.3 ms); 26 cost two shown frames a second for no more evenness.
+        # p90 over its median 7.8 -> 5.3 ms); 26 cost two shown frames a second for no more evenness. Again at the
+        # launcher's default of 2026-11-29 (the title's dynamic resolution, one start each, standing): rendered
+        # frames 72 to 76 ms median whatever the limit (28: 73.8, 30: 72.3 and 76.4, 32: 66.8 and 71.6, none: 74.4;
+        # the start's view, 10,700 to 11,900 draws, decides it), the card 90 to 96 % busy; the p90 3.2 ms over the
+        # median with 28 and 4.8 to 10.6 with the others. Frame generation itself costs the card some 8 to 10 ms of
+        # a rendered frame here (57 to 60 ms without it at like draws), so 30 shown is not there yet to hold.
         # -More @{LEONIDA_FG_LIMIT_FPS='0'}: no limit.
         $settings.LEONIDA_FG_LIMIT_FPS = '28'
     }

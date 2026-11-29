@@ -510,6 +510,49 @@ unsafe impl Send for BakeList {}
 /// upload-only host command list.
 static BAKE_UPLOAD: std::sync::Mutex<Option<BakeList>> = std::sync::Mutex::new(None);
 
+/// Leonida: bake upload lists sent ahead ([`bake_ahead`]) and not known to have run yet, with the
+/// number of their submission.
+static BAKE_FLYING: std::sync::Mutex<Vec<(BakeList, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether a decoration bake's uploads are sent ahead as a flight of their own (`Host::execute_gated`),
+/// their slots shown by the gate's thread once the card has run them, and the list with the bake's
+/// draw sent behind a gate in the card's queue that opens then, instead of settling everything in
+/// the air, waiting for the uploads and showing the slots then (`LEONIDA_BAKE_AHEAD=1`, or by turns
+/// with `LEONIDA_AB`; off by default). Either way no list sees a slot's new view before its upload
+/// has run, and the bake's draw sees it. On a tour (2026-11-29) the synchronous form was the one
+/// submission waited for in play ("lists run synchronously"): 0.2 a frame, 20 to 60 ms each, 3.5 to
+/// 12.4 ms a frame of a list thread's time. With the gate right behind the uploads (the first form
+/// of this) the card waited 2.2 to 3.4 ms at each while the slots were shown, and in turns of 4 s
+/// moving (33 pairs) the frame was the same: median +0.9 +-1.6 ms (the median pair -0.4). In front of
+/// the bake's list, as now, no submission made the card wait at it, and the frame was still the same
+/// (33 pairs: +2.0 +-1.8 ms, the median pair +0.2), with no fault in 546 frames of a recorded tour:
+/// the list threads' waits do not reach the frame here, so it stays off.
+fn bake_ahead() -> bool {
+    const SWITCH: &str = "LEONIDA_BAKE_AHEAD";
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick(SWITCH) {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on(SWITCH))
+}
+
+/// Leonida: the bake's upload list just sent ahead as submission `number` ([`bake_ahead`]) waits in
+/// [`BAKE_FLYING`] until the card has run it; the slot takes one there that it has run (reset), or
+/// none, and a new one is made at the next bake.
+fn bake_flown(slot: &mut Option<BakeList>, number: u64) {
+    let mut flying = BAKE_FLYING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(list) = slot.take() {
+        flying.push((list, number));
+    }
+    let finished = crate::host::finished_submission();
+    if let Some(i) = flying.iter().position(|&(_, n)| n <= finished) {
+        let (list, _) = flying.swap_remove(i);
+        list.0.reset();
+        *slot = Some(list);
+    }
+}
+
 /// Pending descriptor publications for a synchronous bake upload pass: slots
 /// stay on `neutral()` (or their previous compatible view) until the dedicated
 /// upload list has finished executing on the host GPU.
@@ -517,6 +560,12 @@ struct BakeSync {
     publish: Vec<(u32, u64, u64)>,
     keep: Vec<std::sync::Arc<crate::resource::HostTexture>>,
 }
+
+/// Leonida: a bake's [`BakeSync::keep`], let go on the gate's thread once its slots are shown
+/// ([`bake_ahead`]).
+struct BakeKept(#[allow(dead_code)] Vec<std::sync::Arc<crate::resource::HostTexture>>);
+// SAFETY: reference-counted host textures (D3D12 objects, free-threaded), only dropped there.
+unsafe impl Send for BakeKept {}
 
 /// The pixel shaders of the title's decoration bake (the title:
 /// `PS_BakeDecorations_*`), by the first 16 hex digits of their hash as the
@@ -3480,6 +3529,9 @@ impl State {
                 }
             }
             let exact = bake_exact();
+            // (With the uploads sent ahead: the number of their submission, once the list is let
+            // go of the slot below.)
+            let mut flown = None;
             if let (Some(gpu), Some(BakeList(bake_list))) = (gpu, bake_slot.as_ref()) {
                 let mut sync = BakeSync { publish: Vec::new(), keep: Vec::new() };
                 crate::texture::BAKING.set(exact);
@@ -3512,7 +3564,35 @@ impl State {
                     PASS_BUDGET.set(None);
                 }
                 crate::texture::BAKING.set(false);
-                if bake_list.has_recorded_work() {
+                let recorded = bake_list.has_recorded_work();
+                if bake_ahead() && (recorded || !sync.publish.is_empty()) {
+                    if recorded {
+                        bake_list.close();
+                    }
+                    // Shown by the gate's thread, the heap looked up again there (it may be gone).
+                    let at = std::ptr::from_ref(heap) as usize;
+                    let BakeSync { publish, keep } =
+                        std::mem::replace(&mut sync, BakeSync { publish: Vec::new(), keep: Vec::new() });
+                    let keep = BakeKept(keep);
+                    let show = move || {
+                        crate::descriptor::with_heap(at, |heap| {
+                            if let Some(host) = heap.host() {
+                                for (index, handle, key) in publish {
+                                    let _ = host.publish_uploaded_slot(index, handle, key);
+                                }
+                            }
+                        });
+                        drop(keep);
+                    };
+                    let (number, _) = gpu.execute_gated(recorded.then_some(bake_list), Box::new(show));
+                    if recorded {
+                        if number == 0 {
+                            bake_list.reset();
+                        } else {
+                            flown = Some(number);
+                        }
+                    }
+                } else if recorded {
                     bake_list.close();
                     gpu.execute_sync_internal(bake_list);
                     bake_list.reset();
@@ -3528,6 +3608,12 @@ impl State {
                 if run_pass && served && exact {
                     BAKE_SERVED.store(host.texture_news().0 + 1, Ordering::Relaxed);
                 }
+                if let Some(number) = flown {
+                    bake_flown(&mut bake_slot, number);
+                }
+                // The bake's draw picks by index what this pass, or one on another thread, uploaded:
+                // its list waits behind a gate not opened yet (none in the synchronous form).
+                list.wait_gate(crate::host::gate_pending());
                 BAKED_MS.fetch_add(began.elapsed().as_millis() as u64, Ordering::Relaxed);
                 return;
             }

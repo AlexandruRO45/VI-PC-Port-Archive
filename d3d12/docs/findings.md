@@ -906,3 +906,19 @@ the card's own 55 ms.
   (two console waves) that shares LDS between them through atomics (`ds_add_rtn_u32`, `ds_cmpst_rtn_b32`), lane counts
   (`v_mbcnt`) and lane reads (`v_readlane`) inside lane branches; the others are one console wave with LDS read and
   written in one lane branch region (`LEONIDA_WAVE_WHY=1`). Neither the paired nor the wave-wide form takes them.
+
+- **The decoration bake's uploads were the one submission waited for in play.** Lists run synchronously, counted by
+  where they were run (diagnostics, `sync_callers`): on a tour only `draw.rs`'s bake pass, 0.17 to 0.22 a frame,
+  20 to 60 ms each (3.5 to 12.4 ms a frame of a list thread's time). Its synchronous form settles everything in the
+  air so that no list sees a slot's new view before its upload has run and the bake's draw, which picks the slots
+  by index, sees them. `LEONIDA_BAKE_AHEAD=1` sends the uploads ahead as a flight of their own instead; a thread of
+  ours shows the slots once the card has run them, and a gate in the card's queue (a fence the queue waits on,
+  `Host::execute_gated`) holds back the list with the bake's draw until it has. With the gate right behind the
+  uploads the card waited 2.2 to 3.4 ms at each while the slots were shown, and in turns of 4 s moving (33 pairs) the
+  frame was the same: medians +0.9 +-1.6 ms (the median pair -0.4), p90 +2.8 +-3.3. The gate now stands in front of
+  the list with the bake's draw instead: on a tour and in turns again, every such submission found it open already
+  (0.04 to 0.11 a frame; none made the card wait, while showing a pass's slots took 0.05 to 9 ms on the gate's
+  thread), and the frame was still the same (33 pairs: medians +2.0 +-1.8 ms, the median pair +0.2; p90 +0.7 +-3.0).
+  The tour's 546 recorded frames had no one-frame fault: the nine flagged are the camera swinging round the player,
+  whose clothes (the bake's own output) were right in every frame. So the list threads' waits for the bake do not
+  reach the frame here, and the switch stays off.
