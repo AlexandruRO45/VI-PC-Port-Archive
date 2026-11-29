@@ -2452,8 +2452,11 @@ pub(crate) fn let_go_idle() {
 /// Host copies made in the PC's memory while the card had no room
 /// ([`textures_in_pc`]) stayed there for good: sampled over the bus for the
 /// rest of the session (open item of v0.2.0-pre.5). Here, once the card is
-/// well under its line again (a tenth of the budget below it, so that what
-/// comes back does not put it over at once), those that nothing holds (no
+/// under its line again (the headroom [`line_for`] leaves for the host's own
+/// needs keeps what comes back from putting it over at once; the gate was a
+/// tenth of the budget below the line, which steady play never reached:
+/// 11.3 GB in use of an 11.0 GB budget with 24,000 textures in the PC's
+/// memory, 2026-11-28), those that nothing holds (no
 /// list not yet reset, no descriptor slot: the sweep's own rules, so no
 /// shader can be reading them) and that were not used for 2 s and 4 frames
 /// are let go, at most 64 MB a look; the next use makes the copy again,
@@ -2464,7 +2467,6 @@ pub(crate) fn let_go_idle() {
 #[cfg(windows)]
 fn back_to_card(all: &std::collections::BTreeSet<usize>, memory: Option<[u64; 4]>) {
     use std::sync::atomic::Ordering::Relaxed;
-    const MOST: u64 = 64 << 20;
     const IDLE_MS: u64 = 2_000;
     const IDLE_FRAMES: u64 = 4;
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -2476,9 +2478,8 @@ fn back_to_card(all: &std::collections::BTreeSet<usize>, memory: Option<[u64; 4]
         return;
     }
     let used = used.saturating_sub(crate::pool::texture_room()) + crate::shadow::card_room_kept() + targets_room_kept();
-    let line = room_line(budget);
-    let below = line.saturating_sub(budget / 10);
-    if used >= below {
+    let room = back_room(room_line(budget), used);
+    if room == 0 {
         return;
     }
     // Taken out of the list, and the list's lock let go: [`hosted`] takes
@@ -2487,7 +2488,6 @@ fn back_to_card(all: &std::collections::BTreeSet<usize>, memory: Option<[u64; 4]
     if list.is_empty() {
         return;
     }
-    let room = (below - used).min(MOST);
     let (mut went, mut bytes) = (0u64, 0u64);
     list.retain(|&at| {
         // Freed: out of the list.
@@ -2543,6 +2543,20 @@ fn back_to_card(all: &std::collections::BTreeSet<usize>, memory: Option<[u64; 4]
             );
         }
     }
+}
+
+/// What [`back_to_card`] may let go at one look: up to 64 MB while the
+/// card's use, weighed as [`room`] weighs it, is under its line, and nothing
+/// at or over the line. The gate was a tenth of the budget below the line,
+/// so that what comes back does not put the card over at once; steady play
+/// never came that low (11.3 GB in use of an 11.0 GB budget, 2026-11-28),
+/// and a copy let go is made again only where [`room`] says there is room,
+/// whose own headroom ([`line_for`], `VICTORY_ROOM_REAL`) bounds what comes
+/// back.
+#[cfg(any(windows, test))]
+fn back_room(line: u64, used: u64) -> u64 {
+    const MOST: u64 = 64 << 20;
+    line.saturating_sub(used).min(MOST)
 }
 
 /// Since the start: looks of [`let_go_idle`], their microseconds, and the
@@ -5222,6 +5236,22 @@ float4 lit() : SV_Target { return 1.0; }
         // 6 GB: 90 % (768 MiB would be more than a tenth).
         assert_eq!(line_for(6_000 * MIB), 6_000 * MIB / 100 * 90);
         assert_eq!(line_for(0), 0);
+    }
+
+    /// L0 copies come back once use is under the line, not a tenth of the
+    /// budget below it: steady play stood between the two for whole sessions.
+    #[test]
+    fn promotion_room_opens_at_the_line() {
+        const MIB: u64 = 1 << 20;
+        let budget = 11_013 * MIB;
+        let line = line_for(budget);
+        // Steady play: above the old gate (line − budget/10), under the line.
+        assert_eq!(back_room(line, line - budget / 20), 64 * MIB);
+        // At or over the line: nothing.
+        assert_eq!(back_room(line, line), 0);
+        assert_eq!(back_room(line, line + MIB), 0);
+        // Less than the cap left: only what is left.
+        assert_eq!(back_room(line, line - 32 * MIB), 32 * MIB);
     }
 
     /// The room kept for render targets goes once the world's targets are
