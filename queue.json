@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T16:37:38Z",
+  "generated_at": "2026-11-29T16:39:02Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 369,
-    "needing_tests": 161,
+    "gate_passing_candidates": 370,
+    "needing_tests": 162,
     "ready_to_merge": 9,
-    "llm_cached": 161,
+    "llm_cached": 162,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -2479,6 +2479,34 @@
         "Test body is truncated in the diff, so its assertions and CopyDescriptorsSimple coverage cannot be confirmed.",
         "clear_views takes HEAPS, GLOBAL, and SLOT_WRITES locks and is called while lock_tracked_srv_write is held; lock ordering and deadlock risk n",
         "Unused clones (_source_owner, _nulls_heap) and raw-pointer borrows in an unsafe block warrant a lifetime and aliasing check."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3310,
+      "title": "DirectStorage: requests with swizzle modes 1\u00964 are interleaved on the CPU",
+      "url": "https://github.com/xcl-dev/xcl/pull/3310",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "cf735734a83ceef280d408d981d64afad0c1499d",
+      "updated_at": "2026-11-29T16:26:40Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:directstorage"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xcl unit tests for swizzle_interleave and the request check. Confirm modes 1-4 interleave into 16/32 KiB groups, non-whole-group destinations return E_DESTINATION_SIZE, and modes above 4 return E_DECOMPRESSION.",
+      "red_flags": [
+        "Group layouts for swizzle modes 1-4 are derived from mode names and unverified against a real title or console output.",
+        "execute() slices unpacked[..n] without a bounds check; a zlib-only stage shorter than n would panic.",
+        "The swizzle path adds a destination-size check at request time, but the swizzled end-to-end test is truncated in the diff and its coverage i"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

@@ -1473,6 +1473,17 @@
       "test_tier": 2,
       "testing_hint": "Run the unit test page_owners_counts_the_pages_a_texture_holds_by_level, then a smoke run with XCL_TEXTURE_LEVEL_PAGES=1 and confirm the 'pages by level' MB figure is nonzero and the log line is otherwise unchanged."
     },
+    "3310:cf735734a83ceef280d408d981d64afad0c1499d": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Group layouts for swizzle modes 1-4 are derived from mode names and unverified against a real title or console output.",
+        "execute() slices unpacked[..n] without a bounds check; a zlib-only stage shorter than n would panic.",
+        "The swizzle path adds a destination-size check at request time, but the swizzled end-to-end test is truncated in the diff and its coverage i"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the xcl unit tests for swizzle_interleave and the request check. Confirm modes 1-4 interleave into 16/32 KiB groups, non-whole-group destinations return E_DESTINATION_SIZE, and modes above 4 return E_DECOMPRESSION."
+    },
     "3313:d310d833960f51efbe0f9362e958c4a8e4e7f3b6": {
       "gpu_targets": [
         "nvidia",
