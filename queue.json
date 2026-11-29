@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T07:54:59Z",
+  "generated_at": "2026-11-29T07:56:45Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 403,
@@ -596,7 +596,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "5f3e7250554aefdc2de7f29889a221ed16d2290b",
-      "updated_at": "2026-11-29T06:51:19Z",
+      "updated_at": "2026-11-29T07:54:13Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -626,7 +626,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "036978af7fa0263c2866efabd6561ad2c32d27d1",
-      "updated_at": "2026-11-29T06:19:11Z",
+      "updated_at": "2026-11-29T07:54:12Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -658,7 +658,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "7e2423798475fb4bbd01f5ab382c463eaeb550b0",
-      "updated_at": "2026-11-29T06:36:09Z",
+      "updated_at": "2026-11-29T07:54:12Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -691,7 +691,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "3370d35f36a8138acdb473b8acde435fbd9b2f45",
-      "updated_at": "2026-11-29T06:11:58Z",
+      "updated_at": "2026-11-29T07:54:10Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -724,7 +724,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "a173b472930ab5b109eb8dff9f1c5a21563363a6",
-      "updated_at": "2026-11-29T05:54:28Z",
+      "updated_at": "2026-11-29T07:54:09Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2504,7 +2504,7 @@
       "author": "grahamster2",
       "base": "main",
       "head_sha": "494aa53dd1c45fb8f0487baa468ac1eec2eea909",
-      "updated_at": "2026-11-29T06:55:06Z",
+      "updated_at": "2026-11-29T07:54:50Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2948,7 +2948,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "43f61224dc6249853c367d8e3693fed5f6e84d31",
-      "updated_at": "2026-11-29T04:12:28Z",
+      "updated_at": "2026-11-29T07:55:37Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
