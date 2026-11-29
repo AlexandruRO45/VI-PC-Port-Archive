@@ -47,7 +47,7 @@
 # -Log             the layer's log goes to a file in %LOCALAPPDATA%\Leonida\logs instead of this window
 # -Capture         F9 in the game saves that frame and the pictures it drew, in %LOCALAPPDATA%\Leonida\captures
 # -WindowsBarMB    maximum MiB of title memory windows in CPU-mapped VRAM, which needs resizable BAR (by default
-#                  3072 on PCs with under 48 GB of RAM and a card of 6 GB or more, else 0; -WindowsBarMB 0 turns it off).
+#                  3072 on PCs with under 48 GB of RAM, unless the card has under 6 GB, else 0; -WindowsBarMB 0 turns it off).
 # -More            other settings: -More @{LEONIDA_PANEL='1'}
 # -DryRun          prints the settings this start would run with (after the F1 menu's saved ones) and stops: nothing
 #                  is built or started
@@ -400,7 +400,7 @@ if ($Adapter) { $settings.LEONIDA_ADAPTER = $Adapter }
 if ($PSBoundParameters.ContainsKey('WindowsBarMB')) {
     $settings.LEONIDA_WINDOWS_BAR_MB = $WindowsBarMB.ToString([Globalization.CultureInfo]::InvariantCulture)
 } else {
-    # Without -WindowsBarMB, PCs with under 24 GB of RAM get 3072 (PR #6). Windows lets a card share at most half
+    # Without -WindowsBarMB, PCs with under 48 GB of RAM get 3072 (under 24 GB at first, PR #6). Windows lets a card share at most half
     # the RAM, and the windows filled that on a 16 GB PC (RTX 3060) about a minute into the world (0x8007000E, then
     # a driver fault). 32 GB and more never got there, so they keep the runtime default (0, off).
     # Under 48 GB since 2026-11-27: on a 32 GB PC the layer held 28 GB (19 of it in memory), the PC had 745 MB
@@ -409,7 +409,8 @@ if ($PSBoundParameters.ContainsKey('WindowsBarMB')) {
     $ram = try { (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory } catch { 0 }
     if ($ram -gt 0 -and $ram -lt 48GB -and -not $smallCard) {
         $settings.LEONIDA_WINDOWS_BAR_MB = '3072'
-        # Only a card with resizable BAR has that memory; without it the runtime says so once and the cap does nothing.
+        # Only a card with GPU upload heaps (resizable BAR, and a Windows and driver that offer it) has that memory;
+        # without them the runtime says so once and the cap does nothing.
         Write-Host "$([math]::Round($ram / 1GB)) GB of RAM: title memory windows in the card's memory the CPU maps, up to 3 GB, if the card has resizable BAR (-WindowsBarMB 0 turns this off)"
     }
 }

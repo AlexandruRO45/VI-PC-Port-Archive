@@ -1009,9 +1009,9 @@ fn window_mapped_most() -> u64 {
 /// Bytes alive of windows in card memory the CPU maps.
 static WINDOW_MAPPED_BYTES: AtomicU64 = AtomicU64::new(0);
 
-/// What [`window_mapped_for`] may do with a cap of `most` bytes when the card
-/// does or does not have memory the CPU maps (`supported`: a resizable BAR,
-/// and a system and driver that offer it).
+/// What [`window_mapped_for`] may do with a cap of `most` bytes; `supported`
+/// says whether the card has memory the CPU maps (GPU upload heaps: resizable
+/// BAR, and a Windows and driver that offer it), asked only for a cap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MappedWindows {
     /// The cap is 0, the default: windows never go there.
@@ -1024,11 +1024,13 @@ enum MappedWindows {
     Try,
 }
 
-fn mapped_windows(most: u64, supported: bool) -> MappedWindows {
-    match (most, supported) {
-        (0, _) => MappedWindows::Off,
-        (_, false) => MappedWindows::Unsupported,
-        (_, true) => MappedWindows::Try,
+fn mapped_windows(most: u64, supported: impl FnOnce() -> bool) -> MappedWindows {
+    if most == 0 {
+        MappedWindows::Off
+    } else if supported() {
+        MappedWindows::Try
+    } else {
+        MappedWindows::Unsupported
     }
 }
 
@@ -1036,19 +1038,17 @@ fn mapped_windows(most: u64, supported: bool) -> MappedWindows {
 /// to be there ([`window_mapped_most`]).
 fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
     let most = window_mapped_most();
-    if most == 0 {
-        return None;
-    }
     let host = host()?;
-    match mapped_windows(most, host.mapped_card_memory()) {
+    match mapped_windows(most, || host.mapped_card_memory()) {
         MappedWindows::Off => return None,
         MappedWindows::Unsupported => {
             static SAID: std::sync::Once = std::sync::Once::new();
             SAID.call_once(|| {
-                tracing::warn!(
+                tracing::info!(
                     mb = most >> 20,
-                    "LEONIDA_WINDOWS_BAR_MB is set, but the card has no memory the CPU maps (no resizable BAR): \
-                     title memory windows stay out of it and the setting does nothing"
+                    "LEONIDA_WINDOWS_BAR_MB is set, but the card has no GPU upload heap (it needs resizable BAR, and a \
+                     Windows and driver that offer it): title memory windows stay in the PC's memory and the setting \
+                     does nothing"
                 );
             });
             return None;
@@ -7509,12 +7509,12 @@ mod mapped_windows_tests {
     #[test]
     fn a_cap_does_nothing_on_a_card_without_memory_the_cpu_maps() {
         let cap = 3072 << 20;
-        assert_eq!(mapped_windows(0, false), MappedWindows::Off);
-        assert_eq!(mapped_windows(0, true), MappedWindows::Off);
-        // Without a resizable BAR the launcher's cap is said once and skipped,
-        // before any window asks the card's budget.
-        assert_eq!(mapped_windows(cap, false), MappedWindows::Unsupported);
-        assert_eq!(mapped_windows(cap, true), MappedWindows::Try);
+        // Without a cap the card is not even asked.
+        assert_eq!(mapped_windows(0, || unreachable!("asked without a cap")), MappedWindows::Off);
+        // Without GPU upload heaps the launcher's cap is skipped (and said
+        // once by the caller) before any window asks the card's budget.
+        assert_eq!(mapped_windows(cap, || false), MappedWindows::Unsupported);
+        assert_eq!(mapped_windows(cap, || true), MappedWindows::Try);
     }
 }
 
