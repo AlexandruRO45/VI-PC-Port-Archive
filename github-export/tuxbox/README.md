@@ -1,14 +1,14 @@
 # TuxBox GitHub export
 
-Issues, pull requests and comments from `brcly/TuxBox`, exported from the GitHub REST API on 2026-11-28.
+Issues, pull requests and comments from `brcly/TuxBox`, exported from the GitHub REST API on 2026-11-29.
 
 Each file in `data/` is gzipped JSON Lines: one API object per line, unchanged.
 
 | File | Contents | Items |
 |---|---|---|
 | `issues_and_prs.jsonl.gz` | every issue and PR (title, body, labels, state, author) | 113 |
-| `pulls.jsonl.gz` | PR details (head and base branch, merge state) | 379 |
-| `issue_comments.jsonl.gz` | conversation comments on issues and PRs | 490 |
+| `pulls.jsonl.gz` | PR details (head and base branch, merge state) | 385 |
+| `issue_comments.jsonl.gz` | conversation comments on issues and PRs | 494 |
 | `review_comments.jsonl.gz` | inline code-review comments | 0 |
 | `labels.jsonl.gz` | labels | 10 |
 

@@ -641,8 +641,7 @@ def call_anthropic_triage(
     )
     payload = {
         "model": model,
-        "max_tokens": 350,
-        "temperature": 0,
+        "max_tokens": 2048,
         "system": LLM_SYSTEM_PROMPT,
         "messages": [{"role": "user", "content": user_msg}],
     }
@@ -665,7 +664,19 @@ def call_anthropic_triage(
             for blk in (data.get("content") or [])
             if isinstance(blk, dict) and blk.get("type") == "text"
         ]
-        return validate_llm_triage("\n".join(text_parts))
+        joined = "\n".join(text_parts)
+        parsed = validate_llm_triage(joined)
+        if parsed is None:
+            blk_types = [b.get("type") for b in (data.get("content") or []) if isinstance(b, dict)]
+            print(
+                f"LLM triage parse miss (stop={data.get('stop_reason')} types={blk_types} text={joined[:220]!r})",
+                file=sys.stderr,
+            )
+        return parsed
+    except urllib.error.HTTPError as exc:
+        err_detail = exc.read().decode("utf-8", errors="replace")[:300]
+        print(f"LLM triage fallback (HTTP {exc.code}: {err_detail})", file=sys.stderr)
+        return None
     except Exception as exc:
         print(f"LLM triage fallback ({exc})", file=sys.stderr)
         return None
@@ -759,6 +770,7 @@ def cmd_build_feed(
     old_cache = load_llm_cache(llm_cache_path)
     new_cache: dict[str, dict[str, Any]] = {}
     llm_calls = 0
+    consecutive_llm_errors = 0
 
     items: list[dict[str, Any]] = []
     ready_to_merge: list[dict[str, Any]] = []
@@ -820,7 +832,7 @@ def cmd_build_feed(
         if cached and cached.get("model") == model:
             llm_res = cached
             new_cache[cache_key] = cached
-        elif api_key and llm_calls < max_llm_calls:
+        elif api_key and llm_calls < max_llm_calls and consecutive_llm_errors < 4:
             diff_text = gh.rest_diff(f"repos/{repo}/pulls/{num}")
             parsed = call_anthropic_triage(
                 api_key=api_key,
@@ -832,9 +844,12 @@ def cmd_build_feed(
             )
             llm_calls += 1
             if parsed:
+                consecutive_llm_errors = 0
                 parsed["model"] = model
                 llm_res = parsed
                 new_cache[cache_key] = parsed
+            else:
+                consecutive_llm_errors += 1
 
         if llm_res:
             gpu_targets = llm_res["gpu_targets"]
