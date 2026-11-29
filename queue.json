@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T20:29:00Z",
+  "generated_at": "2026-11-29T20:32:54Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 389,
@@ -3877,7 +3877,7 @@
       "author": "tiagonleal",
       "base": "main",
       "head_sha": "c3467c18e0cccebd224e0ee3c260d3fa3bead52f",
-      "updated_at": "2026-11-29T19:17:36Z",
+      "updated_at": "2026-11-29T20:30:49Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
