@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T11:55:22Z",
+  "generated_at": "2026-11-29T12:01:08Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 405,
-    "needing_tests": 157,
+    "gate_passing_candidates": 406,
+    "needing_tests": 158,
     "ready_to_merge": 58,
-    "llm_cached": 157,
+    "llm_cached": 158,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -201,6 +201,40 @@
         "Test is GPU-gated: without a GPU it only checks compilation, so output parity is not exercised in CI.",
         "Depends on the DxilIr sync fix landed in #2203; confirm it is present on main before relying on this test.",
         "Hardcoded instruction encodings (e.g. V, V + 1, lane 37) and expected spot values are unexplained and hard to audit."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1826,
+      "title": "Shaders: xcl pipelines --shard k/n splits the journal over processes",
+      "url": "https://github.com/xcl-dev/xcl/pull/1826",
+      "author": "VolenNakov",
+      "base": "main",
+      "head_sha": "275ce3d2e4d3b1c424b6c0baa522ffc76cec1d29",
+      "updated_at": "2026-11-29T11:59:27Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:memory",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run one title session with XCL_PSO_JOURNAL on, then `xcl pipelines --shard k/n` with 1 and 4 shards; confirm the same cache entries result and no torn or duplicated journal frames appear.",
+      "red_flags": [
+        "Journal open may truncate a file with a mismatched magic (set_len(0)) while another process could be reading it",
+        "Diff excerpt is cut off mid-file; the pipelines.rs sharding logic and the journal's append and locking paths are not fully visible",
+        "Concurrent reader (xcl pipelines --watch) against a live writer has no visible guard beyond torn-frame trimming at open"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

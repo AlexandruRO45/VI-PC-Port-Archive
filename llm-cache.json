@@ -280,6 +280,19 @@
       "test_tier": 1,
       "testing_hint": "Run the new unit test an_unregistered_association_callback_does_not_run and confirm the queued callback is skipped after unregister. Also check that a registration made afterward still fires once."
     },
+    "1826:275ce3d2e4d3b1c424b6c0baa522ffc76cec1d29": {
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Journal open may truncate a file with a mismatched magic (set_len(0)) while another process could be reading it",
+        "Diff excerpt is cut off mid-file; the pipelines.rs sharding logic and the journal's append and locking paths are not fully visible",
+        "Concurrent reader (xcl pipelines --watch) against a live writer has no visible guard beyond torn-frame trimming at open"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run one title session with XCL_PSO_JOURNAL on, then `xcl pipelines --shard k/n` with 1 and 4 shards; confirm the same cache entries result and no torn or duplicated journal frames appear."
+    },
     "1872:a477b388b4fe6733267ec8cc2758f13cb5d5d98f": {
       "gpu_targets": [
         "nvidia",
