@@ -54,6 +54,7 @@ fi
 if [ "$mode" = warm ]; then
   export VICTORY_PREPARE_PIPELINES=1 VICTORY_PREPARE_PASSES=1
 fi
+if [ -f "$root/run.conf" ]; then set -a; source "$root/run.conf"; set +a; fi
 for kv in "$@"; do case "$kv" in *=*) export "$kv";; esac; done
 if [ "$mode" = play ] && [ "${VICTORY_BVH_BUILDER:-0}" = 1 ] && [ -z "${VICTORY_AMBIENT_RT+x}" ]; then
   export VICTORY_AMBIENT_RT=0.7,1.5

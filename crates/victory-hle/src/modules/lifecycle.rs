@@ -237,6 +237,54 @@ fn hook(hwnd: HWND) {
         let title = wm::GetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC);
         wm::SetPropW(hwnd, TITLE_PROC, title as *mut c_void);
         wm::SetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC, window_proc as *const () as isize);
+        if wm::GetParent(hwnd).is_null() {
+            fullscreen(hwnd);
+        }
+    }
+}
+
+/// `VICTORY_FULLSCREEN=1` makes the title's window borderless and the size
+/// of the primary screen (`VICTORY_FULLSCREEN_RES=WIDTHxHEIGHT` for another
+/// size); what it shows is scaled to it. Wine hands a borderless window that
+/// covers the screen to the window manager as full screen.
+fn fullscreen(hwnd: HWND) {
+    if std::env::var_os("VICTORY_FULLSCREEN").is_none_or(|v| v != "1") {
+        return;
+    }
+    // SAFETY: a top-level window this thread just created.
+    unsafe {
+        let (width, height) = std::env::var("VICTORY_FULLSCREEN_RES")
+            .ok()
+            .as_deref()
+            .and_then(parse_window_limit)
+            .unwrap_or_else(|| {
+                (
+                    wm::GetSystemMetrics(wm::SM_CXSCREEN),
+                    wm::GetSystemMetrics(wm::SM_CYSCREEN),
+                )
+            });
+        let style = wm::GetWindowLongW(hwnd, wm::GWL_STYLE) as u32;
+        let ex = wm::GetWindowLongW(hwnd, wm::GWL_EXSTYLE) as u32;
+        let frame = wm::WS_EX_CLIENTEDGE
+            | wm::WS_EX_WINDOWEDGE
+            | wm::WS_EX_DLGMODALFRAME
+            | wm::WS_EX_STATICEDGE;
+        wm::SetWindowLongW(
+            hwnd,
+            wm::GWL_STYLE,
+            ((style & !wm::WS_OVERLAPPEDWINDOW) | wm::WS_POPUP) as i32,
+        );
+        wm::SetWindowLongW(hwnd, wm::GWL_EXSTYLE, (ex & !frame) as i32);
+        wm::SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            0,
+            0,
+            width,
+            height,
+            wm::SWP_FRAMECHANGED | wm::SWP_NOZORDER | wm::SWP_NOACTIVATE,
+        );
+        tracing::info!(width, height, "title window made borderless full screen");
     }
 }
 
