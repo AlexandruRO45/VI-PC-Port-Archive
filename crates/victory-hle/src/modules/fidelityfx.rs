@@ -46,7 +46,7 @@ const HOST_BACKEND: u64 = 2;
 const GET_VERSIONS: u64 = 4;
 const GET_PROVIDER_VERSION: u64 = 6;
 const MEMORY_USAGE_WITH_DEVICE: u64 = 0x1_0009;
-const GET_JITTER_PHASE_COUNT: u64 = 0x1_0003;
+const GET_JITTER_PHASE_COUNT: u64 = 0x1_0004;
 
 #[repr(C)]
 struct GetJitterPhaseCount {
