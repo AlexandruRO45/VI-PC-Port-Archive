@@ -35,6 +35,47 @@ pub(crate) fn texture_state(state: u32) -> u32 {
     pc_state(state) & !BUFFER_ONLY
 }
 
+/// Candidate translation paths. Native support still has to be confirmed
+/// by creating the pipeline; emulation is not implemented by this probe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WavePath {
+    NativeCandidate,
+    EmulationRequired,
+    Unsupported,
+}
+
+fn wave_path(wave_ops: bool, min: u32, max: u32, guest: u32) -> WavePath {
+    if !wave_ops || min == 0 || min > max || !matches!(guest, 32 | 64) {
+        return WavePath::Unsupported;
+    }
+    if (min..=max).contains(&guest) {
+        WavePath::NativeCandidate
+    } else if guest == 64 && (min..=max).contains(&32) {
+        WavePath::EmulationRequired
+    } else {
+        WavePath::Unsupported
+    }
+}
+
+#[cfg(test)]
+mod wave_backend_tests {
+    use super::{wave_path, WavePath::*};
+
+    #[test]
+    fn wave_backend_selection() {
+        assert_eq!(wave_path(true, 32, 32, 32), NativeCandidate);
+        assert_eq!(wave_path(true, 32, 32, 64), EmulationRequired);
+        assert_eq!(wave_path(true, 32, 64, 32), NativeCandidate);
+        assert_eq!(wave_path(true, 32, 64, 64), NativeCandidate);
+        assert_eq!(wave_path(true, 64, 64, 32), Unsupported);
+        assert_eq!(wave_path(true, 64, 64, 64), NativeCandidate);
+        assert_eq!(wave_path(false, 32, 64, 64), Unsupported);
+        assert_eq!(wave_path(true, 0, 64, 64), Unsupported);
+        assert_eq!(wave_path(true, 64, 32, 64), Unsupported);
+        assert_eq!(wave_path(true, 32, 64, 16), Unsupported);
+    }
+}
+
 /// Render target views live only until their command is recorded, so a
 /// ring of host descriptors is enough.
 const RTV_RING: u32 = 1024;
@@ -204,6 +245,29 @@ fn create() -> windows::core::Result<Host> {
             )
             .is_ok()
             && options.DepthBoundsTestSupported.as_bool();
+        // Probe the actual D3D12 device, not the vendor name. This is only
+        // a capability report: no translation or cache policy changes yet.
+        let mut waves = D3D12_FEATURE_DATA_D3D12_OPTIONS1::default();
+        match device.CheckFeatureSupport(
+            D3D12_FEATURE_D3D12_OPTIONS1,
+            (&raw mut waves).cast(),
+            size_of_val(&waves) as u32,
+        ) {
+            Ok(()) => {
+                let enabled = waves.WaveOps.as_bool();
+                let min = waves.WaveLaneCountMin;
+                let max = waves.WaveLaneCountMax;
+                tracing::info!(
+                    wave_ops = enabled,
+                    min_lanes = min,
+                    max_lanes = max,
+                    wave32 = ?wave_path(enabled, min, max, 32),
+                    wave64 = ?wave_path(enabled, min, max, 64),
+                    "host wave capabilities"
+                );
+            }
+            Err(e) => tracing::warn!(error = %e, "host wave capabilities unknown"),
+        }
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
