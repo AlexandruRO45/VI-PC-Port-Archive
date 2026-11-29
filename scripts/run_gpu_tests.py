@@ -38,6 +38,7 @@ from check import IMAGE_STORE_CASES, texture_uav_test
 from check import salu_ext_test   # 38 scalar ALU ops on operands seeded through VKC_SGPRS
 from check import HEAP_INIT_EXPECTED, heap_init_env   # cs_heap_init: vk_compute_test's VKC_HEAP_INIT
 from check import CVT_F16_MODS_WORDS
+from check import device_skip   # DEVICE_SKIPS: dumps a driver can't run (cs_w32_late_ext on llvmpipe)
 from check import shift64_test   # dynamic 64-bit vector shifts and overlapping destinations
 from check import cmp_f64_test   # the 32 binary64 vector compares on memory-fed operands
 from check import round_f64_test   # the four binary64 roundings on memory-fed inputs
@@ -1391,8 +1392,8 @@ def run_suite(a, work: str) -> int:
             if name in WAVE32_LANE_DUMPS:   # 32 lanes even without index.json, as check.py requests (#774)
                 cs_env = dict(os.environ, **WAVE32_LANE_ENV)
             rc, msg = run_cmd([vk_compute, spv, "1", "dump"] + (["--require-wave64"] if wave64 else []), env=cs_env)
-            skip = None
-            if name in WAVE32_LANE_DUMPS:
+            skip = device_skip(name, msg)
+            if skip is None and name in WAVE32_LANE_DUMPS:
                 if rc == UNSUPPORTED:
                     results.append((name, None, unsupported_skip(msg)))
                     continue

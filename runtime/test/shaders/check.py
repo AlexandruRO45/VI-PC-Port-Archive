@@ -1345,6 +1345,20 @@ def vcmpx_forms_narrow_skip(out):
 UNJUDGED_WORDS = {"Apple": {"cs_signed_zero_nan": (0, 2, 3)},
                   "llvmpipe": {"cs_signed_zero_nan": (5,)}}
 
+# Dumps a driver cannot run at all, by the first word of the device name on vk_compute_test's "device: ..." line
+# (printed before the shader runs, so it is there when the run crashes). Shared with run_gpu_tests.py.
+# - Mesa llvmpipe (LLVM 21.1.8) reads the address of a load behind a branch that is not taken. cs_w32_late_ext's
+#   s_buffer_load_dword with s12 = -4 is out of range by design (#1948), and its address is 4 GiB past the buffer,
+#   so the read segfaults (exit -11). With the same guard and an in-range address the words come out right.
+DEVICE_SKIPS = {"llvmpipe": {"cs_w32_late_ext": "reads a guarded out-of-range scalar load's address and segfaults"}}
+
+
+def device_skip(name, out):
+    """A Skip when DEVICE_SKIPS lists this dump for the device that vk_compute_test's "device: ..." line names."""
+    m = re.search(r"^device: (\S+)", out, re.MULTILINE)
+    why = DEVICE_SKIPS.get(m.group(1), {}).get(name) if m else None
+    return Skip(f"SKIP ({m.group(1)} {why})") if why else None
+
 
 def judged_words(name, out, words):
     """The expected words with None where nothing is judged: UNJUDGED_WORDS for the device that vk_compute_test's
@@ -1379,7 +1393,7 @@ def compute_test(tools, spirv, name, groups, mode, *, require_wave64=False, expe
         env = {**(env or {}), "VKC_SUBGROUP_SIZE": str(sg)}
     extra = {"env": dict(os.environ, **env)} if env else {}
     code, out = run(os.path.join(tools, "vk_compute_test" + EXE), shader, groups, mode, *args, **extra)
-    if skip := compute_unsupported(code, out):
+    if skip := compute_unsupported(code, out) or device_skip(name, out):
         return skip
     if require_wave64 and code == 77:  # vk_compute_test: the device cannot run a 64-wide compute subgroup
         return None
