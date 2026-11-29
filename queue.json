@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T07:40:48Z",
+  "generated_at": "2026-11-29T07:47:50Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 414,
-    "needing_tests": 165,
+    "gate_passing_candidates": 403,
+    "needing_tests": 164,
     "ready_to_merge": 46,
-    "llm_cached": 165,
+    "llm_cached": 164,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -5019,34 +5019,6 @@
         "Test sets process-wide env vars (XCL_UMA_MB, XCL_COHERENT_MB) and may race with other tests in the same binary, though it runs in its own pr",
         "Fallback path calls f.Signal(1) after qb already queued Signal(f,1), so the fence may receive a duplicate value; confirm this is accepted by",
         "Test passes on main by design (guard only); it does not reproduce the #262 failure, so a regression signal depends on the later fix PR."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 431,
-      "title": "TLS: installing an image leaves other threads' blocks to the loader",
-      "url": "https://github.com/xcl-dev/xcl/pull/431",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "940f7cb7341c80a4bf493163962d1c0c2a0ee506",
-      "updated_at": "2026-11-25T14:29:03Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 2,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run `cargo test -p xcl --lib` repeatedly with several test threads and confirm no 0xC0000005. Check that a thread started before install sees the image template in its TLS block, and that the carrier's template bytes mat",
-      "red_flags": [
-        "Diff ends mid-test (carrier_holds_the_template is cut off), so the test body and the install_while_threads_exit test are not fully reviewabl",
-        "install() calls from_raw_parts on the template pointer without a visible null check when template_len > 0.",
-        "Removed the 'threads initialized' log line and the fill_existing_threads path; new threads now depend on ntdll filling blocks from the carri"
       ],
       "triaged_by": "claude-haiku-5-5"
     }
