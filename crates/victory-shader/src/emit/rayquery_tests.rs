@@ -679,8 +679,6 @@ fn has_raytracing_tier_1_1(host: &Host) -> bool {
 pub(super) enum Bindings {
     Bound,
     Heap,
-    // (used by VIctory-RTX's paired-form tests, not ported)
-    #[allow(dead_code)]
     // A lowered guest program reads its descriptor table base from b0 and
     // indexes the UAV at slot 0 and the TLAS at slot 1.
     Guest(Vec<u32>),

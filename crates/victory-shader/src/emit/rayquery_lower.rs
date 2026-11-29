@@ -11,7 +11,16 @@ use super::*;
 /// lanes per host thread) and lifts those with one query per virtual lane.
 /// This tree has no paired form (its wave64 programs on 32-lane hosts take
 /// the exchange / half-wave forms), so the paired branches stay off: the
-/// recognizer's non-paired policy applies to every program.
+/// recognizer's non-paired policy applies to every program. Here a console
+/// lane is a host thread of its own, so each lane's query is its thread's:
+/// the isolation the paired form needs two queries per thread for holds by
+/// construction (`rayquery_wave64_tests.rs`, all 64 lanes on the card). A
+/// wave-wide branch around the trace stays refused (`widened`), as do the
+/// counted and inactive-lane forms that only the paired lowering has.
+/// In the title (1.0.2.1) all 46 lifted programs are wave32 groups of 32; its
+/// 9 wave64 trace programs are refused by the recognizer itself (no peel for
+/// wave64, so their Bvh64 loops write EXEC before the first intersection),
+/// in VIctory-RTX as well.
 struct Unpaired;
 impl Unpaired {
     const fn get(&self) -> bool {
@@ -19,6 +28,21 @@ impl Unpaired {
     }
 }
 const PAIRED: Unpaired = Unpaired;
+
+thread_local! {
+    /// `VICTORY_WAVE_WHY=1`: the program the RayQuery lines of this thread are about
+    /// (`hash=<16 hex> wave64=.. group=..`), set by `emit` before it lowers a trace program.
+    static RT_LABEL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// See [`RT_LABEL`].
+pub(in crate::emit) fn set_rt_label(label: String) {
+    RT_LABEL.with(|l| *l.borrow_mut() = label);
+}
+
+pub(super) fn rt_label() -> String {
+    RT_LABEL.with(|l| l.borrow().clone())
+}
 
 
 #[derive(Default)]
@@ -64,6 +88,9 @@ impl LiftPlan {
             plan = candidate;
             true
         });
+        if plan.entries.is_empty() && plan.loops.is_empty() && std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+            eprintln!("RayQuery not lifted: software traversal kept [{}]", rt_label());
+        }
         plan
     }
 
@@ -115,7 +142,7 @@ impl LiftPlan {
         {
             if !loops.is_empty() && std::env::var_os("VICTORY_WAVE_WHY").is_some() {
                 eprintln!(
-                    "Wave64: preserving software traversal and its guest EXEC/AnyHit control flow"
+                    "Wave64: preserving software traversal and its guest EXEC/AnyHit control flow [{}]", rt_label()
                 );
             }
             return Self::software(paired && counted);
@@ -161,7 +188,7 @@ impl LiftPlan {
             })
         {
             if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
-                eprintln!("RayQuery declined: guest and hardware traversal may share metadata");
+                eprintln!("RayQuery declined: guest and hardware traversal may share metadata [{}]", rt_label());
             }
 
             return Self::software(PAIRED.get() && counted);
@@ -275,7 +302,7 @@ impl LiftPlan {
             Ok(None) => {}
             Err(op) => {
                 if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
-                    eprintln!("RayQuery declined: observable LDS operation {op}");
+                    eprintln!("RayQuery declined: observable LDS operation {op} [{}]", rt_label());
                 }
                 return Self::default();
             }
@@ -297,8 +324,9 @@ impl LiftPlan {
             }] += 1;
         }
         eprintln!(
-            "RayQuery emitted opaque/front-back/AnyHit={kinds:?} dxil={}",
-            blake3::hash(dxil)
+            "RayQuery emitted opaque/front-back/AnyHit={kinds:?} dxil={} [{}]",
+            blake3::hash(dxil),
+            rt_label()
         );
     }
 
@@ -804,6 +832,18 @@ fn dead_bvh_lds_writes(
                         false
                     })
             {
+                if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+                    let at = |b: usize| format!("B{b}@{:#x}", p.blocks[b].offset);
+                    let mut w: Vec<_> = writes.iter().map(|&b| at(b)).collect();
+                    w.sort();
+                    eprintln!(
+                        "RayQuery LDS: {op} in {} (after a removed write: {}) observes the lifted writes in [{}] [{}]",
+                        at(reader),
+                        later.contains(&reader),
+                        w.join(", "),
+                        rt_label()
+                    );
+                }
                 return Err(op);
             }
         }
@@ -1222,8 +1262,10 @@ impl Lower<'_> {
     }
 }
 
-// (VIctory-RTX's `rayquery_paired_tests.rs` tests the paired form, which this
-// tree does not have: not ported.)
+// VIctory-RTX's `rayquery_paired_tests.rs`, for this tree's form of wave64 programs.
+#[cfg(all(test, windows))]
+#[path = "rayquery_wave64_tests.rs"]
+mod wave64_tests;
 
 #[cfg(test)]
 mod tests {

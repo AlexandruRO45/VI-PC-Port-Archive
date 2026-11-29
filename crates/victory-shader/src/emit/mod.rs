@@ -181,7 +181,7 @@ fn rt_filter() -> &'static [String] {
 /// Whether the program may be lifted to hardware ray queries (always false
 /// unless [`native_rt`]).
 fn rt_selected(c: &Container) -> bool {
-    if !native_rt() {
+    if !native_rt() || RT_OFF.with(std::cell::Cell::get) {
         return false;
     }
     let filter = rt_filter();
@@ -587,6 +587,39 @@ pub fn emit(
     io: &io::Io,
     res: &resource::Resources,
 ) -> Result<HostShader, ShaderError> {
+    let first = emit_rt(c, native, p, st, io, res);
+    // Opt-in hardware DXR: a trace program the RT translation refuses (a wave64 program on a
+    // 32-lane host is kept from the approximate per-half forms there) is translated as with
+    // the switch off, so that turning it on never drops a program the default translates
+    // (`shadowmask:CS_TraceShadowRays_Fullres`, #4e816e1ef600ddcf, did: no lifted loop, and
+    // "no wave32 lowering" without its approximate form). Not reached with the switch off.
+    if matches!(first, Err(ShaderError::Unsupported { .. })) && !res.bvh.is_empty() && rt_selected(c) {
+        RT_OFF.with(|off| off.set(true));
+        let again = emit_rt(c, native, p, st, io, res);
+        RT_OFF.with(|off| off.set(false));
+        if again.is_ok() {
+            if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+                eprintln!(
+                    "RayQuery: the RT translation failed ({}); translated as with RT off [hash={}]",
+                    first.as_ref().err().map(ToString::to_string).unwrap_or_default(),
+                    &blake3::hash(c.bytes).to_hex()[..16]
+                );
+            }
+            return again;
+        }
+    }
+    first
+}
+
+/// [`emit`], as the switches say.
+fn emit_rt(
+    c: &Container,
+    native: &NativeProgram,
+    p: &ir::Program,
+    st: &structure::Structured,
+    io: &io::Io,
+    res: &resource::Resources,
+) -> Result<HostShader, ShaderError> {
     // Opt-in hardware DXR (`VICTORY_NATIVE_RT=1`): a dispatch prefix peeled
     // off so the traversal can be lifted; taken only when the result really
     // uses ray queries (SFI0 bit 20), otherwise the program goes on as always.
@@ -613,6 +646,11 @@ pub fn emit(
         }
     }
     emit_once(c, native, p, st, io, res)
+}
+
+thread_local! {
+    /// [`emit`]'s try of a trace program as with `VICTORY_NATIVE_RT` unset ([`rt_selected`] false).
+    static RT_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// One try of [`emit`] (the whole translation when native RT is off).
@@ -1178,6 +1216,17 @@ fn emit_program_plain(
     };
     // (opt-in hardware DXR only: `rt_selected` is false unless `VICTORY_NATIVE_RT=1`)
     let l = if !res.bvh.is_empty() && native.stage == HwStage::Cs && rt_selected(c) {
+        if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+            let group = match native.io {
+                crate::native::StageIo::Cs(cs) => cs.threads.iter().product::<u32>(),
+                _ => 0,
+            };
+            lower::set_rt_label(format!(
+                "hash={} wave64={} group={group}",
+                &blake3::hash(c.bytes).to_hex()[..16],
+                native.wave64
+            ));
+        }
         lower::lower_rt(&parts)?
     } else {
         lower::lower(&parts)?

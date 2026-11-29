@@ -31,6 +31,7 @@ pub(super) mod intersect;
 #[path = "rayquery_lower.rs"]
 mod rayquery_lower;
 use rayquery_lower::{LiftPlan, RayState};
+pub(super) use rayquery_lower::set_rt_label;
 
 type Why = &'static str;
 
@@ -138,7 +139,7 @@ pub(super) fn lower_rt(parts: &Parts) -> Result<Lowered, ShaderError> {
         && !plan.entries.is_empty()
     {
         if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
-            eprintln!("RayQuery lowering declined: {e}; retrying software traversal");
+            eprintln!("RayQuery lowering declined: {e}; retrying software traversal [{}]", rayquery_lower::rt_label());
         }
         return lower_impl(parts, counted, &LiftPlan::software(plan.counted_pair));
     }
