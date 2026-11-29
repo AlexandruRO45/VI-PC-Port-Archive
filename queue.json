@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T03:00:33Z",
+  "generated_at": "2026-11-29T03:03:03Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 393,
+    "gate_passing_candidates": 394,
     "needing_tests": 142,
-    "ready_to_merge": 41,
+    "ready_to_merge": 42,
     "llm_cached": 142,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1944,7 +1944,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "b97cdff57c05f005a3e04aa6054642eb5b8e5012",
-      "updated_at": "2026-11-29T02:59:08Z",
+      "updated_at": "2026-11-29T02:59:21Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4473,6 +4473,16 @@
       "head_sha": "0cab3ef3b46a9b522fd8838051f2c404baa5fa62",
       "checked_by": [
         "KOLESNiii",
+        "throny"
+      ]
+    },
+    {
+      "number": 2035,
+      "title": "Recompiler: carry store address and control into direct DXIL signatures",
+      "url": "https://github.com/xcl-dev/xcl/pull/2035",
+      "head_sha": "045a439ab37b27014e5b833a3edf1de3e118134b",
+      "checked_by": [
+        "thehollowedone",
         "throny"
       ]
     },
