@@ -1,5 +1,6 @@
 """Source-built mesh ISA, direct DXIL validation and fail-closed controls."""
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -128,6 +129,46 @@ def main():
         text = run('root-branch',words+controlled)
         for marker in ('cbufferLoadLegacy','rawBufferLoad','phi i32','storeVertexOutput'):
             assert marker in text, marker
+
+        # s20 = root0[0]; v_cmp_gt_u32_e64 vcc, s20, 6.
+        copy_root = [0xbe940315]
+        compare_root = [0xd4c4006a, 0x00010c14]
+        choose_output = [0xbf860002, 0xbe940381, 0xbf820001, 0xbe940382]
+        text = run('root-vcc-branch', copy_root+compare_root+choose_output+controlled)
+        assert 'cbufferLoadLegacy' in text and 'storeVertexOutput' in text
+        root_word = re.search(r'(%[\w.]+) = extractvalue %dx.types.CBufRet.i32 %[\w.]+, 0', text)
+        assert root_word, text
+        compares_root = r'(?P<cmp>%[\w.]+) = icmp u(?:gt|le) i32 ' + re.escape(root_word[1]) + r', 6\b'
+        branches_on_compare = r'br i1 (?P=cmp),'
+        branches_on_zero = (r'(?P<word>%[\w.]+) = zext i1 (?P=cmp) to i32.*?'
+                            r'(?P<zero>%[\w.]+) = icmp eq i32 (?P=word), 0\b.*?br i1 (?P=zero),')
+        assert re.search(compares_root + r'.*?(?:' + branches_on_compare + '|' + branches_on_zero + ')',
+                         text, re.DOTALL), text
+
+        vcc_refusal = 'mesh VCC branch lacks a proven guest whole-wave mask'
+        lane_id = program[3:5]  # v0 = mbcnt_lo(-1, 0)
+        compare_lane = [0x7d880014]  # v_cmp_gt_u32_e32 vcc, s20, v0
+        run('lane-vcc-branch', copy_root+lane_id+compare_lane+choose_output+controlled, vcc_refusal)
+        # v_cmpx_eq_u32 0, v0 narrows EXEC without proving wave nonemptiness.
+        # Restore full EXEC before the scalar branch to isolate the VCC check.
+        run('narrowed-vcc-branch', copy_root+lane_id+[0x7da40080]+compare_root+
+            [0xbefe04c1]+choose_output+controlled, vcc_refusal)
+        run('overwritten-vcc-branch', copy_root+lane_id+compare_root+compare_lane+
+            choose_output+controlled, vcc_refusal)
+
+        # Seed VCC so both edges have a value to merge. A VCC write inside
+        # a per-lane skip or diamond cannot supply a whole-wave branch mask.
+        seed_vcc = [0xbeea04c1]  # s_mov_b64 vcc, -1
+        restore_full_exec = [0xbefe04c1]
+        run('skip-uniform-vcc', copy_root+lane_id+seed_vcc+[0x7da40080, 0xbf880002]+
+            compare_root+restore_full_exec+choose_output+controlled, vcc_refusal)
+
+        diamond_body = ([0xbe9e047e, 0x7d280014, 0xbf880002]+compare_root+
+                        [0x8afe7e1e, 0xbf880001, 0xbf800000, 0xbefe041e]+choose_output)
+        wave_skip = [0xbf061414, 0x85a080c1, 0x87fe7e20, 0xbf880000 | len(diamond_body)]
+        run('diamond-known-vcc', copy_root+lane_id+seed_vcc+wave_skip+diamond_body+
+            restore_full_exec+controlled, vcc_refusal)
+
         typed = [0xbe9e0317,0xbe9f0380,          # copy the heap base; zero high address
                  0x8715ff15,31,0x8f158515,        # (root0[0] & 31) * descriptor size
                  0xf408080f,0x2a000000,           # load V# into s32:s35

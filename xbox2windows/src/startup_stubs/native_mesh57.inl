@@ -41,9 +41,8 @@ const char* bind_mesh57_buffers(Wrapper* self, Pass& pass, ID3D12GraphicsCommand
             UINT words[8]{};
             std::memcpy(words, reinterpret_cast<const void*>(entry), sizeof(words));
             if (words[0] == view_token_magic) {
-                x2w_startup::ExclusiveNoteLock lock(note_lock);
-                if (words[1] >= view_records().size() || view_records()[words[1]].slot != 18)
-                    return "MS descriptor table slot is not an SRV";
+                ViewRecord record{};
+                if (!token_view(words, record) || record.slot != 18) return "MS descriptor table slot is not an SRV";
             } else if (words[3] != 0x31016fac || (words[1] & 0xffff0000)) {
                 return "unsupported MS native byte buffer descriptor";
             }
@@ -66,10 +65,9 @@ const char* bind_mesh57_buffers(Wrapper* self, Pass& pass, ID3D12GraphicsCommand
         std::memcpy(words, reinterpret_cast<const void*>(entry), sizeof(words));
         D3D12_SHADER_RESOURCE_VIEW_DESC view{};
         {
-            x2w_startup::ExclusiveNoteLock guard(note_lock);
-            if (words[0] != view_token_magic || words[1] >= view_records().size())
+            ViewRecord record{};
+            if (words[0] != view_token_magic || !token_view(words, record))
                 return "selected MS heap slot lacks a registered SRV";
-            const auto& record = view_records()[words[1]];
             if (record.slot != 18 || record.desc_bytes < sizeof(view)) return "selected MS heap slot is not an SRV";
             std::memcpy(&view,record.desc,sizeof(view));
         }
@@ -120,6 +118,8 @@ const char* bind_mesh57_buffers(Wrapper* self, Pass& pass, ID3D12GraphicsCommand
             if (record.resource) {
                 sampled.owner=as_wrapper(reinterpret_cast<const void*>(record.resource));
                 auto* tex=sampled_address_texture(sampled.owner);
+                // Hold before the first use: the drain can free a retired texture that descriptors still name.
+                if (tex && !sampled.owner->own().tiled_address_srv && !retire_hold(self,sampled.owner)) tex=nullptr;
                 if (!tex || tex==arguments || std::find(pass.bound_targets,pass.bound_targets+pass.target_count,tex)!=pass.bound_targets+pass.target_count ||
                     (tex==pass.bound_depth && pass.depth_view_writable)) return "PS heap texture missing or aliased to a writable attachment";
                 const auto d=tex->GetDesc();
@@ -184,10 +184,7 @@ const char* bind_mesh57_buffers(Wrapper* self, Pass& pass, ID3D12GraphicsCommand
         auto dst=heap->GetCPUDescriptorHandleForHeapStart();
         dst.ptr+=SIZE_T{texture.slot}*increment;
         device->CreateShaderResourceView(texture.resource.Get(),&texture.view,dst);
-        if (texture.resource) {
-            require_state(self, texture.resource.Get(), sampled_state(self, texture.resource.Get()));
-            if (!texture.owner->own().tiled_address_srv) retire_hold(self, texture.owner);
-        }
+        if (texture.resource) require_state(self, texture.resource.Get(), sampled_state(self, texture.resource.Get()));
     }
     auto handle = heap->GetCPUDescriptorHandleForHeapStart();
     handle.ptr += SIZE_T{start} * increment;
@@ -212,6 +209,15 @@ const char* bind_mesh57_buffers(Wrapper* self, Pass& pass, ID3D12GraphicsCommand
     if (!reads.empty()) list->SetGraphicsRootDescriptorTable(1, gpu);
     return nullptr;
 }
+// Slot-57 profile lookups that reached the cache, and the ones that opened the file (fixtures read both).
+LONG mesh57_profile_lookups, mesh57_profile_opens;
+
+extern "C" __declspec(dllexport) void x2w_d3d12_mesh57_profile_stats(LONG* lookups, LONG* opens)
+{
+    if (lookups) *lookups = mesh57_profile_lookups;
+    if (opens) *opens = mesh57_profile_opens;
+}
+
 #ifdef X2W_NATIVE_SHADERS
 void prepare_native_mesh57(Wrapper* pipeline)
 {
@@ -244,6 +250,12 @@ void prepare_native_mesh57(Wrapper* pipeline)
     const auto variant = fnv_part(info->state_b, fnv_part(info->state_a, fnv_part(normalized, key)));
     if (!cache_path(path, L"", variant, L".mesh57-state"))
         return;
+    InterlockedIncrement(&mesh57_profile_lookups);
+    // Profiles are placed before the process starts and most creations have none: skip the open when the
+    // cache listing has no such name. A profile written while the process runs is read by the next one.
+    if (cache_lookup(L"", variant, L".mesh57-state") == x2w_startup::CacheLookup::absent)
+        return;
+    InterlockedIncrement(&mesh57_profile_opens);
     std::ifstream file(std::filesystem::path(path), std::ios::binary);
     if (!file)
         return;

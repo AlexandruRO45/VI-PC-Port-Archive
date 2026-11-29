@@ -9,6 +9,7 @@ is compared: the payload of a generated NaN is not fixed by the format).
 import math
 import random
 import struct
+from decimal import Decimal, localcontext
 from fractions import Fraction
 
 # 0, -0, smallest denormal, largest denormal, 1, -1, 65504, -65504, inf, -inf, quiet NaN, signalling NaN, NaN with payload
@@ -65,6 +66,10 @@ def half_unary_value(op, x):
         if x == 0:
             return math.copysign(math.inf, x)
         return math.nan if x < 0 else 1.0 / math.sqrt(x)
+    if op == 'log':
+        if x == 0:
+            return -math.inf
+        return math.nan if x < 0 else math.log2(x)
     assert op == 'exp'
     return math.inf if x >= 128 else math.exp2(x)
 
@@ -105,10 +110,44 @@ def rsq_rounding(bits):
     return rounded, (lo if rounded == hi else hi) if near else None
 
 
+def log_rounding(bits):
+    """Return the exact RNE binary16 log2 of the half in bits.
+
+    log2 of a binary16 value is irrational except for powers of two, so the
+    rounding is decided with a 90-digit Decimal reference, as in
+    tests/f16_log_midpoints.py. Special values follow RDNA 2: log2(+-0) is
+    -infinity, log2(+inf) is +infinity, and negative nonzero inputs and NaNs
+    give the canonical quiet NaN.
+    """
+    x = h2f(bits)
+    if is_nan(bits) or x < 0:
+        return 0x7e00
+    if x == 0:
+        return 0xfc00
+    if math.isinf(x):
+        return 0x7c00
+    if x == 1.0:
+        return 0
+    with localcontext() as context:
+        context.prec = 90
+        value = Fraction(Decimal(x).ln() / Decimal(2).ln())
+    magnitude = abs(value)
+    exponent = magnitude.numerator.bit_length() - magnitude.denominator.bit_length()
+    binade = exponent - (magnitude < Fraction(2) ** exponent)
+    ulp = Fraction(2) ** (max(binade, -14) - 10)
+    lower = (value // ulp) * ulp
+    midpoint = lower + ulp / 2
+    assert value != midpoint  # No binary16 log2 is an exact midpoint.
+    rounded = lower if value < midpoint else lower + ulp
+    return struct.unpack('<H', struct.pack('<e', float(rounded)))[0]
+
+
 def half_op(op, a, b=0, c=0):
-    """Round one binary16 operation, including unary rcp, sqrt, rsq and exp2."""
+    """Round one binary16 operation, including unary rcp, sqrt, rsq, exp2 and log2."""
     if op == 'rsq':
         return rsq_rounding(a)[0]
+    if op == 'log':
+        return log_rounding(a)
     if op in ('rcp', 'sqrt', 'exp'):
         x = h2f(a)
         if op == 'rcp' and math.isfinite(x) and x != 0:

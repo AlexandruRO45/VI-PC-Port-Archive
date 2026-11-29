@@ -7,6 +7,8 @@ The operation runs in f32 and rounds to binary16 the way v_cvt_f16_f32 does. The
 half before the operation, so each stored word is HI_A | result. The reference is half_op in f16_packed_model.py (sub is an add of
 the negated second source, subrev swaps the sources). Exp2 matches exact bits.
 Rsq permits the other encoding only within 8 f32 ULP of a binary16 midpoint.
+Log2 matches exact bits: the DXIL Log error window can cross a midpoint for
+73 inputs, which the emitter corrects from the table in f16_log_midpoints.py.
 For the other operations NaNs match by class.
 
   native_f16_alu_check.py model
@@ -26,6 +28,7 @@ from pathlib import Path
 
 import f16_packed_model as M
 from f16_exp_midpoints import check_cpp_table, exp_f16_midpoints
+from f16_log_midpoints import check_cpp_table as check_log_cpp_table, log_f16_midpoints
 from native_compute_clear_check import write_request
 from native_direct_container_check import pack, words
 from native_scalar_lds_check import scalar, sop1, vmove
@@ -34,15 +37,16 @@ GROUPS = 2
 WORDS = 2064
 SENTINEL = 0x69696969  # native_store_replay fills untouched words with 0x69
 BASE = 8
-STRIDE = 512
-SHIFT = 11
+STRIDE = 1024
+SHIFT = 12
 assert 4 * STRIDE == 1 << SHIFT
 
 OPS = ('add', 'sub', 'subrev', 'mul')
 OP_CODE = {'add': 0x32, 'sub': 0x33, 'subrev': 0x34, 'mul': 0x35}
-UNARY_CODE = {'rcp': 0x54, 'sqrt': 0x55, 'exp': 0x58, 'rsq': 0x56}
+UNARY_CODE = {'rcp': 0x54, 'sqrt': 0x55, 'exp': 0x58, 'rsq': 0x56, 'log': 0x57}
 UNARY_INPUTS = M.GRID + [0x8001, 0x0400, 0x3800, 0x4000, 0x4400, 0x3555,
-                         0x4bff, 0x4c00, 0x4c40, 0xce00, 0xce40, 0xce80]
+                         0x4bff, 0x4c00, 0x4c40, 0xce00, 0xce40, 0xce80,
+                         0x3bfe, 0x3bff, 0x3c01, 0x3c02]
 # Binary16 rounding of the nine inline float encodings, in encoding order.
 INLINE_F16 = {
     240: 0x3800, 241: 0xb800, 242: 0x3c00, 243: 0xbc00, 244: 0x4000,
@@ -97,7 +101,7 @@ def same_binary16(got, want):
 
 
 def same_alu_result(got, want, op, alternate):
-    if op == 'exp':
+    if op in ('exp', 'log'):
         return got == want
     return same_binary16(got, want) or got == alternate
 
@@ -157,6 +161,11 @@ def f32_half(op, a, b):
             return 0
         if a in exp_f16_midpoints():
             return exp_f16_midpoints()[a]
+    if op == 'log':
+        if M.is_nan(a):
+            return 0x7e00
+        if a in log_f16_midpoints():
+            return log_f16_midpoints()[a]
     bits = struct.unpack('<I', struct.pack('<f', value))[0]
     return packed_half_rne(bits)
 
@@ -259,11 +268,15 @@ def all_cases():
         items.append(Case(op, 0x4000, 0, 'vop3', neg=1))
     for kind in ('vop1', 'vop3'):
         items.extend(Case('exp', a, 0, kind) for a in exp_f16_midpoints())
+        items.extend(Case('log', a, 0, kind) for a in log_f16_midpoints())
         items.append(Case('rsq', 0x3bfe, 0, kind))
     items += [
         Case('exp', 0x91c5, 0, 'vop3', abs_mask=1),
         Case('exp', 0x11c5, 0, 'vop3', neg=1),
         Case('exp', 0x91c5, 0, 'vop3', neg=1),
+        Case('log', 0xbbff, 0, 'vop3', abs_mask=1),
+        Case('log', 0x3c01, 0, 'vop3', neg=1),
+        Case('log', 0xbc01, 0, 'vop3', abs_mask=1),
     ]
     assert len(items) < STRIDE
     return items
@@ -336,6 +349,7 @@ def reject_mutants(items):
 
 def check_model(items):
     check_cpp_table()
+    check_log_cpp_table()
     assert binary16('add', 0x3c00, 0x1000) == 0x3c00
     assert binary16('add', 0x3c01, 0x1000) == 0x3c02
     assert binary16('add', 0x7bff, 0x7bff) == 0x7c00
@@ -364,6 +378,19 @@ def check_model(items):
     assert M.rsq_rounding(0x3c00) == (0x3c00, None)
     assert not same_alu_result(0x3c00, 0x3c01, 'exp', None)
     assert not same_alu_result(0x7e01, 0x7e00, 'exp', None)
+    assert M.half_op('log', 0x3c00) == 0  # log2(1) is +0.
+    assert M.half_op('log', 0x0000) == 0xfc00  # log2(+0) is -inf.
+    assert M.half_op('log', 0x8000) == 0xfc00  # log2(-0) is -inf.
+    assert M.half_op('log', 0x7c00) == 0x7c00  # log2(+inf) is +inf.
+    assert M.half_op('log', 0x4000) == 0x3c00  # log2(2) is 1.
+    assert M.half_op('log', 0x3800) == 0xbc00  # log2(0.5) is -1.
+    assert M.half_op('log', 0x0001) == 0xce00  # log2(2^-24) is -24.
+    for source in (0xbc00, 0x8001, 0xfc00, 0x7e01):
+        assert M.is_nan(M.half_op('log', source))
+    for source, result in log_f16_midpoints().items():
+        assert M.half_op('log', source) == result
+    assert not same_alu_result(0x15c5, 0x15c6, 'log', None)
+    assert not same_alu_result(0x7e01, 0x7e00, 'log', None)
     for case in items:
         left = modified(case.a, case.abs_mask, case.neg, 0)
         right = modified(case.b, case.abs_mask, case.neg, 1)
@@ -404,8 +431,6 @@ def refusal_programs():
         for mode in (0xbfa4000c, 0xbfa50000):
             programs.append(([mode] + vop1(op, 3, 257) + [0xbf810000],
                              'unsupported binary16 rounding or denormal mode'))
-    for instruction in (vop1(0x57, 3, 257), vop3(0x57, 3, 257, 0, unary=True)):
-        programs.append((instruction + [0xbf810000], 'direct DXIL lowering for v_log_f16'))
     return programs
 
 
@@ -609,9 +634,9 @@ def _exec(line, values, memory, stores):
             clamped = 0.0 if (math.isnan(val) or val <= 0.0) else (1.0 if val >= 1.0 else val)
             values[name] = ('float', struct.unpack('<I', struct.pack('<f', clamped))[0])
         elif 'unary.f32' in rhs:
-            call = re.fullmatch(r'call float @dx\.op\.unary\.f32\(i32 (21|24|25), float (%\w+)\)', rhs)
+            call = re.fullmatch(r'call float @dx\.op\.unary\.f32\(i32 (21|23|24|25), float (%\w+)\)', rhs)
             assert call, rhs
-            op = {'21': 'exp', '24': 'sqrt', '25': 'rsq'}[call.group(1)]
+            op = {'21': 'exp', '23': 'log', '24': 'sqrt', '25': 'rsq'}[call.group(1)]
             kind, bits = values[call.group(2)]
             assert kind == 'float', rhs
             # Exercise the guest sign fix even with a host Rsqrt that treats -0 as +0.
@@ -688,7 +713,7 @@ def run_ir(dumper):
         text = run.stdout
         assert 'legacyF16ToF32' in text and 'legacyF32ToF16' not in text, 'rounding opcode'
         assert 'fadd float' in text and 'fsub float' in text and 'fmul float' in text
-        assert 'fdiv float' in text and all(f'@dx.op.unary.f32(i32 {op},' in text for op in (21, 24, 25))
+        assert 'fdiv float' in text and all(f'@dx.op.unary.f32(i32 {op},' in text for op in (21, 23, 24, 25))
         assert '939524096' in text, 'integer nearest-even rounding'
         stores = sorted(interpret(text))
         assert [addr for addr, _ in stores] == [4 * i for i in range(len(want))], stores[:4]

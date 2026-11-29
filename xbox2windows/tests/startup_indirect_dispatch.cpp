@@ -378,8 +378,14 @@ int main(int argc, char** argv) try
     const std::array<unsigned char, 64> parameters{};
     ComPtr<ID3D12Device> guest;
     check(D3D12XboxCreateDevice(adapter.Get(), parameters.data(), IID_PPV_ARGS(&guest)), "create guest device");
-    if (!reinterpret_cast<const unsigned char*>(guest.Get())[0x18]) {
-        std::fputs("guest device permits inline descriptor creation\n", stderr);
+    // Byte +0x18 makes the guest call the shim for CBVs and copies (#3211); X2W_D3D12_INLINE_DESCRIPTORS=1 leaves it 0.
+    char inline_value[2]{};
+    const bool inline_descriptors =
+        GetEnvironmentVariableA("X2W_D3D12_INLINE_DESCRIPTORS", inline_value, sizeof(inline_value)) == 1 &&
+        inline_value[0] == '1';
+    if (!reinterpret_cast<const unsigned char*>(guest.Get())[0x18] != inline_descriptors) {
+        std::fputs(inline_descriptors ? "guest device does not permit inline descriptor creation\n"
+                                      : "guest device permits inline descriptor creation\n", stderr);
         return 1;
     }
     DXGI_ADAPTER_DESC1 adapter_desc{};

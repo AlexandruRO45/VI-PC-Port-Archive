@@ -1313,6 +1313,21 @@ the stop. The report copies only the 32-bit exception code and whether it was fi
 Check with `python3 -B tests/startup_triage_run_check.py` (ctest
 `startup_triage_run`).
 
+`tools/startup/refusal_census.py --cache <X2W_SHADER_CACHE dir> --log <stderr> [--log ...]` ranks the
+refused shader keys of a run by their blocked weight. Each `<key>.fail` contributes its first line.
+The weight uses the largest logged failure count for the key. A `compute census key` line counts
+dispatches minus translated dispatches, with a minimum of zero. Older lines without a translated count
+use total dispatches. The tool also counts `no RTV translation` and `ExecuteIndirect` refusal lines and
+uses not-drawn counts when available. Per-key use totals provide a fallback. An unmentioned key has
+weight 0 for lack of recorded evidence. Logs can be sampled or truncated.
+Classes use the `triage_run.py` shader categories or the first refusal with registers, numbers and
+addresses replaced by `R`, `N` and `H`. Use `--shareable` to keep only the fixed categories.
+The tool writes Markdown (stdout or `--out-md`) and TSV (`--out-tsv`). Each format has a separate
+section for runtime indirect-draw refusals. It reports the largest cumulative call count across the
+logs for each key and reason, including keys without a `.fail` file. It omits the unattributed zero key.
+Check with
+`python3 -B tests/startup_refusal_census_check.py` (ctest `startup_refusal_census`).
+
 `tools/startup/exit_report.py` is a narrower reader for the same directory when the question is only how the
 process ended. It reports the `EXIT_PROCESS` code, one of six fixed end-state labels, the last present/frame
 sample and the last presented surface. It does not copy module names, paths or addresses. Check with
@@ -1652,7 +1667,7 @@ ctest --preset dev --no-tests=error -R '^startup_hook_(window|overlap)$' -V
 | `X2W_D3D12_PERMISSIVE=1` | wraps the device: recording command lists, console present, view tracking; on a runtime without shader model 6.6 (in-box Windows 10), root signatures with the heap-indexing flags (`0xC00`) are serialized again without them, and the copy kept for shader translation gets that call's bits back when `CreateRootSignature` receives the returned blob's own buffer (a copy of the bytes keeps the desktop flags; `d3d12_xs_shim_heap_indexing`). The retry runs only on runtimes that refuse the flags (before shader model 6.6); where the runtime accepts them, `d3d12_xs_shim_heap_indexing` reports a capability skip (77) |
 | `X2W_D3D12_RENDER=1` | draws through translated pipelines from `X2W_SHADER_CACHE` and forwards [single-record indirect Dispatch](experiments.md#gpu-written-indirect-dispatch-arguments), [DrawIndexed](experiments.md#gpu-written-indirect-indexed-draw-arguments), [Draw](experiments.md#gpu-written-indirect-draw-arguments), and [DispatchMesh](experiments.md#gpu-written-indirect-mesh-dispatch-arguments) for supported desktop pipelines and tracked placed buffers |
 | `X2W_DRAW_MISSING_SHADER=1` | records a [diagnostic fallback draw](experiments/missing-shader-fallback.md) for direct, non-indexed triangle lists while the requested translation manifest is absent. Requires single-sample attachments and a guest viewport and scissor. The shader pair leaves the attachments untouched. The render totals report `missing shader fallback draws`. |
-| `X2W_SHADER_CACHE=<dir>` | translation cache: the runtime writes source requests `req_<key>.{a,b,root}`, when needed RTV variants `req_<key>.rtv`, and for device slot 67 compute pipelines `req_<key>.{desc,sa,sb,data,root,c67}` (see [Compute pipeline requests](#compute-pipeline-requests)). A console pipeline that an `ExecuteIndirect` draw (list slot 61) refuses writes the same request as a direct draw, once per pipeline, and draws nothing (`startup_indirect_requests_warp`). Only direct draws poll for its manifest, so such a pipeline stays in the `missing` count until a direct draw uses it; the `x2w-render totals` line counts `pipelines first looked up by ExecuteIndirect N`. This is a per-process lookup count. Check for the ready marker `req_<key>.a` to confirm a complete request is available. Run `tools/startup/gfx2hlsl.py --pending <dir>` while the process is running, or start the run with `run.ps1 -Translate` (see [Translating shaders during a run](#translating-shaders-during-a-run)). Active draws poll for an absent manifest at most once per second per pipeline and use the published translation on a subsequent draw. The translator compiles `.vs.cso` and `.ps.cso` with `fxc.exe`: `X2W_FXC`, else the Windows SDK 10.0.26100.0 copy, else the newest `Windows Kits\10\bin\<version>\x64`, else `PATH`. When none exists it writes `<key>.fail` naming `X2W_FXC` without publishing a new manifest. `X2W_FXC=` (empty) publishes the manifest alone. Rerun `--pending` with compilation enabled to fill in missing bytecode for an existing manifest. |
+| `X2W_SHADER_CACHE=<dir>` | translation cache: the runtime writes source requests `req_<key>.{a,b,root}`, when needed RTV variants `req_<key>.rtv`, and for device slot 67 compute pipelines `req_<key>.{desc,sa,sb,data,root,c67}` (see [Compute pipeline requests](#compute-pipeline-requests)). A console pipeline that an `ExecuteIndirect` draw (list slot 61) refuses writes the same request as a direct draw, once per pipeline, and draws nothing (`startup_indirect_requests_warp`). Only direct draws poll for its manifest, so such a pipeline stays in the `missing` count until a direct draw uses it; the `x2w-render totals` line counts `pipelines first looked up by ExecuteIndirect N`. This is a per-process lookup count. Check for the ready marker `req_<key>.a` to confirm a complete request is available. Run `tools/startup/gfx2hlsl.py --pending <dir>` while the process is running, or start the run with `run.ps1 -Translate` (see [Translating shaders during a run](#translating-shaders-during-a-run)). Active draws poll for an absent manifest at most once per second per pipeline and use the published translation on a subsequent draw. The translator compiles `.vs.cso` and `.ps.cso` with `fxc.exe`: `X2W_FXC`, else the Windows SDK 10.0.26100.0 copy, else the newest `Windows Kits\10\bin\<version>\x64`, else `PATH`. When none exists it writes `<key>.fail` naming `X2W_FXC` without publishing a new manifest. `X2W_FXC=` (empty) publishes the manifest alone. Rerun `--pending` with compilation enabled to fill in missing bytecode for an existing manifest. At its first native slot-57 profile lookup the runtime lists the directory's top-level file names once and logs `x2w-draw cache index: <n> names in <ms> ms` (`src/startup_stubs/cache_index.h`). A `<variant>.mesh57-state` profile is opened only when that listing has its name, so a profile written while the process runs is read by the next process. Manifests and every other cache file are still looked up on disk. |
 | `X2W_NATIVE_SHADERS=<dir>` (`run.ps1 -NativeShaders <dir>`) | experimental, in render mode: translates device slot 67 compute requests in the stand-in with the C++ compiler; `<dir>` holds `dxcompiler.dll` and `dxil.dll`. See [Translating compute programs in the stand-in](#translating-compute-programs-in-the-stand-in) |
 | `X2W_D3D12_LINEAR_BUFFERS=1` or `=copy` | opt-in backing for linear buffers placed at a title address (device slot 133, initial state `COMMON`): shared where the adapter, extent and memory allow it (private allocations larger than 256 MiB are skipped only with `X2W_D3D12_CAP_EXISTING_HEAP=1`), otherwise copied from title memory at each submission, otherwise the default backing is kept and the refusal recorded; `copy` never shares. Unset or `0`, slot 133 keeps its default backing. See [Linear buffer backing (device slot 133, opt-in)](#linear-buffer-backing-device-slot-133-opt-in) |
 | `X2W_D3D12_CAP_EXISTING_HEAP=1` | opt-in 256 MiB (`unplaced_existing_heap_allowed`) allocation-size cap on `OpenExistingHeapFromAddress` in device slot 133 (`startup_slot133_heap_cap_*`). Unset (default), private allocations larger than 256 MiB keep the formerly aliased path: a capped copied placement is refused by `CopyBufferRegion` (list slot 15) as `title_backed_source`, losing a late guest write made after recording and before submit. Set, allocations larger than 256 MiB skip `OpenExistingHeapFromAddress` so multi-GiB startup blocks are not pinned in `WorkingSetSize` and `NonLocal` GPU memory |
@@ -1661,10 +1676,12 @@ ctest --preset dev --no-tests=error -R '^startup_hook_(window|overlap)$' -V
 | `X2W_D3D12_QUERY_SLOTS=1` | diagnostic, in render mode: binds command-list slots 28 to 30 to the confirmed `BeginQuery`, `EndQuery` and `ResolveQueryData` methods (see [Occlusion queries](#occlusion-queries)). The bindings remain diagnostic because the forwarding behavior is not a console runtime oracle. Unset, the three slots stay no-ops |
 | `X2W_D3D12_BUDGET=1` | adds [video memory budget and allocation counts](#d3d12-resource-budget) to the D3D12 heartbeat |
 | `X2W_D3D12_RELEASE_RETIRED=1` | opt-in, effective with `X2W_D3D12_RENDER=1` only (the list handlers that record holds exist only there): frees the desktop object of a released committed 2D texture of one narrow class once no recorded list, submission or release-time fence refers to it ([details](#d3d12-resource-budget)). Unset, nothing changes |
+| `X2W_D3D12_INLINE_DESCRIPTORS=1` | opt-in: leaves byte +0x18 of the guest device at 0, so the title writes constant buffer views and copies CBV/SRV/UAV descriptors itself instead of calling device slots 17 and 24 (sampler copies still arrive through slot 24); with `X2W_D3D12_RELEASE_RETIRED=1`, a retired resource is then freed once its release fences pass ([details](#d3d12-inline-descriptors)). Unset, nothing changes |
 | `X2W_D3D12_RELEASE_RETIRED_VIEWS=1` | legacy diagnostic. Logs that clearing live slots is disabled and enables the existing retirement breakdown when base retirement and budgets are on ([details](#d3d12-resource-budget)) |
 | `X2W_D3D12_RETIRE_REASONS=1` | diagnostic only, effective with `X2W_D3D12_RELEASE_RETIRED=1` and `X2W_D3D12_BUDGET=1`: adds one `x2w-retire held:` line to the heartbeat that counts final-released resources whose desktop object is still alive, by reason ([details](#d3d12-resource-budget)). Unset, nothing is recorded |
 | `X2W_D3D12_VIEW_DEFAULTS=all` or `=off` | `all` is experimental: UAV, RTV and DSV descriptions with `ViewDimension` 0 also get the resource's default view, which drops their requested format and component mapping. `off` skips the measured SRV case too. Unset, only SRVs of typed non-depth textures get the default view ([details](#unknown-and-mismatched-view-dimensions)) |
 | `X2W_D3D12_VIEW_CENSUS=1` | diagnostic only: counts new distinct view records by device slot (a heartbeat line), and logs the record vector capacity and hash bucket count before either grows ([details](#d3d12-view-census)). Unset, nothing is counted or logged |
+| `X2W_D3D12_VIEW_CONTENT_TOKENS=1` | opt-in: constant buffer views and buffer shader-resource views are written into title descriptor memory as tokens that carry the view itself instead of a record id, and their records are freed and reused once no shadow slot names them, so the record count stays bounded ([details](#d3d12-view-content-tokens)). Off under `X2W_D3D12_CAPTURE`. Unset, every view keeps an id token and records are never removed |
 | `X2W_DRAW_NULL_IDENTITY=1` | null descriptors read as identity values instead of zero |
 | `X2W_D3D12_TABLE_ALIAS=1` | opt-in, render mode: a translated draw's table buffer view whose whole range lies in a slot 133 placed buffer that aliases title memory binds that alias instead of a per-draw frame copy, so the GPU reads the bytes at execution and the view is not cut at 16 MiB (`startup_table_alias_*`). Unset, every table buffer view is copied as before. See [Copies of title memory within a frame](#copies-of-title-memory-within-a-frame) |
 | `X2W_DEPTH_STATE=1` | translated draws of slot 57 pipelines take their depth-stencil state and stencil reference from state block A instead of the desktop default (depth and stencil off); a refused block keeps the default. Off by default, then nothing changes: see [Shortcuts that are known to be wrong](#shortcuts-that-are-known-to-be-wrong) |
@@ -1940,6 +1957,36 @@ FALSE without the switch, like `x2w_d3d12_budget_snapshot`. `startup_resource_re
 runs the same steps without the switch. The hardware cases report 77 without a
 physical adapter, and the debug-layer cases report 77 where the debug layer is not installed.
 
+## D3D12 inline descriptors
+
+The guest device ABI checks byte +0x18 of the device before it writes descriptors itself. The stand-in sets it
+(#3211), so the title calls device slot 17 for every constant buffer view and slot 24 for every
+`CopyDescriptorsSimple`, and the stand-in records each of them. `X2W_D3D12_INLINE_DESCRIPTORS=1` leaves the byte at
+0:
+
+- Slot 17 calls stop, and slot 24 calls for CBV/SRV/UAV heaps stop; sampler copies still arrive through slot 24.
+  Constant buffer views in title descriptor memory are then hardware buffer
+  descriptors, which the draw and compute buffer readers already decode (the branch of `indirect_table_buffer` for
+  words that are not a view token). Texture views are still created through slot 18, so their tokens still name
+  view records; a copy of one is a plain copy of the token.
+- With `X2W_D3D12_RELEASE_RETIRED=1`, `retire_view_refs` no longer sees every descriptor that names a resource,
+  because copies made in title memory are not counted. A retired resource is then freed once its release fences
+  pass and no recorded list or submission holds it: as in D3D12, the application keeps a resource alive while its
+  descriptors are in use. Wrappers are never freed, so a token that names a freed resource still finds the dead
+  wrapper (no desktop object) and binds null; a wrapper address is never reused for another resource.
+- A draw, mesh or compute call that reads a texture through a descriptor takes the list's retire hold before its
+  first use of it, under `retire_lock`. If the drain already freed it, the call binds null (draw) or refuses
+  (mesh, compute) and the case is logged as `x2w-d3d12 retire: N reads found their texture already freed; bound
+  null`. A repeated hold by the same recording skips the lock (a per-recording stamp on the resource).
+- Fixtures: `startup_resource_retire_title_inline_{warp,hardware}_debug{0,1}` (case 11: a translated draw through a
+  stale descriptor holds a released texture, also from a second list and after its own list's reset, and binds null
+  once it is freed), `startup_inline_retire_{on,control}_{warp,hardware}` (a texture view, a 32-byte copy made with
+  `memcpy`, release, fences, `x2w_d3d12_token_texture` for what a draw would bind, 64 new textures for address reuse)
+  and `startup_indirect_{dispatch,constants,count}_inline_{warp,hardware}` (byte +0x18 stays 0; the indirect dispatch
+  cases pass).
+
+Unset, the byte is set and retirement waits for `retire_view_refs` as before.
+
 ## D3D12 view allocation failure
 
 A new view record goes into three containers: the record vector, the vector of
@@ -1979,7 +2026,8 @@ ctest --preset dev --no-tests=error -R '^startup_view_alloc_' --output-on-failur
 
 The stand-in keeps one record per distinct view: slot, resource, counter,
 description bytes and whether the desktop view was created. Records are not
-removed. `X2W_D3D12_VIEW_CENSUS=1` shows which slot adds them. It changes no
+removed, except under `X2W_D3D12_VIEW_CONTENT_TOKENS=1`
+([D3D12 view content tokens](#d3d12-view-content-tokens)). `X2W_D3D12_VIEW_CENSUS=1` shows which slot adds them. It changes no
 record, id or descriptor binding.
 
 The heartbeat adds a line:
@@ -2015,6 +2063,66 @@ every call, and the fixture must fail. Slots 19 to 21 are not exercised.
 ```powershell
 cmake --build --preset dev --target startup_view_census
 ctest --preset dev --no-tests=error -R "^startup_view_census" -V
+```
+
+## D3D12 view content tokens
+
+`note_view` writes a 32-byte token into the title's descriptor memory, so a
+descriptor the title copies with its own memory copy still names its view. By
+default the token holds the id of the view's record. The title can keep such a
+copy for any time, so no record can be freed: an id that was reused would make
+an old copy name another view. The records grow with every distinct view; in a
+startup run of the main executable, mostly buffer SRV windows into one buffer and
+CBVs at new addresses (#1199).
+
+With the opt-in `X2W_D3D12_VIEW_CONTENT_TOKENS=1`, a constant buffer view
+(slot 17) and a buffer shader-resource view (slot 18, `NONE` or `RAW` flags) are
+written as content tokens instead (`src/startup_stubs/view_content_token.h`):
+
+| Word | Id token | Content token |
+|---|---|---|
+| 0 | `X2WV` magic | `X2WV` magic |
+| 1 | record id (below 2^31) | bit 31 set; created flag; SRV format, `RAW` flag, component mapping |
+| 2 | slot | slot (bits 0-7); SRV `StructureByteStride` (bits 8-31) |
+| 3 | 0 | 0 (formatted-buffer readers put their own word 3 in their copy) |
+| 4-5 | resource | CBV: `BufferLocation`; SRV: resource |
+| 6-7 | 0 | CBV: `SizeInBytes`; SRV: `FirstElement`, `NumElements` |
+
+A view that does not fit (a texture, a counter, `FirstElement` of 2^32 or more, a
+format value of 1024 or more) keeps an id token. The draw and dispatch readers
+resolve both kinds through `token_view()`; a content token decodes without
+`note_lock`, with its description's padding bytes zero. A reader that still
+compared the id alone would see an unknown id and refuse the binding.
+
+A record behind a content token is then named only by shadow slots, which the
+stand-in sees change: `note_view`, `note_copy`, the out-of-memory drop and the
+release of a heap's views under `X2W_D3D12_RELEASE_RETIRED`. When the last shadow
+slot stops naming it, the record is parked: it keeps its contents and its
+`view_ids` entry, so the same view created again finds it. A new record takes the
+oldest parked one once more than 65536 are parked (about 10 MB of records and map
+nodes), and only then leaves `view_ids`. The fixture lowers that number through the
+fixture-only export `x2w_d3d12_set_view_parked_keep`. Without `X2W_D3D12_RELEASE_RETIRED`, the
+shadow slots of a destroyed heap keep their references, so those records stay.
+The switch is off under `X2W_D3D12_CAPTURE`, whose `VIEW` chunks are written once
+per id. The heartbeat adds:
+
+`x2w-d3d12 view content tokens: written <n>; records <n> (ids <n>, parked <n>), parked <n>, reused <n>, revived <n>`
+
+`startup_view_content_token` checks the encoding without a device: round trips,
+the refused views, padding bytes, and a decode that ignores word 3.
+`startup_view_content_<off|on>_<warp|hardware>` puts a buffer SRV, a CBV and a
+texture SRV into a heap over title memory, keeps copies of their tokens in plain
+memory and copies the buffer SRV into a second descriptor with
+`CopyDescriptorsSimple`. It then creates 5000 other buffer SRVs into the first
+descriptor, re-creates the first view, and lets its record be reused. Every copy
+must still name the view it was made from, as created; with the switch on the
+record count must stay bounded and the re-created view must find its parked
+record, with it off the records must grow by one per view. `startup_view_alloc_*`
+covers the id tokens only (it reads ids from tokens) and runs with the switch
+off.
+
+```powershell
+ctest --preset dev --no-tests=error -R '^startup_view_content' --output-on-failure
 ```
 
 ## Wrapper allocation failure

@@ -28,6 +28,33 @@ struct DirectCompute {
         {0xc082, 0x32b5}, {0xc282, 0x2eb5}, {0xc441, 0x2ab5}, {0xc541, 0x26b5},
         {0xc641, 0x22b5}, {0xc741, 0x1eb5},
     };
+    // D3D log (sm4 asm) has absolute error <= 2^-21 on [0.5, 2] and relative
+    // error <= 2^-21 elsewhere. tests/f16_log_midpoints.py generates the
+    // inputs whose exact log2 lies within that window of a binary16 rounding
+    // midpoint, using a 90-digit reference. log2(1) is one of them: its exact
+    // result +0 lies half a subnormal ULP below the first midpoint.
+    struct LogF16Midpoint { Word source, result; };
+    static constexpr LogF16Midpoint log_f16_midpoints[]{
+        {0x144, 0xcbd4}, {0x288, 0xcb54}, {0x509, 0xcad5}, {0x510, 0xcad4},
+        {0x6a3, 0xcaa2}, {0x909, 0xca55}, {0xaa3, 0xca22}, {0xd09, 0xc9d5},
+        {0xea3, 0xc9a2}, {0x12a3, 0xc922}, {0x16a3, 0xc8a2}, {0x1aa3, 0xc822},
+        {0x1c29, 0xc7f2}, {0x1c80, 0xc7d4}, {0x1cb3, 0xc7c5}, {0x2029, 0xc6f2},
+        {0x2080, 0xc6d4}, {0x20b3, 0xc6c5}, {0x24b3, 0xc5c5}, {0x28b3, 0xc4c5},
+        {0x2c79, 0xc3ae}, {0x2e00, 0xc2d4}, {0x3079, 0xc1ae}, {0x3489, 0xbf47},
+        {0x34ff, 0xbeb8}, {0x3548, 0xbe65}, {0x3ab1, 0xb420}, {0x3abd, 0xb3ec},
+        {0x3ae8, 0xb2ca}, {0x3b13, 0xb1ad}, {0x3b80, 0xadf6}, {0x3ba3, 0xac4a},
+        {0x3bcb, 0xa8d8}, {0x3bed, 0xa2e3}, {0x3bfa, 0x9c56}, {0x3bfe, 0x95c6},
+        {0x3bff, 0x91c6}, {0x3c00, 0x0}, {0x3c01, 0x15c5}, {0x3c04, 0x1dc2},
+        {0x3c0b, 0x23e4}, {0x3c28, 0x2b13}, {0x3c3e, 0x2d6e}, {0x3c8c, 0x31ea},
+        {0x3e80, 0x399b}, {0x4089, 0x3cb9}, {0x40ff, 0x3d48}, {0x4148, 0x3d9b},
+        {0x4479, 0x4052}, {0x4879, 0x4252}, {0x4a00, 0x432c}, {0x4cb3, 0x443b},
+        {0x50b3, 0x453b}, {0x54b3, 0x463b}, {0x5829, 0x470e}, {0x5880, 0x472c},
+        {0x58b3, 0x473b}, {0x5ea3, 0x485e}, {0x62a3, 0x48de}, {0x66a3, 0x495e},
+        {0x6909, 0x49ab}, {0x6aa3, 0x49de}, {0x6d09, 0x4a2b}, {0x6ea3, 0x4a5e},
+        {0x7109, 0x4aab}, {0x7110, 0x4aac}, {0x72a3, 0x4ade}, {0x7509, 0x4b2b},
+        {0x7510, 0x4b2c}, {0x76a3, 0x4b5e}, {0x7909, 0x4bab}, {0x7910, 0x4bac},
+        {0x7aa3, 0x4bde},
+    };
     static void validate_lane_shape(const Inst &i, unsigned threads, unsigned width) {
         const auto constant = constant32(i, i.src[1]);
         const auto remaining = threads % width;
@@ -2235,12 +2262,12 @@ struct DirectCompute {
             };
             const auto source = half_bits(0);
             auto a = widen(source);
-            const bool rsq = n == "v_rsq_f16", exp = n == "v_exp_f16";
+            const bool rsq = n == "v_rsq_f16", exp = n == "v_exp_f16", log = n == "v_log_f16";
             string widened;
             if (n == "v_rcp_f16") {
                 widened = ir.value("fdiv float 1.000000e+00, " + a);
             } else if (binary16_unary(n)) {
-                const unsigned opcode = rsq ? 25 : exp ? 21 : 24;
+                const unsigned opcode = rsq ? 25 : exp ? 21 : log ? 23 : 24;
                 widened = ir.invoke("float", "unary.f32", opcode, {{"float", a}}, "nounwind readnone");
             } else {
                 auto b = widen(half_bits(1));
@@ -2269,6 +2296,18 @@ struct DirectCompute {
                 rounded = select(cmp("eq", source, to_string(0xce40)), "0", rounded);
                 const auto magnitude = ir.binary("and", source, "32767");
                 rounded = select(cmp("ugt", magnitude, "31744"), "32256", rounded);
+            } else if (log) {
+                for (const auto &entry : log_f16_midpoints)
+                    rounded = select(cmp("eq", source, to_string(entry.source)), to_string(entry.result), rounded);
+                // Enforce RDNA2's exact special results from the modified half bits.
+                // The magnitude select catches every NaN. The unsigned select
+                // catches every negative source; the zero select runs last so
+                // -0 still maps to -infinity, and +infinity keeps its own value.
+                const auto magnitude = ir.binary("and", source, "32767");
+                rounded = select(cmp("ugt", magnitude, "31744"), "32256", rounded);
+                rounded = select(cmp("eq", source, "31744"), "31744", rounded);
+                rounded = select(cmp("ugt", source, "31744"), "32256", rounded);
+                rounded = select(cmp("eq", magnitude, "0"), "64512", rounded);
             }
             // D[31:16] keeps its value: LLVM GCNSubtarget::zeroesHigh16BitsOfDest says
             // "On gfx10, all 16-bit instructions preserve the high bits", as v_cvt_f16_f32 above already does.
@@ -4579,13 +4618,18 @@ struct DirectCompute {
             runnable=ir.value("or i1 "+runnable+", "+cmp("ult",pc,"2147483648"));
             waiting=ir.value("or i1 "+waiting+", "+cmp("ne",pc,"4294967295"));
         }
-        ir.body << "  br i1 " << runnable << ", label %cycle, label %rendezvous\nrendezvous:\n";
+        // Both outer-loop exits re-enter %cycle through one %latch block, so the
+        // scheduler loop has a single back edge. With two back edges and a
+        // waveReadLaneAt in the body, vkd3d-proton's CreateComputePipelineState
+        // overflowed its thread stack (tests/native_virtual_wave_latch_check.py).
+        ir.body << "  br i1 " << runnable << ", label %latch, label %rendezvous\nrendezvous:\n";
         for (const auto& ptr:positions) {
             auto pc=ir.value("load i32, i32* "+ptr);
             auto resumed=select(cmp("eq",pc,"4294967295"),pc,ir.binary("and",pc,"2147483647"));
             ir.body << "  store i32 " << resumed << ", i32* " << ptr << "\n";
         }
-        ir.body << "  br i1 " << waiting << ", label %cycle, label %finished\nfinished:\n  ret void\ninitializeWave:\n";
+        ir.body << "  br i1 " << waiting << ", label %latch, label %finished\nlatch:\n  br label %cycle\n"
+                << "finished:\n  ret void\ninitializeWave:\n";
     }
     void yield_virtual_wave(const string& next) {
         ir.body << "  store i32 " << next << ", i32* %currentPC\n  br label %yield\n";

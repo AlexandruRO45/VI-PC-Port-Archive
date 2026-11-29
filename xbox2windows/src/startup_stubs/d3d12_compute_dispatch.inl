@@ -580,7 +580,7 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
             D3D12_UNORDERED_ACCESS_VIEW_DESC uav;
         } desc;  // a described desktop texture or typed buffer view
         Wrapper* wrapper;
-        std::uint32_t words[4];  // a buffer's descriptor words as it was bound from, and its stride
+        std::uint32_t words[8];  // a buffer's descriptor words as it was bound from (a content token is 8), and its stride
         UINT stride;
     };
     static_assert(sizeof(D3D12_SHADER_RESOURCE_VIEW_DESC) >= ViewRecord::srv_desc_bytes);
@@ -591,6 +591,8 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
     tr->key = key;
     ++tr->dispatches;
     std::uint32_t words[8] = {};
+    // A content token is 8 words (view_content_token.h); a view keeps them whole for token_view.
+    static_assert(sizeof(View::words) == sizeof(words));
     if (type != D3D12_COMMAND_LIST_TYPE_DIRECT && type != D3D12_COMMAND_LIST_TYPE_COMPUTE) reason = "the list type has no Dispatch";
     else if (x > x2w_startup::max_dispatch_groups || y > x2w_startup::max_dispatch_groups || z > x2w_startup::max_dispatch_groups)
         reason = "a group count is over the limit";
@@ -670,24 +672,24 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
             reason = slot.heap ? "a heap record is outside the list's view heap" : "a table descriptor is not bound";
             break;
         }
-        std::memcpy(words, reinterpret_cast<const void*>(entry), entry_bytes);
+        if (slot.texture) {
+            std::memcpy(words, reinterpret_cast<const void*>(entry), entry_bytes);
+        } else if (!read_buffer_words(entry, words)) {
+            reason = "a content view token is not readable";
+            break;
+        }
         if (slot.texture) {
             // The title's descriptor memory carries the id of the view it created there. Nothing else is bound:
             // a null view would read zeros or drop the program's stores without a trace.
             ViewRecord record{};
             bool known = false, created = false;
-            if (words[0] == view_token_magic) {
-                AcquireSRWLockShared(&note_lock);
-                known = words[1] < view_records().size();
-                if (known) {
-                    record = view_records()[words[1]];
-                    created = view_materialized()[words[1]] != 0;
-                }
-                ReleaseSRWLockShared(&note_lock);
-            }
+            if (words[0] == view_token_magic) known = token_view(words, record, &created);
             Wrapper* const wrapper = known ? as_wrapper(reinterpret_cast<const void*>(record.resource)) : nullptr;
-            ID3D12Resource* const texture = !wrapper || wrapper->own().kind != resource_kind ? nullptr
+            ID3D12Resource* texture = !wrapper || wrapper->own().kind != resource_kind ? nullptr
                 : output ? static_cast<ID3D12Resource*>(wrapper->own().real) : sampled_address_texture(wrapper);
+            // Hold before the first use: the drain can free a retired texture that descriptors still name. An output
+            // is the wrapper's own object; an input of a tiled address SRV is a separate texture outside the class.
+            if (texture && (output || !wrapper->own().tiled_address_srv) && !retire_hold(self, wrapper)) texture = nullptr;
             const D3D12_RESOURCE_DESC resource = texture ? texture->GetDesc() : D3D12_RESOURCE_DESC{};
             if (!output) {
                 D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
@@ -935,7 +937,10 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
             reason = "a heap record is outside the list's view heap";
             break;
         }
-        std::memcpy(words, reinterpret_cast<const void*>(entry), 16);
+        if (!read_buffer_words(entry, words)) {
+            reason = "a content view token is not readable";
+            break;
+        }
         const IndirectBufferView view = indirect_table_buffer(self, words, false, &reason, 16u << 20);
         if (view.resource && view.offset % D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT)
             reason = "an input buffer range is not 16-byte aligned in its resource";
@@ -955,7 +960,7 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
     for (std::size_t i = 0; !reason && i < tr->uds.size(); ++i) {
         const ComputeTranslation::Slot& ud = tr->uds[i];
         const View& view = views[ud.source >= ComputeTranslation::output_word3 ? inputs + ud.a : ud.a];
-        std::uint32_t format = 0, word[4];
+        std::uint32_t format = 0, word[8];
         switch (ud.source) {
         case ComputeTranslation::root_constant: values[i] = pass.compute_constants.word(ud.a, ud.b); break;
         case ComputeTranslation::input_stride: values[i] = view.stride; break;
@@ -1121,11 +1126,11 @@ void scene_argument_probe(Wrapper* self, unsigned event, void* argument, u64 off
     LONG previous = seen[event];
     if (previous == frame_number || InterlockedCompareExchange(&seen[event],frame_number,previous)!=previous) return;
     ID3D12Resource* resource{}; bool upload = false;
-    u64 entry = 0; UINT words[4]{}; UINT bytes = event == 17 ? 4 : 12;
+    u64 entry = 0; std::uint32_t words[8]{}; UINT bytes = event == 17 ? 4 : 12;
     if (event != 27) {
         entry = pass.compute_tables.table(1).record(event == 17 ? 64 : 32,16);
         if (!entry || !x2w_local::readable(reinterpret_cast<void*>(entry),16)) return;
-        std::memcpy(words,reinterpret_cast<void*>(entry),16);
+        if (!read_buffer_words(entry, words)) return;
         if (event == 17) {
             const char* why{};
             auto v = indirect_table_buffer(self,words,false,&why);

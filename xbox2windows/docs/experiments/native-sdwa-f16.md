@@ -54,3 +54,7 @@ Results: on an NVIDIA GeForce RTX 5080 (Windows 11, DXC from the Windows SDK 10.
 17 results and the 10 refusals, and the GPU check matched 34 results in two workgroups with 2,030 guard words
 intact. Reading the other half of a WORD_0/WORD_1 source, and writing the result without its SDWA placement,
 each fail both checks, and so does dropping abs or dropping neg.
+
+The VOP1 unary ops (`v_rcp_f16`, `v_sqrt_f16`, `v_rsq_f16`, `v_exp_f16` and `v_log_f16`) are covered by the same
+fixture, including two log cases: WORD_1 `0x3c01` with UNUSED_PRESERVE and WORD_0 negated +0 with UNUSED_PAD.
+On this Linux host the IR check reports 46 results and 15 refusals.

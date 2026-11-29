@@ -23,6 +23,7 @@
 #include "startup_stubs/overlay_window.h"
 #include "startup_stubs/draw_bmp.h"
 #include "startup_stubs/mesh57_profile.h"
+#include "startup_stubs/cache_index.h"
 #include "startup_stubs/draw_dump_tracking.h"
 #include "startup_stubs/present_readback_state.h"
 #include "startup_stubs/pixel_history.h"
@@ -32,6 +33,7 @@
 #include "startup_stubs/depth_state_apply.h"
 #include "startup_stubs/d16_image_format.h"
 #include "startup_stubs/formatted_buffer.h"
+#include "startup_stubs/view_content_token.h"
 #include "startup_stubs/heap_indexed_root.h"
 #include "startup_stubs/indexed_indirect_guard.h"
 #include "startup_stubs/indexed_rect_geometry.h"
@@ -78,7 +80,7 @@
 #include "null_binding_cause.h"
 #include "root_constant_store.h"
 #include "null_texture_view.h"
-#include "packed_target_format.h"
+#include "clear_value_format.h"
 #include "present_view_format.h"
 #include "state_block_blend.h"
 #include "title_heap_memory.h"
@@ -202,6 +204,10 @@ struct alignas(16) WrapperOwn {
     std::uint8_t retire_never;  // RetireNever of this resource (set only with X2W_D3D12_RELEASE_RETIRED)
     std::uint8_t retire_left;   // RetireLeft: the first use that took it out of the class
     volatile LONG retire_view_refs;  // Live tracked slot-18 SRV descriptor slots referencing this resource.
+    // retire_hold fast path: a list's current hold set has a stamp (never reused, 0 = none), and a resource carries
+    // the stamp of the last set that held it, so a repeated hold by the same recording skips the lock and the search.
+    u64 retire_hold_stamp;            // CommandList: stamp of its current retire_list_holds entry
+    volatile LONG64 retire_held_stamp;  // Resource: stamp of the last hold set that took it
     bool retire_has_written_gen;     // Whether written_textures()[title_memory].generation was snapshotted at Release.
     u64 retire_written_gen;          // Snapshotted written_textures() generation for stale-entry cleanup.
     volatile LONG64 output_trace_recording;
@@ -495,6 +501,22 @@ u64 unwrap(u64 value)
 volatile LONG wraps_to_fail;  // fixture-only, set by x2w_d3d12_fail_wraps
 constexpr u64 out_of_memory = static_cast<std::uint32_t>(E_OUTOFMEMORY);  // for slots that return u64
 
+// X2W_D3D12_INLINE_DESCRIPTORS=1 (opt-in, docs/startup-runtime.md#d3d12-inline-descriptors): wrap() leaves device byte
+// +0x18 at 0, so the title writes CBVs and copies CBV/SRV/UAV descriptors itself (no slot 17, no slot 24 for them). The
+// retire drain cannot count those copies, so a retired resource is freed once its release fences pass: D3D12 leaves
+// descriptor lifetime to the application. Wrappers are never freed, so a stale token still names the dead wrapper
+// (real == null) and binds null.
+bool inline_descriptors_on()
+{
+    static const bool on = [] {
+        const bool value = x2w_local::env_on("X2W_D3D12_INLINE_DESCRIPTORS");
+        if (value) log("x2w-d3d12 X2W_D3D12_INLINE_DESCRIPTORS=1: device byte +0x18 left 0 (title writes CBVs and copies descriptors "
+                "inline; retired resources freed at their fences)");
+        return value;
+    }();
+    return on;
+}
+
 // Returns nullptr when the wrapper cannot be allocated or registered (#2653). The caller still owns
 // `real` then: it releases what it created and returns E_OUTOFMEMORY.
 Wrapper* wrap(IUnknown* real, Kind kind)
@@ -517,7 +539,7 @@ Wrapper* wrap(IUnknown* real, Kind kind)
     // The guest checks device byte +0x18 before using its inline descriptor
     // writers. Request vtable calls so the shim records the descriptor.
     static_assert(offsetof(Wrapper, console_fields) + 2 * sizeof(u64) == 0x18);
-    if (kind == device_kind) w->console_fields[2] = 1;
+    if (kind == device_kind && !inline_descriptors_on()) w->console_fields[2] = 1;
     if (kind == fence_kind && real) w->own().completed = static_cast<LONG64>(static_cast<ID3D12Fence*>(real)->GetCompletedValue());
     AcquireSRWLockExclusive(&registry_lock);
     try {
@@ -777,19 +799,9 @@ __declspec(noinline) u64 forward_slot(Wrapper* self, u64 a, u64 b, u64 c, u64 d,
 // Resource descriptions: the title sets flag bits desktop D3D12 rejects (0x20000 on buffers,
 // 0x100000 and 0x200000 on render-target textures). Desktop receives only the bits it defines
 // up to ALLOW_SIMULTANEOUS_ACCESS (0x3f); dropped bits are logged once per value.
-// Console-only DXGI format values (116-120 in the console's format extensions: two 10-bit float
-// formats, D16_UNORM_S8_UINT and its two typed views) mapped to the nearest desktop formats. The
-// bit layouts differ, so contents are not interchangeable; this only lets the resources exist.
 DXGI_FORMAT desktop_format(DXGI_FORMAT format)
 {
-    DXGI_FORMAT mapped = format;
-    switch (static_cast<UINT>(format)) {
-    case 116: case 117: mapped = DXGI_FORMAT_R10G10B10A2_UNORM; break;
-    case 118: mapped = DXGI_FORMAT_D24_UNORM_S8_UINT; break;
-    case 119: mapped = DXGI_FORMAT_R24_UNORM_X8_TYPELESS; break;
-    case 120: mapped = DXGI_FORMAT_X24_TYPELESS_G8_UINT; break;
-    default: break;
-    }
+    const DXGI_FORMAT mapped = x2w_startup::desktop_format(format);
     if (mapped != format) {
         static LONG calls;
         if (first_calls(calls, 6)) log("x2w-d3d12 console format %u -> desktop format %u", format, mapped);
@@ -842,19 +854,6 @@ D3D12_RESOURCE_DESC sanitized(const D3D12_RESOURCE_DESC& desc)
         }
     }
     return copy;
-}
-
-// An optimized clear belongs to the actual texture format, including when the
-// wrapper substitutes it. Preserve the caller's clear colour.
-const D3D12_CLEAR_VALUE* packed_clear_value(const D3D12_CLEAR_VALUE* clear, DXGI_FORMAT requested,
-                                          DXGI_FORMAT created, D3D12_CLEAR_VALUE& copy)
-{
-    const auto* mapping = x2w_startup::packed_target_mapping(requested);
-    if (!clear || !mapping || created != mapping->replacement || desktop_format(clear->Format) != requested)
-        return clear;
-    copy = *clear;
-    copy.Format = created;
-    return &copy;
 }
 
 bool legacy_retire_view_stats()
@@ -916,12 +915,15 @@ __declspec(noinline) u64 create_slot(Wrapper* self, u64 a, u64 b, u64 c, u64 d, 
     D3D12_CLEAR_VALUE clear_copy{};
     DXGI_FORMAT requested_format = DXGI_FORMAT_UNKNOWN;
     if (Desc >= 0 && args[Desc]) {
-        requested_format = desktop_format(reinterpret_cast<const D3D12_RESOURCE_DESC*>(args[Desc])->Format);
-        desc_copy = sanitized(*reinterpret_cast<const D3D12_RESOURCE_DESC*>(args[Desc]));
+        const auto& desc = *reinterpret_cast<const D3D12_RESOURCE_DESC*>(args[Desc]);
+        requested_format = desktop_format(desc.Format);
+        desc_copy = sanitized(desc);
         args[Desc] = reinterpret_cast<u64>(&desc_copy);
-        if constexpr (K == device_kind && (N == 27 || N == 29))
-            args[4] = reinterpret_cast<u64>(packed_clear_value(reinterpret_cast<const D3D12_CLEAR_VALUE*>(args[4]),
-                                                               requested_format, desc_copy.Format, clear_copy));
+        if constexpr (K == device_kind && (N == 27 || N == 29 || N == 30)) {
+            constexpr int clear_index = N == 30 ? 2 : 4;
+            args[clear_index] = reinterpret_cast<u64>(x2w_startup::desktop_clear_value(
+                reinterpret_cast<const D3D12_CLEAR_VALUE*>(args[clear_index]), desc.Format, desc_copy.Format, clear_copy));
+        }
     }
     const u64 result = method_of(self->own().real, N)(self->own().real, args[0], args[1], args[2], args[3], args[4], args[5],
                                                 args[6], args[7]);
@@ -1050,7 +1052,7 @@ void retire_add_view_ref(const void* object);
 void retire_release_view_ref(const void* object);
 void retire_drop_heap_views(Wrapper* heap);
 void retire_note_title_release(Wrapper* w);
-void retire_hold(Wrapper* list, Wrapper* resource);
+bool retire_hold(Wrapper* list, Wrapper* resource);
 void retire_drop_recording(Wrapper* list);
 void release_list_recording(Wrapper* list);
 void clear_draw_sampler_snapshot(Wrapper* self);
@@ -5804,8 +5806,8 @@ HRESULT __stdcall device_place_resource_x(Wrapper* self, void* address, const D3
         }
         const D3D12_HEAP_PROPERTIES props{D3D12_HEAP_TYPE_DEFAULT};
         D3D12_CLEAR_VALUE clear_copy{};
-        const auto* clear_value = packed_clear_value(static_cast<const D3D12_CLEAR_VALUE*>(clear),
-                                                    desktop_format(desc->Format), texture.Format, clear_copy);
+        const auto* clear_value = x2w_startup::desktop_clear_value(static_cast<const D3D12_CLEAR_VALUE*>(clear),
+                                                                  desc->Format, texture.Format, clear_copy);
         ID3D12Resource* created = nullptr;
         HRESULT texture_hr = device_of(self)->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &texture,
                                                                       D3D12_RESOURCE_STATE_COMMON, clear_value,
@@ -6001,7 +6003,7 @@ std::vector<RetireFlight> retire_flights;
 std::unordered_map<Wrapper*, std::vector<ID3D12Resource*>> retire_list_holds;  // one desktop reference per entry
 volatile LONG retire_pending;  // retired_resources and retire_flights, read without the lock
 volatile LONG retire_holds;    // entries of retire_list_holds, read without the lock
-volatile LONG64 retire_freed, retire_kept;
+volatile LONG64 retire_freed, retire_kept, retire_hold_late;
 
 void register_retire_queue(Wrapper* queue)
 {
@@ -6060,6 +6062,7 @@ void retire_drop_heap_views(Wrapper* heap)
             if (id - 1 < view_records().size() && view_materialized()[id - 1])
                 view_refs_release(view_records()[id - 1].slot, view_records()[id - 1].resource,
                                   view_records()[id - 1].counter);
+            shadow_ref_drop(id);
         }
     }
     ReleaseSRWLockExclusive(&note_lock);
@@ -6105,15 +6108,30 @@ void retire_note_title_release(Wrapper* w)
 // After a copy, texture copy or resolve was forwarded to the desktop list: the list keeps a desktop reference to the
 // resource until its recording is dropped. Only wrappers are members of the class, so a raw desktop pointer is never
 // held. Assumption, not proven: the guest has no raw pointer to the desktop object of a class member.
-void retire_hold(Wrapper* list, Wrapper* resource)
+// A draw, mesh or compute read reaches a texture through a descriptor, which with X2W_D3D12_INLINE_DESCRIPTORS no
+// longer keeps it: the caller takes the hold before its first use of the texture and binds nothing on false, which
+// means the drain has already claimed the desktop object (own().real cleared).
+bool retire_hold(Wrapper* list, Wrapper* resource)
 {
-    if (!resource || !resource->own().retire_when_idle) return;
+    if (!resource || !resource->own().retire_when_idle) return true;
+    // Already held by this recording: its holds are dropped only by retire_discard_holds of this list, on the thread
+    // that records it, and a stamp is never reused, so the desktop object the caller read is still referenced.
+    const u64 stamp = list->own().retire_hold_stamp;
+    if (stamp && static_cast<u64>(InterlockedCompareExchange64(&resource->own().retire_held_stamp, 0, 0)) == stamp)
+        return true;
     bool held = false;
     AcquireSRWLockExclusive(&retire_lock);
     // own().real is cleared by drain_retired_resources under this lock, so the read and the AddRef happen under it
     // (retire_lock is a leaf: nothing else is taken inside).
     auto* real = static_cast<ID3D12Resource*>(resource->own().real);
-    if (real) {
+    if (!real) {
+        ReleaseSRWLockExclusive(&retire_lock);
+        const LONG64 late = InterlockedIncrement64(&retire_hold_late);
+        if (late <= 8 || late % 1000 == 0)
+            log("x2w-d3d12 retire: %lld reads found their texture already freed; bound null", late);
+        return false;
+    }
+    {
         try {
             auto& held_by_list = retire_list_holds[list];
             if (std::find(held_by_list.begin(), held_by_list.end(), real) != held_by_list.end()) {
@@ -6125,6 +6143,9 @@ void retire_hold(Wrapper* list, Wrapper* resource)
                 InterlockedIncrement(&retire_holds);
                 held = true;
             }
+            static u64 next_stamp;  // under retire_lock
+            if (!list->own().retire_hold_stamp) list->own().retire_hold_stamp = ++next_stamp;
+            InterlockedExchange64(&resource->own().retire_held_stamp, static_cast<LONG64>(list->own().retire_hold_stamp));
         } catch (const std::bad_alloc&) {
         }
     }
@@ -6136,10 +6157,12 @@ void retire_hold(Wrapper* list, Wrapper* resource)
         resource->own().retire_hold_missed = true;
     }
     ReleaseSRWLockExclusive(&retire_lock);
+    return true;
 }
 
 void retire_discard_holds(Wrapper* list)
 {
+    list->own().retire_hold_stamp = 0;  // the next hold opens a new set; resources stamped with the old one miss
     if (!InterlockedCompareExchange(&retire_holds, 0, 0)) return;
     std::vector<ID3D12Resource*> dropped;
     AcquireSRWLockExclusive(&retire_lock);
@@ -6272,7 +6295,7 @@ void drain_retired_resources()
             InterlockedDecrement(&retire_pending);
             continue;
         }
-        if (InterlockedCompareExchange(&w->own().retire_view_refs, 0, 0) > 0) {
+        if (!inline_descriptors_on() && InterlockedCompareExchange(&w->own().retire_view_refs, 0, 0) > 0) {
             ++i;
             continue;
         }
@@ -6460,7 +6483,8 @@ void retire_reasons_collect(RetireReasonReport& report)
                     why = held_never[w->own().retire_never];
             } else if (found == queued.end()) {
                 why = Held::unqueued;
-            } else if (InterlockedCompareExchange(&w->own().retire_view_refs, 0, 0) > 0) {
+            } else if (!inline_descriptors_on() && InterlockedCompareExchange(&w->own().retire_view_refs, 0, 0) > 0) {
+                // the drain waits on view refs only without X2W_D3D12_INLINE_DESCRIPTORS
                 why = Held::view_refs;
                 if (const auto view = viewed.find(w); view != viewed.end() && view->second) {
                     ++report.visible_count;
@@ -6581,6 +6605,85 @@ extern "C" __declspec(dllexport) void x2w_d3d12_view_probe(unsigned long long ti
         out->view_refs = static_cast<unsigned>(InterlockedCompareExchange(&r->own().retire_view_refs, 0, 0));
         out->retire_when_idle = r->own().retire_when_idle;
     }
+}
+
+// Fixture export (startup_view_content): the view a 32-byte token names as the draw and dispatch readers resolve it
+// (token_view), or the view the shadow slot of a title handle names when token is null.
+struct ResolvedViewProbe {
+    unsigned known, slot, desc_bytes, materialized;
+    unsigned long long resource;
+    unsigned char desc[64];
+};
+extern "C" __declspec(dllexport) void x2w_d3d12_resolve_view(const void* token, unsigned long long title_handle,
+                                                             ResolvedViewProbe* out)
+{
+    *out = {};
+    ViewRecord record{};
+    bool materialized = false, known = false;
+    if (token) {
+        std::uint32_t words[8];
+        std::memcpy(words, token, sizeof(words));
+        known = words[0] == view_token_magic && token_view(words, record, &materialized);
+    } else if (const std::uint32_t id = shadow_id(desktop_cpu_handle(title_handle))) {
+        AcquireSRWLockShared(&note_lock);
+        known = id - 1 < view_records().size();
+        if (known) {
+            record = view_records()[id - 1];
+            materialized = view_materialized()[id - 1] != 0;
+        }
+        ReleaseSRWLockShared(&note_lock);
+    }
+    if (!known) return;
+    out->known = 1;
+    out->slot = record.slot;
+    out->desc_bytes = record.desc_bytes;
+    out->materialized = materialized;
+    out->resource = record.resource;
+    std::memcpy(out->desc, record.desc, sizeof(out->desc));
+}
+// Fixture export (startup_view_content): the words the compute and mesh buffer readers take from a descriptor in title
+// memory (read_buffer_words), so a content token arrives whole.
+extern "C" __declspec(dllexport) BOOL x2w_d3d12_buffer_words(const void* entry, std::uint32_t* out)
+{
+    std::uint32_t words[8];
+    if (!read_buffer_words(reinterpret_cast<u64>(entry), words)) return FALSE;
+    std::memcpy(out, words, sizeof(words));
+    return TRUE;
+}
+// Fixture export (startup_view_content): how many parked view records stay findable before the oldest is reused
+// (default 65536), so a short fixture reaches the reuse.
+extern "C" __declspec(dllexport) void x2w_d3d12_set_view_parked_keep(unsigned keep)
+{
+    AcquireSRWLockExclusive(&note_lock);
+    view_parked_keep = keep;
+    ReleaseSRWLockExclusive(&note_lock);
+}
+// Fixture export (startup_view_content): content tokens written, records parked (freed), reused and revived since the
+// process started.
+extern "C" __declspec(dllexport) void x2w_d3d12_view_content_counts(long long* written, long long* freed, long long* reused,
+                                                                    long long* revived)
+{
+    AcquireSRWLockShared(&note_lock);
+    *written = content_tokens_written;
+    *freed = views_freed;
+    *reused = views_reused;
+    *revived = views_revived;
+    ReleaseSRWLockShared(&note_lock);
+}
+// Fixture export (startup_inline_retire): what a draw binds for a 32-byte texture token, step by step as the
+// texture path does it (token_view, as_wrapper, sampled_address_texture). wrapper: the resource wrapper the token
+// names when it is still registered; texture: the desktop texture bound, or null (a null binding).
+extern "C" __declspec(dllexport) BOOL x2w_d3d12_token_texture(const void* token, void** wrapper, void** texture)
+{
+    *wrapper = *texture = nullptr;
+    std::uint32_t words[8];
+    std::memcpy(words, token, sizeof(words));
+    ViewRecord record{};
+    if (words[0] != view_token_magic || !token_view(words, record)) return FALSE;
+    Wrapper* resource = as_wrapper(reinterpret_cast<const void*>(record.resource));
+    *wrapper = resource;
+    *texture = sampled_address_texture(resource);
+    return TRUE;
 }
 
 // Fixture-only: the next `count` wrapper allocations fail as an exhausted heap would (#2653).
@@ -7188,7 +7291,7 @@ HRESULT create_committed(int slot, Wrapper* self, const D3D12_HEAP_PROPERTIES* p
                                           : props->Type == D3D12_HEAP_TYPE_READBACK ? D3D12_RESOURCE_STATE_COPY_DEST
                                                                                     : D3D12_RESOURCE_STATE_COMMON;
     D3D12_CLEAR_VALUE clear_copy{};
-    const auto* clear_value = packed_clear_value(clear, desktop_format(desc->Format), copy.Format, clear_copy);
+    const auto* clear_value = x2w_startup::desktop_clear_value(clear, desc->Format, copy.Format, clear_copy);
     HRESULT hr = kind_for(*iid) == resource_kind
         ? device_of(self)->CreateCommittedResource(props, flags, &copy, initial, clear_value, IID_PPV_ARGS(&resource))
         : E_NOINTERFACE;
@@ -7697,6 +7800,14 @@ HRESULT __stdcall queue_present(Wrapper* self, UINT planes, const void* plane_pa
             "(region-information proofs %lld, region queries %lld)", views_noted, views_distinct, descriptors_copied,
             static_cast<u64>(heap_infos().size()), static_cast<long long>(placed_buffer_calls),
             static_cast<long long>(placed_buffer_region_info), static_cast<long long>(placed_buffer_queries));
+        if (view_content_tokens()) {
+            AcquireSRWLockShared(&note_lock);
+            const u64 records = view_records().size(), ids = view_ids().size();
+            ReleaseSRWLockShared(&note_lock);
+            log("x2w-d3d12 view content tokens: written %lld; records %llu (ids %llu, parked %u), parked %lld, reused %lld, "
+                "revived %lld", content_tokens_written, records, ids, view_parked_count, views_freed, views_reused,
+                views_revived);
+        }
         {
             char line[640];
             if (view_census_line(line, sizeof(line))) log("%s", line);

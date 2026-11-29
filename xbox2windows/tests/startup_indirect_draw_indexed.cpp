@@ -33,6 +33,7 @@
 extern "C" __declspec(dllimport) HRESULT WINAPI D3D12XboxCreateDevice(IUnknown*, const void*, REFIID, void**);
 extern "C" __declspec(dllimport) BOOL x2w_d3d12_distinct_rect_scratch(void*, void*);
 extern "C" __declspec(dllimport) std::size_t x2w_d3d12_census_report(char* out, std::size_t capacity);
+extern "C" __declspec(dllimport) void x2w_d3d12_mesh57_profile_stats(LONG* lookups, LONG* opens);
 
 #if defined(OFFSCREEN_AGILITY_620)
 extern "C" {
@@ -2069,6 +2070,13 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
         if (std::filesystem::create_directory(cache)) break;
     }
     check(SetEnvironmentVariableW(L"X2W_SHADER_CACHE", cache.c_str()) ? S_OK : E_FAIL, "native mesh cache");
+    // 2000 other cache files: the profile lookups below must not open a name the cache does not hold.
+    for (UINT64 i = 0; i < 2000; ++i) {
+        static const char* const others[]{"req_%016llx.c67", "%016llx.txt", "%016llx.cs.cso", "req_%016llx.ia"};
+        char other[64];
+        std::snprintf(other, sizeof(other), others[i % 4], (i + 1) * 0x9e3779b97f4a7c15ull);
+        std::ofstream(cache / other, std::ios::binary) << "x";
+    }
     ComPtr<ID3DBlob> blob;
     D3D12_ROOT_SIGNATURE_DESC empty{};
     D3D12_ROOT_PARAMETER params[5]{};
@@ -2262,6 +2270,17 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
     const auto pso = create();
     fields[15] = 1; // Same stages and root, unreviewed fixed pipeline state.
     const auto mismatched = create();
+    // 64 more fixed states without a profile. Only the two profiles above may be opened.
+    for (UINT64 extra = 2; extra < 66; ++extra) {
+        fields[15] = extra;
+        create();
+    }
+    fields[15] = 1;
+    LONG lookups = -1, opens = -1;
+    x2w_d3d12_mesh57_profile_stats(&lookups, &opens);
+    std::printf("native fixed mesh profile lookups %ld, opens %ld (2 profiles, 2000 other cache files)\n", lookups, opens);
+    if (lookups != 66 || opens != 2)
+        return 1;
     state_a.fill(0);
     state_b.fill(0);
     check(SetEnvironmentVariableA("X2W_MESH57_CAPTURE_STATE", "1") ? S_OK : E_FAIL, "enable fixed-state archive");

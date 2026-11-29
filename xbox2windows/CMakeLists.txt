@@ -659,6 +659,17 @@ add_test(NAME startup_descriptor_heap_type COMMAND startup_descriptor_heap_type_
 add_test(NAME startup_descriptor_heap_type_off_by_one_control COMMAND startup_descriptor_heap_type_check --mutate off-by-one)
 add_test(NAME startup_descriptor_heap_type_signed_control COMMAND startup_descriptor_heap_type_check --mutate signed)
 set_tests_properties(startup_descriptor_heap_type_off_by_one_control startup_descriptor_heap_type_signed_control PROPERTIES WILL_FAIL TRUE)
+# The one-time shader-cache listing that gates the native slot-57 profile open (src/startup_stubs/cache_index.h),
+# without a device. The per-call control probes the disk for every name, as before the index, and must fail on the
+# probe count alone.
+add_executable(startup_cache_index_check tests/startup_cache_index_check.cpp)
+target_include_directories(startup_cache_index_check PRIVATE src)
+target_compile_features(startup_cache_index_check PRIVATE cxx_std_17)
+add_test(NAME startup_cache_index COMMAND startup_cache_index_check)
+add_test(NAME startup_cache_index_per_call_control COMMAND startup_cache_index_check --mutate per-call)
+set_tests_properties(startup_cache_index_per_call_control PROPERTIES
+    PASS_REGULAR_EXPRESSION "FAIL: \\(a\\) 515 disk probes for 515 lookups.*startup_cache_index_check: 1 failed"
+    FAIL_REGULAR_EXPRESSION "FAIL: \\([b-h]\\)")
 # The same header without a GPU (src/startup_stubs/null_texture_view.h): fake adapters that lack
 # or have each use, R8G8B8A8 with one use, only B8G8R8A8, and failed queries. WARP has both uses, so
 # only this check reaches the rewrite on CI. The mutated run is the negative control.
@@ -1815,6 +1826,7 @@ target_link_libraries(startup_clear_depth_stencil PRIVATE d3d12_xs_shim d3d12 dx
 foreach(backend IN ITEMS warp hardware)
     add_test(NAME startup_clear_depth_stencil_${backend} COMMAND startup_clear_depth_stencil ${backend})
     set_tests_properties(startup_clear_depth_stencil_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
+        FAIL_REGULAR_EXPRESSION "Device::slot76[(]CreateCommittedResource[)].*clear=[^ ]*[(]dropped[)]"
         ENVIRONMENT "X2W_D3D12_PERMISSIVE=1;X2W_D3D12_LIST_NOOP=1;X2W_D3D12_RENDER=1;X2W_D3D12_DEBUG=1")
 endforeach()
 
@@ -2393,7 +2405,7 @@ add_executable(startup_packed_target_check tests/startup_packed_target_check.cpp
 target_include_directories(startup_packed_target_check PRIVATE src)
 target_compile_features(startup_packed_target_check PRIVATE cxx_std_17)
 add_test(NAME startup_packed_target COMMAND startup_packed_target_check)
-foreach(mutation IN ITEMS stand-in array b565 sharedexp sharedexp-uav view tag)
+foreach(mutation IN ITEMS stand-in array b565 sharedexp sharedexp-uav view tag raw-clear)
     add_test(NAME startup_packed_target_${mutation}_control COMMAND startup_packed_target_check --mutate ${mutation})
     set_tests_properties(startup_packed_target_${mutation}_control PROPERTIES WILL_FAIL TRUE)
 endforeach()
@@ -5287,6 +5299,9 @@ if(EXISTS "${INTAKE_PYTHON}")
     add_test(NAME runtime_startup_triage_run_cli_check COMMAND "${INTAKE_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_triage_run_cli_check.py")
     set_tests_properties(runtime_startup_triage_run_cli_check PROPERTIES TIMEOUT 60)
+    # First shader refusals ranked by the draws and dispatches that need them (pure Python).
+    add_test(NAME startup_refusal_census COMMAND "${INTAKE_PYTHON}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_refusal_census_check.py")
     add_test(NAME startup_run_ps1 COMMAND "${INTAKE_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_run_ps1_check.py")
     # The Linux launcher's check exits 77 on Windows; the Ubuntu job runs it.

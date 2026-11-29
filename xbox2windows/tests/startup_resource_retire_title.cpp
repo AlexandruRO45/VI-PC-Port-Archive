@@ -3,7 +3,7 @@
 // still refers to them, and are cleaned from resource_address_index, texture_uploads and written_textures before
 // their desktop ID3D12Resource is destroyed.
 //
-//   startup_resource_retire_title <warp|hardware> [off]
+//   startup_resource_retire_title <warp|hardware> [off|inline]
 //
 // Cases:
 //   1 slot 133 title_memory texture upload/copy (CopyTextureRegion + CopyResource): held behind closed list and
@@ -31,6 +31,8 @@
 //     with only `this` in rcx. A live wrapper left in the second register must not select the (return buffer,
 //     object) form, which wrote the handle over the heap object; the hidden-pointer form still fills its buffer.
 //     Release builds of case 9 left a resource wrapper there and crashed at the heap's next Release.
+//  11 inline mode (X2W_D3D12_INLINE_DESCRIPTORS=1 too; runs only cases 10 and 11): a translated draw through a
+//     stale descriptor of a released texture records a hold; once freed, the same descriptor binds null.
 //   9 slot 19-21 fallback (Slice 3a): the same view call in a tracked slot leaves a class texture in the retire class
 //     (a refused view adds no ref, so the released texture retires), while a descriptor in a heap the shim does not
 //     track keeps the retire_leave_class fallback and the texture is not freed. Runs in both modes; without the switch
@@ -1013,6 +1015,159 @@ bool case7_draw_samples_slot133_texture(Context& c, void* title_mem)
     return check_target("readback after the texture left the budget", target_bytes.data(), row_pitch);
 }
 
+// The case 7 draw (translated pipeline, 4x4 target, one-entry descriptor table) for a texture named by view_cpu.
+struct DrawRig {
+    ComPtr<IUnknown> root, pipeline, rtv_heap, views;
+    ComPtr<ID3D12Resource> target;
+    D3D12_RESOURCE_DESC target_desc{};
+    UINT64 rtv = 0, view_cpu = 0, view_gpu = 0;
+
+    bool make(Context& c)
+    {
+        if (!prepare_draw_translation(c, root, pipeline)) return false;
+        target_desc = c.desc;
+        target_desc.Width = target_desc.Height = draw_side;
+        target_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        const D3D12_HEAP_PROPERTIES default_heap{D3D12_HEAP_TYPE_DEFAULT};
+        if (!require(c.device->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &target_desc,
+                                                       D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&target)),
+                     "rig target"))
+            return false;
+        const struct {
+            D3D12_DESCRIPTOR_HEAP_DESC desc;
+            UINT64 backing, bytes;
+        } rtv_desc{{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1}, 0, 0},
+            view_desc{{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE}, 0, 0};
+        if (!require(invoke(c.guest, 14, &rtv_desc, &__uuidof(ID3D12DescriptorHeap), rtv_heap.GetAddressOf()), "rig rtv heap") ||
+            !require(invoke(c.guest, 14, &view_desc, &__uuidof(ID3D12DescriptorHeap), views.GetAddressOf()), "rig view heap"))
+            return false;
+        rtv = invoke<UINT64>(rtv_heap.Get(), 9);
+        invoke<void>(c.guest, 20, target.Get(), static_cast<const D3D12_RENDER_TARGET_VIEW_DESC*>(nullptr), rtv);
+        view_cpu = invoke<UINT64>(views.Get(), 9);
+        view_gpu = invoke<UINT64>(views.Get(), 10);
+        return true;
+    }
+    void view(Context& c, IUnknown* resource) const
+    {
+        D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+        srv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        srv.Texture2D.MipLevels = 1;
+        invoke<void>(c.guest, 18, resource, &srv, view_cpu);
+    }
+    // Clear, then one draw sampling the table's texture into the covered 3x3 corner; executed and waited for.
+    // fresh = false records into l as it is (open after reset_list).
+    bool draw(Context& c, GuestList& l, bool fresh = true) const
+    {
+        if (fresh && !c.make_list(l)) return false;
+        const D3D12_CPU_DESCRIPTOR_HANDLE target_view{static_cast<SIZE_T>(rtv)};
+        const float clear[4] = {1.0f, 0.0f, 1.0f, 1.0f};
+        const D3D12_VIEWPORT viewport{0, 0, static_cast<float>(draw_side), static_cast<float>(draw_side), 0, 1};
+        const D3D12_RECT scissor{0, 0, draw_covered, draw_covered};
+        invoke<void>(l.list.Get(), 52, rtv, clear, 0u, static_cast<const D3D12_RECT*>(nullptr));
+        invoke<void>(l.list.Get(), 50, 1u, &target_view, FALSE, static_cast<const D3D12_CPU_DESCRIPTOR_HANDLE*>(nullptr));
+        invoke<void>(l.list.Get(), 25, pipeline.Get());
+        invoke<void>(l.list.Get(), 34, root.Get());
+        IUnknown* heaps[] = {views.Get()};
+        invoke<void>(l.list.Get(), 32, 1u, heaps);
+        invoke<void>(l.list.Get(), 36, 0u, view_gpu);
+        invoke<void>(l.list.Get(), 20, static_cast<UINT>(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST));
+        invoke<void>(l.list.Get(), 21, 1u, &viewport);
+        invoke<void>(l.list.Get(), 22, 1u, &scissor);
+        invoke<void>(l.list.Get(), 12, 3u, 1u, 0u, 0u);
+        if (!c.close(l)) return false;
+        c.execute(c.direct, l);
+        return c.sync(c.direct);
+    }
+};
+
+// 11 (X2W_D3D12_INLINE_DESCRIPTORS, #3429 review): with the switch a descriptor no longer keeps its texture, so a
+// translated draw can reach a released texture through a stale descriptor.
+//   a: released, its release fences held back by a closed gate: the draw samples it and records a retire hold, so the
+//      drain keeps it after the gate opens until the recording is dropped (removing the hold fails here); the same
+//      second list drawing it meanwhile takes its own hold, and La reset and recorded again takes a new one;
+//   b: freed: the same stale descriptor binds null (the covered texels read 0), takes no hold, and nothing faults.
+// Not covered: a free between the draw's read of the texture and its hold, which needs a drain on another thread.
+bool case11_inline_stale_descriptor_draw(Context& c, void* title_mem)
+{
+    DrawRig rig;
+    if (!rig.make(c)) return false;
+    fill_title_memory(title_mem, draw_seed);
+    Res& T = c.make_slot133("T_inline", title_mem);
+    IUnknown* const t_guest = T.guest.Get();
+    rig.view(c, t_guest);
+
+    ComPtr<IUnknown> gate;
+    if (!require(invoke(c.guest, 36, UINT64{0}, D3D12_FENCE_FLAG_NONE, &__uuidof(ID3D12Fence), gate.GetAddressOf()), "gate") ||
+        !require(invoke(c.gated.queue.Get(), 17, gate.Get(), UINT64{1}), "gate wait"))
+        return false;
+    c.release(T);  // the descriptor still names T; with the switch it does not keep it
+    if (!c.stays("T released behind a closed gate", "T freed before its release fences passed")) return false;
+
+    GuestList La;
+    if (!rig.draw(c, La)) return false;
+    RetireProbe held{};
+    if (!x2w_d3d12_retire_probe(t_guest, La.list.Get(), &held) || held.list_holds == 0) {
+        std::printf("FAIL: case 11a: a draw through a stale descriptor recorded no retire hold (list_holds=%u)\n",
+                    held.list_holds);
+        return false;
+    }
+    std::array<std::uint8_t, 1024> bytes{};
+    UINT row_pitch = 0;
+    if (!read_target(c, rig.target.Get(), rig.target_desc, bytes.data(), row_pitch) ||
+        !check_target("case 11a: released texture sampled through a stale descriptor", bytes.data(), row_pitch))
+        return false;
+    // A second list drawing T while La holds it takes its own hold: the fast path is per recording, not per texture.
+    GuestList Lc;
+    if (!rig.draw(c, Lc)) return false;
+    RetireProbe other{};
+    if (!x2w_d3d12_retire_probe(t_guest, Lc.list.Get(), &other) || other.list_holds == 0) {
+        std::printf("FAIL: case 11a: a second list drawing a texture another list holds recorded no hold (list_holds=%u)\n",
+                    other.list_holds);
+        return false;
+    }
+    if (!SUCCEEDED(c.reset_list(Lc))) return false;  // only La's hold is left
+    // A reset drops the hold; the same list recording the draw again must take a new one (retire_hold's per-recording
+    // fast path must not treat the texture as still held by the dropped recording). The gate still holds T.
+    if (!SUCCEEDED(c.reset_list(La)) || !rig.draw(c, La, false)) return false;
+    RetireProbe again{};
+    if (!x2w_d3d12_retire_probe(t_guest, La.list.Get(), &again) || again.list_holds == 0) {
+        std::printf("FAIL: case 11a: the same list, drawing again after its reset, recorded no hold (list_holds=%u)\n",
+                    again.list_holds);
+        return false;
+    }
+    if (!require(invoke(gate.Get(), 10, UINT64{1}), "signal gate") || !c.sync(c.gated)) return false;
+    for (int i = 0; i < 8; ++i)
+        if (!c.stays("T after its fences, held by the closed draw list",
+                     "T freed while a closed draw recording still named it"))
+            return false;
+    if (!SUCCEEDED(c.reset_list(La))) return false;
+    T.freed = true;
+    if (!c.settle("T after its draw recording was dropped", "T kept after its draw recording was dropped")) return false;
+
+    GuestList Lb;
+    if (!rig.draw(c, Lb)) return false;
+    RetireProbe none{};
+    if (!x2w_d3d12_retire_probe(t_guest, Lb.list.Get(), &none) || none.list_holds != 0) {
+        std::printf("FAIL: case 11b: a draw through the descriptor of a freed texture recorded a hold (list_holds=%u)\n",
+                    none.list_holds);
+        return false;
+    }
+    if (!read_target(c, rig.target.Get(), rig.target_desc, bytes.data(), row_pitch)) return false;
+    for (UINT y = 0; y < draw_side; ++y)
+        for (UINT x = 0; x < draw_side; ++x) {
+            std::uint32_t got = 0;
+            std::memcpy(&got, bytes.data() + y * row_pitch + x * 4, sizeof(got));
+            const std::uint32_t want = x >= draw_covered || y >= draw_covered ? draw_clear_pixel : 0u;
+            if (got == want) continue;
+            std::printf("FAIL: case 11b: freed texture: pixel (%u,%u) got %08lx want %08lx (null binding)\n", x, y,
+                        static_cast<unsigned long>(got), static_cast<unsigned long>(want));
+            return false;
+        }
+    return SUCCEEDED(c.reset_list(Lb)) && SUCCEEDED(c.device->GetDeviceRemovedReason());
+}
+
 // 8 (Slice 3a, Refs #2379): UAV/RTV/DSV descriptor slots 19-21 hold a retire reference on their resource(s) the way
 // slot-18 SRVs do. The refs are read through the retire probe: the retire class still excludes render-target,
 // depth-stencil and unordered-access textures (retire_classify), so no budget column can show the reference yet. A
@@ -1222,7 +1377,7 @@ bool case10_heap_start_abi(Context& c)
 int main(int argc, char** argv)
 {
     if (argc < 2 || argc > 3 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware")) ||
-        (argc == 3 && std::strcmp(argv[2], "off")))
+        (argc == 3 && std::strcmp(argv[2], "off") && std::strcmp(argv[2], "inline")))
         return 2;
     ComPtr<IDXGIFactory4> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return 3;
@@ -1258,10 +1413,17 @@ int main(int argc, char** argv)
     char switch_value[2]{};
     const bool switch_on = GetEnvironmentVariableA("X2W_D3D12_RELEASE_RETIRED", switch_value, sizeof(switch_value)) == 1 &&
         switch_value[0] == '1';
-    const bool off_mode = argc == 3;
+    const bool off_mode = argc == 3 && std::strcmp(argv[2], "off") == 0;
     if (switch_on == off_mode) return 2;
     const bool on = !off_mode;
-    std::printf("adapter=%ls debug_layer=%s mode=%s\n", adapter_desc.Description, debug ? "enabled" : "off", off_mode ? "off" : "on");
+    // inline: X2W_D3D12_INLINE_DESCRIPTORS=1 as well; only cases 10 and 11 (cases 1-9 rely on descriptor slots
+    // keeping their textures, which the switch turns off).
+    char inline_value[2]{};
+    const bool inline_mode = argc == 3 && !off_mode;
+    if (inline_mode != (GetEnvironmentVariableA("X2W_D3D12_INLINE_DESCRIPTORS", inline_value, sizeof(inline_value)) == 1 &&
+                        inline_value[0] == '1'))
+        return 2;
+    std::printf("adapter=%ls debug_layer=%s mode=%s\n", adapter_desc.Description, debug ? "enabled" : "off", off_mode ? "off" : inline_mode ? "inline" : "on");
 
     constexpr SIZE_T page = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
     auto* mem1 = VirtualAlloc(nullptr, page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
@@ -1295,6 +1457,15 @@ int main(int argc, char** argv)
             return 4;
         if (!c.make_queue(c.direct) || !c.make_queue(c.gated) || !c.make_list(c.drain_list) || !c.close(c.drain_list)) return 4;
         if (!x2w_d3d12_budget_snapshot(&c.base, sizeof(c.base))) return 4;
+        if (inline_mode) {
+            if (!case11_inline_stale_descriptor_draw(c, mem1)) return 5;
+            std::puts("11 inline descriptors: a draw through a stale descriptor holds a released texture; a freed one binds null");
+            const UINT64 inline_errors = debug ? debug->GetNumStoredMessages() : 0;
+            std::printf("debug_errors_or_warnings=%llu\n", inline_errors);
+            if (inline_errors || FAILED(device->GetDeviceRemovedReason())) return 4;
+            std::puts("inline-descriptor draw checks passed");
+            return 0;
+        }
 
         if (!case1_slot133_copy_and_upload(c, on, mem1)) return 5;
         std::puts("1 slot 133 copy and upload: held across closed list and gated submit, readback ok, retired");

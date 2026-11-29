@@ -26,12 +26,16 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
     const unsigned width = layout.wave32 ? 32 : 64;
     const auto wave_lane = ir.binary("and",thread,to_string(width-1));
     const auto wave_number = ir.binary("lshr",thread,layout.wave32 ? "5" : "6");
+    constexpr unsigned vcc_words=0x70000000, vcc_nonempty=vcc_words+2;
     alu.graphics_input = [&](unsigned r) -> string {
         refuse(alu.graphics_pc,"unproven mesh entry register " + to_string(r));
     };
     alu.after_graphics_write = [&](unsigned r) {
         if (r<106) program.before.front()[r].type=alu.graphics_registers.at(r).empty() ?
             Symbol::Type::unbound : Symbol::Type::unknown;
+        else if (r==106 || r==107) {
+            alu.write(vcc_words,{}); alu.write(vcc_words+1,{}); alu.write(vcc_nonempty,{});
+        }
     };
     auto &state=program.before.front();
     auto inputs=layout.root_inputs;
@@ -144,7 +148,6 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
     };
     std::optional<Diamond> branch;
     unsigned lane_else=0;
-    constexpr unsigned vcc_words=0x70000000, vcc_nonempty=vcc_words+2;
     std::map<string,string> mask_parent;
     auto covered_by=[&](string current,const string &ancestor) {
         if (ancestor.empty()) return true;
@@ -212,6 +215,9 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
     struct Skip { unsigned start,end; Edge entry; bool per_lane; string guard; };
     std::vector<Skip> skip_parents;
     std::optional<Skip> exec_skip;
+    auto exec_nonempty_known=[&] {
+        return full_exec || !wave_active.empty() || (exec_skip && exec_skip->guard==lane_active);
+    };
     unsigned mask_generation=0x1000000;
     auto merge_edges=[&](const Edge &first, const string &l, const string &r) {
         auto phi=[&](const string &a,const string &b) {return ir.value("phi i32 [ "+a+", %"+l+" ], [ "+b+", %"+r+" ]");};
@@ -310,6 +316,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                     auto now=alu.graphics_registers.find(r), old=exec_skip->entry.regs.find(r);
                     if (now!=alu.graphics_registers.end() && (old==exec_skip->entry.regs.end() || now->second!=old->second)) {
                         now->second.clear();
+                        if (r==106 || r==107) alu.after_graphics_write(r);
                         if (r<128) state[r].type=Symbol::Type::unbound;
                     }
                 }
@@ -350,6 +357,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                     };
                     if (differs(first.regs) || differs(alu.graphics_registers)) {
                         alu.graphics_registers[r].clear();
+                        if (r==106 || r==107) alu.after_graphics_write(r);
                         if (r<106) state[r].type=Symbol::Type::unbound;
                     }
                 }
@@ -359,9 +367,6 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             for (auto r:lane_scalar_clobbers) {
                 alu.write(r,{});
                 if (r<state.size()) state[r].type=Symbol::Type::unbound;
-            }
-            if (lane_scalar_clobbers.count(106)) {
-                alu.write(vcc_words,{}); alu.write(vcc_words+1,{}); alu.write(vcc_nonempty,{});
             }
             lane_scalar_clobbers.clear();
             branch.reset();
@@ -733,13 +738,25 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             auto pred=alu.comparison(i);
             if (!full_exec) pred=ir.value("and i1 "+pred+", "+lane_active);
             const auto bit=ir.value("zext i1 "+pred+" to i32");
+            string uniform_pred;
             if (!i.subword) {
                 const auto lhs=uniform(alu.operand32(i,i.src[0])), rhs=uniform(alu.operand32(i,i.src[1]));
-                if (!lhs.empty() && !rhs.empty()) mask_uniform[bit]={lane_active,alu.comparison(i,lhs,rhs)};
+                if (!lhs.empty() && !rhs.empty()) {
+                    uniform_pred=alu.comparison(i,lhs,rhs);
+                    mask_uniform[bit]={lane_active,uniform_pred};
+                }
             }
             if (i.dst==106) {
                 alu.write(106,bit);
-                alu.write(vcc_words,{}); alu.write(vcc_words+1,{}); alu.write(vcc_nonempty,{});
+                if (!uniform_pred.empty() && exec_nonempty_known()) {
+                    const auto any=wave_active.empty() ? uniform_pred : ir.value("and i1 "+uniform_pred+", "+wave_active);
+                    alu.write(vcc_nonempty,ir.value("zext i1 "+any+" to i32"));
+                    // The branch only needs nonemptiness. Expose mask words when EXEC's bits are known.
+                    for (unsigned j=0;j<2;++j) {
+                        const auto word=full_exec ? (j && layout.wave32 ? "0" : "4294967295") : exec_value[j];
+                        if (!word.empty()) alu.write(vcc_words+j,alu.select(uniform_pred,word,"0"));
+                    }
+                }
                 next[106].type=next[107].type=Symbol::Type::unbound;
             } else {
                 alu.write(i.dst,{});
@@ -856,7 +873,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             if (!lo.empty() && !hi.empty()) any=ir.binary("or",lo,hi);
             else if (((i.src[0]==126) || (i.src[1]==126 && i.name=="s_and_b64")) && (i.name=="s_andn2_b64" || i.name=="s_and_b64") && mask_uniform.count(i.src[0]==126 ? b : a) &&
                      covered_by(lane_active,mask_uniform.at(i.src[0]==126 ? b : a).first) &&
-                     (full_exec || !wave_active.empty() || (exec_skip && exec_skip->guard==lane_active))) {
+                     exec_nonempty_known()) {
                 auto flag=mask_uniform.at(i.src[0]==126 ? b : a).second;
                 if (i.name=="s_andn2_b64") flag=ir.value("xor i1 "+flag+", true");
                 if (!wave_active.empty()) flag=ir.value("and i1 "+flag+", "+wave_active);

@@ -111,6 +111,8 @@ def cases():
         Case('rsq', 0x44000000, 0, WORD_1, PAD, WORD_0 | NEG, 0),
         Case('rsq', 0x3bfe4400, 0, WORD_1, PRESERVE, WORD_1, 0),
         Case('exp', 0x91c54400, 0, WORD_1, PRESERVE, WORD_1 | ABS, 0),
+        Case('log', 0x3c014400, 0, WORD_1, PRESERVE, WORD_1, 0),
+        Case('log', 0x44000000, 0, WORD_1, PAD, WORD_0 | NEG, 0),
     ]
     assert len(items) < fixture.STRIDE
     return items
@@ -151,7 +153,6 @@ def refusals():
         (sdwa(0x39, WORD_0, PAD, WORD_0, WORD_0), 'unimplemented direct SDWA operand profile'),  # max
         (sdwa(0x3a, WORD_0, PAD, WORD_0, WORD_0), 'unimplemented direct SDWA operand profile'),  # min
         (sdwa(0x55, WORD_0, PAD, DWORD, dst_mod=1 << 13, unary=True), dest_error),
-        (sdwa(0x57, WORD_0, PAD, WORD_0, unary=True), 'unimplemented direct SDWA operand profile'),
     ] + [
         (sdwa(op, WORD_0, PAD, DWORD, DWORD, dst_mod=1 << modifier), dest_error)
         for op in (PKRTZ, ADD_CO_CI) for modifier in (13, 14)
