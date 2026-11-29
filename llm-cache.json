@@ -1748,6 +1748,34 @@
       "test_tier": 2,
       "testing_hint": "Run the new CPU test and the capability-guarded GPU test on a compute list. Confirm skipped ExecuteIndirect dispatches keep the list's root signature and PSO, and that a later dispatch still succeeds."
     },
+    "3408:8868613ffb76bfeb10c6b65f08983b35f3508751": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "GPU test returns early when draw_ready() is false or skip_test is hit, so it may not run on CI and pass silently",
+        "Validation test uses wave64: true while GPU test uses wave64: false, so the two paths don't cover the same wave mode",
+        "Diff is truncated, so the full lower_image.rs change cannot be fully reviewed from the provided text"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Confirm the cubemap sample_cl, sample_b_cl, and sample_c_cl pixel shader outputs read mip 1 (0.25, 0.25, 1.0) while the unclamped sample stays at mip 0 (1.0), and that DXC validation passes."
+    },
+    "3414:62de21cf4ce8aeed345de3875e172ea4464e885b": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Commit description is truncated mid-sentence at the console_types_and_descs_become_pc_ones reference",
+        "Test diff is cut off without closing braces, and the WARP block silently returns when no adapter or device is available, so it may pass with",
+        "Stripping ALLOW_CROSS_ADAPTER on all textures and changing an existing test expectation from 0x34 to 0x14 is a behavioral change to validate"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the pc_resource_desc unit tests and confirm the updated console_types_and_descs_become_pc_ones expectation (flags 0x14). Check that WARP CreateCommittedResource rejects raw invalid descs and accepts all sanitized one"
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",
