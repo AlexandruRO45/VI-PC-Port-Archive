@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T02:20:00Z",
+  "generated_at": "2026-11-29T02:21:16Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 391,
-    "needing_tests": 139,
+    "gate_passing_candidates": 390,
+    "needing_tests": 138,
     "ready_to_merge": 41,
     "llm_cached": 138,
     "llm_calls_this_run": 0
@@ -3856,33 +3856,6 @@
         "Null or invalid id now silently passes a null pointer to XPackageMount instead of the caller's pointer, so the error path changes",
         "XPackageMount now runs on the async worker thread, so its timing and error propagation differ from before",
         "LIVE_MOUNTS is a process-global counter; tests that mount packages without ASYNC_TEST_LOCK could make the leak assertions flaky"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1240,
-      "title": "XAudio2: vectorize acphal i16-to-f32 PCM conversion with runtime AVX2",
-      "url": "https://github.com/xcl-dev/xcl/pull/1240",
-      "author": "real-alponzo",
-      "base": "main",
-      "head_sha": "ae27c9e101166065a2e72279123a4c240608d00b",
-      "updated_at": "2026-11-26T04:32:25Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new convert_i16_to_f32_avx2_matches_scalar_bit_for_bit test on an AVX2 and a non-AVX2 path. Confirm decoded XAudio2 Opus output sample values and non-zero counts are unchanged.",
-      "red_flags": [
-        "PR description benchmark table is truncated and no benchmark code is included, so the speedup claims are not verifiable from the diff",
-        "New unsafe AVX2 path with raw pointer loads/stores; the bounds reasoning (len = min of both slices) should be checked in review"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
