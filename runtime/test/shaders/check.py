@@ -2062,6 +2062,21 @@ def wide_pixel_skip(name, out):
     return Skip(f"SKIP (this device cannot require a {want}-wide fragment subgroup{seen})")
 
 
+def paravirtual_exp2_skip(name, out):
+    """A Skip for the exact-power-of-two exp2 case on Apple's Paravirtual device, else None.
+
+    That device's OpExp2 lands two ulps low on 2^-125 (measured on the CI runner), while real Apple hardware returns the
+    exact pattern (measured on an M5 Max with MoltenVK 1.4.2). So the case is judged wherever the device can be exact and
+    skipped where it cannot, rather than given a tolerance that would weaken it everywhere.
+    """
+    if name != "ps_exp_f32_denorm_rt":
+        return None
+    m = re.search(r"^device: (.*)$", out, re.MULTILINE)
+    if not m or "Paravirtual" not in m.group(1):
+        return None
+    return Skip("SKIP (Apple Paravirtual: OpExp2 lands two ulps low on 2^-125, real Apple hardware is exact)")
+
+
 def f32(x):
     """x rounded to the nearest float32. One double add or multiply of two float32 values, then this, is the exact
     IEEE float32 result, so a model built from it matches the GPU bit for bit."""
