@@ -1656,20 +1656,6 @@
       "test_tier": 2,
       "testing_hint": "Run the kernelx sanitize_protect unit tests, then a 60s smoke run covering texture and buffer uploads to confirm no data corruption or stale CPU reads after the protection bits change."
     },
-    "3304:06f7542727b73ac0a45c69112403d12b3bc622c0": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-test (the last assertion in an_automatic_maximum_follows_the_ram_available is unfinished), so the tests may not compil",
-        "Fixed XCL_RAM_MB values below 4096 MB are silently raised to 4096 MB, which a user could read as the setting being ignored.",
-        "The auto budget thread has no shutdown path and returns only if SetProcessWorkingSetSizeEx fails; the preparation-worker bound from the upst"
-      ],
-      "test_tier": 2,
-      "testing_hint": "With XCL_RAM_MB unset, confirm no working-set change and no budget log line. With a fixed value or auto, confirm the working set stays near the maximum over a 60s smoke run and that available RAM holds near XCL_RAM_FREE_"
-    },
     "3305:a0519dfdc862c79d6921cb71dffa76a81c72f9b7": {
       "gpu_targets": [
         "nvidia",

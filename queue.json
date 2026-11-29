@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T08:48:14Z",
+  "generated_at": "2026-11-29T08:53:47Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 397,
-    "needing_tests": 155,
+    "needing_tests": 154,
     "ready_to_merge": 47,
-    "llm_cached": 155,
+    "llm_cached": 154,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -2332,37 +2332,6 @@
         "The 20 s default cap is untuned by the PR's own admission; a long driver-side compile in a submission could still expire a legitimate wait.",
         "Diff is truncated; the test updates and any new tests for wait_expired_at are not fully visible to verify.",
         "Expiry after the cap stops the title unless XCL_WAIT_TIMEOUT_CONTINUE=1, so a false expiry is user-visible."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3304,
-      "title": "xcl run: XCL_RAM_MB caps the RAM the process holds",
-      "url": "https://github.com/xcl-dev/xcl/pull/3304",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "06f7542727b73ac0a45c69112403d12b3bc622c0",
-      "updated_at": "2026-11-29T08:31:18Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_RAM_MB unset, confirm no working-set change and no budget log line. With a fixed value or auto, confirm the working set stays near the maximum over a 60s smoke run and that available RAM holds near XCL_RAM_FREE_",
-      "red_flags": [
-        "Diff is truncated mid-test (the last assertion in an_automatic_maximum_follows_the_ram_available is unfinished), so the tests may not compil",
-        "Fixed XCL_RAM_MB values below 4096 MB are silently raised to 4096 MB, which a user could read as the setting being ignored.",
-        "The auto budget thread has no shutdown path and returns only if SetProcessWorkingSetSizeEx fails; the preparation-worker bound from the upst"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
