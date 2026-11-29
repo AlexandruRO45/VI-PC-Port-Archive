@@ -856,6 +856,10 @@ elseif(NOT WIN32)
 endif()
 
 include(CTest)
+# Every rule that writes a generated/<name> file (the GLSL test shaders, d3d12_stubs.h, ...) expects the folder to
+# exist, and only some of them make it: with -j a fresh build could run one of the others first ("Failed to open
+# file"). Make it once here, before any rule runs.
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/generated)
 # LEONIDA_TRANSLATOR_DEPS: what the rules that run test/shaders/build.py depend on besides their .asm files.
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/translator_deps.cmake")
 if(BUILD_TESTING)
@@ -906,16 +910,6 @@ if(BUILD_TESTING)
     endif()
     target_link_libraries(title_window_test PRIVATE user32)
     add_test(NAME title_window COMMAND title_window_test)
-
-    # LEONIDA_TITLE_HUD's counters in the title bar of another thread's window (shims/title_hud.h): user32 and DXGI.
-    add_executable(title_hud_test test/title_hud_test.cpp)
-    target_include_directories(title_hud_test PRIVATE shims)
-    target_compile_definitions(title_hud_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
-    if(MSVC)
-      target_compile_options(title_hud_test PRIVATE /W4 /permissive- /utf-8)
-    endif()
-    target_link_libraries(title_hud_test PRIVATE Vulkan::Headers user32 psapi)
-    add_test(NAME title_hud COMMAND title_hud_test)
   endif()
 
   # LEONIDA_DEV_OVERLAY's text and the phase bookkeeping behind it (src/dev_overlay.h): no window, GPU or game file.
@@ -1652,6 +1646,11 @@ if(BUILD_TESTING)
   add_test(NAME resource_detile COMMAND resource_detile_test)
   add_executable(descriptor_table_test test/descriptor_table_test.cpp)
   add_test(NAME descriptor_table COMMAND descriptor_table_test)
+  add_executable(queue_holds_test test/queue_holds_test.cpp)
+  if(WIN32 AND MSVC)
+    target_compile_options(queue_holds_test PRIVATE /W4 /permissive- /EHsc /utf-8)
+  endif()
+  add_test(NAME queue_holds COMMAND queue_holds_test)
   add_executable(shader_library_test test/shader_library_test.cpp)
   add_test(NAME shader_library COMMAND shader_library_test)
   add_executable(native_pso_blend_test test/native_pso_blend_test.cpp)
@@ -2148,6 +2147,18 @@ if(TARGET Vulkan::Headers)
     set_tests_properties(submit_mutex PROPERTIES TIMEOUT 60)
   endif()
 
+  # The title HUD reads the memory probe header, which includes Vulkan types.
+  if(WIN32 AND BUILD_TESTING)
+    add_executable(title_hud_test test/title_hud_test.cpp)
+    target_include_directories(title_hud_test PRIVATE shims)
+    target_compile_definitions(title_hud_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+    if(MSVC)
+      target_compile_options(title_hud_test PRIVATE /W4 /permissive- /utf-8)
+    endif()
+    target_link_libraries(title_hud_test PRIVATE Vulkan::Headers user32 psapi)
+    add_test(NAME title_hud COMMAND title_hud_test)
+  endif()
+
   foreach(tool vk_harness vk_ps_sweep vk_texture_test vk_sampler_test vk_compute_test vk_store_test vk_pipeline_check vk_command_replay_test
           vk_bindless_test vk_image_fuzz vk_descriptor_bench depth24_convert_test vk_predicate_capture_test vk_predicated_copy_test
           vk_xdxr_build_test vk_queue_test vk_sandbox vk_console_heap_gpu_test)
@@ -2439,6 +2450,7 @@ if(TARGET Vulkan::Headers)
   if(Vulkan_GLSLANG_VALIDATOR_EXECUTABLE)
     set(_null_descriptors_spv ${CMAKE_CURRENT_BINARY_DIR}/generated/cs_null_descriptors.spv)
     add_custom_command(OUTPUT ${_null_descriptors_spv}
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/generated
       COMMAND ${Vulkan_GLSLANG_VALIDATOR_EXECUTABLE} -V --target-env vulkan1.3 -o ${_null_descriptors_spv}
               ${CMAKE_CURRENT_SOURCE_DIR}/test/glsl/cs_null_descriptors.comp
       DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/test/glsl/cs_null_descriptors.comp
@@ -2534,6 +2546,16 @@ if(TARGET Vulkan::Headers)
   endif()
   if(BUILD_TESTING)
     add_test(NAME vulkan_scratch COMMAND vulkan_scratch_test)
+  endif()
+  # CPU-only: the address guard's page-table buffer is shared by the device's queue families
+  # (runtime/src/address_guard_buffer.h).
+  add_executable(address_guard_buffer_test test/address_guard_buffer_test.cpp)
+  target_link_libraries(address_guard_buffer_test PRIVATE Vulkan::Headers)
+  if(MSVC)
+    target_compile_options(address_guard_buffer_test PRIVATE /W4 /permissive- /utf-8)
+  endif()
+  if(BUILD_TESTING)
+    add_test(NAME address_guard_buffer COMMAND address_guard_buffer_test)
   endif()
   if(WIN32)
     # CPU-only: a completed GPU label is stored into a page the D3D12 layer watches (read-only until written) and
@@ -4560,13 +4582,18 @@ if(TARGET Vulkan::Headers)
     # Subgroup size control in PSOs, end to end: runtime/test/shaders/cs_w64x_readlane.asm translated natively and with
     # --wave64-emulate, and cs_wqm_w32.asm, built here with tools/rdna2spirv.py through test/shaders/build.py. Needs
     # llvm-mc with the AMDGPU target (LLVM_MC in the environment, as for the other shader tests, or llvm-mc on PATH)
-    # and the Vulkan SDK's spirv tools; without them the test is not built.
+    # and the Vulkan SDK's spirv tools; without them the test is not built. build.py gets the folder of the spirv-as
+    # CMake found (LEONIDA_SPIRV_TOOLS), like the other shader rules, so the tools need not be on PATH.
     if(DEFINED ENV{LLVM_MC})
       set(LEONIDA_LLVM_MC "$ENV{LLVM_MC}")
     else()
       find_program(LEONIDA_LLVM_MC llvm-mc HINTS "C:/msys64/ucrt64/bin")
     endif()
-    if(LEONIDA_LLVM_MC AND Vulkan_GLSLANG_VALIDATOR_EXECUTABLE)
+    find_program(LEONIDA_SPIRV_AS spirv-as HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
+    find_program(LEONIDA_SPIRV_VAL spirv-val HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
+    if(LEONIDA_LLVM_MC AND LEONIDA_SPIRV_AS AND LEONIDA_SPIRV_VAL AND Vulkan_GLSLANG_VALIDATOR_EXECUTABLE)
+      get_filename_component(LEONIDA_SPIRV_TOOLS_DIR ${LEONIDA_SPIRV_AS} DIRECTORY)
+      file(TO_NATIVE_PATH "${LEONIDA_SPIRV_TOOLS_DIR}" LEONIDA_SPIRV_TOOLS_NATIVE)
       set(LEONIDA_SG_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated/subgroup_shaders)
       set(LEONIDA_SG_INDEXES "")
       foreach(case "w64_native;cs_w64x_readlane;0" "w64_emulated;cs_w64x_readlane;1" "w32_native;cs_wqm_w32;0"
@@ -4579,8 +4606,8 @@ if(TARGET Vulkan::Headers)
           OUTPUT ${index}
           # The standalone harness runs these with the V# at s[0:3]; d3d12_subgroup_test passes it as four root
           # constants, which the D3D12 compute layout puts at s[4:7] (LEONIDA_USER_DATA_SHIFT=4, D3D-448).
-          COMMAND ${CMAKE_COMMAND} -E env LLVM_MC=${LEONIDA_LLVM_MC} LEONIDA_W64_EMULATE=${emulate}
-                  LEONIDA_USER_DATA_SHIFT=4
+          COMMAND ${CMAKE_COMMAND} -E env "LLVM_MC=${LEONIDA_LLVM_MC}" "LEONIDA_SPIRV_TOOLS=${LEONIDA_SPIRV_TOOLS_NATIVE}"
+                  LEONIDA_W64_EMULATE=${emulate} LEONIDA_USER_DATA_SHIFT=4
                   $<TARGET_FILE:Python3::Interpreter> -I ${CMAKE_CURRENT_SOURCE_DIR}/test/shaders/build.py
                   ${LEONIDA_SG_DIR}/${folder} ${shader}
           DEPENDS ${LEONIDA_TRANSLATOR_DEPS}
@@ -4610,7 +4637,7 @@ if(TARGET Vulkan::Headers)
       add_test(NAME d3d12_subgroup COMMAND d3d12_subgroup_test)
       set_tests_properties(d3d12_subgroup PROPERTIES SKIP_RETURN_CODE 77)
     else()
-      message(STATUS "llvm-mc (set LLVM_MC) or glslangValidator not found: d3d12_subgroup_test is not built")
+      message(STATUS "llvm-mc (set LLVM_MC), spirv-as/spirv-val or glslangValidator not found: d3d12_subgroup_test is not built")
     endif()
 
     # Clears on every format class against WARP (needs a Vulkan GPU; exit 77 without one).
@@ -4818,6 +4845,13 @@ if(TARGET Vulkan::Headers)
     add_test(NAME replay_pipeline_compiles COMMAND replay_pipeline_compiles_test)
     add_test(NAME replay_pipeline_compiles_strict COMMAND replay_pipeline_compiles_test)
     set_tests_properties(replay_pipeline_compiles_strict PROPERTIES ENVIRONMENT "LEONIDA_STRICT_REPLAY=1")
+    # A dropped ExecuteIndirect(DISPATCH) prepares and emits no clamp pass, and owns no list budget (no GPU).
+    add_executable(replay_dropped_indirect_clamp_test test/replay_dropped_indirect_clamp_test.cpp)
+    target_link_libraries(replay_dropped_indirect_clamp_test PRIVATE Vulkan::Headers)
+    if(WIN32)
+      target_compile_definitions(replay_dropped_indirect_clamp_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    endif()
+    add_test(NAME replay_dropped_indirect_clamp COMMAND replay_dropped_indirect_clamp_test)
     # The request hook of ComputePipeline / GraphicsPipeline that pipeline_order.h's recorder hangs on (no GPU).
     add_executable(replay_pipeline_order_hook_test test/replay_pipeline_order_hook_test.cpp)
     target_link_libraries(replay_pipeline_order_hook_test PRIVATE Vulkan::Headers)
@@ -4854,6 +4888,13 @@ if(TARGET Vulkan::Headers)
       target_compile_definitions(clear_color_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     endif()
     add_test(NAME clear_color COMMAND clear_color_test)
+    # CPU side of the Depth24 emulation (src/depth24.h) under every floating-point rounding mode; no GPU, no Vulkan.
+    add_executable(depth24_cpu_test test/depth24_cpu_test.cpp)
+    target_link_libraries(depth24_cpu_test PRIVATE Vulkan::Headers)
+    if(WIN32)
+      target_compile_definitions(depth24_cpu_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    endif()
+    add_test(NAME depth24_cpu COMMAND depth24_cpu_test)
     # FramePacer of the Xbox presentation path on a fake clock (src/frame_pacer.h); no GPU, no Vulkan.
     add_executable(frame_pacer_test test/frame_pacer_test.cpp)
     find_package(Threads REQUIRED)
