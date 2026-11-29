@@ -47,6 +47,7 @@ key-switchable per-stage log view (1-4 / Tab) keeps parallel output demuxed. Pas
 for the plain interleaved console. Either way each build stage's full log lands in <work>/logs/<stage>.log.
 """
 import argparse
+import codecs
 import functools
 import glob
 import hashlib
@@ -101,7 +102,8 @@ class PlainStageLogs:
     plain interleaved output, and each stage's lines also go to <work>/logs/<stage>.log, the files the board writes:
     log() and fail() lines, and the output of the commands run() starts, one line per \\r- or \\n-ended piece as the
     board splits it. Active (module-level _plain_logs) while run_build_stages runs. A stage's file is opened with its
-    first line; when the folder can't be written, one note goes to stderr and the build goes on without the logs."""
+    first line; when the folder can't be written, one note goes to stderr and the build goes on without the logs.
+    A command's output is decoded once, and the console and the log both get that text."""
 
     def __init__(self, stages: list, log_dir: str):
         self.log_dir = log_dir
@@ -147,36 +149,46 @@ class PlainStageLogs:
         if console is not None:
             console.write_line(line)
 
-    def _write_pieces(self, stage: str, data: bytes) -> bytes:
+    def _write_pieces(self, stage: str, data: str) -> str:
         """Log each \\r- or \\n-ended piece of data (stripped, empty ones dropped); return the unended rest."""
-        *ended, rest = re.split(rb"[\r\n]", data)
+        *ended, rest = re.split(r"[\r\n]", data)
         for piece in ended:
-            text = piece.decode(self.encoding, errors="replace").strip()
+            text = piece.strip()
             if text:
                 self.write(stage, text)
         return rest
 
-    def run(self, cmd: list, stage: str, **kw) -> int:
-        """Run cmd with its stdout and stderr through one pipe: every byte goes on to the console as it comes (so a
-        \\r progress line still redraws in place) and every piece to the stage's log. The child keeps the console,
-        so Ctrl+C reaches it as before. Returns the exit code."""
-        console = getattr(sys.stdout, "buffer", None)
+    @staticmethod
+    def _echo(text: str) -> None:
+        """Show a command's text on the console as it wrote it (\\r and \\r\\n kept), in the console's encoding: a
+        Windows console's sys.stdout.buffer takes UTF-8, so the command's own OEM or ANSI bytes would show wrong."""
+        sys.stdout.flush()   # a log() line printed by another stage's thread goes out first
+        buffer = getattr(sys.stdout, "buffer", None)
+        if buffer is None:
+            sys.stdout.write(text)
+            sys.stdout.flush()
+            return
+        buffer.write(text.encode(sys.stdout.encoding or "utf-8", errors="replace"))
+        buffer.flush()
+
+    def run(self, cmd: list, stage: str, encoding: "str | None" = None, **kw) -> int:
+        """Run cmd with its stdout and stderr through one pipe. Its output is decoded as it comes, with encoding (the
+        one the command writes in; by default what a text-mode pipe decodes with, as on the board), then goes on to
+        the console (so a \\r progress line still redraws in place) and piece by piece to the stage's log. The child
+        keeps the console, so Ctrl+C reaches it as before. Returns the exit code."""
+        decoder = codecs.getincrementaldecoder(encoding or self.encoding)(errors="replace")
         with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw) as proc:
             try:
-                rest = b""
+                rest = ""
                 while True:
                     chunk = proc.stdout.read1(65536)   # what has arrived, not a full buffer: progress shows at once
+                    text = decoder.decode(chunk, final=not chunk)   # a character split between reads waits for the rest
+                    if text:
+                        self._echo(text)
+                        rest = self._write_pieces(stage, rest + text)
                     if not chunk:
                         break
-                    sys.stdout.flush()   # a log() line printed by another stage's thread goes out first
-                    if console is not None:
-                        console.write(chunk)
-                        console.flush()
-                    else:
-                        sys.stdout.write(chunk.decode(self.encoding, errors="replace"))
-                        sys.stdout.flush()
-                    rest = self._write_pieces(stage, rest + chunk)
-                self._write_pieces(stage, rest + b"\n")
+                self._write_pieces(stage, rest + "\n")
             except KeyboardInterrupt:   # the child got the Ctrl+C too: a moment to stop on its own, as subprocess.run
                 try:
                     proc.wait(timeout=0.25)
@@ -373,7 +385,8 @@ def run(args: list, hint: str = "", check: bool = True, **kw) -> int:
         extra = {k: v for k, v in kw.items()
                  if k not in ("stdout", "stderr", "capture_output", "text", "universal_newlines", "encoding",
                               "errors")}
-        code = _plain_logs.run([str(a) for a in args], stage, **extra)
+        # A caller's encoding= names what the command writes in; the log and the console get the decoded text.
+        code = _plain_logs.run([str(a) for a in args], stage, encoding=kw.get("encoding"), **extra)
         if check and code != 0:
             fail(f"{os.path.basename(str(args[0]))} exited with {code}" + (f". {hint}" if hint else ""))
         return code

@@ -1,6 +1,6 @@
 """make_game.py without the LEONIDA board (--no-tui, or stdout redirected) still writes <work>/logs/<stage>.log:
-log() and fail() lines and the output of the commands run() starts, which also reach the console byte for byte.
-No game files needed.
+log() and fail() lines and the output of the commands run() starts, which also reach the console as the same text,
+in the console's own encoding. No game files needed.
 
     python -I tests/test_make_game_plain_logs.py
 """
@@ -22,9 +22,10 @@ import make_game  # noqa: E402
 leonida_tui = make_game.leonida_tui
 
 
-def console():
-    """A stdout with a byte buffer, like the real one, so the mirrored bytes can be read back."""
-    return io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="")
+def console(encoding: str = "utf-8"):
+    """A stdout with a byte buffer, like the real one (a Windows console's takes UTF-8), so what reached it can be
+    read back."""
+    return io.TextIOWrapper(io.BytesIO(), encoding=encoding, newline="")
 
 
 def console_bytes(stream) -> bytes:
@@ -83,6 +84,43 @@ class PlainStageLogsTest(unittest.TestCase):
         lines = self.read("shaders")
         self.assertIn(os.path.basename(sys.executable), lines[0])   # run() logs the command first
         self.assertEqual(lines[1:], ["shard 1/2", "shard 2/2", "done", "a warning", "tail"])
+
+    def test_the_console_and_the_log_get_the_text_in_the_callers_encoding(self):
+        # A command that writes in an 8-bit code page (cp1252 here: "não parâmetro"). Its raw bytes on a console
+        # that takes UTF-8 would show U+FFFD; decoded with the encoding the caller names, both get the same text.
+        code = "import sys; sys.stdout.buffer.write(b'n\\xe3o par\\xe2metro\\r\\n'); sys.stdout.flush()"
+        out = console()
+        with contextlib.redirect_stdout(out):
+            with make_game.PlainStageLogs(["runtime"], self.logs_dir):
+                with leonida_tui.stage_scope("runtime"):
+                    self.assertEqual(make_game.run(child(code), encoding="cp1252"), 0)
+        self.assertIn("não parâmetro\r\n".encode("utf-8"), console_bytes(out))
+        self.assertEqual(self.read("runtime")[1:], ["não parâmetro"])
+
+    def test_a_character_split_between_reads_is_decoded_whole(self):
+        # The two bytes of a UTF-8 "ã" arrive in two reads: neither the console nor the log gets a broken half.
+        code = ("import sys, time; o = sys.stdout.buffer; o.write(b'n\\xc3'); o.flush(); time.sleep(0.3); "
+                "o.write(b'\\xa3o\\n'); o.flush()")
+        out = console()
+        with contextlib.redirect_stdout(out):
+            with make_game.PlainStageLogs(["runtime"], self.logs_dir):
+                with leonida_tui.stage_scope("runtime"):
+                    make_game.run(child(code), encoding="utf-8")
+        self.assertIn("não\n".encode("utf-8"), console_bytes(out))
+        self.assertEqual(self.read("runtime")[1:], ["não"])
+
+    def test_a_character_the_console_cannot_show_is_replaced(self):
+        # A redirected stdout in an 8-bit code page has no Cyrillic: the console gets "?", the log the text, and the
+        # build goes on. (The child's code spells the word with escapes, so the logged command line stays ASCII.)
+        code = ("import sys; sys.stdout.buffer.write('\\u041f\\u0440\\u0438\\u0432\\u0435\\u0442\\n'.encode('utf-8')); "
+                "sys.stdout.flush()")
+        out = console("cp1252")
+        with contextlib.redirect_stdout(out):
+            with make_game.PlainStageLogs(["runtime"], self.logs_dir):
+                with leonida_tui.stage_scope("runtime"):
+                    self.assertEqual(make_game.run(child(code), encoding="utf-8"), 0)
+        self.assertIn(b"??????\n", console_bytes(out))
+        self.assertEqual(self.read("runtime")[1:], ["Привет"])
 
     def test_a_failed_command_stops_the_build_with_its_code_in_the_log(self):
         with contextlib.redirect_stdout(console()), contextlib.redirect_stderr(io.StringIO()):
