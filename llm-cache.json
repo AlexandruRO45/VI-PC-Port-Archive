@@ -1473,20 +1473,6 @@
       "test_tier": 2,
       "testing_hint": "Verify null-resource SRV, image UAV, and RTV creation with depth, typeless, sRGB, promoted, and unsupported formats completes without D3D12 error-severity messages or device removal. Confirm non-null views are unchanged."
     },
-    "3339:c5a9a05614d0666a61564221577cedc96b58e4e4": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Summary says rows are ordered by string-table offset, but the code ranks names by first appearance in the element list; these can differ.",
-        "The new clip/cull span logic replaces the old mask-based component count; regressions are possible for non-packed or partially masked output",
-        "The GPU draw test skips when no wave32/wave64 GPU or DXC is present, so CI may not exercise the runtime channel-selection path."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify packed SV_ClipDistance/SV_CullDistance outputs validate in direct DXIL and HLSL, then confirm the draw clips and culls per element channel (.x, .y, .w) with no leakage from neighboring channels on both paths."
-    },
     "3341:bb5fddc7a6f08a15e387c5f58441c48a54f34b40": {
       "gpu_targets": [
         "nvidia",

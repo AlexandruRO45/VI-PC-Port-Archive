@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T14:10:00Z",
+  "generated_at": "2026-11-29T14:11:10Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 362,
-    "needing_tests": 151,
+    "gate_passing_candidates": 361,
+    "needing_tests": 150,
     "ready_to_merge": 9,
-    "llm_cached": 151,
-    "llm_calls_this_run": 1
+    "llm_cached": 150,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -2135,38 +2135,6 @@
         "Test doc comment says 4x4 texture but the PR summary says 8x8; confirm which dimensions the GPU test actually uses.",
         "GPU test is guarded by skip_test when no wave32/wave64 GPU is present, so it may not run in CI.",
         "Diff is truncated; the GPU test body and remaining assertions could not be fully reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3339,
-      "title": "Shaders: fix packed SV_ClipDistance/SV_CullDistance widths and channel offsets",
-      "url": "https://github.com/xcl-dev/xcl/pull/3339",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "c5a9a05614d0666a61564221577cedc96b58e4e4",
-      "updated_at": "2026-11-29T12:57:05Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify packed SV_ClipDistance/SV_CullDistance outputs validate in direct DXIL and HLSL, then confirm the draw clips and culls per element channel (.x, .y, .w) with no leakage from neighboring channels on both paths.",
-      "red_flags": [
-        "Summary says rows are ordered by string-table offset, but the code ranks names by first appearance in the element list; these can differ.",
-        "The new clip/cull span logic replaces the old mask-based component count; regressions are possible for non-packed or partially masked output",
-        "The GPU draw test skips when no wave32/wave64 GPU or DXC is present, so CI may not exercise the runtime channel-selection path."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
