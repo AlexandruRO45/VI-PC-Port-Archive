@@ -13,6 +13,13 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #define CHECK(condition) do {                                    \
     if (!(condition)) {                                          \
         std::fprintf(stderr, "line %d: %s\n", __LINE__, #condition); \
@@ -659,6 +666,33 @@ int main() {
     std::filesystem::create_directories(dir);
     const std::string hash = sha256_hex(skewed(600));
     const std::string hash2 = sha256_hex(bytes("another program"));
+#ifdef _WIN32
+    // A complete JSON object in the readable prefix must not hide a read error in the tail.
+    {
+        const auto locked_dir = dir / "locked-tail";
+        std::filesystem::create_directory(locked_dir);
+        const auto path = locked_dir / "index.json";
+        constexpr DWORD lock_offset = 64 * 1024;
+        {
+            std::ofstream index(path, std::ios::binary);
+            index << "{}" << std::string(lock_offset - 2, ' ') << '!';
+            CHECK(index.good());
+        }
+        const HANDLE lock = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        CHECK(lock != INVALID_HANDLE_VALUE);
+        OVERLAPPED range{};
+        range.Offset = lock_offset;
+        const BOOL locked = LockFileEx(lock, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &range);
+        ShaderLibrary partial;
+        std::string error;
+        const bool loaded = locked && partial.load(locked_dir, &error);
+        CloseHandle(lock);
+        CHECK(locked);
+        CHECK(!loaded);
+        CHECK(!partial.loaded() && error == "index.json could not be read");
+    }
+#endif
     {
         std::ofstream index(dir / "index.json", std::ios::binary);
         index << "\xef\xbb\xbf" "{\"cs_test\": {\"stage\": \"cs\", \"fssm_sha256\": \"" << hash
@@ -720,6 +754,36 @@ int main() {
           emulated->emulated());
     CHECK(emulated->lds_bytes == 33332 && entry->lds_bytes == 0);  // workgroup bytes, emulation included (SHADER-309)
     CHECK(library.spirv(*entry).size() == 5);
+
+    // JSON names are UTF-8 even when the host filesystem's narrow encoding is not.
+    {
+        const auto folder = dir / "utf8";
+        std::filesystem::create_directories(folder);
+        {
+            std::ofstream index(folder / "index.json", std::ios::binary);
+            index << "{\"cs_\\u00e9\": {\"stage\": \"cs\", \"fssm_sha256\": \"" << hash << "\"},"
+                     "\"cs_alias\": {\"stage\": \"cs\", \"spv\": \"explicit_\\u00e9.spv\", \"fssm_sha256\": \""
+                  << hash2 << "\"}}";
+        }
+        const std::uint32_t words[5] = {0x07230203, 0x00010500, 0, 1, 0};
+        for (const auto* name : {u8"cs_\u00e9.spv", u8"explicit_\u00e9.spv"}) {
+            std::ofstream module(folder / name, std::ios::binary);
+            module.write(reinterpret_cast<const char*>(words), sizeof(words));
+            CHECK(module.good());
+        }
+        ShaderLibrary utf8;
+        CHECK(utf8.load(folder));
+        for (const auto& key : {hash, hash2}) {
+            const auto* module = utf8.find("cs", key);
+            CHECK(module && utf8.spirv_bytes(*module) == sizeof(words));
+            CHECK(utf8.spirv(*module).size() == 5);
+        }
+        auto fallback = *utf8.find("cs", hash2);
+        fallback.name = "\xc3";  // an incomplete UTF-8 sequence in the default name
+        CHECK(utf8.spirv_bytes(fallback) == sizeof(words));
+        CHECK(utf8.spirv(fallback).size() == 5);
+    }
+
     // A relative folder (LEONIDA_SHADERS=spirv) is fixed when it is loaded: the modules are read later, after the title
     // may have changed the current directory, and must still come from the folder that was loaded.
     {
@@ -817,6 +881,80 @@ int main() {
         CHECK(!descriptor_hash_kind_from_env("Fnv1a", &chosen));
         CHECK(!descriptor_hash_kind_from_env("other", &chosen));
         CHECK(chosen == DescriptorHashKind::fnv1a_fmix32);  // a refused value leaves the caller's kind alone
+        std::filesystem::remove_all(dir);
+    }
+
+    // The descriptor-table layout marker (`descriptor_table` in each module's meta, descriptor_table.h): absent is
+    // the old plain layout. The kind word is additive - a tagged module reads it, a plain one ignores it and reads
+    // the index at the same place - so one tagged module needs the tagged layout however many plain ones a merged or
+    // partial index holds; counting entries would let a plain majority hand every tagged module an all-zero kind, and
+    // every image read through another dimension's array would fall back. LEONIDA_DESCRIPTOR_TABLE overrides in the
+    // device, through descriptor_table_layout_from_env.
+    {
+        const auto root = dir / "table_layouts";
+        const auto write_index = [](const std::filesystem::path& folder, const std::string& modules) {
+            std::filesystem::create_directories(folder);
+            std::ofstream index(folder / "index.json", std::ios::binary);
+            index << "{" << modules << "}";
+        };
+        const auto module = [](const char* name, const char* marker) {
+            std::string out = "{\"stage\": \"vs\", \"fssm_sha256\": \"" + std::string(name) + "\"";
+            if (marker) out += ", \"descriptor_table\": \"" + std::string(marker) + "\"";
+            return out + "}";
+        };
+        const auto census = [](const ShaderLibrary& library, std::size_t tagged, std::size_t plain) {
+            return library.descriptor_table_census().tagged == tagged &&
+                   library.descriptor_table_census().plain == plain;
+        };
+
+        // A library translated before the kind word (or with --descriptor-table plain) is plain.
+        write_index(root, "\"a\": " + module("aa", nullptr) + ", \"b\": " + module("bb", nullptr));
+        ShaderLibrary all_plain;
+        CHECK(all_plain.load(root.string(), &error));
+        CHECK(census(all_plain, 0, 2) &&
+              all_plain.descriptor_table_layout() == DescriptorTableLayout::plain);
+
+        write_index(root, "\"a\": " + module("aa", "tagged") + ", \"b\": " + module("bb", "tagged"));
+        ShaderLibrary all_tagged;
+        CHECK(all_tagged.load(root.string(), &error));
+        CHECK(census(all_tagged, 2, 0) &&
+              all_tagged.descriptor_table_layout() == DescriptorTableLayout::tagged);
+
+        // One tagged module among plain ones: the tagged layout (the old vote gave the plain majority's choice and
+        // every image of another dimension fell back).
+        write_index(root, "\"a\": " + module("aa", "tagged") + ", \"b\": " + module("bb", nullptr) + ", \"c\": " +
+                              module("cc", "plain") + ", \"d\": " + module("dd", nullptr));
+        ShaderLibrary tagged_minority;
+        CHECK(tagged_minority.load(root.string(), &error));
+        CHECK(census(tagged_minority, 1, 3) &&
+              tagged_minority.descriptor_table_layout() == DescriptorTableLayout::tagged);
+
+        write_index(root, "\"a\": " + module("aa", nullptr) + ", \"b\": " + module("bb", "tagged"));
+        ShaderLibrary tied;
+        CHECK(tied.load(root.string(), &error));
+        CHECK(census(tied, 1, 1) && tied.descriptor_table_layout() == DescriptorTableLayout::tagged);
+
+        // A sub-index's marker counts too, and loading a folder replaces the census rather than adding to it.
+        write_index(root, "\"a\": " + module("aa", nullptr) + ", \"b\": " + module("bb", nullptr));
+        write_index(root / "fspx", "\"upscaler\": " + module("cc", "tagged"));
+        ShaderLibrary sub_index;
+        CHECK(sub_index.load(root.string(), &error));
+        CHECK(census(sub_index, 1, 2) && sub_index.descriptor_table_layout() == DescriptorTableLayout::tagged);
+        CHECK(sub_index.load(root.string(), &error) && census(sub_index, 1, 2));  // reload, not accumulate
+        std::filesystem::remove_all(root / "fspx");
+        CHECK(sub_index.load(root.string(), &error) && census(sub_index, 0, 2) &&
+              sub_index.descriptor_table_layout() == DescriptorTableLayout::plain);
+
+        // LEONIDA_DESCRIPTOR_TABLE: an exact layout name wins over the vote; anything else is ignored, and a refused
+        // value leaves the caller's layout alone.
+        DescriptorTableLayout chosen = DescriptorTableLayout::tagged;
+        CHECK(descriptor_table_layout_from_env("plain", &chosen) && chosen == DescriptorTableLayout::plain);
+        CHECK(descriptor_table_layout_from_env("tagged", &chosen) && chosen == DescriptorTableLayout::tagged);
+        CHECK(!descriptor_table_layout_from_env(nullptr, &chosen));
+        CHECK(!descriptor_table_layout_from_env("", &chosen));
+        CHECK(!descriptor_table_layout_from_env("Plain", &chosen));
+        CHECK(!descriptor_table_layout_from_env("other", &chosen));
+        CHECK(chosen == DescriptorTableLayout::tagged);
         std::filesystem::remove_all(dir);
     }
 

@@ -30,6 +30,9 @@
 //   --cache-feedback  count each stage's successful pipelines by VkPipelineCreationFeedback: hits (VALID and
 //                 APPLICATION_PIPELINE_CACHE_HIT), no hit reported (VALID only) and unavailable (no VALID bit, or a
 //                 pre-1.3 device without VK_EXT_pipeline_creation_feedback). The three add up to the ok count.
+//   --nv-diagnostics  create the device with VK_NV_device_diagnostics_config and the flags the runtime's
+//                 LEONIDA_DEVICE_FAULT=1 / LEONIDA_AFTERMATH=1 use (shader debug info, resource tracking, automatic
+//                 checkpoints), to measure what that does to compile times and to cache hits
 //   --isolate     check in child processes, --isolate-batch modules at a time (default 256), so a module
 //                 that kills the driver is recorded as failed ("MODULE CRASH") and the pass
 //                 goes on. A crashed batch is bisected to the module. Children run one after the other and share
@@ -806,7 +809,7 @@ int main(int argc, char** argv) {
     unsigned large_parallel = 0;   // 0 = by the memory budget
     double slow = 30.0;
     std::string stage_filter = "all";
-    bool cache_feedback = false, isolate = false, iso_child = false;
+    bool cache_feedback = false, isolate = false, iso_child = false, nv_diagnostics = false;
     size_t isolate_batch = 256;
     for (int i = 2; i < argc; i++) {
         std::string a = argv[i];
@@ -851,6 +854,7 @@ int main(int argc, char** argv) {
         else if (a == "--skip-file") valid = !(skip_path = value()).empty();
         else if (a == "--cache-feedback") cache_feedback = true;
         else if (a == "--isolate") isolate = true;
+        else if (a == "--nv-diagnostics") nv_diagnostics = true;
         else if (a == "--isolate-child") iso_child = true;   // internal: the parent's child runs
         else if (a == "--isolate-batch") {   // parsed like the other numbers (#1735); at least one per batch
             valid = number(isolate_batch);
@@ -1163,6 +1167,13 @@ int main(int argc, char** argv) {
 #endif
     VkPhysicalDeviceShaderClockFeaturesKHR clock{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CLOCK_FEATURES_KHR};
     const bool ext_clock = link(&clock, reinterpret_cast<VkBaseOutStructure*>(&clock), VK_KHR_SHADER_CLOCK_EXTENSION_NAME, want_clock);
+    VkPhysicalDeviceDiagnosticsConfigFeaturesNV diag_features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DIAGNOSTICS_CONFIG_FEATURES_NV};
+    const bool ext_diag = link(&diag_features, reinterpret_cast<VkBaseOutStructure*>(&diag_features),
+                               VK_NV_DEVICE_DIAGNOSTICS_CONFIG_EXTENSION_NAME, nv_diagnostics);
+    if (nv_diagnostics && !ext_diag) {
+        std::fprintf(stderr, "--nv-diagnostics: the device has no %s\n", VK_NV_DEVICE_DIAGNOSTICS_CONFIG_EXTENSION_NAME);
+        return 1;
+    }
     const bool ext_exe = link(&exe, reinterpret_cast<VkBaseOutStructure*>(&exe),
                               VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME, !stats_path.empty());
     if (!stats_path.empty() && !ext_exe) {
@@ -1206,6 +1217,15 @@ int main(int argc, char** argv) {
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     dci.queueCreateInfoCount = 1; dci.pQueueCreateInfos = &qci; dci.pNext = &f2;
     dci.enabledExtensionCount = uint32_t(enable.size()); dci.ppEnabledExtensionNames = enable.data();
+    VkDeviceDiagnosticsConfigCreateInfoNV diag_config{VK_STRUCTURE_TYPE_DEVICE_DIAGNOSTICS_CONFIG_CREATE_INFO_NV};
+    if (ext_diag) {
+        diag_config.flags = VK_DEVICE_DIAGNOSTICS_CONFIG_ENABLE_SHADER_DEBUG_INFO_BIT_NV |
+                            VK_DEVICE_DIAGNOSTICS_CONFIG_ENABLE_RESOURCE_TRACKING_BIT_NV |
+                            VK_DEVICE_DIAGNOSTICS_CONFIG_ENABLE_AUTOMATIC_CHECKPOINTS_BIT_NV;
+        diag_config.pNext = dci.pNext;
+        dci.pNext = &diag_config;
+        std::printf("device: VK_NV_device_diagnostics_config on (shader debug info, resource tracking, checkpoints)\n");
+    }
     VkDevice dev;
     if (VkResult r = vkCreateDevice(pd, &dci, nullptr, &dev)) { std::fprintf(stderr, "vkCreateDevice %d\n", r); return 1; }
     leonida::SubgroupSizeCaps runtime_subgroups;
@@ -1459,6 +1479,7 @@ int main(int argc, char** argv) {
     leonida::LargeModuleGate large_gate(
         large_parallel == 0 ? available_memory / 4 * 3 : UINT64_MAX,
         large_parallel == 0 ? jobs : std::min<unsigned>(large_parallel, jobs));
+    leonida::LargeModuleQueue work_queue(large_gate, work.size());   // a large module that must wait frees its thread
     if (large_module_bytes) {
         if (large_exclusive)
             std::fprintf(stderr, "large modules (over %zu bytes): one at a time, the other threads waiting\n",
@@ -1474,7 +1495,7 @@ int main(int argc, char** argv) {
     std::map<std::string, uint32_t> modules_ok, modules_bad, big_skipped;
     std::map<std::string, StageStats> stats;
     std::map<std::string, VkShaderModule> stub_cache;
-    std::atomic<size_t> next{0}, done{0};
+    std::atomic<size_t> done{0};
     std::atomic<uint32_t> total_pipes_done{0};
     // What each worker is doing in the driver: creating the shader module, then creating its pipeline.
     struct InFlight {
@@ -1602,7 +1623,8 @@ int main(int argc, char** argv) {
     };
 
     auto worker = [&] {
-        for (size_t k; (k = next++) < work.size();) {
+        while (auto claim = work_queue.take()) {   // its ticket is left after the module and its pipeline are gone
+            const size_t k = claim->index;
             const std::string& name = *work[k].first;
             const ShaderMeta& meta = *work[k].second;
             const std::string& stage = meta.stage;
@@ -1653,13 +1675,11 @@ int main(int argc, char** argv) {
             const bool isolated = large_module_bytes && std::cmp_greater(file_size, large_module_bytes);
             std::unique_lock exclusive(compile_gate, std::defer_lock);
             std::shared_lock parallel(compile_gate, std::defer_lock);
-            leonida::LargeModuleGate::Ticket large_ticket;   // left after the module and its pipeline are gone
             if (large_exclusive) {
                 if (isolated) exclusive.lock();
                 else if (large_module_bytes) parallel.lock();
-            } else if (isolated) {
-                large_ticket = leonida::LargeModuleGate::Ticket(large_gate,
-                                                                leonida::large_module_estimate(file_size));
+            } else if (isolated && !work_queue.admit(*claim, leonida::large_module_estimate(file_size))) {
+                continue;   // not within the budget yet: put back, and this thread takes the next module
             }
             {   // in flight from here: vkCreateShaderModule can also take long or die in the driver
                 std::lock_guard<std::mutex> g(mu);
