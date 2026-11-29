@@ -521,6 +521,20 @@ def run_workgroup(text, invocations, subgroup_size, inputs_for=None, push_consta
                                               f"{subgroup_size}-wide subgroup")
                     ident %= subgroup_size
                 results.append(group[ident][2] if ident in group else UNDEF)
+            elif kind in ("OpGroupNonUniformQuadSwap", "OpGroupNonUniformQuadBroadcast"):
+                # SPIR-V quad ops operate over 4-invocation quads and include helper invocations.
+                qgroup = {slots[j] % subgroup_size: pending[j] for j in range(invocations)
+                          if slots[j] // subgroup_size == sub}
+                lane = slots[i] % subgroup_size
+                if kind == "OpGroupNonUniformQuadSwap":
+                    if ident not in (0, 1, 2):
+                        raise UnsupportedConstruct(f"OpGroupNonUniformQuadSwap direction {ident}")
+                    partner = lane ^ (ident + 1)
+                else:
+                    if not 0 <= ident < 4:
+                        raise UnsupportedConstruct(f"OpGroupNonUniformQuadBroadcast index {ident}")
+                    partner = (lane & ~3) | ident
+                results.append(qgroup[partner][2] if partner in qgroup else UNDEF)
             elif kind in ("OpDPdxFine", "OpDPdyFine"):
                 # SPIR-V 3.32.16: fine screen-quad derivatives over 2x2 quads (lanes 0:(0,0), 1:(1,0), 2:(0,1),
                 # 3:(1,1) within each group of 4 contiguous invocations; helper invocations participate).
@@ -1155,6 +1169,10 @@ def _invocation(text, inputs, push_constants, memory, step=False, workgroup=None
         elif op == "OpGroupNonUniformShuffle":
             if types.t[a[0]][0] != "int" or val(a[1]) != 3:
                 raise UnsupportedConstruct("OpGroupNonUniformShuffle other than a Subgroup-scope integer")
+            values[res] = yield (op, pc - 1, val(a[2]), val(a[3]))
+        elif op in ("OpGroupNonUniformQuadSwap", "OpGroupNonUniformQuadBroadcast"):
+            if types.t[a[0]][0] != "int" or val(a[1]) != 3:
+                raise UnsupportedConstruct(f"{op} other than a Subgroup-scope integer")
             values[res] = yield (op, pc - 1, val(a[2]), val(a[3]))
         elif op == "OpGroupNonUniformBallot":
             # OpGroupNonUniformBallot <uvec4 type> <scope> <bool predicate>

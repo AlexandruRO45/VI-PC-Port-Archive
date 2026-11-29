@@ -112,6 +112,8 @@ FMA_EXACT = False        # --fma exact: fused multiply-adds are emulated from si
 TEXEL_OFFSET_FALLBACK = False
 FLOAT_CONTROLS = True    # False (--no-float-controls): no SignedZeroInfNanPreserve, for drivers without the property
 FTZ32 = True             # False (--no-ftz32): keep software flush_f32() instead of DenormFlushToZero 32
+LDS_BOUNDS = True        # False (--no-lds-bounds): restore wrapped power-of-two LDS array when constant offsets stay in range
+EARLY_DEPTH = True       # False (--no-early-depth): omit EarlyFragmentTests even when DB_SHADER_CONTROL bit 12 is set
 # --mesh-compute: mesh shaders become compute shaders (same workgroup size and code) for devices without
 # VK_EXT_mesh_shader. Instead of SetMeshOutputs and the mesh outputs, the epilogue writes the vertex and primitive
 # counts, each lane's vertex and each lane's primitive into this workgroup's slot of a buffer whose device address is
@@ -503,6 +505,9 @@ class Gen:
         self.uses_barrier = False       # s_barrier or wave64-emulate ordering barrier executed in cs/ms
         self.reads_glc_buffer = False   # glc/dlc buffer/global/scalar load: runtime pre-dispatch barrier hint
         self.writes_depth = False
+        self.db_shader_control = None  # PS: DB_SHADER_CONTROL register from FSSM header (E + 0x138)
+        self.osg1_depth_stencil = False  # PS: OSG1 declares SV_Depth* or SV_StencilRef
+        self.early_depth = False       # PS: OpExecutionMode %main EarlyFragmentTests emitted
         self.uses_smul = False
         self.uses_minlod = False
         self.uses_img_offset = False
@@ -2544,6 +2549,20 @@ class Gen:
             else:
                 kind, args = "BITMASK_PERM", []
                 and_m, or_m, xor_m = off & 0x1F, (off >> 5) & 0x1F, (off >> 10) & 0x1F
+        qmap = None
+        if kind == "QUAD_PERM":
+            qmap = tuple(args)
+        elif kind == "SWAP" and args and 1 <= args[0] <= 3:
+            qmap = tuple(i ^ args[0] for i in range(4))
+        elif kind == "REVERSE" and args and args[0] in (2, 4):
+            qmap = tuple(i ^ (args[0] - 1) for i in range(4))
+        elif kind == "BROADCAST" and len(args) >= 2 and args[0] in (2, 4):
+            qmap = tuple((i & ~(args[0] - 1)) | (args[1] & (args[0] - 1)) for i in range(4))
+        elif kind == "BITMASK_PERM" and (and_m & 0x1C) == 0x1C and (or_m & 0x1C) == 0 and (xor_m & 0x1C) == 0:
+            qmap = tuple((((i & and_m) | or_m) ^ xor_m) & 3 for i in range(4))
+        if qmap is not None and self.stage == "ps" and not self.emulate:
+            self.ds_quad_swizzle(a[0], self.src_u(a[1]), qmap)
+            return
         self.uses_subgroup = True
         lane = self.tmp()
         self.sub_lane(lane)
@@ -6589,6 +6608,72 @@ class Gen:
             return
         read = self.x_round(data=v)[0]
         self.emit(f"{r} = OpCopyObject %uint {read(src)}")
+
+    def ds_quad_swizzle(self, dst: dict, data: str, qmap: tuple) -> None:
+        """Quad-local ds_swizzle_b32 in a fragment shader: lower via OpGroupNonUniformQuadBroadcast /
+        OpGroupNonUniformQuadSwap so 2x2 helper invocations participate (Vulkan excludes helper lanes from
+        OpGroupNonUniformBallot/Shuffle on AMD RADV, zeroing derivative neighbors, whereas Quad ops include them)."""
+        self.uses_subgroup = self.uses_quad = True
+        value = self.tmp()
+        self.emit(f"{value} = OpSelect %uint {self.active_b()} {data} {self.cu(0)}")
+        if qmap == (0, 1, 2, 3):
+            result = value
+        elif len(set(qmap)) == 1:
+            result = self.tmp()
+            self.emit(f"{result} = OpGroupNonUniformQuadBroadcast %uint {self.cu(3)} {value} {self.cu(qmap[0])}")
+        elif len({qmap[i] ^ i for i in range(4)}) == 1:
+            d = qmap[0]
+            result = self.tmp()
+            self.emit(f"{result} = OpGroupNonUniformQuadSwap %uint {self.cu(3)} {value} {self.cu(d - 1)}")
+        else:
+            diffs = {qmap[i] ^ i for i in range(4)}
+            lane = self.tmp()
+            self.sub_lane(lane)
+            q = self.tmp()
+            self.emit(f"{q} = OpBitwiseAnd %uint {lane} {self.cu(3)}")
+            if len(diffs) == 2 and 0 in diffs:
+                # One swap direction plus self (covers (0,1,0,1), (2,3,2,3), (0,0,2,2), (1,1,3,3) in one quad op).
+                d = next(x for x in diffs if x != 0)
+                sw = self.tmp()
+                self.emit(f"{sw} = OpGroupNonUniformQuadSwap %uint {self.cu(3)} {value} {self.cu(d - 1)}")
+                swapped = {i for i in range(4) if qmap[i] != i}
+                if swapped in ({2, 3}, {0, 1}):
+                    bit, cond = self.tmp(), self.tmp()
+                    self.emit(f"{bit} = OpBitwiseAnd %uint {q} {self.cu(2)}")
+                    op_cmp = "OpINotEqual" if swapped == {2, 3} else "OpIEqual"
+                    self.emit(f"{cond} = {op_cmp} %bool {bit} {self.cu(0)}")
+                elif swapped in ({1, 3}, {0, 2}):
+                    bit, cond = self.tmp(), self.tmp()
+                    self.emit(f"{bit} = OpBitwiseAnd %uint {q} {self.cu(1)}")
+                    op_cmp = "OpINotEqual" if swapped == {1, 3} else "OpIEqual"
+                    self.emit(f"{cond} = {op_cmp} %bool {bit} {self.cu(0)}")
+                else:
+                    cond = None
+                    for i in sorted(swapped):
+                        eq = self.tmp()
+                        self.emit(f"{eq} = OpIEqual %bool {q} {self.cu(i)}")
+                        if cond is None:
+                            cond = eq
+                        else:
+                            nxt = self.tmp()
+                            self.emit(f"{nxt} = OpLogicalOr %bool {cond} {eq}")
+                            cond = nxt
+                result = self.tmp()
+                self.emit(f"{result} = OpSelect %uint {cond} {sw} {value}")
+            else:
+                bcast = {}
+                for k in sorted(set(qmap)):
+                    b = self.tmp()
+                    self.emit(f"{b} = OpGroupNonUniformQuadBroadcast %uint {self.cu(3)} {value} {self.cu(k)}")
+                    bcast[k] = b
+                pick = bcast[qmap[0]]
+                for i in (1, 2, 3):
+                    eq, nxt = self.tmp(), self.tmp()
+                    self.emit(f"{eq} = OpIEqual %bool {q} {self.cu(i)}")
+                    self.emit(f"{nxt} = OpSelect %uint {eq} {bcast[qmap[i]]} {pick}")
+                    pick = nxt
+                result = pick
+        self.dst(dst, result, eager=True)
 
     def ds_lane_read(self, dst: dict, data: str, src: str, lane: str) -> None:
         """DS swizzle and backward permute read zero from an inactive or absent source lane."""
@@ -17435,12 +17520,17 @@ def mesh_compute_epilogue(gen):
         store_floats(at("%mvb", off), vals)
     L += ["OpBranch %msc_vend", "%msc_vend = OpLabel"]
     # Primitive mli: three indices and the null-primitive bit (bit 31), as in the mesh path.
+    # Defensive hardening: if %mli < %msp but this invocation never executed `exp prim` (!%ms_has_prim),
+    # emit (0, 0, 0) with null-primitive bit 1 so the slot is never left uninitialized.
     L += ["%mhp = OpLoad %bool %ms_has_prim", "%mpi = OpULessThan %bool %mli %msp",
-          "%mwp = OpLogicalAnd %bool %mhp %mpi",
-          "OpSelectionMerge %msc_pend None", "OpBranchConditional %mwp %msc_pdo %msc_pend", "%msc_pdo = OpLabel",
+          "OpSelectionMerge %msc_pend None", "OpBranchConditional %mpi %msc_pdo %msc_pend", "%msc_pdo = OpLabel",
           f"%mps = OpIMul %uint %mli {c(16)}", f"%mpb = OpIAdd %uint %mps {c(lay['primitives'])}",
-          "%mpr = OpLoad %uint %ms_prim", *ms_prim_indices(c)]
-    for i, w in enumerate(("%mi0", "%mi1", "%mi2", "%mnb")):
+          "%mpr = OpLoad %uint %ms_prim", *ms_prim_indices(c),
+          f"%mi0s = OpSelect %uint %mhp %mi0 {c(0)}",
+          f"%mi1s = OpSelect %uint %mhp %mi1 {c(0)}",
+          f"%mi2s = OpSelect %uint %mhp %mi2 {c(0)}",
+          f"%mnbs = OpSelect %uint %mhp %mnb {c(1)}"]
+    for i, w in enumerate(("%mi0s", "%mi1s", "%mi2s", "%mnbs")):
         store(at("%mpb", 4 * i), w)
     L += ["OpBranch %msc_pend", "%msc_pend = OpLabel"]
     return L
@@ -17903,6 +17993,12 @@ def assemble(gen):
             hdr.append("OpExecutionMode %main PixelInterlockOrderedEXT")
         if gen.writes_depth:
             hdr.append("OpExecutionMode %main DepthReplacing")
+        elif (EARLY_DEPTH and gen.db_shader_control is not None
+              and (gen.db_shader_control & fssm_header.DB_DEPTH_BEFORE_SHADER)
+              and not (gen.db_shader_control & fssm_header.DB_DEPTH_STENCIL_EXPORT)
+              and not gen.osg1_depth_stencil):
+            gen.early_depth = True
+            hdr.append("OpExecutionMode %main EarlyFragmentTests")
     if FLOAT_CONTROLS:
         hdr.append("OpExecutionMode %main SignedZeroInfNanPreserve 32")
         if gen.uses_f64:
@@ -18342,7 +18438,7 @@ def assemble(gen):
             gvars += [f"%ms_out_param{n} = OpVariable %_ptr_Out_ms_arr_v4 Output" for n in sorted(gen.ms_params)]
             gvars += [f"%ms_out_f16h{n}_{h} = OpVariable %_ptr_Out_ms_arr_v4 Output" for n in ms_halves for h in (0, 1)]
         if gen.uses_lds:
-            types += [f"%lds_arr = OpTypeArray %uint {gen.cu(gen.lds_dwords)}",
+            types += [f"%lds_arr = OpTypeArray %uint {gen.cu(max(gen.lds_dwords, 1))}",
                       "%_ptr_WG_lds = OpTypePointer Workgroup %lds_arr", "%_ptr_WG_uint = OpTypePointer Workgroup %uint"]
             gvars += ["%lds = OpVariable %_ptr_WG_lds Workgroup"]
     if gen.emulate:
@@ -18853,13 +18949,15 @@ def assemble(gen):
                           f"OpStore %mqvp{n}_{h} %mqv{n}_{h}"]
         L += ["OpBranch %ms_vend", "%ms_vend = OpLabel",
               "%mhp = OpLoad %bool %ms_has_prim", "%mpi = OpULessThan %bool %mli %msp",
-              "%mwp = OpLogicalAnd %bool %mhp %mpi",
-              "OpSelectionMerge %ms_pend None", "OpBranchConditional %mwp %ms_pdo %ms_pend",
+              "OpSelectionMerge %ms_pend None", "OpBranchConditional %mpi %ms_pin %ms_pend",
+              "%ms_pin = OpLabel",
+              "%mixp = OpAccessChain %_ptr_Out_v3u_ms %ms_prim_idx %mli",
+              f"%mcp = OpAccessChain %_ptr_Out_bool_ms %ms_cull %mli {c(0)}",
+              "OpSelectionMerge %ms_pjoin None", "OpBranchConditional %mhp %ms_pdo %ms_pnull",
               "%ms_pdo = OpLabel",
               "%mpr = OpLoad %uint %ms_prim", *ms_prim_indices(c),
               "%mix = OpCompositeConstruct %v3uint %mi0 %mi1 %mi2",
-              "%mixp = OpAccessChain %_ptr_Out_v3u_ms %ms_prim_idx %mli", "OpStore %mixp %mix",
-              f"%mcp = OpAccessChain %_ptr_Out_bool_ms %ms_cull %mli {c(0)}",
+              "OpStore %mixp %mix",
               # CullPrimitiveEXT gets a constant on each side of a branch, not the computed bool: llvmpipe
               # (Mesa 25.2.8, LLVM 20) aborts compiling a computed per-primitive bool store in the wave64-emulated
               # mesh epilogue ("Cannot emit physreg copy instruction"), and Mesa 26.3.1 drew no primitives for the
@@ -18873,7 +18971,14 @@ def assemble(gen):
                 L += [f"%m{tag}v = OpLoad %int {var}",
                       f"%m{tag}p = OpAccessChain %_ptr_Out_int_ms %ms_cull %mli {c(member)}",
                       f"OpStore %m{tag}p %m{tag}v"]
-        L += ["OpBranch %ms_pend", "%ms_pend = OpLabel"]
+        L += ["OpBranch %ms_pjoin",
+              "%ms_pnull = OpLabel",
+              f"%mnull_ix = OpCompositeConstruct %v3uint {c(0)} {c(0)} {c(0)}",
+              "OpStore %mixp %mnull_ix",
+              "OpStore %mcp %true",
+              "OpBranch %ms_pjoin",
+              "%ms_pjoin = OpLabel",
+              "OpBranch %ms_pend", "%ms_pend = OpLabel"]
         if gen.ms_serial:
             L = ms_serial_epilogue(gen, L, serial_exports)
         end_lock = "".join(("         " + l if " = OpLabel" not in l else l) + "\n" for l in L) + end_lock
@@ -21987,8 +22092,11 @@ def _translate(path):
             raise Unsupported("mesh limits")
         g.ms = psv
         g.cu(psv["threads"])     # the v5 seed (assemble) multiplies by it; constants must exist before assembly
-        # LDS: the declared group-shared size, grown to cover every constant offset the code uses.
-        need = (psv.get("shared", 0) + 3) // 4
+        # LDS: the declared group-shared size. With LDS_BOUNDS (default ON; Mandy 21633b328 parity), any declared
+        # allocation > 0 sizes the array to lds_declared and bounds-checks every access (OOB reads 0, OOB writes and
+        # atomics dropped instead of wrapping onto low LDS slots, matching RDNA2 ISA 3.6.1 / 3.6.6).
+        g.lds_declared = (psv.get("shared", 0) + 3) // 4
+        need = g.lds_declared
         for ins in insns:
             if not ins["op"].startswith("ds_") or ins["op"].startswith(("ds_swizzle", "ds_bpermute", "ds_permute")):
                 continue
@@ -21998,12 +22106,17 @@ def _translate(path):
                     continue
                 if k in ("offset", "offset0", "offset1"):
                     need = max(need, ds_const_extent(ins["op"], k, int(v, 0)))
-        n = 16
-        while n < need:
-            n *= 2
-        g.lds_dwords = min(n, 16384)
-        g.cu(g.lds_dwords)
-        g.cu(g.lds_dwords - 1)
+        g.lds_need = need
+        if LDS_BOUNDS and g.lds_declared > 0:
+            g.lds_dwords = g.lds_bound = min(g.lds_declared, 16384)
+            g.cu(g.lds_bound)
+        else:
+            n = 16
+            while n < need:
+                n *= 2
+            g.lds_dwords = min(n, 16384)
+        g.cu(max(g.lds_dwords, 1))
+        g.cu(max(g.lds_dwords, 1) - 1)
         for i in (2, 3, 5, 6, 10, 12, 20, 24, 31, 63, 0x108, 0x1FF, 0xFFF, psv["maxv"], psv["maxp"]):   # used by assemble
             g.cu(i)
     if stage == "cs":
@@ -22035,11 +22148,12 @@ def _translate(path):
                     need = max(need, ds_const_extent(ins["op"], k, int(v, 0)))
         g.lds_declared = ((rsrc2 >> 15) & 0x1FF) * 128
         g.lds_need = need
-        if need > g.lds_declared:
-            # SHADER-309: a constant offset reaches past the RSRC2 allocation. RDNA2 reads 0 and drops the write
-            # there instead of wrapping (ISA 3.6.1, 3.6.6), so the array is the allocation and every access is
-            # bounds-checked (lds_access). Shaders that stay inside it keep the wrapped power-of-two array.
-            g.lds_dwords = g.lds_bound = g.lds_declared
+        if need > g.lds_declared or (LDS_BOUNDS and g.lds_declared > 0):
+            # Unconditional RDNA2 LDS bounds (Mandy 21633b328 / SHADER-309): RDNA2 LDS does not wrap; an access
+            # outside the RSRC2 allocation reads 0 and drops its write/atomic (ISA 3.6.1, 3.6.6). The array is
+            # sized to the declared allocation (even when non-power-of-two) and every access is bounds-checked via
+            # lds_access(). --no-lds-bounds restores the wrapped power-of-two array when constant offsets stay inside.
+            g.lds_dwords = g.lds_bound = min(g.lds_declared, 16384)
             g.cu(g.lds_bound)
         else:
             n = 16
@@ -22120,6 +22234,7 @@ def _translate(path):
                 blob = f.read()
             count, fp16 = fssm_header.interpolants(blob)
             methods = fssm_header.read_methods(blob)
+            g.db_shader_control = fssm_header.db_shader_control(blob)
         except OSError:
             count, fp16, methods = 0, 0, []
         check_read_methods(methods, insns)
@@ -22132,6 +22247,8 @@ def _translate(path):
         # D3D_NAME_TARGET (64); OSG1 keeps SV_Target n in register n, so the semantic index is the render target.
         osg1 = output_signature_full(path, info["name"])
         g.mrt_targets = sorted({sem for _, sem, sysv, _, _, _ in osg1 if sysv == 64})
+        # D3D_NAME_DEPTH (65), DEPTH_GREATER_EQUAL (67), DEPTH_LESS_EQUAL (68), STENCIL_REF (69).
+        g.osg1_depth_stencil = any(sysv in (65, 67, 68, 69) for _, _, sysv, _, _, _ in osg1)
         for _, sem, sysv, mask, _, ctype in osg1:
             if sysv == 64:
                 g.mrt_masks[sem] = mask & 0xF
@@ -23238,6 +23355,8 @@ def shader_meta(g, asm, src_path=None, fssm_path=None):
         m["cull_distance_count"] = g.cull_count
     if g.writes_depth:
         m["writes_depth"] = True
+    if g.early_depth:
+        m["early_depth"] = True
     if g.inputs:
         m["inputs"] = sorted(g.inputs.values())
     if getattr(g, "bary_location", None) is not None:
@@ -23572,6 +23691,11 @@ def main():
     ap.add_argument("--no-ftz32", action="store_true",
                     help="don't declare DenormFlushToZero 32; keep software f32 denormal flushes instead (for a driver "
                          "whose shaderDenormFlushToZeroFloat32 is false, e.g. llvmpipe)")
+    ap.add_argument("--no-lds-bounds", action="store_true",
+                    help="don't bounds-check LDS accesses against the shader's declared LDS size (restore the wrapped "
+                         "power-of-two array when constant offsets stay inside)")
+    ap.add_argument("--no-early-depth", action="store_true",
+                    help="don't emit OpExecutionMode EarlyFragmentTests even when PS DB_SHADER_CONTROL bit 12 is set")
     ap.add_argument("--wave64-emulate", action="store_true",
                     help="wave64 compute and mesh shaders exact on any subgroup size (32-wide NVIDIA, Intel): "
                          "cross-lane operations go through workgroup memory instead of subgroup operations")
@@ -23675,9 +23799,11 @@ def main():
     SHADER_CLOCK = a.shader_clock == "khr"
     FMA_EXACT = a.fma == "exact"
     STRUCTURED = not a.dispatch_loop
-    global FLOAT_CONTROLS, FTZ32
+    global FLOAT_CONTROLS, FTZ32, LDS_BOUNDS, EARLY_DEPTH
     FLOAT_CONTROLS = not a.no_float_controls
     FTZ32 = not a.no_ftz32
+    LDS_BOUNDS = not a.no_lds_bounds
+    EARLY_DEPTH = not a.no_early_depth
     WAVE64_EMULATE = a.wave64_emulate
     WAVE64_GRAPHICS = a.wave64_graphics
     BARY_FALLBACK = a.bary_fallback
