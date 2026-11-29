@@ -2062,12 +2062,14 @@ pub(crate) const DYNAMIC: u32 = 1 << 18;
 /// itself instead: its lock, a reference taken and the old one retired, for every slot of every table made afresh
 /// (`keep_ref` 5.4 % of the list threads' samples under `make_listed`, profile `list-d58`, 2026-11-29). A list sees
 /// the same few resources in most of its slots; it keeps each once ([`HostList::keep_once`]). Only while a list binds
-/// on the thread ([`keeping`]). From ReZOnGithub/VIctory-lap (GPL-3.0-or-later), its KEEP_BY_LIST (1641cb6). Off
-/// unless `LEONIDA_KEEP_BY_LIST=1`; by turns under A/B (a slot keeps what it showed during a phase without it until
-/// it is made again without it).
+/// on the thread ([`keeping`]). From ReZOnGithub/VIctory-lap (GPL-3.0-or-later), its KEEP_BY_LIST (1641cb6). On since
+/// 2026-11-29: by turns of 4 s standing (runs d65) the frame's median -1.33 +-0.58 and -0.51 +-0.25 ms, the submitting
+/// thread -0.51 +-0.28 and -0.53 +-0.15, 500 million slots a run kept so by 31 million keeps; a tour with it on (run
+/// d66). `LEONIDA_KEEP_BY_LIST=0`: each slot keeps its own, as before; by turns under A/B (a slot keeps what it showed
+/// during a phase without it until it is made again without it).
 #[cfg(windows)]
 fn keep_by_list() -> bool {
-    crate::asked!("LEONIDA_KEEP_BY_LIST")
+    crate::toggled!("LEONIDA_KEEP_BY_LIST")
 }
 
 #[cfg(windows)]

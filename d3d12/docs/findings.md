@@ -923,7 +923,13 @@ the card's own 55 ms.
   reasons said (`leonida translate --warm`, `LEONIDA_WAVE_WHY=1`, a host of 32-lane waves), the exact LDS regions
   refuse them (`ds_add_rtn_u32`, `ds_write2st64_b32` and a buffer atomic in their lane-branch regions), and the
   paired form, never tried for them as they were not named, takes both (60 and 71 branches taken wave-wide). They
-  were dropped in every run since the first log here.
+  were dropped in every run since the first log here. In the game (run d66, a tour) no program of the title failed
+  to translate any more.
+- **Switching the submissions' own thread off while the title runs ends the title.** A tour with
+  `LEONIDA_AB=4,LEONIDA_ASYNC_SUBMIT` (run d67, to see whether the floor's one dark frame below follows the line)
+  went from the first phase (off, during loading) to the second (on) and at the end of that one, as it switched back
+  off, the title wrote through a null pointer in its own code, 43 s in. A whole run without the line is the way to
+  ask it: an A/B phase longer than the run, whose first is off.
 
 - **The decoration bake's uploads were the one submission waited for in play.** Lists run synchronously, counted by
   where they were run (diagnostics, `sync_callers`): on a tour only `draw.rs`'s bake pass, 0.17 to 0.22 a frame,
@@ -1078,7 +1084,11 @@ the card's own 55 ms.
   watch asked 7 % (the kernel's own walk 6 %); the title's bytes under flights' writes 7 % (`merge_under_writes`);
   the presents' planes 5.5 %; closing host lists 5 %, 3.6 of it the empty lists given to the title's lists at
   their submission, which the title's next call resets. Those are now reset and closed by the thread that recycles
-  run lists (`LEONIDA_CLOSED_AHEAD`, on; `=0`: closed by the line's thread, as before). The list ahead of each frame
+  run lists (`LEONIDA_CLOSED_AHEAD`, on; `=0`: closed by the line's thread, as before). By turns of 4 s with a list
+  keeping its dynamic slots' resources once (`LEONIDA_KEEP_BY_LIST`, VIctory-lap 1641cb6; `keep_ref` was 5.4 % of the
+  list threads' samples), runs d65: the frame's median -1.33 +-0.58 and -0.44 +-0.25 ms for the closed lists,
+  -1.33 +-0.58 and -0.51 +-0.25 for the keeping (the submitting thread -0.51 +-0.28 and -0.53 +-0.15); both on.
+  The list ahead of each frame
   (its passes over the heap's views, 8 to 10 ms) held the line 0.1 to 0.6 ms a frame in a plain run and 5 to 9 ms
   in the sampled ones: the sampling's own.
 - **The card's time is the title's programs.** Of a timing run's heaviest commands (run d39) the title's programs are
