@@ -7313,29 +7313,32 @@ impl<'a> Lower<'a> {
         }
         let c = self.cur;
         let f32t = self.s.t.f32;
-        let mut halves = Vec::new();
-        for high in [false, true] {
-            let mut xs = Vec::new();
-            for k in 0..n {
+        let mut halves = [None; 2];
+        for (half, high) in halves.iter_mut().zip([false, true]) {
+            let read = |lower: &mut Self, k: usize| -> Result<V, Why> {
                 let h = if op == "fmac_f16" {
-                    self.fmac_half(inst, k, high)?
+                    lower.fmac_half(inst, k, high)?
                 } else {
-                    self.packed_src(inst, k, high, float)?
+                    lower.packed_src(inst, k, high, float)?
                 };
-                if float {
-                    let mut f = self
-                        .s
-                        .op(c, "legacyF16ToF32", Attr::ReadNone, f32t, 131, &[h]);
-                    let neg = if high { v.neg_hi } else { v.neg };
-                    if neg >> k & 1 != 0 {
-                        let z = self.s.m.f32(0x8000_0000);
-                        f = self.s.m.bin(c, Bin::Sub, z, f);
-                    }
-                    xs.push(f);
-                } else {
-                    xs.push(h);
+                if !float {
+                    return Ok(h);
                 }
-            }
+                let mut f = lower
+                    .s
+                    .op(c, "legacyF16ToF32", Attr::ReadNone, f32t, 131, &[h]);
+                let neg = if high { v.neg_hi } else { v.neg };
+                if neg >> k & 1 != 0 {
+                    let z = lower.s.m.f32(0x8000_0000);
+                    f = lower.s.m.bin(c, Bin::Sub, z, f);
+                }
+                Ok(f)
+            };
+            let first = read(self, 0)?;
+            let second = read(self, 1)?;
+            let third = if n == 3 { read(self, 2)? } else { second };
+            let mut operands = [first, second, third];
+            let xs = &mut operands[..n];
             let r = if float {
                 let mut f = match op {
                     "add_f16" => self.s.m.bin(c, Bin::Add, xs[0], xs[1]),
@@ -7356,7 +7359,7 @@ impl<'a> Lower<'a> {
                     l.s.m.bin(c, Bin::AShr, t, k16)
                 };
                 if op.ends_with("_i16") {
-                    for x in &mut xs {
+                    for x in xs.iter_mut() {
                         *x = sext(self, *x);
                     }
                 }
@@ -7396,11 +7399,14 @@ impl<'a> Lower<'a> {
                 }
             };
             let m = self.s.m.i32(0xFFFF);
-            halves.push(self.s.m.bin(c, Bin::And, r, m));
+            *half = Some(self.s.m.bin(c, Bin::And, r, m));
         }
+        let [Some(low), Some(high)] = halves else {
+            unreachable!("both packed result halves are lowered");
+        };
         let k16 = self.s.m.i32(16);
-        let hi = self.s.m.bin(c, Bin::Shl, halves[1], k16);
-        let r = self.s.m.bin(c, Bin::Or, halves[0], hi);
+        let hi = self.s.m.bin(c, Bin::Shl, high, k16);
+        let r = self.s.m.bin(c, Bin::Or, low, hi);
         let Some(Operand::Vector { reg, .. }) = v.dst else {
             return Err("a packed result outside a VGPR");
         };
