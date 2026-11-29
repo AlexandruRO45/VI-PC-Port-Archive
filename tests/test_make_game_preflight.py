@@ -657,6 +657,7 @@ class PreflightPrerequisiteTest(PreflightTestBase):
             ("explicit native mode", {"spirv/wave64_emulate.txt": "on"}, {}, False, False),
             ("interrupted unpack", {"dxbc/fssm_index.json": None}, {}, False, False),
             ("interrupted translation", {"spirv/index.json": None}, {}, False, False),
+            ("empty translation", {"spirv/index.json": "{}"}, {}, False, False),
             ("old disassembly layout", {}, {}, True, False),
         )
         fingerprint = make_game.translation_sources_digest()
@@ -667,7 +668,7 @@ class PreflightPrerequisiteTest(PreflightTestBase):
                     "dxbc/index.json": '[{"file": "shader.dxbc"}]',
                     "dxbc/fssm_index.json": '[{"name": "shader"}]',
                     "dxbc/disasm.done": "test llvm-mc 21",
-                    "spirv/index.json": "{}",
+                    "spirv/index.json": '{"shader":{"stage":"ps"}}',
                     "spirv/translation_sources.sha256": fingerprint,
                     "spirv/wave64_emulate.txt": "off",
                     **changed,
@@ -814,7 +815,7 @@ class PreflightPrerequisiteTest(PreflightTestBase):
             with mock.patch.object(make_game, "ROOT", tmp), \
                  mock.patch("shutil.which", return_value=None):
                 self.assert_fails(make_game.ensure_submodule,
-                                  match="git clone --recursive https://github.com/ubiquitarianism/leonida")
+                                  match="git clone --recursive https://github.com/ProjectLeonida/mandy")
 
     def test_ensure_submodule_zip_with_git_does_not_say_install_git(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -823,7 +824,7 @@ class PreflightPrerequisiteTest(PreflightTestBase):
                  mock.patch("shutil.which", return_value="/usr/bin/git"), \
                  mock.patch("subprocess.run", return_value=not_a_repo):
                 err = self.assert_fails(make_game.ensure_submodule,
-                                        match="git clone --recursive https://github.com/ubiquitarianism/leonida")
+                                        match="git clone --recursive https://github.com/ProjectLeonida/mandy")
                 self.assertNotIn("Install Git", err)
 
     def test_ensure_submodule_names_the_clone_command_the_readme_gives(self):
