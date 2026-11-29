@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T19:58:42Z",
+  "generated_at": "2026-11-29T20:04:07Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 393,
-    "needing_tests": 191,
+    "gate_passing_candidates": 395,
+    "needing_tests": 193,
     "ready_to_merge": 11,
-    "llm_cached": 191,
-    "llm_calls_this_run": 1
+    "llm_cached": 193,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -300,6 +300,69 @@
         "Journal open may truncate a file with a mismatched magic (set_len(0)) while another process could be reading it",
         "Diff excerpt is cut off mid-file; the pipelines.rs sharding logic and the journal's append and locking paths are not fully visible",
         "Concurrent reader (xcl pipelines --watch) against a live writer has no visible guard beyond torn-frame trimming at open"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1818,
+      "title": "dxil: fold constant CFG terminators after CSE",
+      "url": "https://github.com/xcl-dev/xcl/pull/1818",
+      "author": "mokkamokacaffe",
+      "base": "main",
+      "head_sha": "c32c65e05d561f50713abc6b37bd6aada9ebb0ea",
+      "updated_at": "2026-11-29T19:55:15Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Compare shader output with and without XCL_DXIL_NO_OPT=cfg on constant-condition, dominated-switch, and loop-PHI shaders, checking dead blocks are removed and results match. Confirm Int64/Double/DoubleExtensions flags ma",
+      "red_flags": [
+        "Diff is truncated; the CFG terminator folding and CFG cleanup code could not be fully reviewed.",
+        "Live FMA detection hard-codes dx.op.tertiary opcode 47 by numeric value, which is fragile if the opcode mapping changes.",
+        "branch_facts clones a HashMap per predecessor edge each iteration and falls back to empty facts on non-convergence, which may cost compile t"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1802,
+      "title": "shaders: benchmark direct DXIL PSO compilation",
+      "url": "https://github.com/xcl-dev/xcl/pull/1802",
+      "author": "mokkamokacaffe",
+      "base": "main",
+      "head_sha": "f2fbd8a1ed21caf4e9af28171af303e835171809",
+      "updated_at": "2026-11-29T19:53:36Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:docs-ci",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run --measure-pso on one exact compute hash with --backend hlsl and --backend direct, then confirm the JSON shows matching record, adapter, and window settings, cache_disable_requested true, cold_compile_verified false, ",
+      "red_flags": [
+        "Diff is truncated mid-expression in the dxc_ms tuple, so the JSON/text output code and the full return path cannot be reviewed.",
+        "measure_direct defaults from the XCL_DIRECT_DXIL environment flag, so an inherited env var can silently change the backend when --backend is",
+        "Hard-to-verify claim that cache-disable hints are honored; the output fields are self-reported and cannot prove a cold compile."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

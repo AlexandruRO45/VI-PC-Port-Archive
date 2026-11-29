@@ -294,6 +294,34 @@
       "test_tier": 1,
       "testing_hint": "Run the new unit test an_unregistered_association_callback_does_not_run and confirm the queued callback is skipped after unregister. Also check that a registration made afterward still fires once."
     },
+    "1802:f2fbd8a1ed21caf4e9af28171af303e835171809": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-expression in the dxc_ms tuple, so the JSON/text output code and the full return path cannot be reviewed.",
+        "measure_direct defaults from the XCL_DIRECT_DXIL environment flag, so an inherited env var can silently change the backend when --backend is",
+        "Hard-to-verify claim that cache-disable hints are honored; the output fields are self-reported and cannot prove a cold compile."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run --measure-pso on one exact compute hash with --backend hlsl and --backend direct, then confirm the JSON shows matching record, adapter, and window settings, cache_disable_requested true, cold_compile_verified false, "
+    },
+    "1818:c32c65e05d561f50713abc6b37bd6aada9ebb0ea": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated; the CFG terminator folding and CFG cleanup code could not be fully reviewed.",
+        "Live FMA detection hard-codes dx.op.tertiary opcode 47 by numeric value, which is fragile if the opcode mapping changes.",
+        "branch_facts clones a HashMap per predecessor edge each iteration and falls back to empty facts on non-convergence, which may cost compile t"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Compare shader output with and without XCL_DXIL_NO_OPT=cfg on constant-condition, dominated-switch, and loop-PHI shaders, checking dead blocks are removed and results match. Confirm Int64/Double/DoubleExtensions flags ma"
+    },
     "1826:275ce3d2e4d3b1c424b6c0baa522ffc76cec1d29": {
       "gpu_targets": [
         "nvidia"
