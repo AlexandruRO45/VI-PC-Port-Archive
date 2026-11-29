@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T03:03:03Z",
+  "generated_at": "2026-11-29T03:04:20Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 394,
+    "gate_passing_candidates": 393,
     "needing_tests": 142,
-    "ready_to_merge": 42,
+    "ready_to_merge": 41,
     "llm_cached": 142,
     "llm_calls_this_run": 0
   },
@@ -4473,16 +4473,6 @@
       "head_sha": "0cab3ef3b46a9b522fd8838051f2c404baa5fa62",
       "checked_by": [
         "KOLESNiii",
-        "throny"
-      ]
-    },
-    {
-      "number": 2035,
-      "title": "Recompiler: carry store address and control into direct DXIL signatures",
-      "url": "https://github.com/xcl-dev/xcl/pull/2035",
-      "head_sha": "045a439ab37b27014e5b833a3edf1de3e118134b",
-      "checked_by": [
-        "thehollowedone",
         "throny"
       ]
     },
