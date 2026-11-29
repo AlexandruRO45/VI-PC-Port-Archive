@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T04:23:06Z",
+  "generated_at": "2026-11-29T04:25:38Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 398,
-    "needing_tests": 151,
+    "gate_passing_candidates": 399,
+    "needing_tests": 152,
     "ready_to_merge": 41,
-    "llm_cached": 151,
+    "llm_cached": 152,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -623,6 +623,40 @@
         "NVIDIA hang risk: a missing wave on a plain bar.sync hangs the GPU, and the NVIDIA run is not yet done",
         "Overlaps PR #1793 and conflicts with main; maintainers must choose one implementation",
         "Diff is truncated inside safe_barrier_sync; the barrier spin loop and timeout paths cannot be fully reviewed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3263,
+      "title": "Recompiler: compact form also for branch-heavy programs of 2000+ blocks",
+      "url": "https://github.com/xcl-dev/xcl/pull/3263",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "e618b7420706d8239c4462dba2cdbc0b49484731",
+      "updated_at": "2026-11-29T04:24:12Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm that the new abbreviated DXIL encoding still validates and compiles on both drivers, and that programs over 2000 blocks take the compact form while smaller shaders stay plain. Check the abbreviation round-trip te",
+      "red_flags": [
+        "Abbreviation encoding in bitstream/module/lower changes DXIL output for all modules, not only the large-program path; the diff is truncated,",
+        "Stacked on two unmerged PRs; only the top commit is in scope, so the base changes may affect results",
+        "emit() debug_assert relaxed to allow width 32; the new reader and writer paths need validator-level checks beyond the synthetic repetition t"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
