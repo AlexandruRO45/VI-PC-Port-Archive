@@ -1973,11 +1973,28 @@ pub(crate) fn targets_room_kept() -> u64 {
     // One line each time the reserve is given up or taken back, for a run to
     // show when and how much (none with the setting at 0).
     static GIVEN_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let given_up = kept == 0 && targets < most;
-    if GIVEN_UP.swap(given_up, Relaxed) != given_up {
+    if let Some(given_up) = targets_turn(GIVEN_UP.load(Relaxed), most, targets, kept) {
+        GIVEN_UP.store(given_up, Relaxed);
         tracing::info!("{}", targets_line(given_up, most, targets, now));
     }
     kept
+}
+
+/// Whether the reserve for render targets turns, and which way: `Some(true)`
+/// when it is given up (nothing kept while the targets leave room under
+/// `most`), `Some(false)` when it is taken back, which needs something kept
+/// again (`kept > 0`): targets that grow from settled straight to `most`
+/// keep nothing either, and a "taken back ... 0 MB kept" line would read as
+/// textures losing room they keep. `None` when it does not turn.
+#[cfg(any(windows, test))]
+fn targets_turn(was_given_up: bool, most: u64, targets: u64, kept: u64) -> Option<bool> {
+    if !was_given_up && kept == 0 && targets < most {
+        Some(true)
+    } else if was_given_up && kept > 0 {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// The line [`targets_room_kept`] writes when the reserve for render
@@ -5381,6 +5398,18 @@ float4 lit() : SV_Target { return 1.0; }
             targets_line(false, most, 2496 * MIB, 95_000),
             "render-target reserve (LEONIDA_CARD_ROOM_FOR_TARGETS_SETTLE_MS): taken back at 95.0 s, targets 2496 MB, 576 MB kept"
         );
+
+        // The reserve turns once each way. Settled at 2432 MiB under a cap
+        // of 3072: given up. Then grown straight to the cap: nothing is
+        // kept, so it is not taken back (no "0 MB kept" line). Grown again
+        // by 64 MiB from below the cap, 576 MiB kept: taken back.
+        assert_eq!(targets_turn(false, most, 2432 * MIB, 0), Some(true));
+        assert_eq!(targets_turn(true, most, 2432 * MIB, 0), None);
+        assert_eq!(targets_turn(true, most, 3072 * MIB, 0), None);
+        assert_eq!(targets_turn(true, most, 2496 * MIB, 576 * MIB), Some(false));
+        assert_eq!(targets_turn(false, most, 2496 * MIB, 576 * MIB), None);
+        // At the cap with nothing kept, the reserve was never given up.
+        assert_eq!(targets_turn(false, most, 3072 * MIB, 0), None);
     }
 
     /// A placed texture viewed from a later level has a host copy of that
