@@ -41,6 +41,25 @@ def _solid_bc7_mode6_block(rgba):
     return acc.to_bytes(16, "little")
 
 
+def _striped_bc7_mode6_block(even_rgba, odd_rgba):
+    acc = 1 << 6
+    pos = 7
+    for ch in range(4):
+        acc |= ((even_rgba[ch] >> 1) & 0x7F) << pos
+        pos += 7
+        acc |= ((odd_rgba[ch] >> 1) & 0x7F) << pos
+        pos += 7
+    acc |= (even_rgba[0] & 1) << pos
+    acc |= (odd_rgba[0] & 1) << (pos + 1)
+    pos += 2
+    for p in range(16):
+        nb = 3 if p == 0 else 4
+        ix = 0 if (p % 4) in (0, 2) else 15
+        acc |= (ix & ((1 << nb) - 1)) << pos
+        pos += nb
+    return acc.to_bytes(16, "little")
+
+
 def _solid_bc6h_mode14_block(w_rgb):
     plan, _ = bcpack._bc6h_plan(0x0F)
     fields = [[bcpack._bc6h_stream_w(14, w_rgb[c]), 0, 0, 0] for c in range(3)]
@@ -367,6 +386,93 @@ class MultilevelMipFitTest(unittest.TestCase):
             px = history.calib.decode_bc6h_block_unq(decoded_child, blk * 16)[0]
             for c in range(3):
                 self.assertLessEqual(abs(px[c] - exp_child[c]), 64.0, f"child blk {blk} ch {c}")
+
+    def test_signed_bc6h_sf16_multilevel_fit_preserves_negative_endpoints(self):
+        # DXGI 96 (BC6H_SF16) Mode-14 stream with missing history row 205, zero base-endpoint
+        # deltas (dz0 == 0), and signed negative reference endpoints (-16384, -12288, -6144).
+        signed_targets = (-16384, -12288, -6144)
+        sw_sf16 = tuple(bcpack._bc6h_stream_w(14, v & 0xFFFF) for v in signed_targets)
+        solid_sf16 = _solid_bc6h_mode14_block(sw_sf16)
+        self.assertEqual(
+            history.calib.decode_bc6h_block_unq(solid_sf16, 0, signed=True)[0],
+            tuple(float(v) for v in signed_targets),
+        )
+        eh_sf16 = tuple((sw_sf16[c], 0, 0, 0) for c in range(3))
+        raw_tail = _encode_bc6h_mode14_tiled(
+            solid_sf16 * 256, secret_entry=205, secret_eh=eh_sf16, ref_count=205
+        )
+        lanes_mip1 = [[0] * 512 for _ in range(16)]
+        lanes_mip1[15] = [13, 0] * 256
+        raw_mip1 = encode_lanes(lanes_mip1, 6)
+        zlib_mip0 = zlib.compress(solid_sf16 * 1024, 9)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            pool = work / "pools" / "bc6h-sf16-negative.ttpf"
+            pool.parent.mkdir(parents=True, exist_ok=True)
+            record = _pack_etpf(128, 128, 3, 2, 96, 4096, mode=4)
+            _write_custom_rds5_pool(
+                pool,
+                [record],
+                [(6, 4096, raw_tail), (6, 4096, raw_mip1), (8, 16384, zlib_mip0)],
+            )
+            docs = self._build_history(pool, work)
+
+        self.assertEqual(docs["bc6h"]["endpointClass"][205], 1)
+        decoded = bcpack.decode(raw_tail, 6, 4096, allow_provisional=True, history=docs)
+        self.assertEqual(len(decoded), 4096)
+        for blk in range(256):
+            px = history.calib.decode_bc6h_block_unq(decoded, blk * 16, signed=True)[0]
+            for c, want in enumerate(signed_targets):
+                self.assertLess(px[c], 0.0, f"blk {blk} ch {c} lost negative sign: {px[c]}")
+                self.assertLessEqual(abs(px[c] - want), 64.0, f"blk {blk} ch {c}: {px[c]} vs {want}")
+
+    def test_bc7_four_level_downsample_averages_full_footprint_across_alternating_columns(self):
+        # 512x512 7-mip (4 non-tail + 3 packed-tail) BC7 chain: mip[0] (512x512, 256 KiB) is
+        # lossless zlib with alternating 0 and 254 columns (box mean = 127), mips[1..3] are
+        # undecodable BC7, and packed tail mip[4] (32x32, delta_level = 4) roots at entry 254.
+        striped_ref = _striped_bc7_mode6_block((0, 0, 0, 254), (254, 254, 254, 254))
+        tail_color = (126, 126, 126, 254)
+        solid_tail = _solid_bc7_mode6_block(tail_color)
+        secret = tail_color * 6
+        raw_tail = _encode_bc7_mode6_tiled(solid_tail * 256, secret_entry=254, secret_ep=secret, ref_count=254)
+        raw_mip3 = _refused_bc7_mode6_stream(256)
+        raw_mip2 = _refused_bc7_mode6_stream(1024)
+        raw_mip1 = _refused_bc7_mode6_stream(4096)
+        zlib_mip0 = zlib.compress(striped_ref * 16384, 9)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            pool = work / "pools" / "bc7-4level-striped.ttpf"
+            pool.parent.mkdir(parents=True, exist_ok=True)
+            record = _pack_etpf(512, 512, 3, 4, 98, 4096, mode=4)
+            _write_custom_rds5_pool(
+                pool,
+                [record],
+                [
+                    (7, 4096, raw_tail),
+                    (7, 4096, raw_mip3),
+                    (7, 16384, raw_mip2),
+                    (7, 65536, raw_mip1),
+                    (8, 262144, zlib_mip0),
+                ],
+            )
+            docs = self._build_history(pool, work)
+
+        for c, target in enumerate((127, 127, 127, 254)):
+            for field in (c, 4 + c):
+                self.assertGreaterEqual(docs["bc7"]["historyEndpointBits"][254][field], 4)
+                self.assertLessEqual(
+                    abs(docs["bc7"]["historyEndpoints"][254][field] - target),
+                    4,
+                    f"field {field}: {docs['bc7']['historyEndpoints'][254][field]} vs {target}",
+                )
+        decoded = bcpack.decode(raw_tail, 7, 4096, allow_provisional=True, history=docs)
+        self.assertEqual(len(decoded), 4096)
+        for blk in range(256):
+            px = history.calib.decode_bc7_block_rgba(decoded, blk * 16)[0]
+            for c, target in enumerate((127, 127, 127, 254)):
+                self.assertLessEqual(abs(px[c] - target), 4, f"blk {blk} ch {c}: {px[c]} vs {target}")
 
 
 if __name__ == "__main__":

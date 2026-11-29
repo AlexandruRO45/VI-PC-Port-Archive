@@ -76,7 +76,8 @@ def fit_slices(pools):
                             for size, offset, packed, relative, blocks in chunks:
                                 lanes = calib.decode_lanes_prefix(pool.data[offset:offset+packed], codec,
                                                                   size, blocks*2)
-                                fit[codec].add_pool_chunk(lanes, blocks, inverse, relative, getter)
+                                fit[codec].add_pool_chunk(
+                                    lanes, blocks, inverse, relative, getter, signed=d["format"] == 96)
                             break
     docs = {calib.CODEC_KEYS[c]: f.build_document()[0] for c, f in arrays.items()}
     # Existing array and cube fits keep precedence over supplemental 2D observations.
@@ -132,16 +133,34 @@ def _make_multilevel_quads_getter(codec, layout, ref, tiled, delta_level, signed
     pw, ph = ref["pixels_w"], ref["pixels_h"]
     nch = 3 if codec == 6 else 4
 
+    def _get_block(bkx, bky):
+        key = (bkx, bky)
+        entry = block_cache.get(key)
+        if entry is None:
+            off = calib.tiled_offset(layout, ref, bkx, bky)
+            blk = (calib.decode_bc6h_block_unq(tiled, off, signed=signed) if codec == 6 else
+                   calib.decode_bc7_block_rgba(tiled, off))
+            if nch == 3:
+                bsum = (
+                    sum(p[0] for p in blk),
+                    sum(p[1] for p in blk),
+                    sum(p[2] for p in blk),
+                )
+            else:
+                bsum = (
+                    sum(p[0] for p in blk),
+                    sum(p[1] for p in blk),
+                    sum(p[2] for p in blk),
+                    sum(p[3] for p in blk),
+                )
+            entry = (blk, bsum)
+            block_cache[key] = entry
+        return entry
+
     def _get_pixel(px, py):
         px = min(pw - 1, max(0, px))
         py = min(ph - 1, max(0, py))
-        key = (px >> 2, py >> 2)
-        blk = block_cache.get(key)
-        if blk is None:
-            off = calib.tiled_offset(layout, ref, key[0], key[1])
-            blk = (calib.decode_bc6h_block_unq(tiled, off, signed=signed) if codec == 6 else
-                   calib.decode_bc7_block_rgba(tiled, off))
-            block_cache[key] = blk
+        blk, _ = _get_block(px >> 2, py >> 2)
         return blk[((py & 3) << 2) | (px & 3)]
 
     if delta_level < 0:
@@ -152,8 +171,6 @@ def _make_multilevel_quads_getter(codec, layout, ref, tiled, delta_level, signed
         )
 
     step = 2 << delta_level
-    stride = max(1, step >> 3)
-    half = stride >> 1
 
     def get_quads(bx, by):
         out = []
@@ -165,17 +182,23 @@ def _make_multilevel_quads_getter(codec, layout, ref, tiled, delta_level, signed
                 if x0 >= x1 or y0 >= y1:
                     out.append(_get_pixel(x0, y0))
                     continue
-                sx = x0 + half if x0 + half < x1 else x0
-                sy = y0 + half if y0 + half < y1 else y0
-                acc = [0.0] * nch
-                cnt = 0
-                for py in range(sy, y1, stride):
-                    for px in range(sx, x1, stride):
-                        pv = _get_pixel(px, py)
-                        for c in range(nch):
-                            acc[c] += pv[c]
-                        cnt += 1
-                out.append(tuple(v / cnt for v in acc))
+                cnt = (x1 - x0) * (y1 - y0)
+                if (x0 | y0 | x1 | y1) & 3 == 0:
+                    acc = [0.0] * nch
+                    for bky in range(y0 >> 2, y1 >> 2):
+                        for bkx in range(x0 >> 2, x1 >> 2):
+                            _, bsum = _get_block(bkx, bky)
+                            for c in range(nch):
+                                acc[c] += bsum[c]
+                    out.append(tuple(v / cnt for v in acc))
+                else:
+                    acc = [0.0] * nch
+                    for py in range(y0, y1):
+                        for px in range(x0, x1):
+                            pv = _get_pixel(px, py)
+                            for c in range(nch):
+                                acc[c] += pv[c]
+                    out.append(tuple(v / cnt for v in acc))
         return tuple(out)
 
     return get_quads
@@ -267,7 +290,8 @@ def fit_distant_mips(pools, docs):
                                 lanes = calib.decode_lanes_prefix(
                                     pool.data[offset:offset + packed], codec, size, blocks * 2)
                                 lanes_cache[lkey] = lanes
-                            fit[codec].add_pool_chunk(lanes, blocks, inverse, relative, getter)
+                            fit[codec].add_pool_chunk(
+                                lanes, blocks, inverse, relative, getter, signed=d["format"] == 96)
     out = {calib.CODEC_KEYS[c]: f.build_document()[0] for c, f in arrays.items()}
     extend_missing(out, {calib.CODEC_KEYS[c]: f.build_document()[0] for c, f in tails.items()})
     return out
@@ -438,7 +462,8 @@ def fit_decoded_neighbors(pools, docs, rounds=4):
                         inverse = calib.make_inverse_tile_lookup(layout, mip)
                         for size, offset, packed, relative, blocks in chunks:
                             lanes = calib.decode_lanes_prefix(pool.data[offset:offset+packed], codec, size, blocks*2)
-                            fits[codec].add_pool_chunk(lanes, blocks, inverse, relative, getter)
+                            fits[codec].add_pool_chunk(
+                                lanes, blocks, inverse, relative, getter, signed=d["format"] == 96)
         extend_missing(docs, {calib.CODEC_KEYS[c]: f.build_document()[0] for c, f in fits.items()})
         if _field_count(docs) == before:
             break
