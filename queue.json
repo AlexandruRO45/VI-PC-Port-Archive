@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T18:17:01Z",
+  "generated_at": "2026-11-29T18:18:25Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 379,
-    "needing_tests": 174,
+    "needing_tests": 175,
     "ready_to_merge": 10,
-    "llm_cached": 174,
+    "llm_cached": 175,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -1615,6 +1615,38 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3443,
+      "title": "D3D12.X: look for superseded targets in every declared table range",
+      "url": "https://github.com/xcl-dev/xcl/pull/3443",
+      "author": "Lakanya",
+      "base": "main",
+      "head_sha": "7afecf845184279013bac99796d4d5b0417d6e4e",
+      "updated_at": "2026-11-29T18:16:11Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify superseded targets are remapped when they sit in SRV/UAV ranges past slot 256, unbounded ranges stop at the view heap end, and CBV/sampler ranges are ignored. Run descriptor_tables_keep_their_srv_and_uav_ranges an",
+      "red_flags": [
+        "Bounded ranges outside any view heap read count*32 bytes from an unvalidated address via read_committed; confirm it cannot touch unmapped me",
+        "view_heap_remaining_slots takes the global HEAPS lock on each table bind, which may add contention on a hot path.",
+        "Diff is truncated; RTS0 1.0/1.1 range parsing in console_list.rs could not be fully reviewed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
