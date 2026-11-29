@@ -17698,6 +17698,17 @@ A literal known-answer vector independently executed with the runtime C++ `fnv_b
 and revision/order (including optional `.ia`) (`src/startup_stubs/d3d12_draw.inl`) prevents a shared Python-key error
 from silently agreeing in both producer and validator.
 
+A slot 57 request can carry a pixel entry record, `req_<key>.ps57in`: `PSI1` followed by 8 bytes of
+fixed graphics state. A native-shader runtime build with `X2W_NATIVE_SHADERS` set writes it. Its 12
+bytes are hashed as stored after the optional `.ia`, as the runtime and `src/shader_compute_request.cpp`
+already do. The two known answers for it come from that reader's `graphics_request_key`, built on its
+own. The check accepts a request keyed with its record. It rejects a key without the record, a missing
+or changed record, and an RTV variant whose base key lacks the record. A short, long, mistagged or
+empty record is refused by name even when the key hashes exactly those bytes, and so is a request with
+both `.psin` and `.ps57in`. Two different records on the same stages translate to identical HLSL:
+gfx2hlsl does not read the record's values. Before this change, gfx2hlsl refused every keyed slot 57
+request with `shader request source key mismatch`.
+
 ```powershell
 python -B tests/startup_shader_cache_key_check.py
 ctest --preset dev --no-tests=error -j 1 -R '^startup_shader_cache_key$' -V

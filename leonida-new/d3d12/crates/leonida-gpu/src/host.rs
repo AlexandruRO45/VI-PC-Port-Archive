@@ -742,6 +742,10 @@ fn reaper() -> Option<&'static std::sync::mpsc::Sender<Reaped>> {
                                 drop(objects);
                                 REAPING.fetch_sub(handed, Ordering::Relaxed);
                             }
+                            Reaped::Fronts(fronts) => {
+                                let _reaping = crate::timeline::span("reaper: lists' fronts dropped");
+                                drop(fronts);
+                            }
                         }
                     }
                 })
@@ -752,15 +756,18 @@ fn reaper() -> Option<&'static std::sync::mpsc::Sender<Reaped>> {
 }
 
 /// What goes to the reaper thread ([`reaper`]): landed flights' host lists
-/// ([`land`]), or retired objects whose submissions have run ([`bury`]).
+/// ([`land`]), retired objects whose submissions have run ([`bury`]), or a
+/// submission's lists' fronts once they are joined ([`fronts_let_go`]).
 enum Reaped {
     Lists(Vec<(Vec<crate::list::Detached>, Vec<usize>)>),
     Objects(Vec<(u64, Retired)>),
+    Fronts(Vec<ListFront>),
 }
 
 // SAFETY: the lists have run and nothing else names them; D3D12 objects
 // may be released and reset on any thread (as the line, which held them,
-// and [`Retired`]).
+// and [`Retired`]); lists' fronts are counted references to copies and
+// staging buffers, which any thread lets go of.
 unsafe impl Send for Reaped {}
 
 /// Objects [`retire`] dropped at once (no submission was running) and
@@ -891,6 +898,11 @@ static COPY_BACK: [std::sync::atomic::AtomicU64; 2] =
 /// newer sent; the next send ends that idle stretch.
 static CARD_CLOCK_US: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
+/// Leonida: the card's idle microseconds since the start, as [`CARD_CLOCK_US`]'s first and never
+/// reset: `crate::ab` reads the card's idle and busy time a frame of each phase from it (where the
+/// frame stands at the submitting thread, a change on the card shows there and not in the frame).
+pub(crate) static CARD_IDLE_TOTAL_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Of the thread that holds the submission lock: the microseconds it has
 /// worked so far (preparing, copying back; not its waits for the card), and
 /// since when it works now ([`now_us`] plus one; 0: it does not).
@@ -907,8 +919,8 @@ fn working(on: bool) -> bool {
     since != 0
 }
 
-/// [`WORKING`] as of now: microseconds worked so far.
-fn worked() -> u64 {
+/// [`WORKING`] as of now: microseconds worked so far (also `crate::ab`'s, per phase).
+pub(crate) fn worked() -> u64 {
     let since = WORKING[1].load(Ordering::Relaxed);
     let now = if since != 0 { (now_us() + 1).saturating_sub(since) } else { 0 };
     WORKING[0].load(Ordering::Relaxed) + now
@@ -2270,6 +2282,9 @@ struct Chunk {
     buffer: ID3D12Resource,
     data: usize,
     gpu: u64,
+    /// Leonida: in the card's own memory, which the CPU maps ([`scratch_card`]); else upload
+    /// memory in the PC's.
+    card: bool,
 }
 
 // SAFETY: a D3D12 resource (free-threaded) and its persistent mapping,
@@ -2350,6 +2365,46 @@ impl<T> Spare<T> {
 
 /// Scratch chunks no list holds.
 static SPARE: Mutex<Spare<Chunk>> = Mutex::new(Spare::new());
+
+/// Leonida: scratch chunks in the card's memory no list holds ([`scratch_card`]), at most
+/// [`SPARE_CARD_MOST`] bytes of them.
+static SPARE_CARD: Mutex<Spare<Chunk>> = Mutex::new(Spare::new());
+
+/// The most bytes of chunks in the card's memory kept while no list holds them (as many as the
+/// submissions' own memory keeps there, `send::kept`).
+const SPARE_CARD_MOST: u64 = 256 << 20;
+
+/// Leonida: whether lists' scratch memory lies in the card's own memory, which the CPU maps and
+/// writes through the bus (`D3D12_HEAP_TYPE_GPU_UPLOAD`, a resizable BAR), instead of upload
+/// memory in the PC's: on where the card's budget is 9 GiB or more at the first ask (cards of 12 GB
+/// and up; it holds some hundreds of MB more of the card's memory, at most [`SPARE_CARD_MOST`] of
+/// them idle), `LEONIDA_SCRATCH_CARD=1` or `0` either way, `LEONIDA_AB` by turns.
+///
+/// What lists put there is read by the card at the head of a draw's work: the constant buffers
+/// of tables made afresh (some 23,000 a frame, 9 MB, `port_cbv.rs`), root constant buffers not on
+/// 256 bytes, the batch pass's job table, expanded vertices. In the PC's memory each first read
+/// of them crosses the bus. The card stood 96 % busy at 72 of its 165 W, and each draw more cost
+/// the frame some 2 us at either resolution (`docs/findings.md`): waiting, not working. The same
+/// bytes go to the same offsets; the CPU only writes this memory (`crate::safecopy` for the
+/// fills), and the list threads that write it have room (they wait 43 % of their time).
+///
+/// Measured (Series X, the title's dynamic resolution from 1080 lines, frame generation off, RTX
+/// 4060 Ti 16 GB on PCIe 4.0 x8, 2026-11-29), in turns of 4 s with three other switches: moving
+/// (133 phases) the card's busy time a frame -1.70 +-0.41 ms; standing (95 phases in 23 views)
+/// -0.92 +-0.44 ms, the frame's median -0.91 +-0.63 and mean -1.47 +-0.65 ms. No fault.
+fn scratch_card(host: &Host) -> bool {
+    const SWITCH: &str = "LEONIDA_SCRATCH_CARD";
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick(SWITCH) {
+        return on;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| match std::env::var(SWITCH).as_deref() {
+        Ok("0") => false,
+        Ok("1") => true,
+        _ => host.video_memory().is_some_and(|[budget, ..]| budget >= 9 << 30),
+    })
+}
 
 /// Whether a list's read-back buffers are kept, when the list is reset, for
 /// the next read backs of their sizes (`LEONIDA_READ_BACK_POOL=0`: each is
@@ -2720,18 +2775,27 @@ fn batch_scratch_line(frames: f64) {
     );
 }
 
-/// A scratch chunk of `size` bytes: one kept ([`SPARE`]) or a new one.
+/// A scratch chunk of `size` bytes: one kept ([`SPARE`], or [`SPARE_CARD`] with
+/// [`scratch_card`]) or a new one.
 fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
+    let card = scratch_card(host) && host.mapped_card_memory();
+    let spare = if card { &SPARE_CARD } else { &SPARE };
     if scratch_pool()
-        && let Some(chunk) = SPARE.lock().unwrap_or_else(|e| e.into_inner()).take(size)
+        && let Some(chunk) = spare.lock().unwrap_or_else(|e| e.into_inner()).take(size)
     {
         ALIVE[3].fetch_sub(1, Ordering::Relaxed);
         ALIVE[4].fetch_sub(size, Ordering::Relaxed);
         ALIVE[5].fetch_add(1, Ordering::Relaxed);
         return Some(chunk);
     }
-    let (buffer, data) = host.upload_buffer(size)?;
-    name(&buffer, || "list scratch".into());
+    // (In the PC's memory after all if the card's could not be had.)
+    let made = if card { host.mapped_card_buffer(size, false) } else { None };
+    let card = made.is_some();
+    let (buffer, data) = match made {
+        Some(made) => made,
+        None => host.upload_buffer(size)?,
+    };
+    name(&buffer, || if card { "list scratch in the card's memory".into() } else { "list scratch".into() });
     ALIVE[1].fetch_add(1, Ordering::Relaxed);
     ALIVE[2].fetch_add(size, Ordering::Relaxed);
     // SAFETY: a live buffer.
@@ -2740,6 +2804,7 @@ fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
         buffer,
         data: data as usize,
         gpu,
+        card,
     })
 }
 
@@ -2753,16 +2818,19 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
     let mut freed = Vec::new();
     {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut spare_card = SPARE_CARD.lock().unwrap_or_else(|e| e.into_inner());
         for (chunk, size) in chunks {
-            let back = if scratch_pool() {
+            let back = if !scratch_pool() {
+                Some(chunk)
+            } else if chunk.card {
+                spare_card.give(chunk, size, SPARE_CARD_MOST)
+            } else {
                 let limit = if keep_freed() && !crate::residency::limited_host_ram() {
                     SPARE_KEPT
                 } else {
                     SPARE_MOST
                 };
                 spare.give(chunk, size, limit)
-            } else {
-                Some(chunk)
             };
             match back {
                 None => {
@@ -3278,6 +3346,10 @@ struct Deferred {
     /// indirect arguments; 0 if none. It stays readable until the next
     /// clamp into it ([`HostList::indirect_state`]).
     indirect_readable: usize,
+    /// With [`list_fronts`]: what the list's steps say of its refreshes, made
+    /// when the list is closed ([`Fronts`]); the submission's refreshes in
+    /// front take them out ([`Batch::refresh_front`]).
+    fronts: Option<Box<Fronts>>,
 }
 
 impl Deferred {
@@ -5198,6 +5270,9 @@ mod trainer;
 mod place;
 mod send;
 pub(crate) use send::{goes_as_words, words_under};
+// For the frame line, with `LEONIDA_SEND_TAKE_BESIDE=check` (`crate::copystat`).
+#[cfg(feature = "diagnostics")]
+pub(crate) use send::beside_line as send_beside_line;
 #[cfg(feature = "diagnostics")]
 pub(crate) mod spans;
 mod torn;
@@ -5722,7 +5797,9 @@ impl Host {
         // SAFETY: our queue and the clock's fence.
         let _ = unsafe { self.queue.Signal(&clock.fence, state.0) };
         if let Some((since, worked_then)) = state.1.take() {
-            CARD_CLOCK_US[0].fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
+            let idle = since.elapsed().as_micros() as u64;
+            CARD_CLOCK_US[0].fetch_add(idle, Ordering::Relaxed);
+            CARD_IDLE_TOTAL_US.fetch_add(idle, Ordering::Relaxed);
             CARD_CLOCK_US[1].fetch_add(worked().saturating_sub(worked_then), Ordering::Relaxed);
         }
         drop(state);
@@ -5878,6 +5955,14 @@ impl Host {
                 (|| -> windows::core::Result<()> {
                     allocator.Reset()?;
                     list.Reset(allocator, None)?;
+                    // (`send::take`'s long copies run beside this recording,
+                    // which names offsets only; with the up-copy check they
+                    // are waited for first, as before.)
+                    if let Some(own) = &own
+                        && upcheck::on()
+                    {
+                        own.settle();
+                    }
                     if upcheck::on() {
                         looks = upcheck::record(self, list, &dirty);
                     }
@@ -5955,6 +6040,14 @@ impl Host {
                         for run in runs {
                             card_pass(list, &run, size as u32, 0, 0);
                         }
+                    }
+                    // The bytes the list sends are all there before it can
+                    // run (`send::take_beside`), and before the CPU sides
+                    // they come from are written again (the copies at their
+                    // place behind this, the next submission's refreshes).
+                    if let Some(own) = &own {
+                        let _settling = crate::timeline::span("copies in the card's memory: taken, waited for");
+                        own.settle();
                     }
                     list.Close()?;
                     self.queue.ExecuteCommandLists(&[Some(list.cast()?)]);
@@ -7336,19 +7429,55 @@ impl Host {
                 ranges.extend(batch.spans.iter().filter(|s| s.0.asked_ahead()).map(|s| (s.1, s.2)));
                 ranges
             } else {
-                let mut spans: ByCopy<(usize, usize)> = ByCopy::default();
-                for list in runs {
-                    for step in &list.deferred().copies {
-                        if let Step::Refresh(shadow, address, len) = step
-                            && shadow.asked_ahead()
-                        {
-                            let span = spans
-                                .entry(std::sync::Arc::as_ptr(shadow) as usize)
-                                .or_insert((*address, *address + *len));
-                            *span = (span.0.min(*address), span.1.max(*address + *len));
+                let by_steps = || {
+                    let mut spans: ByCopy<(usize, usize)> = ByCopy::default();
+                    for list in runs {
+                        for step in &list.deferred().copies {
+                            if let Step::Refresh(shadow, address, len) = step
+                                && shadow.asked_ahead()
+                            {
+                                let span = spans
+                                    .entry(std::sync::Arc::as_ptr(shadow) as usize)
+                                    .or_insert((*address, *address + *len));
+                                *span = (span.0.min(*address), span.1.max(*address + *len));
+                            }
                         }
                     }
-                }
+                    spans
+                };
+                // (`list_fronts`: each list's refreshes per copy, found at its
+                // close; `None` if one of the lists has none kept.)
+                let by_fronts = || {
+                    let mut spans: ByCopy<(usize, usize)> = ByCopy::default();
+                    for list in runs {
+                        let deferred = list.deferred();
+                        let fronts = deferred.fronts.as_ref()?;
+                        for ((_, shadow), (from, to)) in fronts.front.shadows.iter().zip(&fronts.asked) {
+                            if shadow.asked_ahead() {
+                                let span = spans.entry(std::sync::Arc::as_ptr(shadow) as usize).or_insert((*from, *to));
+                                *span = (span.0.min(*from), span.1.max(*to));
+                            }
+                        }
+                    }
+                    Some(spans)
+                };
+                let spans = match list_fronts() {
+                    FrontsMode::Off => by_steps(),
+                    FrontsMode::On => by_fronts().unwrap_or_else(by_steps),
+                    FrontsMode::Check => {
+                        let steps = by_steps();
+                        if let Some(fronts) = by_fronts() {
+                            FRONTS_CHECK[1].fetch_add(1, Ordering::Relaxed);
+                            if fronts.len() != steps.len() || fronts.iter().any(|(k, v)| steps.get(k) != Some(v)) {
+                                let n = FRONTS_CHECK[0].fetch_add(1, Ordering::Relaxed) + 1;
+                                if n <= 8 || n.is_power_of_two() {
+                                    tracing::warn!(n, "a submission's lists' kept spans differ from their steps: what is asked about (LEONIDA_LIST_FRONTS=check)");
+                                }
+                            }
+                        }
+                        steps
+                    }
+                };
                 spans.into_values().collect()
             };
             #[cfg(feature = "diagnostics")]
@@ -8135,6 +8264,14 @@ impl HostList {
         self.batches_common();
         self.card_budget_out();
         self.take_coming();
+        // The steps are all there: what they refresh, found once, here, by
+        // the thread that closes the list ([`list_fronts`]).
+        if list_fronts_kept() {
+            let _fronts = crate::timeline::span("closing a host list: what its steps refresh");
+            let mut deferred = self.deferred();
+            let fronts = fronts_of(&deferred.copies);
+            deferred.fronts = Some(Box::new(fronts));
+        }
         #[cfg(feature = "diagnostics")]
         if let Some((heap, back)) = self.stamps() {
             let count = (self.notes.lock().unwrap_or_else(|e| e.into_inner()).len() as u32).min(STAMPS - 1);
@@ -10325,6 +10462,168 @@ fn front_spans(steps: impl Iterator<Item = Touch>) -> Vec<(usize, usize, usize)>
     spans
 }
 
+/// What a closed list's steps say of its refreshes, kept with them
+/// ([`list_fronts`]): its part of what a submission refreshes in front
+/// ([`ListFront`]), and per copy the span of all its refreshes, which is what
+/// the submission asks the write watch about.
+#[derive(Default)]
+struct Fronts {
+    front: ListFront,
+    /// The span of all the list's refreshes of each of `front.shadows`, in
+    /// their order.
+    asked: Vec<(usize, usize)>,
+}
+
+/// A list's [`Fronts`], from its steps in one pass: [`list_front`]'s part,
+/// and the spans asked about beside it, with one counted reference per copy.
+fn fronts_of(steps: &[Step]) -> Fronts {
+    let textures = wide_textures();
+    let mut shadows: Vec<(usize, std::sync::Arc<crate::shadow::Shadow>)> = Vec::new();
+    let mut asked: Vec<(usize, usize)> = Vec::new();
+    let mut staged: Vec<std::sync::Arc<crate::texture::Staging>> = Vec::new();
+    let mut at: ByCopy<usize> = ByCopy::default();
+    let mut last = usize::MAX;
+    let touches = steps.iter().filter_map(|step| match step {
+        Step::Refresh(shadow, from, len) => {
+            let key = std::sync::Arc::as_ptr(shadow) as usize;
+            // (Most come several times on end.)
+            let i = if shadows.get(last).is_some_and(|s| s.0 == key) {
+                last
+            } else {
+                *at.entry(key).or_insert_with(|| {
+                    shadows.push((key, shadow.clone()));
+                    asked.push((usize::MAX, 0));
+                    shadows.len() - 1
+                })
+            };
+            last = i;
+            let a = &mut asked[i];
+            *a = (a.0.min(*from), a.1.max(*from + *len));
+            Some(Touch::Refresh(key, *from, *from + *len))
+        }
+        Step::GpuWrite(shadow, ..) => Some(Touch::Write(std::sync::Arc::as_ptr(shadow) as usize)),
+        Step::Texture(staging) if textures => {
+            staged.push(staging.clone());
+            None
+        }
+        _ => None,
+    });
+    let copies = fold_touches(touches);
+    Fronts { front: ListFront { copies, shadows, textures: staged }, asked }
+}
+
+/// Whether a list's steps are gone through for what they refresh once, when
+/// the list is closed, by the thread that closes it (`LEONIDA_LIST_FRONTS=0`:
+/// by the thread that prepares the submission, for every submission, as
+/// before; `check`: both, compared; `LEONIDA_AB` can turn it on and off while
+/// the title runs).
+///
+/// The submitting thread went over every step of a submission's lists twice
+/// before its first refresh, each time with a table of the copies made anew:
+/// for the spans it asks the write watch about ([`crate::watch::ask_once`])
+/// and for the spans refreshed in front of the steps ([`Batch::refresh_front`],
+/// taking each copy's reference again on the way). Both are sums of what each
+/// list's steps say by themselves ([`Fronts`]), which the thread that closes a
+/// list now finds (with `LEONIDA_THIN`, one of those that translate the
+/// title's lists); the submitting thread joins them. A list run again without
+/// a reset, or named twice by a submission, is gone through by its steps as
+/// before.
+///
+/// Ported from ReZOnGithub/VIctory-lap 0ced255 (GPL-3.0-or-later, as this).
+/// There a frame's lists have some 22,000 steps at the title's boat mission,
+/// gone through for the asking in 0.95 ms a frame (timeline n3) and for the
+/// front in 0.3 and 1.0 ms. `VICTORY_LIST_FRONTS=check` (run sm8, menus to the
+/// boat): 74,637 submissions compared, 0 that differed. A/B run ab_g10: frame
+/// median -0.68 +-0.14 ms, mean -1.01 +-0.33; that thread worked 37.3 -> 35.4
+/// ms a frame. Here (Series X, the title's dynamic resolution from 1080 lines,
+/// RTX 4060 Ti, 2026-11-29): `check` moving, 78,426 compared, 0 that differed;
+/// in turns of 4 s with three other switches, standing (95 phases in 23 views),
+/// the submitting thread worked -0.81 +-0.27 ms a frame, the frame's median
+/// -0.27 +-0.42.
+fn list_fronts() -> FrontsMode {
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick("LEONIDA_LIST_FRONTS") {
+        return if on { FrontsMode::On } else { FrontsMode::Off };
+    }
+    static MODE: OnceLock<FrontsMode> = OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("LEONIDA_LIST_FRONTS").as_deref() {
+        Ok("0") => FrontsMode::Off,
+        Ok("check") => FrontsMode::Check,
+        _ => FrontsMode::On,
+    })
+}
+
+/// What [`list_fronts`] asks for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrontsMode {
+    /// Every submission goes through its lists' steps, as before.
+    Off,
+    /// The lists' [`Fronts`], kept at their close, where every list has them.
+    On,
+    /// Both, compared ([`FRONTS_CHECK`]): the asking goes by the steps, the
+    /// refreshes in front by what was kept.
+    Check,
+}
+
+/// Whether lists keep their [`Fronts`] at their close: [`list_fronts`], or an
+/// A/B run that may come to use them.
+fn list_fronts_kept() -> bool {
+    #[cfg(feature = "diagnostics")]
+    if crate::ab::bit("LEONIDA_LIST_FRONTS").is_some() {
+        return true;
+    }
+    list_fronts() != FrontsMode::Off
+}
+
+/// Since the start: submissions whose [`Fronts`] gave other spans than their
+/// steps (`LEONIDA_LIST_FRONTS=check`; must be 0), and those compared.
+static FRONTS_CHECK: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// For the frame-rate line, with `LEONIDA_LIST_FRONTS=check`.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn fronts_line() -> Option<String> {
+    (list_fronts() == FrontsMode::Check).then(|| {
+        format!(
+            "lists' spans kept at their close against their steps (LEONIDA_LIST_FRONTS=check), since the start: {} comparisons, {} that differed (must be 0)",
+            FRONTS_CHECK[1].load(Ordering::Relaxed),
+            FRONTS_CHECK[0].load(Ordering::Relaxed)
+        )
+    })
+}
+
+/// Whether the lists' [`Fronts`] are joined without a table of their copies
+/// ([`join_fronts`]) and let go of on the reaper thread ([`fronts_let_go`]),
+/// not on the submitting thread (`LEONIDA_FRONTS_LEAN=0`: as before;
+/// `LEONIDA_AB` can turn it on and off while the title runs).
+///
+/// The join made a table of every list's copies, each a counted reference,
+/// only to give the joined spans their copies back. A span's key is the
+/// address of a copy one of the lists refreshes, which that list's `shadows`
+/// holds, so the reference is taken from the key. The lists' fronts, as many
+/// references again, go to the thread that resets landed lists and drops
+/// their steps ([`reaper`]; with `LEONIDA_REAPER=0` they are dropped here, as
+/// before).
+///
+/// Ported from ReZOnGithub/VIctory-lap 91ca3fd (GPL-3.0-or-later, as this),
+/// where the table had some 20,000 entries a frame at the boat, each a counted
+/// reference, and the fronts went to a dropping thread of their own. Measured
+/// there: `VICTORY_LIST_FRONTS=check` (run sm9): 81,162 submissions compared,
+/// 0 that differed. A/B run ab_g11 (boat phases): frame median -0.57 +-0.17
+/// ms, mean -1.27 +-0.37. Here, as [`list_fronts`]'s: the submitting thread
+/// worked -0.68 +-0.27 ms a frame standing, the frame's median -0.66 +-0.43.
+fn fronts_lean() -> bool {
+    crate::toggled!("LEONIDA_FRONTS_LEAN")
+}
+
+/// Lets go of a submission's lists' fronts once they are joined, on the reaper
+/// thread ([`reaper`]; here without one).
+fn fronts_let_go(fronts: Vec<ListFront>) {
+    if let Some(tx) = reaper() {
+        // (Given back, and dropped here, if the thread is gone.)
+        let _ = tx.send(Reaped::Fronts(fronts));
+    }
+}
+
 /// Steps of a submission's lists from which [`Batch::refresh_front`] makes
 /// each list's part beside the submitting thread (renderer port #6).
 const WIDE_PLAN_STEPS: usize = 4096;
@@ -10419,8 +10718,10 @@ fn join_keys<'a>(lists: impl Iterator<Item = &'a [(usize, usize, usize, bool)]>,
                 spans.len() - 1
             });
             // What the list refreshes before it writes the copy counts unless
-            // an earlier list of this part gave the copy to shaders.
-            if given[i] != part && from < to {
+            // an earlier list of this part gave the copy to shaders. (A refresh
+            // of no bytes too, as `front_spans` takes it: it widens the span.
+            // A copy only written has none, `usize::MAX, 0`.)
+            if given[i] != part && from <= to {
                 (spans[i].1, spans[i].2) = (spans[i].1.min(from), spans[i].2.max(to));
             }
             if written {
@@ -10432,8 +10733,36 @@ fn join_keys<'a>(lists: impl Iterator<Item = &'a [(usize, usize, usize, bool)]>,
     spans
 }
 
+/// [`join_keys`] of the lists' parts. One list's part is its own join (each
+/// copy is in it once): its spans as they are, no table asked (after
+/// ReZOnGithub/VIctory-lap 9ea4cac, GPL-3.0-or-later, as this).
+fn joined_keys(fronts: &[ListFront], parts: &[usize]) -> Vec<(usize, usize, usize)> {
+    match fronts {
+        [one] => one.copies.iter().filter(|c| c.1 < c.2).map(|c| (c.0, c.1, c.2)).collect(),
+        _ => join_keys(fronts.iter().map(|f| f.copies.as_slice()), parts),
+    }
+}
+
 /// [`join_keys`] of the lists' parts, with their copies.
 fn join_fronts(fronts: &[ListFront], parts: &[usize]) -> Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)> {
+    if fronts_lean() {
+        return joined_keys(fronts, parts)
+            .into_iter()
+            .map(|(key, from, to)| {
+                let at = key as *const crate::shadow::Shadow;
+                // SAFETY: a key with a span is the address of a copy that one
+                // of the lists refreshes (`fold_touches` and `join_keys` make
+                // spans of refreshes only), which that list's `shadows` holds
+                // while `fronts` is borrowed: one more reference to it is
+                // counted, and taken.
+                let shadow = unsafe {
+                    std::sync::Arc::increment_strong_count(at);
+                    std::sync::Arc::from_raw(at)
+                };
+                (shadow, from, to)
+            })
+            .collect();
+    }
     let mut shadows: ByCopy<std::sync::Arc<crate::shadow::Shadow>> = ByCopy::default();
     for front in fronts {
         for (key, shadow) in &front.shadows {
@@ -10448,7 +10777,7 @@ fn join_fronts(fronts: &[ListFront], parts: &[usize]) -> Vec<(std::sync::Arc<cra
 
 #[cfg(test)]
 mod front_tests {
-    use super::{Touch, fold_touches, front_spans, join_keys};
+    use super::{ListFront, Touch, fold_touches, front_spans, join_keys, joined_keys};
 
     /// Random submissions of lists (refreshes and shaders' writes of a few
     /// copies, new parts now and then): each list folded on its own and the
@@ -10479,8 +10808,10 @@ mod front_tests {
                         mine.push(Touch::Write(key));
                         whole.push(Touch::Write(key));
                     } else {
+                        // (Refreshes of no bytes too: `Shadow::refresh` clamps
+                        // a range to the copy's end.)
                         let from = next(100);
-                        let to = from + 1 + next(50);
+                        let to = from + next(51);
                         mine.push(Touch::Refresh(key, from, to));
                         whole.push(Touch::Refresh(key, from, to));
                     }
@@ -10490,6 +10821,10 @@ mod front_tests {
             let want = front_spans(whole.into_iter());
             let got = join_keys(folds.iter().map(|f| f.as_slice()), &parts);
             assert_eq!(got, want, "parts {parts:?}");
+            // And as the lists' kept parts are joined (`joined_keys`): one
+            // list's part as it is, more joined.
+            let fronts: Vec<ListFront> = folds.iter().map(|f| ListFront { copies: f.clone(), ..ListFront::default() }).collect();
+            assert_eq!(joined_keys(&fronts, &parts), want, "lists {lists}, parts {parts:?}");
         }
     }
 }
@@ -10788,6 +11123,57 @@ impl Batch {
         // joined here in order (`list_front`, `join_fronts`): one submission
         // a frame has most of the frame's steps, 3-6 ms of this alone (run
         // guard-4).
+        // `list_fronts`: each list's part, made when it was closed; not if
+        // a list is named twice (its part is taken out of it once).
+        let mode = list_fronts();
+        let kept_fronts: Option<Vec<ListFront>> = (mode != FrontsMode::Off && runs.iter().enumerate().all(|(n, a)| !runs[..n].iter().any(|b| std::ptr::eq(*a, *b))))
+            // (Taken out whole: a list run again without a reset has none
+            // kept then, and is gone through by its steps.)
+            .then(|| runs.iter().map(|list| list.deferred().fronts.take().map(|f| f.front)).collect())
+            .flatten();
+        if let Some(fronts) = kept_fronts {
+            if mode == FrontsMode::Check {
+                // What the steps give, as below, span for span.
+                let mut touches = Vec::new();
+                for (n, list) in runs.iter().enumerate() {
+                    if parts.contains(&n) {
+                        touches.push(Touch::Part);
+                    }
+                    for step in &list.deferred().copies {
+                        match step {
+                            Step::Refresh(shadow, at, len) => touches.push(Touch::Refresh(std::sync::Arc::as_ptr(shadow) as usize, *at, *at + *len)),
+                            Step::GpuWrite(shadow, ..) => touches.push(Touch::Write(std::sync::Arc::as_ptr(shadow) as usize)),
+                            _ => {}
+                        }
+                    }
+                }
+                let by_steps = front_spans(touches.into_iter());
+                let by_fronts = joined_keys(&fronts, parts);
+                FRONTS_CHECK[1].fetch_add(1, Ordering::Relaxed);
+                if by_steps != by_fronts {
+                    let n = FRONTS_CHECK[0].fetch_add(1, Ordering::Relaxed) + 1;
+                    if n <= 8 || n.is_power_of_two() {
+                        tracing::warn!(n, steps = by_steps.len(), kept = by_fronts.len(), "a submission's lists' kept spans differ from their steps: what is refreshed in front (LEONIDA_LIST_FRONTS=check)");
+                    }
+                }
+            }
+            planning.next("refreshes in front: the spans");
+            for front in &fronts {
+                for staging in &front.textures {
+                    if self.texture_due(staging) {
+                        due.push(staging.clone());
+                    }
+                }
+            }
+            let spans = join_fronts(&fronts, parts);
+            if fronts_lean() {
+                // (Some 20,000 counted references a frame there: let go of
+                // beside, `fronts_lean`.)
+                fronts_let_go(fronts);
+            }
+            self.refresh_spans(spans, due, planning);
+            return;
+        }
         let steps: usize = runs.iter().map(|list| list.deferred().copies.len()).sum();
         if crate::watch::port_guard_plan() && runs.len() >= 2 && steps >= WIDE_PLAN_STEPS {
             #[derive(Clone, Copy)]

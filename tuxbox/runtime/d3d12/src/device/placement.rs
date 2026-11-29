@@ -8,6 +8,7 @@ mod guarded_copy;
 mod guarded_digest;
 mod guest_read;
 mod mips;
+mod narrowed;
 mod overlap;
 mod pending;
 mod publication;
@@ -126,6 +127,9 @@ struct Contents {
     // Each mip's guest bytes as last uploaded or published. `None` until then,
     // so a first upload of zeros is still observed.
     previous: Vec<Option<Digest>>,
+    /// Each mip's last publication, empty before the first: the digest of the
+    /// rows read back, and the baseline that `previous` was then given.
+    published: Vec<Option<(Digest, Digest)>>,
     /// Reading this texture where it lies faulted, so it is read the old way
     /// until a read of every mip succeeds.
     faulted: bool,
@@ -871,10 +875,26 @@ pub(crate) unsafe fn submit(
         tally.add(begin, Step::Readback, writes.len() as u64, writes.iter().map(|t| t.size).sum());
         Some((worker, readback))
     };
+    let check = if narrowed::enabled() && holds.is_none() {
+        let doubted = placements.views.doubted(heaps, read_heaps);
+        let (chosen, held) = narrowed::choose(doubted, writes, &submission.writes);
+        if chosen.is_empty() {
+            None
+        } else {
+            let worker = access.worker(&device.native, &placements.memory.failed)?;
+            let kind = unsafe { queue.GetDesc() }.Type;
+            Some((writeback::Readback::record(&device.native, kind, &chosen, &worker.spares)?, held, worker))
+        }
+    } else {
+        None
+    };
     if let Some(waits) = &holds {
         held::register(reader, tick, waits);
     }
     execute()?;
+    if let Some((readback, ..)) = &check {
+        unsafe { queue.ExecuteCommandLists(&[Some(readback.list.clone())]) };
+    }
     if let Some((_, readback)) = &publication {
         // Separate ExecuteCommandLists calls allow simultaneous-access textures
         // to decay to COMMON between the guest batch and this copy.
@@ -884,6 +904,10 @@ pub(crate) unsafe fn submit(
         transfer.failed = Some(error.code());
         // A failed signal supplies no proof that the GPU released the recording.
         // Retry once to retire it, or retain it for the lifetime of a live driver.
+        if let Some((readback, ..)) = check {
+            // The GPU may still own the recording.
+            std::mem::forget(readback);
+        }
         if let Some((worker, readback)) = publication {
             if unsafe { queue.Signal(reader, tick) }.is_ok() {
                 worker.enqueue(readback, reader, tick)?;
@@ -900,6 +924,8 @@ pub(crate) unsafe fn submit(
         }
         // A guest fence signaled after this operation must include the CPU
         // publication. The submitting CPU thread remains free to signal fences.
+        // The next readback of this queue may copy into the same buffer, which
+        // this wait keeps until the worker has published from it.
         if let Err(error) = unsafe { queue.Wait(&worker.published, tick) } {
             transfer.failed = Some(error.code());
             return Err(error);
@@ -914,6 +940,9 @@ pub(crate) unsafe fn submit(
                 tick,
             });
         }
+    }
+    if let Some((readback, held, worker)) = check {
+        worker.check(readback, held, reader, tick)?;
     }
     let begin = tally.begin();
     note_readers(textures, reader, tick);

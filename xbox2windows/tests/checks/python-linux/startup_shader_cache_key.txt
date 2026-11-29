@@ -1,0 +1,2 @@
+# Startup request identity: gfx2hlsl.pipeline_key, including .ia, .psin and slot 57 .ps57in records.
+tests/startup_shader_cache_key_check.py

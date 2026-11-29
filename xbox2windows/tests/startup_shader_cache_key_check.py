@@ -17,7 +17,7 @@ ROOT = (b"DXBC" + bytes(16) + struct.pack("<4I", 1, 68, 1, 36)
 BASE_MISMATCH = "shader request source key mismatch"
 
 
-def check_request(blobs, key, diagnostic=None, rtv_request=None, layout=None):
+def check_request(blobs, key, diagnostic=None, rtv_request=None, layout=None, records=None):
     with tempfile.TemporaryDirectory() as directory:
         cache = Path(directory)
         base = int(rtv_request.split()[1]) if rtv_request else key
@@ -25,6 +25,8 @@ def check_request(blobs, key, diagnostic=None, rtv_request=None, layout=None):
             (cache / f"req_{base:016x}{suffix}").write_bytes(data)
         if layout is not None:
             (cache / f"req_{base:016x}.ia").write_bytes(layout)
+        for suffix, data in (records or {}).items():  # pixel input records (.psin, .ps57in) of the base request
+            (cache / f"req_{base:016x}{suffix}").write_bytes(data)
         if rtv_request:
             (cache / f"req_{key:016x}.rtv").write_text(rtv_request, encoding="ascii")
         # Explicit upstream manifest-only mode; real hashing, parsing and HLSL translation.
@@ -45,6 +47,47 @@ def check_request(blobs, key, diagnostic=None, rtv_request=None, layout=None):
             if rtv_request:
                 assert rtv_request in outputs[f"{key:016x}.txt"].decode().splitlines()
         return outputs
+
+
+def check_slot57_entry(vector, blobs, canonical):
+    """A slot 57 request's pixel entry record (req_<key>.ps57in) is part of its identity, as stored."""
+    # Known answers from x2w::graphics_request_key (src/shader_compute_request.cpp, the native request reader),
+    # built and run separately: the record's 12 bytes follow the optional .ia bytes with no tag or length, as
+    # the runtime's cached_translation hashes them.
+    entry = b"PSI1" + struct.pack("<II", 2, 1)
+    assert gfx2hlsl.pipeline_key(*vector, slot57_entry=entry) == 0x9ffda271506f7dc6
+    assert gfx2hlsl.pipeline_key(*vector, b"ia\x00\xfe", slot57_entry=entry) == 0x06315afc32bae986
+    entry_key = gfx2hlsl.pipeline_key(*blobs, slot57_entry=entry)
+    assert entry_key == gfx2hlsl.fnv(entry, canonical) != canonical
+    accepted = check_request(blobs, entry_key, records={".ps57in": entry})
+    print("slot 57 entry: request keyed with its .ps57in accepted and published")
+    check_request(blobs, canonical, BASE_MISMATCH, records={".ps57in": entry})
+    check_request(blobs, entry_key, BASE_MISMATCH)
+    other = b"PSI1" + struct.pack("<II", 3, 1)
+    check_request(blobs, entry_key, BASE_MISMATCH, records={".ps57in": other})
+    print("slot 57 entry: key without the record, missing record and changed record rejected before translation")
+    # Each malformed record is refused even though the key hashes exactly those bytes.
+    for bad in (entry[:11], entry + b"\x00", b"PSI2" + entry[4:], b""):
+        check_request(blobs, gfx2hlsl.fnv(bad, canonical), "invalid slot-57 pixel entry record",
+                      records={".ps57in": bad})
+    print("slot 57 entry: short, long, mistagged and empty records refused by name")
+    masks = (2, 2)
+    both = gfx2hlsl.pipeline_key(*blobs, ps_inputs=masks, slot57_entry=entry)
+    description = b"psin1 %016x ena=0x2 addr=0x2\n" % both
+    check_request(blobs, both, "conflicting stream and slot-57 pixel entry records",
+                  records={".psin": description, ".ps57in": entry})
+    print("slot 57 entry: a request with both .psin and .ps57in refused by name")
+    # The translation does not read the record's values: another record under its own key gives the same shaders.
+    changed = check_request(blobs, gfx2hlsl.pipeline_key(*blobs, slot57_entry=other), records={".ps57in": other})
+    for stage in (".vs.hlsl", ".ps.hlsl"):
+        assert accepted[f"{entry_key:016x}{stage}"] == changed[f"{gfx2hlsl.fnv(other, canonical):016x}{stage}"], stage
+    print("slot 57 entry: two records with the same stages translate to the same HLSL")
+    for correct in (True, False):
+        base = entry_key if correct else canonical
+        request = f"rtv1 {base} 28"
+        check_request(blobs, gfx2hlsl.fnv(request.encode("ascii")),
+                      None if correct else "RTV variant source key mismatch", request, records={".ps57in": entry})
+    print("slot 57 entry: RTV variant of a keyed base accepted; of a base keyed without the record rejected")
 
 
 def main():
@@ -85,6 +128,7 @@ def main():
         key = gfx2hlsl.fnv(request.encode("ascii"))
         check_request(blobs, key, None if correct else "RTV variant source key mismatch", request)
     print("RTV requests: correct accepted; existing mismatch diagnostic preserved")
+    check_slot57_entry(vector, blobs, canonical)
     print("startup shader cache key checks: passed")
     return 0
 

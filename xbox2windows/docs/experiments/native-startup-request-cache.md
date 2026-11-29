@@ -50,7 +50,9 @@ ctest --preset release --no-tests=error -R '^native_compute_pack(_hardware)?$'
    - Graphics requests validate `x2w-startup-shader-29` or the archived revision 28 over `.a`, `.b`, `.root`, and optional `.ia`. When
      `req_<key>.psin` is present, the reader parses `psin1 <key> ena=0x<mask> addr=0x<mask>`, checks that the
      embedded key matches `<key>` and `(ena & ~addr) == 0`, and folds `b"psin1" + struct.pack("<II", ena, addr)`
-     into the FNV-1a key identically to `tools/startup/gfx2hlsl.py:pipeline_key`.
+     into the FNV-1a key identically to `tools/startup/gfx2hlsl.py:pipeline_key`. A slot 57 `req_<key>.ps57in`
+     (`PSI1` and 8 state bytes, 12 in all) is folded as stored, again as `pipeline_key` does. A request with
+     both records is refused.
    - Compute requests validate `x2w-startup-shader-29cs` or the archived revision 28 over length-framed `.c67`, `.data`, `.root`, `.desc`,
      `.sa`, and `.sb` identically to `d3d12_draw.inl:publish_compute_request` and `gfx2hlsl.py:compute_key`.
    - In raw graphics translation (`src/gfx1013_compute_native.cpp`, `src/gfx1013_direct_graphics.inl`), pixel

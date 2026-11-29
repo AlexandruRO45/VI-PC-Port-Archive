@@ -12956,16 +12956,21 @@ def fnv(data, h=1469598103934665603):
     return h
 
 
-def pipeline_key(vs_code, ps_code, root_blob, layout=b'', ps_inputs=None):
+def pipeline_key(vs_code, ps_code, root_blob, layout=b'', ps_inputs=None, slot57_entry=b''):
     """Hash the startup translation revision and the three blobs in runtime order, then a stream's input layout.
 
     A pipeline with a stream description (req_<key>.psin) also hashes its pixel input masks: b'psin1' and then
     SPI_PS_INPUT_ENA and SPI_PS_INPUT_ADDR as little-endian u32. Two pipelines with the same stages, root
     signature and input layout but different masks are then two requests with their own results. Without a
-    description the key is unchanged."""
+    description the key is unchanged.
+
+    A slot 57 pipeline whose request has a pixel entry record (req_<key>.ps57in, see read_slot57_entry) hashes
+    its 12 bytes as stored, last, as the runtime's cached_translation and shader_compute_request.cpp's
+    graphics_request_key do. This translator does not read the record's values."""
     key = fnv(root_blob, fnv(ps_code, fnv(vs_code, fnv(b'x2w-startup-shader-29'))))
     key = fnv(layout, key) if layout else key
-    return key if ps_inputs is None else fnv(b'psin1' + struct.pack('<II', *ps_inputs), key)
+    key = key if ps_inputs is None else fnv(b'psin1' + struct.pack('<II', *ps_inputs), key)
+    return fnv(slot57_entry, key) if slot57_entry else key
 
 
 def compute_key(cs_code, data, root_blob, desc, state_a=b'', state_b=b''):
@@ -13261,9 +13266,12 @@ def load_request(out_dir, key, refusals=None, pair_info=None, *, validate_base_k
     # A stream with an input layout publishes it as .ia (before .a) and hashes it into the key.
     layout = open(name + '.ia', 'rb').read() if os.path.isfile(name + '.ia') else b''
     if request or validate_base_key:
-        # The masks of a stream description are part of the key (pipeline_key).
+        # The masks of a stream description and a slot 57 pixel entry record are part of the key (pipeline_key).
         masks = read_ps_inputs(description, base)
-        if pipeline_key(a, b, root, layout, masks) != base:
+        entry = read_slot57_entry(name + '.ps57in')
+        if masks is not None and entry:
+            raise Unsupported('conflicting stream and slot-57 pixel entry records')
+        if pipeline_key(a, b, root, layout, masks, entry) != base:
             raise Unsupported('RTV variant source key mismatch' if request else
                               'pixel input description names another pipeline' if masks is not None else
                               'shader request source key mismatch')
@@ -13381,6 +13389,23 @@ def read_ps_inputs(path, key):
         if field not in masks:
             raise Unsupported('pixel input %s mask missing from the stream description' % label)
     return int(masks['ena'], 16), int(masks['addr'], 16)
+
+
+def read_slot57_entry(path):
+    """The pixel entry record at `path` (req_<key>.ps57in) as stored, or b'' without the file.
+
+    A native-shader runtime build with X2W_NATIVE_SHADERS set publishes it before .a for a slot 57 pipeline whose
+    stages are not DXBC containers: b'PSI1' and the
+    8 bytes at offset 0x58 of the fixed graphics state, which d3d12_draw.inl reads as SPI_PS_INPUT_ADDR and
+    SPI_PS_IN_CONTROL. Any other size or tag is refused by name; shader_compute_request.cpp's reader refuses
+    the same records."""
+    if not os.path.isfile(path):
+        return b''
+    with open(path, 'rb') as file:
+        entry = file.read(13)
+    if len(entry) != 12 or not entry.startswith(b'PSI1'):
+        raise Unsupported('invalid slot-57 pixel entry record')
+    return entry
 
 
 def mesh57_key(ms, ps, root):
