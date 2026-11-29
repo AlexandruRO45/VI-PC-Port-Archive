@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T02:10:03Z",
+  "generated_at": "2026-11-29T02:16:39Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 390,
-    "needing_tests": 137,
+    "gate_passing_candidates": 391,
+    "needing_tests": 138,
     "ready_to_merge": 41,
-    "llm_cached": 137,
-    "llm_calls_this_run": 0
+    "llm_cached": 138,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1835,6 +1835,38 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3259,
+      "title": "Recompiler: initialize PS ancillary SV_SampleIndex and POS_FIXED_PT VGPRs in direct DXIL",
+      "url": "https://github.com/xcl-dev/xcl/pull/3259",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "fd1312cc21b294b5f9b2b23892d342f0050f47d2",
+      "updated_at": "2026-11-29T02:05:57Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify 4x MSAA pixel shaders receive the correct SV_SampleIndex in v0[11:8] and POS_FIXED_PT yields integer (x,y) packed in v0, and that no sampleIndex is emitted unless SV_SampleIndex (sv=10) is in the input signature.",
+      "red_flags": [
+        "GPU test returns early (skip) when draw is not ready, no DXC, or no adapter, so runtime coverage may silently not run",
+        "Diff is truncated, so the full GPU test and its assertions could not be reviewed",
+        "Disassembly checks rely on substring matches (e.g. 'fptoui float', 'sampleIndex') that may be brittle across DXC versions"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
