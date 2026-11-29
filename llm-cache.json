@@ -1256,6 +1256,20 @@
       "test_tier": 3,
       "testing_hint": "Confirm that the new abbreviated DXIL encoding still validates and compiles on both drivers, and that programs over 2000 blocks take the compact form while smaller shaders stay plain. Check the abbreviation round-trip te"
     },
+    "3264:f8c01769a40b88f2ea2b7e1288ff91f39659a90b": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Overlaps duplicate PR #1793; maintainers must choose one before merge",
+        "Diff ends mid-expression in safe_barrier_sync, so the change is incomplete as shown; the rest of the barrier logic is unreviewed",
+        "Plain bar.sync with a missing wave can hang NVIDIA GPUs; the safe barrier path needs a hang-free NVIDIA run"
+      ],
+      "test_tier": 3,
+      "testing_hint": "On NVIDIA and AMD, run multi-wave compute and mesh programs with s_barrier, including waves that exit early via s_endpgm or loop budget, and confirm no hang. Check that the LDS exchange test after s_denorm_mode 0 / s_rou"
+    },
     "3276:b161ba8b1968519a0a218d977397cbe61cc599d4": {
       "gpu_targets": [
         "nvidia",
@@ -1421,6 +1435,19 @@
       ],
       "test_tier": 2,
       "testing_hint": "On an AMD adapter with XCL_GPU_AWAKE unset, confirm the xcl-gpu-awake thread starts and dispatches only while submits occur, sleeps after about 250 ms idle, and shuts down cleanly. Confirm XCL_GPU_AWAKE=0 disables it and"
+    },
+    "3304:db9a8f091b7f6560327783f3f5c3316058fd07e3": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The auto budget thread loops forever with no shutdown path and returns permanently if SetProcessWorkingSetSizeEx is refused",
+        "The diff and description are truncated mid-sentence, so the full test set and the 'commit is unchanged' claim cannot be verified from the PR"
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_RAM_MB unset, behaviour should match the previous build. With a fixed value or auto, check the working-set maximum in the log, that invalid or oversized values are ignored without panic, and that a smoke run com"
     },
     "3305:a0519dfdc862c79d6921cb71dffa76a81c72f9b7": {
       "gpu_targets": [

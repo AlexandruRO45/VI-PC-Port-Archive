@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T17:25:48Z",
+  "generated_at": "2026-11-29T17:27:04Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 371,
-    "needing_tests": 163,
+    "gate_passing_candidates": 373,
+    "needing_tests": 165,
     "ready_to_merge": 10,
-    "llm_cached": 163,
-    "llm_calls_this_run": 1
+    "llm_cached": 165,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -2537,6 +2537,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3304,
+      "title": "xcl run: XCL_RAM_MB caps the RAM the process holds",
+      "url": "https://github.com/xcl-dev/xcl/pull/3304",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "db9a8f091b7f6560327783f3f5c3316058fd07e3",
+      "updated_at": "2026-11-29T17:19:00Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_RAM_MB unset, behaviour should match the previous build. With a fixed value or auto, check the working-set maximum in the log, that invalid or oversized values are ignored without panic, and that a smoke run com",
+      "red_flags": [
+        "The auto budget thread loops forever with no shutdown path and returns permanently if SetProcessWorkingSetSizeEx is refused",
+        "The diff and description are truncated mid-sentence, so the full test set and the 'commit is unchanged' claim cannot be verified from the PR"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3303,
       "title": "D3D12.X: keep AMD GPUs awake between a title's submits (XCL_GPU_AWAKE)",
       "url": "https://github.com/xcl-dev/xcl/pull/3303",
@@ -2905,6 +2935,38 @@
         "Relies on WARP placement reserving lazy levels; if placement falls back, the test asserts may pass or fail for the wrong reason.",
         "Test adopts a raw device into global real:: state and depends on process-global VRAM state, so isolation depends on the child-process spawn.",
         "map_levels(r, None) return value is ignored; a mapping failure would be silent beyond existing logs."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3264,
+      "title": "Recompiler: early-exit-safe multi-wave s_barrier in direct DXIL",
+      "url": "https://github.com/xcl-dev/xcl/pull/3264",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "f8c01769a40b88f2ea2b7e1288ff91f39659a90b",
+      "updated_at": "2026-11-29T17:18:49Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "On NVIDIA and AMD, run multi-wave compute and mesh programs with s_barrier, including waves that exit early via s_endpgm or loop budget, and confirm no hang. Check that the LDS exchange test after s_denorm_mode 0 / s_rou",
+      "red_flags": [
+        "Overlaps duplicate PR #1793; maintainers must choose one before merge",
+        "Diff ends mid-expression in safe_barrier_sync, so the change is incomplete as shown; the rest of the barrier logic is unreviewed",
+        "Plain bar.sync with a missing wave can hang NVIDIA GPUs; the safe barrier path needs a hang-free NVIDIA run"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
