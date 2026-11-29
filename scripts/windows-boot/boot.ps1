@@ -50,7 +50,8 @@
 
 .PARAMETER InputScript
     LEONIDA_INPUT_SCRIPT: timed pad presses, seconds since the pad's first poll (button@seconds, comma-separated;
-    buttons a b x y start back lb rb up down left right). Sets LEONIDA_KEYBOARD_PAD=always. Builds older than
+    buttons a b x y start back lb rb up down left right). Each press is held 300 ms; button@seconds:hold holds it
+    longer, e.g. b@1100:3 for a title that reads its pad only every few seconds. Sets LEONIDA_KEYBOARD_PAD=always. Builds older than
     main @ 8146ef690 ignore a script longer than 63 characters. Default 'a@45,a@60,a@75,a@90'.
 
 .PARAMETER NoInput
@@ -66,7 +67,7 @@
 
 .PARAMETER EnvPairs
     Any further arguments, each KEY=VALUE, as scripts/linux-boot/run-boot.sh takes them. These work with
-    powershell -File too:  ... -Name x LEONIDA_PRESENT_PLANE1=0 "LEONIDA_PEEK=0x7446510,0x75e8eb0".
+    powershell -File too:  ... -Name x LEONIDA_PRESENT_PLANE1=0 "LEONIDA_PEEK=<rva>,<rva>".
     Applied after -SetEnv. KEY= removes the variable for this boot.
 
 .PARAMETER NoCapture
@@ -74,6 +75,9 @@
 
 .PARAMETER ExtraArgs
     More gta6rt arguments, appended after the standard ones.
+
+.PARAMETER FirstRunUi
+    Launch with the offline first-run UI profile instead of the generic runtime profile.
 
 .PARAMETER Python
     Python 3.12+ used for tools/boot_trace.py. Default: python, else py -3.
@@ -87,6 +91,9 @@
 .PARAMETER DryRun
     Print the environment and the command line, check the paths, launch nothing.
 
+.PARAMETER CrashDump
+    Run under the native Windows crash monitor. A crash dump and stack go into a fresh private folder under -OutDir.
+
 .PARAMETER DigestOnly
     Launch nothing; write the summary and digest again from an earlier run's files (-Name, -OutDir).
 
@@ -97,7 +104,7 @@
     powershell -NoProfile -File scripts\windows-boot\boot.ps1 -Name first -Seconds 200 -GameDir D:\GTA6pkg -Shaders E:\leonida-work\shaders\spirv
 
 .EXAMPLE
-    powershell -NoProfile -File scripts\windows-boot\boot.ps1 -Name stall -Seconds 90 -Stacks 40,80 "LEONIDA_PEEK=0x7446510,0x75e8eb0,0x75e8ea0,0x9844898"
+    powershell -NoProfile -File scripts\windows-boot\boot.ps1 -Name stall -Seconds 90 -Stacks 40,80 "LEONIDA_PEEK=<rva>,<rva>"
 
 .EXAMPLE
     powershell -NoProfile -File scripts\windows-boot\boot.ps1 -DigestOnly -Name first
@@ -116,8 +123,10 @@ param(
     [string]$Stacks = "",
     [hashtable]$SetEnv = @{},
     [switch]$NoCapture,
+    [switch]$CrashDump,
     [switch]$NoInput,
     [string[]]$ExtraArgs = @(),
+    [switch]$FirstRunUi,
     [string]$Python = "",
     [int]$SummaryLines = 40,
     [int]$LockWaitSeconds = 3600,
@@ -215,6 +224,12 @@ if (-not (Test-Path -LiteralPath $Runtime -PathType Leaf)) { $problems.Add("no g
 elseif (-not (Test-Path -LiteralPath (Join-Path $RuntimeDir "gta6rt_tls_host.dll") -PathType Leaf)) {
     $problems.Add("gta6rt_tls_host.dll is missing beside $Runtime (build the gta6rt target; without it the title exits at once)")
 }
+if ($CrashDump) {
+    $monitor = Join-Path $RuntimeDir "gta6rt_crash_monitor.exe"
+    if (-not (Test-Path -LiteralPath $monitor -PathType Leaf)) {
+        $problems.Add("-CrashDump needs the gta6rt_crash_monitor build target beside the runtime")
+    }
+}
 if (-not $GameDir) { $problems.Add("no game folder: pass -GameDir or set LEONIDA_GAME_DIR") }
 elseif (-not (Test-Path -LiteralPath (Join-Path $GameDir "MicrosoftGame.Config") -PathType Leaf)) {
     $problems.Add("$GameDir has no MicrosoftGame.Config: -GameDir is the folder with it and the .rpf archives")
@@ -240,7 +255,8 @@ $defaults = [ordered]@{
     LEONIDA_PIPELINE_CACHE_BYTES      = "4294967296"
     LEONIDA_STARTUP_CACHE_CHECKPOINTS = "1"
     LEONIDA_PIPELINE_CACHE_DIR        = (Join-Path $OutDir "pipeline-cache")
-    LEONIDA_PEEK                      = "0x7446510,0x98f828c"   # game state, session state (low dword)
+    # LEONIDA_PEEK: the game-state and session-state RVAs (measured locally, not kept in the repository) when
+    # LEONIDA_GAME_STATE_RVA and LEONIDA_SESSION_STATE_RVA name them; see below.
     LEONIDA_PEEK_SECONDS              = "5"
     LEONIDA_DEVICE_FAULT              = "1"            # device-loss report (VK_EXT_device_fault, checkpoints)
     LEONIDA_CAPTURE_EVERY             = "60"
@@ -249,6 +265,14 @@ $defaults = [ordered]@{
     DISABLE_VULKAN_OBS_CAPTURE        = "1"
 }
 if ($InputScript) { $defaults["LEONIDA_KEYBOARD_PAD"] = "always" }
+$gameStateRva = "$env:LEONIDA_GAME_STATE_RVA".ToLowerInvariant() -replace '^0x', ''
+$sessionStateRva = "$env:LEONIDA_SESSION_STATE_RVA".ToLowerInvariant() -replace '^0x', ''
+if ($gameStateRva -and $sessionStateRva) { $defaults["LEONIDA_PEEK"] = "0x$gameStateRva,0x$sessionStateRva" }
+else {
+    # The two RVAs were built in until they were taken out of the repository; say so rather than report "?" silently.
+    Write-Warning ("LEONIDA_GAME_STATE_RVA and LEONIDA_SESSION_STATE_RVA are not both set: no LEONIDA_PEEK by default, " +
+                   "so the RESULT game and session states read '?' (scripts/windows-boot/README.md)")
+}
 # Per-run values: always this script's (from its parameters), whatever the shell has.
 $perRun = [ordered]@{
     LEONIDA_CAPTURE      = $(if ($NoCapture) { "" } else { $Capture })
@@ -272,7 +296,77 @@ foreach ($pair in $EnvPairs) {
     if ($pair -notmatch '^([A-Za-z_][A-Za-z0-9_]*)=(.*)$') { throw "not a parameter and not KEY=VALUE: '$pair' (Get-Help $PSCommandPath -Full)" }
     $bootEnv[$Matches[1]] = $Matches[2]
 }
-foreach ($key in @("LEONIDA_SHADERS", "LEONIDA_CAPTURE", "LEONIDA_PIPELINE_CACHE_DIR")) {
+if ($bootEnv["LEONIDA_CAPTURE"]) { $Capture = $bootEnv["LEONIDA_CAPTURE"] }
+# The journal `gta6rt --precompile-pipelines` fills beside gta6rt.exe (when it runs without LEONIDA_PIPELINE_CACHE_DIR)
+# is read here as the runtime's read-only seed (LEONIDA_PIPELINE_JOURNAL_SEED_DIR, docs/d3d12_vulkan.md), so the pipelines
+# it holds are not compiled again in the boot's own cache folder. Only when this shell or -SetEnv/KEY= did not decide, and
+# when the two journals are distinct: the runtime turns its journal off for a seed that is, holds or sits in its writable
+# journal (pipeline_cache_journal.h, resolve_roots). A relative or unresolvable cache folder gets no automatic seed.
+if (-not $bootEnv.Contains("LEONIDA_PIPELINE_JOURNAL_SEED_DIR")) {
+    # Windows' final path of a folder (GetFinalPathNameByHandle) sees through junctions, symbolic links, substituted
+    # and mapped drives, short 8.3 names and the \\?\ and \\.\ prefixes, as the runtime's std::filesystem checks do.
+    # A folder that does not exist yet is named from its deepest existing parent. Without the helper (a compile error,
+    # a restricted session), the comparison falls back to the spelled paths.
+    function Get-FinalFolderPath([string]$path) {
+        $plain = ($path -replace '^\\\\[?.]\\UNC\\', '\\' -replace '^\\\\[?.]\\', '').TrimEnd('\', '/')
+        try {
+            if (-not ('LeonidaFinalPath' -as [type])) {
+                Add-Type -ErrorAction Stop -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Text; using Microsoft.Win32.SafeHandles;
+public static class LeonidaFinalPath {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sa, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder buffer, uint length, uint flags);
+    public static string Of(string path) {
+        // No access asked, all sharing, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS (needed to open a folder).
+        using (SafeFileHandle h = CreateFileW(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
+            if (h.IsInvalid) return null;
+            StringBuilder b = new StringBuilder(32768);
+            uint n = GetFinalPathNameByHandleW(h, b, (uint)b.Capacity, 0);
+            return (n == 0 || n >= b.Capacity) ? null : b.ToString();
+        }
+    }
+}
+'@
+            }
+            $existing = $path.TrimEnd('\', '/'); $tail = @()
+            while ($existing -and -not [System.IO.Directory]::Exists($existing)) {
+                $tail = @([System.IO.Path]::GetFileName($existing)) + $tail
+                $existing = [System.IO.Path]::GetDirectoryName($existing)
+            }
+            if (-not $existing) { return $plain }
+            $final = [LeonidaFinalPath]::Of($existing)
+            if (-not $final) { return $plain }
+            $final = $final -replace '^\\\\\?\\UNC\\', '\\' -replace '^\\\\\?\\', ''
+            foreach ($part in $tail) { $final = [System.IO.Path]::Combine($final, $part) }
+            return $final.TrimEnd('\', '/')
+        } catch { return $plain }
+    }
+    $seed = $null
+    try {
+        $runtimeFull = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($RuntimeDir)
+        $precompiled = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($runtimeFull, "pipeline_cache.d")).TrimEnd('\', '/')
+        if (Test-Path -LiteralPath $precompiled -PathType Container) {
+            $cacheDir = $bootEnv["LEONIDA_PIPELINE_CACHE_DIR"]
+            $ownJournal = $null
+            if (-not $cacheDir) { $ownJournal = $precompiled }   # the runtime then keeps its journal beside gta6rt.exe
+            elseif ($cacheDir -match '^([A-Za-z]:[\\/]|[\\/]{2})') {
+                $ownJournal = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($cacheDir, "pipeline_cache.d")).TrimEnd('\', '/')
+            }
+            if ($ownJournal) {
+                $a = Get-FinalFolderPath $ownJournal
+                $b = Get-FinalFolderPath $precompiled
+                $c = [System.StringComparison]::OrdinalIgnoreCase
+                $overlap = $a.Equals($b, $c) -or $a.StartsWith($b + '\', $c) -or $b.StartsWith($a + '\', $c)
+                if (-not $overlap) { $seed = $precompiled }
+            }
+        }
+    } catch { $seed = $null }
+    if ($seed) { $bootEnv["LEONIDA_PIPELINE_JOURNAL_SEED_DIR"] = $seed }
+}
+
+foreach ($key in @("LEONIDA_SHADERS", "LEONIDA_PIPELINE_CACHE_DIR")) {
     if ($bootEnv[$key]) { $bootEnv[$key] = Get-BootPath $bootEnv[$key] }
 }
 foreach ($key in @("LEONIDA_COMPAT_DIR", "LEONIDA_DSTORAGE_HISTORY", "LEONIDA_SAVE_DIR",
@@ -282,9 +376,11 @@ foreach ($key in @("LEONIDA_COMPAT_DIR", "LEONIDA_DSTORAGE_HISTORY", "LEONIDA_SA
         $bootEnv[$key] = Get-BootPath (Join-Path $RepoRoot $value)
     }
 }
-if ($bootEnv["LEONIDA_CAPTURE"]) { $Capture = $bootEnv["LEONIDA_CAPTURE"] }
+$Capture = Get-BootPath $Capture
+if ($bootEnv["LEONIDA_CAPTURE"]) { $bootEnv["LEONIDA_CAPTURE"] = $Capture }
 
-$gameArgs = @("--run", $Exe, "--game-dir", $GameDir, "--overlay", $Overlay, "--trace", $TraceFile, "--trace-d3d12") + $ExtraArgs
+$launchMode = if ($FirstRunUi) { "--first-run-ui" } else { "--run" }
+$gameArgs = @($launchMode, $Exe, "--game-dir", $GameDir, "--overlay", $Overlay, "--trace", $TraceFile, "--trace-d3d12") + $ExtraArgs
 $argLine = ($gameArgs | ForEach-Object { ConvertTo-ProcessArgument ([string]$_) }) -join " "
 
 if (-not $DigestOnly) {
@@ -353,11 +449,30 @@ if (-not $DigestOnly) {
 
         # ------------------------------------------------------------------------------------------- the boot
         $started = Get-Date
-        $proc = Start-Process -FilePath $Runtime -ArgumentList $argLine -WorkingDirectory $RunDirectory -NoNewWindow -PassThru `
+        $launchFile = $Runtime
+        $launchArgs = $argLine
+        if ($CrashDump) {
+            $crashDir = Join-Path $OutDir ("{0}-crash-{1}" -f $Name, [guid]::NewGuid().ToString("N"))
+            $runtimePath = (Get-Item -LiteralPath $Runtime).FullName
+            $childCommand = "$(ConvertTo-ProcessArgument $runtimePath) $argLine"
+            $launchFile = $monitor
+            $launchArgs = (@($RepoRoot, $crashDir, $Seconds, $runtimePath, $childCommand) |
+                ForEach-Object { ConvertTo-ProcessArgument ([string]$_) }) -join " "
+        }
+        $proc = Start-Process -FilePath $launchFile -ArgumentList $launchArgs -WorkingDirectory $RunDirectory -NoNewWindow -PassThru `
             -RedirectStandardError $LogFile -RedirectStandardOutput $StdoutFile
         $handle = $proc.Handle   # keeps the exit code readable after the process ends
         $stopped = $false
-        if (-not $proc.WaitForExit($Seconds * 1000)) {
+        if ($CrashDump) {
+            # The monitor owns the deadline so a dump already in progress can finish.
+            $proc.WaitForExit()
+            $stopped = Test-Path -LiteralPath (Join-Path $crashDir "timed-out")
+            if (Test-Path -LiteralPath (Join-Path $crashDir "crash.dmp")) {
+                Write-Output "[boot] private crash diagnostics: $crashDir"
+            } elseif ($proc.ExitCode -ne 0) {
+                Write-Warning "No crash dump was saved. See the monitor diagnostics in $LogFile"
+            }
+        } elseif (-not $proc.WaitForExit($Seconds * 1000)) {
             $stopped = $true
             try { Stop-Process -Id $proc.Id -Force -Confirm:$false } catch { }
             [void]$proc.WaitForExit(20000)
@@ -395,10 +510,31 @@ $valRx = [regex]'0x([0-9a-f]+)=([0-9a-f?]+)'
 $states = New-Object System.Collections.Generic.List[string]
 $lastPeek = ""; $prevPair = ""
 $presentOk = 0; $presentFailed = 0; $presses = 0
-$shaderLine = ""; $faults = New-Object System.Collections.Generic.List[string]
+$shaderLine = ""
+$deviceLost = $false
+# VkDeviceFaultAddressTypeEXT, in enum order. Keep only counters, including one bucket for newer types.
+$faultNames = @("NONE", "READ_INVALID", "WRITE_INVALID", "EXECUTE_INVALID", "INSTRUCTION_POINTER_UNKNOWN",
+                "INSTRUCTION_POINTER_INVALID", "INSTRUCTION_POINTER_FAULT", "OTHER")
+$faultCounts = New-Object 'long[]' $faultNames.Length
+$faultAddressRx = [regex]'^\s*\[rt\] device-fault: address\[\d+\] type=(-?\d+)\s+address='
 $wrapped = 0
 if (Test-Path -LiteralPath $LogFile) {
     foreach ($line in [System.IO.File]::ReadLines($LogFile)) {
+        if ($line.Contains("[rt] device-fault:")) {
+            if ($line.Contains("[rt] device-fault: VK_ERROR_DEVICE_LOST from ")) { $deviceLost = $true }
+            $m = $faultAddressRx.Match($line)
+            if ($m.Success) {
+                $type = 0
+                if (-not [int]::TryParse($m.Groups[1].Value, [ref]$type) -or $type -lt 0 -or $type -ge ($faultNames.Length - 1)) {
+                    $type = $faultNames.Length - 1
+                }
+                $faultCounts[$type]++
+            }
+            continue
+        }
+        if ($line.Contains("[rt] vulkan: the device was lost (") -or $line.Contains("VK_ERROR_DEVICE_LOST")) {
+            $deviceLost = $true
+        }
         if ($line.Contains("XboxPresentation::PresentX")) {
             if ($line.EndsWith(" ok")) { $presentOk++ } elseif ($line.EndsWith(" failed")) { $presentFailed++ }
             continue
@@ -410,8 +546,8 @@ if (Test-Path -LiteralPath $LogFile) {
                 $game = "?"; $session = "?"
                 foreach ($v in $valRx.Matches($m.Groups[2].Value)) {
                     $rva = $v.Groups[1].Value; $val = $v.Groups[2].Value
-                    if ($rva -eq "7446510") { $game = $val }
-                    elseif ($rva -eq "98f828c" -and $val -ne "?") {
+                    if ($gameStateRva -and $rva -eq $gameStateRva) { $game = $val }
+                    elseif ($sessionStateRva -and $rva -eq $sessionStateRva -and $val -ne "?") {
                         $low = $val.PadLeft(16, '0').Substring(8).TrimStart('0')   # the session state is the low dword
                         $session = $(if ($low) { $low } else { "0" })
                     }
@@ -426,8 +562,6 @@ if (Test-Path -LiteralPath $LogFile) {
             if ($line -notmatch 'gameinput: press [lr]s') { $presses++ }
             continue
         }
-        if ($line.Contains("[rt] device-fault:") -and -not $line.Contains("device-fault: enabled")) { if ($faults.Count -lt 8) { $faults.Add($line.Trim()) }; continue }
-        if ($line.Contains("VK_ERROR_DEVICE_LOST") -and $faults.Count -lt 8) { $faults.Add($line.Trim()); continue }
         if (-not $shaderLine -and $line.Contains(" translated shaders (")) { $shaderLine = $line.Substring([Math]::Max(0, $line.IndexOf("[rt]"))).Trim() }
         if ($line.Contains("wrapped V#")) { $wrapped++ }
     }
@@ -459,8 +593,16 @@ $digest.Add("shaders:  $(if ($shaderLine) { $shaderLine } else { 'no translated-
 $digest.Add("states:   $(if ($states.Count) { $states -join ' | ' } else { 'no peek lines' })")
 $digest.Add("presents: PresentX ok $presentOk, failed $presentFailed")
 $digest.Add("input:    $presses presses logged")
-$digest.Add("faults:   $(if ($faults.Count) { $faults.Count.ToString() + ' device-fault lines' } else { 'none' })")
-foreach ($f in $faults) { $digest.Add("          $f") }
+$faultClasses = @(for ($i = 0; $i -lt $faultNames.Length; $i++) {
+    if ($faultCounts[$i]) { "$($faultNames[$i])=$($faultCounts[$i])" }
+})
+$faultText = "none"
+if ($deviceLost -or $faultClasses.Count) {
+    $loss = if ($deviceLost) { "device loss reported" } else { "no device-loss marker" }
+    $records = if ($faultClasses.Count) { $faultClasses -join ", " } else { "none" }
+    $faultText = "$loss, address records: $records"
+}
+$digest.Add("faults:   $faultText")
 if ($wrapped) { $digest.Add("wrapped:  $wrapped lines mention wrapped V#s") }
 $digest.Add("frames:   $capText")
 $digest.Add("files:    $LogFile, $TraceFile, $SummaryFile")

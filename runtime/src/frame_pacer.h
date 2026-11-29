@@ -19,6 +19,10 @@
 //   * A frame is "in flight" from PresentX until the vblank that shows it. Frames show one per vblank, in order.
 //     WaitFrameEventX does not return while `latency` frames are in flight. A frame presented while the origin event
 //     is not armed is not paced (PresentX does not hold it for a vblank): it shows at once and is never in flight.
+//   * At most `latency` frames are in flight. A present into a full queue (several presents with no wait between
+//     them) replaces the newest queued frame and takes its vblank, like a mailbox: the replaced frame is never shown,
+//     and the older ones keep their vblanks. So the queue, and the next wait, never reach further than `latency`
+//     vblanks ahead, however many presents came in between.
 //   * A wait that comes late (after the next origin already passed) returns at once with the newest passed origin;
 //     the missed origins are skipped, not queued.
 //   * Tokens are 1, 2, 3, ... (0 is the null token), one per successful wait, never reused, across suspend/resume.
@@ -212,15 +216,25 @@ public:
     // SetFrameIntervalX(output, interval, latency, flags). `period_us` is the interval as a period; `latency` is
     // the number of frames allowed in flight (0 counts as 1). The vblank grid is re-based: its epoch is now. A
     // scheduled origin event stays armed (with its offset, kept below the new period) and its next origin is one
-    // new period from now; waiters blocked on the old grid pick the new one up.
+    // new period from now. When the period changes, pending frames receive consecutive vblanks on that grid in
+    // their original order. Reapplying the same period preserves their display deadlines.
     std::int32_t set_frame_interval(std::uint32_t period_us, std::uint32_t latency, std::uint32_t flags) {
         (void)flags;
         if (period_us == 0) return pacer_hr::invalid_arg;
         std::lock_guard guard(mutex_);
         if (suspended_) return pacer_hr::invalid_state;
+        const auto now = clock_.now_us();
+        if (period_us_ != period_us) {
+            retire_locked(now);
+            auto next_flip = now;
+            for (Pending& frame : pending_) {
+                next_flip += period_us;
+                frame.flip_us = next_flip;
+            }
+        }
         period_us_ = period_us;
         latency_ = std::max(latency, 1u);
-        epoch_us_ = clock_.now_us();
+        epoch_us_ = now;
         interval_set_ = true;
         for (std::uint32_t k = 0; k < frame_event_count; ++k) {
             event_offset_us_[k] = std::min(event_offset_us_[k], period_us - 1);
@@ -266,8 +280,9 @@ public:
 
     // GetFrameStatisticsX(token, type_mask, &count, array). `count` is the room in `out` on entry and the number of
     // entries written on return. S_OK when every producible requested type was written (event, present, display),
-    // S_FALSE with count 0 or fewer when they are not (there yet, or the token is unknown or has aged out of the
-    // last 64). With a null `out`, count only receives how many entries are available.
+    // S_FALSE with count 0 or fewer when they are not (there yet, the frame was replaced in a full queue and never
+    // shown, or the token is unknown or has aged out of the last 64). With a null `out`, count only receives how many
+    // entries are available.
     std::int32_t get_frame_statistics(std::uint64_t token, std::uint32_t type_mask, std::uint32_t* count,
                                       FrameStatistic* out) {
         if (!count) return pacer_hr::invalid_arg;
@@ -359,12 +374,10 @@ public:
                 if (r.token == token) { r.presented = r.displayed = true; r.present_us = r.display_us = now; }
             return;
         }
-        // The vblank after now, and not before the one after the previous queued frame.
-        const std::uint64_t since = now > epoch_us_ ? now - epoch_us_ : 0;
-        std::uint64_t flip = epoch_us_ + (since / period_us_ + 1) * period_us_;
-        if (!pending_.empty()) flip = std::max(flip, pending_.back().flip_us + period_us_);
+        const bool queued_before = !pending_.empty();
+        std::uint64_t flip = queue_flip_locked(now);
         float percent = 0.0f;
-        if (sync == PresentSync::immediate && pending_.empty()) {
+        if (sync == PresentSync::immediate && !queued_before) {
             flip = now;
             std::uint64_t late_us = 0;
             for (const Record& r : records_)
@@ -386,9 +399,7 @@ public:
         record_present_timing_locked(now, 0);
         if (!interval_set_ || !any_armed_locked() || uncapped_) return;
         retire_locked(now);
-        const std::uint64_t since = now > epoch_us_ ? now - epoch_us_ : 0;
-        std::uint64_t flip = epoch_us_ + (since / period_us_ + 1) * period_us_;
-        if (!pending_.empty()) flip = std::max(flip, pending_.back().flip_us + period_us_);
+        const std::uint64_t flip = queue_flip_locked(now);
         pending_.push_back(Pending{0, flip, 0.0f});
         cv_.notify_all();
     }
@@ -396,6 +407,7 @@ public:
     // SuspendX: presentation stops, the registration and the frames in flight are dropped, waiters fail.
     void suspend() {
         std::lock_guard guard(mutex_);
+        ++suspend_generation_;
         suspended_ = true;
         interval_set_ = false;
         has_last_present_ = false;  // do not count the suspended pause as a frame interval after resume
@@ -484,6 +496,25 @@ private:
         bool presented = false, displayed = false;
     };
 
+    // The vblank a frame presented now is queued for: the vblank after now, and not before the one after the previous
+    // queued frame. At most `latency_` frames are in flight, so with the queue full the newest queued frame is
+    // replaced (dropped: never shown) and the new one takes its vblank; the older ones keep theirs. A queue longer
+    // than the latency (after SetFrameIntervalX lowered it) is cut back the same way, from the newest end.
+    std::uint64_t queue_flip_locked(std::uint64_t now) {
+        if (pending_.size() >= latency_) {  // latency_ is at least 1, so the queue is not empty
+            std::uint64_t flip = 0;
+            while (pending_.size() >= latency_) {
+                flip = pending_.back().flip_us;
+                pending_.pop_back();
+            }
+            return flip;
+        }
+        const std::uint64_t since = now > epoch_us_ ? now - epoch_us_ : 0;
+        std::uint64_t flip = epoch_us_ + (since / period_us_ + 1) * period_us_;
+        if (!pending_.empty()) flip = std::max(flip, pending_.back().flip_us + period_us_);
+        return flip;
+    }
+
     void record_present_timing_locked(std::uint64_t now, std::uint64_t token) {
         ++presents_recorded_;
         if (has_last_present_ && now >= last_present_us_) {
@@ -534,7 +565,8 @@ private:
         auto& tick = last_event_tick_[frame_event_origin];
         tick = std::max(tick, newest);
         const auto origin = first + static_cast<std::uint64_t>(tick) * period_us_;
-        *token = issue_token_locked(origin, origin - offset + period_us_);
+        // The current token can be polled before the first configured origin.
+        *token = issue_token_locked(std::min(origin, now), origin - offset + period_us_);
         return pacer_hr::ok;
     }
 
@@ -555,13 +587,15 @@ private:
 
     std::int32_t wait_locked(std::unique_lock<std::mutex>& lock, std::uint32_t event, std::uint32_t timeout_ms,
                              std::uint32_t flags, std::uint64_t* token) {
+        const auto generation = suspend_generation_;  // resume may re-arm the event before this wait reacquires the lock
         const bool is_origin = (event == frame_event_origin);
         const bool token_on_timeout = (flags & frame_wait_flag_token_on_timeout) != 0;
         const std::uint64_t start = clock_.now_us();
         const std::uint64_t give_up = timeout_ms == infinite_timeout_ms ? no_deadline
                                                                          : start + std::uint64_t(timeout_ms) * 1000;
         for (;;) {
-            if (shutdown_ || suspended_ || !interval_set_) return pacer_hr::invalid_state;
+            if (shutdown_ || suspended_ || !interval_set_ || generation != suspend_generation_)
+                return pacer_hr::invalid_state;
             if (is_origin ? !event_armed_[frame_event_origin]
                           : (!event_armed_[event] && !event_armed_[frame_event_origin])) {
                 return pacer_hr::invalid_state;
@@ -610,6 +644,7 @@ private:
     std::uint32_t waiters_ = 0;
 
     bool suspended_ = false;
+    std::uint64_t suspend_generation_ = 0;
     bool interval_set_ = false;
     bool event_armed_[frame_event_count] = {false, false, false};
     bool uncapped_ = false;

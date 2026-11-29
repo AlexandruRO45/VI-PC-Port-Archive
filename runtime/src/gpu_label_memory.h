@@ -28,14 +28,21 @@ class Memory {
 
   public:
     void track(std::uintptr_t base, std::uintptr_t bytes, std::uintptr_t allocation_base, bool heap) {
-        if (!base || !bytes || !allocation_base || bytes > std::numeric_limits<std::uintptr_t>::max() - base) return;
+        // A base of 0 is the GPU address arena: its address space starts at 0 (runtime/shims/d3d12_vulkan_device.cpp).
+        if (!bytes || !allocation_base || bytes > std::numeric_limits<std::uintptr_t>::max() - base) return;
         const auto end = base + bytes;
         std::lock_guard lock(mutex_);
         auto previous = regions_.upper_bound(base);
         if (!heap && previous != regions_.begin()) {
             --previous;
-            const auto &r = *previous->second;
-            if (!r.heap && r.allocation_base == allocation_base && base >= r.begin && end <= r.end) return;
+            auto &r = *previous->second;
+            if (!r.heap && r.allocation_base == allocation_base && base >= r.begin) {
+                if (end <= r.end) return;
+                if (base == r.begin) {
+                    r.end = end;
+                    return;
+                }
+            }
         }
         regions_[base] = std::make_shared<Region>(Region{base, end, allocation_base, heap});
     }
