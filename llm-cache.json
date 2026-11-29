@@ -159,6 +159,16 @@
       "test_tier": 1,
       "testing_hint": "Confirm mount_with_ui_async returns E_INVALIDARG for a null block and E_ABORT for a terminated queue without changing LIVE_MOUNTS, and that a normal mount still returns a usable handle that closes cleanly."
     },
+    "1264:3755c18e492f3f1e4bf473a6e1cfcddf3480d46d": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Non-ASCII ANSI paths rely on from_ansi_ptr code-page conversion, which the test does not exercise.",
+        "Merged listing ignores the search filter and flags arguments; this mirrors the W hook but is not verified by the test."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the new vfs_find_ansi integration test and confirm FindFirstFileExA on G:\\data\\* at levels 0 and 1 lists added.txt and original.txt but not deleted.txt. Also check that paths outside the VFS mounts still pass through"
+    },
     "1287:fe5b1f3b81b1ef64242c7ad1a8ef5f075b68d74a": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -1434,6 +1444,20 @@
       ],
       "test_tier": 2,
       "testing_hint": "Run the new unit tests and a 60s smoke on a lazy-level texture stream. Confirm the same levels get pages as before and that texture upload time drops."
+    },
+    "3258:987c02536fb9e70d2229ede7d9f5eeb6244a73e7": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated, so the full test coverage for the new T# and UAV paths cannot be verified from the excerpt",
+        "3D UAV depth semantics changed from shifted resource depth to resolved WSize, which may alter existing content that relied on the old behavi",
+        "CreateUnorderedAccessViewAt now routes through the checked path, changing sRGB and capability fallback behavior for existing callers"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify SRV T# MIN_LOD (t[1][19:8]) encoding for all seven SRV dimensions, wildcard ArraySize/NumCubes resolution, and that 3D UAV depth now follows resolved WSize. Check sampling with ResourceMinLODClamp in a rendering s"
     },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [

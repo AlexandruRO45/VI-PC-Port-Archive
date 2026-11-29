@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T01:44:29Z",
+  "generated_at": "2026-11-29T01:48:09Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 387,
-    "needing_tests": 134,
+    "gate_passing_candidates": 388,
+    "needing_tests": 136,
     "ready_to_merge": 40,
-    "llm_cached": 134,
-    "llm_calls_this_run": 0
+    "llm_cached": 136,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -1377,6 +1377,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1264,
+      "title": "VFS: hook FindFirstFileExA, which Windows does not send to the W hooks",
+      "url": "https://github.com/xcl-dev/xcl/pull/1264",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "3755c18e492f3f1e4bf473a6e1cfcddf3480d46d",
+      "updated_at": "2026-11-28T15:16:47Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the new vfs_find_ansi integration test and confirm FindFirstFileExA on G:\\data\\* at levels 0 and 1 lists added.txt and original.txt but not deleted.txt. Also check that paths outside the VFS mounts still pass through",
+      "red_flags": [
+        "Non-ASCII ANSI paths rely on from_ansi_ptr code-page conversion, which the test does not exercise.",
+        "Merged listing ignores the search filter and flags arguments; this mirrors the W hook but is not verified by the test."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1192,
       "title": "XGameSave: GetContainerInfo of a container with no saved data succeeds",
       "url": "https://github.com/xcl-dev/xcl/pull/1192",
@@ -1803,6 +1833,37 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3258,
+      "title": "D3D12.X: encode T# MIN_LOD, resolve wildcard SRV/3D-UAV counts, and validate CreateUnorderedAccessViewAt",
+      "url": "https://github.com/xcl-dev/xcl/pull/3258",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "987c02536fb9e70d2229ede7d9f5eeb6244a73e7",
+      "updated_at": "2026-11-29T01:37:58Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify SRV T# MIN_LOD (t[1][19:8]) encoding for all seven SRV dimensions, wildcard ArraySize/NumCubes resolution, and that 3D UAV depth now follows resolved WSize. Check sampling with ResourceMinLODClamp in a rendering s",
+      "red_flags": [
+        "Diff is truncated, so the full test coverage for the new T# and UAV paths cannot be verified from the excerpt",
+        "3D UAV depth semantics changed from shifted resource depth to resolved WSize, which may alter existing content that relied on the old behavi",
+        "CreateUnorderedAccessViewAt now routes through the checked path, changing sRGB and capability fallback behavior for existing callers"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
