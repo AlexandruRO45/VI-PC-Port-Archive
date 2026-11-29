@@ -119,6 +119,12 @@ fn capped_heap_slots(count: u32, dynamic_budget: u32) -> (u32, u32) {
     (kept, dynamic)
 }
 
+/// Reserve the final raw UAV, raw SRV and generic null slot on a portable heap.
+fn portable_heap_slots(count: u32, dynamic_budget: u32) -> (u32, u32) {
+    let (_, dynamic) = capped_heap_slots(count, dynamic_budget);
+    (count.min(PORTABLE_VIEWS - dynamic - 3), dynamic)
+}
+
 impl HostHeap {
     pub(crate) fn new(sampler: bool, count: u32) -> Option<Self> {
         let host = host()?;
@@ -167,6 +173,20 @@ impl HostHeap {
                 Ok(heap) => (heap, count, 0),
                 Err(e) => {
                     tracing::warn!(error = %e, count, sampler, "no host descriptor heap");
+                    return None;
+                }
+            }
+        } else if views == PORTABLE_VIEWS {
+            // Opt-in portable shader layout: the heap must cover every index
+            // the translator can emit, including its three reserved null slots.
+            let (kept, extra) = portable_heap_slots(count, dynamic_capped_slots());
+            match make(views) {
+                Ok(heap) => {
+                    tracing::info!(count, kept, extra, total = views, "portable view heap layout");
+                    (heap, kept, extra)
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, count, "no portable host descriptor heap");
                     return None;
                 }
             }
@@ -2262,10 +2282,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn portable_heap_reserves_null_descriptors() {
+        let (kept, dynamic) = super::portable_heap_slots(1_310_720, super::MIN_DYNAMIC);
+        assert_eq!(kept, 934_461);
+        assert_eq!(dynamic, 65_536);
+        assert_eq!(kept + dynamic, super::PORTABLE_VIEWS - 3);
+        assert_eq!(super::portable_heap_slots(4, super::MIN_DYNAMIC), (4, 65_536));
+        let (kept, dynamic) = super::portable_heap_slots(u32::MAX, u32::MAX);
+        assert_eq!(kept + dynamic, super::PORTABLE_VIEWS - 3);
+    }
+
     /// Dynamic slots stay taken until given back, and runs do not wrap.
     #[test]
     fn dynamic_slots_are_held_until_released() {
         let Some(heap) = HostHeap::new(false, 4) else {
+            assert_ne!(
+                victory_shader::emit::HEAP_VIEWS, super::PORTABLE_VIEWS,
+                "portable heap test requires a working D3D12 view heap"
+            );
             return; // no host GPU
         };
         // Every index a translated shader can reach exists (clamped below
@@ -2273,6 +2308,11 @@ mod tests {
         // SAFETY: plain queries of live heaps.
         unsafe {
             assert!(heap.heap.GetDesc().NumDescriptors >= victory_shader::emit::HEAP_VIEWS);
+            if victory_shader::emit::HEAP_VIEWS == super::PORTABLE_VIEWS {
+                assert_eq!(heap.heap.GetDesc().NumDescriptors, super::PORTABLE_VIEWS);
+                assert!(heap.count + heap.dynamic < victory_shader::emit::NULL_BUFFER_VIEW);
+                assert_eq!(heap.pairs_end, victory_shader::emit::NULL_BUFFER_VIEW - 1);
+            }
             let samplers = HostHeap::new(true, 128).unwrap();
             assert!(samplers.heap.GetDesc().NumDescriptors >= victory_shader::emit::HEAP_SAMPLERS);
         }

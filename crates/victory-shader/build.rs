@@ -18,6 +18,10 @@ fn main() {
     // SipHash with fixed keys: stable for one compiler, whose version is
     // hashed too.
     let mut h = DefaultHasher::new();
+    // The portable layout changes the emitted shader's descriptor indices.
+    if std::env::var_os("CARGO_FEATURE_PORTABLE_HEAP").is_some() {
+        h.write(b"portable-heap");
+    }
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let version = std::process::Command::new(rustc).arg("-vV").output();
     h.write(&version.map(|o| o.stdout).unwrap_or_default());
