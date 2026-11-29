@@ -25,7 +25,7 @@ PTR = 0x50000000
 
 
 def pool(block, offset=0):
-    """A pool reference: 1-based block number in bits 0..11, byte offset from bit 20."""
+    """A pool reference: 1-based block number in bits 0..19, byte offset from bit 20."""
     return block | (offset << 20)
 
 
@@ -261,6 +261,15 @@ class MetaTest(unittest.TestCase):
         self.assertEqual(v, 0x5000001E)
         self.assertEqual(meta.ref(v), (T.LIGHT, meta.blocks[29][2] + 0x500))
         self.assertEqual(meta.system_shaped, 1)
+
+    def test_pool_block_number_is_20_bits(self):
+        # Block 4097 sets bit 12. A 12-bit block field would refuse it as a pool reference (or read block 1).
+        r = Resource()
+        r.struct(T.LIGHT, 1, [])
+        for _ in range(4097):
+            r.block(T.LIGHT, bytes(0x10))
+        meta = T.Meta(r.build())
+        self.assertEqual(meta.ref(pool(4097, 8)), (T.LIGHT, meta.blocks[4096][2] + 8))
 
     def test_not_a_resource(self):
         with self.assertRaises(ValueError):
@@ -589,6 +598,28 @@ class ScanTest(unittest.TestCase):
         self.assertFalse(os.path.exists(lights + ".partial"), "a failed replace left its staged report behind")
         self.assertEqual(len(err.getvalue().strip().splitlines()), 1, err.getvalue())
         self.assertNotIn("Traceback", err.getvalue())
+
+    def test_stage_cleanup_restores_write_mode_on_replace_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lights = os.path.join(tmp, "lights.jsonl")
+            with open(lights, "w", encoding="utf-8") as f:
+                f.write('{"old": true}\n')
+            os.chmod(lights, 0o444)
+
+            chmod_calls = []
+            real_chmod = os.chmod
+
+            def track_chmod(p, mode, **kwargs):
+                chmod_calls.append((p, mode))
+                return real_chmod(p, mode, **kwargs)
+
+            with mock.patch("world_lights_paths.os.replace", side_effect=OSError("replace failed")), \
+                 mock.patch("world_lights_paths.os.chmod", side_effect=track_chmod):
+                with self.assertRaises(OSError):
+                    T.summarize({"lights": {}, "archetype_lights": {}, "resources": 0, "incomplete": 0,
+                                 "light_resources": 0, "ranges": {}, "world_lights": []},
+                                lights_out=lights)
+            self.assertTrue(any(mode == 0o600 for p, mode in chmod_calls))
 
     def test_bad_input_is_one_line(self):
         err = io.StringIO()
