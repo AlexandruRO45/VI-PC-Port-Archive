@@ -910,6 +910,15 @@ the card's own 55 ms.
   (two console waves) that shares LDS between them through atomics (`ds_add_rtn_u32`, `ds_cmpst_rtn_b32`), lane counts
   (`v_mbcnt`) and lane reads (`v_readlane`) inside lane branches; the others are one console wave with LDS read and
   written in one lane branch region (`LEONIDA_WAVE_WHY=1`). Neither the paired nor the wave-wide form takes them.
+  Since 2026-11-29 the paired form does take the first, after voidopcode/vilocity add4873: a group of several
+  console waves pairs where every `s_barrier` is one each wave passes once whichever way it goes (the block
+  dominates every end and is in no loop: `emit::barriers_on_every_way`), its LDS accesses then fenced instead of
+  waiting for the group; and the paired form lowers `ds_read2st64`/`ds_write2st64`, the atomics with the old value
+  back and `ds_cmpst_rtn_b32`. A program named in `LEONIDA_PAIRED_FOR` now takes the paired form before its own
+  translation, which is how the five programs that move the heap's blocks get it (`CS_RelocateVfxStartIndexLocation`
+  and its Alt, `CS_DefragHeap_Defrag`, `_RelocateAllocations`, `_PostDefrag`): they copy overlapping blocks of 1 KB a
+  pass, and in 32-lane halves one half stores over what the other has not read yet (white blotches there from about
+  130 s into a night walk; none with all six paired, through 174 s, RTX 5080).
 
 - **The decoration bake's uploads were the one submission waited for in play.** Lists run synchronously, counted by
   where they were run (diagnostics, `sync_callers`): on a tour only `draw.rs`'s bake pass, 0.17 to 0.22 a frame,
@@ -1012,6 +1021,15 @@ the card's own 55 ms.
   frame -0.73 +-0.56 and -0.27 +-0.30, so 8 MiB stays. The copies put back into title memory (`LEONIDA_COPY_BACK`,
   9,216 copies and 52 MB in a run of 8 minutes) cost the frame's median -0.33 +-0.50 and +0.34 +-0.25 ms, the
   submitting thread +0.06 +-0.33 and +0.28 +-0.17: on.
+- **What a frame waits for, from a timeline of three frames standing (run d46, 50 ms a frame; the first start of a
+  new translation, so the driver's background thread was still compiling, 39 ms a frame):** the card ran 27.5 ms a
+  frame and stood 22.4 ms between submissions, behind a DirectStorage thread (7.6 ms of that idle chain), textures'
+  refreshes (2.9) and the submitting thread's steps. The processor is full: the eight threads that translate lists
+  ran 20 to 31 ms a frame each, the submitting thread 51, and the title's own threads spent 42 ms a frame in 278
+  write faults of the guards (`a fault looked at`, the longest 9 ms). The runtime's own count agrees: 337 waits a
+  frame for the guards' lock, 76 ms of all threads' time (run d43), the faults' waits ended by the submitting thread
+  and the heap sync holding that lock. Renderer port #6 (`LEONIDA_PORT_GUARD`, the lock shared by faults, claims by
+  block) was measured only in 22 phases in an older state (no gain then): measured again by turns (runs d50).
 - **Open: a sunlit floor the camera turns onto is black for one frame.** In the standard tour (run d38, frames
   4030 and 4062, the turn back past the house's corner) the deck as it comes out from behind the wall is drawn
   black in the first frame it shows and lit in the next; framescan finds 9 such dips in that tour's 636 frames
