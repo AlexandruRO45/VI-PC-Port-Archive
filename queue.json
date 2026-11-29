@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T17:46:17Z",
+  "generated_at": "2026-11-29T17:49:54Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 371,
@@ -3347,7 +3347,7 @@
       "author": "andrewDoing",
       "base": "main",
       "head_sha": "00ea0086f53fdb125aace750f5758d5335a20768",
-      "updated_at": "2026-11-29T16:25:18Z",
+      "updated_at": "2026-11-29T17:48:19Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
