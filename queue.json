@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T17:54:02Z",
+  "generated_at": "2026-11-29T17:55:31Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 372,
-    "needing_tests": 168,
+    "gate_passing_candidates": 373,
+    "needing_tests": 169,
     "ready_to_merge": 10,
-    "llm_cached": 168,
+    "llm_cached": 169,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -109,6 +109,39 @@
         "Test file diff is truncated, so the full batching assertions could not be reviewed",
         "may_use_lds pre-scan heuristic (DS op classification, GDS check) gates batching; a miss could expand XCL_X_SLOT into LDS",
         "Single first_lane(exec) call is shared across the batch; correctness depends on no batched instruction writing EXEC"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2018,
+      "title": "Recompiler: XCL_COMPACT_NEST=auto nests programs of 512 cases or more",
+      "url": "https://github.com/xcl-dev/xcl/pull/2018",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "4e3bb68c4f962422ee76b9c56c2054d6a13eccb4",
+      "updated_at": "2026-11-29T17:52:34Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify XCL_COMPACT_NEST=auto matches flat-switch output and PSO creation for compact programs of 512+ cases, and that programs below the threshold are unchanged. Check RADV build time at about 512-700 cases.",
+      "red_flags": [
+        "Diff is truncated mid-function in resolve_nest; the full logic cannot be reviewed",
+        "Auto threshold of 512 is below the smallest measured program; the description reports RADV builds up to 28% slower nested at about 700 cases",
+        "Summary sentence about compact_at resolving the setting is cut off, so the resolution timing is unclear"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

@@ -331,6 +331,20 @@
       "test_tier": 0,
       "testing_hint": "Run scripts/test_pr_check.py and confirm pasted v1 blocks still parse. Run smoke.ps1 with and without report.json and check the new draws, video memory and pipeline lines show values or n/a."
     },
+    "2018:4e3bb68c4f962422ee76b9c56c2054d6a13eccb4": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-function in resolve_nest; the full logic cannot be reviewed",
+        "Auto threshold of 512 is below the smallest measured program; the description reports RADV builds up to 28% slower nested at about 700 cases",
+        "Summary sentence about compact_at resolving the setting is cut off, so the resolution timing is unclear"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify XCL_COMPACT_NEST=auto matches flat-switch output and PSO creation for compact programs of 512+ cases, and that programs below the threshold are unchanged. Check RADV build time at about 512-700 cases."
+    },
     "2038:ba5a1207830b11a9ae2a79c58a1d84f958ab3c11": {
       "gpu_targets": [
         "nvidia",
