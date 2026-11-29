@@ -574,6 +574,20 @@
       "test_tier": 1,
       "testing_hint": "Run the recompiler unit tests and suite, focusing on image_sample_b/d/cd/c_o offset tests with a two-mip texture and point mip filter. Check that the texel read matches the mip actually sampled in PS and non-PS paths."
     },
+    "2506:9953ecd6b53e5e07f92bc1ce7356f0600fa1cf0e": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "When MAX_WRITTEN_VALUES is reached, the retain removes the old entry but the push is skipped, so own_write_meets returns true and a wait tha",
+        "The Write64 fallback path (SplitAfterWrite64) has no dedicated test, and the new unit test's body is truncated in the diff, so its coverage ",
+        "is_none_or requires a recent Rust toolchain; confirm the MSRV supports it."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that a same-list Write64 of 0 followed by a Wait64 for >=1 is recorded as a pending wait, while a wait the list's own last write meets is still dropped, including after a mid-list split. Run the D3D12.X memory and"
+    },
     "2511:ba93ea4418e3b8440fc563ad3b270e4f328cd166": {
       "gpu_targets": [
         "nvidia",
