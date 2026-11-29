@@ -1,5 +1,35 @@
 # Representative heavy-frame graphics trace
 
+## Verified 720p title-side resolution
+
+For the identified Series 1.0.2.1 executable, selecting 720p now changes the
+title's early in-memory `uiResolution` width and height before the saved XML is
+read. The same exact-build patch reduces both choices of its UI work-area
+reserve from 82/64 MiB to 16 MiB. An unchanged reserve triggered the title's
+own unused-work-area assertion. The original executable and title archives are
+not edited; the loader validates the original instructions and applies the
+patch to its derived image. Other builds and resolutions use the existing path.
+
+The guarded RX 5700 XT run `rx5700-offline-20261129-023716Z` reached its
+first world frame at frame 6,950 with 1280x720 PresentX planes and viewport,
+no reported GPU removal, and zero observed TCP/UDP endpoints. The 30-second
+world sample was still dark and tiled at a median 1.4 fps. It translated all
+1,786 bound shader paths and made 231,461 texture views without a missing
+format path, but recorded 7,675 shader-used Budget null buffer events and
+draws missing root views. Its logs and captures are under `target/test-runs`.
+This verifies true 720p rendering and a stable launch, not playable graphics
+or 30 fps. A second one-minute run without a diagnostic environment flag,
+`rx5700-offline-20261129-024821Z`, confirmed the automatic path and the
+same network and GPU checks through the intro.
+
+An A/B run with `-RootReuseOnly -RootPressureTrimMB 768 -RootSystemMB 4750`
+(`rx5700-offline-20261129-025019Z`) reached the world at frame 6,043 without
+GPU removal or observed network endpoints. It reduced Budget null buffer
+events to 96 and unexpected draw-drop categories to zero. The captures were
+still dark and tiled; median world speed was 0.9 fps with more draws per frame,
+so these options remain experimental. Frame-time numbers between these runs
+are not a matched-scene benchmark.
+
 Run this from the repository root to capture the first sky writer after a
 high-draw scene appears:
 

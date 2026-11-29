@@ -9,6 +9,7 @@ mod inspect;
 mod prebuild;
 mod run;
 mod shader;
+mod title_resolution;
 mod translate;
 
 use std::num::NonZeroUsize;

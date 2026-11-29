@@ -62,7 +62,7 @@ pub fn run(
     // Before the import registry is first used: it holds the module only
     // when the host's FidelityFX serves.
     victory_hle::modules::fidelityfx::use_host_dir(cfg.fidelityfx_dir.as_deref());
-    let prepared = victory_loader::prepare(
+    let mut prepared = victory_loader::prepare(
         &std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?,
     )?;
     let hash = prepared.original_hash.to_hex();
@@ -75,6 +75,17 @@ pub fn run(
             }
         }
         None => println!("build          unknown ({hash})"),
+    }
+
+    // This build constructs a 4K UI tree before reading settings.xml. Pair
+    // the measured 720p reflection override with its smaller work-area reserve.
+    if execute
+        && let Some((width, height)) = crate::graphics::requested_size(&cfg.data_dir, &graphics)?
+        && (width, height) == (1280, 720)
+    {
+        if crate::title_resolution::patch(&mut prepared, width, height)? {
+            println!("title UI       early reflected resolution {width}x{height}");
+        }
     }
 
     let images = cfg.cache_subdir("images")?;

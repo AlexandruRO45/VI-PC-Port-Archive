@@ -413,6 +413,12 @@ fn resolve(data_dir: &Path, selection: &Selection, use_env: bool) -> Result<Reso
     })
 }
 
+/// The resolution the next title launch will apply to its settings file.
+pub fn requested_size(data_dir: &Path, selection: &Selection) -> Result<Option<(u32, u32)>> {
+    let resolved = resolve(data_dir, selection, true)?;
+    Ok(resolved.width.zip(resolved.height))
+}
+
 /// Patch `settings.xml` text. A missing tag fails the patch so a partial
 /// file is not written.
 fn apply_xml(xml: &str, plan: &Profile, width: Option<u32>, height: Option<u32>, effects: Effects) -> Result<String> {
