@@ -369,6 +369,20 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+
+    fn test_temp_dir() -> tempfile::TempDir {
+        // Use C:\Windows\Temp or C:\Temp to avoid InsideRepo check failures
+        // when std::env::temp_dir() points inside the repo.
+        let base = if Path::new(r"C:\Windows\Temp").exists() {
+            std::path::PathBuf::from(r"C:\Windows\Temp")
+        } else if Path::new(r"C:\Temp").exists() {
+            std::path::PathBuf::from(r"C:\Temp")
+        } else {
+            std::env::temp_dir()
+        };
+        tempfile::tempdir_in(base).unwrap()
+    }
 
     fn shader() -> HostShader {
         HostShader {
@@ -402,7 +416,7 @@ mod tests {
 
     #[test]
     fn translations_come_back_from_the_cache() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = test_temp_dir();
         let cache = Cache::open(dir.path()).unwrap();
         let build = [7u8; 32];
         let container = b"a console container".as_slice();
