@@ -352,6 +352,68 @@ fn f16_to_f32(bits: u16) -> f32 {
     f32::from_bits(f32_bits)
 }
 
+/// MTBUF `op vdata, off, s[srsrc:srsrc+3], 0 format:format` (at byte 0).
+const fn mtbuf(op: u8, vdata: u8, srsrc: u8, format: u8) -> [u32; 2] {
+    [
+        0x3A << 26 | (format as u32 & 0x7F) << 19 | (op as u32 & 7) << 16,
+        0x80 << 24
+            | (op as u32 >> 3 & 1) << 21
+            | (srsrc as u32 >> 2 & 0x1F) << 16
+            | (vdata as u32) << 8,
+    ]
+}
+
+/// The d16 tbuffer loads of a dword (`v1`, stored to the buffer first): two
+/// 16-bit channels per VGPR, low half first, as the MUBUF d16 loads give
+/// them. Each load writes v2 and up; v0 takes one register of the result.
+/// v2 and v3 are 0 before the load, so a last high half left as it was
+/// and one set to 0 look the same here.
+#[test]
+fn tbuffer_d16_loads_pack_two_channels_per_dword() {
+    let shader = |op: u8, format: u8, reg: u8| {
+        let mut body = buffer_store_dword(1, 8, 0).to_vec();
+        body.extend(mtbuf(op, 2, 8, format));
+        body.push(vop1(0x001, 0, vgpr(2 + reg))); // v_mov_b32 v0, v[2 + reg]
+        build_valu_cs(&body)
+    };
+    // tbuffer_load_format_d16_x, _xy, _xyz and _xyzw.
+    let (x, xy, xyz, xyzw) = (8, 9, 10, 11);
+    // (opcode, format, register of the result, dword stored, dword loaded)
+    let cases: &[(u8, u8, u8, u32, u32)] = &[
+        // 16_16_FLOAT: the f16 pair (1.0, 2.0) as it was stored.
+        (xy, 29, 0, 0x4000_3C00, 0x4000_3C00),
+        // 16_16_UINT: the 16-bit integers as they were stored.
+        (xy, 27, 0, 0xBEEF_1234, 0xBEEF_1234),
+        // 16_16_SINT: -32768 and 1, their low 16 bits each.
+        (xy, 28, 0, 0x0001_8000, 0x0001_8000),
+        // 16_16_UNORM: 0.0 and 1.0, as f16.
+        (xy, 23, 0, 0xFFFF_0000, 0x3C00_0000),
+        // 16_16_SNORM: 1.0 and -1.0, as f16.
+        (xy, 24, 0, 0x8001_7FFF, 0xBC00_3C00),
+        // 16_16_USCALED: 2.0 and 3.0, as f16.
+        (xy, 25, 0, 0x0003_0002, 0x4200_4000),
+        // 16_FLOAT, one channel, in the low half.
+        (x, 13, 0, 0x4000_3C00, 0x0000_3C00),
+        // 16_16_FLOAT, four channels: z and w past the format read 0 and 1.0.
+        (xyzw, 29, 1, 0x4000_3C00, 0x3C00_0000),
+        // 8_8_8_8_UNORM, four channels in two registers: 32/255 and 64/255,
+        // then 128/255 and 192/255, as f16.
+        (xyzw, 56, 0, 0xC080_4020, 0x3404_3004),
+        (xyzw, 56, 1, 0xC080_4020, 0x3A06_3804),
+        // Three channels: 128/255 alone in the second register.
+        (xyz, 56, 1, 0xC080_4020, 0x0000_3804),
+    ];
+    for &(op, format, reg, stored, want) in cases {
+        let load = shader(op, format, reg);
+        run_cases(&load, &[[stored, 0, 0, 0]], |backend, _, _, got| {
+            assert_eq!(
+                got, want,
+                "{backend}: d16 opcode {op} format {format} register {reg} of {stored:#010x} = {got:#010x}, want {want:#010x}",
+            );
+        });
+    }
+}
+
 #[test]
 fn packed_add_selects_halves_of_inline_constants() {
     // Add the inline constant 1/(2*pi) to v1 (zero) to read back its two halves.
