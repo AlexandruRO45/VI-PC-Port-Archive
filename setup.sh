@@ -38,7 +38,12 @@ source_of() {
   local stamp="$ref $(sha256sum < "$patch")"
   if [ ! -d "$dir/.git" ]; then
     git init -q "$dir"
-    git -C "$dir" remote add origin "$url"
+  fi
+
+  if git -C "$dir" remote get-url origin >/dev/null 2>&1; then
+      git -C "$dir" remote set-url origin "$url"
+  else
+      git -C "$dir" remote add origin "$url"
   fi
   if [ "$(cat "$dir/.git/um-stamp" 2>/dev/null)" = "$stamp" ]; then return; fi
   if [ -f "$dir/.git/um-patch" ] && ! git -C "$dir" diff HEAD | cmp -s - "$dir/.git/um-patch"; then
