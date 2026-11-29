@@ -247,16 +247,6 @@
       "test_tier": 1,
       "testing_hint": "Load an executable image as a library and confirm it maps without running its entry point. Also confirm real DLLs still receive DllMain PROCESS_ATTACH and that a second load returns the same module."
     },
-    "1684:bb6f91b58e8d9942abe80a3ff4f88f218e447581": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "NT branch matches any HRESULT with bit 0x1000_0000 set, without checking the severity or facility, so unrelated HRESULTs could be sent to Rt",
-        "Only the null-handle NT case is tested; no test covers the no-access path or other NT statuses"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run get_thread_name_sizing_truncation_and_errors and confirm a null handle yields ERROR_INVALID_HANDLE from both GetThreadName and SetThreadName. Check that an HRESULT_FROM_WIN32 failure still maps to its original Win32 "
-    },
     "1692:db0158aca754c82592a738308210033ca6d02611": {
       "gpu_targets": [
         "nvidia",

@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T03:50:31Z",
+  "generated_at": "2026-11-29T03:54:46Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 398,
-    "needing_tests": 150,
+    "gate_passing_candidates": 397,
+    "needing_tests": 149,
     "ready_to_merge": 41,
-    "llm_cached": 150,
-    "llm_calls_this_run": 1
+    "llm_cached": 149,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1597,35 +1597,6 @@
         "Summary cites a GPU smoke run on RX 9070 XT, which does not exercise the CPU-side XMA decode path",
         "Touches the same continuation code as #1460; merge coordination is needed",
         "Regression test asserts only internal bit counters and reservoir position, not decoded output samples"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1684,
-      "title": "kernelx: GetThreadName/SetThreadName set the Win32 error of NT failures",
-      "url": "https://github.com/xcl-dev/xcl/pull/1684",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "bb6f91b58e8d9942abe80a3ff4f88f218e447581",
-      "updated_at": "2026-11-28T14:26:28Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run get_thread_name_sizing_truncation_and_errors and confirm a null handle yields ERROR_INVALID_HANDLE from both GetThreadName and SetThreadName. Check that an HRESULT_FROM_WIN32 failure still maps to its original Win32 ",
-      "red_flags": [
-        "NT branch matches any HRESULT with bit 0x1000_0000 set, without checking the severity or facility, so unrelated HRESULTs could be sent to Rt",
-        "Only the null-handle NT case is tested; no test covers the no-access path or other NT statuses"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
