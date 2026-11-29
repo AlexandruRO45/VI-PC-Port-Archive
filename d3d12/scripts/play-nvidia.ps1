@@ -525,7 +525,7 @@ $settings.LEONIDA_MENU_CONSOLE = $console
 $settings.LEONIDA_MENU_FILE = $menuFile
 $settings.LEONIDA_MENU_PLAY = $MyInvocation.MyCommand.Path
 $again = @("-Exe '$($Exe -replace "'", "''")'", "-Build $Build")
-foreach ($s in 'NoSmoothMotion', 'NoDlss', 'SeriesX', 'Quality', 'RayTracing', 'FsrFrameGen', 'NoPrecompile', 'Log', 'Capture') {
+foreach ($s in 'NoSmoothMotion', 'MotionBlur', 'NoDlss', 'SeriesX', 'Quality', 'RayTracing', 'FsrFrameGen', 'NoPrecompile', 'Log', 'Capture') {
     if ($PSBoundParameters[$s]) { $again += "-$s" }
 }
 foreach ($s in 'Resolution', 'Lowest', 'Dlss', 'FrameGen', 'Aspect', 'PresentScale', 'Adapter', 'DlssDir', 'StreamlineDir', 'FidelityFxDir') {
