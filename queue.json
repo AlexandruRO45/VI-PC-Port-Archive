@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T00:09:40Z",
+  "generated_at": "2026-11-29T00:12:01Z",
   "counts": {
     "total_open_scanned": 399,
     "gate_passing_candidates": 77,
@@ -145,6 +145,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2511,
+      "title": "D3D12.X: fix null UAV fallback and MSAA/typeless companion SRVs",
+      "url": "https://github.com/xcl-dev/xcl/pull/2511",
+      "author": "ChalanaGimhanaX",
+      "base": "main",
+      "head_sha": "ba93ea4418e3b8440fc563ad3b270e4f328cd166",
+      "updated_at": "2026-11-29T00:11:38Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": true,
+      "testing_hint": "Verify null UAV fallbacks for 1D/2D/3D array and MSAA image UAVs and MSAA/typeless companion SRVs create without debug-layer errors or device removal (0x887A0001) on both vendors' drivers.",
+      "red_flags": [
+        "Diff is truncated; the D3D12 debug-layer test body cannot be fully reviewed",
+        "concrete_srv_format is applied to all companion SRVs, remapping depth formats such as D24_UNORM_S8_UINT to typeless-X variants, which may no",
+        "Null UAV fallback now routes through null_uav_desc, changing the format from R32_FLOAT for some dimension paths and needs confirmation"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1072,
       "title": "RPF: commit an extracted record past MAX_PATH with a verbatim path",
       "url": "https://github.com/xcl-dev/xcl/pull/1072",
@@ -272,13 +305,13 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2511,
-      "title": "D3D12.X: fix null UAV fallback and MSAA/typeless companion SRVs",
-      "url": "https://github.com/xcl-dev/xcl/pull/2511",
-      "author": "ChalanaGimhanaX",
+      "number": 2451,
+      "title": "dxil: emit InnerCoverage, ShadingRate, MeshDerivatives, and 64UAVs flags in graphics shaders",
+      "url": "https://github.com/xcl-dev/xcl/pull/2451",
+      "author": "Decodere",
       "base": "main",
-      "head_sha": "ba93ea4418e3b8440fc563ad3b270e4f328cd166",
-      "updated_at": "2026-11-28T23:51:20Z",
+      "head_sha": "2e6e6ab8d6d8e453947020d777ca335630d85940",
+      "updated_at": "2026-11-29T00:11:35Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -286,21 +319,56 @@
       ],
       "needs_nvidia": false,
       "needs_amd": true,
-      "test_tier": 2,
+      "test_tier": 3,
       "areas": [
-        "area:d3d12"
+        "area:recompiler",
+        "area:tests"
       ],
       "safe_checks": 1,
       "not_yet_checks": 0,
       "checked_by": [
-        "Kalmarv"
+        "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Verify null UAV fallbacks for 1D/2D/3D array and MSAA image UAVs and MSAA/typeless companion SRVs create without debug-layer errors or device removal (0x887A0001) on both vendors' drivers.",
+      "testing_hint": "Verify that graphics shaders emit the expected SFI0 and shader flag bits (64UAVs, ShadingRate, InnerCoverage, mesh derivatives) only when the feature is live, and that dxil validation still passes. Check a >8-UAV VS/PS/M",
       "red_flags": [
-        "Diff is truncated; the D3D12 debug-layer test body cannot be fully reviewed",
-        "concrete_srv_format is applied to all companion SRVs, remapping depth formats such as D24_UNORM_S8_UINT to typeless-X variants, which may no",
-        "Null UAV fallback now routes through null_uav_desc, changing the format from R32_FLOAT for some dimension paths and needs confirmation"
+        "UAV count uses all ResClass::Uav bindings, which may include heap-indexed UAVs despite the comment saying they are excluded",
+        "Metadata flag assertions are silently skipped when the DXC location is unavailable, so flag bits may go untested in CI",
+        "DXIL op numbers (83..=86, 60, 61, 64, 81, 92) and flag bit positions are not verified against dxil.dll or DXC in the diff"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1351,
+      "title": "Recompiler: PS sample index and fixed-point position VGPRs get values",
+      "url": "https://github.com/xcl-dev/xcl/pull/1351",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "00e3c4a56a4dace9892180267e832cb57d62f505",
+      "updated_at": "2026-11-29T00:11:37Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run ps_ancillary_and_pos_fixed_vgprs with DXC present, then check a per-sample PS with SV_SampleIndex on an MSAA target: each sample should get its own index and POS_FIXED_PT should match the pixel coordinates.",
+      "red_flags": [
+        "Adding SV_SampleIndex makes the PC PS run per sample, which changes output and may cost performance for affected shaders",
+        "SV_RenderTargetArrayIndex bits are left at 0 with no fallback, which is a known gap",
+        "The DXC compile check is skipped when dxc is absent, so ps_6_6 validation may not run in CI"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -720,70 +788,6 @@
       "red_flags": [
         "core_tests bfe_lowers_to_dxil_intrinsics returns early without DXC, so the opcode disassembly checks are skipped on machines lacking it",
         "Lowering changes shader codegen for all V_BFE paths; the n=1 synthetic shader grows by 20 bytes, so the size tradeoff should be checked"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2451,
-      "title": "dxil: emit InnerCoverage, ShadingRate, MeshDerivatives, and 64UAVs flags in graphics shaders",
-      "url": "https://github.com/xcl-dev/xcl/pull/2451",
-      "author": "Decodere",
-      "base": "main",
-      "head_sha": "2e6e6ab8d6d8e453947020d777ca335630d85940",
-      "updated_at": "2026-11-28T23:26:29Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that graphics shaders emit the expected SFI0 and shader flag bits (64UAVs, ShadingRate, InnerCoverage, mesh derivatives) only when the feature is live, and that dxil validation still passes. Check a >8-UAV VS/PS/M",
-      "red_flags": [
-        "UAV count uses all ResClass::Uav bindings, which may include heap-indexed UAVs despite the comment saying they are excluded",
-        "Metadata flag assertions are silently skipped when the DXC location is unavailable, so flag bits may go untested in CI",
-        "DXIL op numbers (83..=86, 60, 61, 64, 81, 92) and flag bit positions are not verified against dxil.dll or DXC in the diff"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1351,
-      "title": "Recompiler: PS sample index and fixed-point position VGPRs get values",
-      "url": "https://github.com/xcl-dev/xcl/pull/1351",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "00e3c4a56a4dace9892180267e832cb57d62f505",
-      "updated_at": "2026-11-29T00:06:47Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run ps_ancillary_and_pos_fixed_vgprs with DXC present, then check a per-sample PS with SV_SampleIndex on an MSAA target: each sample should get its own index and POS_FIXED_PT should match the pixel coordinates.",
-      "red_flags": [
-        "Adding SV_SampleIndex makes the PC PS run per sample, which changes output and may cost performance for affected shaders",
-        "SV_RenderTargetArrayIndex bits are left at 0 with no fallback, which is a known gap",
-        "The DXC compile check is skipped when dxc is absent, so ps_6_6 validation may not run in CI"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
