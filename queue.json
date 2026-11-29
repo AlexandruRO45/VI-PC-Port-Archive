@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T17:16:35Z",
+  "generated_at": "2026-11-29T17:21:24Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 369,
-    "needing_tests": 160,
+    "gate_passing_candidates": 370,
+    "needing_tests": 162,
     "ready_to_merge": 10,
-    "llm_cached": 160,
-    "llm_calls_this_run": 0
+    "llm_cached": 162,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -1482,6 +1482,62 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3438,
+      "title": "Docs: no code or docs from leaked or NDA-only SDKs",
+      "url": "https://github.com/xcl-dev/xcl/pull/3438",
+      "author": "rafaelfalcao11",
+      "base": "main",
+      "head_sha": "c55e582919bfeda195dcf3137771da39b01c9051",
+      "updated_at": "2026-11-29T17:10:14Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm CONTRIBUTING.md renders with the new bullet in the Licence and provenance list, and that the PR template shows the new unchecked checkbox above 'What is in it' with placeholders intact.",
+      "red_flags": [],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3437,
+      "title": "D3D12.X: CopyIntoSubresource makes the blocks it wrote hot at once",
+      "url": "https://github.com/xcl-dev/xcl/pull/3437",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "f4f2bff7e828e486f45ec2eb4823a342d3b2ac08",
+      "updated_at": "2026-11-29T17:19:52Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new XG unit test with XCL_WATCH_HOT unset to confirm it executes and passes. Then confirm that a CopyIntoSubresource followed immediately by a submit reaches the GPU for a texture spanning a 2 MiB block boundary,",
+      "red_flags": [
+        "Test returns early when XCL_WATCH_HOT=0, so it can pass without exercising the hot-marking path in that configuration",
+        "Test calls the COM vtable slot by raw index (8) via transmute and mutates the global HOT state, which may be fragile or flaky under parallel",
+        "Hot-marking adds a global lock and map insert per 2 MiB block on every CopyIntoSubresource call; overhead is not measured"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

@@ -1861,6 +1861,27 @@
       "test_tier": 1,
       "testing_hint": "Run gpu_straddling_multi_dword_rodata_loads_direct_and_hlsl on a wave64 GPU and confirm both Direct DXIL and HLSL return the straddled dwords. Also rerun the existing rodata load tests to check for regressions."
     },
+    "3437:f4f2bff7e828e486f45ec2eb4823a342d3b2ac08": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test returns early when XCL_WATCH_HOT=0, so it can pass without exercising the hot-marking path in that configuration",
+        "Test calls the COM vtable slot by raw index (8) via transmute and mutates the global HOT state, which may be fragile or flaky under parallel",
+        "Hot-marking adds a global lock and map insert per 2 MiB block on every CopyIntoSubresource call; overhead is not measured"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the new XG unit test with XCL_WATCH_HOT unset to confirm it executes and passes. Then confirm that a CopyIntoSubresource followed immediately by a submit reaches the GPU for a texture spanning a 2 MiB block boundary,"
+    },
+    "3438:c55e582919bfeda195dcf3137771da39b01c9051": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [],
+      "test_tier": 0,
+      "testing_hint": "Confirm CONTRIBUTING.md renders with the new bullet in the Licence and provenance list, and that the PR template shows the new unchecked checkbox above 'What is in it' with placeholders intact."
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",
