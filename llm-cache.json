@@ -1531,20 +1531,6 @@
       "test_tier": 3,
       "testing_hint": "Verify large (64+ block) compact-form shaders validate and render identically to the non-compact path, and that sdwa_sgpr_sources_are_uses passes. Confirm dead SGPR/SCC store elision does not drop reads."
     },
-    "3263:e618b7420706d8239c4462dba2cdbc0b49484731": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated; the full BitWriter abbreviation emission and the lower.rs/kernel.rs/module.rs changes were not reviewed.",
-        "Threshold lowering changes output for every program above 2000 blocks; no driver compile-time or DXIL validation evidence is included.",
-        "Abbreviated-record encoding is new and only partly covered by the reader test, which mirrors the writer's own layout assumptions."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the xcl DXIL unit tests, including the new compact-form and abbreviated-record tests. Confirm that programs under the new thresholds keep the plain form and that large programs still validate as DXIL."
-    },
     "3264:44be66d4c340e734724b161535354f6ae057ff5f": {
       "gpu_targets": [
         "nvidia",

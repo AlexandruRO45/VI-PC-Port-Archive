@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T04:12:17Z",
+  "generated_at": "2026-11-29T04:13:37Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 397,
-    "needing_tests": 149,
+    "gate_passing_candidates": 395,
+    "needing_tests": 148,
     "ready_to_merge": 41,
-    "llm_cached": 149,
+    "llm_cached": 148,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -623,40 +623,6 @@
         "NVIDIA hang risk: a missing wave on a plain bar.sync hangs the GPU, and the NVIDIA run is not yet done",
         "Overlaps PR #1793 and conflicts with main; maintainers must choose one implementation",
         "Diff is truncated inside safe_barrier_sync; the barrier spin loop and timeout paths cannot be fully reviewed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3263,
-      "title": "Recompiler: compact form also for branch-heavy programs of 2000+ blocks",
-      "url": "https://github.com/xcl-dev/xcl/pull/3263",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "e618b7420706d8239c4462dba2cdbc0b49484731",
-      "updated_at": "2026-11-29T03:23:15Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the xcl DXIL unit tests, including the new compact-form and abbreviated-record tests. Confirm that programs under the new thresholds keep the plain form and that large programs still validate as DXIL.",
-      "red_flags": [
-        "Diff is truncated; the full BitWriter abbreviation emission and the lower.rs/kernel.rs/module.rs changes were not reviewed.",
-        "Threshold lowering changes output for every program above 2000 blocks; no driver compile-time or DXIL validation evidence is included.",
-        "Abbreviated-record encoding is new and only partly covered by the reader test, which mirrors the writer's own layout assumptions."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
