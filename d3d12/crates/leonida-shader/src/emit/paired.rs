@@ -426,12 +426,13 @@ impl<'a> Lower<'a> {
     fn paired_cross(&mut self, inst: &Inst, b: usize, i: usize) -> Result<(), Why> {
         if inst.name() == "v_readlane_b32" {
             if let Some(&source) = self.x.res.restored_lanes.get(&(b, i)) {
-                let word = match source {
-                    crate::resource::Moved::Value(v) => self.i32_of(v)?,
-                    crate::resource::Moved::Const(k) => self.s.m.i32(k),
-                };
-                self.write_i(inst, word, None)?;
-                self.mirror(inst);
+                self.both(|l| {
+                    let word = match source {
+                        crate::resource::Moved::Value(v) => l.i32_of(v)?,
+                        crate::resource::Moved::Const(k) => l.s.m.i32(k),
+                    };
+                    l.write_i(inst, word, None)
+                })?;
                 return Ok(());
             }
             if let Some(&(_, w)) = inst.writes.first()
@@ -441,9 +442,8 @@ impl<'a> Lower<'a> {
                         .find_map(|(&st, sec)| sec.reads.get(&w).copied().map(|sh| (st, sh)))
                 })
             {
-                let [lo, _] = self.paired_section_shape(b, start, sh)?;
-                self.write_i(inst, lo, None)?;
-                self.mirror(inst);
+                let [lo, hi] = self.paired_section_shape(b, start, sh)?;
+                self.put_lanes(w, Val::I32(lo), Val::I32(hi));
                 return Ok(());
             }
         }

@@ -524,6 +524,8 @@ struct Lower<'a> {
     /// The paired form: scalars that differ between lanes (a waterfall loop's reads and what
     /// is made of them, [`paired::lane_scalars`]).
     lane_scalars: HashSet<Value>,
+    /// Cached [`all_lane_blocks`] of [`Parts::st`].
+    all_blocks: Option<Option<Vec<bool>>>,
 }
 
 /// The paired form: what the lowering keeps per console lane ([`Lower::swap_lanes`]).
@@ -642,10 +644,33 @@ fn lane_regions(st: &Structured) -> Option<Vec<(usize, Vec<bool>)>> {
             rpo[b] = i;
         }
     }
-    let mut loops: Vec<Vec<bool>> = Vec::new();
+    // Retreating edges `latch -> head` (`rpo[head] <= rpo[latch]`): intersect backward walk from
+    // `latch` with forward reachability from `head` (exact natural loop on reducible CFGs, exact
+    // loop SCC on irreducible CFGs without leaking into entry/preheaders), and merge all loop
+    // bodies sharing `head` so per-lane `continue` back-edges mark the whole loop body.
+    let mut reach_by_head: Vec<Option<Vec<bool>>> = vec![None; n];
+    let mut full_by_head: Vec<Option<Vec<bool>>> = vec![None; n];
+    let mut sub_loops: Vec<(usize, Vec<bool>)> = Vec::new();
     for latch in (0..n).filter(|&b| rpo[b] != usize::MAX) {
         for &head in &succ[latch] {
             if rpo[head] <= rpo[latch] {
+                let reach = reach_by_head[head].get_or_insert_with(|| {
+                    let mut r = vec![false; n];
+                    let mut st_fwd = vec![head];
+                    r[head] = true;
+                    while let Some(u) = st_fwd.pop() {
+                        for &v in &succ[u] {
+                            if !r[v] {
+                                r[v] = true;
+                                st_fwd.push(v);
+                            }
+                        }
+                    }
+                    r
+                });
+                if !reach[latch] {
+                    continue;
+                }
                 let mut body = vec![false; n];
                 body[head] = true;
                 let mut stack = vec![latch];
@@ -654,9 +679,18 @@ fn lane_regions(st: &Structured) -> Option<Vec<(usize, Vec<bool>)>> {
                         continue;
                     }
                     body[b] = true;
-                    stack.extend(preds[b].iter().copied().filter(|&q| rpo[q] != usize::MAX));
+                    stack.extend(
+                        preds[b]
+                            .iter()
+                            .copied()
+                            .filter(|&q| rpo[q] != usize::MAX && reach[q]),
+                    );
                 }
-                loops.push(body);
+                let merged = full_by_head[head].get_or_insert_with(|| vec![false; n]);
+                for b in 0..n {
+                    merged[b] |= body[b];
+                }
+                sub_loops.push((head, body));
             }
         }
     }
@@ -693,16 +727,21 @@ fn lane_regions(st: &Structured) -> Option<Vec<(usize, Vec<bool>)>> {
         {
             continue; // a wave-wide or uniform branch: all lanes go the same way
         }
-        // blocks reachable from the lane branch that do not post-dominate it, plus any natural
-        // loop body that this lane branch keeps iterating for some lanes while others leave it
+        // blocks reachable from the lane branch that do not post-dominate it, plus the full loop
+        // body of any loop this lane branch exits or re-enters (`continue` back-edge) per lane
         let mut seen = vec![false; n];
         let mut stack: Vec<usize> = succ[d].clone();
-        for body in &loops {
-            if body[d]
-                && succ[d].iter().any(|&t| body[t])
-                && succ[d].iter().any(|&t| !body[t])
-            {
-                for b in (0..n).filter(|&b| body[b]) {
+        for (head, sub) in &sub_loops {
+            let full_body = full_by_head[*head].as_ref().expect("merged loop");
+            let splits = full_body[d]
+                && (succ[d].contains(head)
+                    || (succ[d].iter().any(|&t| full_body[t])
+                        && succ[d].iter().any(|&t| !full_body[t]))
+                    || (sub[d]
+                        && succ[d].iter().any(|&t| sub[t])
+                        && succ[d].iter().any(|&t| !sub[t])));
+            if splits {
+                for b in (0..n).filter(|&b| full_body[b]) {
                     if !seen[b] {
                         seen[b] = true;
                         stack.extend(succ[b].iter().copied());
@@ -2644,6 +2683,7 @@ impl<'a> Lower<'a> {
             upper: false,
             lds_last: None,
             lane_scalars: if paired { paired::lane_scalars(p, x.res) } else { HashSet::new() },
+            all_blocks: None,
         };
         if let Some((_, false, all)) = &this.exchange
             && !LOCAL_WAVES.get()
@@ -2922,8 +2962,7 @@ impl<'a> Lower<'a> {
                 let every = if self.exchange.as_ref().is_some_and(|e| !e.1) {
                     self.all_lanes(self.cur_ir)
                 } else {
-                    all_lane_blocks(self.x.st)
-                        .is_some_and(|all| all.get(self.cur_ir).copied().unwrap_or(false))
+                    self.every_lane_block(self.cur_ir)
                 };
                 if !every {
                     need(self.cur_ir);
@@ -3101,6 +3140,52 @@ impl<'a> Lower<'a> {
             r
         };
         Ok(if float { self.as_int(r) } else { r })
+    }
+
+    fn console_lane_read(&mut self, a: V, lane: V) -> Result<V, Why> {
+        if let Some(slot) = self.exchange.as_ref().map(|e| e.0) {
+            if self.local && self.local_any {
+                // this host wave's lane of that number (lanes 32..63 are 0..31 here)
+                let k31 = self.s.m.i32(31);
+                let here = self.s.m.bin(self.cur, Bin::And, lane, k31);
+                return Ok(self.read_lane(a, here));
+            }
+            if self.local {
+                return Err("a lane read in a half-wave");
+            }
+            if self.exchange.as_ref().is_some_and(|e| e.1) {
+                // a group of 32 or fewer: the lane is in this host wave
+                return Ok(self.read_lane(a, lane));
+            }
+            // the lane that holds it may be in the other host wave: it gives it through LDS
+            if !self.all_lanes(self.cur_ir) {
+                need(self.cur_ir);
+                return Err("a lane read where not every lane runs");
+            }
+            let cl = self.console_lane();
+            let is = self.s.m.cmp(self.cur, pred::EQ, cl, lane);
+            let here = self.cur;
+            let fresh = self.fresh_pairs_for(here, 1);
+            let k = match &fresh {
+                // (the dword a lane gives is the pair's first: both halves read it)
+                Some(pairs) => pairs[0],
+                None => self.exchange_pair(slot),
+            };
+            let at = self.begin_guarded(Some(is));
+            let lds = self.s.lds();
+            let ptr = self.s.m.element(self.cur, lds, k);
+            self.s.m.store(self.cur, ptr, a);
+            self.end_guarded(at, &[]);
+            let c2 = self.cur;
+            self.group_sync(c2);
+            let ptr = self.s.m.element(c2, lds, k);
+            let r = self.s.m.load(c2, ptr);
+            if fresh.is_none() {
+                self.group_sync(c2);
+            }
+            return Ok(r);
+        }
+        Ok(self.read_lane(a, lane))
     }
 
     /// `WaveActiveSum` of 64-bit floats (`f64(lo, hi)` in active lanes, `+0.0` elsewhere),
@@ -5674,7 +5759,7 @@ impl<'a> Lower<'a> {
     fn wave_wide(&mut self, b: usize, when: Bool) -> Result<V, Why> {
         const WHY: Why = "a wave-wide branch where not every lane runs";
         let any = self.x.st.wave_any.get(b).copied().flatten().ok_or("a wave-wide branch on a scalar condition")?;
-        if self.x.st.host_wide.contains(&b) {
+        if self.x.st.host_wide.contains(&b) && self.twin.is_none() {
             // A loop's branch each host wave takes for itself (`LEONIDA_LOOPS_WAVE`; after
             // trustno1-coder/VIctory-NVIDIA 64d4931): the host wave's own answer. Its lanes
             // then leave the loop together and are one wave behind it. A host wave whose
@@ -5682,7 +5767,16 @@ impl<'a> Lower<'a> {
             // loops: the console would run the loop's code with those lanes off, which
             // changes nothing of theirs.
             let c = self.cur;
-            let mine = self.boolean(when, c)?;
+            let mut mine = self.boolean(when, c)?;
+            if let Some(a) = self.partial_active {
+                mine = if any {
+                    self.s.m.bin(c, Bin::And, mine, a)
+                } else {
+                    let t = self.s.m.bool(true);
+                    let off = self.s.m.bin(c, Bin::Xor, a, t);
+                    self.s.m.bin(c, Bin::Or, mine, off)
+                };
+            }
             let i1t = self.s.t.i1;
             self.s.flags |= flags::WAVE_OPS;
             let (name, code) = if any { ("waveAnyTrue", 113) } else { ("waveAllTrue", 114) };
@@ -5759,6 +5853,14 @@ impl<'a> Lower<'a> {
     /// Whether every lane runs IR block `b` (always true without `exchange`).
     fn all_lanes(&self, b: usize) -> bool {
         self.exchange.as_ref().is_none_or(|(_, _, all)| all.get(b).copied().unwrap_or(false))
+    }
+
+    /// Whether IR block `b` lies outside every per-lane branch region (`all_lane_blocks`), cached.
+    fn every_lane_block(&mut self, b: usize) -> bool {
+        self.all_blocks
+            .get_or_insert_with(|| all_lane_blocks(self.x.st))
+            .as_ref()
+            .is_some_and(|all| all.get(b).copied().unwrap_or(false))
     }
 
     /// This lane's bit of the mask `lo`, `hi` (wave64).
@@ -9373,52 +9475,6 @@ impl<'a> Lower<'a> {
         }
         let shift = self.s.m.i32(if sampler { 4 } else { 5 });
         Ok(self.s.m.bin(c, Bin::LShr, addr, shift))
-    }
-
-    fn console_lane_read(&mut self, a: V, lane: V) -> Result<V, Why> {
-        if let Some(slot) = self.exchange.as_ref().map(|e| e.0) {
-            if self.local && self.local_any {
-                // this host wave's lane of that number (lanes 32..63 are 0..31 here)
-                let k31 = self.s.m.i32(31);
-                let here = self.s.m.bin(self.cur, Bin::And, lane, k31);
-                return Ok(self.read_lane(a, here));
-            }
-            if self.local {
-                return Err("a lane read in a half-wave");
-            }
-            if self.exchange.as_ref().is_some_and(|e| e.1) {
-                // a group of 32 or fewer: the lane is in this host wave
-                return Ok(self.read_lane(a, lane));
-            }
-            // the lane that holds it may be in the other host wave: it gives it through LDS
-            if !self.all_lanes(self.cur_ir) {
-                need(self.cur_ir);
-                return Err("a lane read where not every lane runs");
-            }
-            let cl = self.console_lane();
-            let is = self.s.m.cmp(self.cur, pred::EQ, cl, lane);
-            let here = self.cur;
-            let fresh = self.fresh_pairs_for(here, 1);
-            let k = match &fresh {
-                // (the dword a lane gives is the pair's first: both halves read it)
-                Some(pairs) => pairs[0],
-                None => self.exchange_pair(slot),
-            };
-            let at = self.begin_guarded(Some(is));
-            let lds = self.s.lds();
-            let ptr = self.s.m.element(self.cur, lds, k);
-            self.s.m.store(self.cur, ptr, a);
-            self.end_guarded(at, &[]);
-            let c2 = self.cur;
-            self.group_sync(c2);
-            let ptr = self.s.m.element(c2, lds, k);
-            let r = self.s.m.load(c2, ptr);
-            if fresh.is_none() {
-                self.group_sync(c2);
-            }
-            return Ok(r);
-        }
-        Ok(self.read_lane(a, lane))
     }
 
     fn valu(&mut self, inst: &Inst, b: usize, i: usize) -> Result<(), Why> {
