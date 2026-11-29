@@ -1162,7 +1162,8 @@ def run_suite(a, work: str) -> int:
                 if not w64_emulated():
                     command.append("--require-wave64")
                 rc, msg = run_cmd(command, env=env)
-            results.append((name,) + dump_result(rc, msg, [word] * 8))
+            results.append((name,) + judge_cs_dump(rc, msg, [word] * 8, wave64=not w64_emulated(),
+                                                   partial=False, emulated=w64_emulated()))
         elif name == "cs_fmt_1010102":
             problem = fmt_1010102_test(a.build, spirv_dir, cs_env)
             results.append((name, not problem, problem or "64/64 dumped words exact"))
