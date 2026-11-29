@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T12:06:28Z",
+  "generated_at": "2026-11-29T12:07:48Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 400,
-    "needing_tests": 159,
+    "gate_passing_candidates": 399,
+    "needing_tests": 158,
     "ready_to_merge": 58,
-    "llm_cached": 159,
-    "llm_calls_this_run": 1
+    "llm_cached": 158,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -4821,34 +4821,6 @@
         "Changes f16 rounding for shipped shaders by default, including v_interp_p2_f16 and v_fma_mix*_f16, which alters existing rendered output",
         "Census test asserts only exact ops (add, ldexp, mul); sqrt, rcp, rsq, exp and log are counted but not checked",
         "Default-path behavior depends on the DXIL translator and recompiler both being updated; a divergence between them would reintroduce the fail"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 570,
-      "title": "XCL_NETWORK=0: a bind to a network address binds to loopback",
-      "url": "https://github.com/xcl-dev/xcl/pull/570",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "723da7410c0f1e7b9580fdde737acabda3a63068",
-      "updated_at": "2026-11-28T21:12:53Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify a bind to 0.0.0.0 or :: with XCL_NETWORK=0 succeeds on the same port, lands on 127.0.0.1 or ::1, receives loopback traffic, and raises no firewall prompt. Confirm the 24-byte sockaddr_in6 bind still returns WSAEFA",
-      "red_flags": [
-        "Dual-stack bind to :: is narrowed to ::1, so IPv4 loopback clients stop reaching the socket. This is a behavior change that needs confirmati",
-        "The IPv6 test function an_ipv6_bind_stays_on_loopback is cut off mid-body in the diff, so its assertions cannot be reviewed.",
-        "Hook table now depends on ordinal and array-size bookkeeping (20 entries, O_BIND placed under the existing doc comment); a mismatch would br"
       ],
       "triaged_by": "claude-haiku-5-5"
     }
