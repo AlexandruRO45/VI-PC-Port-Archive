@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T15:55:57Z",
+  "generated_at": "2026-11-29T16:07:20Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 366,
-    "needing_tests": 158,
+    "gate_passing_candidates": 367,
+    "needing_tests": 159,
     "ready_to_merge": 9,
-    "llm_cached": 158,
-    "llm_calls_this_run": 0
+    "llm_cached": 159,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1577,6 +1577,38 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3434,
+      "title": "Recompiler: fix straddling multi-dword rodata loads in Direct DXIL and HLSL",
+      "url": "https://github.com/xcl-dev/xcl/pull/3434",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "18237df6976d913d4e37e5ae5b763c270b83f893",
+      "updated_at": "2026-11-29T15:54:40Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run gpu_straddling_multi_dword_rodata_loads_direct_and_hlsl on a wave64 GPU and confirm both Direct DXIL and HLSL return the straddled dwords. Also rerun the existing rodata load tests to check for regressions.",
+      "red_flags": [
+        "PR description is truncated mid-sentence (\"whenever a mul\"), so the HLSL bug rationale is incomplete",
+        "Disassembly OOB check only runs when dxc is present, so it can pass silently without verifying the GEP index",
+        "Test depends on exact HLSL string matches (e.g. \"(a + 4u) - ...u < 20u\"), which will break on harmless codegen formatting changes"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
