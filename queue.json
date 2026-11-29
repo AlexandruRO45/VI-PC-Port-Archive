@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T09:03:26Z",
+  "generated_at": "2026-11-29T09:21:51Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 397,
-    "needing_tests": 149,
-    "ready_to_merge": 52,
-    "llm_cached": 149,
+    "needing_tests": 146,
+    "ready_to_merge": 55,
+    "llm_cached": 146,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -264,6 +264,74 @@
         "lazy::mark visibility widened from pub(crate) to pub, expanding the crate's exported API surface",
         "ensure_segments issues a ReadProcessMemory syscall per segment entry on hot file I/O paths, with lazy-lock overhead on every call",
         "Hooks add a shared-lock ensure on every ReadFileEx/WriteFile call, including non-lazy buffers, so the cost on normal I/O is unmeasured"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3268,
+      "title": "Recompiler: fold constant CFG terminators and recompute live DXIL flags",
+      "url": "https://github.com/xcl-dev/xcl/pull/3268",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "a343eafc067773f013fc2a8df8e730a21e2e23c3",
+      "updated_at": "2026-11-29T09:20:39Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": true,
+      "testing_hint": "Verify CFG-folded shaders validate with DoubleExtensions consistent with surviving f64 ops, including the fuzz_validate seeds 33/641/1448, and that compute movrel shaders mask m0 and include max VGPR branches.",
+      "red_flags": [
+        "Stacks on an unmerged PR and duplicates a conflicting upstream change (#1818), so merge order and ownership are unclear",
+        "Diff is truncated; opt.rs fixed-point (16 RPO pass bound) and CSE/phi replacement logic cannot be fully reviewed",
+        "Local fuzz runs reportedly stop early on driver E_OUTOFMEMORY, so full validation coverage is not confirmed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3264,
+      "title": "Recompiler: early-exit-safe multi-wave s_barrier in direct DXIL",
+      "url": "https://github.com/xcl-dev/xcl/pull/3264",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "44be66d4c340e734724b161535354f6ae057ff5f",
+      "updated_at": "2026-11-29T09:20:35Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": true,
+      "testing_hint": "Compile multi-wave CS and MS programs with s_barrier directly to DXIL (no HLSL fallback), then run on NVIDIA and AMD, including waves that exit early. Compare against XCL_SAFE_BARRIER=0 for output and hang behavior.",
+      "red_flags": [
+        "NVIDIA hang risk: a missing wave on a plain bar.sync hangs the GPU, and the NVIDIA run is not yet done",
+        "Overlaps PR #1793 and conflicts with main; maintainers must choose one implementation",
+        "Diff is truncated inside safe_barrier_sync; the barrier spin loop and timeout paths cannot be fully reviewed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -718,142 +786,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3288,
-      "title": "Recompiler: add BVH box-grow ULP, ray NaN/Inf inactivation, and triangle mode 0",
-      "url": "https://github.com/xcl-dev/xcl/pull/3288",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "a173b472930ab5b109eb8dff9f1c5a21563363a6",
-      "updated_at": "2026-11-29T09:01:36Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that rays grazing box edges hit only when box-grow is nonzero, that NaN or Inf-origin rays miss cleanly, and that triangle mode 0 outputs (t, det, id+type, hit) match mode 1 layout expectations. Confirm default mo",
-      "red_flags": [
-        "Triangle mode 0 word 2/3 formula (tri_id = tw + ty, constant 1 for word 3) is not verified against the RDNA2 spec in the diff or tests",
-        "Box-grow ULP logic changes results for all BVH traversals; the default desc.rs change to mode 1 alters descriptor contents used by runtime c",
-        "Inf in tmax and Inf in inverse direction are not handled consistently with the NaN and origin-Inf rules"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3268,
-      "title": "Recompiler: fold constant CFG terminators and recompute live DXIL flags",
-      "url": "https://github.com/xcl-dev/xcl/pull/3268",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "a343eafc067773f013fc2a8df8e730a21e2e23c3",
-      "updated_at": "2026-11-29T09:01:33Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify CFG-folded shaders validate with DoubleExtensions consistent with surviving f64 ops, including the fuzz_validate seeds 33/641/1448, and that compute movrel shaders mask m0 and include max VGPR branches.",
-      "red_flags": [
-        "Stacks on an unmerged PR and duplicates a conflicting upstream change (#1818), so merge order and ownership are unclear",
-        "Diff is truncated; opt.rs fixed-point (16 RPO pass bound) and CSE/phi replacement logic cannot be fully reviewed",
-        "Local fuzz runs reportedly stop early on driver E_OUTOFMEMORY, so full validation coverage is not confirmed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3265,
-      "title": "Recompiler: guard 32-bit raw-buffer OOB wraparound in Direct DXIL",
-      "url": "https://github.com/xcl-dev/xcl/pull/3265",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "cb7fe9bd79ca8d2b55c229190a0dc8572749a1e9",
-      "updated_at": "2026-11-29T09:01:29Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the recompiler unit tests, including raw_buffer_oob_check_guards_32bit_wraparound. Confirm raw buffer load/atomic with voff near 2^32 plus OFFSET is treated as out of bounds and does not alias into the next 4 GiB win",
-      "red_flags": [
-        "The new test wraps its icmp-count assertion in `if let Ok(dis)`, so it passes silently if disassembly fails.",
-        "Overlaps an open PR (#1933) for the same issue; maintainers must pick one, and the two may diverge."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3264,
-      "title": "Recompiler: early-exit-safe multi-wave s_barrier in direct DXIL",
-      "url": "https://github.com/xcl-dev/xcl/pull/3264",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "44be66d4c340e734724b161535354f6ae057ff5f",
-      "updated_at": "2026-11-29T09:01:25Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Compile multi-wave CS and MS programs with s_barrier directly to DXIL (no HLSL fallback), then run on NVIDIA and AMD, including waves that exit early. Compare against XCL_SAFE_BARRIER=0 for output and hang behavior.",
-      "red_flags": [
-        "NVIDIA hang risk: a missing wave on a plain bar.sync hangs the GPU, and the NVIDIA run is not yet done",
-        "Overlaps PR #1793 and conflicts with main; maintainers must choose one implementation",
-        "Diff is truncated inside safe_barrier_sync; the barrier spin loop and timeout paths cannot be fully reviewed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3263,
       "title": "Recompiler: compact form also for branch-heavy programs of 2000+ blocks",
       "url": "https://github.com/xcl-dev/xcl/pull/3263",
@@ -918,39 +850,6 @@
         "Dead-store elision and far-jump veneer stripping change emitted shader code on large programs; a missed live read would cause silent renderi",
         "Diff also adds DEFINE_ABBREV bitstream encoding and relaxes an emit debug_assert, which the summary does not mention",
         "Stacked on #3250 and depends on code from #2604; cannot be validated in isolation"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3255,
-      "title": "D3D12.X: check lazy texture level texels without detiling",
-      "url": "https://github.com/xcl-dev/xcl/pull/3255",
-      "author": "Lakanya",
-      "base": "main",
-      "head_sha": "da008306ccefa1e79b8c2a58a037e6f8b749a2e1",
-      "updated_at": "2026-11-29T09:01:23Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the new unit tests and a 60s smoke on a lazy-level texture stream. Confirm the same levels get pages as before and that texture upload time drops.",
-      "red_flags": [
-        "Doc comments are misattached: the Chain doc block now sits above all_zero_bytes, and the map_levels_with_texels doc sits above map_levels_fr",
-        "Diff is truncated, so the full map_levels_with_texels_in body and its error and empty-result handling cannot be fully reviewed.",
-        "Unit tests cover only a few mode/element-size configs and 256x256 and 77x45 sizes; no runtime validation is included in the PR."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5062,6 +4961,36 @@
       "title": "D3D12.X: honor XCL_FRAME_DUMP=0 to disable periodic frame dumps",
       "url": "https://github.com/xcl-dev/xcl/pull/3247",
       "head_sha": "5179437baef08f5c84bc15a85a7e7f7626c98022",
+      "checked_by": [
+        "Kalmarv",
+        "throny"
+      ]
+    },
+    {
+      "number": 3255,
+      "title": "D3D12.X: check lazy texture level texels without detiling",
+      "url": "https://github.com/xcl-dev/xcl/pull/3255",
+      "head_sha": "da008306ccefa1e79b8c2a58a037e6f8b749a2e1",
+      "checked_by": [
+        "Kalmarv",
+        "throny"
+      ]
+    },
+    {
+      "number": 3265,
+      "title": "Recompiler: guard 32-bit raw-buffer OOB wraparound in Direct DXIL",
+      "url": "https://github.com/xcl-dev/xcl/pull/3265",
+      "head_sha": "cb7fe9bd79ca8d2b55c229190a0dc8572749a1e9",
+      "checked_by": [
+        "Kalmarv",
+        "throny"
+      ]
+    },
+    {
+      "number": 3288,
+      "title": "Recompiler: add BVH box-grow ULP, ray NaN/Inf inactivation, and triangle mode 0",
+      "url": "https://github.com/xcl-dev/xcl/pull/3288",
+      "head_sha": "a173b472930ab5b109eb8dff9f1c5a21563363a6",
       "checked_by": [
         "Kalmarv",
         "throny"

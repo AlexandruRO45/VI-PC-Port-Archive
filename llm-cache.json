@@ -1228,20 +1228,6 @@
       "test_tier": 3,
       "testing_hint": "Verify that FORCE_UNORMALIZED samplers (static and heap S#) sample texel-space coordinates correctly, including image_sample_d mip selection, and that normalized samplers are unchanged. Confirm the shaders validate in CS"
     },
-    "3255:da008306ccefa1e79b8c2a58a037e6f8b749a2e1": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Doc comments are misattached: the Chain doc block now sits above all_zero_bytes, and the map_levels_with_texels doc sits above map_levels_fr",
-        "Diff is truncated, so the full map_levels_with_texels_in body and its error and empty-result handling cannot be fully reviewed.",
-        "Unit tests cover only a few mode/element-size configs and 256x256 and 77x45 sizes; no runtime validation is included in the PR."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run the new unit tests and a 60s smoke on a lazy-level texture stream. Confirm the same levels get pages as before and that texture upload time drops."
-    },
     "3258:987c02536fb9e70d2229ede7d9f5eeb6244a73e7": {
       "gpu_targets": [
         "nvidia",
@@ -1325,19 +1311,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "Compile multi-wave CS and MS programs with s_barrier directly to DXIL (no HLSL fallback), then run on NVIDIA and AMD, including waves that exit early. Compare against XCL_SAFE_BARRIER=0 for output and hang behavior."
-    },
-    "3265:cb7fe9bd79ca8d2b55c229190a0dc8572749a1e9": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The new test wraps its icmp-count assertion in `if let Ok(dis)`, so it passes silently if disassembly fails.",
-        "Overlaps an open PR (#1933) for the same issue; maintainers must pick one, and the two may diverge."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the recompiler unit tests, including raw_buffer_oob_check_guards_32bit_wraparound. Confirm raw buffer load/atomic with voff near 2^32 plus OFFSET is treated as out of bounds and does not alias into the next 4 GiB win"
     },
     "3268:a343eafc067773f013fc2a8df8e730a21e2e23c3": {
       "gpu_targets": [
@@ -1450,20 +1423,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify that texture barriers from command list #146 produce correct legacy transitions (render target, depth read, UAV, copy) and that rendering stays correct. Confirm XCL_BARRIER_GROUPS=0 reverts to the UAV-only barrier"
-    },
-    "3288:a173b472930ab5b109eb8dff9f1c5a21563363a6": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Triangle mode 0 word 2/3 formula (tri_id = tw + ty, constant 1 for word 3) is not verified against the RDNA2 spec in the diff or tests",
-        "Box-grow ULP logic changes results for all BVH traversals; the default desc.rs change to mode 1 alters descriptor contents used by runtime c",
-        "Inf in tmax and Inf in inverse direction are not handled consistently with the NaN and origin-Inf rules"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify that rays grazing box edges hit only when box-grow is nonzero, that NaN or Inf-origin rays miss cleanly, and that triangle mode 0 outputs (t, det, id+type, hit) match mode 1 layout expectations. Confirm default mo"
     },
     "3290:3370d35f36a8138acdb473b8acde435fbd9b2f45": {
       "gpu_targets": [
