@@ -214,6 +214,20 @@
       "test_tier": 2,
       "testing_hint": "Run the lazy_file_io tests on Windows: ReadFileEx into a reserved lazy page should complete with data, WriteFile from one should succeed, and scatter/gather with an invalid segment pointer should return the kernel error "
     },
+    "1448:4ce4af7164e11afb36973782b7a7b4ebc7538dd5": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-expression in compact.rs (ends at 'let mut count: H'), so the rest of the change cannot be reviewed.",
+        "Compact form assumes branch conditions are wave-uniform for the shared block index; non-uniform branches would desync split-wave64 halves.",
+        "Description is incomplete (dangling 'The changes:' list with no entries) and the MAX_TABLE_WORDS fallback path needs explicit test coverage."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify the compact and normal recompiler forms produce equivalent output via the A/B tests, and that large compute PSOs create successfully on both NVIDIA and AMD hardware without falling back."
+    },
     "1631:ef0cb29e0ac9513a1ee641013bc5bf1d23bab0aa": {
       "gpu_targets": [
         "nvidia",
@@ -256,6 +270,20 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run get_thread_name_sizing_truncation_and_errors and confirm a null handle yields ERROR_INVALID_HANDLE from both GetThreadName and SetThreadName. Check that an HRESULT_FROM_WIN32 failure still maps to its original Win32 "
+    },
+    "1692:af57e24593d26624f5fcac5dcc3818034128ff28": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-function (compact_with body and tests_compact.rs/pso.rs/mod.rs changes not fully visible), so correctness of the dispa",
+        "Relies on driver-specific limits (MAX_TABLE_WORDS from one GPU's E_OUTOFMEMORY, 165 s/8.2 GB build times) that may not generalize across dri",
+        "Large stacked PR depends on unmerged #1448 and #1316 commits with conflict resolutions in pso.rs and shaders.rs"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify compact-form translation of large programs (XCL_COMPACT_NEST values 0 and powers of two) produces identical shader output and loads/builds on NVIDIA and AMD pipelines, including split-wave64 and ActivateRays-scale"
     },
     "1728:b4484bc80226370d4aa0efb075150861374315f4": {
       "gpu_targets": [],
@@ -328,6 +356,34 @@
       ],
       "test_tier": 0,
       "testing_hint": "Run scripts/test_pr_check.py and confirm pasted v1 blocks still parse. Run smoke.ps1 with and without report.json and check the new draws, video memory and pipeline lines show values or n/a."
+    },
+    "2018:3d8693dd607ed053cb3e0a00f7c134713a2bb9ea": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-function in resolve_nest; the rest of the change and the compact_at call site cannot be reviewed.",
+        "The 512-case threshold rests on timings from one RTX 4090 and an RADV note of up to 28% slower nested builds, with no reproducible benchmark",
+        "Changes touch pso.rs and targets.rs on the shader compile path, so the scope is wider than a recompiler-only unit change."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the compact-form A/B tests in tests_compact.rs. Confirm XCL_COMPACT_NEST=auto matches flat output for programs at or above 512 cases, and that smaller programs behave as flat."
+    },
+    "2025:f7539959c4ee511852c30eac4e83e329b5fafbe8": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Default behavior changes for every compute program in compact form with 512+ cases, not opt-in",
+        "README reports RADV builds of ~700-case programs get slower; the auto threshold may not cover that range",
+        "Diff is truncated in nest_of(); the env parsing and warning path are not fully visible for review"
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_COMPACT_NEST unset, check that large compute programs (512+ cases) build PSOs and render identically to XCL_COMPACT_NEST=0. Confirm an invalid value logs a warning and falls back to auto."
     },
     "2038:ba5a1207830b11a9ae2a79c58a1d84f958ab3c11": {
       "gpu_targets": [
@@ -1162,6 +1218,20 @@
       ],
       "test_tier": 2,
       "testing_hint": "Run with XCL_LOOK_STATS=2 and confirm the four new present entries appear in the submitter summary and the completed total counts each present once. With the switch off, confirm no output or timing change, then run the u"
+    },
+    "3032:ae7e5bc84df904b44b53c5ef955fa851ef7f27cd": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "forget_resource takes the RES lock on every resource release, even when diagnostics are off",
+        "Unit test mutates the global RES map, which may race with other tests that touch it when run in parallel",
+        "forget_resource does a full map scan per release when diagnostics are on, which may cost time with many resources"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the new unit test and the existing console_heap tests. Then, with XCL_TRACE_FRAME set, release resources during a short smoke run and confirm traces no longer hit dead pointers."
     },
     "3040:c56cfcdd3b11ed13d894bdc4eff0edbf34ae2781": {
       "gpu_targets": [
