@@ -120,6 +120,28 @@ struct Last {
 /// and after the hash found a change the guard did not see.
 const HOT_FRAMES: u64 = 64;
 
+/// Every how many frames a partly mapped texture is read while the guards
+/// see no write to it (reading around unmapped pages is slow).
+const PARTIAL_EVERY: u64 = 30;
+
+/// Whether a partly mapped texture last read in frame `at` is read again in
+/// `frame`: once a frame while the guards see writes to it, else every
+/// [`PARTIAL_EVERY`]th frame. A texture streamed into pages mapped with
+/// another's bytes was read with those, and kept them for up to 30 frames
+/// after its own texels landed: blocks of noise on the shirt of a close-up.
+fn partial_due(at: Option<u64>, frame: u64, written: bool) -> bool {
+    at.is_none_or(|at| if written { frame != at } else { frame >= at + PARTIAL_EVERY })
+}
+
+/// Whether a write the guards see makes a partly mapped texture read again
+/// the next frame ([`partial_due`]; `LEONIDA_PARTIAL_WRITTEN=0`: every 30th
+/// frame only, as before; `LEONIDA_AB` can turn it while the title runs).
+/// After trustno1-coder/VIctory-NVIDIA dbba4ad7 (101Leafy, GPL-3.0, as this),
+/// where it is off by default and was always on on 101Leafy's own branch.
+fn partial_written() -> bool {
+    crate::toggled!("LEONIDA_PARTIAL_WRITTEN")
+}
+
 /// LOCAL (wt5 build38, bodnjenie14 12457b43 "Bink video flickering"): after
 /// the hash finds a change the guard did not see, the texture stays hot this
 /// many frames (`LEONIDA_VIDEO_HOT_FRAMES`, 1,024 unless said; 64 before).
@@ -227,14 +249,23 @@ thread_local! {
     pub(crate) static TEST_ALIAS_DIRECT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     /// A test's choice for [`alias_cast`], for its thread only.
     pub(crate) static TEST_ALIAS_CAST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// Routes non-RT/non-DS UAV `R32_UINT`/`R32_SINT` host textures on this thread through
+    /// `pool::texture_with_cast` (`CreatePlacedResource2`) for placed-casting GPU tests.
+    pub(crate) static TEST_POOL_CAST_TARGETS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Reads of aliased views on this thread that recorded a fallback copy.
     pub(crate) static TEST_ALIAS_COPIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// The castable format list passed to `CreateCommittedResource3` and `CreatePlacedResource2`
+/// for `R32_UINT` / `R32_SINT` textures read through placed `R9G9B9E5_SHAREDEXP` views.
+pub(crate) const R9G9B9E5_CASTABLE: [windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT; 1] = [
+    windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R9G9B9E5_SHAREDEXP,
+];
+
 /// Whether an `R9G9B9E5` view placed in a shader-written `R32_UINT` or `R32_SINT` texture reads
-/// that host texture in place through a castable-format view (`CreateCommittedResource3`), with
-/// no copy on the card and no host texture of its own (`LEONIDA_ALIAS_CAST=0`: copied as before;
-/// `LEONIDA_AB` can name it).
+/// that host texture in place through a castable-format view (`CreateCommittedResource3` or
+/// `CreatePlacedResource2`), with no copy on the card and no host texture of its own
+/// (`LEONIDA_ALIAS_CAST=0`: copied as before; `LEONIDA_AB` can name it).
 pub(crate) fn alias_cast() -> bool {
     #[cfg(test)]
     if let Some(on) = TEST_ALIAS_CAST.get() {
@@ -243,7 +274,7 @@ pub(crate) fn alias_cast() -> bool {
     crate::toggled!("LEONIDA_ALIAS_CAST")
 }
 
-/// Whether shader-written `R32_UINT` and `R32_SINT` host textures ask for `R9G9B9E5` among their
+/// Whether `R32_UINT` and `R32_SINT` host textures ask for `R9G9B9E5_SHAREDEXP` among their
 /// castable formats when made: whenever [`alias_cast`] may be on (including while `LEONIDA_AB`
 /// switches `LEONIDA_ALIAS_CAST` in turns).
 pub(crate) fn alias_cast_create() -> bool {
@@ -253,6 +284,214 @@ pub(crate) fn alias_cast_create() -> bool {
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("LEONIDA_ALIAS_CAST").is_none_or(|v| v != "0"))
+}
+
+fn query_relaxed_format_casting(device: &ID3D12Device) -> bool {
+    use windows::core::Interface;
+    let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
+    let has_device10 = device.cast::<ID3D12Device10>().is_ok();
+    // SAFETY: writes `options` of the given size.
+    let ok = has_device10
+        && unsafe {
+            device
+                .CheckFeatureSupport(
+                    D3D12_FEATURE_D3D12_OPTIONS12,
+                    (&raw mut options).cast(),
+                    size_of_val(&options) as u32,
+                )
+                .is_ok()
+        };
+    ok && options.EnhancedBarriersSupported.as_bool() && options.RelaxedFormatCastingSupported.as_bool()
+}
+
+/// Whether `device` supports `ID3D12Device10` relaxed format casting (`EnhancedBarriersSupported`
+/// and `RelaxedFormatCastingSupported`); cached for the primary adapter and logged once.
+pub(crate) fn relaxed_format_casting(device: &ID3D12Device) -> bool {
+    static PRIMARY: std::sync::OnceLock<(i32, u32, bool)> = std::sync::OnceLock::new();
+    // SAFETY: plain LUID query on a live device.
+    let luid = unsafe { device.GetAdapterLuid() };
+    let &(hi, lo, supported) = PRIMARY.get_or_init(|| {
+        let supported = query_relaxed_format_casting(device);
+        tracing::info!(supported, "relaxed format casting");
+        (luid.HighPart, luid.LowPart, supported)
+    });
+    if (luid.HighPart, luid.LowPart) == (hi, lo) {
+        supported
+    } else {
+        query_relaxed_format_casting(device)
+    }
+}
+
+/// Whether `device` should create compatible `R32_UINT` / `R32_SINT` textures with
+/// `DXGI_FORMAT_R9G9B9E5_SHAREDEXP` in `pCastableFormats`.
+pub(crate) fn castable_r9g9b9e5(device: &ID3D12Device) -> bool {
+    alias_cast_create() && relaxed_format_casting(device)
+}
+
+/// Whether `desc` describes a single-sample, shader-readable `R32_UINT` or `R32_SINT`
+/// 1D/2D/3D/array texture eligible for `R9G9B9E5_SHAREDEXP` relaxed format casting.
+pub(crate) fn want_r9g9b9e5_cast(desc: &D3D12_RESOURCE_DESC) -> bool {
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R32_SINT, DXGI_FORMAT_R32_UINT};
+    matches!(
+        desc.Dimension,
+        D3D12_RESOURCE_DIMENSION_TEXTURE1D
+            | D3D12_RESOURCE_DIMENSION_TEXTURE2D
+            | D3D12_RESOURCE_DIMENSION_TEXTURE3D
+    ) && desc.SampleDesc.Count <= 1
+        && !desc.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)
+        && !desc.Flags.contains(D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE)
+        && desc.Layout != D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE
+        && matches!(desc.Format, DXGI_FORMAT_R32_UINT | DXGI_FORMAT_R32_SINT)
+}
+
+/// Widens a legacy `D3D12_RESOURCE_DESC` to `D3D12_RESOURCE_DESC1` with an empty mip region.
+pub(crate) fn desc1_of(desc: &D3D12_RESOURCE_DESC) -> D3D12_RESOURCE_DESC1 {
+    D3D12_RESOURCE_DESC1 {
+        Dimension: desc.Dimension,
+        Alignment: desc.Alignment,
+        Width: desc.Width,
+        Height: desc.Height,
+        DepthOrArraySize: desc.DepthOrArraySize,
+        MipLevels: desc.MipLevels,
+        Format: desc.Format,
+        SampleDesc: desc.SampleDesc,
+        Layout: desc.Layout,
+        Flags: desc.Flags,
+        SamplerFeedbackMipRegion: Default::default(),
+    }
+}
+
+/// Placement size and alignment for `desc` when placed with [`R9G9B9E5_CASTABLE`], trying
+/// 4 KiB small-resource alignment first via `ID3D12Device12::GetResourceAllocationInfo3`
+/// and falling back to default 64 KiB alignment.
+pub(crate) fn r9g9b9e5_placed_allocation_info(
+    device: &ID3D12Device,
+    desc: &mut D3D12_RESOURCE_DESC,
+) -> D3D12_RESOURCE_ALLOCATION_INFO {
+    use windows::core::Interface;
+    if let Ok(device12) = device.cast::<ID3D12Device12>() {
+        let count = R9G9B9E5_CASTABLE.len() as u32;
+        let fmt_ptr = R9G9B9E5_CASTABLE.as_ptr();
+        desc.Alignment = u64::from(D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT);
+        let d1_small = desc1_of(desc);
+        // SAFETY: `d1_small`, `count`, and `fmt_ptr` outlive the synchronous query.
+        let info = unsafe {
+            device12.GetResourceAllocationInfo3(0, 1, &d1_small, Some(&count), Some(&fmt_ptr), None)
+        };
+        if info.SizeInBytes != u64::MAX && info.Alignment == desc.Alignment {
+            return info;
+        }
+        desc.Alignment = 0;
+        let d1_default = desc1_of(desc);
+        // SAFETY: as above.
+        unsafe { device12.GetResourceAllocationInfo3(0, 1, &d1_default, Some(&count), Some(&fmt_ptr), None) }
+    } else {
+        desc.Alignment = 0;
+        // SAFETY: plain query on a single valid `D3D12_RESOURCE_DESC`.
+        unsafe { device.GetResourceAllocationInfo(0, &[*desc]) }
+    }
+}
+
+/// Creates a committed texture with `DXGI_FORMAT_R9G9B9E5_SHAREDEXP` in `pCastableFormats`
+/// and `D3D12_BARRIER_LAYOUT_COMMON` (so legacy `ResourceBarrier` transitions continue to
+/// work everywhere) when [`want_r9g9b9e5_cast`] and [`castable_r9g9b9e5`] hold, falling back
+/// to `CreateCommittedResource` with `initial_state` otherwise.
+///
+/// # Safety
+/// `heap`, `desc`, and any `clear` pointer must be valid for the call.
+pub(crate) unsafe fn create_committed_r9g9b9e5_or_legacy(
+    device: &ID3D12Device,
+    heap: &D3D12_HEAP_PROPERTIES,
+    heap_flags: D3D12_HEAP_FLAGS,
+    desc: &D3D12_RESOURCE_DESC,
+    initial_state: D3D12_RESOURCE_STATES,
+    clear: Option<*const D3D12_CLEAR_VALUE>,
+) -> windows::core::Result<(ID3D12Resource, bool)> {
+    use windows::Win32::Foundation::E_OUTOFMEMORY;
+    use windows::core::Interface;
+    if want_r9g9b9e5_cast(desc)
+        && castable_r9g9b9e5(device)
+        && let Ok(device10) = device.cast::<ID3D12Device10>()
+    {
+        let desc1 = desc1_of(desc);
+        let mut made: Option<ID3D12Resource> = None;
+        // SAFETY: valid heap/resource descriptions and castable format slice; `made` is ours.
+        let hr = unsafe {
+            device10.CreateCommittedResource3(
+                heap,
+                heap_flags,
+                &desc1,
+                D3D12_BARRIER_LAYOUT_COMMON,
+                clear,
+                None::<&ID3D12ProtectedResourceSession>,
+                Some(&R9G9B9E5_CASTABLE),
+                &mut made,
+            )
+        };
+        match (hr, made) {
+            (Ok(()), Some(made)) => return Ok((made, true)),
+            (Ok(()), None) => return Err(windows::core::Error::empty()),
+            (Err(e), _) if e.code() == E_OUTOFMEMORY => return Err(e),
+            (Err(e), _) => {
+                once!(error = %e, ?desc, "CreateCommittedResource3 refused R9G9B9E5 castable list; falling back to CreateCommittedResource");
+            }
+        }
+    }
+    let mut made: Option<ID3D12Resource> = None;
+    // SAFETY: forwarded from caller; `made` is ours.
+    unsafe { device.CreateCommittedResource(heap, heap_flags, desc, initial_state, clear, &mut made)? };
+    made.map(|m| (m, false)).ok_or_else(windows::core::Error::empty)
+}
+
+/// Creates a placed texture in `heap` at `offset` with `DXGI_FORMAT_R9G9B9E5_SHAREDEXP` in
+/// `pCastableFormats` and `D3D12_BARRIER_LAYOUT_COMMON` when [`want_r9g9b9e5_cast`] and
+/// [`castable_r9g9b9e5`] hold, falling back to `CreatePlacedResource` with `initial_state`
+/// when `allow_fallback` holds (or when casting is off / unsupported).
+///
+/// # Safety
+/// `heap` must be a live heap with an unaliased range at `offset` fitting `desc`.
+pub(crate) unsafe fn create_placed_r9g9b9e5_or_legacy(
+    device: &ID3D12Device,
+    heap: &ID3D12Heap,
+    offset: u64,
+    desc: &D3D12_RESOURCE_DESC,
+    initial_state: D3D12_RESOURCE_STATES,
+    clear: Option<*const D3D12_CLEAR_VALUE>,
+    allow_fallback: bool,
+) -> windows::core::Result<(ID3D12Resource, bool)> {
+    use windows::Win32::Foundation::E_OUTOFMEMORY;
+    use windows::core::Interface;
+    if want_r9g9b9e5_cast(desc)
+        && castable_r9g9b9e5(device)
+        && let Ok(device10) = device.cast::<ID3D12Device10>()
+    {
+        let desc1 = desc1_of(desc);
+        let mut made: Option<ID3D12Resource> = None;
+        // SAFETY: caller guarantees `heap` + `offset` fit the castable allocation info; `made` is ours.
+        let hr = unsafe {
+            device10.CreatePlacedResource2(
+                heap,
+                offset,
+                &desc1,
+                D3D12_BARRIER_LAYOUT_COMMON,
+                clear,
+                Some(&R9G9B9E5_CASTABLE),
+                &mut made,
+            )
+        };
+        match (hr, made) {
+            (Ok(()), Some(made)) => return Ok((made, true)),
+            (Ok(()), None) => return Err(windows::core::Error::empty()),
+            (Err(e), _) if !allow_fallback || e.code() == E_OUTOFMEMORY => return Err(e),
+            (Err(e), _) => {
+                once!(error = %e, ?desc, offset, "CreatePlacedResource2 refused R9G9B9E5 castable list; falling back to CreatePlacedResource");
+            }
+        }
+    }
+    let mut made: Option<ID3D12Resource> = None;
+    // SAFETY: caller guarantees `heap` + `offset` fit `desc`; `made` is ours.
+    unsafe { device.CreatePlacedResource(heap, offset, desc, initial_state, clear, &mut made)? };
+    made.map(|m| (m, false)).ok_or_else(windows::core::Error::empty)
 }
 
 /// Since the last frame-rate line: reads of aliased views served in place through a castable
@@ -874,6 +1113,10 @@ static HOST_WRITTEN_AT: Mutex<std::collections::BTreeMap<u64, (u64, u32, u32, u3
 /// card in the other texture, where no shader that reads this view finds
 /// them.
 pub(crate) fn placed_in_host_written(address: u64, desc: &[u32; 14]) {
+    // The copy reaches title memory now (`crate::texback`, `LEONIDA_COPY_BACK`).
+    if crate::texback::copies_back() {
+        return;
+    }
     let hit = {
         let map = HOST_WRITTEN_AT.lock().unwrap_or_else(|e| e.into_inner());
         map.range(..=address)
@@ -914,6 +1157,63 @@ pub(crate) fn host_wrote(resource: usize) -> bool {
         .is_some_and(|set| set.contains(&resource))
 }
 
+/// Title textures a host copy or resolve wrote, by lists that were submitted
+/// ([`host_write_listed`]): by texture, the list that wrote it ([`list_key`];
+/// 0: more than one list did).
+static WRITTEN_BY: Mutex<Option<HashMap<usize, usize>>> = Mutex::new(None);
+
+/// A host list as [`WRITTEN_BY`] and [`PreludeUpload`] name it: by its
+/// command list. The host list itself moves when the title's list hands it
+/// over at submission (`crate::list::detach`); its command list does not.
+fn list_key(list: &HostList) -> usize {
+    windows::core::Interface::as_raw(&list.list) as usize
+}
+
+/// `list` records a host copy or resolve into the title texture `resource`,
+/// whose host copy is `texture`: noted when the list is submitted, in the
+/// order of its steps. ([`host_written`] is noted when the list records it,
+/// and a list another thread recorded a moment before may hold an upload of
+/// the texture and still be submitted after this one: [`upload_guard`].)
+/// Only a texture whose host copy is filled from title memory has such
+/// uploads ([`title_written`]): the others are not noted.
+pub(crate) fn host_write_listed(list: &HostList, resource: This, texture: &ID3D12Resource) {
+    if !title_written(texture) {
+        return;
+    }
+    let (resource, by) = (resource as usize, list_key(list));
+    list.defer_host(move || {
+        // A texture the title released after the copy was recorded is not
+        // noted (`forget` took it out of `HOST_WRITTEN`, where the copy put
+        // it): one made at its address since would have every other list's
+        // upload left out. (Under that lock, which `forget` holds too.)
+        let written = HOST_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+        if written.as_ref().is_some_and(|set| set.contains(&resource)) {
+            note_written(resource, by);
+        }
+    });
+}
+
+/// The list `by` ([`list_key`]), which wrote `resource` on the host GPU, is
+/// being submitted.
+fn note_written(resource: usize, by: usize) {
+    let mut map = WRITTEN_BY.lock().unwrap_or_else(|e| e.into_inner());
+    let was = map.get_or_insert_with(HashMap::new).entry(resource).or_insert(by);
+    if *was != by {
+        *was = 0;
+    }
+}
+
+/// Whether a list other than `list` ([`list_key`]) wrote `resource` on the
+/// host GPU and was submitted ([`host_write_listed`]).
+fn written_by_another(resource: usize, list: usize) -> bool {
+    WRITTEN_BY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|map| map.get(&resource).copied())
+        .is_some_and(|by| by != list)
+}
+
 /// The title released a resource.
 pub(crate) fn forget(resource: usize) {
     let mut map = STAGING.lock().unwrap_or_else(|e| e.into_inner());
@@ -923,6 +1223,10 @@ pub(crate) fn forget(resource: usize) {
     let mut set = HOST_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(set) = set.as_mut() {
         set.remove(&resource);
+    }
+    // (A texture made where it was starts with no write of its own.)
+    if let Some(written) = WRITTEN_BY.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        written.remove(&resource);
     }
     // Its memory may be given to other textures now (run 177: most of the
     // "HERO LEAD" lines were views in memory a released texture had held).
@@ -1127,7 +1431,13 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
         // The check, once per submission however many of its lists sample
         // the texture; then, at this list's turn, what its prelude copies.
         list.defer_texture(staging.clone());
-        list.upload_in_prelude(PreludeUpload { staging, copy, on_demand });
+        list.upload_in_prelude(PreludeUpload {
+            staging,
+            copy,
+            on_demand,
+            resource: resource as usize,
+            list: list_key(list),
+        });
         return;
     }
     // The host texture has the staging buffer's contents: only the check
@@ -1236,6 +1546,41 @@ pub(crate) fn prelude_upload() -> bool {
     *ON.get_or_init(|| std::env::var_os("LEONIDA_PRELUDE_UPLOAD").is_none_or(|v| v != "0"))
 }
 
+/// Whether a list's prelude leaves out its upload of a title texture from
+/// title memory when another list wrote the texture on the host GPU and was
+/// submitted before it ([`PreludeUpload::claim`], [`host_write_listed`];
+/// `LEONIDA_UPLOAD_GUARD=0`: made, as before; `LEONIDA_AB` can turn it while
+/// the title runs, the writes are noted either way).
+///
+/// After trustno1-coder/VIctory-NVIDIA e530c003 (aventureroestelar-source),
+/// with the check where 3f6ba011 (Ahyildiz) makes its own, at the prelude's
+/// claim (both GPL-3.0, as this). The title records its lists on several
+/// threads: a list recorded a moment before the one with the decoration
+/// bake's copy into a character's make-up or stubble texture holds an upload
+/// of that texture from title memory, which the copy never reached (the
+/// console's GPU writes it: noise, or another texture's bytes), and can be
+/// submitted after it. The upload lay over the bake, and stayed: no list
+/// recorded after the copy uploads a host-written texture ([`upload_from`]).
+/// There "a face in noise or black for a whole scene, about one launch in
+/// three", and "15-50 such uploads per run are found and skipped" (uploads
+/// recorded in the lists, skipped by a predicate; here those are the ones of
+/// `LEONIDA_PRELUDE_UPLOAD=0`, and are not checked). 3f6ba011 leaves a
+/// prelude's upload out after any host write recorded before the submission
+/// ("broken in about 5 of 10 runs before; clean in 5 of 5 runs after, where
+/// the check fired ~10 times per run"); here only after one submitted before
+/// it, by another list: a list recorded and not yet submitted runs after the
+/// upload, and the list that wrote the texture keeps its own upload, which
+/// its prelude makes ahead of its copy (the first copy into a title texture
+/// that was read before uploads it first, `crate::list`). Not measured in
+/// this tree.
+fn upload_guard() -> bool {
+    crate::toggled!("LEONIDA_UPLOAD_GUARD")
+}
+
+/// Uploads [`PreludeUpload::claim`] left out over a host write
+/// ([`upload_guard`]), since the start.
+static UPLOADS_OVER_WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// A title texture a list reads, for the list's submission
 /// ([`prelude_upload`]): its staging buffer, checked there by the list's
 /// [`HostList::defer_texture`] step, and the host copy the list's prelude
@@ -1246,6 +1591,10 @@ pub(crate) struct PreludeUpload {
     copy: Arc<crate::resource::HostTexture>,
     /// Levels on demand (`crate::tiles`): the host copy, made without memory.
     on_demand: Option<crate::resource::OnDemand>,
+    /// The title's texture ([`upload_guard`]).
+    resource: usize,
+    /// The list that reads it ([`list_key`]).
+    list: usize,
 }
 
 /// A copy of a staging buffer into its host copy that a list's prelude
@@ -1280,15 +1629,19 @@ fn claim_upload(uploaded: &std::sync::atomic::AtomicBool, dirty: &std::sync::ato
 thread_local! {
     /// For tests: copies this thread's submissions gave to preludes.
     static CLAIMED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// For tests: copies this thread's submissions left out of preludes over
+    /// a host write ([`upload_guard`]).
+    static LEFT_OUT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 impl PreludeUpload {
     /// At the submission of the list that reads the texture, with the check of
     /// the texture's memory done for it and the submission lock held: the copy
     /// for the list's prelude to record, if the staging buffer holds what the
-    /// host copy does not. What the list's steps did behind the check before
-    /// is done here: the host copy is told what it holds from now on, and
-    /// levels on demand get their memory ahead of the copy.
+    /// host copy does not and no other list wrote the host copy and was
+    /// submitted before ([`upload_guard`]). What the list's steps did behind
+    /// the check before is done here: the host copy is told what it holds from
+    /// now on, and levels on demand get their memory ahead of the copy.
     pub(crate) fn claim(&self) -> Option<Upload> {
         use std::sync::atomic::Ordering::Relaxed;
         let staging = &self.staging;
@@ -1297,6 +1650,24 @@ impl PreludeUpload {
             crate::copystat::add(crate::copystat::C::TexSkipped, 1);
             return None;
         };
+        // Another list wrote the texture on the host GPU (the decoration
+        // bake's copy) and was submitted first, this one recorded before that
+        // copy, on another thread: its upload would lay title memory over the
+        // copy for good. Left out, and the staging buffer counts as copied:
+        // what the host copy holds is the host's from now on.
+        if upload_guard() && written_by_another(self.resource, self.list) {
+            // A host copy that took the place of one with fewer levels: the
+            // slots that show that one are made again to show this one, which
+            // holds the write (no later upload of a host-written texture asks
+            // for that).
+            if staging.first == staging.level0 && self.copy.grown.swap(false, Relaxed) {
+                crate::descriptor::host::levels_changed_after(staging.memory as u64);
+            }
+            self.left_out();
+            #[cfg(feature = "diagnostics")]
+            crate::copystat::add(crate::copystat::C::TexSkipped, 1);
+            return None;
+        }
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::TexUploads, 1);
         #[cfg(test)]
@@ -1324,6 +1695,28 @@ impl PreludeUpload {
             None => staging.note_held(),
         }
         Some(Upload { staging: staging.clone(), copy: self.copy.clone(), first })
+    }
+
+    /// [`PreludeUpload::claim`] left the copy out over a host write: counted,
+    /// and said for the first eight and then at each power of two.
+    fn left_out(&self) {
+        #[cfg(test)]
+        LEFT_OUT.set(LEFT_OUT.get() + 1);
+        let n = UPLOADS_OVER_WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if n <= 8 || n.is_power_of_two() {
+            // SAFETY: a live texture (the list holds its host copy).
+            let desc = unsafe { self.copy.texture.GetDesc() };
+            tracing::warn!(
+                n,
+                resource = format_args!("{:#x}", self.resource),
+                width = desc.Width,
+                height = desc.Height,
+                levels = desc.MipLevels,
+                format = desc.Format.0,
+                frame = crate::frame::current(),
+                "UPLOAD OVER HOST WRITE: a list's prelude would copy a texture from title memory over what another list, submitted before it, wrote there on the host GPU: left out (LEONIDA_UPLOAD_GUARD)"
+            );
+        }
     }
 }
 
@@ -1779,6 +2172,8 @@ impl Staging {
         static GUARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         // The guard saw no write: a change the hash finds came another way.
         let mut blind = false;
+        // The guard saw a write since the last check ([`partial_written`]).
+        let mut seen = false;
         if !alone
             && self.guard_view
             && *GUARD.get_or_init(|| std::env::var_os("LEONIDA_TEXTURE_GUARD").is_none_or(|v| v != "0"))
@@ -1801,6 +2196,7 @@ impl Staging {
                 return 0;
             }
             blind = unwritten;
+            seen = !unwritten && partial_written();
         }
         // A change the guard did not see: hashed at every check for a while.
         let found_blind = |last: &mut Last| {
@@ -1834,11 +2230,15 @@ impl Staging {
             // there, the usual state while it streams in. Read through the
             // copy, which stands unmapped pages (zeros), and upload what
             // is there; nothing at all mapped changes nothing.
-            // shortcut: read again at most every 30 frames (reading around
-            // unmapped pages is slow, and nothing tells us when pages
-            // arrive): a mip that streams in shows up to 30 frames late.
+            // shortcut: read again at most every 30 frames while the guards
+            // see no write ([`partial_due`]; reading around unmapped pages is
+            // slow): a change they miss shows up to 30 frames late.
             let frame = crate::frame::current();
-            if !exact && last.partial.is_some_and(|at| frame < at + 30) {
+            if !exact && !partial_due(last.partial, frame, seen) {
+                if seen {
+                    // Read in the next frame: the write is not forgotten.
+                    last.asked = 0;
+                }
                 return 0;
             }
             last.partial = Some(frame);
@@ -2732,6 +3132,177 @@ mod prelude_upload_tests {
         assert_eq!(CLAIMED.get(), claimed + 1, "a buffer that is on the card is not copied again");
         assert!(read(&back_f) == now());
     }
+
+    /// Host writes as their lists' submissions note them: they leave out the
+    /// prelude uploads of other lists, not those of the list that wrote the
+    /// texture (its prelude runs ahead of its copy); once two lists wrote it,
+    /// those of every list; a texture released starts anew.
+    #[test]
+    fn a_host_write_is_another_lists_until_the_texture_is_released() {
+        // (Odd numbers, which no texture and no command list has.)
+        let (texture, writer, reader) = (0x51, 0x53, 0x55);
+        assert!(!written_by_another(texture, writer) && !written_by_another(texture, reader));
+        note_written(texture, writer);
+        assert!(!written_by_another(texture, writer), "the writer's own upload runs ahead of its copy");
+        assert!(written_by_another(texture, reader));
+        // The writer submitted again.
+        note_written(texture, writer);
+        assert!(!written_by_another(texture, writer) && written_by_another(texture, reader));
+        // A second list writes it.
+        note_written(texture, reader);
+        assert!(written_by_another(texture, writer) && written_by_another(texture, reader));
+        forget(texture);
+        assert!(!written_by_another(texture, writer) && !written_by_another(texture, reader));
+    }
+
+    /// On the host: a list recorded a moment before another list's copy into
+    /// a texture, as on another recording thread, and submitted after it,
+    /// alone or behind it in one submission, reads what the copy wrote: its
+    /// prelude's upload from title memory is left out. A list submitted ahead
+    /// of the copy's, and the list that makes the copy itself, keep theirs; a
+    /// texture released before the copy's list is submitted is not noted.
+    #[test]
+    fn a_list_submitted_after_a_host_write_reads_the_write() {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
+        const COPY_DEST: u32 = 0x400;
+        const COPY_SOURCE: u32 = 0x800;
+        let Some(host) = crate::host::host() else { return };
+        if !prelude_upload() || !upload_guard() {
+            return;
+        }
+        // 256x256 BC7, nine levels, as the decoration bake's make-up textures;
+        // level 0 is 64 rows of 1,024 bytes.
+        let desc = [3u32, 0, 0, 0, 256, 0, 256, 0x9_0001, 98, 1, 0, 0x105, 0, 0];
+        let whole = crate::resource::placed_bytes(&desc).unwrap() as usize;
+        let (pitch, rows) = (1024usize, 64usize);
+        let bytes = pitch * rows;
+        // A title texture in memory of our own, of made-up bytes.
+        let title_texture = |seed: usize| {
+            // SAFETY: memory of our own that stays.
+            let at = unsafe { VirtualAlloc(std::ptr::null(), whole, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) }.cast::<u8>();
+            // SAFETY: the memory above.
+            unsafe { (0..whole).for_each(|i| at.add(i).write((i * seed + i / 509 + seed) as u8)) };
+            let texture = crate::resource::texture_at(at as u64, &desc).unwrap();
+            crate::resource::want_level(texture, 0);
+            texture
+        };
+        // Level 0 of a host copy, and a buffer laid out as it.
+        let level0 = |copy: &ID3D12Resource| D3D12_TEXTURE_COPY_LOCATION {
+            // SAFETY: a borrowed pointer the location never releases.
+            pResource: unsafe { std::mem::transmute_copy(copy) },
+            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+        };
+        let laid_out = |buffer: &ID3D12Resource| D3D12_TEXTURE_COPY_LOCATION {
+            // SAFETY: as above.
+            pResource: unsafe { std::mem::transmute_copy(buffer) },
+            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                    Offset: 0,
+                    Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                        Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(98),
+                        Width: 256,
+                        Height: 256,
+                        Depth: 1,
+                        RowPitch: pitch as u32,
+                    },
+                },
+            },
+        };
+        // A list reads the texture, as a draw that samples it does: its
+        // prelude uploads it, and level 0 goes into a buffer of its own.
+        let reads = |list: &HostList, texture: This| {
+            let copy = crate::resource::host_copy(texture).unwrap();
+            let back = host.read_back_buffer(bytes as u64).unwrap();
+            upload_from(list, texture, 0);
+            crate::list::ensure_state(list, texture, COPY_SOURCE);
+            // SAFETY: an open list and live resources.
+            unsafe { list.list.CopyTextureRegion(&laid_out(&back), 0, 0, 0, &level0(&copy.texture), None) };
+            back
+        };
+        // The bake's copy into level 0, of 0x5a bytes, noted as `crate::list`
+        // notes a copy into a title texture.
+        let bakes = |list: &HostList, texture: This| {
+            let copy = crate::resource::host_copy(texture).unwrap();
+            let (from, data) = host.upload_buffer(bytes as u64).unwrap();
+            // SAFETY: the buffer's mapped bytes.
+            unsafe { std::ptr::write_bytes(data, 0x5a, bytes) };
+            crate::list::ensure_state(list, texture, COPY_DEST);
+            // SAFETY: an open list and live resources.
+            unsafe { list.list.CopyTextureRegion(&level0(&copy.texture), 0, 0, 0, &laid_out(&from), None) };
+            host_written(texture);
+            host_write_listed(list, texture, &copy.texture);
+            from
+        };
+        let seen = |back: &ID3D12Resource| {
+            let mut data = std::ptr::null_mut();
+            // SAFETY: a read-back buffer of that size, whose list has run.
+            unsafe {
+                back.Map(0, None, Some(&mut data)).unwrap();
+                let seen = std::slice::from_raw_parts(data.cast::<u8>(), bytes).to_vec();
+                back.Unmap(0, None);
+                seen
+            }
+        };
+        let baked = vec![0x5au8; bytes];
+        // Recorded a moment before the bake's list and submitted after it:
+        // alone, then behind it in one submission.
+        for together in [false, true] {
+            let made_up = title_texture(13 + usize::from(together));
+            let reader = host.new_list().unwrap();
+            let back = reads(&reader, made_up);
+            assert_eq!(reader.prelude_upload_count(), 1, "the copy is left to the prelude");
+            reader.close();
+            let baker = host.new_list().unwrap();
+            let _from = bakes(&baker, made_up);
+            baker.close();
+            let (claimed, left_out) = (CLAIMED.get(), LEFT_OUT.get());
+            if together {
+                host.execute(&[&baker, &reader]);
+            } else {
+                host.execute(&[&baker]);
+                host.execute(&[&reader]);
+            }
+            assert_eq!((CLAIMED.get(), LEFT_OUT.get()), (claimed, left_out + 1), "the upload is left out");
+            assert!(seen(&back) == baked, "the list reads the bake");
+        }
+        let left_out = LEFT_OUT.get();
+        // Ahead of the bake's list in one submission: its upload is made.
+        let stubble = title_texture(29);
+        let reader = host.new_list().unwrap();
+        let _back = reads(&reader, stubble);
+        reader.close();
+        let baker = host.new_list().unwrap();
+        let _from = bakes(&baker, stubble);
+        baker.close();
+        let claimed = CLAIMED.get();
+        host.execute(&[&reader, &baker]);
+        assert_eq!(CLAIMED.get(), claimed + 1, "the upload ahead of the bake is made");
+        // The list that bakes reads the texture first: its prelude's upload is
+        // made, and its own copy lies over it.
+        let beard = title_texture(31);
+        let both = host.new_list().unwrap();
+        let back = reads(&both, beard);
+        let _from = bakes(&both, beard);
+        both.close();
+        let claimed = CLAIMED.get();
+        host.execute(&[&both]);
+        assert_eq!(CLAIMED.get(), claimed + 1, "the writer's own upload is made");
+        assert_eq!(LEFT_OUT.get(), left_out, "nothing else is left out");
+        assert!(seen(&back) != baked, "read before the copy");
+        // The title released a texture after the copy into it was recorded
+        // and before that list was submitted: not noted, so a texture made at
+        // its address later has the uploads of every list made. (0x55: no
+        // list's.)
+        let gone = title_texture(37);
+        let baker = host.new_list().unwrap();
+        let _from = bakes(&baker, gone);
+        baker.close();
+        forget(gone as usize);
+        host.execute(&[&baker]);
+        assert!(!written_by_another(gone as usize, 0x55), "a texture released before the submission is not noted");
+    }
 }
 
 #[cfg(test)]
@@ -3313,7 +3884,7 @@ mod alias_cast_tests {
         let Some(host) = crate::host::host() else {
             return;
         };
-        if !host.relaxed_format_casting() {
+        if !super::relaxed_format_casting(&host.device) {
             eprintln!("host lacks RelaxedFormatCastingSupported; skipping castable GPU test");
             return;
         }
@@ -3600,7 +4171,7 @@ mod alias_cast_tests {
         let Some(host) = crate::host::host() else {
             return;
         };
-        if !host.relaxed_format_casting() {
+        if !super::relaxed_format_casting(&host.device) {
             return;
         }
         let heap = HostHeap::new(false, 8).unwrap();
@@ -3711,7 +4282,7 @@ mod alias_cast_tests {
         let Some(host) = crate::host::host() else {
             return;
         };
-        if !host.relaxed_format_casting() {
+        if !super::relaxed_format_casting(&host.device) {
             return;
         }
         let _guard = CastFlagGuard::set(Some(true), Some(true));
@@ -3832,7 +4403,7 @@ mod alias_cast_tests {
         let Some(host) = crate::host::host() else {
             return;
         };
-        if !host.relaxed_format_casting() {
+        if !super::relaxed_format_casting(&host.device) {
             return;
         }
         let _guard = CastFlagGuard::set(Some(true), Some(true));
@@ -4091,11 +4662,11 @@ mod alias_cast_tests {
         let Some(host) = crate::host::host() else {
             return;
         };
-        if !host.relaxed_format_casting() {
+        if !super::relaxed_format_casting(&host.device) {
             println!("host lacks RelaxedFormatCastingSupported");
             return;
         }
-        let freq = host.timestamp_frequency().unwrap_or(1_000_000_000);
+        let freq = unsafe { host.queue().GetTimestampFrequency() }.unwrap_or(1_000_000_000);
         let mut qheap: Option<ID3D12QueryHeap> = None;
         unsafe {
             host.device.CreateQueryHeap(
@@ -4348,5 +4919,416 @@ mod alias_cast_tests {
         for (_, src, ..) in sources {
             crate::object::release(src);
         }
+    }
+
+    /// Both committed (`CreateCommittedResource3`) and placed (`CreatePlacedResource2`, via
+    /// `pool::texture_with_cast` and direct `ID3D12Heap` placement) `R32_UINT` 2D, 2D-array, and
+    /// 3D textures start in `D3D12_BARRIER_LAYOUT_COMMON` (`state == 0`), write texels through
+    /// UAVs after legacy `ResourceBarrier` transitions, transition with legacy `ensure_state` to
+    /// `SHADER_RESOURCE`, and sample directly via `DXGI_FORMAT_R9G9B9E5_SHAREDEXP` SRVs with zero
+    /// `alias` copies.
+    #[test]
+    fn committed_and_placed_r32_uint_textures_cast_to_r9g9b9e5_under_legacy_barriers() {
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT_R9G9B9E5_SHAREDEXP, DXGI_FORMAT_R32_UINT, DXGI_SAMPLE_DESC,
+        };
+
+        struct PoolCastGuard(bool, bool);
+        impl PoolCastGuard {
+            fn new(pool_targets: bool) -> Self {
+                let prev = (
+                    super::TEST_POOL_CAST_TARGETS.get(),
+                    crate::pool::TEST_POOL_FORCE.get(),
+                );
+                super::TEST_POOL_CAST_TARGETS.set(pool_targets);
+                crate::pool::TEST_POOL_FORCE.set(pool_targets);
+                Self(prev.0, prev.1)
+            }
+        }
+        impl Drop for PoolCastGuard {
+            fn drop(&mut self) {
+                super::TEST_POOL_CAST_TARGETS.set(self.0);
+                crate::pool::TEST_POOL_FORCE.set(self.1);
+            }
+        }
+
+        let Some(host) = crate::host::host() else {
+            return;
+        };
+        if !super::relaxed_format_casting(&host.device) {
+            eprintln!("host lacks RelaxedFormatCastingSupported; skipping committed+placed cast test");
+            return;
+        }
+        let _cast_guard = CastFlagGuard::set(Some(true), Some(true));
+        let heap = HostHeap::new(false, 32).unwrap();
+        let (out_buf, out_ptr) = host.shared_buffer(1024).unwrap();
+        // SAFETY: live buffer.
+        let out_gpu = unsafe { out_buf.GetGPUVirtualAddress() };
+
+        let write_2d = compile_cs(
+            "#define RS \"DescriptorTable(UAV(u0)), RootConstants(num32BitConstants=1, b0)\"\n\
+             RWTexture2D<uint> u : register(u0);\n\
+             cbuffer C : register(b0) { uint packed_val; };\n\
+             [RootSignature(RS)][numthreads(4, 4, 1)]\n\
+             void main(uint3 id : SV_DispatchThreadID) { u[id.xy] = packed_val; }",
+        );
+        let read_2d = compile_cs(
+            "#define RS \"DescriptorTable(SRV(t0)), UAV(u0), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_POINT)\"\n\
+             Texture2D<float3> t : register(t0);\n\
+             SamplerState s : register(s0);\n\
+             RWByteAddressBuffer o : register(u0);\n\
+             [RootSignature(RS)][numthreads(1, 1, 1)]\n\
+             void main(uint3 id : SV_DispatchThreadID) {\n\
+                 o.Store3(0, asuint(t.SampleLevel(s, float2(0.5, 0.5), 0.0)));\n\
+                 o.Store3(12, asuint(t.SampleLevel(s, float2(0.5, 0.5), 1.0)));\n\
+             }",
+        );
+        let write_arr = compile_cs(
+            "#define RS \"DescriptorTable(UAV(u0)), RootConstants(num32BitConstants=1, b0)\"\n\
+             RWTexture2DArray<uint> u : register(u0);\n\
+             cbuffer C : register(b0) { uint bias; };\n\
+             [RootSignature(RS)][numthreads(4, 4, 1)]\n\
+             void main(uint3 id : SV_DispatchThreadID) {\n\
+                 uint s = id.z;\n\
+                 u[id] = (24u << 27) | (bias + s * 11u) | ((bias + s * 7u + 3u) << 9) | ((bias + s * 5u + 9u) << 18);\n\
+             }",
+        );
+        let read_arr = compile_cs(
+            "#define RS \"DescriptorTable(SRV(t0)), UAV(u0), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_POINT)\"\n\
+             Texture2DArray<float3> t : register(t0);\n\
+             SamplerState s : register(s0);\n\
+             RWByteAddressBuffer o : register(u0);\n\
+             [RootSignature(RS)][numthreads(1, 1, 1)]\n\
+             void main(uint3 id : SV_DispatchThreadID) {\n\
+                 [unroll] for (uint k = 0; k < 3; ++k) {\n\
+                     o.Store3(k * 12, asuint(t.SampleLevel(s, float3(0.5, 0.5, k), 0.0)));\n\
+                 }\n\
+             }",
+        );
+        let write_3d = compile_cs(
+            "#define RS \"DescriptorTable(UAV(u0)), RootConstants(num32BitConstants=1, b0)\"\n\
+             RWTexture3D<uint> u : register(u0);\n\
+             cbuffer C : register(b0) { uint bias; };\n\
+             [RootSignature(RS)][numthreads(4, 4, 4)]\n\
+             void main(uint3 id : SV_DispatchThreadID) {\n\
+                 u[id] = (24u << 27) | (bias + id.x) | ((bias + id.y + 10u) << 9) | ((bias + id.z + 20u) << 18);\n\
+             }",
+        );
+        let read_3d = compile_cs(
+            "#define RS \"DescriptorTable(SRV(t0)), UAV(u0), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_POINT)\"\n\
+             Texture3D<float3> t : register(t0);\n\
+             SamplerState s : register(s0);\n\
+             RWByteAddressBuffer o : register(u0);\n\
+             [RootSignature(RS)][numthreads(1, 1, 1)]\n\
+             void main(uint3 id : SV_DispatchThreadID) {\n\
+                 o.Store3(0, asuint(t.SampleLevel(s, float3(2.5 / 8.0, 3.5 / 8.0, 1.5 / 4.0), 0.0)));\n\
+             }",
+        );
+
+        // Exercise both runtime paths: `CreateCommittedResource3` (`placed_pool == false`) and
+        // `CreatePlacedResource2` via `pool::texture_with_cast` (`placed_pool == true`).
+        for (mode_idx, placed_pool) in [(0u32, false), (1u32, true)] {
+            let _pool_guard = PoolCastGuard::new(placed_pool);
+            let bias = 20 + mode_idx * 40;
+
+            // 1. 2D 2-mip R32_UINT texture
+            {
+                let addr = alloc_title_pages(256 << 10);
+                let source = make_source_at(addr, &tex_words(3, 16, 16, 1, 2, 42, 4));
+                let copy = crate::resource::host_copy(source).expect("source host copy");
+                assert!(copy.castable_r9g9b9e5, "R32_UINT 2D must be castable (placed={placed_pool})");
+                assert_eq!(copy.state.load(Relaxed), 0, "castable texture must start in legacy COMMON (0)");
+                assert_eq!(crate::pool::fresh(&copy.texture), placed_pool, "pool placement mismatch");
+
+                let placed_words = tex_words(3, 16, 16, 1, 2, 67, 0);
+                let mut placed_desc = [0u32; 16];
+                placed_desc[..10].copy_from_slice(&[67, 4, 5768, 0, 0, 2, 0, 0, 0, 0]);
+                placed_desc[10] = addr as u32;
+                placed_desc[11] = (addr >> 32) as u32;
+                let uav0 = View::Unordered(source as usize, 0, Some([42, 4, 0, 0, 0, 0, 0, 0, 0, 0]));
+                let uav1 = View::Unordered(source as usize, 0, Some([42, 4, 1, 0, 0, 0, 0, 0, 0, 0]));
+                let srv = View::Placed(false, placed_words, placed_desc);
+                let placed_obj = match crate::descriptor::host::placed_texture(&srv).unwrap() {
+                    View::Shader(r, _) => r as This,
+                    _ => unreachable!(),
+                };
+
+                let slots = heap.dynamic(3).unwrap();
+                heap.make_at(slots, &uav0);
+                heap.make_at(slots + 1, &uav1);
+                heap.make_at(slots + 2, &srv);
+
+                let copies_before = TEST_ALIAS_COPIES.get();
+                let list = host.new_list().unwrap();
+                crate::draw::readable(&list, ResourceType::Uav, &uav0);
+                let p0 = pack_rgb9e5_unit(bias + 1, bias + 2, bias + 3);
+                let p1 = pack_rgb9e5_unit(bias + 11, bias + 12, bias + 13);
+                unsafe {
+                    list.list.SetDescriptorHeaps(&[Some(heap.heap.clone())]);
+                    list.list.SetComputeRootSignature(&write_2d.0);
+                    list.list.SetPipelineState(&write_2d.1);
+                    list.list.SetComputeRootDescriptorTable(0, gpu_slot(&heap, slots));
+                    list.list.SetComputeRoot32BitConstants(1, 1, (&raw const p0).cast(), 0);
+                    list.list.Dispatch(4, 4, 1);
+                    list.list.SetComputeRootDescriptorTable(0, gpu_slot(&heap, slots + 1));
+                    list.list.SetComputeRoot32BitConstants(1, 1, (&raw const p1).cast(), 0);
+                    list.list.Dispatch(2, 2, 1);
+
+                    assert!(crate::draw::readable(&list, ResourceType::Srv, &srv));
+                    list.list.SetComputeRootSignature(&read_2d.0);
+                    list.list.SetPipelineState(&read_2d.1);
+                    list.list.SetComputeRootDescriptorTable(0, gpu_slot(&heap, slots + 2));
+                    list.list.SetComputeRootUnorderedAccessView(1, out_gpu);
+                    list.list.Dispatch(1, 1, 1);
+                }
+                list.close();
+                host.execute(&[&list]);
+                assert_eq!(TEST_ALIAS_COPIES.get() - copies_before, 0, "0 alias copies (placed={placed_pool})");
+                assert!(crate::resource::made_copy(placed_obj).is_none());
+                let m0 = unsafe { out_ptr.cast::<[f32; 3]>().read_volatile() };
+                let m1 = unsafe { out_ptr.add(12).cast::<[f32; 3]>().read_volatile() };
+                assert_eq!(m0, [(bias + 1) as f32, (bias + 2) as f32, (bias + 3) as f32]);
+                assert_eq!(m1, [(bias + 11) as f32, (bias + 12) as f32, (bias + 13) as f32]);
+                heap.release(slots, 3);
+                crate::object::release(source);
+            }
+
+            // 2. 2D Array (3 slices) R32_UINT texture
+            {
+                let addr = alloc_title_pages(256 << 10);
+                let source = make_source_at(addr, &tex_words(3, 16, 16, 3, 1, 42, 4));
+                let copy = crate::resource::host_copy(source).expect("array source host copy");
+                assert!(copy.castable_r9g9b9e5);
+                assert_eq!(crate::pool::fresh(&copy.texture), placed_pool);
+
+                let placed_words = tex_words(3, 16, 16, 3, 1, 67, 0);
+                let mut placed_desc = [0u32; 16];
+                // TEXTURE2DARRAY = 5: MostDetailedMip=0, MipLevels=1, FirstArraySlice=0, ArraySize=3
+                placed_desc[..10].copy_from_slice(&[67, 5, 5768, 0, 0, 1, 0, 3, 0, 0]);
+                placed_desc[10] = addr as u32;
+                placed_desc[11] = (addr >> 32) as u32;
+                let uav = View::Unordered(source as usize, 0, Some([42, 5, 0, 0, 3, 0, 0, 0, 0, 0]));
+                let srv = View::Placed(false, placed_words, placed_desc);
+
+                let slots = heap.dynamic(2).unwrap();
+                heap.make_at(slots, &uav);
+                heap.make_at(slots + 1, &srv);
+                let copies_before = TEST_ALIAS_COPIES.get();
+                let list = host.new_list().unwrap();
+                crate::draw::readable(&list, ResourceType::Uav, &uav);
+                unsafe {
+                    list.list.SetDescriptorHeaps(&[Some(heap.heap.clone())]);
+                    list.list.SetComputeRootSignature(&write_arr.0);
+                    list.list.SetPipelineState(&write_arr.1);
+                    list.list.SetComputeRootDescriptorTable(0, gpu_slot(&heap, slots));
+                    list.list.SetComputeRoot32BitConstants(1, 1, (&raw const bias).cast(), 0);
+                    list.list.Dispatch(4, 4, 3);
+
+                    assert!(crate::draw::readable(&list, ResourceType::Srv, &srv));
+                    list.list.SetComputeRootSignature(&read_arr.0);
+                    list.list.SetPipelineState(&read_arr.1);
+                    list.list.SetComputeRootDescriptorTable(0, gpu_slot(&heap, slots + 1));
+                    list.list.SetComputeRootUnorderedAccessView(1, out_gpu);
+                    list.list.Dispatch(1, 1, 1);
+                }
+                list.close();
+                host.execute(&[&list]);
+                assert_eq!(TEST_ALIAS_COPIES.get() - copies_before, 0);
+                for k in 0..3u32 {
+                    let got = unsafe { out_ptr.add(k as usize * 12).cast::<[f32; 3]>().read_volatile() };
+                    assert_eq!(
+                        got,
+                        [(bias + k * 11) as f32, (bias + k * 7 + 3) as f32, (bias + k * 5 + 9) as f32],
+                        "placed={placed_pool} slice {k}"
+                    );
+                }
+                heap.release(slots, 2);
+                crate::object::release(source);
+            }
+
+            // 3. 3D Volume (`8x8x4`) R32_UINT texture
+            {
+                let addr = alloc_title_pages(256 << 10);
+                let source = make_source_at(addr, &tex_words(4, 8, 8, 4, 1, 42, 4));
+                let copy = crate::resource::host_copy(source).expect("3d source host copy");
+                assert!(copy.castable_r9g9b9e5);
+                assert_eq!(crate::pool::fresh(&copy.texture), placed_pool);
+
+                let placed_words = tex_words(4, 8, 8, 4, 1, 67, 0);
+                let mut placed_desc = [0u32; 16];
+                placed_desc[..10].copy_from_slice(&[67, 8, 5768, 0, 0, 1, 0, 0, 0, 0]);
+                placed_desc[10] = addr as u32;
+                placed_desc[11] = (addr >> 32) as u32;
+                let uav = View::Unordered(source as usize, 0, Some([42, 8, 0, 0, 4, 0, 0, 0, 0, 0]));
+                let srv = View::Placed(false, placed_words, placed_desc);
+
+                let slots = heap.dynamic(2).unwrap();
+                heap.make_at(slots, &uav);
+                heap.make_at(slots + 1, &srv);
+                let copies_before = TEST_ALIAS_COPIES.get();
+                let list = host.new_list().unwrap();
+                crate::draw::readable(&list, ResourceType::Uav, &uav);
+                unsafe {
+                    list.list.SetDescriptorHeaps(&[Some(heap.heap.clone())]);
+                    list.list.SetComputeRootSignature(&write_3d.0);
+                    list.list.SetPipelineState(&write_3d.1);
+                    list.list.SetComputeRootDescriptorTable(0, gpu_slot(&heap, slots));
+                    list.list.SetComputeRoot32BitConstants(1, 1, (&raw const bias).cast(), 0);
+                    list.list.Dispatch(2, 2, 1);
+
+                    assert!(crate::draw::readable(&list, ResourceType::Srv, &srv));
+                    list.list.SetComputeRootSignature(&read_3d.0);
+                    list.list.SetPipelineState(&read_3d.1);
+                    list.list.SetComputeRootDescriptorTable(0, gpu_slot(&heap, slots + 1));
+                    list.list.SetComputeRootUnorderedAccessView(1, out_gpu);
+                    list.list.Dispatch(1, 1, 1);
+                }
+                list.close();
+                host.execute(&[&list]);
+                assert_eq!(TEST_ALIAS_COPIES.get() - copies_before, 0);
+                let got = unsafe { out_ptr.cast::<[f32; 3]>().read_volatile() };
+                assert_eq!(got, [(bias + 2) as f32, (bias + 3 + 10) as f32, (bias + 1 + 20) as f32]);
+                heap.release(slots, 2);
+                crate::object::release(source);
+            }
+        }
+
+        // Direct `create_placed_r9g9b9e5_or_legacy` at a non-zero `ID3D12Heap` offset: UAV write ->
+        // legacy `ResourceBarrier` -> `DXGI_FORMAT_R9G9B9E5_SHAREDEXP` SRV sample.
+        {
+            let mut desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                Alignment: 0,
+                Width: 8,
+                Height: 8,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: DXGI_FORMAT_R32_UINT,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+                Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            };
+            let info = super::r9g9b9e5_placed_allocation_info(&host.device, &mut desc);
+            let offset = info.Alignment.max(65536);
+            let mut raw_heap: Option<ID3D12Heap> = None;
+            unsafe {
+                host.device
+                    .CreateHeap(
+                        &D3D12_HEAP_DESC {
+                            SizeInBytes: offset + info.SizeInBytes.max(65536),
+                            Properties: D3D12_HEAP_PROPERTIES {
+                                Type: D3D12_HEAP_TYPE_DEFAULT,
+                                ..Default::default()
+                            },
+                            Alignment: 0,
+                            Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES,
+                        },
+                        &mut raw_heap,
+                    )
+                    .unwrap();
+            }
+            let raw_heap = raw_heap.unwrap();
+            let (tex, castable) = unsafe {
+                super::create_placed_r9g9b9e5_or_legacy(
+                    &host.device,
+                    &raw_heap,
+                    offset,
+                    &desc,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    None,
+                    true,
+                )
+                .unwrap()
+            };
+            assert!(castable);
+            let slots = heap.dynamic(2).unwrap();
+            let step = unsafe {
+                host.device
+                    .GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+            } as usize;
+            let cpu0 = unsafe { heap.heap.GetCPUDescriptorHandleForHeapStart() };
+            unsafe {
+                host.device.CreateUnorderedAccessView(
+                    &tex,
+                    None::<&ID3D12Resource>,
+                    Some(&D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                        Format: DXGI_FORMAT_R32_UINT,
+                        ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
+                        Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                            Texture2D: D3D12_TEX2D_UAV { MipSlice: 0, PlaneSlice: 0 },
+                        },
+                    }),
+                    D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu0.ptr + slots as usize * step },
+                );
+                host.device.CreateShaderResourceView(
+                    &tex,
+                    Some(&D3D12_SHADER_RESOURCE_VIEW_DESC {
+                        Format: DXGI_FORMAT_R9G9B9E5_SHAREDEXP,
+                        ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+                        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                            Texture2D: D3D12_TEX2D_SRV {
+                                MostDetailedMip: 0,
+                                MipLevels: 1,
+                                PlaneSlice: 0,
+                                ResourceMinLODClamp: 0.0,
+                            },
+                        },
+                    }),
+                    D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu0.ptr + (slots as usize + 1) * step },
+                );
+            }
+            let list = host.new_list().unwrap();
+            let packed = pack_rgb9e5_unit(311, 212, 113);
+            unsafe {
+                list.list.ResourceBarrier(&[crate::host::transition(
+                    &tex,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                )]);
+                list.list.SetDescriptorHeaps(&[Some(heap.heap.clone())]);
+                list.list.SetComputeRootSignature(&write_2d.0);
+                list.list.SetPipelineState(&write_2d.1);
+                list.list.SetComputeRootDescriptorTable(0, gpu_slot(&heap, slots));
+                list.list.SetComputeRoot32BitConstants(1, 1, (&raw const packed).cast(), 0);
+                list.list.Dispatch(2, 2, 1);
+                list.list.ResourceBarrier(&[crate::host::transition(
+                    &tex,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                        | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                )]);
+                list.list.SetComputeRootSignature(&read_2d.0);
+                list.list.SetPipelineState(&read_2d.1);
+                list.list.SetComputeRootDescriptorTable(0, gpu_slot(&heap, slots + 1));
+                list.list.SetComputeRootUnorderedAccessView(1, out_gpu);
+                list.list.Dispatch(1, 1, 1);
+            }
+            list.close();
+            host.execute(&[&list]);
+            let got = unsafe { out_ptr.cast::<[f32; 3]>().read_volatile() };
+            assert_eq!(got, [311.0, 212.0, 113.0]);
+            heap.release(slots, 2);
+        }
+        assert!(unsafe { host.device.GetDeviceRemovedReason() }.is_ok());
+    }
+}
+
+#[cfg(test)]
+mod partial_tests {
+    use super::partial_due;
+
+    /// A partly mapped texture read with the bytes its pages held before
+    /// its texels landed is read again the frame after the guards see the
+    /// write, not 30 frames later; with no write, every 30th frame.
+    #[test]
+    fn a_partly_mapped_texture_is_read_again_after_a_write() {
+        assert!(partial_due(None, 100, false));
+        assert!(partial_due(None, 100, true));
+        assert!(!partial_due(Some(100), 100, true));
+        assert!(partial_due(Some(100), 101, true));
+        assert!(!partial_due(Some(100), 101, false));
+        assert!(!partial_due(Some(100), 129, false));
+        assert!(partial_due(Some(100), 130, false));
     }
 }
