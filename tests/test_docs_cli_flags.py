@@ -104,7 +104,9 @@ def extract_ps1_params(content):
         i += 1
     param_body = cleaned[start:i - 1 if depth == 0 else i]
 
-    parts, cur, nest = [], [], 0
+    # Each part is cut at its default, the first "=" outside brackets and quotes: [Parameter(Mandatory = $true)]
+    # has one inside, and [ValidatePattern('^[(]$')] a quoted bracket.
+    parts, cur, nest, cut = [], [], 0, None
     in_sgl = in_dbl = False
     for ch in param_body:
         if ch == "'" and not in_dbl:
@@ -118,26 +120,17 @@ def extract_ps1_params(content):
                 if nest > 0:
                     nest -= 1
             elif ch == "," and nest == 0:
-                parts.append("".join(cur).strip())
-                cur = []
+                parts.append("".join(cur[:cut]).strip())
+                cur, cut = [], None
                 continue
+            elif ch == "=" and nest == 0 and cut is None:
+                cut = len(cur)
         cur.append(ch)
     if cur:
-        parts.append("".join(cur).strip())
+        parts.append("".join(cur[:cut]).strip())
 
     params = set()
-    for part in parts:
-        # The default starts at the first "=" outside brackets: [Parameter(Mandatory = $true)][string]$Game has one inside.
-        nest, cut = 0, len(part)
-        for i, ch in enumerate(part):
-            if ch in "([{":
-                nest += 1
-            elif ch in ")]}":
-                nest -= 1
-            elif ch == "=" and nest == 0:
-                cut = i
-                break
-        decl = part[:cut]
+    for decl in parts:
         vars_found = re.findall(r"\$([a-zA-Z_][a-zA-Z0-9_]*)", decl)
         if vars_found:
             params.add(vars_found[-1].lower())
@@ -263,6 +256,8 @@ class DocsCliFlags(unittest.TestCase):
         ps1_pages = {"docs/b.md": "```\n.\\scripts\\test.ps1 -ValidParam -BadParam\n```\n"}
         ps1_sources = {"scripts/test.ps1": "param([Parameter(Mandatory = $true)][string]$ValidParam)"}
         self.assertEqual(ps1_flag_mismatches(ps1_pages, ps1_sources), [("docs/b.md:2", "scripts/test.ps1", "-BadParam")])
+        self.assertEqual(extract_ps1_params("param([ValidatePattern('^[(]$')][string]$Name = $Fallback, $Other)"),
+                         {"name", "other"})
         rust = '#[arg(long)]\n/// doc\npub one_submit: bool,\n#[arg(short, long)]\nno_merge: bool,\n'
         self.assertEqual(clap_long_flags(rust), ["--one-submit", "--no-merge"])
 
