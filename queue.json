@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T19:38:50Z",
+  "generated_at": "2026-11-29T19:44:05Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 384,
-    "needing_tests": 182,
+    "gate_passing_candidates": 385,
+    "needing_tests": 183,
     "ready_to_merge": 10,
-    "llm_cached": 182,
-    "llm_calls_this_run": 0
+    "llm_cached": 183,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -5258,6 +5258,33 @@
       "red_flags": [
         "sgpr_uses uses a name prefix match (starts_with S_CMOV), which is broader than the listed opcodes; confirm no other S_CMOV* variant is miscl",
         "mesh_wave test asserts fixed instruction-offset indices (e.g. [12]) that depend on encoding lengths and are fragile to encoder changes"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2125,
+      "title": "Docs: explain the NVIDIA driver-blob workaround under Wine",
+      "url": "https://github.com/xcl-dev/xcl/pull/2125",
+      "author": "mokkamokacaffe",
+      "base": "main",
+      "head_sha": "468faa47a2af45678fc2ea6c18793a8b3b17f434",
+      "updated_at": "2026-11-29T19:32:24Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm that XCL_PSO_DISK_CACHE=0 is a real, read-only-compatible setting in the code and that the README wording and linked issue #2003 match its behavior.",
+      "red_flags": [
+        "Workaround is based on a single reporter's result; no reproduction or comparison data is included in the diff",
+        "Documents a crash in vkCreateGraphicsPipelines as addressed by a cache toggle without stating a verified root cause"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

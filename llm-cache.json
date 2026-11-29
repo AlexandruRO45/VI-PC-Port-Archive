@@ -440,6 +440,16 @@
       "test_tier": 1,
       "testing_hint": "Run the partition.rs unit tests, especially the new lane_mask_taint test. Confirm VOP2/VOP3 v_cndmask and carry-op SRC2 decoding (EXEC, M0, null, constants) and WREXEC classification behave as described."
     },
+    "2125:468faa47a2af45678fc2ea6c18793a8b3b17f434": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Workaround is based on a single reporter's result; no reproduction or comparison data is included in the diff",
+        "Documents a crash in vkCreateGraphicsPipelines as addressed by a cache toggle without stating a verified root cause"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Confirm that XCL_PSO_DISK_CACHE=0 is a real, read-only-compatible setting in the code and that the README wording and linked issue #2003 match its behavior."
+    },
     "2134:5ea738c9377b677733621fa33e85f11f386b962c": {
       "gpu_targets": [
         "amd"
