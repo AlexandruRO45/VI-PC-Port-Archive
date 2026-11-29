@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T13:51:18Z",
+  "generated_at": "2026-11-29T13:56:50Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 384,
-    "needing_tests": 163,
+    "needing_tests": 228,
     "ready_to_merge": 34,
-    "llm_cached": 163,
-    "llm_calls_this_run": 1
+    "llm_cached": 183,
+    "llm_calls_this_run": 20
   },
   "items": [
     {
@@ -113,6 +113,429 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2435,
+      "title": "xcl run: xcl replay variants (--sub, --profile, --split, --loops)",
+      "url": "https://github.com/xcl-dev/xcl/pull/2435",
+      "author": "madaraXor",
+      "base": "main",
+      "head_sha": "edcc0b7e290a849fc090ee7e1e6b50d19bf4a4b9",
+      "updated_at": "2026-11-26T10:26:24Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Replay a captured draw with --sub, --profile ps_6_7, --split and --loops; confirm unmatched --sub is reported, loop pass counts match the expected count, and the substitution changes the shader output.",
+      "red_flags": [
+        "Diff is truncated mid-file in texel_image.rs (crc32 is cut off), so the full change cannot be reviewed.",
+        "Changed-file list includes many hle/d3d12x runtime files (bind, capture, dred, list_x, real) whose diffs are not shown.",
+        "--sub injects unvalidated text into translated HLSL and --loops adds counters to the pixel shader; both alter shader output and need GPU ver"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2434,
+      "title": "xcl run: xcl replay runs one captured call alone",
+      "url": "https://github.com/xcl-dev/xcl/pull/2434",
+      "author": "madaraXor",
+      "base": "main",
+      "head_sha": "dca8cebc27c13ccd5f0a2d695291c94b8341abae",
+      "updated_at": "2026-11-26T10:26:18Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Replay a captured draw and a dispatch with xcl replay: confirm GPU time and target/UAV PNGs are written, and that a hanging call reports 'timed out' from the child. Check --no-run and --debug.",
+      "red_flags": [
+        "Stacked on #2433; the diff shown is truncated, so the full scope and the test body cannot be fully verified.",
+        "Touches many hle/d3d12x files (bind, capture, real, dred, list_x) beyond the replay tool; intent of those changes is unclear from the visibl",
+        "Replay test skips without a GPU or root signature support, so CI may give little coverage of the new GPU path."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2433,
+      "title": "xcl run: xcl replay translates the shaders of a capture again",
+      "url": "https://github.com/xcl-dev/xcl/pull/2433",
+      "author": "madaraXor",
+      "base": "main",
+      "head_sha": "d0bad53fe7b8073002605a94c4c0b65798641415",
+      "updated_at": "2026-11-26T10:26:13Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xcl replay translate path on a captured VS/PS and confirm HLSL and the compiled output land in replay_<name>. Also confirm a capture with a GS is refused before any files are written, and that --out rejects paths",
+      "red_flags": [
+        "Diff is truncated; the hle/d3d12x capture and manifest changes cannot be fully reviewed from this excerpt",
+        "texel_image format table (DXGI IDs and channel bit widths) is hand-written with no visible test covering most entries",
+        "3D texture slices are silently capped at 16 columns in the PNG layout, so deeper textures are cut off without a warning"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2432,
+      "title": "D3D12.X: texture read-backs as PNG images",
+      "url": "https://github.com/xcl-dev/xcl/pull/2432",
+      "author": "madaraXor",
+      "base": "main",
+      "head_sha": "47447e49b5c5e344b90f19e9c632bd152e77e90a",
+      "updated_at": "2026-11-26T10:26:08Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [d3d12, memory; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2430,
+      "title": "D3D12.X: XCL_CAPTURE_DRAW writes one draw or dispatch to disk",
+      "url": "https://github.com/xcl-dev/xcl/pull/2430",
+      "author": "madaraXor",
+      "base": "main",
+      "head_sha": "3d496a1723f81856a3d445f27412c1ba6707c756",
+      "updated_at": "2026-11-26T10:26:00Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [d3d12, memory; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2429,
+      "title": "D3D12.X: the capture format of one draw or dispatch",
+      "url": "https://github.com/xcl-dev/xcl/pull/2429",
+      "author": "madaraXor",
+      "base": "main",
+      "head_sha": "69e0883d7e61f85c171dac64407319caa68c54d9",
+      "updated_at": "2026-11-26T02:12:33Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [d3d12; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2289,
+      "title": "Recompiler: drop redundant IsNaN checks in direct DXIL cvt_u32 and f16_rtz",
+      "url": "https://github.com/xcl-dev/xcl/pull/2289",
+      "author": "ramon-victor",
+      "base": "main",
+      "head_sha": "eaa509ddbcb77ef688895a73873bc446e3afb7fa",
+      "updated_at": "2026-11-26T19:19:28Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm the emitted DXIL for v_cvt_u32_f32 and v_cvt_pkrtz_f16_f32 has no isSpecialFloat calls and validates, then check on GPU that NaN/<=0 map to 0, >=2^32 saturates, and RTZ rounding matches the ISA reference.",
+      "red_flags": [
+        "Relies on unordered fcmp ule and ordered ogt NaN semantics; verify no fast-math nnan flag lets the optimizer fold these comparisons differen",
+        "GPU execution assertions are skipped silently when wave32 is unsupported, so runtime coverage depends on hardware availability.",
+        "Sample-based validation (573 programs) and timing gains are reported, but no full-corpus or runtime rendering check is included."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2267,
+      "title": "Recompiler: specialize constant-selector v_perm_b32 in direct DXIL",
+      "url": "https://github.com/xcl-dev/xcl/pull/2267",
+      "author": "ramon-victor",
+      "base": "main",
+      "head_sha": "c6651548d9b30d1da3929e5cbbe7de1d9c6067ca",
+      "updated_at": "2026-11-26T19:19:35Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the perm_b32_const selector test on a wave32-capable GPU and confirm all 10 selector patterns match reference output across the 8 input lanes. Also rerun the seeded 600-program direct DXIL validation sample and confi",
+      "red_flags": [
+        "Validation sample command and results are cut off in the description, so the corpus-level claim is unverified",
+        "GPU check covers only 8 input vectors per selector and skips entirely without wave32 support",
+        "Select-count threshold (<=20) is a heuristic that could pass or fail for reasons unrelated to correctness"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2262,
+      "title": "Recompiler: simplify self-squared and constant factors in direct DXIL mul_legacy",
+      "url": "https://github.com/xcl-dev/xcl/pull/2262",
+      "author": "ramon-victor",
+      "base": "main",
+      "head_sha": "b0c2efde0a9c3ba6e8e5a9476398bc556e7ee9f7",
+      "updated_at": "2026-11-26T19:19:29Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm the new mul_legacy_fastpath_tests pass with the GPU run (not skipped), and that shader suites using v_mul_legacy_f32 show no output changes for \u00b10, \u00b1Inf, NaN, and finite inputs.",
+      "red_flags": [
+        "GPU bit-exactness test returns early via skip_test when wave32 is unsupported, so runtime checks may not execute",
+        "Claimed bit-identity for all 2^32 f32 values is only sampled at 8 inputs in the test",
+        "Changes shader lowering for a very common instruction; regressions would affect broad rendering output"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2129,
+      "title": "Scripts: cold driver benchmark of compute pipelines over thread counts (#2088)",
+      "url": "https://github.com/xcl-dev/xcl/pull/2129",
+      "author": "Creaa",
+      "base": "main",
+      "head_sha": "30a3ef1055ed5da9d04a6ca667996112756486c1",
+      "updated_at": "2026-11-26T15:51:43Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:docs-ci",
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new timing-line unit test and the script fixture tests. On a GPU machine, confirm XCL_PIPELINE_CACHE_OFF=1 refuses without Developer Mode, and that XCL_PIPELINE_TIMES line count matches the pipelines made plus re",
+      "red_flags": [
+        "XCL_PIPELINE_TIMES opens the file in append mode, so lines from earlier runs persist unless the caller deletes the file first",
+        "Cache disable is process-wide and happens before pipeline creation; the diff is truncated, so the script's per-run cleanup of the copied xcl"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2111,
+      "title": "Frame clock: report the gaps between shown frames with the activity line",
+      "url": "https://github.com/xcl-dev/xcl/pull/2111",
+      "author": "brandostrong",
+      "base": "main",
+      "head_sha": "b8e94b2469bcc9fce2be3621c7f1feabeea666b8",
+      "updated_at": "2026-11-26T08:54:56Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [d3d12; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2090,
+      "title": "D3D12.X: read the title's sparse windows directly instead of copying them",
+      "url": "https://github.com/xcl-dev/xcl/pull/2090",
+      "author": "brandostrong",
+      "base": "main",
+      "head_sha": "5e71371dffbdc8b9f58aa8b58493803e522ed070",
+      "updated_at": "2026-11-25T22:36:03Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:memory",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [d3d12, docs-ci, memory; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2056,
+      "title": "Recompiler: speed up direct DXIL BitWriter, Module interning, and Shader::op",
+      "url": "https://github.com/xcl-dev/xcl/pull/2056",
+      "author": "zondy1i",
+      "base": "main",
+      "head_sha": "8fc4de1ab7ab9774de3c88fab9da4c2f97c9bee5",
+      "updated_at": "2026-11-26T02:59:31Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [recompiler, tests; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2053,
+      "title": "D3D12.X: catch panics in async PSO builds so waiters and workers do not stall",
+      "url": "https://github.com/xcl-dev/xcl/pull/2053",
+      "author": "RandomGithub12309",
+      "base": "main",
+      "head_sha": "ea16145a4694f0b05a3b00bd76e8ccd973d384bc",
+      "updated_at": "2026-11-26T16:19:10Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the three new pso_async used_tests, then check that a forced panic in an async PSO build wakes waiting binds with the stand-in and later pipelines still build on the worker and preload pools.",
+      "red_flags": [
+        "Diff is truncated mid-test, so the inline-bind regression test and its assertions cannot be fully reviewed",
+        "Regression tests depend on wall-clock sleeps and 5-second timeouts, which may be flaky under load",
+        "Panic recovery via catch_unwind with AssertUnwindSafe may leave shared PSO or demand state inconsistent after an unwind"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2018,
       "title": "Recompiler: XCL_COMPACT_NEST=auto nests programs of 512 cases or more",
       "url": "https://github.com/xcl-dev/xcl/pull/2018",
@@ -205,6 +628,34 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1849,
+      "title": "Scripts: measure NVIDIA PSOs with a temporary cache-off profile",
+      "url": "https://github.com/xcl-dev/xcl/pull/1849",
+      "author": "Daydream3r",
+      "base": "main",
+      "head_sha": "2cc2ba1ac89b53e3e025ea273e29e4c5d45f92c4",
+      "updated_at": "2026-11-26T06:28:09Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 3,
+      "areas": [
+        "area:docs-ci",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [docs-ci, recompiler, shaders; NVIDIA]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
       "number": 1826,
       "title": "Shaders: xcl pipelines --shard k/n splits the journal over processes",
       "url": "https://github.com/xcl-dev/xcl/pull/1826",
@@ -237,6 +688,64 @@
         "Concurrent reader (xcl pipelines --watch) against a live writer has no visible guard beyond torn-frame trimming at open"
       ],
       "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1819,
+      "title": "D3D12.X: use per-queue cpu_writes workers and atomic 64-bit stores",
+      "url": "https://github.com/xcl-dev/xcl/pull/1819",
+      "author": "n-romanovich",
+      "base": "main",
+      "head_sha": "0062ee19f59cfed9ce0a4551a5a9a62f35196a01",
+      "updated_at": "2026-11-26T17:39:57Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that writes on independent queues complete without waiting on a stalled queue, that 8-byte aligned 64-bit immediates are never observed torn, and that queue release cleans up without leaks or hangs.",
+      "red_flags": [
+        "Commit message and test code are truncated mid-sentence (e.g. 'when re', 'let'), so the q_release change and remaining test body cannot be f",
+        "The uma::in_committed_window fast path was removed from write_now, so every write now calls VirtualQuery; this is a behavior and performance",
+        "Event handle lifetime is split across a raw usize cast, windows_sys CloseHandle, and th:: calls; a mixed-binding handle leak or double-close"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1798,
+      "title": "D3D12.X: a draw does not wait for a graphics pipeline still being built",
+      "url": "https://github.com/xcl-dev/xcl/pull/1798",
+      "author": "isaacwingate",
+      "base": "main",
+      "head_sha": "55e7beb6de9fcc8817d40d0a663857e3553c3632",
+      "updated_at": "2026-11-26T16:40:23Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [d3d12; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
     },
     {
       "number": 1692,
@@ -272,6 +781,116 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1654,
+      "title": "D3D12.X: do not record BEGIN_ONLY split barriers as completed texture states",
+      "url": "https://github.com/xcl-dev/xcl/pull/1654",
+      "author": "real-alponzo",
+      "base": "main",
+      "head_sha": "f0d0bacc73c1f0b9e5defa577809e88c2a8d73cd",
+      "updated_at": "2026-11-26T06:07:42Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [d3d12; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 1573,
+      "title": "Recompiler: track sampler constants only up to image instructions",
+      "url": "https://github.com/xcl-dev/xcl/pull/1573",
+      "author": "philip-roy-jones",
+      "base": "main",
+      "head_sha": "33fe8632a35be49432751d12443e33b18ec6cb21",
+      "updated_at": "2026-11-26T05:48:24Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [recompiler, tests; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 1386,
+      "title": "D3D12.X: reject zero alignment and size overflow in Arenas::take",
+      "url": "https://github.com/xcl-dev/xcl/pull/1386",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "a76cf162b5923e931252ebf047b672818291b341",
+      "updated_at": "2026-11-26T05:03:29Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [d3d12, memory; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 1380,
+      "title": "Recompiler: big compute programs read their memory windows without a switch",
+      "url": "https://github.com/xcl-dev/xcl/pull/1380",
+      "author": "wondercrash",
+      "base": "main",
+      "head_sha": "7d43a468169f01a189a29fc01fe86aa17f674bbf",
+      "updated_at": "2026-11-26T05:03:27Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [recompiler, tests; NVIDIA]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
       "number": 1355,
       "title": "VFS: ReadFileEx, WriteFile and scatter/gather commit lazy pages first",
       "url": "https://github.com/xcl-dev/xcl/pull/1355",
@@ -298,6 +917,118 @@
         "lazy::mark visibility widened from pub(crate) to pub, expanding the crate's exported API surface",
         "ensure_segments issues a ReadProcessMemory syscall per segment entry on hot file I/O paths, with lazy-lock overhead on every call",
         "Hooks add a shared-lock ensure on every ReadFileEx/WriteFile call, including non-lazy buffers, so the cost on normal I/O is unmeasured"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1071,
+      "title": "D3D12.X: track split and created lists on alloc_pool's active backing",
+      "url": "https://github.com/xcl-dev/xcl/pull/1071",
+      "author": "ChalanaGimhanaX",
+      "base": "main",
+      "head_sha": "ffc3f6c3d6a4a9ce8ed876e81b01494d4e2ba4b9",
+      "updated_at": "2026-11-27T06:08:32Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [d3d12, memory; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 979,
+      "title": "DirectStorage: resolve GPU-view addresses to their paired CPU view",
+      "url": "https://github.com/xcl-dev/xcl/pull/979",
+      "author": "n-romanovich",
+      "base": "main",
+      "head_sha": "063c281f879e53fb081fc335fcaaefd573f30d28",
+      "updated_at": "2026-11-26T00:23:14Z",
+      "goal": true,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 3,
+      "areas": [
+        "area:directstorage",
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [directstorage, hle; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 768,
+      "title": "D3D12.X: copy from the backing pages of GPU-only views",
+      "url": "https://github.com/xcl-dev/xcl/pull/768",
+      "author": "philip-roy-jones",
+      "base": "main",
+      "head_sha": "953f9ee0ce38eabc12bb21b1c29fa95b14ad287f",
+      "updated_at": "2026-11-26T08:56:50Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [d3d12, hle, tests; NVIDIA]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 751,
+      "title": "D3D12.X: title texture reads outside the coherent window use the safe copy",
+      "url": "https://github.com/xcl-dev/xcl/pull/751",
+      "author": "grahamster2",
+      "base": "main",
+      "head_sha": "59f8e7c992dda0044d18a660aad86fae1d94185f",
+      "updated_at": "2026-11-26T21:26:29Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify title texture uploads and the unchanged-content hash outside the coherent window no longer fault (0xC0000005) when the title decommits pages concurrently. Run the new regression test and a D3D12.X smoke run.",
+      "red_flags": [
+        "Diff ends mid-way through the new test body (title_bytes_are_used_in_place_when_all_are_readable was rewritten), so the regression test as s",
+        "Non-window title reads now always copy via ReadProcessMemory, with no measured overhead shown for the per-texture copy cost.",
+        "Per-thread TITLE_BYTES buffer can retain up to 64 MiB per thread; retention and reentrancy fallback paths need checking."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3496,6 +4227,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2786,
+      "title": "D3D12.X: add opt-in first-demand capture sidecar for Chain::whole fallbacks",
+      "url": "https://github.com/xcl-dev/xcl/pull/2786",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "3b6609fbbe17fd140e59a8f6836ca8071d56e806",
+      "updated_at": "2026-11-26T16:10:33Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_CAPTURE_CHAIN_WHOLE unset, confirm no sidecar file, no xcl-chain-capture thread, and unchanged split-chain PSO creation. With it set to a path, check the header line and one JSONL record per distinct whole-PSO d",
+      "red_flags": [
+        "Diff is truncated, so the zero-overhead disabled path and writer-thread shutdown cannot be fully verified from the excerpt.",
+        "end_title now calls chain_whole_capture::flush_global() before teardown; a flush timeout could delay process exit.",
+        "Enabled path queries DXGI adapter metadata and changes compute PSO build signatures, touching shared translation code."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2722,
       "title": "Stubs: record R8/R9 argument registers of stub calls in the report",
       "url": "https://github.com/xcl-dev/xcl/pull/2722",
@@ -3521,6 +4283,37 @@
         "stub_report now takes r8/r9, which likely requires thunk code changes despite the claim of no thunk-bytes changes",
         "Global ARGS mutex is taken on every stub call, adding contention on a hot path",
         "Test-only pause hook lives in production stubs.rs and the ordinal-race logic is complex; the serde test is truncated in the diff"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2713,
+      "title": "D3D12.X: read back the swap chain buffer for the frame dump and guard readback_copy",
+      "url": "https://github.com/xcl-dev/xcl/pull/2713",
+      "author": "itsSio",
+      "base": "main",
+      "head_sha": "6d29dc265b2a2cd5508b31b0da53c4ecb8e9566b",
+      "updated_at": "2026-11-26T12:49:52Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_FRAME_DUMP set, confirm frame_<n>.bmp is written from the swap chain buffer on both present paths, and that readback_possible refuses buffers, MSAA targets and failed footprints. Run the WARP dump test.",
+      "red_flags": [
+        "Diff is truncated mid-test: the GPU test body ends at `let title_buffer = comm`, so its assertions cannot be reviewed.",
+        "The GPU test uses ManuallyDrop and clone() to avoid a COM double-Release on teardown, which is fragile and should be checked.",
+        "Barrier ordering on the non-due path changed; confirm the swap chain buffer still ends in PRESENT on every frame."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3551,6 +4344,54 @@
         "pairs() zips against as_chunks_mut and silently truncates on length mismatch; no assertion guards the input length."
       ],
       "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2696,
+      "title": "Opus: reuse multistream scratch buffers, validate sub-packets atomically, and bulk-append PCM16",
+      "url": "https://github.com/xcl-dev/xcl/pull/2696",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "70ce54a41198899bfebc9feda607ad6e6a1fc346",
+      "updated_at": "2026-11-26T07:05:47Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2687,
+      "title": "Document shared cache history for used-only precompile",
+      "url": "https://github.com/xcl-dev/xcl/pull/2687",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "df0b92ae87ff8f8d298bcc56e50cafc973b95cd9",
+      "updated_at": "2026-11-26T06:17:40Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
     },
     {
       "number": 2686,
@@ -3631,6 +4472,30 @@
         "The rooted-path regex treats rooted paths like '\\foo' or 'C:foo' inconsistently, and the change does not verify the resolved game folder exi"
       ],
       "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2683,
+      "title": "XAudio2: add lock-free hook trampoline lookup, atomic silent-voice fast path, and zero-copy decoded PCM",
+      "url": "https://github.com/xcl-dev/xcl/pull/2683",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "c970f2257e0935d8e1c17f14e62d9aade3838ee4",
+      "updated_at": "2026-11-26T07:05:52Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
     },
     {
       "number": 2681,
@@ -3822,6 +4687,28 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2673,
+      "title": "Loader: add O(1) envelope fast-reject, packed RangeEntry lookup, and synchronized registration in modules",
+      "url": "https://github.com/xcl-dev/xcl/pull/2673",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "8660a4593d51dfbf26abf9a41580d3e896ef1bb2",
+      "updated_at": "2026-11-26T07:05:53Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [general; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
       "number": 2672,
       "title": "Resolve relative smoke launcher path",
       "url": "https://github.com/xcl-dev/xcl/pull/2672",
@@ -3960,6 +4847,33 @@
         "Entry 0 is exempt from the width check, so its first-index position is not validated"
       ],
       "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2664,
+      "title": "Recompiler: eliminate DXIL bitcode double-copy and intermediate allocations in container assembly",
+      "url": "https://github.com/xcl-dev/xcl/pull/2664",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "902a8dc966ea7119f9c259701bb6819b1dcaa206",
+      "updated_at": "2026-11-26T07:38:32Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
     },
     {
       "number": 2662,
@@ -4102,6 +5016,32 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2656,
+      "title": "Recompiler: stream gpu::effects without Vec<Decoded>/HashSet and avoid copying compute blobs",
+      "url": "https://github.com/xcl-dev/xcl/pull/2656",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "caed44ec41eb77a2d619df1f43536e64bab705b6",
+      "updated_at": "2026-11-26T05:34:11Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12; AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
       "number": 2655,
       "title": "Scripts: print unbounded BVH ranges in ASCII",
       "url": "https://github.com/xcl-dev/xcl/pull/2655",
@@ -4240,6 +5180,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2649,
+      "title": "D3D12.X: drop global FENCES lock across GetCompletedValue and scope CPU-signal refreshes to the signalled fence",
+      "url": "https://github.com/xcl-dev/xcl/pull/2649",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "6530439984ad79923fcb7698af76aa0c2d0b9fb2",
+      "updated_at": "2026-11-26T11:25:14Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify fence completed values advance correctly after CPU and queue signals, that completed-value addresses stay stable across calls, and that no fence waits hang under concurrent signalling. Run the new fence unit tests",
+      "red_flags": [
+        "Test diff is truncated, so the added concurrency tests (Gate/MockFence) cannot be fully reviewed.",
+        "Production cells Vec only grows; forget_fence that removes entries is cfg(test)-only, so entries are never reclaimed.",
+        "PR description is cut off mid-sentence and the stated scope (+264/-63) should be checked against the diff."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2646,
       "title": "Scripts: let local PR checks use an upstream main ref",
       "url": "https://github.com/xcl-dev/xcl/pull/2646",
@@ -4350,6 +5321,89 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2631,
+      "title": "D3D12.X: drop shared heap locks during CopyDescriptorsSimple and clamp publish_range to heap bounds",
+      "url": "https://github.com/xcl-dev/xcl/pull/2631",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "40a9bcc980215f2619981875f1ca9de66bd7734a",
+      "updated_at": "2026-11-26T10:25:37Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12, memory; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2625,
+      "title": "D3D12.X: count skipped draws and dispatches by cause",
+      "url": "https://github.com/xcl-dev/xcl/pull/2625",
+      "author": "grahamster2",
+      "base": "main",
+      "head_sha": "428750f718f1ab9f9ca30a1be59b63eef268035d",
+      "updated_at": "2026-11-26T08:29:30Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [d3d12, shaders; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2621,
+      "title": "D3D12.X: preserve extended state in translated graphics PSO streams",
+      "url": "https://github.com/xcl-dev/xcl/pull/2621",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "aad6434c1c6a77e12d5e1e21874f184ac943f4ae",
+      "updated_at": "2026-11-26T08:29:24Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [d3d12; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
       "number": 2620,
       "title": "Tests: f32 VOP1 math and bit scans against the CPU on random inputs",
       "url": "https://github.com/xcl-dev/xcl/pull/2620",
@@ -4380,6 +5434,33 @@
         "Denormal lanes are skipped rather than checked, so denormal-mode behavior is untested."
       ],
       "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2585,
+      "title": "DXC: keep LINK_GATE open on OOM and forward opt/extra args to IDxcLinker::Link",
+      "url": "https://github.com/xcl-dev/xcl/pull/2585",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "2066b32e5d12dd9da29bf66ee4921407723ca54e",
+      "updated_at": "2026-11-26T01:09:45Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
     },
     {
       "number": 2550,
@@ -4444,6 +5525,58 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2544,
+      "title": "kernelx: handle self-home/reused-home mappings in map_pages and unmap away pages on VirtualFree",
+      "url": "https://github.com/xcl-dev/xcl/pull/2544",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "c9743291468a625b0c5be41cac08bd6bcfaf4996",
+      "updated_at": "2026-11-26T07:35:00Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2539,
+      "title": "D3D12.X: create sparse placed buffers outside STATE and drain FORGOTTEN",
+      "url": "https://github.com/xcl-dev/xcl/pull/2539",
+      "author": "ramon-victor",
+      "base": "main",
+      "head_sha": "23e129a10d0d78547845dba430ce6055f735aacb",
+      "updated_at": "2026-11-26T00:58:35Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12, memory; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
       "number": 2533,
       "title": "D3D12.X: the per-draw mirror sync writes only mirror pages whose bytes differ",
       "url": "https://github.com/xcl-dev/xcl/pull/2533",
@@ -4475,6 +5608,40 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2519,
+      "title": "D3D12.X: run split pieces for dispatches with no title allocator or in a bundle",
+      "url": "https://github.com/xcl-dev/xcl/pull/2519",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "bad9c5df292449944eb5c733edc9ce6138b06178",
+      "updated_at": "2026-11-26T16:55:46Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:memory",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that bundle and allocator-less dispatches run the split chain pieces with an XCL scratch and never build the whole form, and that the new split and dispatch_chain tests pass. Then check presentation timing on a re",
+      "red_flags": [
+        "The diff is truncated mid-function (dispatch_command_signature), so the full change cannot be reviewed.",
+        "The slicer clamps dispatch dimensions to 65535 without reporting it, and accumulates slab counts in f32, which can lose precision for large ",
+        "The retail A/B table is incomplete (the summary ends at 'The'), and the claim of predication behavior on NVIDIA Ampere is not backed by a te"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2506,
       "title": "D3D12.X: a same-list write drops a later wait only when its value meets it",
       "url": "https://github.com/xcl-dev/xcl/pull/2506",
@@ -4502,6 +5669,67 @@
         "own_write_meets returns true when no value is recorded, so writes of 3+ words or past MAX_WRITTEN_VALUES drop waits that should be kept",
         "Write64 fallback path (SplitAfterWrite64) has no dedicated test",
         "Diff is truncated in the provided text, so the full test coverage cannot be confirmed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2484,
+      "title": "D3D12.X: hash only written pages of title textures (#2395)",
+      "url": "https://github.com/xcl-dev/xcl/pull/2484",
+      "author": "ChalanaGimhanaX",
+      "base": "main",
+      "head_sha": "1c9e8396cd80b45d21329327daa9c604b5856bfc",
+      "updated_at": "2026-11-26T15:18:14Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm first uploads, pending uploads, and remapped textures still do a full baseline upload, and that a written page is re-uploaded when only that page changes. Run the six new unit tests and compare XCL_TEXTURE_SKIP_U",
+      "red_flags": [
+        "Diff is truncated mid-file (ends at hunk '@@ -94'), so content_hash and title_bytes bodies are not reviewable.",
+        "Fast path skips hashing non-dirty pages and relies on OS write-watch correctness for missed changes; a missed write would leave stale textur",
+        "LAST_CONTENT lock is released and re-acquired between the match check and the update, leaving a window where the entry can change."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2475,
+      "title": "Recompiler: count split shader pieces in the cache budget",
+      "url": "https://github.com/xcl-dev/xcl/pull/2475",
+      "author": "Creaa",
+      "base": "main",
+      "head_sha": "398cefbcd74ab303442a2df2ca1dae13f884fab7",
+      "updated_at": "2026-11-26T18:34:10Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the shader_cache unit tests, including the new split-piece test, and confirm admission at a tight limit rejects oversized split-piece entries and eviction returns the byte count to zero. Check a split compute shader ",
+      "red_flags": [
+        "Split-piece accounting relies on Vec capacity, which is allocator-dependent; the test only covers a single synthetic entry.",
+        "Changes admission and eviction in the shared PSO cache; no test covers mixed-size entries or repeated insert/evict cycles."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4596,6 +5824,120 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2417,
+      "title": "D3D12.X: retain resolved async pipelines until reset and retirement",
+      "url": "https://github.com/xcl-dev/xcl/pull/2417",
+      "author": "fixgep",
+      "base": "main",
+      "head_sha": "1a51cb95ebd73348679073a39eaab7f185e6fce6",
+      "updated_at": "2026-11-26T12:25:46Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that pipelines still building in the background stay alive across command list Reset, ClearState, mid-list split, and ExecuteIndirect, including queue retirement. Run PSO-heavy scenes on both GPU vendors.",
+      "red_flags": [
+        "Settled fast path returns an unretained handle (resolve_bound_wait / unretained_settled) and relies on pso_settled staying valid; a released",
+        "Final-release logic changed (add(this)==2 gate, removed else-if branch); lifetime regressions here would be hard to reproduce.",
+        "Diff is truncated; late_release, pso_async, present, device_x, and real.rs changes are not fully visible to review."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2405,
+      "title": "D3D12.X: an exhausted hosted view heap maps to the null pair, not 2*k (#2380)",
+      "url": "https://github.com/xcl-dev/xcl/pull/2405",
+      "author": "Creaa",
+      "base": "main",
+      "head_sha": "7118151c1b7b367f75418703b33064f1b3adcfdc",
+      "updated_at": "2026-11-26T02:22:19Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12, memory; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2353,
+      "title": "Recompiler: split single-wave compute groups of any shape",
+      "url": "https://github.com/xcl-dev/xcl/pull/2353",
+      "author": "zohaiblazuli",
+      "base": "main",
+      "head_sha": "a81f9d536f1578e0b8393697320b185da97d573b",
+      "updated_at": "2026-11-26T00:59:32Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:docs-ci",
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [docs-ci, recompiler; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2208,
+      "title": "Shaders: --pipelines says when the device is removed and stops making",
+      "url": "https://github.com/xcl-dev/xcl/pull/2208",
+      "author": "madaraXor",
+      "base": "main",
+      "head_sha": "e4720ca15041fd2f6c0db026f344271ef00d91fc",
+      "updated_at": "2026-11-26T08:58:49Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [shaders; AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
       "number": 2171,
       "title": "DXIL: lower v_bfe_u32 and v_bfe_i32 to Ubfe and Ibfe",
       "url": "https://github.com/xcl-dev/xcl/pull/2171",
@@ -4653,6 +5995,33 @@
         "The s_and_b32 and s_mov regexes changed from trailing \\s to (?:\\s|$), which can alter which listings match and should be checked against rea"
       ],
       "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2145,
+      "title": "D3D12.X: defer pred_buf drops until GPU fence completion",
+      "url": "https://github.com/xcl-dev/xcl/pull/2145",
+      "author": "Simon-CR",
+      "base": "main",
+      "head_sha": "1f8b821e4afdd28bd845888d4a5ac21a9dbf9201",
+      "updated_at": "2026-11-26T08:15:12Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
     },
     {
       "number": 2136,
@@ -4741,6 +6110,365 @@
         "Diff is truncated mid-test, so the full added test coverage cannot be verified from the review"
       ],
       "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2067,
+      "title": "Recompiler: emit per-instruction globallycoherent on compute flat memory (stacked on #1850)",
+      "url": "https://github.com/xcl-dev/xcl/pull/2067",
+      "author": "certified-retart",
+      "base": "main",
+      "head_sha": "9b35718ffd32170a4fdd88601ce7e60ef8ec0393",
+      "updated_at": "2026-11-26T08:35:02Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [d3d12, recompiler, tests; NVIDIA]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2047,
+      "title": "Shaders: restore direct DXIL cache ID after source deletion",
+      "url": "https://github.com/xcl-dev/xcl/pull/2047",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "0e9ebc56978eb709b5de0b4ab6823790b1af04bc",
+      "updated_at": "2026-11-26T07:15:41Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 3,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [docs-ci, tests; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2039,
+      "title": "D3D12.X: report debug layer messages by id, and gate new ids in smoke",
+      "url": "https://github.com/xcl-dev/xcl/pull/2039",
+      "author": "brandostrong",
+      "base": "main",
+      "head_sha": "1039318fce8565e8298b5fea211f23f524a59bf1",
+      "updated_at": "2026-11-26T09:06:37Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12, docs-ci, tests; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 1997,
+      "title": "Shaders: bound direct sweep workers and report panics",
+      "url": "https://github.com/xcl-dev/xcl/pull/1997",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "f053f279fe899f341cdfc9d0aa5e1de09cfbe116",
+      "updated_at": "2026-11-26T06:51:38Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [shaders; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 1925,
+      "title": "D3D12.X: retain graphics root signature across bind state",
+      "url": "https://github.com/xcl-dev/xcl/pull/1925",
+      "author": "n-romanovich",
+      "base": "main",
+      "head_sha": "7ce63fc0422aff13e5867af651f27a44d096bc92",
+      "updated_at": "2026-11-26T06:41:20Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 1816,
+      "title": "Shaders: honour --direct for a single console shader file",
+      "url": "https://github.com/xcl-dev/xcl/pull/1816",
+      "author": "Daydream3r",
+      "base": "main",
+      "head_sha": "2ebdf2f8beb86058a34dc229d78b0e87fff29c7e",
+      "updated_at": "2026-11-26T06:19:55Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:docs-ci",
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [docs-ci, shaders, tests; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 1799,
+      "title": "Shaders: include direct sweep settings and exclusions in JSON",
+      "url": "https://github.com/xcl-dev/xcl/pull/1799",
+      "author": "Daydream3r",
+      "base": "main",
+      "head_sha": "1e7541986cbf31b9cda0367a0b06fc073c05718e",
+      "updated_at": "2026-11-26T10:52:53Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:docs-ci",
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run `xcl shaders --direct --json` on a synthetic pack and confirm the new top-level `run` object reports seed, sample_limit, skipped_oversize and record_hash, and that existing coverage fields are unchanged. Check that `",
+      "red_flags": [
+        "JSON is assembled by splicing strings (`&report[1..]`); malformed output is possible if rep.json returns an empty object or a non-'{' prefix",
+        "`sample_limit` reports 0 under `--hash` even when `--sample` was passed, so the reported value may not match the requested option."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1766,
+      "title": "D3D12.X: XCL_GPU_PROFILE logs the console programs that take GPU time",
+      "url": "https://github.com/xcl-dev/xcl/pull/1766",
+      "author": "wondercrash",
+      "base": "main",
+      "head_sha": "5a3fc0cee469d5f39afb2c86589f1ca4d86fbefb",
+      "updated_at": "2026-11-26T06:17:21Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [d3d12, recompiler; NVIDIA]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 1561,
+      "title": "D3D12.X: check vertex range overflow and SizeInBytes truncation in bind::draw_rects",
+      "url": "https://github.com/xcl-dev/xcl/pull/1561",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "618f4c2d5417e9df54595583cdfc0a5a6f9f5728",
+      "updated_at": "2026-11-26T05:48:23Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 1379,
+      "title": "D3D12.X: reject PAGE_GUARD/overflow in cpu_writes and handle stale fence wakeups",
+      "url": "https://github.com/xcl-dev/xcl/pull/1379",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "aaf89e0c80efb787311646ace7ff3a3022ce841b",
+      "updated_at": "2026-11-26T05:03:19Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 1370,
+      "title": "D3D12.X: clear alignment and check overflow on GetResourceAllocationInfo(2) error",
+      "url": "https://github.com/xcl-dev/xcl/pull/1370",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "9238a8dfc9e1aa174327d8707047efd689b763ff",
+      "updated_at": "2026-11-26T00:26:38Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 1349,
+      "title": "D3D12.X: console list #31 SetPredication gets its placement delta and survives kickoffs",
+      "url": "https://github.com/xcl-dev/xcl/pull/1349",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "96ecec12e2cf1ffd8c6fca4bdf24155ea5299f40",
+      "updated_at": "2026-11-26T09:21:43Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 1331,
+      "title": "D3D12.X: hold BASES lock across DEPTH_BIAS_PSOS in depth_bias_pso and forget_base",
+      "url": "https://github.com/xcl-dev/xcl/pull/1331",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "e860e83a11780a6d2ff5180f8bdc2adc28773190",
+      "updated_at": "2026-11-26T04:53:16Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [d3d12; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
     },
     {
       "number": 1242,
@@ -4966,6 +6694,121 @@
         "Default-path behavior depends on the DXIL translator and recompiler both being updated; a divergence between them would reintroduce the fail"
       ],
       "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 667,
+      "title": "D3D12.X: cache per-list ABI bindings and lock-free UMA VAs",
+      "url": "https://github.com/xcl-dev/xcl/pull/667",
+      "author": "RandomGithub12309",
+      "base": "main",
+      "head_sha": "3d60ee94bd4ae5d37bba44347ff2ce599a7fa5c6",
+      "updated_at": "2026-11-26T16:50:35Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify translated draws and dispatches still bind the correct root signature and PSO after Reset, ClearState, ExecuteIndirect, ExecuteBundle, and native root-signature switches. Run the new caching unit tests and a smoke",
+      "red_flags": [
+        "Diff is truncated mid-function in bind_abi and the real.rs summary is cut off, so the lock-free UMA VA publication cannot be fully reviewed.",
+        "Lock-free publication of UMA window VAs needs memory-ordering review to rule out torn or stale reads.",
+        "Cached PSO and root-signature state can go stale if any PC SetPipelineState or root-signature path skips the invalidation or note_pc_pso hoo"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 591,
+      "title": "dxc: hash arguments into the DXIL cache key and honor XCL_DXC_ARGS (#559)",
+      "url": "https://github.com/xcl-dev/xcl/pull/591",
+      "author": "Ivankiosan",
+      "base": "main",
+      "head_sha": "6c68cc703df3e2d75d5820ee594a4a155ce3ee9e",
+      "updated_at": "2026-11-26T16:43:09Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm that DXIL cache entries are separated by DXC argument list and that XCL_DXC_ARGS changes the cache key and the compiler invocation. Run the cache_tests suite and check that a second compile with identical args hi",
+      "red_flags": [
+        "Env-var test calls set_var/remove_var on the process environment, which is racy under parallel test execution.",
+        "compile_cached_in_honors_xcl_dxc_args_env calls compile_cached_in_with rather than compile_cached_in, so the XCL_DXC_ARGS plumbing itself is",
+        "Cache-key separation is checked only with synthetic DXIL and a stubbed compile closure; the real DXC argument path is not covered."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 266,
+      "title": "Rect lists: the CPU expansion finds the rect's corner, not always v1",
+      "url": "https://github.com/xcl-dev/xcl/pull/266",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "6bf3305aedcbb6a342e034c9791a7fbea2f06bda",
+      "updated_at": "2026-11-26T02:47:42Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12; AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 245,
+      "title": "Compute groups that are not whole waves: padded where the program can tell",
+      "url": "https://github.com/xcl-dev/xcl/pull/245",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "2fcb0950de68dae51ed8bfcce7359e3f9c181ac9",
+      "updated_at": "2026-11-26T05:40:13Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [recompiler, tests; NVIDIA]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
     }
   ],
   "ready_to_merge": [
