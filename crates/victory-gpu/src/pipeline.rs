@@ -22,8 +22,18 @@ use std::mem::offset_of;
 use std::sync::OnceLock;
 use std::sync::{Arc, Mutex};
 
-use crate::object::{self, E_INVALIDARG, HRESULT, Iid, Object, PIPELINE, Table, This, guid};
+use crate::object::{
+    self, E_FAIL, E_INVALIDARG, E_POINTER, HRESULT, Iid, Object, PIPELINE, Table, This, guid,
+};
 use crate::resource::PAGEABLE_IIDS;
+
+/// Logs a warning once per call site.
+macro_rules! once {
+    ($($arg:tt)*) => {{
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| tracing::warn!($($arg)*));
+    }};
+}
 
 const PIPELINE_IIDS: [Iid; 4] = [
     guid(
@@ -564,6 +574,97 @@ fn read_stream(
     (shaders, graphics)
 }
 
+/// The stride of one derived-pipeline patch record: a part type dword,
+/// then its payload (the largest, a blend description, fills the record).
+const PATCH_RECORD: usize = 0x14c;
+
+/// The most patch records accepted in one derivation. A title patches the
+/// few parts that differ from the base (Grand Theft Auto VI passes one);
+/// the bound is only a guard against a corrupt count.
+const MAX_PATCHES: usize = 64;
+
+/// The stream subobject kind whose payload a patch part carries at the
+/// same record offset (+4): part 0 depth-stencil as subobject 11, part 1
+/// rasterizer as 10, part 2 blend as 8, part 3 the sample mask as 9.
+/// Ok(None): part 5, not modelled (seen with a near-zero payload) and
+/// ignored. Err: an unknown part.
+fn patch_part(part: u32) -> Result<Option<u32>, u32> {
+    match part {
+        0 => Ok(Some(11)),
+        1 => Ok(Some(10)),
+        2 => Ok(Some(8)),
+        3 => Ok(Some(9)),
+        5 => Ok(None),
+        other => Err(other),
+    }
+}
+
+/// Device method 0x1b8, `CreateDerivedPipelineStateX(base, patch count,
+/// patches, iid, out)`: a copy of the base pipeline with parts of its
+/// fixed-function state replaced. The derived pipeline is a full pipeline
+/// of its own, and a valid base for further derivation. Every failure is
+/// answered with a null pipeline: titles fall back to plain creation
+/// (0x2b0) then, as Grand Theft Auto VI does.
+pub(crate) extern "system" fn create_derived(
+    _: This,
+    base: This,
+    count: u32,
+    patches: *const u8,
+    iid: *const Iid,
+    out: *mut This,
+) -> HRESULT {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: checked non-null; the title passes room for a pointer.
+    unsafe { out.write(std::ptr::null()) };
+    if count as usize > MAX_PATCHES || (count > 0 && patches.is_null()) {
+        return E_INVALIDARG;
+    }
+    if base.is_null() {
+        return E_FAIL;
+    }
+    let base = pipeline(base);
+    #[cfg(windows)]
+    let mut state = match base.host.graphics.as_deref() {
+        Some(state) => state.clone(),
+        None => {
+            once!("derived pipeline's base has no graphics state (a compute or plain pipeline)");
+            return E_FAIL;
+        }
+    };
+    for i in 0..count as usize {
+        // SAFETY: the title passes `count` patch records of PATCH_RECORD bytes.
+        let record = unsafe { patches.add(i * PATCH_RECORD) };
+        // SAFETY: a record's part type is its first dword.
+        let part = unsafe { record.cast::<u32>().read_unaligned() };
+        match patch_part(part) {
+            Ok(Some(kind)) => {
+                #[cfg(windows)]
+                // SAFETY: the part's payload is the same description, at the
+                // same record offset, as the stream subobject of `kind`.
+                unsafe {
+                    state.read(kind, record)
+                };
+                #[cfg(not(windows))]
+                let _ = kind;
+            }
+            Ok(None) => once!("derived pipeline patch part 5 is not modelled; ignored"),
+            Err(part) => {
+                once!("derived pipeline patch of unknown part {part}");
+                return E_FAIL;
+            }
+        }
+    }
+    hand_out(
+        base.shaders.clone(),
+        #[cfg(windows)]
+        Some(Box::new(state)),
+        iid,
+        out,
+    )
+}
+
 extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT {
     let found = object::is(iid, &PIPELINE_IIDS).then_some(this);
     object::answer(PIPELINE, iid, found, out)
@@ -896,6 +997,247 @@ mod tests {
         put(&mut stream, 0x1e0, 10 | 2 << 32);
         // SAFETY: as above.
         assert_ne!(unsafe { Prebuild::graphics(&stream) }.key(), title.host.key);
+    }
+
+    /// The stream derivation bases are made from: vertex and pixel
+    /// shaders, blend, sample mask, rasterizer, depth-stencil 1 (kind 21),
+    /// topology, render target formats — the layout of
+    /// `streams_yield_their_shaders`.
+    fn derivation_stream(vs: &[u8], ps: &[u8]) -> Vec<u8> {
+        let mut stream = vec![0u8; 0x2b0];
+        let mut put = |at: usize, v: u64| stream[at..at + 8].copy_from_slice(&v.to_le_bytes());
+        // The parser walks subobjects contiguously, so every one of them —
+        // the empty domain, hull and geometry shader slots included —
+        // keeps the chain aligned to the next.
+        for (at, kind) in [
+            (0x10, 1),
+            (0x28, 2),
+            (0x40, 3),
+            (0x58, 4),
+            (0x70, 5),
+            (0x88, 8),
+            (0x210, 21),
+            (0x250, 17),
+            (0x260, 12),
+            (0x2a8, 16),
+        ] {
+            put(at, kind);
+        }
+        put(0x18, vs.as_ptr() as u64);
+        put(0x20, vs.len() as u64);
+        put(0x30, ps.as_ptr() as u64);
+        put(0x38, ps.len() as u64);
+        put(0x1d8, 9 | 0xffff_ffff << 32); // sample mask
+        put(0x1e0, 10 | 3 << 32); // fill mode solid
+        put(0x278, 14 | 3 << 32); // triangle topology
+        put(0x280, 15 | 28 << 32); // one target of format 28
+        put(0x2a0, 1 << 32);
+        stream
+    }
+
+    fn stream_pipeline(vs: &[u8], ps: &[u8]) -> This {
+        let stream = derivation_stream(vs, ps);
+        let desc = StreamDesc {
+            size: stream.len(),
+            stream: stream.as_ptr(),
+        };
+        let mut p = std::ptr::null();
+        assert_eq!(create_stream(std::ptr::null(), &desc, &PIPELINE_IIDS[0], &mut p), S_OK);
+        assert!(!p.is_null());
+        p
+    }
+
+    /// Contiguous patch records, each a part type dword then its payload.
+    fn records(parts: &[(u32, &[u8])]) -> Vec<u8> {
+        let mut records = vec![0u8; parts.len() * PATCH_RECORD];
+        for (i, (part, payload)) in parts.iter().enumerate() {
+            let record = &mut records[i * PATCH_RECORD..(i + 1) * PATCH_RECORD];
+            record[..4].copy_from_slice(&part.to_le_bytes());
+            record[4..4 + payload.len()].copy_from_slice(payload);
+        }
+        records
+    }
+
+    /// `create_derived` with the output pre-set to the base (a non-null
+    /// sentinel the call must overwrite either way).
+    fn derive(base: This, count: u32, patches: *const u8) -> (HRESULT, This) {
+        let mut p = base;
+        let hr = create_derived(std::ptr::null(), base, count, patches, &PIPELINE_IIDS[0], &mut p);
+        (hr, p)
+    }
+
+    fn release(p: This) {
+        assert_eq!(slot::<extern "system" fn(This) -> u32>(p, 0x10)(p), 0);
+    }
+
+    #[test]
+    fn derivation_validates_its_arguments() {
+        let (vs, ps) = ([3u8; 5], [6u8; 7]);
+        let base = stream_pipeline(&vs, &ps);
+        let valid = records(&[(1, &[0u8; 0x2c])]);
+        // A null output cannot even be zeroed.
+        let hr = create_derived(
+            std::ptr::null(),
+            base,
+            1,
+            valid.as_ptr(),
+            &PIPELINE_IIDS[0],
+            std::ptr::null_mut(),
+        );
+        assert_eq!(hr, E_POINTER);
+        // Too many records; the one record behind the pointer is never read.
+        assert_eq!(derive(base, 65, valid.as_ptr()), (E_INVALIDARG, std::ptr::null()));
+        // A null patch array with a nonzero count.
+        assert_eq!(derive(base, 1, std::ptr::null()), (E_INVALIDARG, std::ptr::null()));
+        // A null base.
+        assert_eq!(derive(std::ptr::null(), 0, std::ptr::null()), (E_FAIL, std::ptr::null()));
+        // Zero patches with a null array is a plain copy, not an error.
+        let (hr, copy) = derive(base, 0, std::ptr::null());
+        assert_eq!(hr, S_OK);
+        assert!(!copy.is_null());
+        #[cfg(windows)]
+        assert_eq!(pipeline(base).host.key, pipeline(copy).host.key);
+        release(copy);
+        release(base);
+    }
+
+    #[test]
+    fn unknown_patch_parts_fail_and_part_5_is_ignored() {
+        let (vs, ps) = ([3u8; 5], [6u8; 7]);
+        let base = stream_pipeline(&vs, &ps);
+        for part in [4u32, 6, 7, u32::MAX] {
+            let unknown = records(&[(part, &[])]);
+            assert_eq!(
+                derive(base, 1, unknown.as_ptr()),
+                (E_FAIL, std::ptr::null()),
+                "part {part}"
+            );
+        }
+        // Part 5 is not modelled and ignored: the copy is the base's state.
+        let five = records(&[(5, &[1u8, 2])]);
+        let (hr, derived) = derive(base, 1, five.as_ptr());
+        assert_eq!(hr, S_OK);
+        #[cfg(windows)]
+        assert_eq!(pipeline(base).host.key, pipeline(derived).host.key);
+        for (a, b) in pipeline(base).shaders.iter().zip(&pipeline(derived).shaders) {
+            assert!(Arc::ptr_eq(a, b));
+        }
+        release(derived);
+        release(base);
+    }
+
+    /// Patches replace their part of the fixed-function state and keep the
+    /// rest; the base is unchanged, and the derived pipeline is itself a
+    /// valid base.
+    #[cfg(windows)]
+    #[test]
+    fn derived_pipelines_patch_fixed_function_state() {
+        let (vs, ps) = ([3u8; 5], [6u8; 7]);
+        let base = stream_pipeline(&vs, &ps);
+        // Rasterizer: wireframe, no culling, depth bias 7.
+        let mut rasterizer = [0u8; 0x2c];
+        rasterizer[0..4].copy_from_slice(&2u32.to_le_bytes());
+        rasterizer[4..8].copy_from_slice(&1u32.to_le_bytes());
+        rasterizer[12..16].copy_from_slice(&7u32.to_le_bytes());
+        // Blend: alpha-to-coverage and independent blend on, render target
+        // 0 blending on with source blend 5.
+        let mut blend = [0u8; 0x148];
+        blend[0..4].copy_from_slice(&1u32.to_le_bytes());
+        blend[4..8].copy_from_slice(&1u32.to_le_bytes());
+        blend[8..12].copy_from_slice(&1u32.to_le_bytes());
+        blend[16..20].copy_from_slice(&5u32.to_le_bytes());
+        let mask = 0x1234_5678u32.to_le_bytes();
+        let patches = records(&[(1, &rasterizer), (2, &blend), (3, &mask)]);
+        let (hr, derived) = derive(base, 3, patches.as_ptr());
+        assert_eq!(hr, S_OK);
+        let state = pipeline(derived).host.graphics.as_deref().unwrap();
+        assert_eq!(state.rasterizer.FillMode.0, 2);
+        assert_eq!(state.rasterizer.CullMode.0, 1);
+        assert_eq!(state.rasterizer.DepthBias, 7);
+        assert!(state.blend.AlphaToCoverageEnable.as_bool());
+        assert!(state.blend.IndependentBlendEnable.as_bool());
+        assert!(state.blend.RenderTarget[0].BlendEnable.as_bool());
+        assert_eq!(state.blend.RenderTarget[0].SrcBlend.0, 5);
+        assert_eq!(state.sample_mask, 0x1234_5678);
+        // The parts no patch names are the base's: triangle topology, one
+        // render target of format 28.
+        assert_eq!(state.topology.0, 3);
+        assert_eq!(
+            (state.targets.NumRenderTargets, state.targets.RTFormats[0].0),
+            (1, 28)
+        );
+        // The base is unchanged.
+        let original = pipeline(base).host.graphics.as_deref().unwrap();
+        assert_eq!(original.rasterizer.FillMode.0, 3);
+        assert!(!original.blend.AlphaToCoverageEnable.as_bool());
+        assert_eq!(original.sample_mask, u32::MAX);
+        assert_ne!(pipeline(base).host.key, pipeline(derived).host.key);
+        // Deriving from the derived pipeline patches it further.
+        let second_mask = 0xabcdu32.to_le_bytes();
+        let patches = records(&[(3, &second_mask)]);
+        let (hr, twice) = derive(derived, 1, patches.as_ptr());
+        assert_eq!(hr, S_OK);
+        let state = pipeline(twice).host.graphics.as_deref().unwrap();
+        assert_eq!(state.sample_mask, 0xabcd);
+        assert_eq!(state.rasterizer.FillMode.0, 2, "the first derivation's patch carries over");
+        assert!(state.blend.AlphaToCoverageEnable.as_bool());
+        release(twice);
+        release(derived);
+        release(base);
+    }
+
+    /// A depth-stencil patch is the plain description (part 0): it replaces
+    /// the whole depth state, depth bounds included, where a copy keeps them.
+    #[cfg(windows)]
+    #[test]
+    fn a_depth_stencil_patch_replaces_the_whole_depth_state() {
+        let (vs, ps) = ([3u8; 5], [6u8; 7]);
+        let mut stream = derivation_stream(&vs, &ps);
+        // The kind-21 subobject's DepthBoundsTestEnable at payload +0x34.
+        stream[0x214 + 0x34] = 1;
+        let desc = StreamDesc {
+            size: stream.len(),
+            stream: stream.as_ptr(),
+        };
+        let mut base = std::ptr::null();
+        assert_eq!(create_stream(std::ptr::null(), &desc, &PIPELINE_IIDS[0], &mut base), S_OK);
+        assert!(pipeline(base).host.graphics.as_deref().unwrap().depth_bounds);
+        // A copy keeps the base's depth bounds.
+        let (hr, copy) = derive(base, 0, std::ptr::null());
+        assert_eq!(hr, S_OK);
+        assert!(pipeline(copy).host.graphics.as_deref().unwrap().depth_bounds);
+        // A part-0 patch replaces the depth state with the plain
+        // description: depth func 5 here, and no depth bounds.
+        let mut depth = [0u8; 0x34];
+        depth[8..12].copy_from_slice(&5u32.to_le_bytes());
+        let patches = records(&[(0, &depth)]);
+        let (hr, patched) = derive(base, 1, patches.as_ptr());
+        assert_eq!(hr, S_OK);
+        let state = pipeline(patched).host.graphics.as_deref().unwrap();
+        assert_eq!(state.depth.DepthFunc.0, 5);
+        assert!(!state.depth_bounds);
+        release(patched);
+        release(copy);
+        release(base);
+    }
+
+    /// Pipelines made without a graphics state — compute pipelines here —
+    /// cannot be derivation bases; their failure is a null pipeline.
+    #[cfg(windows)]
+    #[test]
+    fn a_pipeline_without_graphics_state_cannot_be_a_base() {
+        let cs = [9u8; 4];
+        let desc = ComputeHead {
+            root: std::ptr::null(),
+            stage: Bytecode {
+                code: cs.as_ptr(),
+                size: cs.len(),
+            },
+        };
+        let mut compute = std::ptr::null();
+        assert_eq!(create_compute(std::ptr::null(), &desc, &PIPELINE_IIDS[0], &mut compute), S_OK);
+        assert_eq!(derive(compute, 0, std::ptr::null()), (E_FAIL, std::ptr::null()));
+        release(compute);
     }
 }
 

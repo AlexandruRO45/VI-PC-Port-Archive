@@ -20,11 +20,11 @@ use crate::host::host;
 /// A stream's graphics state, owned (the title's stream lives only for the
 /// creation call). Subobjects the stream leaves out keep D3D12's defaults.
 pub(crate) struct GraphicsState {
-    blend: D3D12_BLEND_DESC,
-    sample_mask: u32,
-    rasterizer: D3D12_RASTERIZER_DESC,
-    depth: D3D12_DEPTH_STENCIL_DESC,
-    depth_bounds: bool,
+    pub(crate) blend: D3D12_BLEND_DESC,
+    pub(crate) sample_mask: u32,
+    pub(crate) rasterizer: D3D12_RASTERIZER_DESC,
+    pub(crate) depth: D3D12_DEPTH_STENCIL_DESC,
+    pub(crate) depth_bounds: bool,
     /// Input elements, their names pointing into `names`.
     inputs: Vec<D3D12_INPUT_ELEMENT_DESC>,
     names: Vec<CString>,
@@ -33,6 +33,38 @@ pub(crate) struct GraphicsState {
     pub(crate) targets: D3D12_RT_FORMAT_ARRAY,
     depth_format: DXGI_FORMAT,
     samples: DXGI_SAMPLE_DESC,
+}
+
+/// A copy carries every piece of fixed-function state a derived pipeline
+/// starts from. The input elements' semantic names point into `names`, so
+/// they are re-based into the copy's own rather than the original's.
+impl Clone for GraphicsState {
+    fn clone(&self) -> Self {
+        let names = self.names.clone();
+        let inputs = self
+            .inputs
+            .iter()
+            .zip(&names)
+            .map(|(e, name)| D3D12_INPUT_ELEMENT_DESC {
+                SemanticName: PCSTR(name.as_ptr().cast()),
+                ..*e
+            })
+            .collect();
+        GraphicsState {
+            blend: self.blend,
+            sample_mask: self.sample_mask,
+            rasterizer: self.rasterizer,
+            depth: self.depth,
+            depth_bounds: self.depth_bounds,
+            inputs,
+            names,
+            strip_cut: self.strip_cut,
+            topology: self.topology,
+            targets: self.targets,
+            depth_format: self.depth_format,
+            samples: self.samples,
+        }
+    }
 }
 
 impl Default for GraphicsState {
@@ -1041,5 +1073,39 @@ mod tests {
             element(DXGI_FORMAT_R32_FLOAT, D3D12_APPEND_ALIGNED_ELEMENT),
         ];
         let _ = offsets(&inputs);
+    }
+
+    /// A copy of the state (as a derived pipeline starts from) re-bases its
+    /// input elements' names into its own `names`: the original can go away
+    /// without the copy's host input layout dangling.
+    #[test]
+    fn a_copy_owns_its_input_element_names() {
+        let input = element(DXGI_FORMAT_R32_FLOAT, 0);
+        // One kind-12 subobject: the layout desc at +8, one element.
+        let mut subobject = [0u8; 24];
+        subobject[..4].copy_from_slice(&12u32.to_le_bytes());
+        subobject[8..16].copy_from_slice(&(&input as *const _ as u64).to_le_bytes());
+        subobject[16..20].copy_from_slice(&1u32.to_le_bytes());
+        let mut state = GraphicsState::default();
+        // SAFETY: a whole kind-12 subobject with a live element.
+        unsafe { state.read(12, subobject.as_ptr()) };
+        let copy = state.clone();
+        assert_eq!(copy.describe(), state.describe());
+        let (original, copied) = (state.inputs[0], copy.inputs[0]);
+        assert_ne!(original.SemanticName.0, copied.SemanticName.0);
+        // SAFETY: both names are NUL-terminated in their owners' `names`.
+        unsafe {
+            assert_eq!(
+                CStr::from_ptr(copied.SemanticName.0.cast()),
+                CStr::from_ptr(original.SemanticName.0.cast())
+            );
+        }
+        // The copy's name is in its own `names`, and outlives the original.
+        assert_eq!(copied.SemanticName.0, copy.names[0].as_ptr().cast::<u8>());
+        drop(state);
+        // SAFETY: the copy owns its name.
+        unsafe {
+            assert_eq!(CStr::from_ptr(copied.SemanticName.0.cast()), c"TEXCOORD");
+        }
     }
 }
