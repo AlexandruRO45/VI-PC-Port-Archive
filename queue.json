@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T19:57:27Z",
+  "generated_at": "2026-11-29T19:58:42Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 392,
-    "needing_tests": 190,
+    "gate_passing_candidates": 393,
+    "needing_tests": 191,
     "ready_to_merge": 11,
-    "llm_cached": 190,
-    "llm_calls_this_run": 0
+    "llm_cached": 191,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1647,6 +1647,30 @@
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
       ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3456,
+      "title": "Docs: keep the original author when carrying someone's commits",
+      "url": "https://github.com/xcl-dev/xcl/pull/3456",
+      "author": "rafaelfalcao11",
+      "base": "main",
+      "head_sha": "bc5f7dac73dcd4366e575bbe21995d89578b9c0b",
+      "updated_at": "2026-11-29T19:48:05Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm the new bullet in CONTRIBUTING.md and the line in AGENTS.md match the wording from #3174 and render correctly in Markdown. No code or runtime behavior changes.",
+      "red_flags": [],
       "triaged_by": "claude-haiku-5-5"
     },
     {
