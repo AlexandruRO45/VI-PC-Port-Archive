@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T01:49:49Z",
+  "generated_at": "2026-11-29T01:56:03Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 388,
-    "needing_tests": 136,
+    "gate_passing_candidates": 390,
+    "needing_tests": 138,
     "ready_to_merge": 40,
-    "llm_cached": 136,
-    "llm_calls_this_run": 0
+    "llm_cached": 138,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -533,7 +533,7 @@
       "author": "Lakanya",
       "base": "main",
       "head_sha": "b11fe096e2dcb554b47044c6baa33d9e1931f30e",
-      "updated_at": "2026-11-29T01:33:52Z",
+      "updated_at": "2026-11-29T01:49:39Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -565,7 +565,7 @@
       "author": "lnqigr",
       "base": "main",
       "head_sha": "0ba1060ca196d0a937087307cfb750bb2c1e11ed",
-      "updated_at": "2026-11-29T01:48:16Z",
+      "updated_at": "2026-11-29T01:48:29Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1933,6 +1933,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3254,
+      "title": "Recompiler: honor S# FORCE_UNORMALIZED and scale unnormalized image_sample_d gradients in direct DXIL",
+      "url": "https://github.com/xcl-dev/xcl/pull/3254",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "ff6be42ecbb9a67fdc348a4082ba5a04e5f10ba7",
+      "updated_at": "2026-11-29T01:43:31Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that FORCE_UNORMALIZED samplers (static and heap S#) sample texel-space coordinates correctly, including image_sample_d mip selection, and that normalized samplers are unchanged. Confirm the shaders validate in CS",
+      "red_flags": [
+        "Diff and test module are truncated, so the full test coverage and the dynamic-S# guarded path cannot be fully reviewed",
+        "Dynamic heap path adds a GetDimensions query and wave-uniform branch to every non-cube sample, a possible performance and divergence concern",
+        "Summary text is cut off mid-sentence in the dynamic S# description, leaving the intended gradient handling ambiguous"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3253,
       "title": "D3D12.X: sanitize ResourceBarrier entries during console_list replay",
       "url": "https://github.com/xcl-dev/xcl/pull/3253",
@@ -2437,7 +2468,7 @@
       "author": "KOLESNiii",
       "base": "main",
       "head_sha": "9f92e8c8fb60f4d859d3891fe2fb75b862d154ec",
-      "updated_at": "2026-11-28T23:23:51Z",
+      "updated_at": "2026-11-29T01:49:09Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4045,6 +4076,38 @@
       "red_flags": [
         "Diff only adds the unit test; the claimed function implementation and KERNELX_EXPORTS registration are not visible in the changed hunks",
         "Test calls XMemIsToolsMemAvailable without showing it is defined in this change; confirm it compiles and is not a duplicate"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 842,
+      "title": "Recompiler: f16 results round to nearest even in the default mode (#111)",
+      "url": "https://github.com/xcl-dev/xcl/pull/842",
+      "author": "joeypercia",
+      "base": "main",
+      "head_sha": "86c32c314c0dfff72500893ed776357ab414e8ed",
+      "updated_at": "2026-11-29T01:42:55Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify f16 add, sqrt, rcp, rsq, exp, log and ldexp round to nearest even on both the direct DXIL and XCL_DIRECT_DXIL=0 paths, and that v_fract_f16 never returns 1.0 (0x3C00).",
+      "red_flags": [
+        "Changes f16 rounding for shipped shaders by default, including v_interp_p2_f16 and v_fma_mix*_f16, which alters existing rendered output",
+        "Census test asserts only exact ops (add, ldexp, mul); sqrt, rcp, rsq, exp and log are counted but not checked",
+        "Default-path behavior depends on the DXIL translator and recompiler both being updated; a divergence between them would reintroduce the fail"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

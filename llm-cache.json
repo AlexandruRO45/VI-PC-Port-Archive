@@ -1431,6 +1431,20 @@
       "test_tier": 2,
       "testing_hint": "Replay a console_list containing transitions, aliasing and UAV barriers and confirm Close() succeeds without E_INVALIDARG, with no new D3D12 debug-layer errors and no rendering regressions in a short smoke run."
     },
+    "3254:ff6be42ecbb9a67fdc348a4082ba5a04e5f10ba7": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff and test module are truncated, so the full test coverage and the dynamic-S# guarded path cannot be fully reviewed",
+        "Dynamic heap path adds a GetDimensions query and wave-uniform branch to every non-cube sample, a possible performance and divergence concern",
+        "Summary text is cut off mid-sentence in the dynamic S# description, leaving the intended gradient handling ambiguous"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that FORCE_UNORMALIZED samplers (static and heap S#) sample texel-space coordinates correctly, including image_sample_d mip selection, and that normalized samplers are unchanged. Confirm the shaders validate in CS"
+    },
     "3255:da008306ccefa1e79b8c2a58a037e6f8b749a2e1": {
       "gpu_targets": [
         "nvidia",
@@ -1571,6 +1585,20 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run gpu_abs_neg_on_move_select_and_conversions with a GPU present, and confirm NaN payloads, -0 and denormals pass bit-exact through VOP3 v_mov_b32, v_cndmask_b32 and the f16/f64 converts."
+    },
+    "842:86c32c314c0dfff72500893ed776357ab414e8ed": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Changes f16 rounding for shipped shaders by default, including v_interp_p2_f16 and v_fma_mix*_f16, which alters existing rendered output",
+        "Census test asserts only exact ops (add, ldexp, mul); sqrt, rcp, rsq, exp and log are counted but not checked",
+        "Default-path behavior depends on the DXIL translator and recompiler both being updated; a divergence between them would reintroduce the fail"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify f16 add, sqrt, rcp, rsq, exp, log and ldexp round to nearest even on both the direct DXIL and XCL_DIRECT_DXIL=0 paths, and that v_fract_f16 never returns 1.0 (0x3C00)."
     },
     "864:c371d6ec529be7423c8c0c5769655bc99e3fb674": {
       "gpu_targets": [],
