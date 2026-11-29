@@ -1284,6 +1284,7 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
             // ahead of this list (`crate::tiles`).
             crate::texture::card_writes(list, dst, to, None);
             crate::texture::host_written(dst);
+            crate::texture::host_write_listed(list, dst, to);
             if same {
                 SELF_COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 static ONCE: std::sync::Once = std::sync::Once::new();
@@ -1302,6 +1303,10 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
             list.note_op(|| format!("copy resource {src:?} to {dst:?}"));
             // SAFETY: an open list and live textures.
             unsafe { list.list.CopyResource(to, from) };
+            // Into title memory too, as the console's copy (`crate::texback`).
+            if crate::texture::title_written(to) {
+                list.texture_copied(dst, None);
+            }
         } else if let (Some((to, a)), Some((from, b))) = (
             crate::resource::buffer_bytes(dst),
             crate::resource::buffer_bytes(src),
@@ -1493,6 +1498,7 @@ extern "system" fn copy_texture_region(
         // a copy into a level without memory is dropped.
         crate::texture::card_writes(list, dst.resource, to, Some(dst.footprint.offset as u32));
         crate::texture::host_written(dst.resource);
+        crate::texture::host_write_listed(list, dst.resource, to);
         if same {
             SELF_COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return;
@@ -1606,6 +1612,11 @@ extern "system" fn copy_texture_region(
                 host_box,
             )
         };
+        // Into title memory too, as the console's copy (`crate::texback`): the
+        // level it wrote.
+        if crate::texture::title_written(to) {
+            list.texture_copied(dst.resource, Some(dst.footprint.offset as u32));
+        }
     }
     #[cfg(not(windows))]
     let _ = (this, dst, x, y, z, src, source_box);
@@ -1723,6 +1734,7 @@ extern "system" fn resolve(
         ensure_state(list, dst, RESOLVE_DEST);
         ensure_state(list, src, RESOLVE_SOURCE);
         crate::texture::host_written(dst);
+        crate::texture::host_write_listed(list, dst, to);
         #[cfg(feature = "diagnostics")]
         list.note_op(|| format!("resolve {src:?} to {dst:?} format {format}"));
         // SAFETY: an open list and live textures; the region is inside both.
@@ -1752,6 +1764,10 @@ extern "system" fn resolve(
                     D3D12_RESOLVE_MODE_AVERAGE,
                 );
             }
+        }
+        // Into title memory too, as the console's resolve (`crate::texback`).
+        if crate::texture::title_written(to) {
+            list.texture_copied(dst, Some(dst_sub));
         }
     }
     #[cfg(not(windows))]

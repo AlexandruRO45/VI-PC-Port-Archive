@@ -478,8 +478,8 @@ fn parse_paired_lanes(value: Option<&str>) -> PairedLanes {
 }
 
 /// The forms asked for one program by name ([`with_forms_for`]), over what the switches say for
-/// every program. Both only matter for a console wave64 compute program on a host of 32-lane
-/// waves that does not translate as it is: any other program is left alone.
+/// every program. The first two only matter for a console wave64 compute program on a host of
+/// 32-lane waves that does not translate as it is: any other program is left alone.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FormsFor {
     /// The paired form ([`paired`]) before every other, the forms the chain counts as exact
@@ -488,12 +488,22 @@ pub struct FormsFor {
     /// The wave-wide form ([`widen`]) before the approximate ones, as `LEONIDA_WAVE_WIDE=1` for
     /// this program, and not the paired form in its place.
     pub wide: bool,
+    /// Its LDS accesses taken as in bounds, as with `LEONIDA_LDS_BOUNDS=0` for this program
+    /// alone: the programs that use group-shared memory past the size their header gives
+    /// (`leonida-gpu`'s `shader_cache`, `LEONIDA_LDS_BOUNDS_EXEMPT`: the face programs).
+    pub lds_unbounded: bool,
 }
 
 thread_local! {
     /// See [`with_forms_for`].
     static FORMS_FOR: std::cell::Cell<FormsFor> =
-        const { std::cell::Cell::new(FormsFor { paired_first: false, wide: false }) };
+        const { std::cell::Cell::new(FormsFor { paired_first: false, wide: false, lds_unbounded: false }) };
+}
+
+/// Whether the program being translated on this thread takes its LDS accesses as in bounds
+/// ([`FormsFor::lds_unbounded`]).
+pub(super) fn lds_unbounded() -> bool {
+    FORMS_FOR.get().lds_unbounded
 }
 
 /// Runs `f` (a translation, on this thread) with `forms` asked for its program.

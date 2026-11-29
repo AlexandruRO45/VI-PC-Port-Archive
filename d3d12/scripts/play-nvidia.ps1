@@ -187,11 +187,20 @@ $settings = @{
     # half of the lights). Two recorded tours of one build from the same save, these approximate against paired
     # (runs d33, d34): in sunlight the player's cap, light grey with a dark brim, came out black as if in shadow in
     # the approximate form, and lit in the paired one; indoors both were alike.
-    LEONIDA_PAIRED_FOR = 'be6ce5d849d51127,922e1d0ee1e19a85,1f1fbd86759b3da2,0ffd3b911e35e7d0,71883e40620a567a,3c9d23fa83d63d43,4031c6c05fa7ec48,bc76c37f9fa3672b,0a5ecfee6b79e13b,d3e5b737ea7cc150,55d2bce91ec9abcc'
+    # And the other 22 the chain gave an approximate form (docs/findings.md, "Forms of ..."): what shades where no ray
+    # hit and the irradiance cache, the shader bins, the shadow tiles' classification and screen-space rays, the
+    # volumetrics' resolve, the gathers and mip scans, the projected decals' vectorized resolve and the fire's. Timing
+    # runs of one build, these 11 against all 33 (run d39): the frames alike, the named programs' card time 2.31 ms a
+    # frame against 1.98 (CS_ProjDecalResolve_Vectorized c4183d3cbee28e8e 0.46 against 0.07); no removed device; and a
+    # recorded tour each way (runs d37, d38) with nothing broken in either.
+    LEONIDA_PAIRED_FOR = 'be6ce5d849d51127,922e1d0ee1e19a85,1f1fbd86759b3da2,0ffd3b911e35e7d0,71883e40620a567a,3c9d23fa83d63d43,4031c6c05fa7ec48,bc76c37f9fa3672b,0a5ecfee6b79e13b,d3e5b737ea7cc150,55d2bce91ec9abcc,f8f712930c606707,40bc5fd052acfdf4,294e7cdd91ebd1f1,b7953a05b189dfc1,a53a7977fe762268,be14e72d86362031,0a5d4f9047b3dce4,8dd8d739047fe557,12b0005a30bc18a9,2620618869072a85,eb9a057a81d18c42,89ed0b981f99573c,b2711644ca5566cc,0903802745985664,ce2378e5e8711aad,136986812880cead,3c196d81eca7ff15,acf14a70f37fb012,f79824724d8e2daf,f0aa2b1e79275592,c4183d3cbee28e8e,2e92491c2ae5472b'
     # Leonida: the light stand-in stays on while the rays are off (below). Off, with every ray missing, shade went
     # black and the sky white (run n1, 453 frames); on, the same view is lit as on the console. What the title left
     # is kept up to 2 times the estimate (ambient.rs).
-    LEONIDA_SHOW_AFTER = '1'; LEONIDA_AMBIENT = '0.8'; LEONIDA_AMBIENT_MOST = '2'; LEONIDA_D3D12_DRED = 'light'
+    # Device-removed data: the faulting address only. The breadcrumbs of 'light' kept the card 89% busy against 83%
+    # for 'faults' at the same frame time (runs d35, two pairs standing, frame generation on); 'light' is for a
+    # removed device that needs the command it stopped at.
+    LEONIDA_SHOW_AFTER = '1'; LEONIDA_AMBIENT = '0.8'; LEONIDA_AMBIENT_MOST = '2'; LEONIDA_D3D12_DRED = 'faults'
     LEONIDA_THIN = '1'; LEONIDA_JOIN_PARTS = '8'; LEONIDA_UPLOAD_AHEAD = '1'
     # Fog bounded by 1.5 times the light around; a NaN a shader writes is made 0 before blur and the upscaler spread it.
     LEONIDA_AMBIENT_AIR = '1.5'; LEONIDA_NAN_SCRUB = '1'

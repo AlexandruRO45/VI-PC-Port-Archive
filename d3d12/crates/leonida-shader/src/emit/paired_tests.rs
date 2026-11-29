@@ -730,8 +730,8 @@ fn a_program_named_takes_the_paired_form_first() {
         (shader.dxil, super::TEST_PAIRED_TAKEN.get() - taken)
     };
     let none = super::FormsFor::default();
-    let named = super::FormsFor { paired_first: true, wide: false };
-    let wide = super::FormsFor { paired_first: false, wide: true };
+    let named = super::FormsFor { paired_first: true, ..Default::default() };
+    let wide = super::FormsFor { wide: true, ..Default::default() };
     let (default, taken) = emit(PairedLanes::BeforeWide, none);
     assert_eq!(taken, 0);
     let (first, taken) = emit(PairedLanes::First, none);
