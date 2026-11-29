@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T00:12:37Z",
+  "generated_at": "2026-11-29T00:13:11Z",
   "counts": {
     "total_open_scanned": 399,
     "gate_passing_candidates": 77,
-    "needing_tests": 60,
-    "ready_to_merge": 9,
-    "llm_cached": 60,
+    "needing_tests": 59,
+    "ready_to_merge": 10,
+    "llm_cached": 59,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -335,40 +335,6 @@
         "UAV count uses all ResClass::Uav bindings, which may include heap-indexed UAVs despite the comment saying they are excluded",
         "Metadata flag assertions are silently skipped when the DXC location is unavailable, so flag bits may go untested in CI",
         "DXIL op numbers (83..=86, 60, 61, 64, 81, 92) and flag bit positions are not verified against dxil.dll or DXC in the diff"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1351,
-      "title": "Recompiler: PS sample index and fixed-point position VGPRs get values",
-      "url": "https://github.com/xcl-dev/xcl/pull/1351",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "00e3c4a56a4dace9892180267e832cb57d62f505",
-      "updated_at": "2026-11-29T00:11:49Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run ps_ancillary_and_pos_fixed_vgprs with DXC present, then check a per-sample PS with SV_SampleIndex on an MSAA target: each sample should get its own index and POS_FIXED_PT should match the pixel coordinates.",
-      "red_flags": [
-        "Adding SV_SampleIndex makes the PC PS run per sample, which changes output and may cost performance for affected shaders",
-        "SV_RenderTargetArrayIndex bits are left at 0 with no fallback, which is a known gap",
-        "The DXC compile check is skipped when dxc is absent, so ps_6_6 validation may not run in CI"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1132,7 +1098,7 @@
       "author": "joeypercia",
       "base": "main",
       "head_sha": "32bcaef6fca398125b5abcacaeb3aadcc8418e08",
-      "updated_at": "2026-11-28T21:12:58Z",
+      "updated_at": "2026-11-29T00:12:26Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1777,6 +1743,16 @@
       "head_sha": "5157a51c57a137f9500101d36b09a38e37a9329b",
       "checked_by": [
         "thehollowedone",
+        "throny"
+      ]
+    },
+    {
+      "number": 1351,
+      "title": "Recompiler: PS sample index and fixed-point position VGPRs get values",
+      "url": "https://github.com/xcl-dev/xcl/pull/1351",
+      "head_sha": "00e3c4a56a4dace9892180267e832cb57d62f505",
+      "checked_by": [
+        "fromthemoonx",
         "throny"
       ]
     },

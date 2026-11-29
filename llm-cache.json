@@ -171,20 +171,6 @@
       "test_tier": 1,
       "testing_hint": "Verify that a VS with SV_RenderTargetArrayIndex or SV_ViewportArrayIndex routes primitives to the expected slice and viewport in an instanced pass, and that a VS without these outputs produces unchanged HLSL."
     },
-    "1351:00e3c4a56a4dace9892180267e832cb57d62f505": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Adding SV_SampleIndex makes the PC PS run per sample, which changes output and may cost performance for affected shaders",
-        "SV_RenderTargetArrayIndex bits are left at 0 with no fallback, which is a known gap",
-        "The DXC compile check is skipped when dxc is absent, so ps_6_6 validation may not run in CI"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Run ps_ancillary_and_pos_fixed_vgprs with DXC present, then check a per-sample PS with SV_SampleIndex on an MSAA target: each sample should get its own index and POS_FIXED_PT should match the pixel coordinates."
-    },
     "1728:b4484bc80226370d4aa0efb075150861374315f4": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
