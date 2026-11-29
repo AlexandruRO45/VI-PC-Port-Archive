@@ -150,6 +150,29 @@ class TestManifestVerifier(unittest.TestCase):
         for rel in items:
             self.assertNotIn("\\", rel)
 
+    def test_walk_excludes_case_aliases_without_excluding_other_hardlinks(self) -> None:
+        manifest = os.path.join(self.game_dir, "Manifest.json")
+        cache = os.path.join(self.game_dir, "Cache.json")
+        with open(manifest, "w", encoding="utf-8", newline="\n") as f:
+            f.write("{}\n")
+        with open(cache, "w", encoding="utf-8", newline="\n") as f:
+            f.write("{}\n")
+        link = os.path.join(self.game_dir, "hardlink.json")
+        try:
+            os.link(manifest, link)
+        except OSError:
+            self.skipTest("hard links unavailable")
+        alias_dir = os.path.join(self.root, "GAME")
+        aliases = (os.path.join(alias_dir, "manifest.JSON"), os.path.join(alias_dir, "cache.JSON"))
+        # Model a case-folding volume without depending on the host filesystem.
+        with (patch.object(mv, "path_key", side_effect=lambda p: os.path.realpath(p).casefold()),
+              patch.object(mv, "case_insensitive_volume", return_value=True)):
+            names = dict(mv.walk(self.game_dir, exclude=aliases))
+        self.assertNotIn("Manifest.json", names)
+        self.assertNotIn("Cache.json", names)
+        self.assertIn("hardlink.json", names)
+        self.assertIn("alpha.bin", names)
+
     def test_posix_backslash_filename_cannot_match_a_nested_path(self) -> None:
         payload = b"same bytes as the expected file"
         nested = "nested/echo.bin"
@@ -186,6 +209,32 @@ class TestManifestVerifier(unittest.TestCase):
         self.write_manifest(flat_path, self.payloads, wrapper=False)
         entries = mv.load_manifest(flat_path)
         self.assertEqual(len(entries), len(SYNTHETIC_SIZES))
+
+    def test_flat_manifest_verifies_a_file_named_files(self) -> None:
+        directory = os.path.join(self.root, "flat-files")
+        os.mkdir(directory)
+        payload = b"synthetic payload"
+        with open(os.path.join(directory, "files"), "wb") as f:
+            f.write(payload)
+        digest = hashlib.sha256(payload).hexdigest()
+        for entry in ({"size": len(payload), "sha256": digest}, digest):
+            with self.subTest(entry=entry):
+                path = os.path.join(self.root, "files_manifest.json")
+                with open(path, "w", encoding="utf-8", newline="\n") as f:
+                    json.dump({"files": entry}, f)
+                report = mv.verify_manifest(directory, path, strict=True)
+                self.assertTrue(report.passed)
+                self.assertEqual(report.matched, ["files"])
+
+    def test_wrapped_manifest_accepts_files_named_sha256_and_size(self) -> None:
+        digest = hashlib.sha256(b"synthetic payload").hexdigest()
+        path = os.path.join(self.root, "wrapped_manifest.json")
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            json.dump({"files": {"sha256": digest, "size": digest}}, f)
+        self.assertEqual(mv.load_manifest(path), {
+            "sha256": {"size": None, "sha256": digest},
+            "size": {"size": None, "sha256": digest},
+        })
 
     def test_load_manifest_flat_skips_metadata_keys(self) -> None:
         flat_path = os.path.join(self.root, "manifest_flat_meta.json")
