@@ -125,7 +125,9 @@ It has not been measured by the maintainer.
 ## Known problems
 
 - **The frame rate**: 12 to 14 rendered frames a second at the default settings on an RTX 4060 Ti (above).
-- **The picture**, reported and being worked on: one-frame flashes, and plants that flicker in and out. Fixed on
+- **The picture**, reported and being worked on: one-frame flashes, and plants that flicker in and out (since
+  2026-11-28 the runtime follows the game's sample mask, with which it fades between an object's levels of detail;
+  before, both levels drew every pixel over each other. Whether that was the flicker is not confirmed yet). Fixed on
   2026-11-28: eyes that glowed white and wooden floors with an oily white sheen (reflections are held to half the
   room's light, `LEONIDA_REFLECT_MOST`); white specks all over rooms (the light of particles and dust is held to the
   light around, `LEONIDA_AMBIENT_ALPHA`); and the ghosting and blocky smears on camera turns, which were the game's
