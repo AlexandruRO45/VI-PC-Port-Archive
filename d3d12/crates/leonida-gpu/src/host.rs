@@ -12470,6 +12470,37 @@ impl Host {
         })
     }
 
+    /// Whether a typed texture created through `ID3D12Device10::CreateCommittedResource3`
+    /// can list compatible uncompressed formats (`D3D12_FEATURE_D3D12_OPTIONS12`
+    /// `RelaxedFormatCastingSupported`) for views to reinterpret in place; logged once.
+    pub(crate) fn relaxed_format_casting(&self) -> bool {
+        static THERE: OnceLock<bool> = OnceLock::new();
+        *THERE.get_or_init(|| {
+            let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
+            let has_device10 = self.device.cast::<ID3D12Device10>().is_ok();
+            // SAFETY: writes `options` of the given size.
+            let ok = has_device10
+                && unsafe {
+                    self.device
+                        .CheckFeatureSupport(
+                            D3D12_FEATURE_D3D12_OPTIONS12,
+                            (&raw mut options).cast(),
+                            size_of_val(&options) as u32,
+                        )
+                        .is_ok()
+                };
+            let supported = ok && options.RelaxedFormatCastingSupported.as_bool();
+            tracing::info!(supported, "relaxed format casting");
+            supported
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn timestamp_frequency(&self) -> Option<u64> {
+        // SAFETY: plain query on a live command queue.
+        unsafe { self.queue.GetTimestampFrequency().ok() }
+    }
+
     /// A buffer in the card's own memory that the CPU maps, shaders read and
     /// (with `written`) may write. The CPU should only write it: a read of the
     /// mapping crosses the bus a few bytes at a time.

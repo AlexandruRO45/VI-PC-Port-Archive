@@ -2648,6 +2648,7 @@ impl State {
             // The title may release the pipeline before it submits the list.
             list.bind_pipeline(&p.name, &p.pso, &p.root);
         }
+        let _written_cast_sources = self.begin_written_cast_sources(p, compute);
         for stage in &p.stages {
             let t = stage.translated();
             STORES.set(t.stores);
@@ -3211,29 +3212,35 @@ impl State {
                     let placed = crate::descriptor::host::placed_texture(&view);
                     if let Some(&View::Shader(resource, _)) = placed.as_ref().or(Some(&view)) {
                         let resource = resource as This;
-                        let texture = crate::resource::host_resource(resource);
-                        let title_fills = texture.is_some_and(crate::texture::title_written);
-                        let first = match (&placed, &view) {
-                            (Some(_), View::Placed(_, _, desc)) => crate::resource::first_mip(desc),
-                            _ => 0,
-                        };
-                        if let (Some(sync), Some(copy)) = (sync.as_deref_mut(), crate::resource::host_copy(resource)) {
-                            sync.keep.push(copy);
-                        }
-                        if title_fills
-                            && !crate::texture::ahead::there(resource)
-                            && (sync.is_some() || !crate::texture::unchanged(resource, first))
-                        {
-                            let was_staged = crate::texture::is_staged(resource);
-                            let _ = crate::residency::take_staging_deferred();
-                            readable(list, sampled.kind, &view);
-                            let failed = crate::residency::take_staging_deferred() || crate::residency::upload_refused();
-                            if !was_staged {
-                                crate::texture::unstage(resource);
+                        if let Some((_, copy)) = crate::resource::cast_alias_of(resource) {
+                            if let Some(sync) = sync.as_deref_mut() {
+                                sync.keep.push(copy);
                             }
-                            if failed {
-                                host.restore_pending_list_flip(item);
-                                continue;
+                        } else {
+                            let texture = crate::resource::host_resource(resource);
+                            let title_fills = texture.is_some_and(crate::texture::title_written);
+                            let first = match (&placed, &view) {
+                                (Some(_), View::Placed(_, _, desc)) => crate::resource::first_mip(desc),
+                                _ => 0,
+                            };
+                            if let (Some(sync), Some(copy)) = (sync.as_deref_mut(), crate::resource::host_copy(resource)) {
+                                sync.keep.push(copy);
+                            }
+                            if title_fills
+                                && !crate::texture::ahead::there(resource)
+                                && (sync.is_some() || !crate::texture::unchanged(resource, first))
+                            {
+                                let was_staged = crate::texture::is_staged(resource);
+                                let _ = crate::residency::take_staging_deferred();
+                                readable(list, sampled.kind, &view);
+                                let failed = crate::residency::take_staging_deferred() || crate::residency::upload_refused();
+                                if !was_staged {
+                                    crate::texture::unstage(resource);
+                                }
+                                if failed {
+                                    host.restore_pending_list_flip(item);
+                                    continue;
+                                }
                             }
                         }
                     }
@@ -3926,6 +3933,11 @@ impl State {
                     continue;
                 }
             };
+            if crate::resource::cast_alias_of(resource).is_some() {
+                at_once();
+                host.texture_slot_done(index, write, None);
+                continue;
+            }
             let texture = crate::resource::host_resource(resource);
             if crate::residency::upload_refused() {
                 served = false;
@@ -4915,6 +4927,36 @@ impl State {
         }
         // (A view of unordered access a storing stage has that is not gone through here was
         // declared nowhere: `views_untold`.)
+        let check_cast_conflict = WRITTEN_CAST_LEN.get() != 0;
+        let cast_conflict = |handle: u64| -> bool {
+            if !check_cast_conflict {
+                return false;
+            }
+            let Some(view) = crate::descriptor::view(handle) else {
+                return false;
+            };
+            let placed = crate::descriptor::host::placed_texture(&view);
+            let Some(&View::Shader(r, _)) = placed.as_ref().or(Some(&view)) else {
+                return false;
+            };
+            crate::resource::is_r9g9b9e5_placed(r as This)
+                && crate::resource::alias_of(r as This)
+                    .is_some_and(|held| draw_writes_texture(held.get()))
+        };
+        if check_cast_conflict {
+            for &(g, e) in &plan.direct {
+                let group = &plan.groups[g];
+                if !selected_slot(&fresh, group.slot) {
+                    let u = &group.entries[e];
+                    if u.kind == ResourceType::Srv
+                        && let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(group.slot))
+                        && cast_conflict(table + u64::from(u.table_offset_dwords) * 4)
+                    {
+                        fresh[usize::from(group.slot / 64)] |= 1u64 << (group.slot % 64);
+                    }
+                }
+            }
+        }
         let storing = STORES.get();
         for &(g, e) in &plan.direct {
             let group = &plan.groups[g];
@@ -4994,6 +5036,9 @@ impl State {
                     // that reads them in the title's formats.)
                     if half.contains(&(slot, k * 8)) {
                         h.add([u32::MAX, slot.into(), k]);
+                    }
+                    if check_cast_conflict && cast_conflict(at) {
+                        h.add([u32::MAX - 1, slot.into(), k]);
                     }
                 }
                 (table, n, h.0)
@@ -5100,10 +5145,13 @@ impl State {
             // used-resource list names (descriptor arrays).
             for k in 0..n {
                 let index = first + k;
+                let handle_k = table + u64::from(k) * 32;
+                let conflict_k = cast_conflict(handle_k);
                 // A view this list has made before: its descriptor copied,
                 // and nothing more if nothing changed in the list since.
                 if list_views
-                    && let Some(words) = crate::descriptor::record_at(table + u64::from(k) * 32)
+                    && !conflict_k
+                    && let Some(words) = crate::descriptor::record_at(handle_k)
                     && let Some(mut listed) = host.make_listed(recording, words, index)
                 {
                     let kind = group
@@ -5204,8 +5252,8 @@ impl State {
                             && crate::descriptor::host::is_texture_view(&view)
                         {
                             host.texture_slot_tabled(title + k, kind.is_some());
-                            if kind.is_some() {
-                                host.mirror_after(list, title + k, table + u64::from(k) * 32);
+                            if kind.is_some() && !conflict_k {
+                                host.mirror_after(list, title + k, handle_k);
                             }
                         }
                     }
@@ -6547,11 +6595,106 @@ impl RecordHash {
     }
 }
 
+thread_local! {
+    static WRITTEN_CAST_LEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static WRITTEN_CAST_SOURCES: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct WrittenCastGuard(usize);
+
+impl Drop for WrittenCastGuard {
+    fn drop(&mut self) {
+        let prev = self.0;
+        WRITTEN_CAST_SOURCES.with(|s| s.borrow_mut().truncate(prev));
+        WRITTEN_CAST_LEN.set(prev);
+    }
+}
+
+/// Whether the draw or dispatch being bound on this thread writes `source`
+/// (as a render target or unordered-access texture): an aliased `R9G9B9E5`
+/// shader view of `source` in the same draw or dispatch falls back to its own
+/// host copy so whole-resource barriers keep both uses in legal states.
+pub(crate) fn draw_writes_texture(source: This) -> bool {
+    WRITTEN_CAST_LEN.get() != 0
+        && WRITTEN_CAST_SOURCES.with(|s| s.borrow().contains(&(source as usize)))
+}
+
+impl State {
+    fn begin_written_cast_sources(&self, p: &HostPipeline, compute: bool) -> WrittenCastGuard {
+        let prev = WRITTEN_CAST_LEN.get();
+        if !crate::texture::alias_cast() {
+            return WrittenCastGuard(prev);
+        }
+        let push = |r: usize| {
+            if r != 0 && crate::resource::is_castable_alias_source(r as This) {
+                WRITTEN_CAST_SOURCES.with(|s| {
+                    let mut v = s.borrow_mut();
+                    if !v[prev..].contains(&r) {
+                        v.push(r);
+                        WRITTEN_CAST_LEN.set(v.len());
+                    }
+                });
+            }
+        };
+        if !compute {
+            for &t in &self.targets {
+                push(t);
+            }
+        }
+        for stage in &p.stages {
+            let plan = &stage.translated().tables;
+            for group in &plan.groups {
+                if !group.has_uav {
+                    continue;
+                }
+                let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(group.slot)) else {
+                    continue;
+                };
+                for u in &group.entries {
+                    if u.kind == ResourceType::Uav
+                        && let Some(View::Unordered(r, _, _)) =
+                            crate::descriptor::view(table + u64::from(u.table_offset_dwords) * 4)
+                    {
+                        push(r);
+                    }
+                }
+                for index in &group.indexed {
+                    let constant = self.user_value(
+                        compute,
+                        index.constant_slot,
+                        RootType::Constants,
+                        index.constant_dword,
+                    );
+                    let k = index.byte_offset.wrapping_add(constant << index.shift) / 32;
+                    if let Some(View::Unordered(r, _, _)) =
+                        crate::descriptor::view(table + u64::from(k) * 32)
+                    {
+                        push(r);
+                    }
+                }
+            }
+        }
+        WrittenCastGuard(prev)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn with_test_written_cast_source<R>(source: This, run: impl FnOnce() -> R) -> R {
+    let prev = WRITTEN_CAST_LEN.get();
+    let _guard = WrittenCastGuard(prev);
+    WRITTEN_CAST_SOURCES.with(|s| {
+        let mut v = s.borrow_mut();
+        v.push(source as usize);
+        WRITTEN_CAST_LEN.set(v.len());
+    });
+    run()
+}
+
 /// Brings what `view` shows up to date in `list` for a read (or a write) as
 /// `kind`. True if it shows an aliased texture
 /// (`crate::resource::alias_of`): its copy follows what the list does to
 /// its source, which no epoch of the list says ([`list_alias_exact`]).
-fn readable(list: &HostList, kind: ResourceType, view: &View) -> bool {
+pub(crate) fn readable(list: &HostList, kind: ResourceType, view: &View) -> bool {
     const UNORDERED_ACCESS: u32 = 0x8;
     let placed = crate::descriptor::host::placed_texture(view);
     let view = placed.as_ref().unwrap_or(view);
@@ -6578,6 +6721,20 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) -> bool {
     }
     match (view, kind) {
         (View::Shader(resource, _), ResourceType::Srv) => {
+            if let Some((held_source, _)) = crate::resource::cast_alias_of(*resource as This) {
+                let source = held_source.get();
+                #[cfg(feature = "diagnostics")]
+                crate::texture::alias_cast_counted();
+                let (tested, _) = TESTED_DEPTH.get();
+                let state = if tested != 0 && tested == source as usize {
+                    TESTED_DEPTH.set((tested, true));
+                    DEPTH_READ | SHADER_RESOURCE
+                } else {
+                    SHADER_RESOURCE
+                };
+                crate::list::ensure_state(list, source, state);
+                return true;
+            }
             // A view the title placed, in another format, in the memory of
             // a texture the host writes: that texture's texels, copied on
             // the host (title memory does not have them).
