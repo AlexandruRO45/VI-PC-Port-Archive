@@ -675,7 +675,8 @@ pub struct Draw<'a> {
     pub textures: &'a [(u32, u32, &'a [[f32; 4]])],
     /// Samplers at sampler-heap indices 0..
     pub samplers: &'a [D3D12_SAMPLER_DESC],
-    /// Three vertices of stride bytes (none for position-free layouts).
+    /// Vertices of stride bytes, drawn as a triangle list (none, or a stride
+    /// of 0: three vertices, as for position-free layouts).
     pub vertices: &'a [f32],
     pub stride: u32,
     pub size: (u32, u32),
@@ -685,13 +686,27 @@ pub struct Draw<'a> {
 
 #[cfg(test)]
 impl Host {
-    /// Draws one triangle into an RGBA32F target and returns its texels.
+    /// Draws the triangles of `d` into an RGBA32F target and returns its texels.
     pub fn draw(
         &self,
         root: &ID3D12RootSignature,
         pso: &ID3D12PipelineState,
         d: &Draw,
     ) -> Result<Vec<[f32; 4]>, String> {
+        self.draw_with_uav(root, pso, d, false)
+            .map(|(target, _)| target)
+    }
+
+    /// [`Host::draw`]; with `uav`, an RGBA32F texture of the target's size
+    /// with unordered access is at view-heap index `d.textures.len()`,
+    /// cleared to zero before the draw, and its texels come back second.
+    pub fn draw_with_uav(
+        &self,
+        root: &ID3D12RootSignature,
+        pso: &ID3D12PipelineState,
+        d: &Draw,
+        uav: bool,
+    ) -> Result<(Vec<[f32; 4]>, Vec<[f32; 4]>), String> {
         let dev = &self.device;
         let (w, h) = d.size;
         // SAFETY: D3D12 calls with descriptions that outlive them; resources
@@ -777,7 +792,7 @@ impl Host {
             let views: ID3D12DescriptorHeap = dev
                 .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                     Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-                    NumDescriptors: d.textures.len().max(1) as u32,
+                    NumDescriptors: (d.textures.len() + usize::from(uav)).max(1) as u32,
                     Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                     ..Default::default()
                 })
@@ -862,6 +877,33 @@ impl Host {
                 at.ptr += i * sampler_size;
                 dev.CreateSampler(s, at);
             }
+            // The texture with unordered access and a view of it in a heap the
+            // CPU reads, which a clear needs beside the shader-visible one.
+            let unordered = if uav {
+                let texture = make(
+                    D3D12_HEAP_TYPE_DEFAULT,
+                    &tex_desc(w, h, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    None,
+                )?;
+                let cpu_heap: ID3D12DescriptorHeap = dev
+                    .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                        Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                        NumDescriptors: 1,
+                        ..Default::default()
+                    })
+                    .map_err(err)?;
+                let cpu = cpu_heap.GetCPUDescriptorHandleForHeapStart();
+                dev.CreateUnorderedAccessView(&texture, None::<&ID3D12Resource>, None, cpu);
+                let mut at = views.GetCPUDescriptorHandleForHeapStart();
+                at.ptr += d.textures.len() * view_size;
+                dev.CreateUnorderedAccessView(&texture, None::<&ID3D12Resource>, None, at);
+                let mut gpu = views.GetGPUDescriptorHandleForHeapStart();
+                gpu.ptr += (d.textures.len() * view_size) as u64;
+                Some((texture, cpu_heap, cpu, gpu))
+            } else {
+                None
+            };
             let vb = if d.vertices.is_empty() {
                 None
             } else {
@@ -883,6 +925,19 @@ impl Host {
                 Some(vb)
             };
             list.SetDescriptorHeaps(&[Some(views.clone()), Some(sampler_heap.clone())]);
+            if let Some((texture, _, cpu, gpu)) = &unordered {
+                list.ClearUnorderedAccessViewFloat(*gpu, *cpu, texture, &[0.0; 4], &[]);
+                list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
+                    Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+                    Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+                    Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                        UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
+                            // A borrowed pointer; the barrier never releases it.
+                            pResource: std::mem::transmute_copy(texture),
+                        }),
+                    },
+                }]);
+            }
             list.SetGraphicsRootSignature(root);
             for (param, arg) in &d.roots {
                 match arg {
@@ -931,8 +986,10 @@ impl Host {
             if d.mesh_groups > 0 {
                 let list6: ID3D12GraphicsCommandList6 = list.cast().map_err(err)?;
                 list6.DispatchMesh(d.mesh_groups, 1, 1);
-            } else {
+            } else if d.vertices.is_empty() || d.stride == 0 {
                 list.DrawInstanced(3, 1, 0, 0);
+            } else {
+                list.DrawInstanced((d.vertices.len() * 4) as u32 / d.stride, 1, 0, 0);
             }
             list.ResourceBarrier(&[transition(
                 &target,
@@ -970,6 +1027,47 @@ impl Host {
                 },
             };
             list.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
+            let unordered_readback = match &unordered {
+                Some((texture, ..)) => {
+                    list.ResourceBarrier(&[transition(
+                        texture,
+                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    )]);
+                    let readback = make(
+                        D3D12_HEAP_TYPE_READBACK,
+                        &buf_desc((pitch * h as usize) as u64),
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                        None,
+                    )?;
+                    let dst = D3D12_TEXTURE_COPY_LOCATION {
+                        pResource: std::mem::transmute_copy(&readback),
+                        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                            PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                                Offset: 0,
+                                Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                                    Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                    Width: w,
+                                    Height: h,
+                                    Depth: 1,
+                                    RowPitch: pitch as u32,
+                                },
+                            },
+                        },
+                    };
+                    let src = D3D12_TEXTURE_COPY_LOCATION {
+                        pResource: std::mem::transmute_copy(texture),
+                        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                            SubresourceIndex: 0,
+                        },
+                    };
+                    list.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
+                    Some(readback)
+                }
+                None => None,
+            };
             list.Close().map_err(err)?;
             queue.ExecuteCommandLists(&[Some(list.cast().map_err(err)?)]);
             let fence: ID3D12Fence = dev.CreateFence(0, D3D12_FENCE_FLAG_NONE).map_err(err)?;
@@ -986,19 +1084,28 @@ impl Host {
             if let Err(e) = dev.GetDeviceRemovedReason() {
                 return Err(format!("device removed: {}", err(e)));
             }
-            let mut p = std::ptr::null_mut();
-            readback.Map(0, None, Some(&mut p)).map_err(err)?;
-            let mut out = Vec::with_capacity((w * h) as usize);
-            for y in 0..h as usize {
-                let row = std::slice::from_raw_parts(
-                    p.cast::<u8>().add(y * pitch).cast::<[f32; 4]>(),
-                    w as usize,
-                );
-                out.extend_from_slice(row);
-            }
-            readback.Unmap(0, None);
+            let texels = |readback: &ID3D12Resource| -> Result<Vec<[f32; 4]>, String> {
+                let mut p = std::ptr::null_mut();
+                readback.Map(0, None, Some(&mut p)).map_err(err)?;
+                let mut out = Vec::with_capacity((w * h) as usize);
+                for y in 0..h as usize {
+                    let row = std::slice::from_raw_parts(
+                        p.cast::<u8>().add(y * pitch).cast::<[f32; 4]>(),
+                        w as usize,
+                    );
+                    out.extend_from_slice(row);
+                }
+                readback.Unmap(0, None);
+                Ok(out)
+            };
+            let out = texels(&readback)?;
+            let unordered_out = match &unordered_readback {
+                Some(r) => texels(r)?,
+                None => Vec::new(),
+            };
             drop(keep);
-            Ok(out)
+            drop(unordered);
+            Ok((out, unordered_out))
         }
     }
 }

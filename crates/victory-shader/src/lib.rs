@@ -99,6 +99,7 @@ mod source_tests {
         "emit/host.rs",
         "emit/intersect_tests.rs",
         "emit/lower_tests.rs",
+        "emit/pops_order_tests.rs",
         "emit/valu_tests.rs",
         "emit/waterfall_tests.rs",
         "emit/wave64_tests.rs",

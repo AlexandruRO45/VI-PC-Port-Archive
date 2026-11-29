@@ -95,6 +95,8 @@ pub mod host;
 mod lower;
 mod own_bits;
 mod pops;
+#[cfg(all(test, windows))]
+mod pops_order_tests;
 mod rect;
 mod sampler;
 mod shader;
