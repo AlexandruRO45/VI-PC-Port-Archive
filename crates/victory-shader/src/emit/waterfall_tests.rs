@@ -365,3 +365,109 @@ fn joined_descriptors_keep_the_per_lane_form_when_the_console_flow_is_asked_for(
         }
     }
 }
+
+/// In the console flow, a compare's lane mask joined on the skip edge with
+/// what the register held before, the first dword of a descriptor (the
+/// compiler reuses the register), as `rtdirectionalshadows:CS_RTShadowTrace32HQ`
+/// has it: `v_cmp_ne_u32 s16` in a region under `s_and_saveexec` and
+/// `s_cbranch_execz`, read by `v_cndmask_b32` under the same guard later,
+/// where s16 came in as a dword of an image's descriptor. The descriptor's
+/// address has no host value and is no lane mask: the join takes no lane
+/// from that edge.
+#[test]
+fn a_compare_mask_joined_with_a_descriptor_dword_in_the_console_flow() {
+    let words = [
+        0xBE84_0300, // s_mov_b32 s4, s0
+        0xBE85_0380, // s_mov_b32 s5, 0
+        0xF408_0A02,
+        0xFA00_0040, // s_load_dwordx4 s[40:43], s[4:5], 0x40
+        0xF408_0202,
+        0xFA00_0000, // s_load_dwordx4 s[8:11], s[4:5], 0x0
+        0xBF8C_C07F, // s_waitcnt lgkmcnt(0)
+        0x3420_0082, // v_lshlrev_b32 v16, 2, v0
+        0xE030_2000,
+        0x8002_0200, // buffer_load_dword v2, v0, s[8:11], 0 idxen
+        0xD760_0014,
+        (128 + 5) << 9 | 0x100, // v_readlane_b32 s20, v0, 5 (the console flow)
+        0x7D88_0094,            // v_cmp_gt_u32 vcc_lo, 20, v0
+        0xBE8C_3C6A,            // s_and_saveexec_b32 s12, vcc_lo
+        0xBF88_0002,            // s_cbranch_execz +2
+        0xD4C5_0008,
+        0x0002_0014, // v_cmp_ne_u32 s8, s20, v0 (s8: the descriptor's dword 0)
+        0xBEFE_030C, // s_mov_b32 exec_lo, s12
+        0x7E06_0287, // v_mov_b32 v3, 7
+        0xBE8D_3C6A, // s_and_saveexec_b32 s13, vcc_lo
+        0xBF88_0002, // s_cbranch_execz +2
+        0xD501_0003,
+        0x0021_3A8B, // v_cndmask_b32 v3, 11, 29, s8
+        0xBEFE_030D, // s_mov_b32 exec_lo, s13
+        0xBF8C_3F70, // s_waitcnt vmcnt(0)
+        0x4A06_0702, // v_add_nc_u32 v3, v2, v3
+        0xE070_1000,
+        0x800A_0310, // buffer_store_dword v3, v16, s[40:43], 0 offen
+        0xBF81_0000, // s_endpgm
+    ];
+    // The lane read under the lanes' own branches asks for the console flow.
+    match lower_as(&words, true, false) {
+        Err(crate::ShaderError::Unsupported { what, .. }) => assert_eq!(what, lower::CONSOLE_FLOW),
+        Err(e) => panic!("{e}"),
+        Ok(_) => panic!("lowered in the per-lane form"),
+    }
+    let shader = host_shader(lower_as(&words, true, true).expect("lower"));
+    // Dword `lane` of the buffer holds 100 * lane.
+    let data: Vec<u32> = (0..32).map(|lane| 100 * lane).collect();
+    let views = [
+        View::Buffer {
+            data: &data,
+            stride: Stride::Structured(4),
+        },
+        View::Buffer {
+            data: &data,
+            stride: Stride::Structured(4),
+        },
+        View::RawUav(32),
+    ];
+    // Lanes below 20 take 29 where the compare holds (not lane 5), else 11;
+    // the others keep 7.
+    let want: Vec<u32> = (0..32)
+        .map(|lane| {
+            100 * lane
+                + match lane {
+                    5 => 11,
+                    0..20 => 29,
+                    _ => 7,
+                }
+        })
+        .collect();
+    let _one = super::valu_tests::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    for (label, warp) in [("hardware", false), ("warp", true)] {
+        let Ok(host) = Host::new(warp) else {
+            eprintln!("no SM 6.6 {label} device; skipped");
+            continue;
+        };
+        // The console flow declares the console's wave size.
+        if !host.target().runs(32) {
+            eprintln!("{label}: no waves of 32 lanes; skipped");
+            continue;
+        }
+        let (root, pso) = host
+            .compute_pipeline(&shader)
+            .unwrap_or_else(|e| panic!("{label}: compute_pipeline failed: {e}"));
+        let ud = vec![0u32; shader.user_data_dwords().max(1) as usize];
+        let out = host
+            .dispatch(
+                &root,
+                &pso,
+                &Dispatch {
+                    roots: vec![(0, Root::Constants(ud))],
+                    views: &views,
+                    samplers: &[],
+                    groups: [1, 1, 1],
+                },
+            )
+            .unwrap_or_else(|e| panic!("{label}: dispatch failed: {e}"));
+        assert_eq!(out[0], want, "{label}");
+    }
+}

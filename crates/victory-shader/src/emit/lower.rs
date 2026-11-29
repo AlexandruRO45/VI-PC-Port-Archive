@@ -131,6 +131,8 @@ enum Stop {
 }
 
 const UNTRACKED_SELECT: Why = "a select on an untracked mask";
+/// What reading a descriptor dword that has no host value stops with.
+const DESCRIPTOR_WORD: Why = "a descriptor's address or format read as data";
 
 pub(crate) fn lower(parts: &Parts) -> Result<Lowered, ShaderError> {
     match lower_program(parts, false) {
@@ -4725,7 +4727,7 @@ impl<'a> Lower<'a> {
     // dwords (addresses, formats, tiling) have no host value: reading them
     // stops the program.
     fn descriptor_data(&mut self, inst: &Inst, site: Site) -> Result<(), Why> {
-        const OTHER: Why = "a descriptor's address or format read as data";
+        const OTHER: Why = DESCRIPTOR_WORD;
         let Fields::Smem {
             data: Some(Operand::Scalar { code, .. }),
             ..
@@ -11659,6 +11661,18 @@ impl<'a> Lower<'a> {
                 // own bit of the number, as `Atom::Opaque`.
                 let number = self.console_lanes && !self.x.native.wave64 && self.uniform_join(b);
                 let x = match (self.x.st.masks.get(&arg).or(other), self.vals.get(&arg)) {
+                    // Console flow: the register held a descriptor's address
+                    // or format along this edge (the compiler reuses it for
+                    // a mask written on another path).
+                    // shortcut: those bits have no host value and are taken
+                    // as no lane mask the code reads: the join takes no lane
+                    // from this edge. Wrong if a program tested lanes
+                    // against a descriptor's address or format bits.
+                    (_, Some(&Val::Missing(DESCRIPTOR_WORD)))
+                        if self.console_cf && !self.x.st.masks.contains_key(&arg) =>
+                    {
+                        self.s.m.bool(false)
+                    }
                     (Some(&m), _) => self.boolean(m, qb).map_err(|w| unsupported(offset, w))?,
                     (None, Some(&Val::I32(word))) if number => {
                         self.lane_bit(qb, word, None).map_err(|w| unsupported(offset, w))?
