@@ -1811,6 +1811,20 @@
       "test_tier": 3,
       "testing_hint": "Run wave32 pixel and vertex shaders with partial waves (6-pixel triangle, 3-vertex triangle) on real hardware and confirm spill-slot reads match native output. Also confirm wave64 output is unchanged."
     },
+    "3385:3f3c02abc382394f24f69b6b164887c6daeabcca": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Single-adapter NodeMask values above 1 are silently clamped, which may hide title-side misconfiguration",
+        "The WARP test re-launches itself as a child process with env vars, so it depends on process spawning and XCL_SHARED_SAMPLER_HEAP handling",
+        "DSV test case does not assert GetDesc preservation, leaving the title-desc path for RTV/DSV unverified"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify CreateDescriptorHeap succeeds for CBV_SRV_UAV, sampler, RTV and DSV descs with console-only flag bits or NodeMask > 1, that GetDesc still returns the title's desc for CBV/SRV/UAV and sampler heaps, and that unknow"
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",
