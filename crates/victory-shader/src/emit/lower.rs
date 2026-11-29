@@ -945,7 +945,8 @@ fn lane_constant_masks(st: &Structured) -> bool {
     // Through lane-mask joins too: an edge that brings a number or a constant lane set needs
     // the lane's own bit of it.
     // shortcut: masks only selects read (`v_cndmask_b32`, carries in) are not followed; such
-    // a program still stops with "a constant lane mask" or "an opaque lane mask".
+    // a program still stops with "a constant lane mask" or "an opaque lane mask", except at a
+    // join where the data's lanes skipped a compare (`Lower::no_mask_lane_on_edge`).
     let (mut seen, mut joins) = (HashSet::new(), HashSet::new());
     while let Some(g) = work.pop() {
         if !seen.insert(g) {
@@ -5025,6 +5026,131 @@ impl<'a> Lower<'a> {
             .args
             .iter()
             .all(|&a| self.dead(a, seen))
+    }
+
+    /// What holds in a lane that goes from IR block `q` to `b`.
+    fn lane_edge(&self, q: usize, b: usize) -> Vec<(Bool, bool)> {
+        let st = self.x.st;
+        let mut all = vec![(st.reach[q], true)];
+        if let LaneExit::Branch {
+            when,
+            taken,
+            not_taken,
+        } = st.exits[q]
+            && taken != not_taken
+        {
+            all.push((when, taken == b));
+        }
+        all
+    }
+
+    /// Whether lanes leave IR block `q` along both of its edges: a branch on
+    /// a lane mask that the wave does not take together.
+    fn per_lane_exit(&self, q: usize) -> bool {
+        let st = self.x.st;
+        !st.wide.contains(&q)
+            && matches!(st.exits[q], LaneExit::Branch { when, taken, not_taken }
+                if taken != not_taken
+                    && !st.bools.support(when).iter().all(|a| matches!(a, Atom::Uniform(_))))
+    }
+
+    /// At the join `b` of a lane mask whose register holds data along edge
+    /// `n` (no mask the structure follows), whether the lanes of that edge
+    /// skipped a compare whose result every other edge brings, so that
+    /// their bit is 0:
+    /// - every reachable edge into `b` is a forward one. At a loop header the
+    ///   data of a back edge is what the next pass reads, and data on the
+    ///   entry edge is what the first pass reads before the compare runs;
+    /// - lanes leave the block of edge `n` both ways (a per-lane branch);
+    /// - every other reachable edge brings the SGPR result of a VALU compare
+    ///   in a block that the block of edge `n` dominates, so the compare
+    ///   runs after the data is in the register, in the region the lanes of
+    ///   edge `n` skip;
+    /// - no lane that takes edge `n` is in such a result, EXEC at the
+    ///   compare included.
+    ///
+    /// A VALU compare writes 0 for lanes outside EXEC, so where some lane of
+    /// the console wave runs the compare, the lanes of edge `n` read 0 here.
+    /// Where none does, the register still holds the data; a compiled
+    /// program cannot depend on that, since those lanes read 0 in the waves
+    /// that run the compare. `edges` are the joined masks as
+    /// [`Structured::phi_masks`] has them, `args` the phi's arguments.
+    fn no_mask_lane_on_edge(&self, b: usize, edges: &[Bool], args: &[Value], n: usize) -> bool {
+        let st = self.x.st;
+        let preds = &self.x.p.blocks[b].preds;
+        let follows = |m: Bool| {
+            st.bools
+                .support(m)
+                .iter()
+                .any(|a| matches!(a, Atom::Lane(_) | Atom::Phi(_) | Atom::Quad(_)))
+        };
+        // Data that the structure follows as a mask elsewhere (lane, join or
+        // quad atoms, as a low dword paired with more than one high one
+        // has) is not known here.
+        if follows(edges[n]) || !self.per_lane_exit(preds[n]) {
+            return false;
+        }
+        let on_n = self.lane_edge(preds[n], b);
+        let mut some = false;
+        for (k, &q) in preds.iter().enumerate() {
+            if self.tail[q].is_none() {
+                continue;
+            }
+            if self.rpo[b] <= self.rpo[q] {
+                return false;
+            }
+            if k == n {
+                continue;
+            }
+            // The mask as the compare made it: `phi_masks` leaves out what
+            // the edge implies, EXEC at the compare among it. Other masks
+            // (joins, scalar operations) hold for the lanes that reach them,
+            // not for the lanes of edge `n`.
+            let Some(at) = self.compare_block(args[k]) else {
+                return false;
+            };
+            if !self.strictly_dominates(preds[n], at) {
+                return false;
+            }
+            let Some(&m) = st.masks.get(&args[k]) else {
+                return false;
+            };
+            let mut lanes = on_n.clone();
+            lanes.push((m, true));
+            if st.bools.meet(&lanes) {
+                return false;
+            }
+            some = true;
+        }
+        some
+    }
+
+    /// The IR block of the VALU compare (`v_cmp_*`, not `v_cmpx_*`) that
+    /// wrote `v` to an SGPR: a lane mask whose bits outside EXEC are 0.
+    fn compare_block(&self, v: Value) -> Option<usize> {
+        let to_sgpr = |&(r, w): &(Reg, Value)| w == v && matches!(r, Reg::S(_));
+        let compare = |i: &Inst| i.name().starts_with("v_cmp_") && i.writes.iter().any(to_sgpr);
+        let mut blocks = self.x.p.blocks.iter();
+        blocks.position(|block| block.insts.iter().any(compare))
+    }
+
+    /// Whether every path from the entry to IR block `x` goes through
+    /// another block `q`.
+    fn strictly_dominates(&self, q: usize, x: usize) -> bool {
+        let blocks = &self.x.p.blocks;
+        let mut seen = vec![false; blocks.len()];
+        let mut work = vec![x];
+        while let Some(b) = work.pop() {
+            if b == q && b != x || std::mem::replace(&mut seen[b], true) {
+                continue;
+            }
+            if self.rpo[b] == 0 {
+                return false;
+            }
+            let reachable = blocks[b].preds.iter().filter(|&&p| self.block[p].is_some());
+            work.extend(reachable);
+        }
+        q != x
     }
 
     /// `s_bcnt1_i32_b*` of the lanes that differ from the first lane's value:
@@ -11308,7 +11434,19 @@ impl<'a> Lower<'a> {
             for (n, &q) in p.blocks[b].preds.iter().enumerate() {
                 let Some(qb) = self.tail[q] else { continue };
                 let qb = self.edges.get(&(q, b)).copied().unwrap_or(qb);
-                let x = self.boolean(args[n], qb).map_err(|w| unsupported(offset, w))?;
+                let x = match self.boolean(args[n], qb) {
+                    Ok(x) => x,
+                    // Data in lanes that skipped the compare every other
+                    // edge brings (`no_mask_lane_on_edge`): their bit is 0.
+                    // Only where the lane's bit of that data has no value.
+                    Err(_)
+                        if !st.masks.contains_key(&phi.args[n])
+                            && self.no_mask_lane_on_edge(b, args, &phi.args, n) =>
+                    {
+                        self.s.m.bool(false)
+                    }
+                    Err(w) => return Err(unsupported(offset, w)),
+                };
                 incoming.push((x, qb));
             }
             self.s.m.set_phi(v, incoming);

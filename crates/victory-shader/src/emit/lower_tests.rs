@@ -570,6 +570,178 @@ fn a_missing_value_stays_missing_through_two_live_joins() {
     lowers(&words, group_ids_xy).expect("dead timestamp");
 }
 
+/// A compare inside a region the lanes from 16 up skip writes s6, which
+/// holds 5 on the skip edge (data, a reused register); each lane then
+/// selects by its bit of s6 and stores the result (upstream 4a3166e). The
+/// skipping lanes read 0, their bit of the compare: no lane of the skip edge
+/// is in the compare's mask. The saved EXEC instead holds those lanes, so
+/// the console gives them 1 where some lane runs the region: refused.
+#[test]
+fn a_compare_mask_joined_with_data_on_the_skip_edge_is_0_there() {
+    let mut words = vec![
+        0xBE84_0300, // s_mov_b32 s4, s0
+        0xBE85_0380, // s_mov_b32 s5, 0
+        0xF408_0A02,
+        0xFA00_0040, // s_load_dwordx4 s[40:43], s[4:5], 0x40
+        0xBF8C_C07F, // s_waitcnt lgkmcnt(0)
+        0x3420_0082, // v_lshlrev_b32 v16, 2, v0
+        0xBE86_0385, // s_mov_b32 s6, 5
+        0x7D88_0090, // v_cmp_gt_u32 vcc_lo, 16, v0
+        0xBE88_3C6A, // s_and_saveexec_b32 s8, vcc_lo
+        0xBF88_0002, // s_cbranch_execz +2
+        0xD4C4_0006,
+        0x0002_0088, // v_cmp_gt_u32 s6, 8, v0
+        0xBEFE_0308, // s_mov_b32 exec_lo, s8
+        0xD501_0003,
+        0x0019_0280, // v_cndmask_b32 v3, 0, 1, s6
+        0xE070_1000,
+        0x800A_0310, // buffer_store_dword v3, v16, s[40:43], 0 offen
+        S_ENDPGM,
+    ];
+    let (layout, used) = texture_and_uav_tables();
+    lower_with(&words, layout.clone(), used.clone()).expect("the compare's mask join");
+    words[10..12].copy_from_slice(&[0xBE86_0308, 0xBF80_0000]); // s_mov_b32 s6, s8; s_nop 0
+    let Err(crate::ShaderError::Unsupported { what, .. }) = lower_with(&words, layout, used) else {
+        panic!("a join of the saved EXEC with data translated");
+    };
+    assert_eq!(what, "a constant lane mask");
+}
+
+/// Joins of a lane mask with data that the skip-edge rule of
+/// [`a_compare_mask_joined_with_data_on_the_skip_edge_is_0_there`] leaves
+/// refused, because there the console gives the data's lanes other bits.
+#[test]
+fn mask_joins_with_data_the_skip_rule_leaves_refused() {
+    let (layout, used) = texture_and_uav_tables();
+    // The address of each lane's dword (v16) and the store's descriptor.
+    let prologue = [
+        0xBE84_0300, // s_mov_b32 s4, s0
+        0xBE85_0380, // s_mov_b32 s5, 0
+        0xF408_0A02,
+        0xFA00_0040, // s_load_dwordx4 s[40:43], s[4:5], 0x40
+        0xBF8C_C07F, // s_waitcnt lgkmcnt(0)
+        0x3420_0082, // v_lshlrev_b32 v16, 2, v0
+    ];
+    let store = [
+        0xE070_1000,
+        0x800A_0310, // buffer_store_dword v3, v16, s[40:43], 0 offen
+        S_ENDPGM,
+    ];
+    let refused = |name: &str, body: &[u32]| {
+        let words: Vec<u32> = prologue.iter().chain(body).chain(&store).copied().collect();
+        let Err(crate::ShaderError::Unsupported { what, .. }) =
+            lower_with(&words, layout.clone(), used.clone())
+        else {
+            panic!("{name}: translated");
+        };
+        assert_eq!(what, "a constant lane mask", "{name}");
+    };
+    // A loop header: the mask comes in from before the loop, the data along
+    // the back edge. From the second pass on, the console reads the data.
+    refused(
+        "loop",
+        &[
+            0x7E06_0280, // v_mov_b32 v3, 0
+            0xBE89_037E, // s_mov_b32 s9, exec_lo
+            0xD4C2_0006,
+            0x0002_0080, // v_cmp_eq_u32 s6, 0, v0
+            0x8A7E_067E, // s_andn2_b32 exec_lo, exec_lo, s6
+            0xBF88_0008, // s_cbranch_execz +8
+            0xD501_0003,
+            0x0019_0280, // header: v_cndmask_b32 v3, 0, 1, s6
+            0xBE86_03FF,
+            0x5555_5555, // s_mov_b32 s6, 0x55555555
+            0x4A00_0081, // v_add_nc_u32 v0, 1, v0
+            0x7D88_008A, // v_cmp_gt_u32 vcc_lo, 10, v0
+            0x877E_6A7E, // s_and_b32 exec_lo, exec_lo, vcc_lo
+            0xBF89_FFF8, // s_cbranch_execnz header
+            0xBEFE_0309, // s_mov_b32 exec_lo, s9
+        ],
+    );
+    // The other edge brings a join, not a compare: s6 there is 0 in every
+    // lane that runs that region, but `s_andn2_b32 s6, s8, exec_lo` sets the
+    // bits of the lanes that skip it, which the console gives them.
+    refused(
+        "a join on the other edge",
+        &[
+            0xBE86_0385, // s_mov_b32 s6, 5
+            0x7D88_0090, // v_cmp_gt_u32 vcc_lo, 16, v0
+            0xBE88_3C6A, // s_and_saveexec_b32 s8, vcc_lo
+            0xBF88_0006, // s_cbranch_execz +6
+            0xBF06_8001, // s_cmp_eq_u32 s1, 0
+            0xBF85_0002, // s_cbranch_scc1 +2
+            0x8A06_7E08, // s_andn2_b32 s6, s8, exec_lo
+            0xBF82_0001, // s_branch +1
+            0xBE86_0380, // s_mov_b32 s6, 0
+            0xBF80_0000, // s_nop 0
+            0xBEFE_0308, // s_mov_b32 exec_lo, s8
+            0xD501_0003,
+            0x0019_0280, // v_cndmask_b32 v3, 0, 1, s6
+        ],
+    );
+    // One edge brings a compare made before the data's block (a uniform
+    // branch skips that block), so the rule's reasoning, a compare that
+    // runs after the data, does not hold for it.
+    refused(
+        "a compare before the data's block",
+        &[
+            0xBE88_037E, // s_mov_b32 s8, exec_lo
+            0x7D88_0090, // v_cmp_gt_u32 vcc_lo, 16, v0
+            0xBE89_3C6A, // s_and_saveexec_b32 s9, vcc_lo
+            0xD4C4_0006,
+            0x0002_0088, // v_cmp_gt_u32 s6, 8, v0
+            0xBEFE_0309, // s_mov_b32 exec_lo, s9
+            0xBF06_8001, // s_cmp_eq_u32 s1, 0
+            0xBF85_0006, // s_cbranch_scc1 +6
+            0xBE86_0385, // s_mov_b32 s6, 5
+            0xBE8A_3C6A, // s_and_saveexec_b32 s10, vcc_lo (the same lanes)
+            0xBF88_0003, // s_cbranch_execz +3
+            0xD4C4_0006,
+            0x0002_0084, // v_cmp_gt_u32 s6, 4, v0
+            0xBEFE_030A, // s_mov_b32 exec_lo, s10
+            0xBEFE_0308, // s_mov_b32 exec_lo, s8
+            0xD501_0003,
+            0x0019_0280, // v_cndmask_b32 v3, 0, 1, s6
+        ],
+    );
+    // The region gives EXEC back to every lane before its compare, so the
+    // lanes that skipped get the compare's bits too: lanes 16 to 23 read 1
+    // on the console.
+    refused(
+        "a compare under a wider EXEC",
+        &[
+            0xBE86_0385, // s_mov_b32 s6, 5
+            0x7D88_0090, // v_cmp_gt_u32 vcc_lo, 16, v0
+            0xBE88_3C6A, // s_and_saveexec_b32 s8, vcc_lo
+            0xBF88_0003, // s_cbranch_execz +3
+            0xBEFE_0308, // s_mov_b32 exec_lo, s8
+            0xD4C4_0006,
+            0x0002_0098, // v_cmp_gt_u32 s6, 24, v0
+            0xBEFE_0308, // s_mov_b32 exec_lo, s8
+            0xD501_0003,
+            0x0019_0280, // v_cndmask_b32 v3, 0, 1, s6
+        ],
+    );
+    // A uniform skip: the wave takes it together, so where it skips, every
+    // lane reads the data. EXEC is empty in the region exactly then, so the
+    // compare holds no lane of the skip edge either.
+    refused(
+        "a uniform skip",
+        &[
+            0xBE86_0385, // s_mov_b32 s6, 5
+            0xBE88_037E, // s_mov_b32 s8, exec_lo
+            0xBF06_8001, // s_cmp_eq_u32 s1, 0
+            0x857E_7E80, // s_cselect_b32 exec_lo, 0, exec_lo
+            0xBF85_0002, // s_cbranch_scc1 +2
+            0xD4C4_0006,
+            0x0002_0088, // v_cmp_gt_u32 s6, 8, v0
+            0xBEFE_0308, // s_mov_b32 exec_lo, s8
+            0xD501_0003,
+            0x0019_0280, // v_cndmask_b32 v3, 0, 1, s6
+        ],
+    );
+}
+
 #[test]
 fn buffer_formats_by_number() {
     // The numbers the disassembler names 8_8_8_8_UNORM, 16_16_SNORM,

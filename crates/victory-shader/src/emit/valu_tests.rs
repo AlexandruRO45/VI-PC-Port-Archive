@@ -492,6 +492,73 @@ fn v_permlane16_and_x16_read_the_lanes_their_selectors_pick() {
     }
 }
 
+/// A compare inside a region the lanes from 16 up skip writes s6, which
+/// holds 0xffff_0005 on the skip edge (data, a reused register); each lane
+/// stores 1 where its bit of s6 is set. Lanes below 16 select by the compare
+/// (1 below 8). The skipping lanes store 0: on the console, where some lane
+/// runs the region, the compare writes 0 for lanes outside EXEC; their bit
+/// of the number would be 1. Lowering and refusal:
+/// `a_compare_mask_joined_with_data_on_the_skip_edge_is_0_there`.
+#[test]
+fn lanes_that_skip_a_compare_read_0_of_its_mask() {
+    let body = [
+        0x3404_0082, // v_lshlrev_b32 v2, 2, v0
+        0xBE86_03FF,
+        0xFFFF_0005, // s_mov_b32 s6, 0xffff0005
+        0x7D88_0090, // v_cmp_gt_u32 vcc_lo, 16, v0
+        0xBE8C_3C6A, // s_and_saveexec_b32 s12, vcc_lo
+        0xBF88_0002, // s_cbranch_execz +2
+        0xD4C4_0006,
+        0x0002_0088, // v_cmp_gt_u32 s6, 8, v0
+        0xBEFE_030C, // s_mov_b32 exec_lo, s12
+        0xD501_0001,
+        0x0019_0280, // v_cndmask_b32 v1, 0, 1, s6
+        0xE070_1004,
+        0x8002_0102, // buffer_store_dword v1, v2, s[8:11], 0 offen offset:4
+    ];
+    let shader = build_cs(&body, 32, 0);
+    let want: Vec<u32> = (0..32).map(|lane| u32::from(lane < 8)).collect();
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut ran = 0;
+    for (label, warp) in [("hardware", false), ("warp", true)] {
+        let Ok(host) = Host::new(warp) else {
+            eprintln!("no SM 6.6 {label} device; skipped");
+            continue;
+        };
+        if skip_software(&host) {
+            eprintln!(
+                "{label}: the software adapter is skipped (VICTORY_TESTS_ALLOW_SOFTWARE_SKIP=1)"
+            );
+            continue;
+        }
+        let (root, pso) = host
+            .compute_pipeline(&shader)
+            .unwrap_or_else(|e| panic!("{label}: compute_pipeline failed: {e}"));
+        let mut ud = vec![0u32; shader.user_data_dwords().max(1) as usize];
+        for u in &shader.user_data {
+            ud[u.index as usize] = match (u.root, u.slot) {
+                (RootType::Constants, 0) | (RootType::Table, 1) => 0,
+                other => panic!("unexpected user data {other:?}"),
+            };
+        }
+        let out = host
+            .dispatch(
+                &root,
+                &pso,
+                &Dispatch {
+                    roots: vec![(0, Root::Constants(ud))],
+                    views: &[View::RawUav(33)],
+                    samplers: &[],
+                    groups: [1, 1, 1],
+                },
+            )
+            .unwrap_or_else(|e| panic!("{label}: dispatch failed: {e}"));
+        assert_eq!(out[0][1..], want[..], "{label}: by lane");
+        ran += 1;
+    }
+    assert!(ran > 0 || std::env::var("VICTORY_TESTS_ALLOW_SOFTWARE_SKIP").is_ok_and(|v| v == "1"));
+}
+
 #[test]
 fn v_med3_f32_matches_rdna2_with_nan() {
     // v_med3_f32 v0, v1, v2, v3 (VOP3 opcode 0x157)
