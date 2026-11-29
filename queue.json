@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T03:33:08Z",
+  "generated_at": "2026-11-29T03:35:27Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 396,
-    "needing_tests": 148,
+    "gate_passing_candidates": 397,
+    "needing_tests": 149,
     "ready_to_merge": 41,
     "llm_cached": 148,
     "llm_calls_this_run": 0
@@ -724,6 +724,39 @@
         "Doc comments are misattached: the Chain doc block now sits above all_zero_bytes, and the map_levels_with_texels doc sits above map_levels_fr",
         "Diff is truncated, so the full map_levels_with_texels_in body and its error and empty-result handling cannot be fully reviewed.",
         "Unit tests cover only a few mode/element-size configs and 256x256 and 77x45 sizes; no runtime validation is included in the PR."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3247,
+      "title": "D3D12.X: honor XCL_FRAME_DUMP=0 to disable periodic frame dumps",
+      "url": "https://github.com/xcl-dev/xcl/pull/3247",
+      "author": "Saksukella",
+      "base": "main",
+      "head_sha": "5179437baef08f5c84bc15a85a7e7f7626c98022",
+      "updated_at": "2026-11-29T01:19:49Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the unit test, then launch a D3D12.X title with XCL_FRAME_DUMP set to 0, false, off, and empty (no frame_<n>.bmp should appear), and to 1 and 4 (dumps at every 120th and 4th frame).",
+      "red_flags": [
+        "Doc comment for frame_dump_due now sits above parse_frame_dump_every, so frame_dump_due loses its documentation",
+        "Parser now trims whitespace, so values like \" 4 \" are accepted where they previously fell back to 120",
+        "No test covers frame_dump_due itself or the OnceLock caching path"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
