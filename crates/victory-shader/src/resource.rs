@@ -381,8 +381,8 @@ enum Term {
     Value(Value),
 }
 
-/// A 32-bit sum: optional root parameter (as its first dword), constant,
-/// optional computed term.
+/// A 32-bit sum: optional root parameter (as its first dword: a table or a
+/// root descriptor, never root constants), constant, optional computed term.
 struct Sum {
     base: Option<Value>,
     offset: u32,
@@ -582,6 +582,13 @@ impl<'a> Tracer<'a> {
         })
     }
 
+    /// Whether `v` is a dword of root constants as the program got it.
+    fn root_constant(&self, v: Value) -> bool {
+        self.inputs[v.0 as usize]
+            .and_then(|reg| self.param_of(reg))
+            .is_some_and(|(p, _)| self.layout[p].root == RootType::Constants)
+    }
+
     /// The SOP2 operands of `v` if an instruction with one of `names` wrote it.
     fn sop2(&self, v: Value, names: &[&str]) -> Option<(&'a Inst, [Term; 2])> {
         let inst = self.def(v)?;
@@ -654,7 +661,9 @@ impl<'a> Tracer<'a> {
         };
         if let Some(reg) = self.inputs[v.0 as usize] {
             return match self.param_of(reg) {
-                Some((_, 0)) => Sum {
+                // Dword 0 of a table or a root descriptor is its base; every
+                // dword of root constants is a number, dword 0 too.
+                Some((p, 0)) if self.layout[p].root != RootType::Constants => Sum {
                     base: Some(v),
                     offset: 0,
                     dynamic: None,
@@ -945,6 +954,12 @@ impl<'a> Tracer<'a> {
             _ => hi,
         };
         let s = self.sum(lo);
+        // A pointer in root constants has no root parameter's base, whatever
+        // the access adds to it: in a compute program [`Self::by_address`]
+        // takes it as it stands, elsewhere it stays refused.
+        if s.base.is_none() && s.dynamic.is_some_and(|v| self.root_constant(v)) {
+            return Err("an address from a root parameter that is no address");
+        }
         if s.dynamic.is_some() && extra.dynamic.is_some() {
             return Err("an address with two computed terms");
         }
@@ -2409,6 +2424,206 @@ pub(crate) mod tests {
             param,
             offset,
             dynamic: None,
+        }
+    }
+
+    /// Dword 0 of a root constant parameter is a number like its other
+    /// dwords: an offset to a table or a root descriptor, not a base of its
+    /// own (upstream 88daba4, #2154).
+    #[test]
+    fn root_constant_dword_0_offsets_tables_and_root_descriptors() {
+        // s0 (dword 0 of the constants) as an SMEM soffset and added to the
+        // table base (s2).
+        let r = track_words(
+            &[
+                0xBE84_0302, // s_mov_b32 s4, s2
+                0xBE85_0380, // s_mov_b32 s5, 0
+                0xF408_0202,
+                0x0000_0020, // s_load_dwordx4 s[8:11], s[4:5], s0 offset:0x20
+                0x8006_0002, // s_add_u32 s6, s2, s0
+                0xBE87_0380, // s_mov_b32 s7, 0
+                0xF408_0303,
+                0xFA00_0040, // s_load_dwordx4 s[12:15], s[6:7], 0x40
+                0xE030_1000,
+                0x8002_0100, // buffer_load_dword v1, v0, s[8:11], 0 offen
+                0xE070_1000,
+                0x8003_0100, // buffer_store_dword v1, v0, s[12:15], 0 offen
+                S_ENDPGM,
+            ],
+            &[
+                RootParam {
+                    slot: 5,
+                    ..param(Constants, 0, 2)
+                },
+                RootParam {
+                    slot: 3,
+                    ..param(Table, 2, 1)
+                },
+            ],
+            HwStage::Cs,
+        );
+        let c0 = r.params.iter().find(|p| (p.1, p.2) == (0, 0)).unwrap().0;
+        let by_c0 = |param, offset| Address {
+            param,
+            offset,
+            dynamic: Some(c0),
+        };
+        assert_eq!(
+            r.scalar,
+            [((0, 2), by_c0(1, 0x20)), ((0, 5), by_c0(1, 0x40))]
+        );
+        assert_eq!(r.descriptors.len(), 2);
+        // Both heap addresses are the table's plus the constant, which the
+        // draw can evaluate when it binds them.
+        let view = |byte_offset| RootIndexedView {
+            table_slot: 3,
+            constant_slot: 5,
+            constant_dword: 0,
+            byte_offset,
+            shift: 0,
+        };
+        let mut views = r.root_indexed_views.clone();
+        views.sort_by_key(|v| v.byte_offset);
+        assert_eq!(views, [view(0x20), view(0x40)]);
+        // s0 as a byte offset to a root descriptor (s_load_dword and
+        // global_load_dword); s[0:1] as a 64-bit pointer is title memory.
+        let r = track_words(
+            &[
+                0xF400_0101,
+                0x0000_0008, // s_load_dword s4, s[2:3], s0 offset:0x8
+                0x7E02_0200, // v_mov_b32 v1, s0
+                0xDC30_800C,
+                0x0202_0001, // global_load_dword v2, v1, s[2:3] offset:12
+                0x4A06_0290, // v_add_nc_u32 v3, 16, v1
+                0xDC30_8004,
+                0x0402_0003, // global_load_dword v4, v3, s[2:3] offset:4
+                0xF400_0180,
+                0xFA00_0000, // s_load_dword s6, s[0:1], null
+                0xDC30_8000,
+                0x0500_0000, // global_load_dword v5, v0, s[0:1]
+                S_ENDPGM,
+            ],
+            &[param(Constants, 0, 2), param(Descriptor, 2, 2)],
+            HwStage::Cs,
+        );
+        let c0 = r.params.iter().find(|p| (p.1, p.2) == (0, 0)).unwrap().0;
+        let by_c0 = |param, offset| Address {
+            param,
+            offset,
+            dynamic: Some(c0),
+        };
+        assert_eq!(
+            r.scalar,
+            [
+                ((0, 0), by_c0(1, 8)),
+                ((0, 2), by_c0(1, 12)),
+                ((0, 4), by_c0(1, 20)),
+                ((0, 5), at(MEMORY, 0)),
+                ((0, 6), at(MEMORY, 0)),
+            ]
+        );
+        // The pointer with a computed soffset stays title memory: s0 is no
+        // base now, and two computed terms would refuse it.
+        let r = track_words(
+            &[
+                0x8F07_8202, // s_lshl_b32 s7, s2, 2
+                0xF400_0180,
+                0x0E00_0000, // s_load_dword s6, s[0:1], s7
+                S_ENDPGM,
+            ],
+            &[param(Constants, 0, 4)],
+            HwStage::Cs,
+        );
+        assert_eq!(r.scalar, [((0, 1), at(MEMORY, 0))]);
+    }
+
+    /// The same offsets through translation: the program lowers, reads
+    /// dword 0 of the constants as user data and passes the validator.
+    #[test]
+    fn root_constant_dword_0_offsets_translate() {
+        use crate::native::{ComputeIo, NativeProgram, ResourceType, StageIo, UsedResource};
+        let words: &[u32] = &[
+            0xBE86_0302, // s_mov_b32 s6, s2
+            0xBE87_0380, // s_mov_b32 s7, 0
+            0xF408_0203,
+            0x0000_0000, // s_load_dwordx4 s[8:11], s[6:7], s0
+            0x800C_0002, // s_add_u32 s12, s2, s0
+            0xBE8D_0380, // s_mov_b32 s13, 0
+            0xF408_0306,
+            0xFA00_0020, // s_load_dwordx4 s[12:15], s[12:13], 0x20
+            0x7E02_0200, // v_mov_b32 v1, s0
+            0xDC30_8008,
+            0x0204_0001, // global_load_dword v2, v1, s[4:5] offset:8
+            0xBF8C_0070, // s_waitcnt vmcnt(0) lgkmcnt(0)
+            0xE030_1000,
+            0x8002_0300, // buffer_load_dword v3, v0, s[8:11], 0 offen
+            0xBF8C_3F70, // s_waitcnt vmcnt(0)
+            0x4A04_0702, // v_add_nc_u32 v2, v2, v3
+            0xE070_1000,
+            0x8003_0200, // buffer_store_dword v2, v0, s[12:15], 0 offen
+            S_ENDPGM,
+        ];
+        let range = |kind, root, table_offset_dwords, dwords, user_data, slot| UsedResource {
+            kind,
+            root,
+            table_offset_dwords,
+            lower_bound: 0,
+            stride: 0,
+            dwords,
+            user_data,
+            slot,
+        };
+        let native = NativeProgram {
+            stage: HwStage::Cs,
+            wave64: false,
+            vgprs: 4,
+            layout: vec![
+                RootParam {
+                    slot: 0,
+                    ..param(Constants, 0, 2)
+                },
+                RootParam {
+                    slot: 1,
+                    ..param(Table, 2, 1)
+                },
+                RootParam {
+                    slot: 2,
+                    ..param(Descriptor, 4, 2)
+                },
+            ],
+            used: vec![
+                range(ResourceType::Srv, Table, 0, 4, 2, 1),
+                range(ResourceType::Uav, Table, 8, 4, 2, 1),
+                range(ResourceType::Srv, Descriptor, 0, 2, 4, 2),
+            ],
+            io: StageIo::Cs(ComputeIo {
+                rsrc2: 6 << 1,
+                threads: [1, 1, 1],
+            }),
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        };
+        let p = crate::ir::build(&native.code, native.wave64, native.vgprs).unwrap();
+        let st = crate::structure::structure(&p).unwrap();
+        let res = track(&p, &native.layout, native.stage, Some(&st)).unwrap();
+        let io = crate::io::raise(&p, &native).unwrap();
+        let bytes = crate::dxbc::build(&[]);
+        let container = crate::Container::parse(&bytes).unwrap();
+        let shader = crate::emit::emit(&container, &native, &p, &st, &io, &res).unwrap();
+        assert!(shader.user_data.contains(&crate::emit::UserData {
+            index: 0,
+            slot: 0,
+            root: Constants,
+            dword: 0,
+        }));
+        // Every access goes through a table or the root descriptor: no title
+        // memory.
+        assert!(!shader.root_srvs.contains(&crate::emit::SLOT_MEMORY));
+        #[cfg(windows)]
+        if let Ok(mut v) = crate::emit::validator::Validator::load(
+            crate::emit::validator::Validator::default_path().as_deref(),
+        ) {
+            v.validate(&mut shader.dxil.clone())
+                .expect("DXIL validation failed");
         }
     }
 
