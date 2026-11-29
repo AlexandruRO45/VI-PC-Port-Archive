@@ -3683,6 +3683,20 @@ mod alias_cast_tests {
         source = make_source_at(addr, &tex_words(3, 8, 8, 1, 1, 42, 4));
         check_phase(true, source, 110, 0);
 
+        // Multiple view heaps each track their own `last_cast_on` across `texture_views_remade`.
+        let heap2 = HostHeap::new(false, 16).unwrap();
+        {
+            let _guard = CastFlagGuard::set(Some(true), Some(true));
+            assert!(heap2.mirror(0, handle, true).is_some());
+            let _ = heap.texture_views_remade();
+            let _ = heap2.texture_views_remade();
+        }
+        {
+            let _guard = CastFlagGuard::set(Some(false), Some(true));
+            assert_eq!(heap.texture_views_remade(), 1);
+            assert_eq!(heap2.texture_views_remade(), 1);
+        }
+
         heap.release(dyn_slots, 2);
         crate::object::release(source);
     }

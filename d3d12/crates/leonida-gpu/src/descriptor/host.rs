@@ -284,6 +284,10 @@ pub(crate) struct HostHeap {
     /// For slots showing a placed `R9G9B9E5` view: the serial of the castable
     /// source host texture shown (`0` when showing the placed view's own copy).
     cast_serials: Mutex<std::collections::HashMap<u32, u64>>,
+    /// [`crate::texture::alias_cast`] at this heap's last [`HostHeap::texture_views_remade`]
+    /// pass (`u8::MAX` before its first pass), so each view heap remakes its own
+    /// placed `R9G9B9E5` slots when `LEONIDA_AB` flips `LEONIDA_ALIAS_CAST`.
+    last_cast_on: std::sync::atomic::AtomicU8,
     /// The host resource each slot views, held while the slot does: shaders
     /// index heaps directly, so a slot the title has not rewritten since it
     /// released the resource may still be read, and a freed host resource
@@ -2077,6 +2081,7 @@ impl HostHeap {
             waiting: Mutex::default(),
             away: Mutex::default(),
             cast_serials: Mutex::default(),
+            last_cast_on: std::sync::atomic::AtomicU8::new(u8::MAX),
             kept: (0..count + extra).map(|_| Mutex::new(None)).collect(),
             next: Mutex::new((0, DynamicBits::new(extra as usize))),
             free: std::sync::atomic::AtomicU32::new(extra),
@@ -2730,10 +2735,9 @@ impl HostHeap {
         if self.sampler {
             return 0;
         }
-        static LAST_CAST_ON: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(u8::MAX);
         let cast_now = u8::from(crate::texture::alias_cast());
         let cast_flipped = {
-            let prev = LAST_CAST_ON.swap(cast_now, std::sync::atomic::Ordering::Relaxed);
+            let prev = self.last_cast_on.swap(cast_now, std::sync::atomic::Ordering::Relaxed);
             prev != u8::MAX && prev != cast_now
         };
         {
