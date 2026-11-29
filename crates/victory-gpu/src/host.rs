@@ -10201,13 +10201,14 @@ impl Meter {
                     crate::descriptor::host::STALE[4].load(Ordering::Relaxed)
                 );
                 // What the queue's room test (`crate::resource::room`) weighs.
-                if let Some([budget, used, blocks, buffers, targets, line]) =
+                if let Some([budget, used, blocks, buffers, targets, rt, line]) =
                     crate::resource::room_terms(host().and_then(|h| h.video_memory()))
                 {
-                    let weighed = used.saturating_sub(blocks) + buffers + targets;
+                    let weighed = used.saturating_sub(blocks) + buffers + targets + rt;
                     tracing::info!(
                         "the texture queue's room: {used} MB in use - {blocks} MB free in texture blocks + {buffers} MB kept for \
-                         card copies of title buffers + {targets} MB kept for render targets = {weighed} MB against a line of \
+                         card copies of title buffers + {targets} MB kept for render targets + {rt} MB kept for native RT \
+                         = {weighed} MB against a line of \
                          {line} MB ({:.1} % of a budget of {budget} MB): {}",
                         line as f64 * 100.0 / budget.max(1) as f64,
                         if weighed < line { "room" } else { "no room, new textures wait" }
