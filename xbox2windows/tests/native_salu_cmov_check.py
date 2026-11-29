@@ -14,7 +14,7 @@ from native_scalar_lds_check import scalar, sop1, vmove
 
 
 CMOV32, CMOV64, CMOVK, CSELECT32 = 0x05, 0x06, 0x02, 0x0A
-ZERO, ONE, NEG_ONE, VCC, VCC_HI, EXEC, FLOAT_ONE, LITERAL = 128, 129, 193, 106, 107, 126, 242, 255
+ZERO, ONE, NEG_ONE, VCC, VCC_HI, EXEC, M0, FLOAT_ONE, LITERAL = 128, 129, 193, 106, 107, 126, 124, 242, 255
 OLD_PAIR = (0xCAFEBABE, 0xDEADBEEF)
 SRC_PAIR = (0x89ABCDEF, 0x01234567)
 LITERAL32 = 0x12345678
@@ -134,7 +134,7 @@ def refused_programs():
         ([sop1(CMOV64, 25, 22), 0xBF810000], 'invalid s_cmov_b64 destination'),
         ([sop1(CMOV32, 24, EXEC), 0xBF810000], 'invalid s_cmov_b32 source'),
         ([sop1(CMOV64, 24, 23), 0xBF810000], 'invalid s_cmov_b64 source'),
-        ([sop1(CMOV64, 24, VCC), 0xBF810000], 'invalid s_cmov_b64 source'),
+        ([sop1(CMOV64, 24, M0), 0xBF810000], 'invalid s_cmov_b64 source'),
         ([sop1(CMOV64, 24, FLOAT_ONE), 0xBF810000], 'invalid s_cmov_b64 source'),
     ]
     # Omit the store epilogue so only the s_cmov* at +0x20 reads the symbolic descriptor s24.

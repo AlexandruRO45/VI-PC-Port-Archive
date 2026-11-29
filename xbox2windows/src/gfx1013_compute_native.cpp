@@ -635,7 +635,7 @@ static bool heap_offset_address(const State &s, unsigned base) {
 }
 // Derive the rewritten byte-address V# symbolically. Each field carries its
 // source table/slot identity. Numeric consumption still requires real bits.
-// heap_window: the direct path under HeapViewContract::raw_buffer also rewrites a
+// heap_window: the direct path under HeapViewContract::raw_buffer or raw_and_typed_dword also rewrites a
 // descriptor loaded from the GPU-selected heap slot (its words keep the load pc).
 static std::optional<Symbol> byte_descriptor_field(const Inst &i, const State &s, bool heap_window = false) {
     using T = Symbol::Type;
@@ -1831,11 +1831,18 @@ static NativeComputeShader translate_program(const ComputeRequest &request, unsi
         } else
             refuse(entry, "root-address parameter");
     }
-    // In this compute ABI the two directly indexed heaps follow the user root parameters.
-    // Require both flags and exactly two remaining user SGPRs, as in the matched native layouts.
-    if (!stage && (UINT(layout->Desc_1_1.Flags) & 0xc00u) == 0xc00u && next + 2 == user) {
-        initial[next] = {Symbol::Type::table, compute_resource_heap};
-        initial[next + 1] = {Symbol::Type::table, compute_sampler_heap};
+    // The enabled direct heaps follow the root parameters, resource heap first.
+    // Bind them only when they account for every remaining user SGPR.
+    const auto flags = layout->Desc_1_1.Flags;
+    const bool resource_heap = (flags & D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED) != 0;
+    const bool sampler_heap = (flags & D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED) != 0;
+    const unsigned heap_count = unsigned(resource_heap) + unsigned(sampler_heap);
+    if (!stage && heap_count && next + heap_count == user) {
+        unsigned slot = next;
+        if (resource_heap)
+            initial[slot++] = {Symbol::Type::table, compute_resource_heap};
+        if (sampler_heap)
+            initial[slot] = {Symbol::Type::table, compute_sampler_heap};
     }
     // The legacy HLSL profile models wave32. Direct DXIL supports both guest wave sizes. A wave64 request whose
     // group has at most 32 threads stays on the wave32 model, as before the wave size was read: its one guest wave
@@ -1845,8 +1852,10 @@ static NativeComputeShader translate_program(const ComputeRequest &request, unsi
                               word(request.sa,4)==0x6c090102;
     const bool wave64 = stage ? !stage->wave32 : direct_dxil && !request.wave32 && threads > 32;
     const bool narrow_wave64 = !stage && direct_dxil && !request.wave32 && !wave64;
-    // The byte-address rewrite of a GPU-selected heap descriptor is read only under the raw_buffer contract.
-    const bool heap_window = direct_dxil && heap_view == HeapViewContract::raw_buffer;
+    // The byte-address rewrite of a GPU-selected heap descriptor is read only under the raw_buffer or raw_and_typed_dword
+    // contract.
+    const bool heap_window = direct_dxil && (heap_view == HeapViewContract::raw_buffer ||
+                                             heap_view == HeapViewContract::raw_and_typed_dword);
     auto program = parse(request.code, entry, initial, direct_dxil, false, wave64, false, heap_window, narrow_wave64);
     Emit emit{{}, program,layout->Desc_1_1};
     emit.result.constants = constants;

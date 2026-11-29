@@ -9,9 +9,19 @@ All four instructions write `SCC` only and leave scalar registers untouched.
 `s_cmp_eq_u64` and `s_cmp_lg_u64` accept aligned even SGPR pairs, `null` (`0`),
 sign-extended negative inline integers (`-1..-16`), and zero-extended positive
 inline integers (`0..64`) or 32-bit literals (`0x80000001` -> `(0x80000001, 0)`),
-while refusing `vcc`, `exec`, `m0`, `scc`, floats, and odd SGPRs.
+while refusing `m0`, `scc`, floats, and odd SGPRs.
 `s_bitcmp0_b64` and `s_bitcmp1_b64` test bit `S1 & 63` of the 64-bit `S0` operand
 using pure 32-bit DXIL operations (no `Int64Ops` shader feature bit required).
+
+`VCC`/`EXEC` operands (Refs #3224, #2935): all four instructions also accept
+`VCC` (`106`) / `EXEC` (`126`) as the 64-bit `S0` source pair (and as the
+second `S1` pair for `s_cmp_eq_u64` / `s_cmp_lg_u64`), reading `lo`/`hi`
+through `operand32` / `pair_high`. `M0` (`124`) and odd SGPRs are still
+refused as 64-bit sources, and `VCC` (`106`) / `EXEC` (`126`) / `M0` (`124`)
+are still refused as the `s_bitcmp*_b64` bit index.
+`tests/native_salu_cmp64_vcc_exec_check.py` covers wave64 and wave32 for all
+four ops from both sources, including `VCC` vs `EXEC`, `EXEC` vs literal,
+high-word / cross-word bit indices (`>= 32`), and wrapped indices (`65`, `96`).
 
 ## Verification
 
@@ -32,6 +42,7 @@ wave32 hardware is unavailable.
 ```powershell
 cmake --build --preset dev --target compile_dxil native_store_replay native_compute_ir_dump
 ctest --preset dev --no-tests=error -R '^native_salu_cmp64_' -V
+ctest --preset dev --no-tests=error -R '^native_salu_cmp64_vcc_exec_' -V
 ctest --preset dev --no-tests=error -R '^native_.*_(controls|ir)$' --output-on-failure
 ```
 

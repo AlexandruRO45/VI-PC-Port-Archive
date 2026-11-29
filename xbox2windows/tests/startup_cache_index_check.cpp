@@ -1,7 +1,7 @@
 // Checks src/startup_stubs/cache_index.h without a device. prepare_native_mesh57 asks the index before it opens
 // <variant>.mesh57-state, and opens the file only for present or unknown. The cache directory holds 2000 other
 // cache files, names that look like profiles, a subdirectory and a directory with a profile's name.
-//   (a) 514 lookups of missing profiles probe the disk 0 times;  (b) present profiles, any ASCII case, are read;
+//   (a) 515 lookups of missing profiles probe the disk 0 times;  (b) present profiles, any ASCII case, are read;
 //   (c) one listing of the top-level files only;                 (d) other directories and subdirectories: unknown;
 //   (e) add() and the contradiction counter;                     (f) an empty directory lists empty, a missing one
 //   is unknown;  (g) concurrent first lookups list once and agree;  (h) the name hash and the sorted set.

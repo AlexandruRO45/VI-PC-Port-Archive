@@ -219,6 +219,35 @@ def main(argv: list[str]) -> int:
         assert rs.stdout == rp.stdout, (rs.stdout, rp.stdout)
         assert G.pending_keys(str(d_parallel), skip_failed=True) == []
 
+        # A fresh marker must jump ahead of a backlog larger than the four-key batch.
+        # Making every marker old reproduces the legacy path order with the same inputs.
+        backlog = list(range(1, 6))
+        watch_orders = {}
+        watch_outputs = {}
+        now = time.time()
+        for label, fresh_mtime in (("legacy", now - 60), ("fresh", now + 3600)):
+            order_dir = work / f"order_{label}"
+            order_dir.mkdir()
+            for key in backlog:
+                touch(order_dir / f"req_{key:016x}.c67", b"missing request sidecars", now - 60)
+            fresh_key = put_compute_request(order_dir, c_code, c_root, c_sa)
+            assert fresh_key > backlog[-1], f"fixture must put fresh key last in path order: {fresh_key:016x}"
+            touch(order_dir / f"req_{fresh_key:016x}.c67", mtime=fresh_mtime)
+            result = run_once(cli, sdk, frontend, order_dir)
+            assert result.returncode == 0 and not result.stderr, (result.stdout, result.stderr)
+            assert f"{fresh_key:016x}: compiled compute" in result.stdout, result.stdout
+            watch_orders[label] = [int(line.split(":", 1)[0], 16) for line in result.stdout.splitlines()]
+            watch_outputs[label] = {
+                path.name: path.read_bytes() for path in order_dir.iterdir() if not path.name.startswith("req_")
+            }
+            assert set(watch_outputs[label]) == {
+                *(f"{key:016x}.fail" for key in backlog), f"{fresh_key:016x}.txt", f"{fresh_key:016x}.cs.cso"
+            }
+        assert watch_orders["legacy"] == [*backlog, fresh_key], watch_orders
+        assert fresh_key not in watch_orders["legacy"][:4], watch_orders
+        assert watch_orders["fresh"] == [fresh_key, *backlog], watch_orders
+        assert watch_outputs["fresh"] == watch_outputs["legacy"], "watch order changed output bytes"
+
         # RTV variants in --once: compile base + variants, publish rtv1 manifest + .psdep, and recheck on base .psin update.
         d_rtv = work / "once_rtv"
         d_rtv.mkdir()

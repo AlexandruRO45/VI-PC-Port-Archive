@@ -1,7 +1,8 @@
 // MTBUF uses the instruction's explicit format and the descriptor's byte range.
 // Format numbers follow tools/disasm_rdna2.py MTBUF_FORMATS. Conversion and
 // unaligned addressing follow gfx2hlsl.tbuffer / ldu, cross-checked against
-// Victory 9376fd6 format_load. Only the runtime-checked identity raw SRV is used.
+// Victory 9376fd6 format_load. Only the runtime-checked identity raw SRV is used, or
+// its byte window (the byte-address rewrite of the descriptor, read as the same raw view).
 enum class ChannelNumber { unorm, snorm, uscaled, sscaled, uint_, sint, float_ };
 struct MtbufFamily {
     unsigned first, last, bits, components;
@@ -60,7 +61,12 @@ void formatted_byte_load(const Inst &i, const State &s, const string &byte_windo
     unsigned requested_bits=0;
     for (unsigned j=0;j<count;++j) requested_bits+=component_width(j);
     const auto numeric = static_cast<ChannelNumber>(unsigned(family->first_number) + format - family->first);
-    const auto handle = byte_window.empty() ? resource(i, s, (i.b >> 16 & 31) * 4, ComputeViewKind::raw_vector_srv, 4) : byte_window;
+    // The byte-address rewrite of a descriptor (stride cleared in word 1) is read as the same raw view, as for MUBUF.
+    // A caller that already bound a byte window (the graphics path) passes its handle instead.
+    const unsigned base = (i.b >> 16 & 31) * 4;
+    const bool window = byte_window.empty() && s.at(base + 1).type == Symbol::Type::zero_stride_word;
+    const auto kind = window ? ComputeViewKind::byte_window_srv : ComputeViewKind::raw_vector_srv;
+    const auto handle = byte_window.empty() ? resource(i, s, base, kind, 4, nullptr, window) : byte_window;
     const unsigned scalar_offset = i.b >> 24;
     auto addr = to_string(i.a & 4095);
     if (scalar_offset != 125 && scalar_offset != 128)

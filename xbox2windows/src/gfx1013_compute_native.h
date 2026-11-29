@@ -46,7 +46,8 @@ enum class ComputeViewKind {
     float2_texture_uav,
     float3_texture_uav,
     packed_d16_x_uav, // Single low-halfword payload; desktop buffer view determines the element size.
-    indexed_raw_srv // Fixed-stride record read. required_bytes is one complete record and its checked stride.
+    indexed_raw_srv, // Fixed-stride record read. required_bytes is one complete record and its checked stride.
+    heap_typed_srv   // A one-channel 32-bit typed buffer read the same way (HeapViewContract::typed_dword).
 };
 inline unsigned exact_texture_uav_channels(ComputeViewKind kind) {
     switch (kind) {
@@ -63,7 +64,9 @@ inline constexpr unsigned compute_resource_heap = ~0u;
 // the directly indexed sampler heap; entry n is title byte offset 16 * n
 inline constexpr unsigned compute_sampler_heap = ~0u - 1;
 // A binding of the whole descriptor heap: it has no table register and no root parameter.
-inline bool compute_heap_binding(ComputeViewKind kind) { return kind == ComputeViewKind::heap_buffer_srv; }
+inline bool compute_heap_binding(ComputeViewKind kind) {
+    return kind == ComputeViewKind::heap_buffer_srv || kind == ComputeViewKind::heap_typed_srv;
+}
 inline bool compute_buffer_uav(ComputeViewKind kind) {
     return kind == ComputeViewKind::raw_buffer_uav || kind == ComputeViewKind::typed_buffer_uav ||
            kind == ComputeViewKind::half_buffer_uav || kind == ComputeViewKind::packed_d16_x_uav ||
@@ -87,6 +90,7 @@ struct ComputeViewBinding {
     unsigned image_dimension = 1; // ISA dimension field; 1 denotes Texture2D.
     enum class ScalarTable { unknown, reflected_cbv, declared_cbv, srv };
     ScalarTable scalar_table = ScalarTable::unknown;
+    bool requires_identity_dst_sel = false;
 };
 bool apply_reflected_table_use(ComputeViewBinding &binding, const GuestShaderStage &stage,
                                std::optional<unsigned> packed_sgpr = {});
@@ -149,9 +153,23 @@ struct NativeComputeShader {
 // Under raw_buffer the direct path also reads the byte-address rewrite of the selected descriptor (stride read,
 // max(stride, 1), byte count, stride cleared, raw out-of-bounds mode) as the same raw view. The caller guarantees that
 // every slot the program can select is a raw view whose size is the guest range num_records * max(stride, 1); the
-// translator does not check that, nor the swizzle bits (word 1 bits 31:30) or the other word 3 fields, and a program
-// with two heap loads from different selectors is outside what one captured selection covers.
-enum class HeapViewContract : unsigned { none, raw_buffer, other };
+// translator does not check that, nor the swizzle bits (word 1 bits 31:30) or the other word 3 fields.
+// typed_dword: only typed loads (buffer_load_format_x, an idxen element index or none, no offsets) read the heap; raw
+// loads and byte windows are refused. The caller guarantees that every slot the program can select is a typed buffer SRV
+// of R32_UINT, R32_SINT or R32_FLOAT (default mapping, no flags, no structure stride), bound as R32_UINT over the same
+// resource and element range, and that the guest descriptor it stands for has stride 4, a 32-bit UINT/SINT/FLOAT data
+// format, identity dst_sel_x, swizzle and add_tid disabled, and the out-of-bounds rule "index >= num_records reads 0",
+// with num_records equal to the view's element count. The translator checks none of these values.
+// raw_and_typed_dword: a program reads some heap slots raw (raw loads and byte windows, all raw_buffer rules) and others
+// with typed loads (all typed_dword rules). Each heap load is emitted by its own kind: buffer_load_format_* (kind
+// typed_buffer_srv, any channel count) takes the typed path, where more than one channel is refused as under
+// typed_dword; every other kind, tbuffer_load_format_* through a plain or rewritten heap descriptor included, takes the
+// raw path. The caller guarantees the raw_buffer conditions for every slot a raw load or byte window can select and
+// the typed_dword conditions for every slot a typed load can select. The
+// translator cannot tell which heap index feeds which load, does not limit the number of heap loads, and checks none of
+// these conditions. Under every contract, a program whose heap loads use more selectors than were captured is outside
+// what the capture proves.
+enum class HeapViewContract : unsigned { none, raw_buffer, typed_dword, raw_and_typed_dword, other };
 NativeComputeShader translate_compute(const ComputeRequest &request, unsigned entry_byte_offset,
                                       bool direct_dxil = false);
 NativeComputeShader translate_compute_container(ComputeContainer container,

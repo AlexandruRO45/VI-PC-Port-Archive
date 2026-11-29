@@ -227,7 +227,7 @@ class CompileLdsRequestNegativeAndMutationTests(unittest.TestCase):
 
     def test_missing_companion_and_hostile_path_refusals(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
+            base = Path(tmp).resolve()
             req_dir = base / "req"
             req_dir.mkdir()
             compiler, sdk, _, cache = _setup_env(base)

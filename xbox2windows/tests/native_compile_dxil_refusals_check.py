@@ -16,6 +16,7 @@ sys.path.insert(0, str(HERE.parent / "tools" / "startup"))
 
 import gfx2hlsl as G  # noqa: E402
 import triage_run  # noqa: E402
+from native_direct_mesh_check import triangle  # noqa: E402
 from native_rtv_variant_check import FLOAT32, UINT16, UNORM8, pixel_stage, put_variant  # noqa: E402
 from native_startup_request_cache_check import (  # noqa: E402
     COMPUTE_GROUP,
@@ -34,12 +35,40 @@ from native_startup_request_cache_check import (  # noqa: E402
 from startup_compute_translate_check import state_a  # noqa: E402
 
 
-def snapshot_tree(root: Path) -> dict[str, tuple[int, int]]:
-    snap: dict[str, tuple[int, int]] = {}
+def snapshot_tree(root: Path) -> dict[str, tuple[int, int, bytes | None]]:
+    snap: dict[str, tuple[int, int, bytes | None]] = {}
     for p in sorted(root.rglob("*")):
         st = p.stat()
-        snap[p.relative_to(root).as_posix()] = (st.st_size, st.st_mtime_ns)
+        snap[p.relative_to(root).as_posix()] = (st.st_size, st.st_mtime_ns, p.read_bytes() if p.is_file() else None)
     return snap
+
+
+def put_mesh_request(directory, words, pixel, root, *, layout=None, wrong_key=False):
+    mesh = struct.pack(f"<{len(words)}I", *words)
+    key = f"{G.mesh57_key(mesh, pixel, root) ^ int(wrong_key):016x}"
+    for ext, data in ((".m57", mesh), (".ps57", pixel), (".root", root)):
+        (directory / f"req_{key}{ext}").write_bytes(data)
+    if layout is not None:
+        (directory / f"{key}.mslayout").write_text(layout, encoding="utf-8")
+    return key
+
+
+def check_mesh_report(parsed, report, translated, refusals, caller_layout=None):
+    mesh = parsed["mesh57"]
+    assert mesh["examined"] == 4, mesh
+    assert mesh["no_refusal"] == translated and mesh["refused"] == 4 - translated, mesh
+    assert {row["reason"]: row["count"] for row in mesh["reasons"]} == refusals, mesh
+    mesh_text = report.split("Mesh requests (device slot 57)\n", 1)[1].splitlines()
+    assert mesh_text == [
+        "Mesh requests examined: 4",
+        f"No refusal recorded (not compiled): {translated}",
+        f"Refused: {4 - translated}",
+        "Count\tReason",
+        *(f"{row['count']}\t{row['reason']}" for row in mesh["reasons"]),
+    ], mesh_text
+    if caller_layout is not None:
+        assert parsed["mesh_layout"] == str(caller_layout), parsed
+        assert report.startswith(f"caller-supplied mesh layout: {caller_layout}\n"), report
 
 
 def main(argv: list[str]) -> int:
@@ -131,7 +160,7 @@ def main(argv: list[str]) -> int:
         assert not (cache / f"{valid_gfx:016x}.txt").exists(), "refused re-run kept stale manifest"
         assert "stale pixel input description" in (cache / f"{valid_gfx:016x}.fail").read_text(encoding="utf-8")
 
-        # 2. Read-only --refusals summary across graphics (.a) and slot-67 compute (.c67) requests.
+        # 2. Read-only --refusals summary across graphics, slot-67 compute and slot-57 mesh requests.
         req_dir = work / "refusals_dir"
         req_dir.mkdir()
         g_ok = put_graphics_request(req_dir, VS_WORDS, ps_words(4), g_root, TARGET_MASKS)
@@ -154,6 +183,14 @@ def main(argv: list[str]) -> int:
         )
         c_key_bad = put_compute_request(req_dir, c_code, c_root, c_sa, override_key=c_ok ^ 1)
 
+        layout = "mesh1 128 3 1 2 128 64\n"
+        m_ok = put_mesh_request(req_dir, triangle(), ps_words(4), g_root, layout=layout)
+        m_root = put_mesh_request(req_dir, [0xF4080308, 0xFA000B20] + triangle(), b"", g_root, layout=layout)
+        m_no_layout = put_mesh_request(req_dir, triangle(), b"", g_root)
+        m_bad_key = put_mesh_request(req_dir, triangle(), ps_words(4), g_root, layout=layout, wrong_key=True)
+        caller_layout = work / "caller mesh.mslayout"
+        caller_layout.write_text(layout, encoding="utf-8")
+
         before_snap = snapshot_tree(req_dir)
         r1 = subprocess.run(
             [cli, "--refusals", req_dir, "--json"],
@@ -173,11 +210,31 @@ def main(argv: list[str]) -> int:
             text=True,
             check=True,
         )
+        r_layout = subprocess.run(
+            [cli, "--refusals", req_dir, "--mesh-layout", caller_layout, "--json"],
+            capture_output=True,
+            encoding="utf-8",
+            check=True,
+        )
+        r_layout_text = subprocess.run(
+            [cli, "--refusals", req_dir, "--mesh-layout", caller_layout],
+            capture_output=True,
+            encoding="utf-8",
+            check=True,
+        )
         after_snap = snapshot_tree(req_dir)
         assert before_snap == after_snap, "read-only --refusals modified the request directory"
 
         assert r1.stdout == r2.stdout, (r1.stdout, r2.stdout)
         parsed = json.loads(r1.stdout)
+        mesh_refusals = {
+            "mesh scalar memory needs a verified guest root mapping: s_load_dwordx4": 1,
+            "mesh request has no entry layout": 1,
+            "mesh request key does not match its files": 1,
+        }
+        check_mesh_report(parsed, r_text.stdout, 1, mesh_refusals)
+        del mesh_refusals["mesh request has no entry layout"]
+        check_mesh_report(json.loads(r_layout.stdout), r_layout_text.stdout, 2, mesh_refusals, caller_layout)
         assert parsed["graphics"]["examined"] == 6, parsed
         assert parsed["graphics"]["no_refusal"] == 1, parsed
         assert parsed["graphics"]["refused"] == 5, parsed
@@ -236,6 +293,7 @@ def main(argv: list[str]) -> int:
         assert empty_json == {
             "graphics": {"examined": 0, "no_refusal": 0, "refused": 0, "reasons": []},
             "compute": {"examined": 0, "no_refusal": 0, "refused": 0, "reasons": []},
+            "mesh57": {"examined": 0, "no_refusal": 0, "refused": 0, "reasons": []},
         }, empty_json
 
         # RTV variant requests (.rtv): valid + refused variants, read-only guarantee, and same-key dedup.
@@ -284,6 +342,7 @@ def main(argv: list[str]) -> int:
             ["--refusals", bad_file],
             ["--refusals", req_dir, "--jobs", "0"],
             ["--refusals", req_dir, "--jobs", "65"],
+            ["--refusals", req_dir, "--mesh-layout"],
             ["--refusals", req_dir, "--bogus"],
         ):
             res = subprocess.run([cli, *bad_args], capture_output=True, text=True)

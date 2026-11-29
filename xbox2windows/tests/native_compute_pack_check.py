@@ -75,7 +75,8 @@ def hardware(cli, consumer, sdk):
         words, result = dispatch(work, str(consumer), env, "dispatch")
         assert words == [C.SENTINEL] * C.WORDS and lines(result, "refused:"), result.stderr
         env["X2W_D3D12_COMPUTE_OUTPUT_TRACE"] = "1"
-        for mode in ("raw", "structured", "typed", "wrong-slot", "copied"):
+        env.pop("X2W_COPIED_OBJECT_UAV", None)
+        for mode in ("raw", "structured", "typed", "wrong-slot", "copied", "copied-whole"):
             words, result = dispatch(work, str(consumer), env, f"dispatch-uav-token-{mode}")
             expected = [C.SENTINEL] * C.WORDS
             if mode in ("raw", "structured", "typed"):
@@ -84,7 +85,9 @@ def hardware(cli, consumer, sdk):
             elif mode == "wrong-slot":
                 assert lines(result, "does not identify a slot-19 UAV"), result.stderr
             else:
-                assert lines(result, "does not uniquely alias its guest byte interval"), result.stderr
+                reason = ("an output UAV covers only part of a copied placement" if mode == "copied"
+                          else "a whole copied output UAV requires X2W_COPIED_OBJECT_UAV")
+                assert lines(result, reason), result.stderr
                 assert lines(result, "use=copy-source-attempt") and not lines(result, "use=copy-read-recorded"), result.stderr
                 assert lines(result, "use=map-guest-read-request") and lines(result, "x2w-compute-output-submit"), result.stderr
             assert words == expected, (mode, words[:16], expected[:16], result.stderr)

@@ -11,7 +11,7 @@ from native_scalar_lds_check import scalar, sop1, vmove
 
 
 MOV_B32, ANDN2_WREXEC_B64 = 3, 0x3A
-ZERO, ONE, NEG_ONE, LITERAL = 128, 129, 193, 255
+ZERO, ONE, NEG_ONE, M0, LITERAL = 128, 129, 193, 124, 255
 EXEC_LO, EXEC_HI = 126, 127
 OLD_EXEC = (0x80000012, 0x40000009)
 GUARD_WORDS, OUTPUT_WORDS = 8, 2064
@@ -87,8 +87,13 @@ def main(cli, replay, sdk):
             assert compiled.returncode == 0 and output.is_file(), (compiled.stdout, compiled.stderr)
             replay_cases.append((threads, result, scc, marker))
 
-        for src, dst in ((106, 24), (23, 24), (22, 25)):
-            marker = request(work, root, 64, program(CASES[0][1], dst, 0, src))
+        for src, dst in ((M0, 24), (23, 24), (22, 25)):
+            words = program(CASES[0][1], dst, 0, src)
+            if src == M0:
+                # M0 starts unbound; prime it so the wrexec guard (not
+                # require_numeric) refuses the source.
+                words = [sop1(MOV_B32, M0, ZERO)] + words
+            marker = request(work, root, 64, words)
             output = marker.with_suffix(".cso")
             compiled = subprocess.run([*compile_cmd, marker, output], capture_output=True, text=True)
             assert compiled.returncode != 0 and "unsupported wave64 scalar operation" in compiled.stderr, (

@@ -171,6 +171,43 @@ void shadow_ref_drop(std::uint32_t id_plus_one)
     if (!life.shadow_refs && life.freeable && !life.parked) park_view_record(id_plus_one - 1);
 }
 
+// X2W_D3D12_TABLE_LOCK=1 (opt-in): resource_infos, the placement index and heap_infos also have their own lock, so the
+// lookups that read only those tables (resource_info, placed_buffer_range, memory_srv_destination, resolve_title_table)
+// stop queueing on note_lock behind the view and copy writers. Late in a load they are about 5*10^5 shared takes per
+// second. A table writer takes note_lock, then table_lock, both exclusive, so code that holds note_lock still sees
+// fixed tables; with the switch the lookups take table_lock shared only. The fields read there do not change after an
+// entry is added, except ResourceInfo::placement (retire_placement, a writer).
+SRWLOCK table_lock = SRWLOCK_INIT;
+bool table_lock_on()
+{
+    static const bool on = [] {
+        const bool value = x2w_local::env_on("X2W_D3D12_TABLE_LOCK");
+        if (value) log("x2w-d3d12 X2W_D3D12_TABLE_LOCK=1: resource, placement and heap tables have their own lock");
+        return value;
+    }();
+    return on;
+}
+// Taken by a table writer while it holds note_lock exclusive; nothing without the switch.
+class TableWriteLock {
+public:
+    TableWriteLock() noexcept : on_(table_lock_on()) { if (on_) AcquireSRWLockExclusive(&table_lock); }
+    ~TableWriteLock() { if (on_) ReleaseSRWLockExclusive(&table_lock); }
+    TableWriteLock(const TableWriteLock&) = delete;
+    TableWriteLock& operator=(const TableWriteLock&) = delete;
+private:
+    bool on_;
+};
+// Taken by a lookup that reads only those tables: table_lock shared with the switch, note_lock shared without it.
+class TableReadLock {
+public:
+    TableReadLock() noexcept : lock_(table_lock_on() ? &table_lock : &note_lock) { AcquireSRWLockShared(lock_); }
+    ~TableReadLock() { ReleaseSRWLockShared(lock_); }
+    TableReadLock(const TableReadLock&) = delete;
+    TableReadLock& operator=(const TableReadLock&) = delete;
+private:
+    SRWLOCK* lock_;
+};
+
 // X2W_D3D12_VIEW_CENSUS=1 (diagnostic only, docs/startup-runtime.md): new distinct view records by slot, and one line
 // before an insertion that is expected to grow view_records or the view_ids buckets. All fields: note_lock held.
 bool view_census_enabled()
@@ -464,6 +501,7 @@ void note_resource(Wrapper* w, const D3D12_RESOURCE_DESC* console, u64 bytes)
 {
     if (!w || !console) return;
     x2w_startup::ExclusiveNoteLock guard(note_lock);
+    TableWriteLock tables;
     const ResourceInfo info{*console, bytes};
     // Record and index change together or not at all (store_indexed); mode 2 leaves the index out.
     x2w_startup::store_indexed(resource_address_index(), resource_infos(), static_cast<const Wrapper*>(w),
@@ -473,17 +511,20 @@ void retire_placement(Wrapper* w)
 {
     // Keep immutable capture data available to resource_info() readers.
     AcquireSRWLockExclusive(&note_lock);
-    const auto found = resource_infos().find(w);
-    if (found != resource_infos().end() && found->second.placement != Placement::none) {
-        auto& group = placement_group(found->second.bytes);
-        const auto [first, last] = group.by_start.equal_range(reinterpret_cast<u64>(w->own().title_memory));
-        for (auto it = first; it != last; ++it) {
-            if (it->second == w) {
-                group.by_start.erase(it);
-                break;
+    {
+        TableWriteLock tables;
+        const auto found = resource_infos().find(w);
+        if (found != resource_infos().end() && found->second.placement != Placement::none) {
+            auto& group = placement_group(found->second.bytes);
+            const auto [first, last] = group.by_start.equal_range(reinterpret_cast<u64>(w->own().title_memory));
+            for (auto it = first; it != last; ++it) {
+                if (it->second == w) {
+                    group.by_start.erase(it);
+                    break;
+                }
             }
+            found->second.placement = Placement::none;
         }
-        found->second.placement = Placement::none;
     }
     ReleaseSRWLockExclusive(&note_lock);
 }
@@ -493,7 +534,7 @@ PlacedVertexView placed_buffer_range(const Wrapper* device, u64 start, u64 bytes
     PlacedVertexView result{};
     if (!start || !bytes) return result;
     if (bytes > ~u64{} - start) return {nullptr, nullptr, true};
-    AcquireSRWLockShared(&note_lock);
+    TableReadLock tables;
     const u64 end = start + bytes;
     for (const auto& group : placement_index) {
         if (group.by_start.empty()) continue;
@@ -515,23 +556,23 @@ PlacedVertexView placed_buffer_range(const Wrapper* device, u64 start, u64 bytes
         }
         if (result.reject) break;
     }
-    ReleaseSRWLockShared(&note_lock);
     return result;
 }
 const ResourceInfo* resource_info(const Wrapper* w)
 {
-    AcquireSRWLockShared(&note_lock);
+    TableReadLock tables;
     const auto found = resource_infos().find(w);
-    const ResourceInfo* info = found == resource_infos().end() ? nullptr : &found->second;
-    ReleaseSRWLockShared(&note_lock);
-    return info;
+    return found == resource_infos().end() ? nullptr : &found->second;
 }
 void note_heap(Wrapper* w, UINT type, UINT count, UINT logical_count, UINT increment, u64 title_cpu, u64 desktop_cpu, u64 desktop_gpu,
                u64 title_sampler_cpu)
 {
     AcquireSRWLockExclusive(&note_lock);
-    heap_infos().push_back(HeapInfo{reinterpret_cast<u64>(w), type, count, increment, logical_count, title_cpu, desktop_cpu, desktop_gpu, title_sampler_cpu,
-        static_cast<std::uint32_t*>(VirtualAlloc(nullptr, (u64{count} + 1) * 4, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE))});
+    {
+        TableWriteLock tables;
+        heap_infos().push_back(HeapInfo{reinterpret_cast<u64>(w), type, count, increment, logical_count, title_cpu, desktop_cpu, desktop_gpu, title_sampler_cpu,
+            static_cast<std::uint32_t*>(VirtualAlloc(nullptr, (u64{count} + 1) * 4, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE))});
+    }
     ReleaseSRWLockExclusive(&note_lock);
 }
 

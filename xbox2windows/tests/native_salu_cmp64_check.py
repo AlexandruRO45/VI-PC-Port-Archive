@@ -18,7 +18,7 @@ from native_scalar_lds_check import sop1
 
 S_BITCMP0_B64, S_BITCMP1_B64, S_CMP_EQ_U64, S_CMP_LG_U64 = 0x0E, 0x0F, 0x12, 0x13
 NULL = 125
-VCC_LO, EXEC_LO, INLINE_FLOAT_ONE = 106, 126, 242
+VCC_LO, EXEC_LO, M0, INLINE_FLOAT_ONE = 106, 126, 124, 242
 PAIR = (0x89ABCDEF, 0x01234567)
 
 
@@ -164,11 +164,11 @@ def _mutant_scc(mutant, meta):
 
 
 def refused_programs():
-    init = set_pair((0, 0)) + [sop1(3, 24, ZERO), sop1(3, 25, ZERO)]
+    init = set_pair((0, 0)) + [sop1(3, 24, ZERO), sop1(3, 25, ZERO), sop1(3, M0, ZERO)]
     return [
         (init + [sopc(S_CMP_EQ_U64, 23, 24), 0xBF810000], "unaligned scalar mask pair"),
-        (init + [sopc(S_CMP_EQ_U64, VCC_LO, 24), 0xBF810000], "invalid s_cmp_eq_u64 source"),
-        (init + [sopc(S_CMP_LG_U64, 22, EXEC_LO), 0xBF810000], "invalid s_cmp_lg_u64 source"),
+        (init + [sopc(S_CMP_EQ_U64, M0, 24), 0xBF810000], "unsupported wave64 scalar pair"),
+        (init + [sopc(S_CMP_LG_U64, 22, M0), 0xBF810000], "unsupported wave64 scalar pair"),
         (init + [sopc(S_CMP_EQ_U64, 22, INLINE_FLOAT_ONE), 0xBF810000], "unsupported wave64 scalar pair"),
         (init + [sopc(S_BITCMP0_B64, 23, ZERO), 0xBF810000], "unaligned scalar mask pair"),
         (init + [sopc(S_BITCMP1_B64, 22, INLINE_FLOAT_ONE), 0xBF810000], "invalid s_bitcmp1_b64 bit index"),

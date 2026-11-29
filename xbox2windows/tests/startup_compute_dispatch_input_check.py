@@ -12,6 +12,8 @@ no output word and leaves the input as written:
 - dispatch-input-unplaced: memory between the two placed buffers;
 - dispatch-input-copied: a buffer placed at an offset the desktop cannot alias, so it is a separate copy;
 - dispatch-input-token: the token of a texture view.
+- dispatch-input-committed-token: the token of a raw buffer view of a committed buffer, which has title memory but
+  no placement.
 
 Last, dispatch-input-memory-view replaces the input descriptor with the token of a buffer view (device slot 70) of
 memory no buffer is placed over, 16 bytes in, and writes the input words there after the view exists: all 320
@@ -36,6 +38,7 @@ CONTROLS = (
     ('dispatch-input-unplaced', 'an input is in title memory outside any placed buffer'),
     ('dispatch-input-copied', 'an input is in a placed buffer that does not alias title memory'),
     ('dispatch-input-token', 'an input view token is not a buffer view of a desktop resource'),
+    ('dispatch-input-committed-token', 'an input buffer view token names a committed buffer'),
 )
 
 

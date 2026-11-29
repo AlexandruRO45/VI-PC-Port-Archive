@@ -48,6 +48,8 @@ The launcher sets these for a Proton or Wine launch. A value you set yourself is
 | `TUXBOX_RUNTIME_SHADERS` | on | `0` stops translating shaders during play |
 | `TUXBOX_RUNTIME_SHADER_JOBS` | half the CPU cores, at least 2 where there are two, at most 32 | Compiler jobs during play, 1 to 32 |
 | `TUXBOX_SHADER_PREP_JOBS` | one per CPU core, at most 32 | Compiler jobs for ProjectScarlett preparation |
+| `TUXBOX_OPTIMISE_SECONDS` | `600` | Seconds `--prepare-only` gives each compute program that was compiled without optimisation; `0` leaves them as they are |
+| `TUXBOX_OPTIMISE_TOTAL_SECONDS` | `1800` | Seconds after which it starts no more of them; the rest wait for the next preparation |
 | `TUXBOX_SHADER_PREP` | `chase` | Frosty preparation: `0`, `1`, `menu` or `chase` |
 | `TUXBOX_SHADER_PREP_UI` | on for ProjectScarlett | `1` shows a desktop progress window |
 | `TUXBOX_SCARLETT_SEED_PACK` | off | `1` prepares every shader in `shaders.rpf` |
@@ -60,6 +62,7 @@ The launcher sets these for a Proton or Wine launch. A value you set yourself is
 | `TUXBOX_VRAM_RESERVE_MIB` | `1536` | Video memory that sampled placed textures leave free; past it a texture gets system memory at first use. `off` keeps every texture on the card. Needs `TUXBOX_LAZY_TEXTURES` |
 | `TUXBOX_PARTIAL_MIPS` | on | A sampled 2D placed texture that the next texture starts inside gets memory only for the mips ending before it; `0` gives every texture its whole chain. Needs `TUXBOX_LAZY_TEXTURES` |
 | `TUXBOX_NULL_PIPELINES` | on | `0` fails unsupported pipelines instead of giving empty stand-ins |
+| `TUXBOX_SKIP_SHADERS` | none | Comma-separated compute shaders to give empty stand-ins even though they translate, each named by at least the first eight hex digits of its source digest, as `TUXBOX_TRACE_GPU_FAULT` prints them (`CS e8058408`). For finding which shader hangs or faults the GPU |
 | `TUXBOX_PROGRESS_OVERLAY` | `auto` | `always` or `0` for the progress panel |
 | `TUXBOX_PROGRESS_OVERLAY_POS` | `tr` | `tl`, `tr`, `bl` or `br` |
 | `TUXBOX_CHECK_DISPLAY` | private | The window checks sample a private Xwayland on Wayland desktops; `desktop` uses the current display. The splash check is skipped, and reported as skipped, for a GPU that presents to the private server through software |
@@ -106,6 +109,8 @@ All are off by default. Capture variables write the game's data to disk, so don'
 | `TUXBOX_TRACE_HEAP_IMPORTS`, `TUXBOX_TRACE_BUFFER_BACKING` | How guest memory reaches the GPU |
 | `TUXBOX_TRACE_ALLOCATION_BYTES` | Allocations of the listed sizes |
 | `TUXBOX_WATCH_ADDRESS` | Allocations and resources near `<hex>[,<hex radius>]` |
+| `TUXBOX_SUBMIT_PROFILE` | CPU time spent submitting work, per queue type and step (`1`; with `TUXBOX_LOG`, a summary about every five seconds). For finding where a slow frame waits |
+| `TUXBOX_TRACE_XMEM_BACKING` | Physical pages, holds and private arenas behind guest memory, at most every five seconds (`1`) |
 | `TUXBOX_XG_TRACE` | XG address calculations |
 | `TUXBOX_XCRD_LOG` | DirectStorage requests counted by option word (zlib, BCPack mode, swizzle, page and memory flags) with their sizes, every five seconds and when a queue closes. Requests with options the provider can't handle are logged once per option word without it |
 | `TUXBOX_WAVE_DEBUG` | Why the translator didn't mask a wave reduction |

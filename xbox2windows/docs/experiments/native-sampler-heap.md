@@ -20,9 +20,11 @@ requests stop first at such a load (117 `dwordx4`, 13 `dwordx8`). The change rem
 
 ## What changed
 
-- `compute_sampler_heap` (`~0u - 1`) is a second sentinel next to `compute_resource_heap`. Under the existing condition
-  (root flags `0xc00`, exactly two user SGPRs left after the root parameters) the SGPR after the resource heap is now the table
-  `{table, compute_sampler_heap}` instead of `unbound`. Entry `n` of the sampler heap is title byte offset `16 * n`.
+- `compute_sampler_heap` (`~0u - 1`) is a second sentinel next to `compute_resource_heap`. For root-based compute layouts,
+  `0x400` alone binds the resource heap at `next`, `0x800` alone binds the sampler heap there, and `0xc00` binds both with
+  the resource heap first. The heaps bind only when `next + heap_count == user`, where `next` is the first SGPR after the
+  root parameters, `heap_count` is the number of enabled heaps, and `user` is the user SGPR count. Entry `n` of the sampler
+  heap is title byte offset `16 * n`.
 - Direct path, load from the sampler heap (`gfx1013_direct_compute.inl`), refused in this order: a scalar buffer load ("scalar
   buffer load from the sampler heap is not translated"); an SGPR offset ("sampler heap load with an SGPR offset (a
   GPU-selected sampler) is not translated"); any width but `dwordx4` / `dwordx8` ("sampler heap load must read one or two
@@ -66,6 +68,12 @@ builds its heap with `dynamic_sampler()` and the index parity itself.
 
 `tests/native_sampler_heap.cpp`, `tests/native_sampler_heap_check.py`, `tests/cmake/native_sampler_heap.cmake`; tests
 `native_sampler_heap_hardware` and `native_sampler_heap_warp` (`SKIP_RETURN_CODE 77`: WARP has no 32-lane waves).
+
+Run the sampler checks and the resource-heap stride check with the dev preset.
+
+```powershell
+ctest --preset dev --no-tests=error -R '^native_(sampler_heap_(hardware|warp)|wave_request_hardware)$' -V
+```
 
 The script writes source-built compute requests (`.c67`, as `tests/native_compute_raw_root_check.py`) with the root
 `RootFlags(CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | SAMPLER_HEAP_DIRECTLY_INDEXED), DescriptorTable(SRV(t0), UAV(u0))`, group 32x1x1 and
@@ -114,7 +122,7 @@ skips: the four WARP tests that already skipped and the new one).
 
 - Stage 1 only: no runtime binding of a mirrored sampler heap for natively translated compute dispatch.
 - GPU-selected sampler indices (SGPR offset), comparison, gather and gradient sampling through the heap, and containers are
-  refused. Roots with only the `0x800` flag (10 requests in the capture) are not covered.
+  refused.
 - The fixture samples with point filters and compares exact texels; decoys are checked to change the result (and to run:
   not the output sentinel), bilinear decoys only that.
 - Not exercised by a test: the highest accepted entry 2046 in a sample (the edge controls only load it), and `bind()`'s

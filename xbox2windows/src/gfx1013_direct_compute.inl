@@ -74,7 +74,8 @@ struct DirectCompute {
     bool narrow_wave64 = false;
     // The view class a GPU-selected heap slot is read as; see HeapViewContract.
     HeapViewContract heap_view = HeapViewContract::none;
-    // heap_view is raw_buffer and the path is direct: the byte-address rewrite of a heap descriptor is tracked.
+    // heap_view is raw_buffer or raw_and_typed_dword and the path is direct: the byte-address rewrite of a heap
+    // descriptor is tracked.
     bool heap_window = false;
     // Binary16 arithmetic is lowered only while MODE stays at
     // the contract this path implements: round-to-nearest-even, f16 denormals
@@ -367,7 +368,8 @@ struct DirectCompute {
                 entry.second = ir.binary("and",word_at(pos++),"16383");
         }
     }
-    // Refuses a GPU-selected heap read that the contract does not cover. raw_buffer is the only class that is translated.
+    // Refuses a GPU-selected heap read that the contract does not cover. raw_buffer, typed_dword and raw_and_typed_dword
+    // are translated.
     void refuse_heap_contract(unsigned pc) const {
         if (heap_view == HeapViewContract::none)
             refuse(pc, "direct resource-heap load requires the selected GPU slot and its view type");
@@ -379,11 +381,21 @@ struct DirectCompute {
     // dispatch before the shader runs. The binding names the heap (no table register); the pipeline indexes it directly.
     // A byte window is the byte-address rewrite of that descriptor (word 0 copied, word 1 without stride, word 2 the
     // byte count, word 3 with the raw out-of-bounds mode; see byte_descriptor_field): read as the same raw slot view.
+    // Under typed_dword the slot is a one-channel 32-bit typed buffer instead: a typed load of one channel (an element
+    // index), read as R32_UINT; raw reads and byte windows are refused. Under raw_and_typed_dword the kind of the load
+    // picks the path: typed_buffer_srv is typed, every other kind is raw.
     string heap_resource(const Inst &i, const State &s, unsigned base, ComputeViewKind kind, unsigned bytes) {
         const auto &symbol = s.at(base);
         refuse_heap_contract(i.pc);
+        const bool typed = heap_view == HeapViewContract::typed_dword ||
+                           (heap_view == HeapViewContract::raw_and_typed_dword &&
+                            kind == ComputeViewKind::typed_buffer_srv);
+        if (typed && kind != ComputeViewKind::typed_buffer_srv)
+            refuse(i.pc, "a GPU-selected heap slot is read as a typed dword buffer SRV only");
+        if (typed && (i.op & 3))
+            refuse(i.pc, "typed heap load reads one channel only");
         const bool window = kind == ComputeViewKind::byte_window_srv;
-        if (kind != ComputeViewKind::raw_vector_srv && kind != ComputeViewKind::buffer_srv && !window)
+        if (!typed && kind != ComputeViewKind::raw_vector_srv && kind != ComputeViewKind::buffer_srv && !window)
             refuse(i.pc, "a GPU-selected heap slot is read as a raw buffer SRV only");
         if (symbol.offset % 32 || s[base].type != Symbol::Type::indexed_descriptor)
             refuse(i.pc, "unaligned heap descriptor");
@@ -406,13 +418,20 @@ struct DirectCompute {
                 refuse(i.pc, "non-contiguous resource descriptor");
         }
         auto &bindings = analysis.result.bindings;
-        auto it = std::find_if(bindings.begin(), bindings.end(), [](const auto &b) {
-            return b.kind == ComputeViewKind::heap_buffer_srv;
+        const auto heap_kind = typed ? ComputeViewKind::heap_typed_srv : ComputeViewKind::heap_buffer_srv;
+        auto it = std::find_if(bindings.begin(), bindings.end(), [heap_kind](const auto &b) {
+            return b.kind == heap_kind;
         });
         if (it == bindings.end())
-            bindings.push_back({ComputeViewKind::heap_buffer_srv, compute_resource_heap, 0, 0, bytes});
+            bindings.push_back({heap_kind, compute_resource_heap, 0, 0, bytes});
         else
             it->required_bytes = (std::max)(it->required_bytes, bytes);
+        if (typed) {
+            // A typed buffer of one U32 component (TypedBuffer, props: component type 5 + count * 256); the load reads
+            // element 0 of its ResRet only. No raw-buffer flag.
+            ir.features |= 0x40000000;
+            return ir.heap_handle(ir.binary("add", read(base), to_string(symbol.offset / 32)), 10, 5 + 1 * 256);
+        }
         // 16: raw buffers. 0x40000000: the module reads ResourceDescriptorHeap (DXC sets both for the HLSL reference,
         // see tests/native_heap_handle_probe_check.py); the validator refuses a module whose flags do not match.
         ir.features |= 16 | 0x40000000;
@@ -420,7 +439,7 @@ struct DirectCompute {
     }
     std::set<std::pair<unsigned,unsigned>> read_write_raw_views;
     string resource(const Inst &i, const State &s, unsigned base, ComputeViewKind kind, unsigned bytes,
-                    unsigned *bound_register = nullptr) {
+                    unsigned *bound_register = nullptr, bool requires_identity_dst_sel = false) {
         const auto &symbol = s.at(base);
         const bool indexed = symbol.type == Symbol::Type::indexed_descriptor;
         if (indexed && symbol.value == compute_resource_heap)
@@ -429,6 +448,8 @@ struct DirectCompute {
             (kind == ComputeViewKind::buffer_srv || kind == ComputeViewKind::raw_vector_srv ||
              kind == ComputeViewKind::byte_window_srv) &&
             read_write_raw_views.count({symbol.value, symbol.offset})) {
+            if (requires_identity_dst_sel)
+                refuse(i.pc, "a writable MTBUF byte window has no verified view contract");
             // Both instructions read the same descriptor table entry. A
             // second, SRV binding would conflict with its writable resource state.
             kind = ComputeViewKind::raw_buffer_uav;
@@ -441,6 +462,9 @@ struct DirectCompute {
         });
         if (it == analysis.result.bindings.end())
             throw std::logic_error("missing direct binding");
+        if (requires_identity_dst_sel)
+            for (unsigned j = 0; j < count; ++j)
+                it[j].requires_identity_dst_sel = true;
         if (bound_register) *bound_register = it->shader_register;
         const bool raw = kind == ComputeViewKind::raw_buffer_uav || kind == ComputeViewKind::buffer_srv ||
                          kind == ComputeViewKind::raw_vector_srv || kind == ComputeViewKind::byte_window_srv ||
@@ -677,7 +701,7 @@ struct DirectCompute {
                 return;
             }
             if (!root && low.type == Symbol::Type::table && low.value == compute_resource_heap) {
-                // Reads from the whole descriptor heap: only the indexed descriptor load of a captured raw buffer slot.
+                // Reads from the whole descriptor heap: only the indexed descriptor load of a slot under a heap contract.
                 if (i.op >= 8)
                     refuse(i.pc, "scalar buffer load from the descriptor heap is not translated");
                 refuse_heap_contract(i.pc);
@@ -1015,8 +1039,12 @@ struct DirectCompute {
         const bool return_old = (i.a & 0x2000u) != 0; // GLC returns the pre-operation value.
         const unsigned coord = i.b & 255, base = ((i.b >> 16) & 31) * 4;
         const unsigned mask = (i.a >> 8) & 15, dim = (i.a >> 3) & 7;
-        if (graphics_input || dim != 1 || (i.a & 0x3c0c6u) || (i.b & 0xffe00000u) ||
-            mask != (compare_exchange ? 3u : 1u) || coord == 255 || (compare_exchange && i.dst == 255) ||
+        const bool volume = dim == 2;
+        // VADDR supplies x. Both dimensions fit their remaining VGPR indices in one NSA dword.
+        const unsigned coords = volume ? 3 : 2, nsa_words = (i.a >> 1) & 3;
+        if (graphics_input || (dim != 1 && !volume) || (i.a & 0x3c0c0u) || (i.b & 0xffe00000u) ||
+            mask != (compare_exchange ? 3u : 1u) || nsa_words > 1 || (!nsa_words && coord + coords > 256) ||
+            (compare_exchange && i.dst == 255) ||
             s.at(base).type != Symbol::Type::descriptor)
             refuse(i.pc, "unsupported typed 2D image atomic operands");
         constexpr auto kind = ComputeViewKind::uint_texture_uav;
@@ -1024,11 +1052,12 @@ struct DirectCompute {
         const auto &bindings = analysis.result.bindings;
         const auto &descriptor = s.at(base);
         const auto it = std::find_if(bindings.begin(), bindings.end(), [&](const auto &b) {
-            return b.kind == kind && b.root_parameter == descriptor.value && b.byte_offset == descriptor.offset;
+            return b.kind == kind && b.image_dimension == dim && b.root_parameter == descriptor.value &&
+                   b.byte_offset == descriptor.offset;
         });
         if (it == bindings.end())
             throw std::logic_error("missing image atomic binding");
-        const auto handle = ir.handle({1, it->shader_register, 2, 5, 1, 0}); // RWTexture2D<uint>
+        const auto handle = ir.handle({1, it->shader_register, volume ? 4u : 2u, 5, 1, 0});
         const auto label = to_string(label_number++);
         const auto enabled = active();
         ir.body << "  br i1 " << enabled << ", label %imageAtomic" << label << ", label %imageAtomicEnd" << label
@@ -1037,8 +1066,12 @@ struct DirectCompute {
         if (!compare_exchange)
             args.emplace_back("i32", to_string(image_atomic_binop(i.op)));
         args.emplace_back("i32", read(256 + coord));
-        args.emplace_back("i32", read(257 + coord));
-        args.emplace_back("i32", "undef");
+        for (unsigned j = 1; j < coords; ++j) {
+            const unsigned r = nsa_words ? (i.image_address_words[0] >> (8 * (j - 1))) & 255 : coord + j;
+            args.emplace_back("i32", read(256 + r));
+        }
+        if (!volume)
+            args.emplace_back("i32", "undef");
         if (compare_exchange)
             args.emplace_back("i32", read(257 + i.dst));
         args.emplace_back("i32", read(256 + i.dst));
@@ -1164,8 +1197,10 @@ struct DirectCompute {
         const unsigned spatial = coords - unsigned(dim == 3 || dim == 4 || dim == 5);
         const bool a16 = (i.b & 0x40000000u) != 0;
         if (a16) {
-            if (dim != 1 || lod || (i.a & 6) || (sample && i.op != 32 && i.op != 39) || gather || (store && !half))
+            if (dim != 1 || lod || (i.a & 6) || (sample && i.op != 32 && i.op != 39) || gather ||
+                (graphics_input && store && !half))
                 refuse(i.pc, "packed image addressing");
+            // AMD RDNA 2 Shader ISA, MIMG A16: loads/stores pack unsigned 16-bit texel coordinates.
             auto packed = coordinate(0);
             c[0] = ir.binary("and", packed, "65535");
             c[1] = ir.binary("lshr", packed, "16");
@@ -1377,16 +1412,67 @@ struct DirectCompute {
                 << ":\n";
         const auto address = read(256 + op.address);
         for (unsigned j = 0; j < op.count; ++j) {
-            auto index = ir.binary("lshr", ir.binary("add", address, to_string(op.byte_offset(j))), "2");
+            const auto byte_address = ir.binary("add", address, to_string(op.byte_offset(j)));
+            // Skip odd effective halfword addresses because guest behavior is unverified.
+            if (op.read_bits == 16) {
+                const auto aligned = ir.value("icmp eq i32 " + ir.binary("and", byte_address, "1") + ", 0");
+                ir.body << "  br i1 " << aligned << ", label %dsReadAligned" << label << ", label %dsDone"
+                        << label << "\ndsReadAligned" << label << ":\n";
+            }
+            if (op.store_bits == 16) {
+                const auto aligned = ir.value("icmp eq i32 " + ir.binary("and", byte_address, "1") + ", 0");
+                ir.body << "  br i1 " << aligned << ", label %dsAligned" << label << ", label %dsDone" << label
+                        << "\ndsAligned" << label << ":\n";
+            }
+            auto index = ir.binary("lshr", byte_address, "2");
             auto ptr = shared_address("lds", words, index);
-            if (op.read)
-                write(256 + op.destination + j, ir.value("load i32, i32 addrspace(3)* " + ptr + ", align 4"));
-            else {
+            if (op.read) {
+                const auto dst = 256 + op.destination + j;
+                auto value = ir.value("load i32, i32 addrspace(3)* " + ptr + ", align 4");
+                if (op.read_bits) {
+                    const auto shift = ir.binary("shl", ir.binary("and", byte_address, "3"), "3");
+                    value = ir.binary("lshr", value, shift);
+                    const auto mask = (1u << op.read_bits) - 1;
+                    if (op.read_signed) {
+                        const auto extend = to_string(32 - op.read_bits);
+                        value = ir.binary("ashr", ir.binary("shl", value, extend), extend);
+                    } else {
+                        value = ir.binary("and", value, to_string(mask));
+                    }
+                    if (op.read_d16) {
+                        const auto bit = op.read_destination_shift;
+                        if (bit)
+                            value = ir.binary("shl", value, to_string(bit));
+                        const auto preserved = ir.binary("and", read(dst), to_string(~(mask << bit)));
+                        value = ir.binary("or", preserved, value);
+                    }
+                }
+                write(dst, value);
+            } else {
                 auto data = read(256 + op.data_register(j));
                 if (op.compare_exchange) {
                     auto result = ir.value("cmpxchg i32 addrspace(3)* " + ptr + ", i32 " + data + ", i32 " +
                                            read(256 + op.data1) + " monotonic monotonic");
                     write(256 + op.destination, ir.value("extractvalue { i32, i1 } " + result + ", 0"));
+                } else if (op.store_bits) {
+                    const auto mask = to_string((1u << op.store_bits) - 1);
+                    const auto shift = ir.binary("shl", ir.binary("and", byte_address, "3"), "3");
+                    const auto clear = ir.binary("xor", ir.binary("shl", mask, shift), "-1");
+                    const auto insert = ir.binary("shl", ir.binary("and", data, mask), shift);
+                    const auto initial = ir.value("load i32, i32 addrspace(3)* " + ptr + ", align 4");
+                    const auto from = (op.store_bits == 16 ? "dsAligned" : "ds") + label;
+                    const auto retry = "dsRetry" + label;
+                    const auto observed = "%dsObserved" + label;
+                    ir.body << "  br label %" << retry << "\n" << retry << ":\n";
+                    const auto old = ir.value("phi i32 [ " + initial + ", %" + from + " ], [ " +
+                                              observed + ", %" + retry + " ]");
+                    const auto replacement = ir.binary("or", ir.binary("and", old, clear), insert);
+                    const auto exchanged = ir.value("cmpxchg i32 addrspace(3)* " + ptr + ", i32 " + old +
+                                                    ", i32 " + replacement + " monotonic monotonic");
+                    ir.body << "  " << observed << " = extractvalue { i32, i1 } " << exchanged << ", 0\n";
+                    const auto success = ir.value("icmp eq i32 " + observed + ", " + old);
+                    ir.body << "  br i1 " << success << ", label %dsDone" << label << ", label %" << retry
+                            << "\n";
                 } else if (op.atomic_ir) {
                     if (op.subtract)
                         data = ir.binary("sub", "0", data);
@@ -1398,7 +1484,9 @@ struct DirectCompute {
                     ir.body << "  store i32 " << data << ", i32 addrspace(3)* " << ptr << ", align 4\n";
             }
         }
-        ir.body << "  br label %dsDone" << label << "\ndsDone" << label << ":\n";
+        if (!op.store_bits)
+            ir.body << "  br label %dsDone" << label << "\n";
+        ir.body << "dsDone" << label << ":\n";
     }
     string shift(const string &op, const string &a, const string &b) {
         return ir.binary(op, a, ir.binary("and", b, "31"));
@@ -1700,6 +1788,52 @@ struct DirectCompute {
             vector_write(i.dst, res_bits);
             return true;
         }
+        if (n == "v_div_fixup_f16") {
+            if (graphics_input)
+                return false;
+            if (i.enc != Encoding::Vop3 || i.subword || i.dpp_control || permuted || i.scale || (i.a & 0x7800))
+                refuse(i.pc, "unsupported v_div_fixup_f16 operand modifiers");
+            auto src_f16 = [&](unsigned j) {
+                const unsigned r = i.src[j];
+                auto bits = r >= 240 && r <= 248 ? to_string(inline_half_words[r - 240])
+                                                 : ir.binary("and", operand32(i, r), "65535");
+                if (i.abs & (1u << j)) bits = ir.binary("and", bits, "32767");
+                if (i.neg & (1u << j)) bits = ir.binary("xor", bits, "32768");
+                return bits;
+            };
+            auto s0 = src_f16(0), s1 = src_f16(1), s2 = src_f16(2);
+            auto mag0 = ir.binary("and", s0, "32767");
+            auto mag1 = ir.binary("and", s1, "32767");
+            auto mag2 = ir.binary("and", s2, "32767");
+            auto sign_out = ir.binary("and", ir.binary("xor", s1, s2), "32768");
+            auto s1_nan = cmp("ugt", mag1, "31744");
+            auto s2_nan = cmp("ugt", mag2, "31744");
+            auto s1_inf = cmp("eq", mag1, "31744");
+            auto s2_inf = cmp("eq", mag2, "31744");
+            auto s1_zero = cmp("eq", mag1, "0");
+            auto s2_zero = cmp("eq", mag2, "0");
+            auto signed_inf = ir.binary("or", sign_out, "31744");
+            auto invalid = ir.value("or i1 " + ir.value("and i1 " + s1_zero + ", " + s2_zero) + ", " +
+                                    ir.value("and i1 " + s1_inf + ", " + s2_inf));
+            auto to_inf = ir.value("or i1 " + s1_zero + ", " + s2_inf);
+            auto to_zero = ir.value("or i1 " + s1_inf + ", " + s2_zero);
+            // RDNA 2 ISA V_DIV_FIXUP_F16 (section 12.12, opcode 863): S2 NaN takes priority over S1 NaN,
+            // 0/0 and Inf/Inf yield 0xfe00, and the default path sets the sign of S0 to sign(S1) ^ sign(S2).
+            string result = ir.binary("or", sign_out, mag0);
+            result = select(to_zero, sign_out, result);
+            result = select(to_inf, signed_inf, result);
+            result = select(invalid, "65024", result);
+            result = select(s1_nan, ir.binary("or", s1, "512"), result);
+            result = select(s2_nan, ir.binary("or", s2, "512"), result);
+            if (i.clamp) {
+                auto nan = cmp("ugt", ir.binary("and", result, "32767"), "31744");
+                auto low = ir.value("or i1 " + nan + ", " + cmp("ne", ir.binary("and", result, "32768"), "0"));
+                result = select(low, "0", select(cmp("ugt", result, "15359"), "15360", result));
+            }
+            auto kept = ir.binary("and", read(i.dst), "4294901760");
+            vector_write(i.dst, ir.binary("or", kept, ir.binary("and", result, "65535")));
+            return true;
+        }
         if ((i.subword || (!i.wide && !i.dpp_control && !permuted)) &&
             (n == "v_cvt_f16_f32" || n == "v_cvt_f32_f16")) {
             const bool narrow = n == "v_cvt_f16_f32";
@@ -1913,6 +2047,52 @@ struct DirectCompute {
             vector_write(i.dst, ir.binary("or", kept, ir.binary("and", result, "65535")));
             return true;
         }
+        if (n == "v_div_fixup_f32") {
+            if (i.enc != Encoding::Vop3 || i.subword || i.dpp_control || permuted || i.scale || (i.a & 0x7800))
+                refuse(i.pc, "unsupported v_div_fixup_f32 operand modifiers");
+            auto src_f32 = [&](unsigned j) {
+                auto bits = operand32(i, i.src[j]);
+                if (i.abs & (1u << j)) bits = ir.binary("and", bits, "2147483647");
+                if (i.neg & (1u << j)) bits = ir.binary("xor", bits, "2147483648");
+                return bits;
+            };
+            auto s0 = src_f32(0), s1 = src_f32(1), s2 = src_f32(2);
+            auto mag0 = ir.binary("and", s0, "2147483647");
+            auto mag1 = ir.binary("and", s1, "2147483647");
+            auto mag2 = ir.binary("and", s2, "2147483647");
+            auto sign_out = ir.binary("and", ir.binary("xor", s1, s2), "2147483648");
+            auto s1_nan = cmp("ugt", mag1, "2139095040");
+            auto s2_nan = cmp("ugt", mag2, "2139095040");
+            auto s1_inf = cmp("eq", mag1, "2139095040");
+            auto s2_inf = cmp("eq", mag2, "2139095040");
+            auto s1_zero = cmp("eq", mag1, "0");
+            auto s2_zero = cmp("eq", mag2, "0");
+            auto e1 = ir.binary("lshr", mag1, "23");
+            auto e2 = ir.binary("lshr", mag2, "23");
+            auto underflow = cmp("slt", ir.binary("sub", e2, e1), "-150");
+            auto signed_inf = ir.binary("or", sign_out, "2139095040");
+            auto invalid = ir.value("or i1 " + ir.value("and i1 " + s1_zero + ", " + s2_zero) + ", " +
+                                    ir.value("and i1 " + s1_inf + ", " + s2_inf));
+            auto to_inf = ir.value("or i1 " + s1_zero + ", " + s2_inf);
+            auto to_zero = ir.value("or i1 " + s1_inf + ", " + s2_zero);
+            // RDNA 2 ISA V_DIV_FIXUP_F32 (section 12.12, opcode 351): S2 NaN takes priority over S1 NaN,
+            // 0/0 and Inf/Inf yield 0xffc00000, exponent(S2) - exponent(S1) < -150 underflows to signed zero,
+            // and the default path sets the sign of S0 to sign(S1) ^ sign(S2).
+            string result = ir.binary("or", sign_out, mag0);
+            result = select(underflow, sign_out, result);
+            result = select(to_zero, sign_out, result);
+            result = select(to_inf, signed_inf, result);
+            result = select(invalid, "4290772992", result);
+            result = select(s1_nan, ir.binary("or", s1, "4194304"), result);
+            result = select(s2_nan, ir.binary("or", s2, "4194304"), result);
+            if (i.clamp) {
+                auto nan = cmp("ugt", ir.binary("and", result, "2147483647"), "2139095040");
+                auto low = ir.value("or i1 " + nan + ", " + cmp("slt", result, "0"));
+                result = select(low, "0", select(cmp("sgt", result, "1065353215"), "1065353216", result));
+            }
+            vector_write(i.dst, result);
+            return true;
+        }
         const bool fract = n == "v_fract_f16";
         const bool cvt_norm = n == "v_cvt_norm_i16_f16" || n == "v_cvt_norm_u16_f16";
         if (fract || cvt_norm) {
@@ -2108,6 +2288,64 @@ struct DirectCompute {
             auto low = pack(0), high = pack(1);
             auto result = ir.binary("or", low, ir.binary("shl", high, "16"));
             vector_write(i.dst, place_subword(i, result));
+            return true;
+        }
+        if (n == "v_cvt_pknorm_i16_f16" || n == "v_cvt_pknorm_u16_f16") {
+            if (graphics_input)
+                return false;
+            if (i.enc != Encoding::Vop3 || i.subword || i.dpp_control || permuted)
+                refuse(i.pc, "unsupported " + string(n) + " encoding");
+            if (i.clamp || i.scale)
+                refuse(i.pc, "unsupported " + string(n) + " clamp or omod");
+            const unsigned op_sel = (i.a >> 11) & 15u;
+            if ((op_sel & 12u) || ((i.abs | i.neg) & 4) || i.src[2])
+                refuse(i.pc, "unsupported " + string(n) + " operand modifiers");
+            if (!half_mode_known || ((mode_bits ^ 0xf0u) & 0x8000ccu))
+                refuse(i.pc, "unsupported binary16 rounding or denormal mode");
+            const bool signed_out = n == "v_cvt_pknorm_i16_f16";
+            const string scale = signed_out ? "32767" : "65535";
+            auto cvt_lane = [&](unsigned j) {
+                const unsigned r = i.src[j];
+                if ((op_sel & (1u << j)) && r < 256)
+                    refuse(i.pc, "unsupported " + string(n) + " high-half op_sel on non-VGPR source");
+                string bits;
+                if (op_sel & (1u << j)) {
+                    bits = ir.binary("lshr", operand32(i, r), "16");
+                } else if (r >= 240 && r <= 248) {
+                    bits = to_string(*packed_f16_inline_constant(r));
+                } else {
+                    bits = ir.binary("and", operand32(i, r), "65535");
+                }
+                if (i.abs & (1u << j)) bits = ir.binary("and", bits, "32767");
+                if (i.neg & (1u << j)) bits = ir.binary("xor", bits, "32768");
+                auto sign = cmp("ne", ir.binary("and", bits, "32768"), "0");
+                auto mag = ir.binary("and", bits, "32767");
+                auto is_nan = cmp("ugt", mag, "31744");
+                auto is_zero = cmp("eq", mag, "0");
+                auto ge_one = cmp("uge", mag, "15360");
+                auto exp = ir.binary("lshr", mag, "10");
+                auto is_sub = cmp("eq", exp, "0");
+                auto mant = select(is_sub, mag, ir.binary("or", "1024", ir.binary("and", mag, "1023")));
+                auto shift = select(is_sub, "24", select(cmp("ult", exp, "15"), ir.binary("sub", "25", exp), "1"));
+                auto prod = ir.binary("mul", mant, scale);
+                auto q0 = ir.binary("lshr", prod, shift);
+                auto mid = ir.binary("shl", "1", ir.binary("sub", shift, "1"));
+                auto mask = ir.binary("sub", ir.binary("shl", "1", shift), "1");
+                auto rem = ir.binary("and", prod, mask);
+                auto tie_even = ir.value("and i1 " + cmp("eq", rem, mid) + ", " + cmp("ne", ir.binary("and", q0, "1"), "0"));
+                auto round_up = ir.value("or i1 " + cmp("ugt", rem, mid) + ", " + tie_even);
+                auto q_frac = ir.binary("add", q0, select(round_up, "1", "0"));
+                auto q_mag = select(ge_one, scale, q_frac);
+                if (signed_out) {
+                    auto neg_q = ir.binary("and", ir.binary("sub", "0", q_mag), "65535");
+                    auto signed_val = select(sign, neg_q, q_mag);
+                    return select(ir.value("or i1 " + is_nan + ", " + is_zero), "0", signed_val);
+                }
+                auto zero_out = ir.value("or i1 " + is_nan + ", " + ir.value("or i1 " + is_zero + ", " + sign));
+                return select(zero_out, "0", q_mag);
+            };
+            auto low = cvt_lane(0), high = cvt_lane(1);
+            vector_write(i.dst, ir.binary("or", low, ir.binary("shl", high, "16")));
             return true;
         }
         if (n == "v_cvt_pknorm_i16_f32" || n == "v_cvt_pknorm_u16_f32") {
@@ -2422,7 +2660,7 @@ struct DirectCompute {
         const bool unfused_mad = n == "v_mad_f32" || n == "v_mad_legacy_f32" || n == "v_mac_f32" ||
                                  n == "v_mac_legacy_f32" || n == "v_madmk_f32" || n == "v_madak_f32";
         if (!mixed && !to_integer && !byte_to_float && !off_i4_to_float && !round && !cube && !unfused_mad &&
-            n != "v_mul_legacy_f32" &&
+            n != "v_mul_legacy_f32" && !(n == "v_div_fmas_f32" && !graphics_input) &&
             n != "v_cos_f32" && (rule == alu_rules.end() || rule->second.type == AluType::Bits))
             return false;
         auto source = [&](unsigned j) {
@@ -2527,6 +2765,30 @@ struct DirectCompute {
                 auto c = n == "v_fmac_f32" ? as_float(read(i.dst)) : n == "v_fmaak_f32" ? as_float(to_string(i.literal)) :
                          n == "v_fmamk_f32" ? fp(1) : fp(2);
                 result = ir.invoke("float", "tertiary.f32", 46, {{"float", a}, {"float", b}, {"float", c}}, "nounwind readnone");
+            } else if (n == "v_div_fmas_f32") {
+                if (wave64 || !i.wide || i.scale || (i.a & 0x7800) || i.subword || i.dpp_control || permuted)
+                    refuse(i.pc, "unsupported v_div_fmas_f32 encoding");
+                auto b = fp(1), c = fp(2);
+                auto vcc_bit = cmp("ne", ir.binary("and", read(106), lane_bit), "0");
+                // Pre-scale inputs by 2^32 when |s2| < 2^95 and |s0| or |s1| < 2^95 so subnormal
+                // intermediate sums (e.g. 2^-126 * 0.5 = 2^-127) are not flushed before scaling.
+                auto can_scale = [&](const string &f) {
+                    return cmp("ult", ir.binary("and", ir.value("bitcast float " + f + " to i32"), "2147483647"),
+                               "1862270976");
+                };
+                auto c_small = can_scale(c);
+                auto pre_a = ir.value("and i1 " + vcc_bit + ", " + ir.value("and i1 " + can_scale(a) + ", " + c_small));
+                auto pre_b = ir.value("and i1 " + vcc_bit + ", " +
+                                      ir.value("and i1 " + ir.value("xor i1 " + pre_a + ", true") + ", " +
+                                               ir.value("and i1 " + can_scale(b) + ", " + c_small)));
+                auto pre_scaled = ir.value("or i1 " + pre_a + ", " + pre_b);
+                auto post_scale = ir.value("and i1 " + vcc_bit + ", " + ir.value("xor i1 " + pre_scaled + ", true"));
+                auto a_in = select_float(pre_a, ir.value("fmul float " + a + ", 4294967296.0"), a);
+                auto b_in = select_float(pre_b, ir.value("fmul float " + b + ", 4294967296.0"), b);
+                auto c_in = select_float(pre_scaled, ir.value("fmul float " + c + ", 4294967296.0"), c);
+                auto fma = ir.invoke("float", "tertiary.f32", 46,
+                                     {{"float", a_in}, {"float", b_in}, {"float", c_in}}, "nounwind readnone");
+                result = select_float(post_scale, ir.value("fmul float " + fma + ", 4294967296.0"), fma);
             } else if (unfused_mad) {
                 // gfx2hlsl.py mad32 and pixel_aot (#3005): flush denormal inputs to signed zero, round the product on
                 // its own (the legacy form makes 0 * anything 0), add the flushed addend and flush the sum. Plain
@@ -3462,7 +3724,7 @@ struct DirectCompute {
                 refuse(i.pc, "invalid " + string(n) + " destination");
             const unsigned s0 = i.src[0];
             if (pair) {
-                if (!((s0 <= 104 && !(s0 & 1)) || (s0 >= 128 && s0 <= 208) || s0 == 255))
+                if (!((s0 <= 104 && !(s0 & 1)) || s0 == 106 || s0 == 126 || (s0 >= 128 && s0 <= 208) || s0 == 255))
                     refuse(i.pc, "invalid s_cmov_b64 source");
             } else if (n == "s_cmov_b32") {
                 if (s0 > 106 && !(!wave64 && s0 == 107) && !constant32(i, s0))
@@ -3546,8 +3808,9 @@ struct DirectCompute {
             first = select(cmp("eq", mask, "0"), "0", first);
             auto value = ir.invoke("i32", "waveReadLaneAt.i32", 117, {{"i32", val(0)}, {"i32", first}}, "nounwind");
             if (wave64) {
+                // Each half answers with its own lane 0 for an empty word, so an empty EXEC keeps the lower half's guest lane 0.
                 auto candidates = exchange_halves(value);
-                value = select(cmp("ne", low, "0"), candidates[0], candidates[1]);
+                value = select(cmp("ne", low, "0"), candidates[0], select(cmp("ne", read(127), "0"), candidates[1], candidates[0]));
             }
             write(i.dst, value);
             return;
@@ -3589,10 +3852,11 @@ struct DirectCompute {
             const auto field = source(i, i.src[1], state);
             if (descriptor.type == Symbol::Type::indexed_descriptor && descriptor.value == compute_resource_heap &&
                 descriptor.offset % 32 == 4 && field.type == Symbol::Type::constant && field.value == 0xe0010) {
-                // Reachable only through a heap descriptor load, which needs the raw_buffer contract. A raw buffer view
-                // has no stride to read, so the stride of a GPU-selected slot stays untranslated in the direct path.
-                // With the raw_buffer contract a stride read into s0-s105 is tracked symbolically
-                // (byte_descriptor_field) and does not reach here.
+                // Reachable only through a heap descriptor load, which needs the raw_buffer, typed_dword or
+                // raw_and_typed_dword contract. A raw buffer view has no stride to read, so the stride of a
+                // GPU-selected slot stays untranslated in the direct path. Under raw_buffer and raw_and_typed_dword
+                // a stride read into s0-s105 is tracked symbolically (byte_descriptor_field) and does not reach
+                // here; typed_dword admits the heap descriptor load but not that tracking, so it reaches this refusal.
                 refuse_heap_contract(i.pc);
                 refuse(i.pc, "a GPU-selected heap slot stride read is not translated with a view contract");
             }
@@ -3602,8 +3866,6 @@ struct DirectCompute {
             auto scalar64 = [&](unsigned src) -> std::pair<string, string> {
                 if (src == 125)
                     return {"0", "0"};
-                if (src == 106 || src == 126)
-                    refuse(i.pc, "invalid " + string(n) + " source");
                 return {operand32(i, src), pair_high(i, src)};
             };
             auto [a_lo, a_hi] = scalar64(i.src[0]);
@@ -3678,7 +3940,7 @@ struct DirectCompute {
             if ((i.dst & 1) || (i.dst > 104 && i.dst != 106))
                 refuse(i.pc, "invalid " + string(n) + " destination");
             const unsigned s0 = i.src[0], s1 = i.src[1];
-            const bool s0_pair = s0 <= 104 && !(s0 & 1);
+            const bool s0_pair = (s0 <= 104 && !(s0 & 1)) || s0 == 106 || s0 == 126;
             const bool s0_int = s0 >= 128 && s0 <= 208;
             const bool s1_ok = s1 <= 105 || (s1 >= 128 && s1 <= 208) || s1 == 255;
             if (!(s0_pair || s0_int || s0 == 255) || !s1_ok)
@@ -3719,10 +3981,10 @@ struct DirectCompute {
                 write(128, ir.value("zext i1 " + cmp("ne", q, "0") + " to i32"));
                 return;
             }
-            if ((i.dst & 1) || i.dst > 104)
+            if ((i.dst & 1) || (i.dst > 104 && i.dst != 106))
                 refuse(i.pc, "invalid s_quadmask_b64 destination");
             const unsigned s0 = i.src[0];
-            const bool s0_pair = s0 <= 104 && !(s0 & 1);
+            const bool s0_pair = (s0 <= 104 && !(s0 & 1)) || s0 == 106 || s0 == 126;
             const bool s0_int = s0 >= 128 && s0 <= 208;
             if (!(s0_pair || s0 == 125 || s0_int || s0 == 255))
                 refuse(i.pc, "invalid s_quadmask_b64 source");
@@ -3739,10 +4001,10 @@ struct DirectCompute {
             return;
         }
         if (compute && (n == "s_brev_b64" || n == "s_bfe_u64" || n == "s_bfe_i64")) {
-            if ((i.dst & 1) || i.dst > 104)
+            if ((i.dst & 1) || (i.dst > 104 && i.dst != 106))
                 refuse(i.pc, "invalid " + string(n) + " destination");
             const unsigned s0 = i.src[0];
-            const bool s0_pair = s0 <= 104 && !(s0 & 1);
+            const bool s0_pair = (s0 <= 104 && !(s0 & 1)) || s0 == 106 || s0 == 126;
             const bool s0_int = s0 >= 128 && s0 <= 208;
             const bool sign = n == "s_bfe_i64";
             if (!(s0_pair || s0 == 125 || s0_int || s0 == 255))
@@ -3851,7 +4113,10 @@ struct DirectCompute {
         // bitset reads its previous destination and leaves SCC alone.
         if (n == "s_bitset0_b32" || n == "s_bitset1_b32" || n == "s_bitset0_b64" || n == "s_bitset1_b64") {
             const bool pair = n.substr(n.size() - 3) == "b64";
-            if (i.dst > 105 || (pair && (i.dst & 1)))
+            // Compute s_bitset0_b64/s_bitset1_b64 may target VCC (106): operand32(i, 106/107)
+            // already reads/writes vcc_lo/vcc_hi. EXEC (126), M0 (124), odd SGPRs, a non-pair VCC
+            // destination in b32, and VCC in the graphics-input path stay refused.
+            if ((i.dst > 105 && !(pair && !graphics_input && i.dst == 106)) || (pair && (i.dst & 1)))
                 refuse(i.pc, "bitset requires a general scalar destination or aligned pair");
             auto old = operand32(i, i.dst);
             auto bit = shift("shl", "1", a);
@@ -3928,7 +4193,7 @@ struct DirectCompute {
                 (((wave64 || narrow_wave64) && n == "s_andn2_wrexec_b64") ||
                  (wave64 && n == "s_andn1_wrexec_b64"));
             auto op = n.substr(2, n.find('_', 2) - 2);
-            if (wrexec ? ((i.dst | i.src[0]) & 1) || i.dst > 104 || i.src[0] > 104
+            if (wrexec ? ((i.dst | i.src[0]) & 1) || (i.dst > 104 && i.dst != 106) || (i.src[0] > 104 && i.src[0] != 106)
                        : (i.dst & 1) || (i.dst > 104 && i.dst != 106 && i.dst != 126) ||
                              (save ? i.enc != Encoding::Sop1 : i.enc != Encoding::Sop2))
                 refuse(i.pc, "unsupported wave64 scalar operation");
@@ -4662,7 +4927,9 @@ struct DirectCompute {
             op.name == "v_fract_f16" ||
             op.name == "v_ldexp_f16" ||
             op.name == "v_cvt_norm_i16_f16" ||
-            op.name == "v_cvt_norm_u16_f16")
+            op.name == "v_cvt_norm_u16_f16" ||
+            op.name == "v_cvt_pknorm_i16_f16" ||
+            op.name == "v_cvt_pknorm_u16_f16")
                 half_binary = true;
             if (op.name == "s_round_mode" || op.name == "s_denorm_mode" || op.name == "s_setreg_b32" ||
                 op.name == "s_setreg_imm32_b32")

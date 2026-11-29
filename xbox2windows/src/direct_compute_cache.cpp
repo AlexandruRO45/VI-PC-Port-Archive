@@ -93,7 +93,7 @@ Bytes encode(const NativeComputeShader &program) {
     for (const auto &b : program.bindings) {
         word(out, static_cast<uint32_t>(b.kind));
         for (unsigned n : {b.root_parameter, b.byte_offset, b.shader_register, b.required_bytes, b.array_count,
-                           b.array_position, b.image_dimension, unsigned(b.scalar_table)})
+                           b.array_position, b.image_dimension, unsigned(b.scalar_table), unsigned(b.requires_identity_dst_sel)})
             word(out, n);
     }
     word(out, static_cast<uint32_t>(program.constants.size()));
@@ -135,9 +135,10 @@ NativeComputeShader decode(std::string_view bytes) {
     unsigned n = in.count(1000000);
     shader.bindings.reserve(n);
     for (unsigned j = 0; j < n; ++j) {
-        auto kind = static_cast<ComputeViewKind>(in.count(static_cast<unsigned>(ComputeViewKind::indexed_raw_srv)));
+        auto kind = static_cast<ComputeViewKind>(in.count(static_cast<unsigned>(ComputeViewKind::heap_typed_srv)));
         ComputeViewBinding b{kind, in.word(), in.word(), in.word(), in.word(), in.word(), in.word(), in.count(7)};
         b.scalar_table = static_cast<ComputeViewBinding::ScalarTable>(in.count(unsigned(ComputeViewBinding::ScalarTable::srv)));
+        b.requires_identity_dst_sel = in.count(1) != 0;
         const bool sampler_heap = kind == ComputeViewKind::heap_sampler;
         if (!b.array_count || b.array_position >= b.array_count ||
             (sampler_heap ? b.root_parameter != compute_sampler_heap
@@ -371,7 +372,10 @@ NativeComputeShader prepare_direct_compute(const fs::path &input, unsigned entry
     Bytes identity = X2W_NATIVE_SHADER_REVISION "/container/cs_6_6";
     word(identity, 0);
     if (heap_view != HeapViewContract::none)
-        identity += heap_view == HeapViewContract::raw_buffer ? "/heap-view/raw_buffer" : "/heap-view/other";
+        identity += heap_view == HeapViewContract::raw_buffer            ? "/heap-view/raw_buffer"
+                    : heap_view == HeapViewContract::typed_dword         ? "/heap-view/typed_dword"
+                    : heap_view == HeapViewContract::raw_and_typed_dword ? "/heap-view/raw_and_typed_dword"
+                                                                         : "/heap-view/other";
     identity += shader_digest(packed.bytes) + shader_digest(packed.root);
     return cached_compute_ir(cache, shader_digest(identity), cache_hit,
                              [&] { return translate_compute_container(std::move(packed), heap_view); });
@@ -955,8 +959,10 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
                 return refuse("SRV registers not contiguous");
             if (b.kind == ComputeViewKind::buffer_srv || b.kind == ComputeViewKind::raw_vector_srv ||
                 b.kind == ComputeViewKind::byte_window_srv) {
-                srv_lines << "srv " << b.shader_register << " buf table " << b.root_parameter << ' ' << b.byte_offset
-                          << '\n';
+                srv_lines << "srv " << b.shader_register << " buf table " << b.root_parameter << ' ' << b.byte_offset;
+                if (b.requires_identity_dst_sel)
+                    srv_lines << " identity_dst_sel";
+                srv_lines << '\n';
             } else if (b.kind == ComputeViewKind::texture_srv && b.array_count == 1 &&
                        (b.image_dimension == 0 || b.image_dimension == 1 || b.image_dimension == 2 ||
                         b.image_dimension == 5)) {
@@ -979,8 +985,10 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
                        (b.required_bytes == 2 || b.required_bytes == 4 || b.required_bytes == 8)) {
                 uav_lines << "uav " << b.shader_register << " bufhalf table " << b.root_parameter << ' '
                           << b.byte_offset << " bytes " << b.required_bytes << '\n';
-            } else if (b.kind == ComputeViewKind::uint_texture_uav && b.image_dimension == 1 && b.array_count == 1) {
-                uav_lines << "uav " << b.shader_register << " tex2d uint table " << b.root_parameter << ' '
+            } else if (b.kind == ComputeViewKind::uint_texture_uav && b.array_count == 1 &&
+                       (b.image_dimension == 1 || b.image_dimension == 2)) {
+                uav_lines << "uav " << b.shader_register << (b.image_dimension == 2 ? " tex3d" : " tex2d")
+                          << " uint table " << b.root_parameter << ' '
                           << b.byte_offset << " channels 1\n";
             } else if (const auto channels = exact_texture_uav_channels(b.kind); channels && b.array_count == 1 &&
                        (b.image_dimension == 1 || b.image_dimension == 2 || b.image_dimension == 5)) {

@@ -11,7 +11,7 @@ from native_scalar_lds_check import scalar, sop1, vmove
 
 
 LSHL64, LSHR64, ASHR64, CSELECT32 = 0x1F, 0x21, 0x23, 0x0A
-ZERO, ONE, NEG_ONE, NEG_SIXTEEN, SIXTY_FOUR, VCC, EXEC, FLOAT_ONE, LITERAL = 128, 129, 193, 208, 192, 106, 126, 242, 255
+ZERO, ONE, NEG_ONE, NEG_SIXTEEN, SIXTY_FOUR, VCC, EXEC, M0, FLOAT_ONE, LITERAL = 128, 129, 193, 208, 192, 106, 126, 124, 242, 255
 PAIR = (0x89ABCDEF, 0x81234567)
 LITERAL_VALUE = 0x80000001
 MASK32 = (1 << 32) - 1
@@ -145,7 +145,7 @@ def controls(cli, sdk, work, root):
         ([scalar(LSHL64, EXEC, 22, ONE), 0xBF810000], 'invalid s_lshl_b64 destination'),
         ([scalar(LSHR64, 25, 22, ONE), 0xBF810000], 'invalid s_lshr_b64 destination'),
         ([scalar(ASHR64, 24, 23, ONE), 0xBF810000], 'invalid s_ashr_i64 source'),
-        ([scalar(LSHL64, 24, VCC, ONE), 0xBF810000], 'invalid s_lshl_b64 source'),
+        ([scalar(LSHL64, 24, M0, ONE), 0xBF810000], 'invalid s_lshl_b64 source'),
         ([scalar(LSHR64, 24, FLOAT_ONE, ONE), 0xBF810000], 'invalid s_lshr_b64 source'),
         ([scalar(ASHR64, 24, 22, FLOAT_ONE), 0xBF810000], 'invalid s_ashr_i64 source'),
         ([scalar(LSHL64, 24, 22, VCC), 0xBF810000], 'invalid s_lshl_b64 source'),

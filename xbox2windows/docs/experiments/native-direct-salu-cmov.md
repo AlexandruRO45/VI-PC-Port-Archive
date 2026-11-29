@@ -8,12 +8,17 @@ compute path:
   `vcc_hi` (`107`). `s_cmovk_i32` sign-extends its 16-bit immediate; `s_cmov_b32` accepts a general SGPR, `vcc_lo`, wave32
   `vcc_hi`, inline constant, or 32-bit literal.
 - **64-bit form (`s_cmov_b64`):** destination is an aligned SGPR pair (`s0..s104` even) or `vcc` (`106`). `S0` accepts an
-  aligned SGPR pair, inline integer (`-16..64`, sign-extended when negative), or 32-bit literal (`pair_high()` zero-extends
-  32-bit literals consistently with `s_mov_b64`, `s_cselect_b64`, `s_not_b64`, and `s_lshr_b64`; unmeasured on wave32
-  hardware here).
+  aligned SGPR pair, `vcc` (`106`) or `exec` (`126`) as a 64-bit pair, inline integer (`-16..64`, sign-extended when
+  negative), or 32-bit literal (`pair_high()` zero-extends 32-bit literals consistently with `s_mov_b64`, `s_cselect_b64`,
+  `s_not_b64`, and `s_lshr_b64`; unmeasured on wave32 hardware here). `vcc` and `exec` were added in #3224/#2935 work:
+  the `s0` guard in `src/gfx1013_direct_compute.inl` accepts `s0 == 106 || s0 == 126` alongside aligned pairs, reading
+  `old_lo`/`old_hi` and `new_lo`/`new_hi` before writing `D[0:1]`, so in-place `s_cmov_b64 vcc, vcc` and
+  `s_cmov_b64 vcc, exec` keep their original input values. `exec` as a source narrows the active lane mask, so the
+  fixture restores `exec` to all ones before the vector readback stores. `m0` (`124`), odd SGPRs, float inline constants,
+  and `exec` (`126`) as a destination are still refused.
 - **Differences from [`tools/startup/gfx2hlsl.py`](../../tools/startup/gfx2hlsl.py) `scalar_cmov`:** the HLSL startup path
   refuses `vcc` and lane-mask operands and takes only an SGPR pair as the 64-bit `s_cmov_b64` source, whereas the direct
-  compute path accepts `vcc` as the `s_cmov_b64` destination, wave32 `vcc_lo`/`vcc_hi` on the 32-bit forms, and inline
+  compute path accepts `vcc` as the `s_cmov_b64` destination, `vcc`/`exec` as the `s_cmov_b64` source, wave32 `vcc_lo`/`vcc_hi` on the 32-bit forms, and inline
   integer or 32-bit literal sources on `s_cmov_b64`.
 - **Analysis & liveness:** reading the previous destination through `operand32()` refuses symbolic-descriptor destinations.
   `transfer()` in `src/gfx1013_compute_native.cpp` clears constant/symbolic state on `s_cmovk_i32` (observed by refusing a
@@ -38,6 +43,15 @@ Encodings were verified with LLVM 15.0.7 (`clang -cc1as -triple amdgcn -target-c
   the 5 mutant references differ.
 - **Hardware (`native_salu_cmov_hardware`):** dispatches all 24 cases via `native_store_replay --direct` and checks output
   words, preserved `SCC`, and guard words.
+
+`tests/native_salu_cmov64_vcc_exec_check.py controls|hardware` (`ctest --preset dev --no-tests=error -R '^native_salu_cmov64_vcc_exec_' -V`)
+covers `s_cmov_b64` with `S0 = vcc` and `S0 = exec`: wave64 `SCC = 0`/`1` into an SGPR pair and in place into `vcc`
+(`s_cmov_b64 vcc, vcc` and `s_cmov_b64 vcc, exec`), plus wave32 `SCC = 0`/`1` into an SGPR pair and in place into `vcc`,
+for 12 hardware dispatches, each storing a result plane and a preserved-`SCC` plane. Its controls compile the `vcc`,
+`exec`, and in-place `exec`-into-`vcc` forms and check `select i1` in the DXIL, verify 8 invalid destination/source
+refusals (`exec`/`m0`/odd destinations; `m0`/odd SGPR, float inline, `exec_hi`, `vcc_hi` sources), and check 5
+reference mutants differ. The obsolete `vcc`-source refusal in `tests/native_salu_cmov_check.py` was replaced with an
+`m0`-source refusal, so that file still verifies 8 invalid operand refusals.
 
 Measured on 27.11.2026, `main` `429f11d5` plus this change, Windows 10.0.26100 (`dev` preset): `native_salu_cmov_ir`,
 `native_salu_cmov_controls`, and all 47 `native_*_(controls|ir)` tests passed; `native_salu_cmov_hardware` skipped (`77`,

@@ -218,8 +218,14 @@ fn translate(
     {
         return Err(E_INVALIDARG.into());
     }
+    let in_place = update && desc.SourceAccelerationStructureData == desc.DestAccelerationStructureData;
     let relocated = unsafe {
-        blas::build_destination(owner, desc.DestAccelerationStructureData, info.ResultDataMaxSizeInBytes)
+        blas::build_destination(
+            owner,
+            desc.DestAccelerationStructureData,
+            info.ResultDataMaxSizeInBytes,
+            in_place,
+        )
     }?;
     if let Some((target, released)) = relocated {
         if info.ResultDataMaxSizeInBytes > unsafe { target.GetDesc() }.Width {
@@ -246,13 +252,8 @@ fn translate(
         desc.ScratchAccelerationStructureData = unsafe { private.GetGPUVirtualAddress() };
         note_unbuilt_update(desc.DestAccelerationStructureData);
     } else {
-        desc.ScratchAccelerationStructureData = guest_addresses::native(
-            state,
-            owner,
-            desc.ScratchAccelerationStructureData,
-            scratch,
-            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-        )?;
+        desc.ScratchAccelerationStructureData =
+            guest_addresses::scratch(state, owner, desc.ScratchAccelerationStructureData, scratch)?;
     }
     if desc.Inputs.Type != D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL {
         let geometry = guest_addresses::geometry(state, owner, &desc.Inputs)?;
@@ -500,9 +501,11 @@ unsafe fn record_builds(
                     ),
                     code,
                 );
+                unsafe { blas::publish_refused(owner, b.DestAccelerationStructureData, reason) };
                 continue;
             }
         };
+        unsafe { blas::publish_built(owner, entry.build.DestAccelerationStructureData) };
         if build.SourceAccelerationStructureData != 0 {
             state.scene_commands.push(SceneCommand::Source {
                 guest: entry.build.SourceAccelerationStructureData,

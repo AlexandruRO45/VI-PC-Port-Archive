@@ -292,7 +292,7 @@ def refusal_programs():
         (True,  32, [sop1(0x44, M0, NEG_ONE), END],      "unsupported wave32 SAVEEXEC destination"),
         (False, 64, [sop1(0x3E, 24, NEG_ONE), END],      "direct DXIL lowering for s_xor_saveexec_b32"),
         (False, 64, [sop1(0x46, 24, NEG_ONE), END],      "direct DXIL lowering for s_andn1_wrexec_b32"),
-        (False, 64, [*init64, sop1(0x39, 24, VCC_LO), END], "unsupported wave64 scalar operation"),
+        (False, 64, [*init64, sop1(MOV_B32, M0, ZERO), sop1(0x39, 24, M0), END], "unsupported wave64 scalar operation"),
         (False, 64, [*init64, sop1(0x39, 25, 22), END],  "unsupported wave64 scalar operation"),
         (False, 64, [*init64, sop1(0x37, 25, 22), END],  "unsupported wave64 scalar operation"),
     ]

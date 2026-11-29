@@ -4,8 +4,14 @@
 matching `tools/startup/gfx2hlsl.py`'s `scalar_wide_op`:
 
 - **Destination:** aligned SGPR pair (`s0..s104` even) or `vcc` (`106`).
-- **Source 0 (`S0`):** aligned SGPR pair (`s0..s104` even), inline integer (`-16..64`), or 32-bit literal (zero-extended
-  for `s_lshl_b64` and `s_lshr_b64`, sign-extended for `s_ashr_i64`).
+- **Source 0 (`S0`):** aligned SGPR pair (`s0..s104` even), `vcc` (`106`) or `exec` (`126`) as a 64-bit
+  pair, inline integer (`-16..64`), or 32-bit literal (zero-extended
+  for `s_lshl_b64` and `s_lshr_b64`, sign-extended for `s_ashr_i64`). `vcc` and `exec` were added in
+  #3224/#2935 work: `s0_pair` in `src/gfx1013_direct_compute.inl` accepts `s0 == 106 || s0 == 126`
+  alongside aligned pairs, reading `lo = operand32(i, s0)` and `hi = operand32(i, s0 + 1)` before
+  writing `D[0:1]`, so in-place `s_lshl_b64 vcc, vcc, k` / `s_lshr_b64 vcc, vcc, k` keep their original
+  input values. `exec` as a source narrows the active lane mask, so the fixture restores `exec` to
+  all ones before the vector readback stores.
 - **Source 1 (`S1`):** general SGPR (`s0..s105`), inline integer (`-16..64`), or 32-bit literal, masked with `& 63`.
 - **Execution:** all sources are read before writing `D[0:1]` so overlapping destinations (`s[22:23]` as both source and
   destination) keep their original input values. Sets `ir.features |= 1048576` (`Int64Ops`) and `SCC = (D != 0)`.
@@ -25,6 +31,15 @@ Encodings were verified with LLVM 15.0.7 (`clang -cc1as -triple amdgcn -target-c
 - **Hardware cases:** SGPR pair `(0x89ABCDEF, 0x81234567)` across amounts `0, 1, 31, 32, 33, 63` and wrapped `65` via odd
   SGPR `s27`; inline integers `-1, -16, 1, 64`; 32-bit literal `0x80000001` for `s_lshr_b64` and `s_ashr_i64`; overlapping
   in-place `s[22:23]` shifts; high-word-only `vcc` (`SCC = 1`); zero result clearing primed `SCC = 1`.
+
+`tests/native_salu_shift64_vcc_exec_check.py controls|hardware` (`ctest --preset dev --no-tests=error -R '^native_salu_shift64_vcc_exec_' -V`)
+covers the same three shifts with `S0 = vcc` and `S0 = exec`: wave64 amounts `0, 1, 31, 32, 63, 64` (`64 & 63`
+wraps to `0`) for both sources, wave32 amounts `0, 32, 64` for both sources, in-place `s_lshl_b64 vcc, vcc, 1` and
+`s_lshr_b64 vcc, vcc, 32` folded into the wave64 `vcc` dispatches, and `SCC = (D != 0)` per op (packed as one word
+per lane: bit 0 lshl, bit 1 lshr, bit 2 ashr). Each dispatch runs all three ops and stores four planes (one result
+plane per op plus the packed SCC plane), for 18 hardware dispatches. Its controls check 10 invalid
+destination/source refusals (`exec` destination, odd destination, odd `S0`, `m0` as `S0`, inline float as `S0`,
+inline float as `S1`, `vcc` as `S1`, `m0` as `S1`, `exec_hi` alone as `S0`, `exec` as `S1`) and 4 reference mutants.
 
 Measured on 27.11.2026, `main` `db28a796` plus this change, Windows 10.0.26100 (`dev` preset): `native_salu_shift64_controls`
 passed; `native_salu_shift64_hardware` skipped (`77`, Quadro M1000M does not support shader model 6.6 with wave32, so

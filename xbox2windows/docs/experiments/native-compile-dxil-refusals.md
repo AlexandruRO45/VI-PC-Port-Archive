@@ -12,9 +12,9 @@
      is published.
    - `tools/startup/triage_run.py` classifies native `.fail` entries under allowlisted categories in
      `SHADER_REASONS` without echoing private strings or raw instruction bytes.
-2. **Read-only `--refusals REQUEST_DIRECTORY [--jobs N] [--json]`:**
-   - Summarizes first-refusal counts across graphics (`req_<key>.a`) and slot-67 compute (`req_<key>.c67`)
-     requests without invoking DXC or writing any cache or output files.
+2. **Read-only `--refusals REQUEST_DIRECTORY [--jobs N] [--json] [--mesh-layout FILE]`:**
+   - Summarizes first-refusal counts across graphics (`req_<key>.a`), slot-67 compute (`req_<key>.c67`)
+     and slot-57 mesh (`req_<key>.m57`) requests without invoking DXC or writing cache or output files.
    - Strips PC offsets and normalizes hex words, byte offsets, and register indices so repeated failures
      across different instructions or requests aggregate into one row.
 
@@ -53,5 +53,10 @@ ctest --preset release --no-tests=error -V -R "^(native_compile_dxil_refusals|na
   `prepare_direct_graphics(..., /*write_cache=*/false)` and `read_compute_request` / `translate_compute`; it
   does not walk past the first refusal or invoke DXC.
 - Graphics requests use `req_<key>.a` and `req_<key>.rtv` ([RTV variant note](native-rtv-variant-requests.md));
-  when both markers share a key, the variant takes precedence. Slot-57 mesh requests remain outside the
-  native path.
+  when both markers share a key, the variant takes precedence.
+- Run `compile_dxil --refusals REQUEST_DIRECTORY [--jobs N] [--json] [--mesh-layout FILE]` to include
+  slot-57 mesh requests. The census verifies each key against its `.m57`, `.ps57` and `.root` files.
+  It uses `<key>.mslayout` or `req_<key>.mslayout` if present, then the caller-supplied layout if
+  provided. The layout format matches `gfx1013-raw-ms`, and the mesh frontend's first refusal is counted;
+  a request it translates counts under "No refusal recorded". Without a layout the request is refused
+  with `mesh request has no entry layout`.

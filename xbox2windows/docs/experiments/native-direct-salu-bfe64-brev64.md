@@ -17,11 +17,23 @@ in `src/gfx1013_compute_native.cpp` (`transfer()`) to include `_u64`.
   `uses_scc_after()` in `src/gfx1013_direct_compute.inl` marks
   `s_bfe_u64`/`s_bfe_i64` as overwriting `SCC` and `s_brev_b64` as preserving `SCC`.
 
+`VCC`/`EXEC` operands (Refs #3224, #2935): `s_brev_b64`, `s_bfe_u64`, and
+`s_bfe_i64` also accept `VCC` (`106`) as the destination pair and `VCC`
+(`106`) / `EXEC` (`126`) as the 64-bit `S0` source pair, reading `lo`/`hi`
+(and `S1` for `s_bfe_*`) before writing `i.dst` / `i.dst + 1`, so in-place
+`s_brev_b64 vcc, vcc` and `s_bfe_u64 vcc, vcc, s26` stay overlap-safe.
+`EXEC` (`126`) as a destination, `M0` (`124`), odd SGPRs, and invalid `S1`
+sources are still refused. `tests/native_salu_bfe64_brev64_vcc_exec_check.py`
+covers wave64 and wave32 for all three ops from both sources, including
+in-place `VCC` destinations, cross-word extraction, zero-width (`SCC = 0`),
+sign extension, and `SCC` preservation on `s_brev_b64`.
+
 ## Verification
 
 ```powershell
 cmake --build --preset dev --target compile_dxil native_store_replay native_compute_ir_dump
 ctest --preset dev --no-tests=error -R '^(native_salu_bfe64_brev64_|native_salu_shift64_|native_salu64_)' -V
+ctest --preset dev --no-tests=error -R '^native_salu_bfe64_brev64_vcc_exec_' -V
 ctest --preset dev --no-tests=error -R '^native_.*_(controls|ir)$' -j 4 --output-on-failure
 ```
 

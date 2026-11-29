@@ -1,0 +1,2 @@
+# X2W_PIPELINE_COLOUR: debug colour of a pipeline key, built from the header with the host C++ compiler.
+tests/pipeline_colour_check.py

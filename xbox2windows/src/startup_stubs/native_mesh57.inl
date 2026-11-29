@@ -298,18 +298,25 @@ void prepare_native_mesh57(Wrapper* pipeline)
         if (direct_heap && (!file.read(reinterpret_cast<char*>(&heap_sgpr), sizeof(heap_sgpr)) ||
                             !(root_heap_flags(root) & D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED)))
             throw std::runtime_error("missing MS resource heap mapping");
-        const auto match = [&](UINT part, const void* bytes, size_t size) {
+        const auto match = [&](UINT part, const char* name, const void* bytes, size_t size) {
             if (size != profile.lengths[part])
-                return false;
+                throw std::runtime_error(std::string("profile input bytes differ: ") + name +
+                                         " length " + std::to_string(profile.lengths[part]) +
+                                         " != " + std::to_string(size));
             if (!size)
-                return true;
+                return;
             std::string copy(size, 0);
-            return file.read(copy.data(), size) && !std::memcmp(copy.data(), bytes, size);
+            if (!file.read(copy.data(), size) || std::memcmp(copy.data(), bytes, size))
+                throw std::runtime_error(std::string("profile input bytes differ: ") + name + " content");
         };
-        if (!match(0, normalized.data(), normalized.size()) || !match(1, info->state_a.data(), info->state_a.size()) ||
-            !match(2, info->state_b.data(), info->state_b.size()) || !match(3, root_blob.data(), root_blob.size()) ||
-            !match(4, ms_bytes.data(), ms_bytes.size()) || !match(5, ps_bytes.data(), ps_bytes.size()) || file.peek() != EOF)
-            throw std::runtime_error("profile input bytes differ");
+        match(0, "normalized descriptor", normalized.data(), normalized.size());
+        match(1, "state_a", info->state_a.data(), info->state_a.size());
+        match(2, "state_b", info->state_b.data(), info->state_b.size());
+        match(3, "root blob", root_blob.data(), root_blob.size());
+        match(4, "mesh shader", ms_bytes.data(), ms_bytes.size());
+        match(5, "pixel shader", ps_bytes.data(), ps_bytes.size());
+        if (file.peek() != EOF)
+            throw std::runtime_error("profile input bytes differ: trailing bytes after the pixel shader");
         if (!profile.targets.NumRenderTargets || profile.targets.NumRenderTargets > D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT ||
             ((profile.depth.DepthEnable || profile.depth.StencilEnable) && profile.depth_format == DXGI_FORMAT_UNKNOWN) ||
             profile.samples.Count != 1 ||

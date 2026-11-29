@@ -126,7 +126,7 @@ bool desktop_address_view_supported(Wrapper* device, const D3D12_RESOURCE_DESC& 
 bool memory_srv_destination(u64 handle)
 {
     bool valid = false;
-    AcquireSRWLockShared(&note_lock);
+    TableReadLock tables;
     for (const auto& heap : heap_infos()) {
         if (heap.type != D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV || !heap.increment) continue;
         const u64 base = heap.title_cpu ? heap.title_cpu : heap.desktop_cpu;
@@ -136,7 +136,6 @@ bool memory_srv_destination(u64 handle)
             break;
         }
     }
-    ReleaseSRWLockShared(&note_lock);
     return valid;
 }
 

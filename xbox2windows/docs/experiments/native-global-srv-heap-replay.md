@@ -6,8 +6,8 @@ Issue #2908, branch `cpp-migration`. Builds on the heap read in the direct C++ D
 ## What changed
 
 - The direct compute translation takes a view contract for a GPU-selected heap slot (`x2w::HeapViewContract`:
-  `none`, `raw_buffer`, `other`). An SMEM descriptor load from the resource heap is refused unless the contract is
-  `raw_buffer`; without a contract the existing text stays: "direct resource-heap load requires the selected GPU slot and
+  `none`, `raw_buffer`, `typed_dword`, `raw_and_typed_dword`, `other`). An SMEM descriptor load from the resource heap
+  is refused unless the contract is `raw_buffer`, `typed_dword` or `raw_and_typed_dword`; without a contract the existing text stays: "direct resource-heap load requires the selected GPU slot and
   its view type". A scalar buffer load from the heap base, a heap descriptor load with an immediate offset or a constant
   index (both could address another slot than the captured selection), and a numeric use of a GPU-selected slot's
   stride in the direct path are refused with their own texts. The contract is part of the frontend cache key when it is
@@ -30,13 +30,16 @@ Issue #2908, branch `cpp-migration`. Builds on the heap read in the direct C++ D
   x2w-global-srv-views 2
   select <slot>
   need <type>
+  also <slot> <type>     (zero or more, further selections of the same dispatch; selector word k = selection k)
   slot <n> <type> <stride> <bytes>
+  dword <n> <channels>   (after the slot lines; typed buffers of 32-bit channels only, #3023)
   ```
 
 - `compile_dxil ... gfx1013-container-cs` reads an optional `req_<key>.views` next to the `.cdx` (single file and
   `--requests`). It decodes the file, refuses a selection whose slot holds another view type than `need`, refuses a `need`
-  other than `raw_buffer`, translates with the `raw_buffer` contract and prints `global_srv select=<n> need=<type>`. Every
-  refusal happens before the `.cso` is published. Without the file a heap-reading shader is refused as before. The
+  other than `raw_buffer` or a one-channel 32-bit `typed_buffer` (#3023), translates with the matching contract and
+  prints `global_srv select=<n> need=<type>` (and ` also=<slot>:<type>` for each further selection, which it checks the
+  same way; a slot may be named again with the same view type, not with two). Every refusal happens before the `.cso` is published. Without the file a heap-reading shader is refused as before. The
   `.views` file is not part of the `.cdx`/`.root` content key: it describes one captured dispatch.
 
 ## Meaning of "native recording" and "runtime path" here
@@ -91,6 +94,21 @@ The check runs, in order:
    load (the loop does not contain the load) compiles, and the program with the full rewrite is recorded
    for selections 0 and 1 (output equals the slot's data), compiled by `compile_dxil --requests`, replayed with the
    same result, and replaying selection 0 against the slot 1 reference reports a mismatch.
+10. Typed heap load (`typed_dword`): record, compile, frontend cache hit and replay of a `buffer_load_format_x` heap
+    load of slot 3, refusals of selections 0 and 2, and the compile refusals listed under the typed bullet below.
+11. Mixed reads (`raw_and_typed_dword`, #3023): a program reads selector word 0 as a raw slot and selector word 1 as a
+    typed slot and stores the sum. The selector buffer has two words (programs that read word 0 only get 0 in word 1).
+    Record for raw slot 0 or 1 plus typed slot 3 (`--need raw_buffer --also 3 typed_buffer`), compile with a fresh
+    frontend cache, compile again (cache hit, same bytes), replay against the sum of the two slots' data, a mismatch
+    control against another sum, three replay refusals (`also` slot of another type, unknown slot, texture), a refused
+    record, thirteen compile refusals (the same program under raw-only and typed-only metadata, a texture `also`, a wrong
+    type, an unknown slot, an unreadable line, an `also` line with a trailing field, a slot named with two types
+    (the selected slot and an `also` slot), a second `also` of another type than its slot and a texture second `also`,
+    missing `dword` metadata, a two-channel typed load), and six compile-only cases under the mixed contract (a second `also`, an `also` naming the selected
+    slot again with the same type, the same `also` twice, the byte window by `buffer_load_dword`, by
+    `tbuffer_load_format_x`, and a `tbuffer_load_format_x` through a plain heap descriptor). A raw-only program
+    whose two selector words pick the same raw slot is recorded (`--also` with the selected slot), compiled and replayed
+    against twice that slot's data (`N+N`).
 
 Section 11 of the check (#3224) forms the heap descriptor address the way a waterfall loop over a lane-selected slot
 does: `s_add_u32 s24, s2, s17`, `s_add_u32 s25, 0, src_scc`, `s_load_dwordx4 s[20:23], s[24:25], 0x0` instead of the
@@ -141,10 +159,66 @@ ctest --preset dev --no-tests=error -R "^native_global_srv_heap_replay(_warp|_ha
   - With the high-word check removed, both tests fail at the `mov_high` controls.
   - `ctest --preset dev --no-tests=error -R "native_|startup_compute|compile_dxil" -j 8`: 415 tests, 404 passed and
     11 skipped (77, WARP).
+- Formatted loads through the byte window (original #3034 result for #3023): `tbuffer_load_format_*` through the rewritten descriptor now reads
+  the same raw view as `buffer_load_dword` (`src/gfx1013_compute_mtbuf.inl` picks `byte_window_srv` when word 1 is the
+  stride-cleared word). Before, it was refused with "non-contiguous resource descriptor". On the local capture with the
+  raw contract forced and a typed heap load prototyped (both uncommitted), 861 of the 2,689 requests stopped first at
+  this refusal; with the change they move on to other, already-known refusals. `native_global_srv_heap_replay_hardware`
+  passes with 94 assertions (record, compile and replay of a 32_UINT `tbuffer_load_format_x` through the heap window
+  for selections 0 and 1, the cross-slot mismatch control, the loop guard for the formatted load, and a compile-only
+  8_8_8_8_UNORM case). `native_mtbuf_hardware` repeats its 11-format value check through a byte window of its table SRV
+  and matches, including the element at the end of the view that returns 0 (`tests/native_store_replay.cpp` accepts
+  the window binding as the same raw view). `native_direct_container` compiles both formats through a compute table
+  window and refuses the window without the byte-count product. Against `837728dd` the heap check fails at the
+  `twindow_loop` shape (text "non-contiguous resource descriptor").
+- Typed heap loads (#3023): under the new `HeapViewContract::typed_dword` a one-channel typed load
+  (`buffer_load_format_x`, an `idxen` element index) through the GPU-selected heap descriptor reads
+  `ResourceDescriptorHeap[slot]` as a typed buffer of one U32 component (binding kind `heap_typed_srv`, cache identity
+  `/heap-view/typed_dword`). `.views` gains a `dword <slot> <channels>` line for each typed buffer slot of 32-bit
+  channels; `compile_dxil` and the fixture derive the contract from `need typed_buffer` when every captured typed
+  buffer slot is a one-channel 32-bit buffer (`x2w_startup::global_srv_contract`). `record` takes
+  `--need typed_buffer`. `native_global_srv_heap_replay_hardware` passed with 160 assertions at this step: the typed load is
+  recorded for slot 3 (`R32_UINT`), compiled, compiled again from the frontend cache, and replayed (output equals the
+  slot 3 data); replaying it against slot 0 reports a mismatch; selections 0 and 2 are refused before the dispatch;
+  thirteen compile refusals cover a two-channel load, an element index with `offen`, an immediate offset or a
+  nonzero `soffset` (refused by the decoder before the heap read), a raw load and a `tbuffer` load under the typed contract, the typed
+  load under the raw contract, and metadata without the `dword` line, with a channel count of 5, with a `dword` line for
+  a raw slot, a duplicate or an early `dword` line, or with another selection. On the local capture (counts only) all 906 typed heap loads behind the raw contract have this
+  one-channel `idxen` shape; with `typed_dword` forced by an uncommitted switch, 895 of those programs then stop at a
+  raw heap read of another slot: they read the heap both ways, which one captured selection does not cover (the next
+  bullet adds `raw_and_typed_dword` for them).
+- Mixed raw and typed heap reads (#3023): `HeapViewContract::raw_and_typed_dword` (cache identity
+  `/heap-view/raw_and_typed_dword`) lets one program read some heap slots raw and others typed. The kind of each load
+  picks the path: `buffer_load_format_*` (kind `typed_buffer_srv`) is typed, with the one-channel rule of
+  `typed_dword`; every other kind, `tbuffer_load_format_*` through a plain or rewritten heap descriptor included, is
+  raw, with the rules of `raw_buffer` (byte windows included). `.views` gains zero or more `also <slot> <type>` lines
+  (header unchanged; an older decoder refuses the file with `unknown line 'also'`). Selector word order: selection 0 is
+  `select`/`need`, selection k is the k-th `also` line, in file order. The decoder accepts a slot named again among
+  `select` and `also` with the same view type (two selector words can pick the same slot; the order is kept and `replay`
+  writes the repeated slot to its word) and refuses a slot named with two view types
+  (`slot N selected with two view types`). An `also` line with trailing fields is unreadable.
+  `refuse_global_srv_selections` checks every selection in that order, and `global_srv_contract` returns
+  `raw_and_typed_dword` when raw and typed selections are both present. `native_global_srv_heap_replay_hardware`
+  passed with 196 assertions on `cpp-migration` (section 11 above), in 12.5 s against 11.25 s before; on `main`, with
+  the sections that `main` added, it passes with 242. On the local capture (counts only),
+  a prototype of this contract moved the compiled requests from 392 to 397; the others stop at general refusals (717
+  `unbound numeric SGPR sN`, 460 `direct indexed descriptor load shape`, 291 `direct descriptor address outside bound
+  table`). That is an upper bound for what translation allows, not evidence that a runtime can meet the contract. Not
+  tested on the GPU: a swapped pairing (the typed selection first, the raw one second) makes the program read a typed
+  view through a raw handle and the reverse, which is undefined on the device and exactly the caller guarantee the
+  translator cannot check, so the GPU cases always record the raw selection first.
 
 ## Limits
 
-- Only raw buffer heap reads are translated; other view classes are refused with a named diagnostic.
+- Only raw buffer heap reads (`raw_buffer`) and one-channel 32-bit typed buffer heap reads (`typed_dword`) are
+  translated, per program raw, typed, or both by load kind (`raw_and_typed_dword`); other view classes are refused with
+  a named diagnostic.
+- Under `typed_dword` the translator sees no descriptor values. The caller guarantees that every selectable slot is an
+  `R32_UINT`, `R32_SINT` or `R32_FLOAT` buffer view bound as `R32_UINT` over the same element range, that the guest
+  descriptor has stride 4, a 32-bit data format, identity `dst_sel_x`, swizzle and `add_tid` disabled, and that its
+  `num_records` is the view's element count (reads past it return 0). `.views` records the resource size, not the
+  view's first element or element count, so `global_srv_contract` checks necessary conditions only. Only `R32_UINT`
+  slots are exercised; `R32_SINT` and `R32_FLOAT` are accepted but untested. No runtime binds a typed heap slot yet.
 - The selected slot's index is per-lane VGPR data in general; reads stay inside the raw buffer view, which returns 0
   out of bounds. No static index bound is checked.
 - Replay regenerates the slot contents deterministically from the slot index; `.views` captures type, stride and size,
@@ -153,8 +227,27 @@ ctest --preset dev --no-tests=error -R "^native_global_srv_heap_replay(_warp|_ha
   byte-address rewrite consumes it. The fixture's descriptor words are never evaluated, so a stride above 1 and the
   size rule of the contract are not exercised. The HLSL path's `heap_stride_srv` (`src/gfx1013_compute_native.cpp`,
   used by `tests/native_compute_grid.cpp`) is unchanged.
-- Typed loads (`buffer_load_format_*`) through a heap descriptor and scalar loads through the rewritten descriptor stay
-  refused. The startup runtime
+- A formatted load (`tbuffer_load_format_*`) bounds its element with the size of the desktop raw view
+  (`getDimensions`) and returns 0 for the whole element when it does not fit. A runtime that binds a byte window
+  must create the raw view with the exact guest window's byte count. The heap replay uses identity channel order.
+  A published table manifest marks the MTBUF window with `srv <i> buf table <param> <byte> identity_dst_sel`, including
+  after a frontend cache hit. The compute binder checks word 3's DST_SEL of the hardware descriptor or the
+  component mapping of a slot 18 buffer SRV before binding the raw view for the exact range. The in-process
+  route (`X2W_NATIVE_SHADERS`, `translate_compute_natively`) binds the byte window itself and carries the same
+  identity requirement into its slot, so the same checks run before its dispatch.
+- `startup_compute_mtbuf_window_{hardware,warp}` compares 12 pairs and the surrounding guards through the published
+  path for both a hardware descriptor and a buffer SRV token. A 44-byte window holds five full pairs. The partial
+  pair and the later pairs read zero. Swapped X/Y selectors refuse before Dispatch, and the output keeps its sentinel.
+- Under `raw_and_typed_dword` the caller guarantees the `raw_buffer` conditions for every slot a raw load or byte
+  window can select and the `typed_dword` conditions for every slot a typed load can select. The translator cannot tell
+  which heap index feeds which load, does not limit the number of heap loads and checks none of this; a program whose
+  heap loads use more selectors than were captured is outside what the capture proves, under every contract. A
+  `tbuffer_load_format_*` through a heap descriptor counts as raw. No capture-side producer writes `also` lines yet
+  (the runtime is a later stage); only the fixture's `record` does, with at most one `--also` (a non-numeric selector
+  exits 2 like the other usage errors), and its `replay` takes at most one `also` selection.
+- Multi-channel typed heap loads, typed loads under the raw contract (under `raw_and_typed_dword` they are translated)
+  and scalar loads through the rewritten descriptor
+  stay refused. The startup runtime
   does not pass a contract yet, so none of this reaches a title run (#3023).
 - The captured `select` must be the slot index the dispatch addresses; producing it from a title capture is outside this
   fixture.

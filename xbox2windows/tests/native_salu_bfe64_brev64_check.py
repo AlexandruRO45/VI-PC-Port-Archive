@@ -12,7 +12,7 @@ from native_scalar_lds_check import scalar, sop1
 
 S_BREV_B64 = 0x0C
 S_BFE_U64, S_BFE_I64 = 0x29, 0x2A
-NULL, VCC_LO, EXEC_LO, INLINE_FLOAT_ONE = 125, 106, 126, 242
+NULL, M0, EXEC_LO, INLINE_FLOAT_ONE = 125, 124, 126, 242
 PAIR = (0x89ABCDEF, 0x01234567)
 MASK64 = (1 << 64) - 1
 
@@ -191,14 +191,14 @@ def controls(cli, sdk, work, root):
     init = set_pair((0, 0)) + [sop1(3, 24, ZERO), sop1(3, 25, ZERO), sop1(3, 26, ZERO), sop1(3, 27, ZERO)]
     refusals = [
         (init + [sop1(S_BREV_B64, 23, 22), 0xBF810000], "invalid s_brev_b64 destination"),
-        (init + [sop1(S_BREV_B64, VCC_LO, 22), 0xBF810000], "invalid s_brev_b64 destination"),
+        (init + [sop1(S_BREV_B64, M0, 22), 0xBF810000], "invalid s_brev_b64 destination"),
         (init + [sop1(S_BREV_B64, EXEC_LO, 22), 0xBF810000], "invalid s_brev_b64 destination"),
         (init + [sop1(S_BREV_B64, 24, 23), 0xBF810000], "invalid s_brev_b64 source"),
         (init + [sop1(S_BREV_B64, 24, INLINE_FLOAT_ONE), 0xBF810000], "invalid s_brev_b64 source"),
-        (init + [scalar(S_BFE_U64, VCC_LO, 22, 26), 0xBF810000], "invalid s_bfe_u64 destination"),
+        (init + [scalar(S_BFE_U64, M0, 22, 26), 0xBF810000], "invalid s_bfe_u64 destination"),
         (init + [scalar(S_BFE_U64, 24, 23, 26), 0xBF810000], "invalid s_bfe_u64 source"),
         (init + [scalar(S_BFE_U64, 24, 22, INLINE_FLOAT_ONE), 0xBF810000], "invalid s_bfe_u64 source"),
-        (init + [scalar(S_BFE_I64, 24, EXEC_LO, 26), 0xBF810000], "invalid s_bfe_i64 source"),
+        (init + [scalar(S_BFE_I64, 24, M0, 26), 0xBF810000], "invalid s_bfe_i64 source"),
     ]
     for idx, (words, err) in enumerate(refusals):
         r, bad_cso = _compile_and_dis(cli, sdk, work, root, words, f"bad_{idx}")

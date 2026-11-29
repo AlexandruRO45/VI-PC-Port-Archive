@@ -179,6 +179,16 @@ static void* slot67_pipeline;
 static void* slot67_root;
 static void* slot67_other_root;  // a second root signature object, for the root-change controls
 
+// The stand-in gives a committed resource title memory only through the title's exported __XMemAllocationHooks__
+// (title_resource_memory). This one hands out memory only while committed_title_memory is set, so every other mode
+// keeps committed resources without title memory, as before.
+static bool committed_title_memory;
+static void* __stdcall consumer_xmem_alloc(SIZE_T size, ULONGLONG)
+{
+    return committed_title_memory ? VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) : nullptr;
+}
+extern "C" __declspec(dllexport) void* __XMemAllocationHooks__[2] = {reinterpret_cast<void*>(&consumer_xmem_alloc), nullptr};
+
 // A console resource through device slot 127 (CreateCommittedResource3).
 static void* make_committed(void* device, D3D12_HEAP_TYPE type, const D3D12_RESOURCE_DESC& desc, D3D12_RESOURCE_STATES state)
 {
@@ -403,6 +413,21 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
         std::memset(reinterpret_cast<void*>(cpu + sizeof(descriptors[0])), 0, sizeof(descriptors[1]));
         std::memcpy(reinterpret_cast<void*>(cpu + 32), descriptors[1], sizeof(descriptors[1]));
     }
+    char input_mapping[16]{};
+    const auto mapping_chars = GetEnvironmentVariableA("X2W_TEST_DISPATCH_INPUT_VIEW", input_mapping, sizeof(input_mapping));
+    if (mode == "dispatch-records32" && mapping_chars && mapping_chars < sizeof(input_mapping)) {
+        if (std::strcmp(input_mapping, "cbv") == 0) {
+            const D3D12_CONSTANT_BUFFER_VIEW_DESC view{word(buffers[0]), D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT};
+            invoke(device, 17, word(&view), cpu);
+        } else {
+            const UINT mapping = std::strcmp(input_mapping, "swapped") == 0
+                ? D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(1, 0, 2, 3)
+                : D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            D3D12_SHADER_RESOURCE_VIEW_DESC view{DXGI_FORMAT_R32_UINT, D3D12_SRV_DIMENSION_BUFFER, mapping};
+            view.Buffer.NumElements = fields[0][0] * fields[0][1] / 4;
+            invoke(device, 18, word(placed[0]), word(&view), cpu);
+        }
+    }
     void* other_heap = nullptr;
     if (change_table_heap &&
         (FAILED(static_cast<HRESULT>(invoke(device, 14, word(&heap_desc), word(&__uuidof(ID3D12DescriptorHeap)),
@@ -433,13 +458,18 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
                 DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
             if (!(output = make_committed(device, D3D12_HEAP_TYPE_DEFAULT, desc, D3D12_RESOURCE_STATE_COMMON))) return 71;
         }
-        if (mode == "dispatch-uav-token-copied") {
+        const bool whole_copy = mode == "dispatch-uav-token-copied-whole";
+        if (mode == "dispatch-uav-token-copied" || whole_copy) {
             const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, words * sizeof(UINT), 1, 1, 1,
                 DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
             if (FAILED(static_cast<HRESULT>(invoke(device, 133, between, word(&desc), D3D12_RESOURCE_STATE_COMMON, 0,
                     word(&__uuidof(ID3D12Resource)), word(&output))))) return 71;
+            copied_token_output = output;
+            if (whole_copy) {
+                view.Buffer.FirstElement = 0;
+                view.Buffer.NumElements = words;
+            }
         }
-        if (mode == "dispatch-uav-token-copied") copied_token_output = output;
         // Byte 32 is not a descriptor of the heap on every adapter (WARP): the view is created at byte 64 and its
         // token copied to byte 32, as a title copies descriptors.
         invoke(device, 19, word(output), 0, word(&view), cpu + 64);
@@ -595,6 +625,20 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
             view.Texture3D = {0, 1, clamp};
         }
         invoke(device, 18, word(texture), control == "undescribed" ? 0 : word(&view), cpu + 64);
+    }
+    if (mode == "dispatch-input-committed-token") {
+        // The input is a raw buffer view (device slot 18) of a committed buffer: it has title memory but no placement.
+        const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, words * sizeof(UINT), 1, 1, 1, DXGI_FORMAT_UNKNOWN,
+            {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+        committed_title_memory = true;
+        void* const committed = make_committed(device, D3D12_HEAP_TYPE_DEFAULT, desc, D3D12_RESOURCE_STATE_COMMON);
+        committed_title_memory = false;
+        if (!committed) return 80;
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{DXGI_FORMAT_R32_TYPELESS, D3D12_SRV_DIMENSION_BUFFER,
+            D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+        view.Buffer = {0, words, 0, D3D12_BUFFER_SRV_FLAG_RAW};
+        invoke(device, 18, word(committed), word(&view), cpu);
+        std::memcpy(reinterpret_cast<void*>(cpu + sizeof(descriptors[0])), descriptors[1], sizeof(descriptors[1]));
     }
     if (mode == "dispatch-input-memory-view") {
         // The input is a buffer view (device slot 70) of memory no buffer is placed over, 16 bytes in; its token

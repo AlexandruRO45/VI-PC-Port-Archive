@@ -2053,7 +2053,8 @@ bool fixed_mesh_create_contract(ID3D12Device* guest)
 #include "startup_indirect_mesh_lease.inl"
 }  // namespace
 
-static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer)
+static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer,
+                                     const std::wstring& log_path)
 {
     const bool mrt = GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_MRT", nullptr, 0) != 0;
     const bool waterfall=GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_WATERFALL",nullptr,0)!=0;
@@ -2070,6 +2071,8 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
         if (std::filesystem::create_directory(cache)) break;
     }
     check(SetEnvironmentVariableW(L"X2W_SHADER_CACHE", cache.c_str()) ? S_OK : E_FAIL, "native mesh cache");
+    DeleteFileW(log_path.c_str());
+    check(SetEnvironmentVariableW(L"X2W_TRAP_LOG", log_path.c_str()) ? S_OK : E_FAIL, "native mesh log");
     // 2000 other cache files: the profile lookups below must not open a name the cache does not hold.
     for (UINT64 i = 0; i < 2000; ++i) {
         static const char* const others[]{"req_%016llx.c67", "%016llx.txt", "%016llx.cs.cso", "req_%016llx.ia"};
@@ -2270,6 +2273,20 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
     const auto pso = create();
     fields[15] = 1; // Same stages and root, unreviewed fixed pipeline state.
     const auto mismatched = create();
+    {
+        // native_mesh57.inl: throw std::runtime_error(std::string("profile input bytes differ: ") + name + " content");
+        char expected[128];
+        std::snprintf(expected, sizeof(expected),
+                      "x2w-render native slot57 mesh %016llx refused: profile input bytes differ: normalized descriptor content",
+                      key);
+        std::ifstream log{std::filesystem::path(log_path)};
+        std::string line;
+        while (std::getline(log, line) && line != expected) {}
+        if (!log) {
+            std::fprintf(stderr, "unreviewed fixed mesh state: missing log line '%s'\n", expected);
+            return 1;
+        }
+    }
     // 64 more fixed states without a profile. Only the two profiles above may be opened.
     for (UINT64 extra = 2; extra < 66; ++extra) {
         fields[15] = extra;
@@ -2281,6 +2298,47 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
     std::printf("native fixed mesh profile lookups %ld, opens %ld (2 profiles, 2000 other cache files)\n", lookups, opens);
     if (lookups != 66 || opens != 2)
         return 1;
+    const auto expect_profile_refusal = [&](const char* reason) {
+        char expected[160];
+        std::snprintf(expected, sizeof(expected),
+                      "x2w-render native slot57 mesh %016llx refused: profile input bytes differ: %s",
+                      key, reason);
+        std::ifstream log{std::filesystem::path(log_path)};
+        std::string line;
+        while (std::getline(log, line) && line != expected) {}
+        if (log)
+            return true;
+        std::fprintf(stderr, "malformed fixed mesh profile: missing log line '%s'\n", expected);
+        return false;
+    };
+    // Reuse the indexed profile filename with the original descriptor after checking lookup counts.
+    fields[15] = 0;
+    const auto profile_path = cache / name;
+    auto wrong_length = profile;
+    ++wrong_length.lengths[0];
+    {
+        std::fstream file(profile_path, std::ios::binary | std::ios::in | std::ios::out);
+        file.write(reinterpret_cast<const char*>(&wrong_length), sizeof(wrong_length));
+        file.close();
+        if (!file)
+            return 1;
+    }
+    create();
+    if (!expect_profile_refusal("normalized descriptor length 769 != 768"))
+        return 1;
+    {
+        std::fstream file(profile_path, std::ios::binary | std::ios::in | std::ios::out);
+        file.write(reinterpret_cast<const char*>(&profile), sizeof(profile));
+        file.seekp(0, std::ios::end);
+        file.put('\0');
+        file.close();
+        if (!file)
+            return 1;
+    }
+    create();
+    if (!expect_profile_refusal("trailing bytes after the pixel shader"))
+        return 1;
+    fields[15] = 1;
     state_a.fill(0);
     state_b.fill(0);
     check(SetEnvironmentVariableA("X2W_MESH57_CAPTURE_STATE", "1") ? S_OK : E_FAIL, "enable fixed-state archive");
@@ -2358,6 +2416,7 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
         }
     std::printf("fixed mesh state archives matching creation bytes: accepted=%d refused=%d\n", saw_valid, saw_other);
     if (!saw_valid || !saw_other) return 1;
+    DeleteFileW(log_path.c_str());
     std::filesystem::remove_all(cache);
     return 0;
 }
@@ -2491,7 +2550,7 @@ int main(int argc, char** argv) try
     const D3D12_ROOT_SIGNATURE_DESC graphics_desc{0, nullptr, 0, nullptr, root_flags};
     const auto writer = create_root(device.Get(), writer_desc);
     if (mesh && GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57", nullptr, 0))
-        return native_fixed_mesh_fixture(device.Get(), guest.Get(), writer.Get());
+        return native_fixed_mesh_fixture(device.Get(), guest.Get(), writer.Get(), log_path);
     wchar_t mesh86_dir[MAX_PATH]{};
     if (mesh && GetEnvironmentVariableW(L"X2W_MESH86_FIXTURE_DIR", mesh86_dir, MAX_PATH)) {
         const bool depth_only = GetEnvironmentVariableA("X2W_MESH86_FIXTURE_DEPTH", nullptr, 0) != 0;

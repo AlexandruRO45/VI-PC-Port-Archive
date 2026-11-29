@@ -55,6 +55,14 @@ pub(super) fn overlapping(extents: &BTreeMap<u64, u64>, start: u64, bytes: u64) 
         .collect()
 }
 
+/// The space an update in place takes at `address`. `bytes` is the host's size
+/// for a full build, which only bounds it: the title updates a structure where
+/// it lies, so the result takes what the structure already reserves there. For
+/// a compacted copy that is less, and the title packs the next one after it.
+pub(super) fn updated_extent(extents: &BTreeMap<u64, u64>, address: u64, bytes: u64) -> u64 {
+    extents.get(&address).map_or(bytes, |&reserved| reserved.min(bytes))
+}
+
 impl Buffers {
     /// The structure pool covering `address`, adding one for a committed guest
     /// allocation that no registered resource covers.
@@ -128,6 +136,7 @@ pub(super) fn target(
     address: u64,
     extent: u64,
     capacity: u64,
+    publish: bool,
 ) -> Result<(ID3D12Resource, u64, Vec<Released>)> {
     if pool.native.is_some() || extent == 0 || capacity == 0 {
         return Err(E_INVALIDARG.into());
@@ -162,14 +171,8 @@ pub(super) fn target(
             }
         };
         extents.insert(address, extent);
-        // Publish the storage now rather than at submission. A scene can be
-        // submitted before the list that builds one of its structures, when
-        // that list waits for a title fence; its instances must still reach
-        // this storage, never the guest address.
-        let native = unsafe { resource.GetGPUVirtualAddress() };
-        let mut mappings = lock(&pool.mappings);
-        if mappings.addresses.insert(address, native) != Some(native) {
-            mappings.dirty();
+        if publish {
+            publish_locked(pool, address, unsafe { resource.GetGPUVirtualAddress() });
         }
         resource
     };
@@ -193,6 +196,23 @@ pub(super) fn target(
     Ok((resource, native, released))
 }
 
+/// Take the storage of the structure at `address` in a guest-memory pool, for
+/// a write there that cannot run. As with `target`, the recording list keeps
+/// the storage alive and its submission withdraws the address.
+pub(super) fn withdraw(registry: &Buffers, address: u64) -> Option<Released> {
+    let pool = registry.find(address, Kind::Structure).ok().filter(|pool| pool.native.is_none())?;
+    let storage = {
+        let mut targets = lock(&pool.targets);
+        lock(&pool.extents).remove(&address);
+        targets.remove(&address).flatten()?
+    };
+    let native = unsafe { storage.GetGPUVirtualAddress() };
+    note_range("taken from", address, &storage);
+    lock(&registry.geometry).forget(&pool, native);
+    note_storage(-(unsafe { storage.GetDesc() }.Width as i64));
+    Some(Released { guest: address, native, storage })
+}
+
 /// With TUXBOX_TRACE_RAYTRACING=1, the host range of each structure's storage,
 /// to match against a GPU page fault. Storage taken from a structure stays
 /// alive until the lists that use it complete.
@@ -203,6 +223,50 @@ fn note_range(event: &str, guest: u64, storage: &ID3D12Resource) {
         let start = unsafe { storage.GetGPUVirtualAddress() };
         let end = start + unsafe { storage.GetDesc() }.Width;
         crate::diagnostics::log(&format!("AS storage {start:#x}..{end:#x} {event} {guest:#x}"));
+    }
+}
+
+// Publish storage when a command writing it is recorded rather than when it
+// is submitted. A scene can be submitted before the list that builds one of
+// its structures, when that list waits for a title fence; its instances must
+// still reach this storage, never the guest address.
+fn publish_locked(pool: &Buffer, address: u64, native: u64) {
+    let mut mappings = lock(&pool.mappings);
+    if mappings.addresses.insert(address, native) != Some(native) {
+        mappings.dirty();
+    }
+}
+
+impl Buffers {
+    /// Publish the storage a recorded build chose for `address` in a title's
+    /// own memory. Other pools publish at submission.
+    pub(super) fn publish_built(&self, address: u64) {
+        let Ok(pool) = self.find(address, Kind::Structure) else { return };
+        if pool.native.is_some() {
+            return;
+        }
+        let storage = lock(&pool.targets).get(&address).and_then(Clone::clone);
+        if let Some(storage) = storage {
+            publish_locked(&pool, address, unsafe { storage.GetGPUVirtualAddress() });
+        }
+    }
+
+    /// A build at `address` in a title's own memory was refused. Publish no
+    /// structure there: instances that name it become inactive instead of
+    /// reaching storage nothing was built into, or the guest address.
+    pub(super) fn publish_refused(&self, address: u64, reason: &str) {
+        let Ok(pool) = self.structure_pool(address) else { return };
+        if pool.native.is_some() {
+            return;
+        }
+        publish_locked(&pool, address, 0);
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let count = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+        if count <= 16 || count.is_power_of_two() {
+            crate::diagnostics::log(&format!(
+                "acceleration structure build at {address:#x} refused ({reason}, #{count}); scene instances that use it are inactive"
+            ));
+        }
     }
 }
 

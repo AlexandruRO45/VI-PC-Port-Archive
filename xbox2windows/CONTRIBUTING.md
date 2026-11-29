@@ -100,6 +100,8 @@ R0Y00 owns the repository and currently serves as Maintainer. Route each PR by t
 
 To accept a review invitation, reply on the PR. Reproduce the smallest relevant case, check the origin of new fixtures, and compare behavior before and after the change. Give your verdict and the commit you reviewed. If you request a change, follow up on the author's next revision and say whether it addresses the finding. While an invitation is pending, the Maintainer can review or find another reviewer. Independent PRs continue in parallel.
 
+To check that a PR's tests cover its change, try a mutation: make a one-line edit to the new code that should change a result (invert a comparison, change a constant, drop a branch), rebuild, and run the tests the PR adds, changes or names in its verification. First run the same tests on the PR head without the edit, GPU tests serially: the edit counts as caught only if a test fails that passes in that first run. A build error is not a catch, and an edit that cannot change any result proves nothing. Report an edit that still passes with its exact form (`file:line`, old and new text) and a case that would catch it. Keep the edit local. Authors can list the edits they tried under Verification.
+
 The Maintainer uses the reviewer's verdict once it covers the current head and all review conversations are resolved. Merge through the PR when the required `Build and test on Windows` check passes. If review is complete and the check is still running, enable GitHub auto-merge. Record remaining follow-up work in a linked issue.
 
 The [code of conduct](CODE_OF_CONDUCT.md) applies to issues and reviews. Use the [security reporting instructions](SECURITY.md) for a vulnerability in project code or release tooling.

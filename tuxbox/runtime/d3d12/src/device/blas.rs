@@ -266,6 +266,21 @@ unsafe fn guest(owner: &IUnknown) -> &Device {
     unsafe { &*owner.as_raw().cast::<Device>() }
 }
 
+/// Device-local scratch of `bytes` for a build whose own scratch the host
+/// cannot reach.
+///
+/// # Safety
+/// The owner must identify the controlling guest device.
+pub(crate) unsafe fn private_scratch(owner: &IUnknown, bytes: u64) -> Result<ID3D12Resource> {
+    rebuild::buffer(
+        &unsafe { guest(owner) }.native,
+        bytes,
+        D3D12_HEAP_TYPE_DEFAULT,
+        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    )
+}
+
 /// # Safety
 /// The owner must identify the controlling guest device.
 pub(crate) unsafe fn instance_buffer(owner: &IUnknown, bytes: u64) -> Result<ID3D12Resource> {
@@ -522,7 +537,8 @@ pub(crate) unsafe fn resolve(owner: &IUnknown, address: u64) -> Result<Option<ID
 
 /// The storage a build at `address` with `bytes` of result space writes to,
 /// or None when the address is native. A title's own memory, which no
-/// resource names, gets private storage.
+/// resource names, gets private storage. `in_place` says that the build is an
+/// update of the structure already there.
 ///
 /// # Safety
 /// The owner must identify the list's controlling TuxBox device.
@@ -530,6 +546,7 @@ pub(crate) unsafe fn build_destination(
     owner: &IUnknown,
     address: u64,
     bytes: u64,
+    in_place: bool,
 ) -> Result<Option<(ID3D12Resource, Vec<Released>)>> {
     let device = unsafe { guest(owner) };
     let registry = &device.state.blas;
@@ -542,8 +559,32 @@ pub(crate) unsafe fn build_destination(
         let storage = lock(&pool.targets).get(&address).and_then(Clone::clone);
         return Ok(storage.map(|storage| (storage, Vec::new())));
     }
-    guest_memory::target(&device.native, registry, &pool, address, bytes, bytes)
+    let extent = if in_place {
+        guest_memory::updated_extent(&lock(&pool.extents), address, bytes)
+    } else {
+        bytes
+    };
+    // Published once the build is recorded, so a refused build leaves none.
+    guest_memory::target(&device.native, registry, &pool, address, extent, bytes, false)
         .map(|(storage, _, released)| Some((storage, released)))
+}
+
+/// Publish the storage of a build recorded at `address`, if a title's own
+/// memory holds it.
+///
+/// # Safety
+/// The owner must identify the list's controlling TuxBox device.
+pub(crate) unsafe fn publish_built(owner: &IUnknown, address: u64) {
+    unsafe { guest(owner) }.state.blas.publish_built(address);
+}
+
+/// Make scene instances that name `address` inactive after the build there
+/// was refused, if a title's own memory holds it.
+///
+/// # Safety
+/// The owner must identify the list's controlling TuxBox device.
+pub(crate) unsafe fn publish_refused(owner: &IUnknown, address: u64, reason: &str) {
+    unsafe { guest(owner) }.state.blas.publish_refused(address, reason);
 }
 
 /// Storage for a structure the host builds in place of one the title holds
@@ -569,7 +610,7 @@ pub(crate) unsafe fn replacement_destination(
     if pool.native.is_some() {
         target(&device.native, registry, &pool, address, extent, capacity)
     } else {
-        guest_memory::target(&device.native, registry, &pool, address, extent, capacity)
+        guest_memory::target(&device.native, registry, &pool, address, extent, capacity, true)
     }
 }
 
@@ -836,7 +877,7 @@ fn target(
         // A copy's result size is unknown while recording; reserve only the
         // structure alignment so no live neighbour is released.
         let extent = guest_bytes.max(u64::from(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT));
-        return guest_memory::target(device, registry, buffer, address, extent, bytes.max(guest_bytes));
+        return guest_memory::target(device, registry, buffer, address, extent, bytes.max(guest_bytes), true);
     };
     let mut targets = lock(&buffer.targets);
     if let Some(Some(existing)) = targets.get(&address) {
@@ -892,6 +933,16 @@ pub(crate) unsafe fn copy_dest(
         0,
         unsafe { source.GetDesc() }.Width,
     )
+}
+
+/// Take the storage of the structure at `address` in a title's own memory, as
+/// a write over it that the host cannot run would. None when it has none, or a
+/// resource holds the address.
+///
+/// # Safety
+/// The owner must identify the list's controlling TuxBox device.
+pub(crate) unsafe fn withdraw(owner: &IUnknown, address: u64) -> Option<Released> {
+    guest_memory::withdraw(&unsafe { guest(owner) }.state.blas, address)
 }
 
 /// Retain a direct source while a recorded copy references it. Unregistered

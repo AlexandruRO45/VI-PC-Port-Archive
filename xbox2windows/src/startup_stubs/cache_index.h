@@ -9,10 +9,12 @@
 //
 // CacheDirectoryIndex lists one directory once, at its first lookup (std::call_once; FindFirstFileExW on
 // "<directory>\*", files only, so names in subdirectories are not indexed). A lookup answers present, absent or
-// unknown. unknown means "look on disk": the listing failed (any error but ERROR_FILE_NOT_FOUND, including a
-// missing directory), or the lookup names a directory other than the listed one. A file that another process
-// creates after the listing reads absent until the next process starts. add() records the caller's own writes, and
-// count_contradiction() counts a write that found a file the index had reported absent.
+// unknown. unknown means "look on disk": the listing failed (any error, including a missing directory), or the
+// lookup names a directory other than the listed one. An empty directory lists empty, through its "." and ".."
+// entries; a directory with no entry at all, such as an empty volume root, fails with ERROR_FILE_NOT_FOUND and so
+// uses the disk, as the stand-in did before the index. A file that another process creates after the listing reads
+// absent until the next process starts. add() records the caller's own writes, and count_contradiction() counts a
+// write that found a file the index had reported absent.
 #pragma once
 
 #include <algorithm>
@@ -159,8 +161,9 @@ private:
             const HANDLE find = FindFirstFileExW(mask.c_str(), FindExInfoBasic, &found, FindExSearchNameMatch, nullptr,
                                                  FIND_FIRST_EX_LARGE_FETCH);
             if (find == INVALID_HANDLE_VALUE) {
+                // Every failure leaves the index unusable, ERROR_FILE_NOT_FOUND (no entry at all, not even "." or
+                // "..", as in an empty volume root) included: its lookups use the disk.
                 error = GetLastError();
-                if (error == ERROR_FILE_NOT_FOUND) error = ERROR_SUCCESS;  // no entry at all: an empty listing
             } else {
                 try {
                     do {

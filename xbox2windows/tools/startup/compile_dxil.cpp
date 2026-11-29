@@ -74,14 +74,17 @@ static CapturedViews read_captured_views(const fs::path& request_path) {
     if (!x2w_startup::decode_global_srv_request(text, views.request, error)) throw std::runtime_error(error);
     views.present = true;
     const auto& request = views.request;
-    auto refusal = x2w_startup::refuse_global_srv_selection(request.views, request.selected, request.needed);
+    auto refusal = x2w_startup::refuse_global_srv_selections(request);
     if (!refusal.empty()) throw std::runtime_error(refusal);
-    if (request.needed != x2w_startup::GlobalSrvType::raw_buffer)
-        throw std::runtime_error(std::string("GPU-selected heap slot view type ") +
-                                 x2w_startup::global_srv_type_name(request.needed) +
-                                 " is not raw_buffer; only raw buffer heap reads are translated");
-    views.contract = x2w::HeapViewContract::raw_buffer;
-    return views;
+    switch (x2w_startup::global_srv_contract(request, error)) {
+    case x2w_startup::GlobalSrvContract::none: throw std::runtime_error(error);
+    case x2w_startup::GlobalSrvContract::raw_buffer: views.contract = x2w::HeapViewContract::raw_buffer; return views;
+    case x2w_startup::GlobalSrvContract::typed_dword: views.contract = x2w::HeapViewContract::typed_dword; return views;
+    case x2w_startup::GlobalSrvContract::raw_and_typed_dword:
+        views.contract = x2w::HeapViewContract::raw_and_typed_dword;
+        return views;
+    }
+    throw std::logic_error("unknown global SRV contract");
 }
 
 static std::vector<unsigned char> compile_to_dxil(x2w::ShaderDxilCompiler& compiler, const std::string& source,
@@ -98,6 +101,52 @@ static void compile_source(x2w::ShaderDxilCompiler& compiler,const std::string& 
                            const fs::path& destination,const fs::path& cache,bool direct,std::ostream& report) {
     auto dxil = compile_to_dxil(compiler, source, profile, cache, direct, report);
     publish_atomic(destination, dxil.data(), dxil.size());
+}
+
+static x2w::MeshStageLayout read_mesh_layout(const fs::path& path) {
+    std::ifstream meta(path);
+    x2w::MeshStageLayout layout{};
+    std::string version, extra;
+    unsigned wave=0;
+    if (!(meta>>version>>layout.threads>>layout.max_vertices>>layout.max_primitives>>layout.topology>>
+          layout.group_stride>>wave) || version!="mesh1" || (wave!=32 && wave!=64))
+        throw std::runtime_error("raw mesh requires explicit mesh1 threads vertices primitives topology group_stride wave");
+    layout.wave32=wave==32;
+    while (meta>>extra) {
+        if (extra=="packed_parameters") {
+            layout.packed_parameters=true;
+            continue;
+        }
+        if (extra=="validate_uint_heap_reads") {
+            layout.validate_uint_heap_reads=true;
+            continue;
+        }
+        if (extra=="resource_heap") {
+            unsigned sgpr;
+            if (layout.resource_heap_sgpr || !(meta>>sgpr)) throw std::runtime_error("invalid mesh resource heap");
+            layout.resource_heap_sgpr=sgpr;
+            continue;
+        }
+        x2w::MeshRootInput input{};
+        input.root_address=extra=="root_address";
+        if ((extra!="table" && extra!="constants" && !input.root_address) || !(meta>>input.sgpr>>input.root_parameter) ||
+            (extra=="constants" && (!(meta>>input.constant_count) || !input.constant_count)))
+            throw std::runtime_error("invalid mesh entry root mapping");
+        layout.root_inputs.push_back(input);
+    }
+    return layout;
+}
+
+static x2w::NativeComputeShader translate_raw_mesh(const std::string& source,
+                                                  const x2w::MeshStageLayout& layout, std::string_view root) {
+    if (layout.root_inputs.empty())
+        return x2w::translate_mesh_program(source, layout);
+    Microsoft::WRL::ComPtr<ID3D12VersionedRootSignatureDeserializer> signature;
+    const D3D12_VERSIONED_ROOT_SIGNATURE_DESC *desc=nullptr;
+    if (FAILED(D3D12CreateVersionedRootSignatureDeserializer(root.data(),root.size(),IID_PPV_ARGS(&signature))) ||
+        FAILED(signature->GetRootSignatureDescAtVersion(D3D_ROOT_SIGNATURE_VERSION_1_1,&desc)))
+        throw std::runtime_error("invalid raw mesh root signature");
+    return x2w::translate_mesh_program(source,layout,desc->Desc_1_1);
 }
 
 static std::optional<std::string> compile_one(x2w::ShaderDxilCompiler& compiler, std::wstring profile,
@@ -143,12 +192,15 @@ static std::optional<std::string> compile_one(x2w::ShaderDxilCompiler& compiler,
         }
         if(views.present){
             const bool heap_read=std::any_of(program.bindings.begin(),program.bindings.end(),[](const auto& b){
-                return b.kind==x2w::ComputeViewKind::heap_buffer_srv || b.kind==x2w::ComputeViewKind::heap_stride_srv;});
+                return x2w::compute_heap_binding(b.kind) || b.kind==x2w::ComputeViewKind::heap_stride_srv;});
             if(heap_read){
-                auto refusal=x2w_startup::refuse_global_srv_selection(views.request.views,views.request.selected,views.request.needed);
+                auto refusal=x2w_startup::refuse_global_srv_selections(views.request);
                 if(!refusal.empty())throw std::runtime_error(refusal);
             }
-            report<<"global_srv select="<<views.request.selected<<" need="<<x2w_startup::global_srv_type_name(views.request.needed)<<'\n';
+            report<<"global_srv select="<<views.request.selected<<" need="<<x2w_startup::global_srv_type_name(views.request.needed);
+            for(const auto& selection:views.request.also)
+                report<<" also="<<selection.slot<<':'<<x2w_startup::global_srv_type_name(selection.needed);
+            report<<'\n';
         }
         if (emit_manifest && !container) manifest = x2w::format_compute_runtime_manifest(program, manifest_reason);
         source=direct?std::move(program.dxil_ir):std::move(program.hlsl);profile=L"cs_6_6";
@@ -180,46 +232,10 @@ static std::optional<std::string> compile_one(x2w::ShaderDxilCompiler& compiler,
         };
         if(profile!=L"gfx1013-raw-ms") source=mesh_ir(x2w::translate_mesh_container(source,profile==L"gfx1013-container-ms-uint-heap"));
         else {
-            std::ifstream meta(fs::path(input_path).replace_extension(L".mslayout"));
-            x2w::MeshStageLayout layout{};
-            std::string version, extra;
-            unsigned wave=0;
-            if (!(meta>>version>>layout.threads>>layout.max_vertices>>layout.max_primitives>>layout.topology>>
-                  layout.group_stride>>wave) || version!="mesh1" || (wave!=32 && wave!=64))
-                throw std::runtime_error("raw mesh requires explicit mesh1 threads vertices primitives topology group_stride wave");
-            layout.wave32=wave==32;
-            while (meta>>extra) {
-                if (extra=="packed_parameters") {
-                    layout.packed_parameters=true;
-                    continue;
-                }
-                if (extra=="validate_uint_heap_reads") {
-                    layout.validate_uint_heap_reads=true;
-                    continue;
-                }
-                if (extra=="resource_heap") {
-                    unsigned sgpr;
-                    if (layout.resource_heap_sgpr || !(meta>>sgpr)) throw std::runtime_error("invalid mesh resource heap");
-                    layout.resource_heap_sgpr=sgpr;
-                    continue;
-                }
-                x2w::MeshRootInput input{};
-                input.root_address=extra=="root_address";
-                if ((extra!="table" && extra!="constants" && !input.root_address) || !(meta>>input.sgpr>>input.root_parameter) ||
-                    (extra=="constants" && (!(meta>>input.constant_count) || !input.constant_count)))
-                    throw std::runtime_error("invalid mesh entry root mapping");
-                layout.root_inputs.push_back(input);
-            }
-            if (layout.root_inputs.empty()) source=mesh_ir(x2w::translate_mesh_program(source,layout));
-            else {
-                auto bytes=x2w::read_shader_container_bytes(fs::path(input_path).replace_extension(L".root"));
-                Microsoft::WRL::ComPtr<ID3D12VersionedRootSignatureDeserializer> signature;
-                const D3D12_VERSIONED_ROOT_SIGNATURE_DESC *desc=nullptr;
-                if (FAILED(D3D12CreateVersionedRootSignatureDeserializer(bytes.data(),bytes.size(),IID_PPV_ARGS(&signature))) ||
-                    FAILED(signature->GetRootSignatureDescAtVersion(D3D_ROOT_SIGNATURE_VERSION_1_1,&desc)))
-                    throw std::runtime_error("invalid raw mesh root signature");
-                source=mesh_ir(x2w::translate_mesh_program(source,layout,desc->Desc_1_1));
-            }
+            const auto layout=read_mesh_layout(fs::path(input_path).replace_extension(L".mslayout"));
+            const auto root=layout.root_inputs.empty() ? std::string{} :
+                x2w::read_shader_container_bytes(fs::path(input_path).replace_extension(L".root"));
+            source=mesh_ir(translate_raw_mesh(source,layout,root));
         }
         profile=L"ms_6_6";
     } else if (mesh_pixel) {
@@ -502,8 +518,40 @@ static std::optional<fs::path> graphics_psin_path(const fs::path& marker) {
     return marker.parent_path() / name;
 }
 
+static bool is_lower_hex16(std::wstring_view text);
+static bool read_rekey_bytes(const fs::path& path, size_t max_bytes, std::string& out, std::string& error);
+
+static void examine_mesh_request(const fs::path& marker, const std::optional<fs::path>& caller_layout) {
+    std::string source, pixel, root, error;
+    constexpr size_t limit = 64ull << 20;
+    if (!read_rekey_bytes(marker, limit, source, error) ||
+        !read_rekey_bytes(fs::path(marker).replace_extension(L".ps57"), limit, pixel, error) ||
+        !read_rekey_bytes(fs::path(marker).replace_extension(L".root"), limit, root, error))
+        throw std::runtime_error("unreadable mesh request files");
+
+    const auto key = marker.stem().wstring().substr(4);
+    wchar_t expected[17]{};
+    std::swprintf(expected, std::size(expected), L"%016llx",
+                  static_cast<unsigned long long>(x2w::mesh57_request_key(source, pixel, root)));
+    if (key != expected)
+        throw std::runtime_error("mesh request key does not match its files");
+
+    auto layout_path = marker.parent_path() / (key + L".mslayout");
+    if (!fs::exists(layout_path)) {
+        layout_path = fs::path(marker).replace_extension(L".mslayout");
+        if (!fs::exists(layout_path)) {
+            if (!caller_layout)
+                throw std::runtime_error("mesh request has no entry layout");
+            layout_path = *caller_layout;
+        }
+    }
+    translate_raw_mesh(source, read_mesh_layout(layout_path), root);
+}
+
 static int run_refusals(int argc, wchar_t** argv) {
+    constexpr auto usage = "usage: compile_dxil --refusals REQUEST_DIRECTORY [--jobs N] [--json] [--mesh-layout FILE]\n";
     fs::path request_dir;
+    std::optional<fs::path> mesh_layout;
     bool has_dir = false;
     bool json = false;
     int jobs = 1;
@@ -516,11 +564,17 @@ static int run_refusals(int argc, wchar_t** argv) {
                 if (i + 1 >= argc)
                     throw std::runtime_error("missing value for --jobs");
                 jobs = parse_jobs_count(argv[++i]);
+            } else if (arg == L"--mesh-layout") {
+                if (i + 1 >= argc || std::wstring_view(argv[i + 1]).rfind(L"--", 0) == 0)
+                    throw std::runtime_error("missing value for --mesh-layout");
+                if (mesh_layout)
+                    throw std::runtime_error("duplicate --mesh-layout");
+                mesh_layout = fs::path(argv[++i]);
             } else if (!arg.empty() && arg.front() == L'-') {
-                std::cerr << "usage: compile_dxil --refusals REQUEST_DIRECTORY [--jobs N] [--json]\n";
+                std::cerr << usage;
                 return 2;
             } else if (has_dir) {
-                std::cerr << "usage: compile_dxil --refusals REQUEST_DIRECTORY [--jobs N] [--json]\n";
+                std::cerr << usage;
                 return 2;
             } else {
                 request_dir = fs::path(arg);
@@ -528,39 +582,46 @@ static int run_refusals(int argc, wchar_t** argv) {
             }
         }
         if (!has_dir) {
-            std::cerr << "usage: compile_dxil --refusals REQUEST_DIRECTORY [--jobs N] [--json]\n";
+            std::cerr << usage;
             return 2;
         }
         if (!fs::exists(request_dir) || !fs::is_directory(request_dir)) {
             std::cerr << "request path must be an existing directory\n";
             return 1;
         }
-        std::vector<fs::path> graphics_inputs, compute_inputs;
+        std::vector<fs::path> graphics_inputs, compute_inputs, mesh_inputs;
         for (const auto& file : fs::directory_iterator(request_dir)) {
             if (!file.is_regular_file())
                 continue;
             const auto path = file.path();
-            if (path.stem().wstring().rfind(L"req_", 0) != 0)
+            const auto stem = path.stem().wstring();
+            if (stem.rfind(L"req_", 0) != 0)
                 continue;
             if (path.extension() == L".a" || path.extension() == L".rtv")
                 graphics_inputs.push_back(fs::weakly_canonical(path));
             else if (path.extension() == L".c67")
                 compute_inputs.push_back(fs::weakly_canonical(path));
+            else if (path.extension() == L".m57" && is_lower_hex16(std::wstring_view(stem).substr(4)))
+                mesh_inputs.push_back(path);
         }
         std::sort(graphics_inputs.begin(), graphics_inputs.end(), PathLess{});
         dedupe_graphics_markers(graphics_inputs);
         std::sort(compute_inputs.begin(), compute_inputs.end(), PathLess{});
+        std::sort(mesh_inputs.begin(), mesh_inputs.end(), PathLess{});
 
+        enum class Kind { graphics, compute, mesh57 };
         struct Task {
-            bool compute;
+            Kind kind;
             size_t index;
         };
         std::vector<Task> tasks;
-        tasks.reserve(graphics_inputs.size() + compute_inputs.size());
+        tasks.reserve(graphics_inputs.size() + compute_inputs.size() + mesh_inputs.size());
         for (size_t i = 0; i < graphics_inputs.size(); ++i)
-            tasks.push_back({false, i});
+            tasks.push_back({Kind::graphics, i});
         for (size_t i = 0; i < compute_inputs.size(); ++i)
-            tasks.push_back({true, i});
+            tasks.push_back({Kind::compute, i});
+        for (size_t i = 0; i < mesh_inputs.size(); ++i)
+            tasks.push_back({Kind::mesh57, i});
 
         std::vector<std::string> results(tasks.size());
         if (!tasks.empty()) {
@@ -570,7 +631,9 @@ static int run_refusals(int argc, wchar_t** argv) {
                 for (size_t t = next++; t < tasks.size(); t = next++) {
                     const auto& task = tasks[t];
                     try {
-                        if (task.compute) {
+                        if (task.kind == Kind::mesh57) {
+                            examine_mesh_request(mesh_inputs[task.index], mesh_layout);
+                        } else if (task.kind == Kind::compute) {
                             auto req = x2w::read_compute_request(compute_inputs[task.index]);
                             std::string reason;
                             if (!x2w::format_compute_runtime_manifest(x2w::translate_compute(req, 0, true), &reason))
@@ -617,10 +680,11 @@ static int run_refusals(int argc, wchar_t** argv) {
                 });
                 return rows;
             }
-        } graphics_sec, compute_sec;
+        } graphics_sec, compute_sec, mesh_sec;
 
         for (size_t t = 0; t < tasks.size(); ++t) {
-            Section& sec = tasks[t].compute ? compute_sec : graphics_sec;
+            const auto kind = tasks[t].kind;
+            Section& sec = kind == Kind::mesh57 ? mesh_sec : kind == Kind::compute ? compute_sec : graphics_sec;
             ++sec.examined;
             if (results[t].empty()) {
                 ++sec.no_refusal;
@@ -630,6 +694,11 @@ static int run_refusals(int argc, wchar_t** argv) {
             }
         }
 
+        std::string mesh_layout_display;
+        if (mesh_layout) {
+            const auto utf8 = mesh_layout->u8string();
+            mesh_layout_display.assign(utf8.begin(), utf8.end());
+        }
         if (json) {
             auto write_json_sec = [](std::ostream& os, const Section& sec) {
                 os << "{\"examined\":" << sec.examined
@@ -643,10 +712,15 @@ static int run_refusals(int argc, wchar_t** argv) {
                 }
                 os << "]}";
             };
-            std::cout << "{\"graphics\":";
+            std::cout << '{';
+            if (mesh_layout)
+                std::cout << "\"mesh_layout\":" << json_escape(mesh_layout_display) << ',';
+            std::cout << "\"graphics\":";
             write_json_sec(std::cout, graphics_sec);
             std::cout << ",\"compute\":";
             write_json_sec(std::cout, compute_sec);
+            std::cout << ",\"mesh57\":";
+            write_json_sec(std::cout, mesh_sec);
             std::cout << "}\n";
         } else {
             auto write_text_sec = [](std::ostream& os, const char* title, const char* count_label, const Section& sec) {
@@ -658,8 +732,11 @@ static int run_refusals(int argc, wchar_t** argv) {
                 for (const auto& [reason, count] : sec.sorted_reasons())
                     os << count << '\t' << reason << '\n';
             };
+            if (mesh_layout)
+                std::cout << "caller-supplied mesh layout: " << mesh_layout_display << '\n';
             write_text_sec(std::cout, "Graphics requests", "Requests examined", graphics_sec);
             write_text_sec(std::cout, "Compute requests (device slot 67)", "Compute requests examined", compute_sec);
+            write_text_sec(std::cout, "Mesh requests (device slot 57)", "Mesh requests examined", mesh_sec);
         }
         return 0;
     } catch (const fs::filesystem_error&) {
@@ -712,6 +789,7 @@ struct WatchRequest {
     std::wstring key;
     fs::path marker;
     bool compute = false;
+    fs::file_time_type marker_mtime{};
 };
 
 static bool read_small_file(const fs::path& path, size_t max_bytes, std::string& out) {
@@ -726,11 +804,12 @@ static bool read_small_file(const fs::path& path, size_t max_bytes, std::string&
     return !size || static_cast<bool>(file.read(out.data(), size));
 }
 
-static bool is_watch_request_pending(const fs::path& request_dir, const WatchRequest& req, bool skip_failed) {
+static bool is_watch_request_pending(const fs::path& request_dir, WatchRequest& req, bool skip_failed) {
     std::error_code ec;
     const auto marker_mtime = fs::last_write_time(req.marker, ec);
     if (ec)
         return false;
+    req.marker_mtime = marker_mtime;
     const fs::path stem = request_dir / req.key;
     const fs::path manifest_path = fs::path(stem) += L".txt";
     const fs::path fail_path = fs::path(stem) += L".fail";
@@ -806,7 +885,9 @@ static bool is_watch_request_pending(const fs::path& request_dir, const WatchReq
     return true;
 }
 
-static std::vector<WatchRequest> collect_watch_requests(const fs::path& request_dir, bool skip_failed) {
+static std::vector<WatchRequest> collect_watch_requests(const fs::path& request_dir, bool skip_failed,
+                                                        fs::file_time_type watch_start,
+                                                        const std::set<std::wstring>& attempted) {
     std::vector<WatchRequest> found;
     for (const auto& file : fs::directory_iterator(request_dir)) {
         std::error_code ec;
@@ -821,7 +902,7 @@ static std::vector<WatchRequest> collect_watch_requests(const fs::path& request_
         if (stem.size() != 20 || stem.rfind(L"req_", 0) != 0)
             continue;
         const auto key = stem.substr(4);
-        if (!is_lower_hex16(key))
+        if (!is_lower_hex16(key) || attempted.count(key))
             continue;
         found.push_back({key, fs::weakly_canonical(path), is_compute});
     }
@@ -840,6 +921,12 @@ static std::vector<WatchRequest> collect_watch_requests(const fs::path& request_
         if (is_watch_request_pending(request_dir, req, skip_failed))
             pending.push_back(std::move(req));
     }
+    const auto recent_end = std::stable_partition(pending.begin(), pending.end(), [watch_start](const WatchRequest& req) {
+        return req.marker_mtime > watch_start;
+    });
+    std::stable_sort(pending.begin(), recent_end, [](const WatchRequest& a, const WatchRequest& b) {
+        return a.marker_mtime > b.marker_mtime;
+    });
     return pending;
 }
 
@@ -892,6 +979,7 @@ static const char* compile_watch_item(x2w::ShaderDxilCompiler& compiler, const f
 }
 
 static int run_watch(int argc, wchar_t** argv) {
+    const auto watch_start = fs::file_time_type::clock::now();
     fs::path sdk_dir, cache_dir, request_dir;
     int positional = 0;
     int jobs = 1;
@@ -941,21 +1029,40 @@ static int run_watch(int argc, wchar_t** argv) {
 
         x2w::ShaderDxilCompiler coordinator(sdk_dir);
         bool skip_failed = false;
+        const auto batch_size = static_cast<size_t>(jobs) * 4;
         while (true) {
+            std::set<std::wstring> attempted;
             std::vector<WatchRequest> pending;
-            try {
-                pending = collect_watch_requests(request_dir, skip_failed);
-            } catch (const fs::filesystem_error& error) {
-                if (once)
-                    throw;
-                std::cerr << "watch scan error, retrying: " << error.what() << '\n';
-                std::this_thread::sleep_for(std::chrono::milliseconds(interval_ms));
-                continue;
-            }
-            if (!pending.empty()) {
-                std::vector<std::string> outcomes(pending.size());
+            size_t offset = 0;
+            bool scan_failed = false;
+            std::optional<Clock::time_point> last_scan;
+            while (true) {
+                const auto now = Clock::now();
+                if (!last_scan || now - *last_scan >= std::chrono::seconds(1)) {
+                    last_scan = now;
+                    try {
+                        pending = collect_watch_requests(request_dir, skip_failed, watch_start, attempted);
+                    } catch (const fs::filesystem_error& error) {
+                        if (once)
+                            throw;
+                        std::cerr << "watch scan error, retrying: " << error.what() << '\n';
+                        scan_failed = true;
+                        break;
+                    }
+                    offset = 0;
+                }
+                std::vector<const WatchRequest*> batch;
+                // The first pass can retry existing failures, including after a rescan.
+                while (offset < pending.size() && batch.size() < batch_size) {
+                    const auto& req = pending[offset++];
+                    attempted.insert(req.key);
+                    batch.push_back(&req);
+                }
+                if (batch.empty())
+                    break;
+                std::vector<std::string> outcomes(batch.size());
                 auto process_item = [&](x2w::ShaderDxilCompiler& compiler, size_t idx) {
-                    const auto& req = pending[idx];
+                    const auto& req = *batch[idx];
                     try {
                         outcomes[idx] = compile_watch_item(compiler, cache_dir, request_dir, req);
                     } catch (const std::exception& error) {
@@ -970,9 +1077,9 @@ static int run_watch(int argc, wchar_t** argv) {
                         outcomes[idx] = "refused: " + summary;
                     }
                 };
-                const int worker_count = (std::min)(jobs, static_cast<int>(pending.size()));
+                const int worker_count = (std::min)(jobs, static_cast<int>(batch.size()));
                 if (worker_count <= 1) {
-                    for (size_t idx = 0; idx < pending.size(); ++idx)
+                    for (size_t idx = 0; idx < batch.size(); ++idx)
                         process_item(coordinator, idx);
                 } else {
                     std::atomic<size_t> next{};
@@ -981,17 +1088,17 @@ static int run_watch(int argc, wchar_t** argv) {
                     for (int w = 0; w < worker_count; ++w) {
                         workers.emplace_back(std::async(std::launch::async, [&]() {
                             auto compiler = coordinator.new_worker();
-                            for (size_t idx = next++; idx < pending.size(); idx = next++)
+                            for (size_t idx = next++; idx < batch.size(); idx = next++)
                                 process_item(compiler, idx);
                         }));
                     }
                     for (auto& w : workers)
                         w.get();
                 }
-                for (size_t idx = 0; idx < pending.size(); ++idx) {
+                for (size_t idx = 0; idx < batch.size(); ++idx) {
                     std::string key_ascii;
-                    key_ascii.reserve(pending[idx].key.size());
-                    for (wchar_t ch : pending[idx].key)
+                    key_ascii.reserve(batch[idx]->key.size());
+                    for (wchar_t ch : batch[idx]->key)
                         key_ascii.push_back(static_cast<char>(ch));
                     std::cout << key_ascii << ": " << outcomes[idx] << '\n';
                 }
@@ -999,7 +1106,8 @@ static int run_watch(int argc, wchar_t** argv) {
             }
             if (once)
                 return 0;
-            skip_failed = true;
+            if (!scan_failed)
+                skip_failed = true;
             std::this_thread::sleep_for(std::chrono::milliseconds(interval_ms));
         }
     } catch (const std::exception& error) {
@@ -1440,7 +1548,7 @@ int wmain(int argc, wchar_t** argv) {
                      "For capture directories use PROFILE --requests DIRECTORY OUTPUT_DIRECTORY. "
                      "gfx1013-container-pair also takes each req_<key>.rtv (rtv1 BASE_KEY FORMAT ...) and publishes it under its key.\n"
                      "gfx1013-container-rect also emits the rectangle geometry stage.\n"
-                     "Use --refusals REQUEST_DIRECTORY [--jobs N] [--json] for a read-only refusal summary.\n"
+                     "Use --refusals REQUEST_DIRECTORY [--jobs N] [--json] [--mesh-layout FILE] for a read-only refusal summary.\n"
                      "Use --watch SDK_DIRECTORY CACHE_DIRECTORY REQUEST_DIRECTORY [--jobs N] [--interval MS] [--once] to translate pending requests.\n"
                      "Use --rekey OLD_CACHE_DIR NEW_REQUEST_DIR [--jobs N] to copy requests under the current cache revision keys.\n"
                      "Use --index-graphics-interfaces REVIEWED_DIRECTORY CACHE_DIRECTORY to index native graphics interfaces.\n"

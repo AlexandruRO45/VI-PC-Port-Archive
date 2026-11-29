@@ -35,6 +35,7 @@ struct ComputeTranslation {
         std::uint32_t at = 0, times = 0;
         Source source = root_constant;
         D3D12_UAV_DIMENSION uav_dimension = D3D12_UAV_DIMENSION_UNKNOWN;
+        bool requires_identity_dst_sel = false;
         bool root = false;
         bool array = false;
         unsigned half_typed_bytes = 0;
@@ -202,6 +203,11 @@ const char* load_compute_translation(ComputeTranslation& tr)
             tr.uds.push_back({a, 0, false, false, -1, 0, 0, 0, source()});
         else if (std::sscanf(line.c_str(), "srv %u buf table %d %d%n", &i, &a, &b, &used) == 3 && whole() && i == tr.srvs.size())
             tr.srvs.push_back({a, b});
+        else if (std::sscanf(line.c_str(), "srv %u buf table %d %d identity_dst_sel%n", &i, &a, &b, &used) == 3 && whole() &&
+                 i == tr.srvs.size()) {
+            tr.srvs.push_back({a, b});
+            tr.srvs.back().requires_identity_dst_sel = true;
+        }
         else if (std::sscanf(line.c_str(), "srv %u buf root %d%n", &i, &a, &used) == 2 && whole() && a >= 0 &&
                  i == tr.srvs.size()) {
             tr.srvs.push_back({a, 0});
@@ -223,10 +229,11 @@ const char* load_compute_translation(ComputeTranslation& tr)
             tr.uavs.push_back({a, b});
             tr.uavs.back().half_buffer_bytes = x;
         }
-        else if (std::sscanf(line.c_str(), "uav %u tex2d uint table %d %d channels 1%n", &i, &a, &b, &used) == 3 &&
-                 whole() && i == tr.uavs.size()) {
+        else if (std::sscanf(line.c_str(), "uav %u %15s uint table %d %d channels 1%n", &i, name, &a, &b, &used) == 4 &&
+                 whole() && i == tr.uavs.size() && (uav_dimension() == D3D12_UAV_DIMENSION_TEXTURE2D ||
+                                                   uav_dimension() == D3D12_UAV_DIMENSION_TEXTURE3D)) {
             tr.uavs.push_back({a, b, true});
-            tr.uavs.back().uav_dimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+            tr.uavs.back().uav_dimension = uav_dimension();
             tr.uavs.back().atomic_uint_texture = true;
         }
         else if (std::sscanf(line.c_str(), "uav %u %15s float table %d %d channels %u%n", &i, name, &a, &b, &x, &used) == 5 &&
@@ -355,6 +362,8 @@ bool translate_compute_natively(ComputeTranslation& tr)
             if (texture_input) slots.back().srv_dimension = D3D12_SRV_DIMENSION_TEXTURE2D;
             slots.back().half_typed_bytes = half_typed ? view.required_bytes : 0;
             slots.back().packed_d16_x = packed_x;
+            // An MTBUF byte window needs identity channel order, as on the published route (identity_dst_sel).
+            slots.back().requires_identity_dst_sel = view.requires_identity_dst_sel;
             if (x2w::accepts_cbv_window(view.kind))
                 slots.back().scalar_window = view.required_bytes;
             if (channels) {
@@ -545,10 +554,14 @@ const char* compute_token_output(Wrapper* list, const std::uint32_t* words, Comp
         // backing is the host buffer used by subsequent object-based GPU commands.
         // This mode does not imply CPU aliasing or make a partial view authoritative.
         static const bool copied_views = x2w_local::env_on("X2W_COPIED_OBJECT_UAV");
-        const bool whole_copy = copied_views && info->placement == Placement::copied_buffer &&
-            output.offset == 0 && output.bytes == info->bytes && output.bytes == output.backing.Width;
-        if (placed.alias != resource && !whole_copy)
-            return "an output token's backing does not uniquely alias its guest byte interval";
+        if (placed.alias != resource) {
+            if (info->placement != Placement::copied_buffer)
+                return "an output token's backing does not uniquely alias its guest byte interval";
+            if (output.offset || output.bytes != info->bytes || output.bytes != output.backing.Width)
+                return "an output UAV covers only part of a copied placement";
+            if (!copied_views)
+                return "a whole copied output UAV requires X2W_COPIED_OBJECT_UAV";
+        }
     } else {
         D3D12_HEAP_PROPERTIES heap{};
         D3D12_HEAP_FLAGS flags{};
@@ -793,7 +806,8 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
         }
         if (!output) {
             // Each condition of a complete GPU-backed buffer range has its own reason.
-            auto view = indirect_table_buffer(self, words, false, &reason, 16u << 20, D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT, true);
+            auto view = indirect_table_buffer(self, words, false, &reason, 16u << 20, D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT, true,
+                                              slot.requires_identity_dst_sel);
             if (reason && slot.scalar_window && words[0] != view_token_magic &&
                 !std::strcmp(reason, "an input is in title memory outside any placed buffer")) {
                 const u64 address = words[0] | (u64{words[1] & 0xffff} << 32);

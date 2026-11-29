@@ -34,7 +34,11 @@ bits (`EXEC_LO` in wave32; both `EXEC_LO` and `EXEC_HI` in wave64).
   `M0`/`EXEC_LO` destinations with `unsupported wave32 SAVEEXEC destination`, and
   are restricted to wave32 compute shaders.
 - `s_andn1_wrexec_b64` matches `s_andn2_wrexec_b64` rules (`compute && wave64`,
-  even SGPR pair `<= 104` for both `dst` and `src`).
+  even SGPR pair `<= 104` or `vcc` (`106`) for both `dst` and `src`); `exec`
+  (`126`) as a destination, `m0` (`124`), odd SGPRs, and inline/literal
+  sources (`> 107`) are still refused with `unsupported wave64 scalar operation`.
+  `s_andn2_wrexec_b64` is additionally lowered in the narrow wave64 model
+  (`compute && narrow_wave64`); `s_andn1_wrexec_b64` still needs `wave64`.
 
 ## Verification
 
@@ -46,3 +50,24 @@ bits (`EXEC_LO` in wave32; both `EXEC_LO` and `EXEC_HI` in wave64).
 - CMake/CTest targets (`tests/cmake/native_saveexec_wrexec.cmake`):
   `native_saveexec_wrexec_ir`, `native_saveexec_wrexec_controls`, and
   `native_saveexec_wrexec_hardware`.
+
+`tests/native_wrexec64_vcc_check.py controls|hardware`
+(`ctest --preset dev --no-tests=error -R '^native_wrexec64_vcc_' -V`) covers
+`s_andn2_wrexec_b64` and `s_andn1_wrexec_b64` with a `vcc` destination, a `vcc`
+source, and in place (`vcc, vcc`): 12 wave64 dispatches with non-zero, zero,
+and high-word-only results, checking the destination pair, the new `EXEC`
+pair, `SCC`, and the lane-masking effect on the active-lane store. Its
+controls compile the `vcc` destination, `vcc` source, and in-place forms and
+check the DXIL uses `and`/`xor` on `i32` with `SCC` from `icmp ne i32`,
+verify 9 invalid operand/mode refusals (`exec` destination, `m0`/odd/inline
+`0`/literal sources, and the wave32 model), and check 5 reference mutants
+differ. `transfer()` in `src/gfx1013_compute_native.cpp` already clears the
+destination pair and both `EXEC` words for every `*_wrexec_b64` instruction,
+so a `vcc` destination resets `VCC` symbolic state and `EXEC` symbols are
+forgotten cleanly with no `transfer()` change; `a`/`ah` and `bl`/`bh` are all
+read before any destination word is written, so in-place `vcc, vcc` keeps its
+original inputs. The obsolete `vcc`-source refusals in
+`tests/native_saveexec_wrexec_check.py` (`s_andn1_wrexec_b64 s24, vcc`) and
+`tests/native_wrexec64_check.py` (`s_andn2_wrexec_b64 s24, vcc`) were replaced
+with `m0`-source refusals (`m0` primed with `s_mov_b32 m0, 0` so the guard,
+not `require_numeric`, refuses it).

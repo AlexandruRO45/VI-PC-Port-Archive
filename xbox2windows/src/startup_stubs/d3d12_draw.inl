@@ -159,6 +159,7 @@ struct Translation {
     int state = 0;                           // 1 ready, 2 unavailable
 #ifdef X2W_NATIVE_SHADERS
     bool native_graphics_attempted = false;
+    std::string native_refusal;              // why try_native_graphics last refused this key (X2W_PIPELINE_COLOUR log)
 #endif
     x2w_startup::ManifestRetry manifest_retry;  // Only an absent manifest can become ready on a later draw.
     std::vector<Srv> srvs;
@@ -663,6 +664,7 @@ static bool try_native_graphics(Translation& tr, bool variant = false)
         return true;
     } catch (const std::exception& error) {
         log("x2w-draw native graphics %016llx refused: %s", tr.key, error.what());
+        tr.native_refusal = error.what();
         return false;
     }
 }
@@ -2365,7 +2367,9 @@ struct TranslatedIndirectDraw {
     u64 offset;
     IndirectIndexView indices;
     u64 shader_key = 0;
-    const char* refusal = "translated pipeline or target unavailable";
+    // The text until a gate calls set_refusal (a gate that only sets refusal_code keeps it).
+    static constexpr const char* unnamed_refusal = "translated pipeline or target unavailable";
+    const char* refusal = unnamed_refusal;
     const char* refusal_code = indirect_refusal_code::pipeline_or_target_unavailable;
 
     // Keep prose refusal text and census code updated together.
@@ -2534,7 +2538,7 @@ IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* wor
                                          const char** why = nullptr,
                                          u64 limit = u64{4} << D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP,
                                          UINT alignment = D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT,
-                                         bool allow_title_snapshot = false)
+                                         bool allow_title_snapshot = false, bool requires_identity_dst_sel = false)
 {
     const auto refuse = [why](const char* reason) {
         if (why) *why = reason;
@@ -2549,6 +2553,7 @@ IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* wor
         ViewRecord record{};
         token_view(words, record);
         if (record.slot == 17 && record.desc_bytes >= 12) {
+            if (requires_identity_dst_sel) return refuse("an MTBUF byte window requires a buffer SRV");
             UINT size = 0;
             std::memcpy(&address, record.desc, 8);
             std::memcpy(&size, record.desc + 8, 4);
@@ -2556,6 +2561,8 @@ IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* wor
         } else if (record.slot == 18 && record.desc_bytes >= 40) {
             D3D12_SHADER_RESOURCE_VIEW_DESC view{};
             std::memcpy(&view, record.desc, 40);
+            if (requires_identity_dst_sel && view.Shader4ComponentMapping != D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING)
+                return refuse("an MTBUF byte window requires identity component mapping");
             owner = as_wrapper(reinterpret_cast<const void*>(record.resource));
             if (!owner || owner->own().kind != resource_kind || !owner->own().real ||
                 view.ViewDimension != D3D12_SRV_DIMENSION_BUFFER) return refuse("an input view token is not a buffer view of a desktop resource");
@@ -2586,6 +2593,8 @@ IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* wor
             return refuse("an input view token is not a buffer view of a desktop resource");
         }
     } else {
+        if (requires_identity_dst_sel && (words[3] & 0xfffu) != 0xfacu)
+            return refuse("an MTBUF byte window requires identity DST_SEL");
         address = words[0] | (u64{words[1] & 0xffff} << 32);
         stride = (words[1] >> 16) & 0x3fff;
         bytes = u64{stride ? stride : 1} * words[2];
@@ -2615,7 +2624,19 @@ IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* wor
         }
         const auto placed = placed_buffer_range(device, address, bytes);
         if (placed.reject) return refuse("an input range crosses the end of a placed buffer");
-        if (owner && owner != placed.owner) return refuse("an input buffer view token's resource does not hold its range");
+        if (owner && owner != placed.owner) {
+            // A committed buffer has title memory but is never in the placement index (only a placed buffer records
+            // its device there), so the lookup at its address finds no owner.
+            // The index only holds placements of the list's device. A resource without a record keeps the old text.
+            const auto* info = resource_info(owner);
+            if (!placed.owner && info && !info->placement_device)
+                return refuse("an input buffer view token names a committed buffer");
+            if (!placed.owner && info && info->placement_device != device)
+                return refuse("an input buffer view token's buffer is placed on another device");
+            if (!placed.owner && info)
+                return refuse("an input buffer view token's placed buffer is not indexed at its range");
+            return refuse("an input buffer view token's resource does not hold its range");
+        }
         if (!placed.owner) {
             const bool in_upload = list_upload_range(self, address, 1).resource != nullptr;
             const auto alias = allow_address_alias && !in_upload && bytes <= (16u << 20) ? indirect_address_alias(device, address, bytes) : IndirectAddressAlias{};
@@ -2884,18 +2905,173 @@ bool fixed_vertex_view(Wrapper* self, const Pass& pass, const Translation& tr, b
     return true;
 }
 
+// X2W_PIPELINE_COLOUR=1 (pipeline_colour.h), a debug switch read once. last_draw_refusal: why the last
+// draw_translated on this thread drew nothing, and its pipeline key (0 when the draw stopped before a translation
+// was found). Only written while the switch is on.
+bool pipeline_colour_enabled()
+{
+    static const bool enabled = x2w_local::env_on("X2W_PIPELINE_COLOUR");
+    return enabled;
+}
+
+struct DrawRefusal {
+    u64 key = 0;
+    char why[192] = "";
+};
+thread_local DrawRefusal last_draw_refusal;
+
+void note_draw_refusal(u64 key, const char* why, const char* detail = nullptr)
+{
+    if (!pipeline_colour_enabled()) return;
+    last_draw_refusal.key = key;
+    if (detail) std::snprintf(last_draw_refusal.why, sizeof(last_draw_refusal.why), "%s: %s", why, detail);
+    else std::snprintf(last_draw_refusal.why, sizeof(last_draw_refusal.why), "%s", why);
+}
+
+bool integer_target_format(DXGI_FORMAT f)
+{
+    switch (f) {
+    case DXGI_FORMAT_R32G32B32A32_UINT: case DXGI_FORMAT_R32G32B32A32_SINT: case DXGI_FORMAT_R32G32B32_UINT:
+    case DXGI_FORMAT_R32G32B32_SINT: case DXGI_FORMAT_R16G16B16A16_UINT: case DXGI_FORMAT_R16G16B16A16_SINT:
+    case DXGI_FORMAT_R32G32_UINT: case DXGI_FORMAT_R32G32_SINT: case DXGI_FORMAT_R10G10B10A2_UINT:
+    case DXGI_FORMAT_R8G8B8A8_UINT: case DXGI_FORMAT_R8G8B8A8_SINT: case DXGI_FORMAT_R16G16_UINT:
+    case DXGI_FORMAT_R16G16_SINT: case DXGI_FORMAT_R32_UINT: case DXGI_FORMAT_R32_SINT: case DXGI_FORMAT_R8G8_UINT:
+    case DXGI_FORMAT_R8G8_SINT: case DXGI_FORMAT_R16_UINT: case DXGI_FORMAT_R16_SINT: case DXGI_FORMAT_R8_UINT:
+    case DXGI_FORMAT_R8_SINT: return true;
+    default: return false;
+    }
+}
+
+LONG pipeline_colour_draws, pipeline_colour_keys;
+
+// X2W_PIPELINE_COLOUR=1, debug only: called after a draw drew nothing. Draws one flat marker tile in the colour of
+// its pipeline key (pipeline_colour.h) into render target 0 only (other targets are write-masked, depth and stencil
+// are off) and logs each key once with the reason. It reads no guest data: its own vertex and pixel shaders, the
+// title's root signature (else an empty one, as draw_missing_translation), no descriptor heap, no vertex or index
+// buffer. It is not a fallback for the refused draw: the mesh itself is not drawn, since the tile has its own
+// vertex stage (docs/experiments/pipeline-colour-fallback.md).
+void draw_pipeline_colour(Wrapper* self, u64 key, const char* why)
+{
+    namespace pc = ::x2w_startup::pipeline_colour;
+    auto* list = recording(self);
+    if (!list) return;
+    Pass& pass = pass_of(self);
+    // No key (the draw stopped before a translation was found): the reason text picks the colour and the tile.
+    const char* reason = why && *why ? why : "refused";
+    const u64 colour_key = key ? key : fnv_bytes(reason, std::strlen(reason));
+    const std::uint32_t rgb = pc::colour(colour_key);
+    const bool drawable = list->GetType() == D3D12_COMMAND_LIST_TYPE_DIRECT && pass.targets_bound && pass.target_count &&
+                          pass.targets_single_sample && (pass.viewport_set || pass.default_viewport_w) &&
+                          (pass.scissor_set || pass.default_scissor_w);
+    AcquireSRWLockExclusive(&draw_lock);
+    static std::unordered_map<u64, std::uint32_t> slots;  // colour key -> tile, in first-seen order
+    const auto [slot, fresh] = slots.try_emplace(colour_key, static_cast<std::uint32_t>(slots.size()));
+    if (fresh) {
+        const LONG keys = InterlockedIncrement(&pipeline_colour_keys);
+        if (keys <= 4096)
+            log("x2w-draw colour #%06x for %016llx %s (tile %u, targets %u, format0 %d%s)", rgb, key, reason,
+                slot->second % pc::tile_slots, pass.target_count, static_cast<int>(pass.target_formats[0]),
+                drawable ? "" : ", not drawable");
+    }
+    if (!drawable) {
+        ReleaseSRWLockExclusive(&draw_lock);
+        return;
+    }
+    struct Pipeline {
+        x2w_startup::ComPtr<ID3D12RootSignature> root;
+        x2w_startup::ComPtr<ID3D12PipelineState> state;
+    };
+    static std::unordered_map<u64, Pipeline> pipelines;
+    static x2w_startup::ComPtr<ID3DBlob> vs, ps;
+    static HRESULT compiled = E_PENDING;
+    if (compiled == E_PENDING) {
+        compiled = D3DCompile(pc::shader_source, sizeof(pc::shader_source) - 1, nullptr, nullptr, nullptr, "vertex", "vs_5_0", 0, 0,
+                              &vs, nullptr);
+        if (SUCCEEDED(compiled))
+            compiled = D3DCompile(pc::shader_source, sizeof(pc::shader_source) - 1, nullptr, nullptr, nullptr, "pixel", "ps_5_0", 0, 0,
+                                  &ps, nullptr);
+        if (FAILED(compiled)) log("x2w-draw colour fallback shaders failed to compile 0x%08lx", static_cast<unsigned long>(compiled));
+    }
+    ID3D12Device* device = device_of(self->own().list_device);
+    u64 pso_key = fnv_bytes(&device, sizeof(device));
+    pso_key = fnv_bytes(&pass.graphics_root, sizeof(pass.graphics_root), pso_key);
+    pso_key = fnv_bytes(&pass.dsv_format, sizeof(pass.dsv_format), pso_key);
+    pso_key = fnv_bytes(pass.target_formats, pass.target_count * sizeof(DXGI_FORMAT), pso_key);
+    auto [entry, inserted] = pipelines.try_emplace(pso_key);
+    auto& pipeline = entry->second;
+    if (inserted && SUCCEEDED(compiled)) {
+        pipeline.root = pass.graphics_root;
+        HRESULT hr = S_OK;
+        if (!pipeline.root) {
+            const D3D12_ROOT_SIGNATURE_DESC empty{};
+            x2w_startup::ComPtr<ID3DBlob> signature;
+            hr = D3D12SerializeRootSignature(&empty, D3D_ROOT_SIGNATURE_VERSION_1, &signature, nullptr);
+            if (SUCCEEDED(hr))
+                hr = device->CreateRootSignature(0, signature->GetBufferPointer(), signature->GetBufferSize(),
+                                                 IID_PPV_ARGS(&pipeline.root));
+        }
+        if (SUCCEEDED(hr)) {
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
+            desc.pRootSignature = pipeline.root.Get();
+            desc.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
+            desc.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
+            desc.BlendState.IndependentBlendEnable = TRUE;
+            for (UINT i = 0; i < 8; ++i) {
+                auto& target = desc.BlendState.RenderTarget[i];
+                target.SrcBlend = target.SrcBlendAlpha = D3D12_BLEND_ONE;
+                target.DestBlend = target.DestBlendAlpha = D3D12_BLEND_ZERO;
+                target.BlendOp = target.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+                target.LogicOp = D3D12_LOGIC_OP_NOOP;
+                target.RenderTargetWriteMask = static_cast<UINT8>(
+                    i == 0 && !integer_target_format(pass.target_formats[0]) ? D3D12_COLOR_WRITE_ENABLE_ALL : 0);
+            }
+            desc.SampleMask = ~0u;
+            desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+            desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+            desc.RasterizerState.DepthClipEnable = TRUE;
+            desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+            desc.NumRenderTargets = pass.target_count;
+            std::copy_n(pass.target_formats, pass.target_count, desc.RTVFormats);
+            desc.DSVFormat = pass.dsv_format;
+            desc.SampleDesc.Count = 1;
+            hr = device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipeline.state));
+        }
+        if (FAILED(hr))
+            log("x2w-draw colour fallback pipeline failed 0x%08lx (targets %u, format0 %d, depth %d)", static_cast<unsigned long>(hr),
+                pass.target_count, static_cast<int>(pass.target_formats[0]), static_cast<int>(pass.dsv_format));
+    }
+    if (pipeline.state) {
+        list->SetPipelineState(pipeline.state.Get());
+        list->SetGraphicsRootSignature(pipeline.root.Get());
+        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        list->DrawInstanced(6, 1, pc::first_vertex(rgb, slot->second), 0);
+        // The title's topology and desktop pipeline, as list slots 20 and 25 forward them.
+        if (pass.topology_ok) list->IASetPrimitiveTopology(static_cast<D3D12_PRIMITIVE_TOPOLOGY>(pass.topology));
+        if (pass.pipeline_real && pass.pipeline) list->SetPipelineState(static_cast<ID3D12PipelineState*>(pass.pipeline->own().real));
+        const LONG n = InterlockedIncrement(&pipeline_colour_draws);
+        if ((n & (n - 1)) == 0) log("x2w-draw colour fallback: %ld tiles drawn, %ld keys", n, pipeline_colour_keys);
+    }
+    ReleaseSRWLockExclusive(&draw_lock);
+}
+
 bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UINT start, INT base_vertex, UINT start_instance,
                      TranslatedIndirectDraw* indirect, bool* used_fallback = nullptr)
 {
+    if (pipeline_colour_enabled()) last_draw_refusal = {};
     auto* list = recording(self);
     Pass& pass = pass_of(self);
     const bool rect = pass.topology == 0x11;
     const bool indexed_rect = rect && indexed && indirect;
     if (!list || !pass.pipeline || !pass.targets_bound || !(rect || pass.topology == 4 || pass.topology == 5) ||
-        (rect && indexed && !indexed_rect)) return false;
+        (rect && indexed && !indexed_rect)) {
+        note_draw_refusal(0, !list ? "no recording list" : !pass.pipeline ? "no pipeline bound"
+                             : !pass.targets_bound ? "render targets not bound" : "topology not translated");
+        return false;
+    }
     AcquireSRWLockExclusive(&draw_lock);
     BoundPipeline* bound = translation_for(pass.pipeline);
     Translation* tr = bound ? translation_for_targets(bound->translation, pass) : nullptr;
+    if (!tr) note_draw_refusal(0, bound ? "no translation for the bound targets" : "pipeline description not decoded");
     if (used_fallback && tr && tr->manifest_retry.pending() &&
         draw_missing_translation(device_of(self->own().list_device), list, pass, count, instances, start, start_instance)) {
         *used_fallback = true;
@@ -2913,6 +3089,17 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
             indirect->refusal_code = !translation_ok ? indirect_refusal_code::translation_not_ready
                                      : !d16_ok       ? indirect_refusal_code::d16_srv_not_ready
                                                      : indirect_refusal_code::formatted_buffer_not_ready;
+        if (tr) {
+            const char* native = nullptr;
+#ifdef X2W_NATIVE_SHADERS
+            if (!tr->native_refusal.empty()) native = tr->native_refusal.c_str();
+#endif
+            note_draw_refusal(tr->key, translation_ok ? (!d16_ok ? "d16 texture view not ready" : "formatted buffer not ready")
+                                       : native ? "native graphics refused"
+                                       : tr->manifest_retry.pending() ? "no translation (manifest absent)"
+                                                                      : "translation unusable (manifest refused)",
+                              translation_ok ? nullptr : native);
+        }
         ReleaseSRWLockExclusive(&draw_lock);
         return false;
     }
@@ -2922,6 +3109,7 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
     if (fixed_stream && (indirect || !fixed_vertex_view(self, pass, *tr, indexed, start, count, fixed_view, fixed_resource))) {
         if (indirect) indirect->set_refusal("fixed vertex stream indirect arguments are unsupported",
                                             indirect_refusal_code::unsupported_resource_or_entry);
+        note_draw_refusal(tr->key, "fixed vertex stream refused");
         static LONG refused;
         if (first_calls(refused, 16))
             log("x2w-draw %016llx fixed vertex stream refused: rect=%u indirect=%u vb=%llx bytes=%u",
@@ -2989,6 +3177,7 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
         if (indirect && !(indexed_rect && !pipeline))
             indirect->refusal_code = !pipeline ? indirect_refusal_code::pipeline_unavailable
                                                : indirect_refusal_code::sampler_heap_unavailable;
+        note_draw_refusal(tr->key, !pipeline ? "pipeline state unavailable" : "sampler heap unavailable");
         ReleaseSRWLockExclusive(&draw_lock);
         return false;
     }
@@ -2997,9 +3186,12 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
     // draws can alias it through guest addresses, so do not guess their independence.
     if (raw_uav && (indexed || indirect || tr->uavs.size() != 1 || !tr->srvs.empty())) {
         log("x2w-draw %016llx raw UAV requires one writable view and a direct non-indexed draw without SRVs", tr->key);
+        note_draw_refusal(tr->key, "raw UAV draw shape unsupported");
         ReleaseSRWLockExclusive(&draw_lock);
         return false;
     }
+    // Every later refusal (views, buffer copies, index data, default scissor) shares one reason.
+    note_draw_refusal(tr->key, "resource binding refused after the pipeline was created");
     PixelUavBinding uav_bindings[pixel_uav_limit];
     if (!resolve_pixel_uavs(*tr, pass, uav_bindings) ||
         (raw_uav && !retain_with_recording(self, x2w_startup::ComPtr<ID3D12Resource>(uav_bindings[0].resource)))) {
@@ -3554,6 +3746,7 @@ void draw_startup_direct(Wrapper* self, UINT count, UINT instances, UINT start, 
         if (n == 1) log("x2w-draw recorded first missing shader fallback");
     } else {
         InterlockedIncrement(drawn ? &translated_draws : &untranslated_draws);
+        if (!drawn && pipeline_colour_enabled()) draw_pipeline_colour(self, last_draw_refusal.key, last_draw_refusal.why);
     }
 }
 
@@ -3562,6 +3755,14 @@ const char* draw_translated_indirect(Wrapper* self, ID3D12CommandSignature* sign
 {
     TranslatedIndirectDraw draw{signature, argument, offset, indices};
     if (!draw_translated(self, indices.resource != nullptr, 0, 0, 0, 0, 0, &draw)) {
+        // An indirect gate that called set_refusal names the cause in draw.refusal, and that text is kept: from
+        // "resource binding refused after the pipeline was created" on, the thread's note is generic. Otherwise
+        // the shared gates' note on this thread is the more specific one (a gate that set only refusal_code).
+        if (pipeline_colour_enabled()) {
+            const bool named = draw.refusal != TranslatedIndirectDraw::unnamed_refusal;
+            draw_pipeline_colour(self, draw.shader_key ? draw.shader_key : last_draw_refusal.key,
+                                 named || !last_draw_refusal.why[0] ? draw.refusal : last_draw_refusal.why);
+        }
         static LONG refused;
         if (draw.shader_key) {
             const bool first_pair = indirect_draw_refusal_census.note(draw.shader_key, draw.refusal_code);
@@ -3631,7 +3832,7 @@ void __stdcall list_set_descriptor_heaps(Wrapper* self, UINT count, void* const*
 x2w_startup::ViewTable resolve_title_table(const Pass& pass, u64 gpu_handle)
 {
     x2w_startup::ViewTable table;
-    AcquireSRWLockShared(&note_lock);
+    TableReadLock tables;
     for (const HeapInfo& heap : heap_infos()) {
         if (heap.type != D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) continue;
         if (pass.source_view_heap && heap.wrapper != pass.source_view_heap) continue;
@@ -3639,7 +3840,6 @@ x2w_startup::ViewTable resolve_title_table(const Pass& pass, u64 gpu_handle)
         table = x2w_startup::resolve_view_table(heap.desktop_gpu, heap.title_cpu, heap.logical_count, heap.increment, gpu_handle);
         if (table.address) break;
     }
-    ReleaseSRWLockShared(&note_lock);
     return table;
 }
 
@@ -3717,5 +3917,7 @@ void __stdcall list_vertex_buffers(Wrapper* self, UINT start, UINT count, const 
 // List slot 13, DrawIndexedInstanced(index count, instances, start index, base vertex, start instance).
 void __stdcall list_draw_indexed(Wrapper* self, UINT count, UINT instances, UINT start, INT base_vertex, UINT start_instance)
 {
-    InterlockedIncrement(draw_translated(self, true, count, instances, start, base_vertex, start_instance) ? &translated_draws : &untranslated_draws);
+    const bool drawn = draw_translated(self, true, count, instances, start, base_vertex, start_instance);
+    InterlockedIncrement(drawn ? &translated_draws : &untranslated_draws);
+    if (!drawn && pipeline_colour_enabled()) draw_pipeline_colour(self, last_draw_refusal.key, last_draw_refusal.why);
 }

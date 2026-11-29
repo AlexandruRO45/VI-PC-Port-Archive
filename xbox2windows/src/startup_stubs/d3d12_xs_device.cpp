@@ -22,6 +22,7 @@
 #include "startup_stubs/list_compute_root.h"
 #include "startup_stubs/overlay_window.h"
 #include "startup_stubs/draw_bmp.h"
+#include "startup_stubs/pipeline_colour.h"
 #include "startup_stubs/mesh57_profile.h"
 #include "startup_stubs/cache_index.h"
 #include "startup_stubs/draw_dump_tracking.h"
@@ -4711,6 +4712,11 @@ void __stdcall list_draw(Wrapper* self, UINT vertices, UINT instances, UINT firs
         if (n > 0 && n <= 3) log("x2w-render DrawInstanced(%u, %u, %u, %u) recorded", vertices, instances, first_vertex, first_instance);
     } else {
         InterlockedIncrement(&render_draws_skipped);
+        static LONG skipped;
+        if (first_calls(skipped, 4)) {
+            log("x2w-render DrawInstanced skipped: pipeline_real=%d targets_bound=%d topology_ok=%d srv_bound=0x%x",
+                pass.pipeline_real ? 1 : 0, pass.targets_bound ? 1 : 0, pass.topology_ok ? 1 : 0, pass.srv_bound);
+        }
     }
 }
 
@@ -5762,8 +5768,13 @@ HRESULT publish_placed_buffer(Wrapper* self, void* address, const D3D12_RESOURCE
     w->own().title_memory = address;
     const ResourceInfo record{*desc, desc->Width, aliased ? Placement::aliased_buffer : Placement::copied_buffer, self, initial_state};
     auto& group = placement_group(desc->Width);
-    const HRESULT hr = x2w_startup::publish_placement(note_lock, resource_infos, group.by_start, group.max_width,
-        static_cast<const Wrapper*>(w), reinterpret_cast<u64>(address), record, [&] { index_resource(w, record); });
+    // X2W_D3D12_TABLE_LOCK: publish_placement calls the record getter first, with note_lock held, so table_lock is
+    // taken in note_lock -> table_lock order like every other table writer; it is released once publish returns.
+    std::optional<TableWriteLock> tables;
+    const HRESULT hr = x2w_startup::publish_placement(note_lock, [&tables]() -> auto& { tables.emplace(); return resource_infos(); },
+        group.by_start, group.max_width, static_cast<const Wrapper*>(w), reinterpret_cast<u64>(address), record,
+        [&] { index_resource(w, record); });
+    tables.reset();
     if (FAILED(hr)) {
         // The caller has never received this wrapper; release its desktop resource and storage.
         AcquireSRWLockExclusive(&registry_lock);
@@ -6914,6 +6925,63 @@ extern "C" __declspec(dllexport) BOOL x2w_d3d12_resource_index_probe(void* resou
     const bool indexed = resource_address_index().contains(base, static_cast<const Wrapper*>(w));
     ReleaseSRWLockShared(&note_lock);
     return indexed ? TRUE : FALSE;
+}
+
+// Fixture probe (startup_table_lock, X2W_D3D12_TABLE_LOCK): the table lookups for one resource and one descriptor
+// handle. With hold_ms > 0 they run on another thread while this one holds note_lock exclusive for up to hold_ms;
+// held_done says whether they returned in that time (they can only with the switch). With hold_ms == 0 they run on
+// the calling thread and note_lock is not taken here.
+struct TableLockProbe {
+    BOOL held_done;          // the lookups returned while note_lock was held
+    BOOL resource_known;     // resource_info found the resource's record
+    BOOL destination_valid;  // memory_srv_destination accepted the CPU handle
+    BOOL table_resolved;     // resolve_title_table found a table at the GPU handle
+    BOOL placed_owner;       // placed_buffer_range found a placed buffer at the CPU handle's address
+};
+extern "C" __declspec(dllexport) void x2w_d3d12_table_lock_probe(void* device, void* resource, unsigned long long cpu_handle,
+                                                                 unsigned long long gpu_handle, unsigned hold_ms,
+                                                                 TableLockProbe* out)
+{
+    struct Job {
+        const Wrapper* device;
+        const Wrapper* resource;
+        u64 cpu_handle, gpu_handle;
+        TableLockProbe* out;
+    } job{as_wrapper(device), as_wrapper(resource), cpu_handle, gpu_handle, out};
+    *out = {};
+    const auto lookups = [](void* context) -> DWORD {
+        const Job& j = *static_cast<const Job*>(context);
+        Pass pass{};
+        j.out->resource_known = j.resource && resource_info(j.resource) ? TRUE : FALSE;
+        j.out->destination_valid = memory_srv_destination(j.cpu_handle) ? TRUE : FALSE;
+        j.out->table_resolved = resolve_title_table(pass, j.gpu_handle).address ? TRUE : FALSE;
+        const PlacedVertexView placed = placed_buffer_range(j.device, j.cpu_handle, 1);
+        j.out->placed_owner = placed.owner || placed.reject ? TRUE : FALSE;
+        return 0;
+    };
+    if (!hold_ms) {
+        lookups(&job);
+        return;
+    }
+    AcquireSRWLockExclusive(&note_lock);
+    const HANDLE thread = CreateThread(nullptr, 0, lookups, &job, 0, nullptr);
+    const bool done = thread && WaitForSingleObject(thread, hold_ms) == WAIT_OBJECT_0;
+    ReleaseSRWLockExclusive(&note_lock);
+    if (thread) {
+        WaitForSingleObject(thread, INFINITE);
+        CloseHandle(thread);
+    }
+    out->held_done = done ? TRUE : FALSE;
+}
+
+// Fixture export (startup_table_lock): holds table_lock shared for hold_ms and sets `held` once it has it, so the
+// fixture can check that a table writer waits for table_lock (only with the switch).
+extern "C" __declspec(dllexport) void x2w_d3d12_table_lock_hold(HANDLE held, unsigned hold_ms)
+{
+    AcquireSRWLockShared(&table_lock);
+    SetEvent(held);
+    Sleep(hold_ms);
+    ReleaseSRWLockShared(&table_lock);
 }
 
 // The desktop pointer is not dereferenced: the fixture keeps its own desktop reference to a retired resource.
