@@ -1757,6 +1757,19 @@
       "test_tier": 2,
       "testing_hint": "Verify display-target and committed-resource creation on the PC path: console formats 116 and B8G8R8X8_UNORM+UAV, optimized clear values, console heap types and flags. Run the committed_display_target_sanitize_tests and "
     },
+    "3380:3ba7da0f6d5991b6193e4c4203a10e6ba9b2e8e9": {
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Wave32 VS/PS now get spill shadows even without split mode, changing emitted shaders for a previously untouched path",
+        "xcl_hw32 emission gating changed for wave64 shaders; confirm no remaining references when only shadow reads exist",
+        "Real-GPU partial-wave test is described but the diff cannot confirm its results or hardware coverage"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Run wave32 pixel and vertex shaders with partial waves (6-pixel triangle, 3-vertex triangle) on real hardware and confirm spill-slot reads match native output. Also confirm wave64 output is unchanged."
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",
