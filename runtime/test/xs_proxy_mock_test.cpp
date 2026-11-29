@@ -4702,9 +4702,13 @@ int check_list_values_more() {
     EXPECT(submit(qb, lb) == 0);
     const std::uint64_t own_write = logged_signal(qb_mock, b_written);
     EXPECT(own_write != 0);
-    for (int i = 0; i < 2000 && xs::list_value_stats().released_cycle == 0; ++i) Sleep(1);
+    // The pump counts the decision before the releaser signals the fence.
+    const std::uint64_t expected_gate = b_gate_before + 2;
+    while (ms_since(started) < 1000 &&
+           (xs::list_value_stats().released_cycle == 0 || fence_completed(b_gate) < expected_gate))
+        Sleep(1);
     EXPECT(xs::list_value_stats().released_cycle == 1 && ms_since(started) < 1000);
-    EXPECT(fence_completed(b_gate) == b_gate_before + 2 && cell2(6) == 0);
+    EXPECT(fence_completed(b_gate) == expected_gate && cell2(6) == 0);
     xs::set_list_value_signal_submitted_hook(nullptr);
     g_held_fence = nullptr;
     fence_signal(b_written, own_write);  // the held list ran: its write lands, and the release is seen met later
