@@ -451,19 +451,6 @@
       "test_tier": 1,
       "testing_hint": "Run the upper_lanes unit tests, especially the new NULL-dst EXEC preservation, B32 SAVEEXEC special-source, and MIMG TFE/LWE fifth-VGPR cases. Confirm vgpr_writes doesn't panic on an empty operand list."
     },
-    "2147:a614d310d5fdfe14df504f63d0a9ab7e04008913": {
-      "gpu_targets": [
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "MaskState.sgpr is indexed directly at 124, 106, 107, 126, 127 in the MOVREL path; a short vector would panic",
-        "Diff is truncated mid-test, so the remaining special-mask and MOVREL test coverage cannot be verified",
-        "Taint now survives S_CMOV*/S_BITSET* and SCC-reading ops, which may raise false-positive hazards on existing geometry shaders"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the mesh_wave unit tests and geometry_wave32_hazards checks, confirming mask_scc_branches and the half-local scalar-condition hazard for VALU carry/div-scale producers, SCC readers, special inline codes, and S_MOVREL"
-    },
     "2148:a7f059b9972bda022a825b6bf3e079b143082b50": {
       "gpu_targets": [
         "nvidia",
@@ -576,20 +563,6 @@
       ],
       "test_tier": 2,
       "testing_hint": "Run unsubmitted_write64_producer_wait_is_released_by_the_watchdog alone. Confirm the fence stays at 0 while the wait is armed, the release occurs no earlier than the timeout (about 5 s), and later submitted work complete"
-    },
-    "2447:bd58663616a18dd2dca7fb1850f0ab41d528a180": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-test (ends at 'uns'), so the new test module may not compile as submitted",
-        "Test depends on the host d3d12.dll deserializer and loosely accepts error-blob text, so results may vary across Windows/Agility runtimes",
-        "Caller's *err is now zeroed before forwarding, a behavior change for the 1.0 serializer that previously passed err through unmodified"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify that both serializers strip console-only flag bits (e.g. 0x3000000) while preserving PC flags, leave the caller's descriptor unchanged, and handle NULL and non-NULL error pointers. Confirm the truncated test modul"
     },
     "2471:d70462c72f191b491a093bec0514698fec6bf8af": {
       "gpu_targets": [],
@@ -1988,16 +1961,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Decode stereo and multichannel Opus streams through the MF path on Windows and confirm output still works. Also check that configure_output errors cleanly when no output type matches the channel count, and that a fifth s"
-    },
-    "936:9a1e18804c8903c77f2de6251b855ee41e8dce57": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test decide_check is an extern \"system\" callback that uses assert!; a panic there unwinds across FFI and aborts the test process instead of ",
-        "Diff is truncated before the end of make_stub_info, so the stub's unwind codes and RUNTIME_FUNCTION end are not fully verifiable from the sh"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run the new unwind tests and confirm RtlLookupFunctionEntry/RtlVirtualUnwind walk from a stub or guard thunk to its caller. Then run a D3D12.X smoke test with a hook active and check eh::dump_threads output."
     },
     "944:e22a0a6e781b3080f124fd6832b656fc66ff0820": {
       "gpu_targets": [
