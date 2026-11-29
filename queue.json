@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T17:55:31Z",
+  "generated_at": "2026-11-29T17:57:07Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 373,
-    "needing_tests": 169,
+    "gate_passing_candidates": 377,
+    "needing_tests": 173,
     "ready_to_merge": 10,
-    "llm_cached": 169,
-    "llm_calls_this_run": 1
+    "llm_cached": 173,
+    "llm_calls_this_run": 4
   },
   "items": [
     {
@@ -109,6 +109,40 @@
         "Test file diff is truncated, so the full batching assertions could not be reviewed",
         "may_use_lds pre-scan heuristic (DS op classification, GDS check) gates batching; a miss could expand XCL_X_SLOT into LDS",
         "Single first_lane(exec) call is shared across the batch; correctness depends on no batched instruction writing EXEC"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2025,
+      "title": "Recompiler: nest the compact dispatch of big programs by default",
+      "url": "https://github.com/xcl-dev/xcl/pull/2025",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "c8c20161172fe2aaba88df97c9264563d787baa2",
+      "updated_at": "2026-11-29T17:52:36Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Compile compute shaders with 512+ cases under default settings, XCL_COMPACT_NEST=0, and a power-of-two group size; confirm PSO creation succeeds and rendering matches the flat form on NVIDIA and AMD.",
+      "red_flags": [
+        "Diff is truncated mid-function in nest_of(); the env-var parsing and the nested dispatch emission cannot be fully reviewed from the excerpt.",
+        "Performance claims in README (faster on NVIDIA/AMD, slower on RADV for ~700-case programs) are not backed by anything in the diff.",
+        "Stacked on several unmerged PRs; MAX_TABLE_WORDS limit is tied to one device's CreateComputePipelineState failure and may not generalize."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -268,6 +302,39 @@
         "Description is truncated mid-sentence and the compact.rs diff appears cut off, so the full change cannot be reviewed",
         "Two-level dispatch is env-gated (XCL_COMPACT_NEST) with unclear default behavior and an unproven DXC merge-block claim",
         "Stacked on unmerged PRs with multiple rebase conflicts in pso.rs and shaders.rs; the test matrix may not reflect the final base"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1448,
+      "title": "Recompiler: compact cases share code whose branch targets differ",
+      "url": "https://github.com/xcl-dev/xcl/pull/1448",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "cdefe27400186b48e2341493225520afe0b40672",
+      "updated_at": "2026-11-29T17:52:30Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that programs at or above 20,000 instructions render identically in compact and normal form, and that compute PSO creation succeeds with dispatch tables up to 8192 words. Confirm the dispatch_remap test passes.",
+      "red_flags": [
+        "Diff bundles four commits from another open PR, so the 800+ line change is hard to review on its own.",
+        "MAX_TABLE_WORDS=8192 is tied to one driver's observed E_OUTOFMEMORY limit and may not hold on other drivers.",
+        "Provided diff is truncated mid-function in compact.rs, so the remainder of the translation logic cannot be fully reviewed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2939,6 +3006,71 @@
         "Diff is truncated mid-function in transitions_of; unknown_layout and the rest of the tail (note_legacy_state, depth_uav PARK coordination) c",
         "read() closure tests access & 0x8000_0000, the SYNC_SPLIT bit, as a depth-read access flag; this looks like a mixed-up sync/access constant.",
         "Full-range barriers map to ALL_SUBRESOURCES while partial ranges use a plane-major index formula; both paths need validation for multi-plane"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3282,
+      "title": "D3D12.X: XCL_PAIR_PAGES=1 puts a GPU-owned texture on pages at an address its layout allows",
+      "url": "https://github.com/xcl-dev/xcl/pull/3282",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "fb4478d7a01636d6e95af29801e252d885d6341b",
+      "updated_at": "2026-11-29T17:52:28Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_PAIR_PAGES unset, confirm textures and views place exactly as on main. With it set, confirm a GPU-owned UAV texture at a non-64 KiB address goes on shared pages and an overlapping view is capped to the texture's",
+      "red_flags": [
+        "Changes to retire_overlapping, Entry extent, and insert/remove size accounting run even with the flag off; the claim of unchanged behavior n",
+        "Scope is every UAV texture with a known console size under the flag, which is broader than the one pass that motivated it.",
+        "Test expectations use constants measured from a proprietary GDK DLL; provenance and redistribution of those values should be reviewed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3281,
+      "title": "D3D12.X: XCL_PAIR_PAGES=1 caps a texture in a live one's memory to its pages",
+      "url": "https://github.com/xcl-dev/xcl/pull/3281",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "dc899d5f7c538a13f58b95c697c44ce2f3481481",
+      "updated_at": "2026-11-29T17:52:26Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_PAIR_PAGES=1, confirm a 1280x720 R9G9B9E5 view placed over an R32_UINT target reads non-zero after the neighbour texture is placed. With the switch off, confirm placement and unmap behaviour match main.",
+      "red_flags": [
+        "vram.rs changes (pair_bytes, place_on_pages, pair_capped_bytes, owned_extent) are listed as changed but not shown in the diff, so the gating",
+        "The final test literal in title_textures.rs is truncated in the diff, so its completeness is unverified",
+        "Overlaps with the alternative #3094 (XCL_ALIAS_COPY) and a trivial conflict with #3179 in placements.rs tests"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

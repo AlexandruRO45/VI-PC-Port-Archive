@@ -214,6 +214,20 @@
       "test_tier": 2,
       "testing_hint": "Run the lazy_file_io tests on Windows: ReadFileEx into a reserved lazy page should complete with data, WriteFile from one should succeed, and scatter/gather with an invalid segment pointer should return the kernel error "
     },
+    "1448:cdefe27400186b48e2341493225520afe0b40672": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff bundles four commits from another open PR, so the 800+ line change is hard to review on its own.",
+        "MAX_TABLE_WORDS=8192 is tied to one driver's observed E_OUTOFMEMORY limit and may not hold on other drivers.",
+        "Provided diff is truncated mid-function in compact.rs, so the remainder of the translation logic cannot be fully reviewed."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that programs at or above 20,000 instructions render identically in compact and normal form, and that compute PSO creation succeeds with dispatch tables up to 8192 words. Confirm the dispatch_remap test passes."
+    },
     "1681:c53eed33ef1625568c739ca854e4eb34db8d1775": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -344,6 +358,20 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify XCL_COMPACT_NEST=auto matches flat-switch output and PSO creation for compact programs of 512+ cases, and that programs below the threshold are unchanged. Check RADV build time at about 512-700 cases."
+    },
+    "2025:c8c20161172fe2aaba88df97c9264563d787baa2": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-function in nest_of(); the env-var parsing and the nested dispatch emission cannot be fully reviewed from the excerpt.",
+        "Performance claims in README (faster on NVIDIA/AMD, slower on RADV for ~700-case programs) are not backed by anything in the diff.",
+        "Stacked on several unmerged PRs; MAX_TABLE_WORDS limit is tied to one device's CreateComputePipelineState failure and may not generalize."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Compile compute shaders with 512+ cases under default settings, XCL_COMPACT_NEST=0, and a power-of-two group size; confirm PSO creation succeeds and rendering matches the flat form on NVIDIA and AMD."
     },
     "2038:ba5a1207830b11a9ae2a79c58a1d84f958ab3c11": {
       "gpu_targets": [
@@ -1353,6 +1381,34 @@
       ],
       "test_tier": 2,
       "testing_hint": "Verify CreateDepthStencilView with NULL desc and with DXGI_FORMAT_UNKNOWN on MSAA, 1D, and array typeless depth buffers succeeds without device removal, and that D16_UNORM over R24G8_TYPELESS maps to D24."
+    },
+    "3281:dc899d5f7c538a13f58b95c697c44ce2f3481481": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "vram.rs changes (pair_bytes, place_on_pages, pair_capped_bytes, owned_extent) are listed as changed but not shown in the diff, so the gating",
+        "The final test literal in title_textures.rs is truncated in the diff, so its completeness is unverified",
+        "Overlaps with the alternative #3094 (XCL_ALIAS_COPY) and a trivial conflict with #3179 in placements.rs tests"
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_PAIR_PAGES=1, confirm a 1280x720 R9G9B9E5 view placed over an R32_UINT target reads non-zero after the neighbour texture is placed. With the switch off, confirm placement and unmap behaviour match main."
+    },
+    "3282:fb4478d7a01636d6e95af29801e252d885d6341b": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Changes to retire_overlapping, Entry extent, and insert/remove size accounting run even with the flag off; the claim of unchanged behavior n",
+        "Scope is every UAV texture with a known console size under the flag, which is broader than the one pass that motivated it.",
+        "Test expectations use constants measured from a proprietary GDK DLL; provenance and redistribution of those values should be reviewed."
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_PAIR_PAGES unset, confirm textures and views place exactly as on main. With it set, confirm a GPU-owned UAV texture at a non-64 KiB address goes on shared pages and an overlapping view is capped to the texture's"
     },
     "3287:bd5ee498d4805c3263b264d497ddfc482f704bfe": {
       "gpu_targets": [
