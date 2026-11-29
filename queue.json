@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T00:17:34Z",
+  "generated_at": "2026-11-29T00:20:56Z",
   "counts": {
-    "total_open_scanned": 398,
-    "gate_passing_candidates": 76,
-    "needing_tests": 59,
-    "ready_to_merge": 9,
-    "llm_cached": 59,
-    "llm_calls_this_run": 0
+    "total_open_scanned": 1000,
+    "gate_passing_candidates": 378,
+    "needing_tests": 136,
+    "ready_to_merge": 38,
+    "llm_cached": 79,
+    "llm_calls_this_run": 20
   },
   "items": [
     {
@@ -46,6 +46,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 944,
+      "title": "Recompiler: batch consecutive v_readfirstlane/v_readlane exchanges in\u2026",
+      "url": "https://github.com/xcl-dev/xcl/pull/944",
+      "author": "zondy1i",
+      "base": "main",
+      "head_sha": "e22a0a6e781b3080f124fd6832b656fc66ff0820",
+      "updated_at": "2026-11-28T14:31:47Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": true,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [recompiler, tests; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
       "number": 2349,
       "title": "Recompiler: split native wave32 compute groups beyond [32, 1, 1]",
       "url": "https://github.com/xcl-dev/xcl/pull/2349",
@@ -77,13 +107,153 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 350,
-      "title": "Recompiler: comparison samples use their supplied pixel gradients",
-      "url": "https://github.com/xcl-dev/xcl/pull/350",
-      "author": "Kalmarv",
+      "number": 2070,
+      "title": "Shaders: offline pipeline builds use the runtime workers' 64 MB stack",
+      "url": "https://github.com/xcl-dev/xcl/pull/2070",
+      "author": "thisguyStan",
       "base": "main",
-      "head_sha": "3d8246e1e756bf1d9bfedeedffc415bd7c246664",
-      "updated_at": "2026-11-28T13:55:03Z",
+      "head_sha": "b6b6ad5d7c2b43376c1b27f6cf2361d6ee40974f",
+      "updated_at": "2026-11-28T22:31:04Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run `xcl shaders --measure-pso` and `--precompile --pipelines` on the largest compute programs, and confirm they complete without stack overflow and that `xcl run` launch preparation starts normally. Check the named thre",
+      "red_flags": [
+        "Diff is truncated mid-line in the pipeline-piece spawn, so the final closure and its join handling cannot be verified.",
+        "Test `deferred_pipeline_jobs_build_on_the_workers_stack` calls `run_pipeline_jobs`, which is not in the shown diff; confirm it exists with t",
+        "Stack-reserve tests use a Windows-only API (GetCurrentThreadStackLimits) without visible cfg gating; confirm they are gated or run only on W"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2010,
+      "title": "Scripts: smoke block v2 adds draws, video memory and pipeline counters",
+      "url": "https://github.com/xcl-dev/xcl/pull/2010",
+      "author": "brandostrong",
+      "base": "main",
+      "head_sha": "d30e9a969c20e39a57ba03dbeab176a3ad5718c4",
+      "updated_at": "2026-11-26T07:05:05Z",
+      "goal": true,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 1928,
+      "title": "Tests: add split_wave64_spin_exchange_updates_block_tails regression test",
+      "url": "https://github.com/xcl-dev/xcl/pull/1928",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "971322597fd998d65e945a01b6881e5a099e4dc4",
+      "updated_at": "2026-11-26T06:41:21Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [recompiler; NVIDIA]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 1852,
+      "title": "Direct DXIL: make Ssa::read iterative to avoid stack overflow (#1805)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1852",
+      "author": "fixgep",
+      "base": "main",
+      "head_sha": "2a6feac29252a49af8553ed459f71b00883cde6d",
+      "updated_at": "2026-11-26T04:37:54Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [recompiler, tests; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 1355,
+      "title": "VFS: ReadFileEx, WriteFile and scatter/gather commit lazy pages first",
+      "url": "https://github.com/xcl-dev/xcl/pull/1355",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "e5c2bc6e23664e79579fabb31cbbe1cb386c8b44",
+      "updated_at": "2026-11-26T05:03:16Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:hle",
+        "area:memory",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [hle, memory, tests; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2652,
+      "title": "Recompiler: serialize dxc::wait_for_memory slot admission (#2463)",
+      "url": "https://github.com/xcl-dev/xcl/pull/2652",
+      "author": "fixgep",
+      "base": "main",
+      "head_sha": "88d7b0a19a276f81491e8430acb5d7dd501ebb1e",
+      "updated_at": "2026-11-28T12:40:12Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -91,7 +261,125 @@
       ],
       "needs_nvidia": false,
       "needs_amd": true,
-      "test_tier": 3,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": true,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2568,
+      "title": "Recompiler: simplify integer min/max (dx.op.binary.i32) via range bounds and absorption in direct DXIL opt",
+      "url": "https://github.com/xcl-dev/xcl/pull/2568",
+      "author": "ramon-victor",
+      "base": "main",
+      "head_sha": "4094ff9cb9c3eea2af33f2556dae05a28987bb05",
+      "updated_at": "2026-11-28T04:27:04Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": true,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler; AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2565,
+      "title": "Recompiler: lower 32-bit VALU add/sub with carry without i64 in direct DXIL",
+      "url": "https://github.com/xcl-dev/xcl/pull/2565",
+      "author": "ramon-victor",
+      "base": "main",
+      "head_sha": "97376ee13636653cf6d1853dd330fe0290285cab",
+      "updated_at": "2026-11-28T13:24:13Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": true,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler; NVIDIA]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2511,
+      "title": "D3D12.X: fix null UAV fallback and MSAA/typeless companion SRVs",
+      "url": "https://github.com/xcl-dev/xcl/pull/2511",
+      "author": "ChalanaGimhanaX",
+      "base": "main",
+      "head_sha": "ba93ea4418e3b8440fc563ad3b270e4f328cd166",
+      "updated_at": "2026-11-29T00:11:49Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": true,
+      "testing_hint": "Verify null UAV fallbacks for 1D/2D/3D array and MSAA image UAVs and MSAA/typeless companion SRVs create without debug-layer errors or device removal (0x887A0001) on both vendors' drivers.",
+      "red_flags": [
+        "Diff is truncated; the D3D12 debug-layer test body cannot be fully reviewed",
+        "concrete_srv_format is applied to all companion SRVs, remapping depth formats such as D24_UNORM_S8_UINT to typeless-X variants, which may no",
+        "Null UAV fallback now routes through null_uav_desc, changing the format from R32_FLOAT for some dimension paths and needs confirmation"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2119,
+      "title": "Recompiler: keep v_fma_f64 precise so a driver cannot split it",
+      "url": "https://github.com/xcl-dev/xcl/pull/2119",
+      "author": "pablogonz12",
+      "base": "main",
+      "head_sha": "7b5f6202288bc3fd40416c57b39e9b4c04fe7f14",
+      "updated_at": "2026-11-28T14:40:16Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
       "areas": [
         "area:recompiler",
         "area:tests"
@@ -102,11 +390,37 @@
         "throny"
       ],
       "disagrees": true,
-      "testing_hint": "Run the new gradient comparison tests on the GPU runner and confirm each draw selects the expected mip, including infinite and NaN gradient cases. Confirm draw_on_multi and the shared-queue path still pass.",
+      "testing_hint": "Run gpu_v_fma_f64_stays_fused_beside_the_same_product and confirm v_fma_f64(x,x,-x*x) returns the rounding residual (0x3C70000000200000), not 0. Check that emitted DXIL marks the Fma call precise.",
       "red_flags": [
-        "Shared runner queue and fence now carry incrementing values across draws; verify no fence-value ordering or wait regressions.",
-        "Quad-wide QuadReadLaneAt sequences under divergent control flow may be undefined; check helper-lane and non-uniform paths.",
-        "Test diff is truncated mid-definition, so the full test set and expected values cannot be fully reviewed."
+        "PR text is truncated mid-sentence in the SPIR-V evidence, so the NoContraction claim is not fully documented.",
+        "The fix relies on the host driver honoring precise. The test runs on the local GPU, so driver-split behavior on other adapters is unverified"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1072,
+      "title": "RPF: commit an extracted record past MAX_PATH with a verbatim path",
+      "url": "https://github.com/xcl-dev/xcl/pull/1072",
+      "author": "iggyvilla",
+      "base": "main",
+      "head_sha": "6de9cf7945400f125efe10bf14a5e8f80cde81f2",
+      "updated_at": "2026-11-28T14:30:46Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "KOLESNiii"
+      ],
+      "disagrees": true,
+      "testing_hint": "On Windows, run the new move_path and atomic_write_commits_past_max_path tests, then extract a record into a deep output folder past 260 characters. Confirm the record lands with no temp file left behind.",
+      "red_flags": [
+        "The '..' folding assertion (C:\\a\\..\\b -> C:\\b) assumes std::path::absolute resolves '..', which may not hold; verify this test actually pass",
+        "Length check runs on the absolute path only after an fallible call, so behavior depends on std::path::absolute output for relative and UNC i"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -145,13 +459,13 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2511,
-      "title": "D3D12.X: fix null UAV fallback and MSAA/typeless companion SRVs",
-      "url": "https://github.com/xcl-dev/xcl/pull/2511",
-      "author": "ChalanaGimhanaX",
+      "number": 350,
+      "title": "Recompiler: comparison samples use their supplied pixel gradients",
+      "url": "https://github.com/xcl-dev/xcl/pull/350",
+      "author": "Kalmarv",
       "base": "main",
-      "head_sha": "ba93ea4418e3b8440fc563ad3b270e4f328cd166",
-      "updated_at": "2026-11-29T00:11:49Z",
+      "head_sha": "3d8246e1e756bf1d9bfedeedffc415bd7c246664",
+      "updated_at": "2026-11-28T13:55:03Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -159,67 +473,7 @@
       ],
       "needs_nvidia": false,
       "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": true,
-      "testing_hint": "Verify null UAV fallbacks for 1D/2D/3D array and MSAA image UAVs and MSAA/typeless companion SRVs create without debug-layer errors or device removal (0x887A0001) on both vendors' drivers.",
-      "red_flags": [
-        "Diff is truncated; the D3D12 debug-layer test body cannot be fully reviewed",
-        "concrete_srv_format is applied to all companion SRVs, remapping depth formats such as D24_UNORM_S8_UINT to typeless-X variants, which may no",
-        "Null UAV fallback now routes through null_uav_desc, changing the format from R32_FLOAT for some dimension paths and needs confirmation"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1072,
-      "title": "RPF: commit an extracted record past MAX_PATH with a verbatim path",
-      "url": "https://github.com/xcl-dev/xcl/pull/1072",
-      "author": "iggyvilla",
-      "base": "main",
-      "head_sha": "6de9cf7945400f125efe10bf14a5e8f80cde81f2",
-      "updated_at": "2026-11-28T14:30:46Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "KOLESNiii"
-      ],
-      "disagrees": true,
-      "testing_hint": "On Windows, run the new move_path and atomic_write_commits_past_max_path tests, then extract a record into a deep output folder past 260 characters. Confirm the record lands with no temp file left behind.",
-      "red_flags": [
-        "The '..' folding assertion (C:\\a\\..\\b -> C:\\b) assumes std::path::absolute resolves '..', which may not hold; verify this test actually pass",
-        "Length check runs on the absolute path only after an fallible call, so behavior depends on std::path::absolute output for relative and UNC i"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2119,
-      "title": "Recompiler: keep v_fma_f64 precise so a driver cannot split it",
-      "url": "https://github.com/xcl-dev/xcl/pull/2119",
-      "author": "pablogonz12",
-      "base": "main",
-      "head_sha": "7b5f6202288bc3fd40416c57b39e9b4c04fe7f14",
-      "updated_at": "2026-11-28T14:40:16Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
+      "test_tier": 3,
       "areas": [
         "area:recompiler",
         "area:tests"
@@ -230,10 +484,11 @@
         "throny"
       ],
       "disagrees": true,
-      "testing_hint": "Run gpu_v_fma_f64_stays_fused_beside_the_same_product and confirm v_fma_f64(x,x,-x*x) returns the rounding residual (0x3C70000000200000), not 0. Check that emitted DXIL marks the Fma call precise.",
+      "testing_hint": "Run the new gradient comparison tests on the GPU runner and confirm each draw selects the expected mip, including infinite and NaN gradient cases. Confirm draw_on_multi and the shared-queue path still pass.",
       "red_flags": [
-        "PR text is truncated mid-sentence in the SPIR-V evidence, so the NoContraction claim is not fully documented.",
-        "The fix relies on the host driver honoring precise. The test runs on the local GPU, so driver-split behavior on other adapters is unverified"
+        "Shared runner queue and fence now carry incrementing values across draws; verify no fence-value ordering or wait regressions.",
+        "Quad-wide QuadReadLaneAt sequences under divergent control flow may be undefined; check helper-lane and non-uniform paths.",
+        "Test diff is truncated mid-definition, so the full test set and expected values cannot be fully reviewed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -272,13 +527,13 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 349,
-      "title": "Recompiler: pixel comparison samples apply their LOD bias",
-      "url": "https://github.com/xcl-dev/xcl/pull/349",
-      "author": "Kalmarv",
+      "number": 2791,
+      "title": "Tests: add AMD vs NVIDIA D3D12 tiling, budget, and pipeline memory parity suite",
+      "url": "https://github.com/xcl-dev/xcl/pull/2791",
+      "author": "GustavoEllwanger",
       "base": "main",
-      "head_sha": "7d1c008da9127bde6076023cd3856a92dbb04c40",
-      "updated_at": "2026-11-28T17:48:13Z",
+      "head_sha": "442775d9b55a25341799a622b3bfb36ca9fe8b6c",
+      "updated_at": "2026-11-28T00:15:56Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -286,10 +541,39 @@
       ],
       "needs_nvidia": false,
       "needs_amd": true,
-      "test_tier": 3,
+      "test_tier": 0,
       "areas": [
-        "area:recompiler",
         "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "KOLESNiii"
+      ],
+      "disagrees": false,
+      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [tests; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2698,
+      "title": "xcl run: the end of a run ends the process past XCL's own exit hook",
+      "url": "https://github.com/xcl-dev/xcl/pull/2698",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "88f29d183684c61f09b432e2c2650e2285b7cc8f",
+      "updated_at": "2026-11-28T23:48:23Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle"
       ],
       "safe_checks": 1,
       "not_yet_checks": 0,
@@ -297,10 +581,40 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Verify that positive and negative LOD bias on comparison samples select the coarser and finer mip per pixel, that zero bias and the min-LOD clamp match control, and that uncovered pixels keep the clear value.",
+      "testing_hint": "Run a short XCL_RUN_SECONDS title run and confirm the process exits at the 15 s watchdog when a thread holds the process heap, and that normal end-of-run exit is unchanged. Run the new eh unit test on Windows.",
       "red_flags": [
-        "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
-        "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+        "Watchdog exit now bypasses the NtTerminateProcess hook, so the stack and log line that used to be emitted at that point are lost.",
+        "New unit test spawns a child process, depends on HeapLock behavior, and uses a 20 s timeout, so it may be flaky or Windows-only.",
+        "Watchdog identity and the root cause are inferred from logs in the description, which is cut off mid-sentence."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2694,
+      "title": "VFS: route MAXIMUM_ALLOWED opens through the overlay",
+      "url": "https://github.com/xcl-dev/xcl/pull/2694",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "c4d013199b705fcc6dcff070e2dd687834af0ada",
+      "updated_at": "2026-11-28T14:12:25Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the vfs unit tests, including the new maximum_allowed_open_uses_an_overlay_copy test and the existing redirected-write tests. Confirm a MAXIMUM_ALLOWED open resolves to the overlay path and the original file bytes ar",
+      "red_flags": [
+        "MAXIMUM_ALLOWED now counts as write-capable, so read-only opens that request it may trigger copy-on-write and extra overlay copies.",
+        "The test reads the overlay file directly after open_decision; confirm the copy is materialized by that call and not only by a later open."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -339,6 +653,209 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2418,
+      "title": "D3D12.X: harden PresentX compositor and single-plane sub-rect scaling",
+      "url": "https://github.com/xcl-dev/xcl/pull/2418",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "b80aa57ca11950951114ce12ba05f2e9b8b37518",
+      "updated_at": "2026-11-28T21:37:03Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [d3d12; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2341,
+      "title": "recomp: cap per-lane compute size so giant shaders use compact DXIL (#2203)",
+      "url": "https://github.com/xcl-dev/xcl/pull/2341",
+      "author": "zondy1i",
+      "base": "main",
+      "head_sha": "45dbd47ccdfc6cc7daf14e30700b440c07cb77ef",
+      "updated_at": "2026-11-29T00:11:40Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the crate unit tests, including compute_with_refuses_giant_programs_for_compact_fallback. Confirm that normal per-lane compute shaders still lower under the 1 MiB DXIL cap and that oversized programs return the compa",
+      "red_flags": [
+        "The 1 MiB DXIL cap is only exercised through the check_dxil_size helper; no real oversized program is tested end to end.",
+        "The PR description is truncated mid-sentence in the Impact section, so the claimed sweep timing and results cannot be fully verified.",
+        "Cache invalidation relies on bumping XCL_PER_LANE_SOURCE_ID automatically on edits to lower_dxil.rs, which is not visible in this diff."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2197,
+      "title": "Tests: expand pls_quota integration tests for disk free space and file attributes hooks",
+      "url": "https://github.com/xcl-dev/xcl/pull/2197",
+      "author": "heditrigui",
+      "base": "main",
+      "head_sha": "e616da2a45613f51e1833d27fcfbb296330a300e",
+      "updated_at": "2026-11-29T00:11:47Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm the new P:\\ disk-space, file-attribute, and GetFileAttributesEx size assertions pass, including the 123 B and 456 B sizes and ERROR_FILE_NOT_FOUND on the missing file.",
+      "red_flags": [
+        "Expected sizes 123 and 456 depend on fixture files created elsewhere in the test; the diff does not show that setup.",
+        "Attribute checks only assert the result is not INVALID_FILE_ATTRIBUTES and do not verify expected attribute bits."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2112,
+      "title": "Direct DXIL: convert integer PS inputs to float in v_interp_p2_*",
+      "url": "https://github.com/xcl-dev/xcl/pull/2112",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "36e1c89959d237dc7ea753a42d6c6edaebc1471b",
+      "updated_at": "2026-11-28T14:53:38Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2058,
+      "title": "Recompiler: VOP3 abs / neg on the shift-add and align ops act on the sign bit",
+      "url": "https://github.com/xcl-dev/xcl/pull/2058",
+      "author": "upipibi",
+      "base": "main",
+      "head_sha": "30457b210086c924df4be115feaded0128cfcc2e",
+      "updated_at": "2026-11-28T17:10:41Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler, tests; AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 1920,
+      "title": "Direct DXIL: sign-extend D16 image_store halves for SINT textures",
+      "url": "https://github.com/xcl-dev/xcl/pull/1920",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "a1e0ee891c99b353c1d9ffabcdc8d6fa196e711f",
+      "updated_at": "2026-11-28T21:37:08Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler, tests; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 1872,
+      "title": "Tests: isolate the default data folder per process",
+      "url": "https://github.com/xcl-dev/xcl/pull/1872",
+      "author": "mokkamokacaffe",
+      "base": "main",
+      "head_sha": "a477b388b4fe6733267ec8cc2758f13cb5d5d98f",
+      "updated_at": "2026-11-28T21:37:09Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [general; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
       "number": 1753,
       "title": "XGameRuntime: unregistering an association callback cancels it",
       "url": "https://github.com/xcl-dev/xcl/pull/1753",
@@ -364,65 +881,6 @@
       "red_flags": [
         "Unregister with wait=true called from inside the association callback itself would block on its own Running state and deadlock.",
         "Manual refcounting via Arc::into_raw/from_raw across the queue boundary is subtle; the submit-failure path needs a check for leaks or double"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2694,
-      "title": "VFS: route MAXIMUM_ALLOWED opens through the overlay",
-      "url": "https://github.com/xcl-dev/xcl/pull/2694",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "c4d013199b705fcc6dcff070e2dd687834af0ada",
-      "updated_at": "2026-11-28T14:12:25Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the vfs unit tests, including the new maximum_allowed_open_uses_an_overlay_copy test and the existing redirected-write tests. Confirm a MAXIMUM_ALLOWED open resolves to the overlay path and the original file bytes ar",
-      "red_flags": [
-        "MAXIMUM_ALLOWED now counts as write-capable, so read-only opens that request it may trigger copy-on-write and extra overlay copies.",
-        "The test reads the overlay file directly after open_decision; confirm the copy is materialized by that call and not only by a later open."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1287,
-      "title": "XAudio2: an XMA voice keeps the decoder's channels beyond 8",
-      "url": "https://github.com/xcl-dev/xcl/pull/1287",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "fe5b1f3b81b1ef64242c7ad1a8ef5f075b68d74a",
-      "updated_at": "2026-11-28T14:12:27Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the pcm16 and XMA voice unit tests; confirm a 10-channel XMA2 voice reports 10 PCM16 channels and an undecodable buffer submits. Check that the voice test actually runs on a device.",
-      "red_flags": [
-        "The XMA voice test returns early with a skip message when no audio device exists, so it can pass without exercising anything.",
-        "The clamp change to 64 applies to every caller of pcm16_for_rate, not only the XMA branch; other channel-count paths may be affected.",
-        "The 64-channel limit and Windows acceptance behavior come from one machine's observation and are asserted in code comments as fact."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -457,13 +915,13 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1149,
-      "title": "XAudio2: an XMA voice reports no bytes required, as the docs say",
-      "url": "https://github.com/xcl-dev/xcl/pull/1149",
+      "number": 1684,
+      "title": "kernelx: GetThreadName/SetThreadName set the Win32 error of NT failures",
+      "url": "https://github.com/xcl-dev/xcl/pull/1684",
       "author": "emirduran707",
       "base": "main",
-      "head_sha": "41c43053b10628515a0f528263b7fbf42e3190c7",
-      "updated_at": "2026-11-28T14:53:36Z",
+      "head_sha": "bb6f91b58e8d9942abe80a3ff4f88f218e447581",
+      "updated_at": "2026-11-28T14:26:28Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -478,51 +936,18 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Run the xcl unit tests, including decoded_voice_reports_no_bytes_required_to_the_title. Confirm an XMA voice's pass-start reports 0 bytes and an Opus voice still reports the PCM16 count.",
-      "red_flags": [
-        "The test builds DecodedVoiceState by hand, so the matches!(decoder, VoiceDecoder::Xma) derivation in create_decoded_voice is not exercised.",
-        "The Opus case relies on Arc::try_unwrap(...).ok().unwrap(), which panics if another reference to the state exists; this is fragile."
-      ],
-      "triaged_by": "claude-haiku-5-5"
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
     },
     {
-      "number": 1264,
-      "title": "VFS: hook FindFirstFileExA, which Windows does not send to the W hooks",
-      "url": "https://github.com/xcl-dev/xcl/pull/1264",
+      "number": 1682,
+      "title": "PE loader: an executable loaded as a library does not run its entry point",
+      "url": "https://github.com/xcl-dev/xcl/pull/1682",
       "author": "emirduran707",
       "base": "main",
-      "head_sha": "3755c18e492f3f1e4bf473a6e1cfcddf3480d46d",
-      "updated_at": "2026-11-28T15:16:47Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the new vfs_find_ansi integration test on Windows and confirm FindFirstFileExA on G:\\data\\* lists the overlay file and excludes the whiteouted original for both info levels. Check that non-VFS paths still pass throug",
-      "red_flags": [
-        "Integration test calls install() on the global process hooks, so it may interfere with other tests in the same binary.",
-        "Test has no visible cfg(windows) gate, and the hook's behavior was verified only under Wine and on one Windows build."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1119,
-      "title": "PE loader: thread callbacks wait for a DLL to be initialised",
-      "url": "https://github.com/xcl-dev/xcl/pull/1119",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "df3676101e0a3f03f5ae35575bdbffc39c40d1ce",
-      "updated_at": "2026-11-28T15:17:08Z",
+      "head_sha": "c8a426675198493f21015fcd06567ff61a7847d6",
+      "updated_at": "2026-11-28T14:26:30Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -537,13 +962,64 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Run the xcl loader unit tests, including thread_callbacks_wait_for_a_dll_to_be_initialised. Confirm that a DLL-thread-event callback is not run before initialisation, and that the executable still receives callbacks.",
-      "red_flags": [
-        "Test shares a static CALLS counter that is never reset; ordering or parallel runs of other tests could affect the count",
-        "No test covers the real LoadLibrary race where a thread event overlaps a DLL being mapped",
-        "Test modules use base 0 and entry_rva 0, so DllMain gating is not exercised with a real entry point"
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 1681,
+      "title": "XGameRuntime: XTaskQueueIsEmpty counts delayed callbacks not yet due",
+      "url": "https://github.com/xcl-dev/xcl/pull/1681",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "c53eed33ef1625568c739ca854e4eb34db8d1775",
+      "updated_at": "2026-11-28T07:07:00Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
       ],
-      "triaged_by": "claude-haiku-5-5"
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 1631,
+      "title": "D3D12.X: fix null device allocation info null-deref, overflow, and RowPitch truncation",
+      "url": "https://github.com/xcl-dev/xcl/pull/1631",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "ef0cb29e0ac9513a1ee641013bc5bf1d23bab0aa",
+      "updated_at": "2026-11-28T14:26:33Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
     },
     {
       "number": 1350,
@@ -579,13 +1055,13 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1030,
-      "title": "XAudio2: vectorize XMA2 ImdctPlan::imdct_half with runtime AVX2+FMA",
-      "url": "https://github.com/xcl-dev/xcl/pull/1030",
-      "author": "real-alponzo",
+      "number": 1292,
+      "title": "XGameRuntime: XNetworkingVerifyServerCertificate reads URLs of any length",
+      "url": "https://github.com/xcl-dev/xcl/pull/1292",
+      "author": "emirduran707",
       "base": "main",
-      "head_sha": "cdf2078e9bbccc5fd40caa7da167bd5be0c4cad5",
-      "updated_at": "2026-11-28T15:17:12Z",
+      "head_sha": "2bf1b58d17601ece270e42b457c4af1a2933bf41",
+      "updated_at": "2026-11-28T17:10:40Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -600,13 +1076,98 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Run the new avx2_imdct_matches_scalar_for_all_xma_sizes test and confirm AVX2+FMA output matches scalar for N=64..512 within 1e-5. Also confirm the scalar fallback is used when AVX2 or FMA is unavailable.",
+      "testing_hint": "Run the xcl unit tests, including request_url_reads_a_url_of_any_length. On Windows, confirm XNetworkingVerifyServerCertificate succeeds for a request URL of 2048+ characters instead of returning 0x8007007A.",
       "red_flags": [
-        "Large unsafe AVX2 block uses raw pointer writes and get_unchecked with no bounds checks in release builds",
-        "Diff truncated before the half=4 and later passes and post-rotation, so their correctness is unverified in the visible portion",
-        "Speedup figures come from a single-machine benchmark and are not reproduced by the test suite"
+        "The unit test uses a hand-written mock of WinHttpQueryOption, so real WinHTTP behavior for long URLs is not exercised.",
+        "The buffer grows to whatever length WinHTTP reports with no upper bound."
       ],
       "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1287,
+      "title": "XAudio2: an XMA voice keeps the decoder's channels beyond 8",
+      "url": "https://github.com/xcl-dev/xcl/pull/1287",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "fe5b1f3b81b1ef64242c7ad1a8ef5f075b68d74a",
+      "updated_at": "2026-11-28T14:12:27Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the pcm16 and XMA voice unit tests; confirm a 10-channel XMA2 voice reports 10 PCM16 channels and an undecodable buffer submits. Check that the voice test actually runs on a device.",
+      "red_flags": [
+        "The XMA voice test returns early with a skip message when no audio device exists, so it can pass without exercising anything.",
+        "The clamp change to 64 applies to every caller of pcm16_for_rate, not only the XMA branch; other channel-count paths may be affected.",
+        "The 64-channel limit and Windows acceptance behavior come from one machine's observation and are asserted in code comments as fact."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1264,
+      "title": "VFS: hook FindFirstFileExA, which Windows does not send to the W hooks",
+      "url": "https://github.com/xcl-dev/xcl/pull/1264",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "3755c18e492f3f1e4bf473a6e1cfcddf3480d46d",
+      "updated_at": "2026-11-28T15:16:47Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the new vfs_find_ansi integration test on Windows and confirm FindFirstFileExA on G:\\data\\* lists the overlay file and excludes the whiteouted original for both info levels. Check that non-VFS paths still pass throug",
+      "red_flags": [
+        "Integration test calls install() on the global process hooks, so it may interfere with other tests in the same binary.",
+        "Test has no visible cfg(windows) gate, and the hook's behavior was verified only under Wine and on one Windows build."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1192,
+      "title": "XGameSave: GetContainerInfo of a container with no saved data succeeds",
+      "url": "https://github.com/xcl-dev/xcl/pull/1192",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "e41e10546fcaa10beeb84f906b442884d24d83b4",
+      "updated_at": "2026-11-28T07:18:18Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
     },
     {
       "number": 1170,
@@ -639,13 +1200,13 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1292,
-      "title": "XGameRuntime: XNetworkingVerifyServerCertificate reads URLs of any length",
-      "url": "https://github.com/xcl-dev/xcl/pull/1292",
+      "number": 1154,
+      "title": "XGameRuntime: a task queue's termination callback runs on its completion port",
+      "url": "https://github.com/xcl-dev/xcl/pull/1154",
       "author": "emirduran707",
       "base": "main",
-      "head_sha": "2bf1b58d17601ece270e42b457c4af1a2933bf41",
-      "updated_at": "2026-11-28T17:10:40Z",
+      "head_sha": "cc8fbcd64d5aaa3efe11dd937a623082801e7c95",
+      "updated_at": "2026-11-28T07:18:17Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -660,21 +1221,47 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Run the xcl unit tests, including request_url_reads_a_url_of_any_length. On Windows, confirm XNetworkingVerifyServerCertificate succeeds for a request URL of 2048+ characters instead of returning 0x8007007A.",
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 1149,
+      "title": "XAudio2: an XMA voice reports no bytes required, as the docs say",
+      "url": "https://github.com/xcl-dev/xcl/pull/1149",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "41c43053b10628515a0f528263b7fbf42e3190c7",
+      "updated_at": "2026-11-28T14:53:36Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the xcl unit tests, including decoded_voice_reports_no_bytes_required_to_the_title. Confirm an XMA voice's pass-start reports 0 bytes and an Opus voice still reports the PCM16 count.",
       "red_flags": [
-        "The unit test uses a hand-written mock of WinHttpQueryOption, so real WinHTTP behavior for long URLs is not exercised.",
-        "The buffer grows to whatever length WinHTTP reports with no upper bound."
+        "The test builds DecodedVoiceState by hand, so the matches!(decoder, VoiceDecoder::Xma) derivation in create_decoded_voice is not exercised.",
+        "The Opus case relies on Arc::try_unwrap(...).ok().unwrap(), which panics if another reference to the state exists; this is fragile."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 571,
-      "title": "Console CPU instructions: leave CLWB intact while single stepping",
-      "url": "https://github.com/xcl-dev/xcl/pull/571",
-      "author": "Prime1997",
+      "number": 1119,
+      "title": "PE loader: thread callbacks wait for a DLL to be initialised",
+      "url": "https://github.com/xcl-dev/xcl/pull/1119",
+      "author": "emirduran707",
       "base": "main",
-      "head_sha": "ff37edccb1dabb9e39985b51ecf33a5e352c699a",
-      "updated_at": "2026-11-28T21:12:50Z",
+      "head_sha": "df3676101e0a3f03f5ae35575bdbffc39c40d1ce",
+      "updated_at": "2026-11-28T15:17:08Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -689,22 +1276,22 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Run the xcl crate unit tests, focusing on clwb_single_step_keeps_code_and_normal_faults_still_patch. Confirm TF-set visits leave the 4/5/6-byte CLWB bytes unchanged, and that TF-clear visits still NOP-patch and restore P",
+      "testing_hint": "Run the xcl loader unit tests, including thread_callbacks_wait_for_a_dll_to_be_initialised. Confirm that a DLL-thread-event callback is not run before initialisation, and that the executable still receives callbacks.",
       "red_flags": [
-        "Only the 4-, 5- and 6-byte CLWB forms are covered, with no TF-set coverage for other console-only instruction arms in the same handler.",
-        "Overlaps the same handler arm as #321; merge conflicts or a changed patch mechanism could invalidate the TF guard.",
-        "Test allocates and registers mapped modules with hardcoded names and relies on Drop cleanup; check for interference when tests run in parall"
+        "Test shares a static CALLS counter that is never reset; ordering or parallel runs of other tests could affect the count",
+        "No test covers the real LoadLibrary race where a thread event overlaps a DLL being mapped",
+        "Test modules use base 0 and entry_rva 0, so DllMain gating is not exercised with a real entry point"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 619,
-      "title": "XCL_NETWORK=0: IPv4-mapped loopback (::ffff:127.x.x.x) goes through",
-      "url": "https://github.com/xcl-dev/xcl/pull/619",
-      "author": "Kalmarv",
+      "number": 1030,
+      "title": "XAudio2: vectorize XMA2 ImdctPlan::imdct_half with runtime AVX2+FMA",
+      "url": "https://github.com/xcl-dev/xcl/pull/1030",
+      "author": "real-alponzo",
       "base": "main",
-      "head_sha": "29706267219676b8beab0d05dc8cab5364789014",
-      "updated_at": "2026-11-28T21:12:51Z",
+      "head_sha": "cdf2078e9bbccc5fd40caa7da167bd5be0c4cad5",
+      "updated_at": "2026-11-28T15:17:12Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -719,12 +1306,98 @@
         "throny"
       ],
       "disagrees": false,
-      "testing_hint": "Run the netoff unit tests, confirming only_loopback_goes_through passes. Check that ::ffff:127.0.0.1 is accepted by connect/sendto while ::ffff:8.8.8.8 still returns WSAENETUNREACH under XCL_NETWORK=0.",
+      "testing_hint": "Run the new avx2_imdct_matches_scalar_for_all_xma_sizes test and confirm AVX2+FMA output matches scalar for N=64..512 within 1e-5. Also confirm the scalar fallback is used when AVX2 or FMA is unavailable.",
       "red_flags": [
-        "Mapped-address test covers only 127.0.0.1 and 8.8.8.8; no boundary cases such as 126.255.x.x or 128.0.0.x mapped forms.",
-        "The mapped-form condition is a long single line, which is hard to review against the sockaddr_in6 offsets (addr at byte 8, mapped prefix at "
+        "Large unsafe AVX2 block uses raw pointer writes and get_unchecked with no bounds checks in release builds",
+        "Diff truncated before the half=4 and later passes and post-rotation, so their correctness is unverified in the visible portion",
+        "Speedup figures come from a single-machine benchmark and are not reproduced by the test suite"
       ],
       "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 802,
+      "title": "Recompiler: apply ABS / NEG on v_mov_b32, v_cndmask_b32 and two cvts",
+      "url": "https://github.com/xcl-dev/xcl/pull/802",
+      "author": "upipibi",
+      "base": "main",
+      "head_sha": "fed16e7da66f8fbd563146123485168fd759fb96",
+      "updated_at": "2026-11-28T17:10:44Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler, tests; AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 706,
+      "title": "Shaders: xcl disasm prints EXP targets and VINTRP attributes (#664)",
+      "url": "https://github.com/xcl-dev/xcl/pull/706",
+      "author": "milas6669",
+      "base": "main",
+      "head_sha": "a8561bdaf770bb03bf8c88ec866a948b6fe259d6",
+      "updated_at": "2026-11-28T15:17:13Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [recompiler; AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 687,
+      "title": "Shaders: xcl disasm prints VOP3 / VOP3P source and output modifiers (#664)",
+      "url": "https://github.com/xcl-dev/xcl/pull/687",
+      "author": "milas6669",
+      "base": "main",
+      "head_sha": "ae103e776e5c765f04a5276add86354980be0433",
+      "updated_at": "2026-11-28T16:48:33Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [recompiler; AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
     },
     {
       "number": 672,
@@ -761,13 +1434,105 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2171,
-      "title": "DXIL: lower v_bfe_u32 and v_bfe_i32 to Ubfe and Ibfe",
-      "url": "https://github.com/xcl-dev/xcl/pull/2171",
-      "author": "O5-7",
+      "number": 619,
+      "title": "XCL_NETWORK=0: IPv4-mapped loopback (::ffff:127.x.x.x) goes through",
+      "url": "https://github.com/xcl-dev/xcl/pull/619",
+      "author": "Kalmarv",
       "base": "main",
-      "head_sha": "628df6d4c56982ea424ada07b198452a6c10c3b4",
-      "updated_at": "2026-11-28T04:50:16Z",
+      "head_sha": "29706267219676b8beab0d05dc8cab5364789014",
+      "updated_at": "2026-11-28T21:12:51Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the netoff unit tests, confirming only_loopback_goes_through passes. Check that ::ffff:127.0.0.1 is accepted by connect/sendto while ::ffff:8.8.8.8 still returns WSAENETUNREACH under XCL_NETWORK=0.",
+      "red_flags": [
+        "Mapped-address test covers only 127.0.0.1 and 8.8.8.8; no boundary cases such as 126.255.x.x or 128.0.0.x mapped forms.",
+        "The mapped-form condition is a long single line, which is hard to review against the sockaddr_in6 offsets (addr at byte 8, mapped prefix at "
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 571,
+      "title": "Console CPU instructions: leave CLWB intact while single stepping",
+      "url": "https://github.com/xcl-dev/xcl/pull/571",
+      "author": "Prime1997",
+      "base": "main",
+      "head_sha": "ff37edccb1dabb9e39985b51ecf33a5e352c699a",
+      "updated_at": "2026-11-28T21:12:50Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the xcl crate unit tests, focusing on clwb_single_step_keeps_code_and_normal_faults_still_patch. Confirm TF-set visits leave the 4/5/6-byte CLWB bytes unchanged, and that TF-clear visits still NOP-patch and restore P",
+      "red_flags": [
+        "Only the 4-, 5- and 6-byte CLWB forms are covered, with no TF-set coverage for other console-only instruction arms in the same handler.",
+        "Overlaps the same handler arm as #321; merge conflicts or a changed patch mechanism could invalidate the TF guard.",
+        "Test allocates and registers mapped modules with hardcoded names and relies on Drop cleanup; check for interference when tests run in parall"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 349,
+      "title": "Recompiler: pixel comparison samples apply their LOD bias",
+      "url": "https://github.com/xcl-dev/xcl/pull/349",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "7d1c008da9127bde6076023cd3856a92dbb04c40",
+      "updated_at": "2026-11-28T17:48:13Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that positive and negative LOD bias on comparison samples select the coarser and finer mip per pixel, that zero bias and the min-LOD clamp match control, and that uncovered pixels keep the clear value.",
+      "red_flags": [
+        "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
+        "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3247,
+      "title": "D3D12.X: honor XCL_FRAME_DUMP=0 to disable periodic frame dumps",
+      "url": "https://github.com/xcl-dev/xcl/pull/3247",
+      "author": "Saksukella",
+      "base": "main",
+      "head_sha": "5179437baef08f5c84bc15a85a7e7f7626c98022",
+      "updated_at": "2026-11-29T00:03:10Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -775,271 +1540,201 @@
       ],
       "needs_nvidia": true,
       "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the unit test, then launch a D3D12.X title with XCL_FRAME_DUMP set to 0, false, off, and empty (no frame_<n>.bmp should appear), and to 1 and 4 (dumps at every 120th and 4th frame).",
+      "red_flags": [
+        "Doc comment for frame_dump_due now sits above parse_frame_dump_every, so frame_dump_due loses its documentation",
+        "Parser now trims whitespace, so values like \" 4 \" are accepted where they previously fell back to 120",
+        "No test covers frame_dump_due itself or the OnceLock caching path"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3245,
+      "title": "HLE/Bink: neutralize skipped movie frame buffers to YUV black",
+      "url": "https://github.com/xcl-dev/xcl/pull/3245",
+      "author": "Saksukella",
+      "base": "main",
+      "head_sha": "ae474ad1d7b2736fcea85bce04db3369e29c8c10",
+      "updated_at": "2026-11-28T23:58:38Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the unit tests bink_frame_buffers_abi_offsets and neutralize_frame_buffers_fills_yuv_black_and_skips_null_planes. Then play a title with XCL_SKIP_BINK set and confirm skipped movies show black, not green.",
+      "red_flags": [
+        "Fallback reads a frame-buffer pointer at a hardcoded handle offset (0xB0) that is not verified in the visible diff",
+        "Writes to registered plane memory on Windows depend on VirtualQuery checks; a wrong pointer could corrupt game memory",
+        "Diff is truncated, so BinkClose cleanup of OPENED_HANDLES and REGISTERED_BUFFERS cannot be confirmed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3237,
+      "title": "D3D12.X: coalesce contiguous WriteProcessMemory runs in write_changed_pages",
+      "url": "https://github.com/xcl-dev/xcl/pull/3237",
+      "author": "Lakanya",
+      "base": "main",
+      "head_sha": "b11fe096e2dcb554b47044c6baa33d9e1931f30e",
+      "updated_at": "2026-11-28T23:40:27Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that publishing a multi-megabyte GPU-written texture produces correct title memory contents, leaves unchanged pages out of MEM_WRITE_WATCH, and that read-only or guard pages fail closed. Run the two new unit tests",
+      "red_flags": [
+        "Runs are written sequentially, so a mid-run failure (e.g. a read-only page after earlier runs) leaves partial writes; the 'fail closed' word",
+        "The write_changed_pages test calls VirtualProtect and leaves pages in modified protection states until VirtualFree, and it does not assert t"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3229,
+      "title": "D3D12.X: report UMA DXGI backing and D3D12 heap commit without allocating UMA",
+      "url": "https://github.com/xcl-dev/xcl/pull/3229",
+      "author": "lnqigr",
+      "base": "main",
+      "head_sha": "0ba1060ca196d0a937087307cfb750bb2c1e11ed",
+      "updated_at": "2026-11-28T23:25:29Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm a fresh process's memory snapshot does not allocate the UMA window, and that 'D3D12 heaps' and the DXGI 'UMA window' parts appear without double counting in driver CUSTOM, mixed:, and shadowed open_uma modes.",
+      "red_flags": [
+        "Diff is truncated; the open_uma changes in real.rs (watched_regions split into non-local/local) are not fully visible for review",
+        "UMA_DXGI_BYTES stores a single device tuple, so a second device would overwrite the first's coherent UMA byte counts",
+        "Non-local vs local split is inferred from watched_regions lengths rather than DXGI-reported usage, so the subtraction in heap_charge may not"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3226,
+      "title": "D3D12.X: let independent submits bypass a busy copy pool",
+      "url": "https://github.com/xcl-dev/xcl/pull/3226",
+      "author": "gefydev",
+      "base": "main",
+      "head_sha": "df22f108e1146812b73f6df9e1f021c83faa3b6c",
+      "updated_at": "2026-11-28T23:03:20Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run two concurrent submits that use texture detiling or sparse scan/staging, and confirm the second caller completes without waiting on the copy pool and that output matches the single-threaded result. Then run the 60s D",
+      "red_flags": [
+        "When the pool is busy, the fallback runs all items serially on the caller, which is not the 'own independent batch' the summary describes an",
+        "The new test returns early without asserting when pool() is None, so it can pass without exercising the path.",
+        "The test depends on a 2-second recv_timeout and holds the static ONE lock, which may be timing-sensitive on loaded CI machines."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3217,
+      "title": "D3D12.X: skip clean sparse Map readbacks and track buffer copies/clears",
+      "url": "https://github.com/xcl-dev/xcl/pull/3217",
+      "author": "fixgep",
+      "base": "main",
+      "head_sha": "b4fdc7ac1b9a07f5c6bfa2d7821c4eacdbc37964",
+      "updated_at": "2026-11-28T22:19:00Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12, docs-ci, memory; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 3216,
+      "title": "Follow-ups to the nvidia-dev merge (#3203): lost diagnostics, stale tests, dead code",
+      "url": "https://github.com/xcl-dev/xcl/pull/3216",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "b6c449087b80499088bdce247d041d532ffea17e",
+      "updated_at": "2026-11-28T21:11:53Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
       "test_tier": 3,
       "areas": [
+        "area:d3d12",
+        "area:memory",
         "area:recompiler",
+        "area:shaders",
         "area:tests"
       ],
       "safe_checks": 0,
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Verify gpu_v_bfe_edge_cases passes in both wave modes and that the DXIL for V_BFE_U32/I32 validates and disassembles to dx.op.tertiary opcodes 52 and 51 when DXC is installed.",
-      "red_flags": [
-        "core_tests bfe_lowers_to_dxil_intrinsics returns early without DXC, so the opcode disassembly checks are skipped on machines lacking it",
-        "Lowering changes shader codegen for all V_BFE paths; the n=1 synthetic shader grows by 20 bytes, so the size tradeoff should be checked"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 431,
-      "title": "TLS: installing an image leaves other threads' blocks to the loader",
-      "url": "https://github.com/xcl-dev/xcl/pull/431",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "940f7cb7341c80a4bf493163962d1c0c2a0ee506",
-      "updated_at": "2026-11-25T14:29:03Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 2,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run `cargo test -p xcl --lib` repeatedly with several test threads and confirm no 0xC0000005. Check that a thread started before install sees the image template in its TLS block, and that the carrier's template bytes mat",
-      "red_flags": [
-        "Diff ends mid-test (carrier_holds_the_template is cut off), so the test body and the install_while_threads_exit test are not fully reviewabl",
-        "install() calls from_raw_parts on the template pointer without a visible null check when template_len > 0.",
-        "Removed the 'threads initialized' log line and the fill_existing_threads path; new threads now depend on ntdll filling blocks from the carri"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 936,
-      "title": "D3D12.X: register x64 .pdata unwind info for stub and guard thunks",
-      "url": "https://github.com/xcl-dev/xcl/pull/936",
-      "author": "real-alponzo",
-      "base": "main",
-      "head_sha": "9a1e18804c8903c77f2de6251b855ee41e8dce57",
-      "updated_at": "2026-11-28T21:13:00Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new unwind tests and confirm RtlLookupFunctionEntry/RtlVirtualUnwind walk from a stub or guard thunk to its caller. Then run a D3D12.X smoke test with a hook active and check eh::dump_threads output.",
-      "red_flags": [
-        "Test decide_check is an extern \"system\" callback that uses assert!; a panic there unwinds across FFI and aborts the test process instead of ",
-        "Diff is truncated before the end of make_stub_info, so the stub's unwind codes and RUNTIME_FUNCTION end are not fully verifiable from the sh"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1217,
-      "title": "PE loader: LoadLibrary waits for a game DLL another thread is loading",
-      "url": "https://github.com/xcl-dev/xcl/pull/1217",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "8933d646234246d1e64aff9291f9d2fa712dfd03",
-      "updated_at": "2026-11-26T04:05:27Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "From a second thread, LoadLibrary of a game DLL still mid-load should block until its DllMain finishes, then return its base, or NULL if DllMain returns FALSE. Confirm a re-entrant load on the loading thread returns imme",
-      "red_flags": [
-        "Test asserts non-return with a fixed 300ms timeout, which can be flaky on loaded CI machines",
-        "Re-entrant return on the loading thread is claimed in the summary but no test covers it",
-        "Failure path (DllMain returns FALSE, NULL to the waiter) is not exercised by the added test"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1218,
-      "title": "kernelx: the title's LoadLibrary of a system DLL takes its own reference",
-      "url": "https://github.com/xcl-dev/xcl/pull/1218",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "8200da864e6576b8a63d6b33effc2ec441666ff7",
-      "updated_at": "2026-11-26T04:05:29Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that LoadLibrary then FreeLibrary of a System32 DLL leaves it loaded and its imports still callable, and that a path-based LoadLibrary loads that file and a failed path load does not break a later bare-name load.",
-      "red_flags": [
-        "Return value of GetModuleHandleExW is not checked; if it fails, the title's reference is silently not taken.",
-        "system_module now calls LoadLibraryW on every path-based call, changing behavior for all callers of system_module, not just the title's Load",
-        "Tests copy a system DLL into a temp directory and depend on Wine special-casing, making results environment-sensitive."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1219,
-      "title": "XAudio2: refuse invalid decoded buffers before they reach the decoder",
-      "url": "https://github.com/xcl-dev/xcl/pull/1219",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "4a01d21172b965e323d98e4e2bf12342a8bea836",
-      "updated_at": "2026-11-26T04:05:30Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm that a LoopCount 300 buffer and a 65th queued buffer are refused with XAUDIO2_E_INVALID_CALL, and that the resubmitted buffer decodes to the same PCM as a fresh decoder. Run where an audio device is present, sinc",
-      "red_flags": [
-        "Test returns early without asserting when no audio device exists, so CI without audio may pass with no coverage.",
-        "Test relies on hard-coded vtable slot indices (12, 19) and a 3-second wall-clock wait for buffer completion, which may be fragile.",
-        "The GetState HRESULT is ignored in submit_decoded_buffer; a failed query leaves buffers_queued at 0 and the queue check silently passes."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1237,
-      "title": "XGameRuntime: XNetworking change registrations fire the initial callback",
-      "url": "https://github.com/xcl-dev/xcl/pull/1237",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "e2a4b1d3190260b7a8799b916b5de5f7a5b69ab1",
-      "updated_at": "2026-11-26T04:17:25Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify each register call fires exactly one initial callback on the queue's completion port, with port 3074 and network_initialized true, and that a null callback returns E_INVALIDARG. Run the unit test and the suite.",
-      "red_flags": [
-        "Test covers only an immediate queue; the non-immediate path and the refused-queue path (free plus warning) are not exercised.",
-        "Callback pointer is stored as usize and transmuted without validation; a non-function value would be UB when delivered."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1240,
-      "title": "XAudio2: vectorize acphal i16-to-f32 PCM conversion with runtime AVX2",
-      "url": "https://github.com/xcl-dev/xcl/pull/1240",
-      "author": "real-alponzo",
-      "base": "main",
-      "head_sha": "ae27c9e101166065a2e72279123a4c240608d00b",
-      "updated_at": "2026-11-26T04:32:25Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new convert_i16_to_f32_avx2_matches_scalar_bit_for_bit test on an AVX2 and a non-AVX2 path. Confirm decoded XAudio2 Opus output sample values and non-zero counts are unchanged.",
-      "red_flags": [
-        "PR description benchmark table is truncated and no benchmark code is included, so the speedup claims are not verifiable from the diff",
-        "New unsafe AVX2 path with raw pointer loads/stores; the bounds reasoning (len = min of both slices) should be checked in review"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1242,
-      "title": "XGameRuntime: avoid leaking Mount handles in mount_with_ui_async",
-      "url": "https://github.com/xcl-dev/xcl/pull/1242",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "7124d1efab59ad2cadbecee8c95a356dfa6188b4",
-      "updated_at": "2026-11-26T04:32:26Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm mount_with_ui_async returns E_INVALIDARG for a null block and E_ABORT for a terminated queue without changing LIVE_MOUNTS, and that a normal mount still returns a usable handle that closes cleanly.",
-      "red_flags": [
-        "Null or invalid id now silently passes a null pointer to XPackageMount instead of the caller's pointer, so the error path changes",
-        "XPackageMount now runs on the async worker thread, so its timing and error propagation differ from before",
-        "LIVE_MOUNTS is a process-global counter; tests that mount packages without ASYNC_TEST_LOCK could make the leak assertions flaky"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2634,
-      "title": "xcl run: report log write failures once",
-      "url": "https://github.com/xcl-dev/xcl/pull/2634",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "e897ce3032fa482c0f7bd903db0f17cf71e957dd",
-      "updated_at": "2026-11-26T08:14:06Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the xcl log.rs unit tests and confirm a failing write or flush is reported once on stderr while later log calls still attempt the flush. Check that normal logging output is unchanged.",
-      "red_flags": [
-        "WRITE_FAILED is one process-wide flag shared by write and flush, so a later distinct failure is suppressed silently.",
-        "The once-only guard is a static, so the real stderr path cannot be isolated per test; tests cover only the injected-writer helpers.",
-        "write_log_entry_with wraps report in a redundant closure, which is harmless but adds noise."
-      ],
-      "triaged_by": "claude-haiku-5-5"
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [d3d12, memory, recompiler; NVIDIA]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
     },
     {
       "number": 3193,
@@ -1069,41 +1764,256 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 926,
-      "title": "Opus: only take MFT output types with the decoder's channel count, cap stream-change retries",
-      "url": "https://github.com/xcl-dev/xcl/pull/926",
-      "author": "DavidM1911",
+      "number": 3183,
+      "title": "Tests: pipeline library tests no longer share a build with two shader tests",
+      "url": "https://github.com/xcl-dev/xcl/pull/3183",
+      "author": "tiagonleal",
       "base": "main",
-      "head_sha": "8d0176d9b8099092d2c9809bf25630be68e7d7ee",
-      "updated_at": "2026-11-28T21:12:55Z",
+      "head_sha": "78477c1bc5b4f4b40ad0dfba3d145a4ba37a805a",
+      "updated_at": "2026-11-28T23:09:46Z",
       "goal": false,
-      "gpu_targets": [],
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 0,
+      "areas": [
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the pipeline_library, warm_library, and shaders pipeline_cap tests repeatedly in parallel to confirm the builder test sees exactly 2 entries and no PoisonError cascade appears.",
+      "red_flags": [
+        "Poison recovery via into_inner may hide a real failure left in shared BUILD state after a panic",
+        "Other shaders.rs tests that compile compute pipelines still skip BUILD_TEST, so the shared-builder race may remain possible",
+        "Fix is test-side serialization; the process-wide BUILD global that causes the leak is unchanged"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3101,
+      "title": "Shaders: verify native two-pass recipe receipts",
+      "url": "https://github.com/xcl-dev/xcl/pull/3101",
+      "author": "thehollowedone",
+      "base": "main",
+      "head_sha": "daf03febbab3d2a5f58d66cab5c5685d210a7d52",
+      "updated_at": "2026-11-28T23:19:03Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run a native two-pass mesh recipe through preparation, then confirm the next run defers it when both gfx- mesh and hash-named compute files exist. Also confirm a switch-form retry discards receipts from the failed heap-w",
+      "red_flags": [
+        "The warm_replay.rs hunk is truncated mid-line (a stray '-t'), so the v3 receipt index and pass-role logic cannot be reviewed.",
+        "Old graphics receipts are revalidated rather than dropped; migration and revalidation behavior needs direct testing.",
+        "Switch-form retry now discards receipts via checkpoint and discard_since; a missed discard could let stale files satisfy the retry."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3040,
+      "title": "Recompiler: add exact wave-local eligibility analysis for wave64 compute",
+      "url": "https://github.com/xcl-dev/xcl/pull/3040",
+      "author": "coolpersonnn",
+      "base": "main",
+      "head_sha": "c56cfcdd3b11ed13d894bdc4eff0edbf34ae2781",
+      "updated_at": "2026-11-29T00:14:21Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
       "needs_nvidia": false,
-      "needs_amd": false,
+      "needs_amd": true,
       "test_tier": 1,
       "areas": [
+        "area:docs-ci",
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the wave_local CPU unit tests and fixtures, and confirm wave64 compute programs with DPP16 row masks, SDWA SGPR pairs, and cross-half ops get the expected NoCrossHalf, SingleWave, or Reject result.",
+      "red_flags": [
+        "Very dense one-line control flow in analyze() and partial_blocks() makes the eligibility proof hard to review; split into named helpers befo",
+        "File header carries a future-dated adaptation stamp (2026-11-27) and a copyright line that names upstream projects; verify attribution and d",
+        "Several rejects return pc 0 (empty program, LDS, analyzer errors), which weakens diagnostics for the census and tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2955,
+      "title": "D3D12.X: with XCL_LOOK_STATS=2 split a present's time on the submitter",
+      "url": "https://github.com/xcl-dev/xcl/pull/2955",
+      "author": "thisguyStan",
+      "base": "main",
+      "head_sha": "80e2ee45f65a5c988a48c7a85985da28856b52b2",
+      "updated_at": "2026-11-28T22:49:32Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
         "area:hle"
       ],
       "safe_checks": 0,
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Decode stereo and multichannel Opus streams through the MF path on Windows and confirm output still works. Also check that configure_output errors cleanly when no output type matches the channel count, and that a fifth s",
+      "testing_hint": "Run with XCL_LOOK_STATS=2 and confirm the four new present entries appear in the submitter summary and the completed total counts each present once. With the switch off, confirm no output or timing change, then run the u",
       "red_flags": [
-        "No test covers the new channel-count filter or the stream-change cap; both need a live IMFTransform to exercise",
-        "If the MFT offers only mismatched channel counts, configure_output may now fail where it previously succeeded. Confirm that error path is ha",
-        "The cap of 4 stream changes is a new hard failure; legitimate multi-step reconfiguration would now abort playback"
+        "Summary text is truncated mid-sentence (\"this \") and omits the XCL_STALL_TRACE overlap explanation",
+        "PresentRecord timer spans several early-return paths; confirm each drops the timer without skewing the recorded duration",
+        "PresentSwap may double-report with the XCL_STALL_TRACE present timing; verify the two reports are not summed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1083,
-      "title": "TLS: harden take_slot_zero against TEB UAF and stale MOVED entries",
-      "url": "https://github.com/xcl-dev/xcl/pull/1083",
-      "author": "real-alponzo",
+      "number": 2925,
+      "title": "D3D12.X: a split whose Close fails leaves that list out and goes on",
+      "url": "https://github.com/xcl-dev/xcl/pull/2925",
+      "author": "KOLESNiii",
       "base": "main",
-      "head_sha": "39ea43e9d95d706aaa6ec679c7544d63c822a566",
-      "updated_at": "2026-11-28T21:12:56Z",
+      "head_sha": "9f92e8c8fb60f4d859d3891fe2fb75b862d154ec",
+      "updated_at": "2026-11-28T23:23:51Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Force a mid-list split Close failure and confirm recording continues in the next segment, later segments submit, and the device stays alive. Also confirm the fail-closed path when no stand-in can be recorded.",
+      "red_flags": [
+        "Stand-in list is reserved on every split, even when Close succeeds, adding allocation cost on the common path.",
+        "Failed list's GPU work is silently dropped, so output may be wrong without a visible error beyond a warn log.",
+        "Test rig needs a real GPU and returns Err (skips) when unavailable, so coverage may be absent in CI."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2873,
+      "title": "D3D12.X: copy texture regions with unaligned footprints through scratch",
+      "url": "https://github.com/xcl-dev/xcl/pull/2873",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "cd1f42261ab6676a140be82e8a2d9c3b8387ff79",
+      "updated_at": "2026-11-27T17:55:58Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2856,
+      "title": "D3D12.X: keep logic ops on pipelines whose render targets are all UINT",
+      "url": "https://github.com/xcl-dev/xcl/pull/2856",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "a9e51cc4a56de0a61d1e9def7f2b4373e5b8991f",
+      "updated_at": "2026-11-28T16:08:30Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2769,
+      "title": "Recompiler: enforce LOOP_BUDGET at loop headers in per-lane lowering",
+      "url": "https://github.com/xcl-dev/xcl/pull/2769",
+      "author": "Saksukella",
+      "base": "main",
+      "head_sha": "a68bf237e5d02a72df1f1311b40897c1aa432c57",
+      "updated_at": "2026-11-28T23:54:16Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the four new loop-budget regression tests and the XCL_PER_LANE=1 recompiler suite. Confirm that loops within budget still complete and that exhausted lanes exit from the loop header without changing output.",
+      "red_flags": [
+        "Diff is truncated; the full exit-path and per-region budget logic cannot be fully reviewed from the excerpt",
+        "Budget enforcement changes control flow for every loop, so legitimate long loops may now exit early and alter results",
+        "Kernel-only per-region budgets diverge from compute/graphics handling, which depends on an external compiler-crash workaround (#2874)"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2722,
+      "title": "Stubs: record R8/R9 argument registers of stub calls in the report",
+      "url": "https://github.com/xcl-dev/xcl/pull/2722",
+      "author": "amazedturnip",
+      "base": "main",
+      "head_sha": "315e3f85e2eb51a490643560fca3e91c52d3c6be",
+      "updated_at": "2026-11-26T11:49:31Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1117,22 +2027,91 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Run the new tls_slot_zero integration tests and confirm TLS slot 0/k exchange works with threads starting and exiting concurrently, including a thread killed via TerminateThread not blocking later slot swaps.",
-      "red_flags": [
-        "Suspend/resume of peer threads around raw pointer writes risks deadlock or inconsistent TEB state if a suspended thread holds loader lock",
-        "Diff is truncated; unverified that phase-2 restore handles threads that exited between phases",
-        "Stale MOVED pruning relies on WaitForSingleObject liveness; TID reuse and handle lifetime need verification"
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle, tests; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2713,
+      "title": "D3D12.X: read back the swap chain buffer for the frame dump and guard readback_copy",
+      "url": "https://github.com/xcl-dev/xcl/pull/2713",
+      "author": "itsSio",
+      "base": "main",
+      "head_sha": "6d29dc265b2a2cd5508b31b0da53c4ecb8e9566b",
+      "updated_at": "2026-11-26T12:49:52Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
       ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [d3d12; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2702,
+      "title": "BCPack: replace bit-packing loops with compile-time LUTs and precomputed masks in victory",
+      "url": "https://github.com/xcl-dev/xcl/pull/2702",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "d4baa281541c058cda6cd4553d5c0f9f26249918",
+      "updated_at": "2026-11-26T07:14:03Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:directstorage"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [directstorage; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2686,
+      "title": "Ignore rotated runtime reports",
+      "url": "https://github.com/xcl-dev/xcl/pull/2686",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "568d085d0aa08f83e961addf9e57e84ebe859a9b",
+      "updated_at": "2026-11-26T06:17:40Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm that logs/report.prev.json is ignored by git status after a rotation, and that tracked files and the existing report.json ignore rule are unaffected.",
+      "red_flags": [],
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2644,
-      "title": "Scripts: match smoke report headers on their own lines",
-      "url": "https://github.com/xcl-dev/xcl/pull/2644",
+      "number": 2685,
+      "title": "Accept spaced tiling table terminators",
+      "url": "https://github.com/xcl-dev/xcl/pull/2685",
       "author": "luckyteagirl",
       "base": "main",
-      "head_sha": "61920f94b93ff6cdcf4a1620999a4b6c79757eb2",
-      "updated_at": "2026-11-26T05:05:57Z",
+      "head_sha": "9915c8b37119f85c370fc25dd02f331b5a743c09",
+      "updated_at": "2026-11-27T05:57:39Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1146,20 +2125,18 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Run scripts/test_pr_check.py and confirm a title containing 'xcl-smoke v1' no longer ends the block, while two reports in one fence still parse as separate blocks.",
-      "red_flags": [
-        "New test asserts only that no problems are reported; it does not check that the block's fields were parsed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
+      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
     },
     {
-      "number": 2645,
-      "title": "Scripts: replace coverage baselines atomically",
-      "url": "https://github.com/xcl-dev/xcl/pull/2645",
+      "number": 2684,
+      "title": "Resolve relative game path in smoke runs",
+      "url": "https://github.com/xcl-dev/xcl/pull/2684",
       "author": "luckyteagirl",
       "base": "main",
-      "head_sha": "5310ccce9ff14d9e0faabb4b2af2b770c27b42ff",
-      "updated_at": "2026-11-26T05:05:58Z",
+      "head_sha": "a9d11d6c6f85367c10c77e3b5275987405b50904",
+      "updated_at": "2026-11-27T05:26:35Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1173,21 +2150,21 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Run the coverage gate tests and confirm that a failed baseline replacement leaves the previous file intact and cleans up temp files, and that a retry succeeds. On POSIX, confirm the existing baseline's mode is kept.",
+      "testing_hint": "Run the new fixture test and confirm that absolute, relative (.\\Game With Spaces), and '.' game paths yield the same title hash and that the stand-in launcher receives the resolved path.",
       "red_flags": [
-        "A new baseline with no existing file inherits NamedTemporaryFile's 0600 mode instead of the umask default, a silent permission change",
-        "The new test calls a run() helper that is not in the visible diff; confirm it is defined in the test module"
+        "Title comparison can pass when no title line is produced: if both blocks lack a 'title:' line, the null-to-null comparison does not throw.",
+        "The rooted-path regex treats rooted paths like '\\foo' or 'C:foo' inconsistently, and the change does not verify the resolved game folder exi"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2650,
-      "title": "Scripts: decode coverage sweeps as UTF-8",
-      "url": "https://github.com/xcl-dev/xcl/pull/2650",
+      "number": 2681,
+      "title": "Ignore commented GDK table rows",
+      "url": "https://github.com/xcl-dev/xcl/pull/2681",
       "author": "luckyteagirl",
       "base": "main",
-      "head_sha": "cfc5192219307be520587eedb65888e261b6a480",
-      "updated_at": "2026-11-26T05:09:12Z",
+      "head_sha": "499738640791d2c65e6822fe04d100271f8547b0",
+      "updated_at": "2026-11-26T08:58:07Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1201,9 +2178,464 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Confirm the coverage gate decodes XCL output as UTF-8 under a non-UTF-8 locale, and that the new regression fails on the old text=True path and passes with encoding=\"utf-8\".",
+      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2680,
+      "title": "Document optional UMA window layouts",
+      "url": "https://github.com/xcl-dev/xcl/pull/2680",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "4ed94c966a21a3ac0c5bb932a4f9e49362006338",
+      "updated_at": "2026-11-26T06:01:01Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm the README Memory row renders correctly and that the XCL_HEAP_WINDOWS and XCL_UMA_WINDOWS names and defaults match the current source.",
       "red_flags": [
-        "subprocess.run has no errors= handler, so malformed UTF-8 output from XCL would still raise UnicodeDecodeError"
+        "Documents environment variable names and window counts that are not verified by this diff alone"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2679,
+      "title": "Use an effective trace import exclusion example",
+      "url": "https://github.com/xcl-dev/xcl/pull/2679",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "5d994c1aad53e6997bd1f77256471f0b871b6db5",
+      "updated_at": "2026-11-26T05:58:17Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm the README example string parses as documented: a '-' prefixed kernelx.dll!VirtualAlloc exclusion alongside the gameinput inclusion, and that the described prefix-match behavior matches the implementation.",
+      "red_flags": [
+        "Docs-only change; verify the described prefix-match semantics against the actual XCL_TRACE_IMPORTS parser before merging"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2677,
+      "title": "Clarify Bink skip environment values",
+      "url": "https://github.com/xcl-dev/xcl/pull/2677",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "4255b2f0f17813f5233a33c31f63bea4511a5651",
+      "updated_at": "2026-11-26T05:54:49Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm the README wording for XCL_SKIP_BINK matches the parser's actual behavior for empty, whitespace-padded, and mixed-case values. Docs-only change; no runtime retest needed.",
+      "red_flags": [],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2676,
+      "title": "Allow test runner thread overrides",
+      "url": "https://github.com/xcl-dev/xcl/pull/2676",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "23c12a4200bfef126cda93c97fd190d9c21df74a",
+      "updated_at": "2026-11-26T06:22:15Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test-test-threads.tests.ps1 under both powershell.exe and pwsh, then confirm an explicit --test-threads in test.ps1 overrides the four-thread default and RUST_TEST_THREADS is restored afterward.",
+      "red_flags": [
+        "Fixture depends on a Windows cmd.exe cargo shim on PATH; not portable to non-Windows runners",
+        "New .tests.ps1 file is not shown wired into any CI or runner entry point, so it may never execute",
+        "Relies on libtest giving CLI --test-threads precedence over RUST_TEST_THREADS; the test checks forwarding, not the actual thread count"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2675,
+      "title": "Clarify required GPU skip modes in README",
+      "url": "https://github.com/xcl-dev/xcl/pull/2675",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "f2644f0a7ca3c2341e76a3ef34cfd17143d930e6",
+      "updated_at": "2026-11-26T05:53:16Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm the README's XCL_REQUIRE_GPU rules match runner::skip_test: wave64 allows only 'no mesh shaders' skips, mesh allows only 'no wave64', and wave64,mesh fails all. Check the wording is accurate.",
+      "red_flags": [
+        "Documents skip-exemption behavior that is defined in code not changed by this PR; the stated rules are unverified against the implementation"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2674,
+      "title": "Ignore whitespace in RDNA2 instruction flags",
+      "url": "https://github.com/xcl-dev/xcl/pull/2674",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "72e160e05d343783f97836f627b154aa3e03b12f",
+      "updated_at": "2026-11-26T09:57:17Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2672,
+      "title": "Resolve relative smoke launcher path",
+      "url": "https://github.com/xcl-dev/xcl/pull/2672",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "da683503aab15e09aef38dc6183b8709e843b3ca",
+      "updated_at": "2026-11-26T05:48:43Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new relative-path regression script from the repo root and confirm smoke.ps1 with `-Xcl .\\xcl.cmd` after Push-Location launches the fixture launcher and reports the expected frame and PresentX counts.",
+      "red_flags": [
+        "The regression asserts an exact smoke output string, so it will break if the smoke summary format changes.",
+        "The test is Windows-only (.cmd launcher, powershell.exe/pwsh.exe) and may not run in non-Windows CI."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2669,
+      "title": "Read saved coverage reports with JSON encoding detection",
+      "url": "https://github.com/xcl-dev/xcl/pull/2669",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "06e6c86d168bcf97f8832151fa12bbad06e10a45",
+      "updated_at": "2026-11-26T06:07:24Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2668,
+      "title": "Find complete shader layout pointer pair",
+      "url": "https://github.com/xcl-dev/xcl/pull/2668",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "e9f200797c1484e03586c1dc01181a18585c2cb5",
+      "updated_at": "2026-11-26T07:02:00Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test_check_layout_pair.py and confirm the unrelated s13 mask is skipped and the s5 pair yields one on-boundary and one off-boundary load. Also confirm check_layout.py still reports 'no table pointer pattern' ",
+      "red_flags": [
+        "Low-register match (s_mov sN, s0) is searched across the whole listing, not tied to the same block as the high-register mask, so an unrelate",
+        "Test mocks subprocess.run globally and runs the script via runpy with patched sys.argv, so it depends on the script's CLI and output format.",
+        "Test asserts only the summary counts and not the specific load offsets or pair selected."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2667,
+      "title": "Report empty XCL smoke logs clearly",
+      "url": "https://github.com/xcl-dev/xcl/pull/2667",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "6bacea44095c7fb9f362178bb5e391f2128c0ea0",
+      "updated_at": "2026-11-26T05:44:01Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test-smoke-empty-log.tests.ps1 on Windows and confirm it prints 'smoke-empty-log: ok'. Also confirm an empty or whitespace-only XCL log stops smoke.ps1 with the 'XCL log is empty' message before any parsing.",
+      "red_flags": [
+        "Test relies on a cmd.exe fixture and a Windows temp path, so it cannot run on non-Windows hosts"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2665,
+      "title": "Validate repeated BC7 dictionary widths",
+      "url": "https://github.com/xcl-dev/xcl/pull/2665",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "d3d959a18c97d88fa9446fb49102daf79544059e",
+      "updated_at": "2026-11-26T07:01:52Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new unittest for gen_bcpack_victory_tables.py. Confirm a consistent synthetic table is accepted, and that mismatched repeated widths are rejected with the prior output file left unchanged.",
+      "red_flags": [
+        "Layout offsets (116-byte entries, 50-byte width offset, 77982-byte blob) are hardcoded in the test and rely on an external reference that is",
+        "Entry 0 is exempt from the width check, so its first-index position is not validated"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2662,
+      "title": "Scripts: map PE export RVAs only into file-backed bytes",
+      "url": "https://github.com/xcl-dev/xcl/pull/2662",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "649d3856e7985f8afb5db9af64d40d1dec5e6d6d",
+      "updated_at": "2026-11-27T05:48:19Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2661,
+      "title": "Scripts: parse C integer spellings in tiling masks",
+      "url": "https://github.com/xcl-dev/xcl/pull/2661",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "d002e93325456cd74aff9d07efc30757bf4325da",
+      "updated_at": "2026-11-26T05:30:33Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test_gen_tiling.py and confirm octal 010 and 0X10 in a swizzle table generate 0x8 and 0x10, and that X0 ^ 010 yields 0x9. Regeneration should succeed without ValueError.",
+      "red_flags": [
+        "Test asserts only one generated row substring, so other rows and the rest of the generated file are unchecked."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2660,
+      "title": "Scripts: follow reachable record-writer fallback calls",
+      "url": "https://github.com/xcl-dev/xcl/pull/2660",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "1070cc57ff5d194e75c0b22f4819526735e6d8cd",
+      "updated_at": "2026-11-26T05:28:36Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2659,
+      "title": "Scripts: read BOM-marked record-writer listings",
+      "url": "https://github.com/xcl-dev/xcl/pull/2659",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "c3bf8a7fd23a66424037018c535f73ea79f40bc5",
+      "updated_at": "2026-11-26T05:19:53Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the record-writer test and confirm UTF-8, UTF-8 with BOM, and UTF-16 listings each report the same record-write sites, with the same register, length, header, and vtable slot.",
+      "red_flags": [
+        "UTF-16 listings without a BOM are still read as UTF-8 and will silently yield zero sites",
+        "Test diff does not show the assertion body, so it is unclear whether the zero-site case is checked explicitly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2658,
+      "title": "Scripts: reject GDK vtable slots outside u8",
+      "url": "https://github.com/xcl-dev/xcl/pull/2658",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "d489d6fbf200a46ac4f4d629e7bf9a70d1ceea1a",
+      "updated_at": "2026-11-26T05:19:51Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test_gen_gdk_table.py. Confirm slot 255 generates the table, slot 256 exits nonzero with 'Example: slot 256' on stderr, and the previously generated gdk_table.rs bytes are unchanged.",
+      "red_flags": [
+        "The diff does not show whether gen_gdk_table.py imports sys; the new sys.exit call depends on it."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2655,
+      "title": "Scripts: print unbounded BVH ranges in ASCII",
+      "url": "https://github.com/xcl-dev/xcl/pull/2655",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "9d4d960e409e127dc8f2ccda8ebfd69172b73311",
+      "updated_at": "2026-11-26T05:17:23Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test_bvhb_shaders.py under a cp1252 stdout and confirm an unbounded SRV range prints as 'SRVxunbounded@7' while bounded ranges and register class and start register are unchanged.",
+      "red_flags": [
+        "Synthetic RTS0 fixture offsets and sizes are hand-packed and not checked against the parser's version 1/2 layout.",
+        "Only the descriptor-table range print path changed; other non-ASCII output in the script was not audited for CP1252 safety."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1263,13 +2695,13 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2655,
-      "title": "Scripts: print unbounded BVH ranges in ASCII",
-      "url": "https://github.com/xcl-dev/xcl/pull/2655",
+      "number": 2651,
+      "title": "Scripts: allow smoke artifacts in source log directory",
+      "url": "https://github.com/xcl-dev/xcl/pull/2651",
       "author": "luckyteagirl",
       "base": "main",
-      "head_sha": "9d4d960e409e127dc8f2ccda8ebfd69172b73311",
-      "updated_at": "2026-11-26T05:17:23Z",
+      "head_sha": "382a161b3eb112d2676825913bd451e9744232a7",
+      "updated_at": "2026-11-26T16:31:51Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1283,21 +2715,18 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Run scripts/test_bvhb_shaders.py under a cp1252 stdout and confirm an unbounded SRV range prints as 'SRVxunbounded@7' while bounded ranges and register class and start register are unchanged.",
-      "red_flags": [
-        "Synthetic RTS0 fixture offsets and sizes are hand-packed and not checked against the parser's version 1/2 layout.",
-        "Only the descriptor-table range print path changed; other non-ASCII output in the script was not audited for CP1252 safety."
-      ],
-      "triaged_by": "claude-haiku-5-5"
+      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
     },
     {
-      "number": 2658,
-      "title": "Scripts: reject GDK vtable slots outside u8",
-      "url": "https://github.com/xcl-dev/xcl/pull/2658",
+      "number": 2650,
+      "title": "Scripts: decode coverage sweeps as UTF-8",
+      "url": "https://github.com/xcl-dev/xcl/pull/2650",
       "author": "luckyteagirl",
       "base": "main",
-      "head_sha": "d489d6fbf200a46ac4f4d629e7bf9a70d1ceea1a",
-      "updated_at": "2026-11-26T05:19:51Z",
+      "head_sha": "cfc5192219307be520587eedb65888e261b6a480",
+      "updated_at": "2026-11-26T05:09:12Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1311,20 +2740,20 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Run scripts/test_gen_gdk_table.py. Confirm slot 255 generates the table, slot 256 exits nonzero with 'Example: slot 256' on stderr, and the previously generated gdk_table.rs bytes are unchanged.",
+      "testing_hint": "Confirm the coverage gate decodes XCL output as UTF-8 under a non-UTF-8 locale, and that the new regression fails on the old text=True path and passes with encoding=\"utf-8\".",
       "red_flags": [
-        "The diff does not show whether gen_gdk_table.py imports sys; the new sys.exit call depends on it."
+        "subprocess.run has no errors= handler, so malformed UTF-8 output from XCL would still raise UnicodeDecodeError"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2659,
-      "title": "Scripts: read BOM-marked record-writer listings",
-      "url": "https://github.com/xcl-dev/xcl/pull/2659",
+      "number": 2646,
+      "title": "Scripts: let local PR checks use an upstream main ref",
+      "url": "https://github.com/xcl-dev/xcl/pull/2646",
       "author": "luckyteagirl",
       "base": "main",
-      "head_sha": "c3bf8a7fd23a66424037018c535f73ea79f40bc5",
-      "updated_at": "2026-11-26T05:19:53Z",
+      "head_sha": "0076516606324eb898d50f29cc7b5f1a06bd4450",
+      "updated_at": "2026-11-26T06:03:11Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1338,229 +2767,267 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Run the record-writer test and confirm UTF-8, UTF-8 with BOM, and UTF-16 listings each report the same record-write sites, with the same register, length, header, and vtable slot.",
+      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2645,
+      "title": "Scripts: replace coverage baselines atomically",
+      "url": "https://github.com/xcl-dev/xcl/pull/2645",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "5310ccce9ff14d9e0faabb4b2af2b770c27b42ff",
+      "updated_at": "2026-11-26T05:05:58Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the coverage gate tests and confirm that a failed baseline replacement leaves the previous file intact and cleans up temp files, and that a retry succeeds. On POSIX, confirm the existing baseline's mode is kept.",
       "red_flags": [
-        "UTF-16 listings without a BOM are still read as UTF-8 and will silently yield zero sites",
-        "Test diff does not show the assertion body, so it is unclear whether the zero-site case is checked explicitly"
+        "A new baseline with no existing file inherits NamedTemporaryFile's 0600 mode instead of the umask default, a silent permission change",
+        "The new test calls a run() helper that is not in the visible diff; confirm it is defined in the test module"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2661,
-      "title": "Scripts: parse C integer spellings in tiling masks",
-      "url": "https://github.com/xcl-dev/xcl/pull/2661",
+      "number": 2644,
+      "title": "Scripts: match smoke report headers on their own lines",
+      "url": "https://github.com/xcl-dev/xcl/pull/2644",
       "author": "luckyteagirl",
       "base": "main",
-      "head_sha": "d002e93325456cd74aff9d07efc30757bf4325da",
-      "updated_at": "2026-11-26T05:30:33Z",
+      "head_sha": "61920f94b93ff6cdcf4a1620999a4b6c79757eb2",
+      "updated_at": "2026-11-26T05:05:57Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test_pr_check.py and confirm a title containing 'xcl-smoke v1' no longer ends the block, while two reports in one fence still parse as separate blocks.",
+      "red_flags": [
+        "New test asserts only that no problems are reported; it does not check that the block's fields were parsed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2640,
+      "title": "Recompiler: prune unused module constants and dead-aggregate globals in direct DXIL bitcode",
+      "url": "https://github.com/xcl-dev/xcl/pull/2640",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "b7cfe9b224f31ddf6ba06c2d614bc446132b6062",
+      "updated_at": "2026-11-26T04:37:33Z",
       "goal": false,
       "gpu_targets": [
+        "nvidia",
         "amd"
       ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2634,
+      "title": "xcl run: report log write failures once",
+      "url": "https://github.com/xcl-dev/xcl/pull/2634",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "e897ce3032fa482c0f7bd903db0f17cf71e957dd",
+      "updated_at": "2026-11-26T08:14:06Z",
+      "goal": false,
+      "gpu_targets": [],
       "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xcl log.rs unit tests and confirm a failing write or flush is reported once on stderr while later log calls still attempt the flush. Check that normal logging output is unchanged.",
+      "red_flags": [
+        "WRITE_FAILED is one process-wide flag shared by write and flush, so a later distinct failure is suppressed silently.",
+        "The once-only guard is a static, so the real stderr path cannot be isolated per test; tests cover only the injected-writer helpers.",
+        "write_log_entry_with wraps report in a redundant closure, which is harmless but adds noise."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2620,
+      "title": "Tests: f32 VOP1 math and bit scans against the CPU on random inputs",
+      "url": "https://github.com/xcl-dev/xcl/pull/2620",
+      "author": "joeypercia",
+      "base": "main",
+      "head_sha": "6acae83ad18727740cfbf2602ce0a10fbc3d8d73",
+      "updated_at": "2026-11-26T08:29:22Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
       "needs_amd": true,
       "test_tier": 0,
       "areas": [
-        "area:docs-ci",
+        "area:recompiler",
         "area:tests"
       ],
       "safe_checks": 0,
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Run scripts/test_gen_tiling.py and confirm octal 010 and 0X10 in a swizzle table generate 0x8 and 0x10, and that X0 ^ 010 yields 0x9. Regeneration should succeed without ValueError.",
-      "red_flags": [
-        "Test asserts only one generated row substring, so other rows and the rest of the generated file are unchecked."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2667,
-      "title": "Report empty XCL smoke logs clearly",
-      "url": "https://github.com/xcl-dev/xcl/pull/2667",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "6bacea44095c7fb9f362178bb5e391f2128c0ea0",
-      "updated_at": "2026-11-26T05:44:01Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test-smoke-empty-log.tests.ps1 on Windows and confirm it prints 'smoke-empty-log: ok'. Also confirm an empty or whitespace-only XCL log stops smoke.ps1 with the 'XCL log is empty' message before any parsing.",
-      "red_flags": [
-        "Test relies on a cmd.exe fixture and a Windows temp path, so it cannot run on non-Windows hosts"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2672,
-      "title": "Resolve relative smoke launcher path",
-      "url": "https://github.com/xcl-dev/xcl/pull/2672",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "da683503aab15e09aef38dc6183b8709e843b3ca",
-      "updated_at": "2026-11-26T05:48:43Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new relative-path regression script from the repo root and confirm smoke.ps1 with `-Xcl .\\xcl.cmd` after Push-Location launches the fixture launcher and reports the expected frame and PresentX counts.",
-      "red_flags": [
-        "The regression asserts an exact smoke output string, so it will break if the smoke summary format changes.",
-        "The test is Windows-only (.cmd launcher, powershell.exe/pwsh.exe) and may not run in non-Windows CI."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2675,
-      "title": "Clarify required GPU skip modes in README",
-      "url": "https://github.com/xcl-dev/xcl/pull/2675",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "f2644f0a7ca3c2341e76a3ef34cfd17143d930e6",
-      "updated_at": "2026-11-26T05:53:16Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the README's XCL_REQUIRE_GPU rules match runner::skip_test: wave64 allows only 'no mesh shaders' skips, mesh allows only 'no wave64', and wave64,mesh fails all. Check the wording is accurate.",
-      "red_flags": [
-        "Documents skip-exemption behavior that is defined in code not changed by this PR; the stated rules are unverified against the implementation"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2677,
-      "title": "Clarify Bink skip environment values",
-      "url": "https://github.com/xcl-dev/xcl/pull/2677",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "4255b2f0f17813f5233a33c31f63bea4511a5651",
-      "updated_at": "2026-11-26T05:54:49Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the README wording for XCL_SKIP_BINK matches the parser's actual behavior for empty, whitespace-padded, and mixed-case values. Docs-only change; no runtime retest needed.",
+      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [recompiler, tests; NVIDIA/AMD]",
       "red_flags": [],
-      "triaged_by": "claude-haiku-5-5"
+      "triaged_by": "deterministic"
     },
     {
-      "number": 2679,
-      "title": "Use an effective trace import exclusion example",
-      "url": "https://github.com/xcl-dev/xcl/pull/2679",
-      "author": "luckyteagirl",
+      "number": 2597,
+      "title": "Recompiler: mark SRC_VCCZ/SRC_EXECZ whole-live in x64_masks S_MOVREL and VOP3 mask ops",
+      "url": "https://github.com/xcl-dev/xcl/pull/2597",
+      "author": "Decodere",
       "base": "main",
-      "head_sha": "5d994c1aad53e6997bd1f77256471f0b871b6db5",
-      "updated_at": "2026-11-26T05:58:17Z",
+      "head_sha": "76ae89623c570f5d5bfc1b37115dd0451050d24a",
+      "updated_at": "2026-11-26T01:34:33Z",
       "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": true,
       "needs_amd": false,
-      "test_tier": 0,
+      "test_tier": 1,
       "areas": [
-        "area:docs-ci"
+        "area:recompiler"
       ],
       "safe_checks": 0,
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Confirm the README example string parses as documented: a '-' prefixed kernelx.dll!VirtualAlloc exclusion alongside the gameinput inclusion, and that the described prefix-match behavior matches the implementation.",
-      "red_flags": [
-        "Docs-only change; verify the described prefix-match semantics against the actual XCL_TRACE_IMPORTS parser before merging"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2680,
-      "title": "Document optional UMA window layouts",
-      "url": "https://github.com/xcl-dev/xcl/pull/2680",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "4ed94c966a21a3ac0c5bb932a4f9e49362006338",
-      "updated_at": "2026-11-26T06:01:01Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the README Memory row renders correctly and that the XCL_HEAP_WINDOWS and XCL_UMA_WINDOWS names and defaults match the current source.",
-      "red_flags": [
-        "Documents environment variable names and window counts that are not verified by this diff alone"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2686,
-      "title": "Ignore rotated runtime reports",
-      "url": "https://github.com/xcl-dev/xcl/pull/2686",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "568d085d0aa08f83e961addf9e57e84ebe859a9b",
-      "updated_at": "2026-11-26T06:17:40Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm that logs/report.prev.json is ignored by git status after a rotation, and that tracked files and the existing report.json ignore rule are unaffected.",
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler; NVIDIA]",
       "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2533,
+      "title": "D3D12.X: the per-draw mirror sync writes only mirror pages whose bytes differ",
+      "url": "https://github.com/xcl-dev/xcl/pull/2533",
+      "author": "KOLESNiii",
+      "base": "main",
+      "head_sha": "509709e747cd70d43cb77a1890ec0571c086520a",
+      "updated_at": "2026-11-28T23:23:52Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify mirrored buffers render identically with and without the change, including a title that frees or protects pages under a mirror. With XCL_ACTIVITY set, check that the write and copy counters move as expected.",
+      "red_flags": [
+        "Diff and description are truncated mid-sentence (index-scan change incomplete), so the full index-range caching behavior cannot be reviewed",
+        "Per-thread INDEX_RANGES cache keyed on the mirror write count may return stale vertex ranges if writes race across threads",
+        "Box::leak per mirror plus ReadProcessMemory on a hot per-draw path adds unbounded memory and syscall cost to measure"
+      ],
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2676,
-      "title": "Allow test runner thread overrides",
-      "url": "https://github.com/xcl-dev/xcl/pull/2676",
-      "author": "luckyteagirl",
+      "number": 2504,
+      "title": "D3D12.X: the same root signature set again keeps the root arguments",
+      "url": "https://github.com/xcl-dev/xcl/pull/2504",
+      "author": "tiagonleal",
       "base": "main",
-      "head_sha": "23c12a4200bfef126cda93c97fd190d9c21df74a",
-      "updated_at": "2026-11-26T06:22:15Z",
+      "head_sha": "ea1258f89361c94d42f64901e28d582420147c4e",
+      "updated_at": "2026-11-28T16:08:02Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2501,
+      "title": "dxil: prefer live lanes in PS v_readfirstlane and lane-mask SCC tests",
+      "url": "https://github.com/xcl-dev/xcl/pull/2501",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "de915b5adb519c9aa342107fb05fbe56540541ff",
+      "updated_at": "2026-11-27T18:00:49Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2471,
+      "title": "Scripts: keep launcher streams in smoke artifacts",
+      "url": "https://github.com/xcl-dev/xcl/pull/2471",
+      "author": "razormontana",
+      "base": "main",
+      "head_sha": "d70462c72f191b491a093bec0514698fec6bf8af",
+      "updated_at": "2026-11-26T23:27:45Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1574,98 +3041,149 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Run scripts/test-test-threads.tests.ps1 under both powershell.exe and pwsh, then confirm an explicit --test-threads in test.ps1 overrides the four-thread default and RUST_TEST_THREADS is restored afterward.",
+      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [docs-ci, tests; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2447,
+      "title": "D3D12.X: strip console-only root-signature flags in D3D12SerializeRootSignature",
+      "url": "https://github.com/xcl-dev/xcl/pull/2447",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "bd58663616a18dd2dca7fb1850f0ab41d528a180",
+      "updated_at": "2026-11-26T09:29:33Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2443,
+      "title": "Tests: the GPU-wait watchdog releases a bridged Wait64 whose producer was never submitted",
+      "url": "https://github.com/xcl-dev/xcl/pull/2443",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "82d0e7add48ae6312799b09bd35ffaa73319aece",
+      "updated_at": "2026-11-27T17:55:52Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2437,
+      "title": "D3D12.X: the per-draw mirror sync copies without asking readable()",
+      "url": "https://github.com/xcl-dev/xcl/pull/2437",
+      "author": "KOLESNiii",
+      "base": "main",
+      "head_sha": "1de6652ef26f357f7831e3dd6525a0cbe04c6f57",
+      "updated_at": "2026-11-28T23:23:45Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that a draw with one page of a mirrored vertex buffer made unreadable still syncs the other pages, keeps the old mirror contents for that page, and reads indices from the mirror. Check XCL_ACTIVITY readable timing",
       "red_flags": [
-        "Fixture depends on a Windows cmd.exe cargo shim on PATH; not portable to non-Windows runners",
-        "New .tests.ps1 file is not shown wired into any CI or runner entry point, so it may never execute",
-        "Relies on libtest giving CLI --test-threads precedence over RUST_TEST_THREADS; the test checks forwarding, not the actual thread count"
+        "Diff and test text are truncated mid-sentence, so the second test's coverage cannot be confirmed",
+        "PR text names copy_committed_region and ReadProcessMemory, but the code calls copy_committed_pages and copy_committed_region_keeping; the na",
+        "sync_activity returns [u64; 10] while SYNC_COUNTS holds 9 entries, so the trailing element logic needs review"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2665,
-      "title": "Validate repeated BC7 dictionary widths",
-      "url": "https://github.com/xcl-dev/xcl/pull/2665",
-      "author": "luckyteagirl",
+      "number": 2171,
+      "title": "DXIL: lower v_bfe_u32 and v_bfe_i32 to Ubfe and Ibfe",
+      "url": "https://github.com/xcl-dev/xcl/pull/2171",
+      "author": "O5-7",
       "base": "main",
-      "head_sha": "d3d959a18c97d88fa9446fb49102daf79544059e",
-      "updated_at": "2026-11-26T07:01:52Z",
+      "head_sha": "628df6d4c56982ea424ada07b198452a6c10c3b4",
+      "updated_at": "2026-11-28T04:50:16Z",
       "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
       "areas": [
-        "area:docs-ci",
+        "area:recompiler",
         "area:tests"
       ],
       "safe_checks": 0,
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Run the new unittest for gen_bcpack_victory_tables.py. Confirm a consistent synthetic table is accepted, and that mismatched repeated widths are rejected with the prior output file left unchanged.",
+      "testing_hint": "Verify gpu_v_bfe_edge_cases passes in both wave modes and that the DXIL for V_BFE_U32/I32 validates and disassembles to dx.op.tertiary opcodes 52 and 51 when DXC is installed.",
       "red_flags": [
-        "Layout offsets (116-byte entries, 50-byte width offset, 77982-byte blob) are hardcoded in the test and rely on an external reference that is",
-        "Entry 0 is exempt from the width check, so its first-index position is not validated"
+        "core_tests bfe_lowers_to_dxil_intrinsics returns early without DXC, so the opcode disassembly checks are skipped on machines lacking it",
+        "Lowering changes shader codegen for all V_BFE paths; the n=1 synthetic shader grows by 20 bytes, so the size tradeoff should be checked"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2668,
-      "title": "Find complete shader layout pointer pair",
-      "url": "https://github.com/xcl-dev/xcl/pull/2668",
-      "author": "luckyteagirl",
+      "number": 2167,
+      "title": "Tests: expand low_va integration tests for PE header and directory invariants",
+      "url": "https://github.com/xcl-dev/xcl/pull/2167",
+      "author": "heditrigui",
       "base": "main",
-      "head_sha": "e9f200797c1484e03586c1dc01181a18585c2cb5",
-      "updated_at": "2026-11-26T07:02:00Z",
+      "head_sha": "fa26aa785d51878afc6b95087fefd5253c0d58af",
+      "updated_at": "2026-11-27T10:03:47Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
       "needs_amd": false,
       "test_tier": 0,
       "areas": [
-        "area:docs-ci",
         "area:tests"
       ],
       "safe_checks": 0,
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Run scripts/test_check_layout_pair.py and confirm the unrelated s13 mask is skipped and the s5 pair yields one on-boundary and one off-boundary load. Also confirm check_layout.py still reports 'no table pointer pattern' ",
-      "red_flags": [
-        "Low-register match (s_mov sN, s0) is searched across the whole listing, not tied to the same block as the high-register mask, so an unrelate",
-        "Test mocks subprocess.run globally and runs the script via runpy with patched sys.argv, so it depends on the script's CLI and output format.",
-        "Test asserts only the summary counts and not the specific load offsets or pair selected."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2684,
-      "title": "Resolve relative game path in smoke runs",
-      "url": "https://github.com/xcl-dev/xcl/pull/2684",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "a9d11d6c6f85367c10c77e3b5275987405b50904",
-      "updated_at": "2026-11-27T05:26:35Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new fixture test and confirm that absolute, relative (.\\Game With Spaces), and '.' game paths yield the same title hash and that the stand-in launcher receives the resolved path.",
-      "red_flags": [
-        "Title comparison can pass when no title line is produced: if both blocks lack a 'title:' line, the null-to-null comparison does not throw.",
-        "The rooted-path regex treats rooted paths like '\\foo' or 'C:foo' inconsistently, and the change does not verify the resolved game folder exi"
-      ],
-      "triaged_by": "claude-haiku-5-5"
+      "testing_hint": "Tier 0: diff review + unit/script tests (no retail game run needed) [tests; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
     },
     {
       "number": 2151,
@@ -1694,6 +3212,603 @@
         "The s_and_b32 and s_mov regexes changed from trailing \\s to (?:\\s|$), which can alter which listings match and should be checked against rea"
       ],
       "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2148,
+      "title": "Recompiler: fix trivial phi collapse, 0-pred phis, and chains in recomp::ssa",
+      "url": "https://github.com/xcl-dev/xcl/pull/2148",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "a7f059b9972bda022a825b6bf3e079b143082b50",
+      "updated_at": "2026-11-29T00:12:29Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the recomp SSA unit tests, including the new trivial-phi, 0-predecessor, and deep-chain cases, then check that lowered DXIL for affected shaders has no leftover trivial phis and matches prior output.",
+      "red_flags": [
+        "read() is restructured into an iterative chain walk with new undef and write-back behavior on 0-pred and cyclic 1-pred blocks; this changes ",
+        "PR description and test module appear truncated mid-sentence, so the full 0-pred fix rationale and final test assertions could not be verifi"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2147,
+      "title": "Recompiler: close four mask-taint soundness holes in mesh_wave::transfer",
+      "url": "https://github.com/xcl-dev/xcl/pull/2147",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "a614d310d5fdfe14df504f63d0a9ab7e04008913",
+      "updated_at": "2026-11-28T20:18:53Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [recompiler; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2136,
+      "title": "Recompiler: fix NULL dest, B32 SAVEEXEC, and MIMG TFE/LWE in upper_lanes",
+      "url": "https://github.com/xcl-dev/xcl/pull/2136",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "f1e281b2e13cd9fc4efe5ba87410049b38e25f7a",
+      "updated_at": "2026-11-28T08:24:34Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler; NVIDIA]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2134,
+      "title": "Recompiler: include RMW destination reads in rdna2::vgpr_uses and sgpr_uses",
+      "url": "https://github.com/xcl-dev/xcl/pull/2134",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "5ea738c9377b677733621fa33e85f11f386b962c",
+      "updated_at": "2026-11-28T20:18:49Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler; AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2128,
+      "title": "Recompiler: fix per-lane cross-lane mask lowering bugs",
+      "url": "https://github.com/xcl-dev/xcl/pull/2128",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "9e08a5a82b408f3272f7e340f56795946ba249ac",
+      "updated_at": "2026-11-28T20:18:55Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2122,
+      "title": "Recompiler: close four wave64-on-wave32 partition classifier soundness holes",
+      "url": "https://github.com/xcl-dev/xcl/pull/2122",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "ddcda0184c4fb347a1546f9c61be127c70795713",
+      "updated_at": "2026-11-28T20:18:47Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler; NVIDIA]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2066,
+      "title": "Recompiler: a V# with ADD_TID_ENABLE indexes buffers by lane",
+      "url": "https://github.com/xcl-dev/xcl/pull/2066",
+      "author": "upipibi",
+      "base": "main",
+      "head_sha": "b81d47c33ef0529b6707496ce44de3b43a1d1850",
+      "updated_at": "2026-11-25T14:33:17Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler, tests; AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 2041,
+      "title": "hle/acphal: track cumulative XApu enqueued and dequeued totals",
+      "url": "https://github.com/xcl-dev/xcl/pull/2041",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "b591ccc73547b072cdf854ebf8e56dfdb0d58b1d",
+      "updated_at": "2026-11-29T00:12:24Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xcl acphal unit tests, including the new cumulative-totals and u32 wrap tests. Confirm XApuEnqueueCommand's count and XApuGetResultCount's total report cumulative values while the return value stays the pending l",
+      "red_flags": [
+        "XApuGetResultCount's total out-parameter semantics change from pending length to dequeued total; any caller relying on the old value will ob",
+        "Wrap test writes private XApuResults fields directly, so it depends on internal layout rather than the public API"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2032,
+      "title": "XAudio2: compute mixed stereo and mono XMA2WAVEFORMATEX stream layouts",
+      "url": "https://github.com/xcl-dev/xcl/pull/2032",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "b32eadfea2c6897bc41b2e4a90ae58c30e25ba56",
+      "updated_at": "2026-11-29T00:12:26Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xcl XMA2 unit tests, including stream_config_xma2_wfx_assigns_mixed_stereo_and_mono_streams. Confirm 34-byte headers with mixed stereo/mono stream counts map correctly and out-of-range counts still error.",
+      "red_flags": [
+        "End-to-end 5.1 4-stream test depends on fixed packet prefixes and frame-index comparisons, which may be brittle",
+        "Invalid-case list mixes stream-count and channel-count failures, so the error path being exercised is not explicit"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1841,
+      "title": "Recompiler: round f16 add / sub / fma / ldexp results to nearest even",
+      "url": "https://github.com/xcl-dev/xcl/pull/1841",
+      "author": "vladbondarenko97",
+      "base": "main",
+      "head_sha": "89724e5d42699db4b7c6d1d4d8f8a3abd0aee07b",
+      "updated_at": "2026-11-28T08:01:53Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler, tests; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 1509,
+      "title": "D3D12.X: guard mip shift overflow and zero dimensions in tiling::Chain and image_chain",
+      "url": "https://github.com/xcl-dev/xcl/pull/1509",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "a0178fce33f76bb767a461a04f12867e4c4f1f05",
+      "updated_at": "2026-11-27T16:12:35Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 2: full cargo test suite + 60s scripts/smoke.ps1 main-vs-PR [d3d12; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 1242,
+      "title": "XGameRuntime: avoid leaking Mount handles in mount_with_ui_async",
+      "url": "https://github.com/xcl-dev/xcl/pull/1242",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "7124d1efab59ad2cadbecee8c95a356dfa6188b4",
+      "updated_at": "2026-11-26T04:32:26Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm mount_with_ui_async returns E_INVALIDARG for a null block and E_ABORT for a terminated queue without changing LIVE_MOUNTS, and that a normal mount still returns a usable handle that closes cleanly.",
+      "red_flags": [
+        "Null or invalid id now silently passes a null pointer to XPackageMount instead of the caller's pointer, so the error path changes",
+        "XPackageMount now runs on the async worker thread, so its timing and error propagation differ from before",
+        "LIVE_MOUNTS is a process-global counter; tests that mount packages without ASYNC_TEST_LOCK could make the leak assertions flaky"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1240,
+      "title": "XAudio2: vectorize acphal i16-to-f32 PCM conversion with runtime AVX2",
+      "url": "https://github.com/xcl-dev/xcl/pull/1240",
+      "author": "real-alponzo",
+      "base": "main",
+      "head_sha": "ae27c9e101166065a2e72279123a4c240608d00b",
+      "updated_at": "2026-11-26T04:32:25Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new convert_i16_to_f32_avx2_matches_scalar_bit_for_bit test on an AVX2 and a non-AVX2 path. Confirm decoded XAudio2 Opus output sample values and non-zero counts are unchanged.",
+      "red_flags": [
+        "PR description benchmark table is truncated and no benchmark code is included, so the speedup claims are not verifiable from the diff",
+        "New unsafe AVX2 path with raw pointer loads/stores; the bounds reasoning (len = min of both slices) should be checked in review"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1237,
+      "title": "XGameRuntime: XNetworking change registrations fire the initial callback",
+      "url": "https://github.com/xcl-dev/xcl/pull/1237",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "e2a4b1d3190260b7a8799b916b5de5f7a5b69ab1",
+      "updated_at": "2026-11-26T04:17:25Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify each register call fires exactly one initial callback on the queue's completion port, with port 3074 and network_initialized true, and that a null callback returns E_INVALIDARG. Run the unit test and the suite.",
+      "red_flags": [
+        "Test covers only an immediate queue; the non-immediate path and the refused-queue path (free plus warning) are not exercised.",
+        "Callback pointer is stored as usize and transmuted without validation; a non-function value would be UB when delivered."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1219,
+      "title": "XAudio2: refuse invalid decoded buffers before they reach the decoder",
+      "url": "https://github.com/xcl-dev/xcl/pull/1219",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "4a01d21172b965e323d98e4e2bf12342a8bea836",
+      "updated_at": "2026-11-26T04:05:30Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm that a LoopCount 300 buffer and a 65th queued buffer are refused with XAUDIO2_E_INVALID_CALL, and that the resubmitted buffer decodes to the same PCM as a fresh decoder. Run where an audio device is present, sinc",
+      "red_flags": [
+        "Test returns early without asserting when no audio device exists, so CI without audio may pass with no coverage.",
+        "Test relies on hard-coded vtable slot indices (12, 19) and a 3-second wall-clock wait for buffer completion, which may be fragile.",
+        "The GetState HRESULT is ignored in submit_decoded_buffer; a failed query leaves buffers_queued at 0 and the queue check silently passes."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1218,
+      "title": "kernelx: the title's LoadLibrary of a system DLL takes its own reference",
+      "url": "https://github.com/xcl-dev/xcl/pull/1218",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "8200da864e6576b8a63d6b33effc2ec441666ff7",
+      "updated_at": "2026-11-26T04:05:29Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that LoadLibrary then FreeLibrary of a System32 DLL leaves it loaded and its imports still callable, and that a path-based LoadLibrary loads that file and a failed path load does not break a later bare-name load.",
+      "red_flags": [
+        "Return value of GetModuleHandleExW is not checked; if it fails, the title's reference is silently not taken.",
+        "system_module now calls LoadLibraryW on every path-based call, changing behavior for all callers of system_module, not just the title's Load",
+        "Tests copy a system DLL into a temp directory and depend on Wine special-casing, making results environment-sensitive."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1217,
+      "title": "PE loader: LoadLibrary waits for a game DLL another thread is loading",
+      "url": "https://github.com/xcl-dev/xcl/pull/1217",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "8933d646234246d1e64aff9291f9d2fa712dfd03",
+      "updated_at": "2026-11-26T04:05:27Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "From a second thread, LoadLibrary of a game DLL still mid-load should block until its DllMain finishes, then return its base, or NULL if DllMain returns FALSE. Confirm a re-entrant load on the loading thread returns imme",
+      "red_flags": [
+        "Test asserts non-return with a fixed 300ms timeout, which can be flaky on loaded CI machines",
+        "Re-entrant return on the loading thread is claimed in the summary but no test covers it",
+        "Failure path (DllMain returns FALSE, NULL to the waiter) is not exercised by the added test"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1171,
+      "title": "Config: warn about xcl.toml keys and tables XCL does not know",
+      "url": "https://github.com/xcl-dev/xcl/pull/1171",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "a74e3513c2d17c8a27efc1aefe5af9969d990a04",
+      "updated_at": "2026-11-26T00:26:35Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [docs-ci; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
+    },
+    {
+      "number": 1083,
+      "title": "TLS: harden take_slot_zero against TEB UAF and stale MOVED entries",
+      "url": "https://github.com/xcl-dev/xcl/pull/1083",
+      "author": "real-alponzo",
+      "base": "main",
+      "head_sha": "39ea43e9d95d706aaa6ec679c7544d63c822a566",
+      "updated_at": "2026-11-28T21:12:56Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new tls_slot_zero integration tests and confirm TLS slot 0/k exchange works with threads starting and exiting concurrently, including a thread killed via TerminateThread not blocking later slot swaps.",
+      "red_flags": [
+        "Suspend/resume of peer threads around raw pointer writes risks deadlock or inconsistent TEB state if a suspended thread holds loader lock",
+        "Diff is truncated; unverified that phase-2 restore handles threads that exited between phases",
+        "Stale MOVED pruning relies on WaitForSingleObject liveness; TID reuse and handle lifetime need verification"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 936,
+      "title": "D3D12.X: register x64 .pdata unwind info for stub and guard thunks",
+      "url": "https://github.com/xcl-dev/xcl/pull/936",
+      "author": "real-alponzo",
+      "base": "main",
+      "head_sha": "9a1e18804c8903c77f2de6251b855ee41e8dce57",
+      "updated_at": "2026-11-28T21:13:00Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new unwind tests and confirm RtlLookupFunctionEntry/RtlVirtualUnwind walk from a stub or guard thunk to its caller. Then run a D3D12.X smoke test with a hook active and check eh::dump_threads output.",
+      "red_flags": [
+        "Test decide_check is an extern \"system\" callback that uses assert!; a panic there unwinds across FFI and aborts the test process instead of ",
+        "Diff is truncated before the end of make_stub_info, so the stub's unwind codes and RUNTIME_FUNCTION end are not fully verifiable from the sh"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 926,
+      "title": "Opus: only take MFT output types with the decoder's channel count, cap stream-change retries",
+      "url": "https://github.com/xcl-dev/xcl/pull/926",
+      "author": "DavidM1911",
+      "base": "main",
+      "head_sha": "8d0176d9b8099092d2c9809bf25630be68e7d7ee",
+      "updated_at": "2026-11-28T21:12:55Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Decode stereo and multichannel Opus streams through the MF path on Windows and confirm output still works. Also check that configure_output errors cleanly when no output type matches the channel count, and that a fifth s",
+      "red_flags": [
+        "No test covers the new channel-count filter or the stream-change cap; both need a live IMFTransform to exercise",
+        "If the MFT offers only mismatched channel counts, configure_output may now fail where it previously succeeded. Confirm that error path is ha",
+        "The cap of 4 stream changes is a new hard failure; legitimate multi-step reconfiguration would now abort playback"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 864,
+      "title": "kernelx: implement XMemIsToolsMemAvailable answering false on retail",
+      "url": "https://github.com/xcl-dev/xcl/pull/864",
+      "author": "n-romanovich",
+      "base": "main",
+      "head_sha": "c371d6ec529be7423c8c0c5769655bc99e3fb674",
+      "updated_at": "2026-11-25T14:11:40Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [hle; any GPU]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
     },
     {
       "number": 603,
@@ -1725,6 +3840,34 @@
         "Test passes on main by design (guard only); it does not reproduce the #262 failure, so a regression signal depends on the later fix PR."
       ],
       "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 431,
+      "title": "TLS: installing an image leaves other threads' blocks to the loader",
+      "url": "https://github.com/xcl-dev/xcl/pull/431",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "940f7cb7341c80a4bf493163962d1c0c2a0ee506",
+      "updated_at": "2026-11-25T14:29:03Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run `cargo test -p xcl --lib` repeatedly with several test threads and confirm no 0xC0000005. Check that a thread started before install sees the image template in its TLS block, and that the carrier's template bytes mat",
+      "red_flags": [
+        "Diff ends mid-test (carrier_holds_the_template is cut off), so the test body and the install_while_threads_exit test are not fully reviewabl",
+        "install() calls from_raw_parts on the template pointer without a visible null check when template_len > 0.",
+        "Removed the 'threads initialized' log line and the fill_existing_threads path; new threads now depend on ntdll filling blocks from the carri"
+      ],
+      "triaged_by": "claude-haiku-5-5"
     }
   ],
   "ready_to_merge": [
@@ -1739,12 +3882,52 @@
       ]
     },
     {
+      "number": 1111,
+      "title": "Recompiler: propagate split-wave64 lane-local masks through 64-bit bitwise SALU ops",
+      "url": "https://github.com/xcl-dev/xcl/pull/1111",
+      "head_sha": "c29bbad8cafbbfddbb72bb32e93a7e3165aa5d88",
+      "checked_by": [
+        "fromthemoonx",
+        "thehollowedone"
+      ]
+    },
+    {
       "number": 1151,
       "title": "PE loader: load system DLLs by path as given and do not cache failures",
       "url": "https://github.com/xcl-dev/xcl/pull/1151",
       "head_sha": "5157a51c57a137f9500101d36b09a38e37a9329b",
       "checked_by": [
         "thehollowedone",
+        "throny"
+      ]
+    },
+    {
+      "number": 1322,
+      "title": "D3D12.X: handle empty BVH in Bvh::bounds() and NaN rays in intersect_node()",
+      "url": "https://github.com/xcl-dev/xcl/pull/1322",
+      "head_sha": "71c978c935ff0ba0358b0f5e56b7942f59f3e5bd",
+      "checked_by": [
+        "thehollowedone",
+        "throny"
+      ]
+    },
+    {
+      "number": 1387,
+      "title": "Recompiler: decode RDNA2 instructions without hashing or scratch Vecs",
+      "url": "https://github.com/xcl-dev/xcl/pull/1387",
+      "head_sha": "2159c3bb7750e25f57e17adb81584bf628d16c72",
+      "checked_by": [
+        "oni-swr",
+        "thehollowedone"
+      ]
+    },
+    {
+      "number": 1447,
+      "title": "Memory: fix Arena::take alignment/overflow and Uma::free pool validation",
+      "url": "https://github.com/xcl-dev/xcl/pull/1447",
+      "head_sha": "f3d3344728450ff48bdfc0dc78d097a4e7d08382",
+      "checked_by": [
+        "KOLESNiii",
         "throny"
       ]
     },
@@ -1759,6 +3942,66 @@
       ]
     },
     {
+      "number": 1599,
+      "title": "DirectStorage: a queue made with AutoSubmitDisabled waits for Submit",
+      "url": "https://github.com/xcl-dev/xcl/pull/1599",
+      "head_sha": "5b1518fc5de20c10c2e87ba584e0ca750d682866",
+      "checked_by": [
+        "KOLESNiii",
+        "throny"
+      ]
+    },
+    {
+      "number": 1683,
+      "title": "DirectStorage: a memory queue that is not realtime gets its own error",
+      "url": "https://github.com/xcl-dev/xcl/pull/1683",
+      "head_sha": "adc843d4491b16bd12c2020d8e37286e277e42ec",
+      "checked_by": [
+        "KOLESNiii",
+        "throny"
+      ]
+    },
+    {
+      "number": 1844,
+      "title": "Shaders: resolve deep DXIL SSA joins without recursion",
+      "url": "https://github.com/xcl-dev/xcl/pull/1844",
+      "head_sha": "71f2ceb5a05951f8d3d1f6aebe92c13eec240317",
+      "checked_by": [
+        "KOLESNiii",
+        "throny"
+      ]
+    },
+    {
+      "number": 1845,
+      "title": "Recompiler: bridge non-native DPP16/DPP8 VALU ops in the per-lane form",
+      "url": "https://github.com/xcl-dev/xcl/pull/1845",
+      "head_sha": "f65c9d5b700aa7d8e61c81380c63f02676b30c48",
+      "checked_by": [
+        "KOLESNiii",
+        "throny"
+      ]
+    },
+    {
+      "number": 1870,
+      "title": "Direct DXIL: decode inline float constants as f32 for v_cvt_f16_u16 and v_cvt_f16_i16",
+      "url": "https://github.com/xcl-dev/xcl/pull/1870",
+      "head_sha": "1506f4baa4e8cb24e02c1093a2062c854fbd63ed",
+      "checked_by": [
+        "thehollowedone",
+        "throny"
+      ]
+    },
+    {
+      "number": 1878,
+      "title": "Recompiler: avoid repeated sine calls when signing direct DXIL",
+      "url": "https://github.com/xcl-dev/xcl/pull/1878",
+      "head_sha": "6376287f0aa7a10e572983b8eba5148dedf4ac18",
+      "checked_by": [
+        "throny",
+        "tiagonleal"
+      ]
+    },
+    {
       "number": 1919,
       "title": "Recompiler: LDS ds_sub_u32 hides its negation from the driver (RTX 50 refuses it)",
       "url": "https://github.com/xcl-dev/xcl/pull/1919",
@@ -1769,10 +4012,120 @@
       ]
     },
     {
+      "number": 1946,
+      "title": "Direct DXIL: lower i64 min/max as compare/select",
+      "url": "https://github.com/xcl-dev/xcl/pull/1946",
+      "head_sha": "71acf1f073985faa62ae89701ed35e27199bec1c",
+      "checked_by": [
+        "KOLESNiii",
+        "throny"
+      ]
+    },
+    {
+      "number": 2019,
+      "title": "Memory: enforce placeholder replacement and region bounds",
+      "url": "https://github.com/xcl-dev/xcl/pull/2019",
+      "head_sha": "8c7adcdebe3eee539a19a7534fd727a13e145e5e",
+      "checked_by": [
+        "KOLESNiii",
+        "throny"
+      ]
+    },
+    {
+      "number": 2027,
+      "title": "Recompiler: D16 format loads of UNORM / SNORM data round once to nearest",
+      "url": "https://github.com/xcl-dev/xcl/pull/2027",
+      "head_sha": "0cab3ef3b46a9b522fd8838051f2c404baa5fa62",
+      "checked_by": [
+        "KOLESNiii",
+        "throny"
+      ]
+    },
+    {
+      "number": 2035,
+      "title": "Recompiler: carry store address and control into direct DXIL signatures",
+      "url": "https://github.com/xcl-dev/xcl/pull/2035",
+      "head_sha": "045a439ab37b27014e5b833a3edf1de3e118134b",
+      "checked_by": [
+        "thehollowedone",
+        "throny"
+      ]
+    },
+    {
+      "number": 2051,
+      "title": "Recompiler: a 2-bit SNORM store component rounds a half away from zero",
+      "url": "https://github.com/xcl-dev/xcl/pull/2051",
+      "head_sha": "d25e85f1b183f8290dd1c9b6f5f9ecf79805873d",
+      "checked_by": [
+        "thehollowedone",
+        "throny"
+      ]
+    },
+    {
+      "number": 2060,
+      "title": "Direct DXIL: reject image_gather4h/8h instead of translating as 2x2 Gather",
+      "url": "https://github.com/xcl-dev/xcl/pull/2060",
+      "head_sha": "1933324629a73931a2a52dbf4fff5bf3472a1412",
+      "checked_by": [
+        "throny",
+        "tiagonleal"
+      ]
+    },
+    {
+      "number": 2082,
+      "title": "Recompiler: direct DXIL makes a pointer to storage again in each block",
+      "url": "https://github.com/xcl-dev/xcl/pull/2082",
+      "head_sha": "cab89ed546b2677b8c2fc419870efaf98724eb52",
+      "checked_by": [
+        "thehollowedone",
+        "throny"
+      ]
+    },
+    {
+      "number": 2102,
+      "title": "Direct DXIL: reject invalid stage exports and graphics LDS ops",
+      "url": "https://github.com/xcl-dev/xcl/pull/2102",
+      "head_sha": "00b5eef722359d70fd2549a12a5f87edb9b154f5",
+      "checked_by": [
+        "thehollowedone",
+        "throny"
+      ]
+    },
+    {
+      "number": 2183,
+      "title": "Recompiler: preserve zero sign in HLSL f16 multiplies",
+      "url": "https://github.com/xcl-dev/xcl/pull/2183",
+      "head_sha": "abcf799a3a08766a62a645f2159a3f9e82e9459c",
+      "checked_by": [
+        "thehollowedone",
+        "throny"
+      ]
+    },
+    {
       "number": 2222,
       "title": "Recompiler: translate ds_permute_b32 as RDNA2 runs it",
       "url": "https://github.com/xcl-dev/xcl/pull/2222",
       "head_sha": "22133f3abd080bdcdc0ff67703fadfb33bf0c06b",
+      "checked_by": [
+        "KOLESNiii",
+        "throny"
+      ]
+    },
+    {
+      "number": 2241,
+      "title": "Recompiler: translate v_mullit_f32 and v_cvt_off_f32_i4 as RDNA2 runs them",
+      "url": "https://github.com/xcl-dev/xcl/pull/2241",
+      "head_sha": "d7df3f9faed0ef34c495d45ae0261b91e9c6f7f8",
+      "checked_by": [
+        "KOLESNiii",
+        "throny"
+      ]
+    },
+    {
+      "number": 2369,
+      "title": "D3D12.X: deduplicate concurrent stand-in creation and harden shell COM methods",
+      "url": "https://github.com/xcl-dev/xcl/pull/2369",
+      "head_sha": "0738c30f4cf8705c953d6cab8f06dff1cca5d3ab",
       "checked_by": [
         "KOLESNiii",
         "throny"
@@ -1809,10 +4162,90 @@
       ]
     },
     {
+      "number": 2485,
+      "title": "Recompiler: honor MSG_GS_DONE emit and cut ops in Direct DXIL and HLSL",
+      "url": "https://github.com/xcl-dev/xcl/pull/2485",
+      "head_sha": "45e7018140f8163e20814a0b7af52099f86fdccd",
+      "checked_by": [
+        "KOLESNiii",
+        "throny"
+      ]
+    },
+    {
+      "number": 2499,
+      "title": "D3D12.X: the GPU wait watchdog does not miss the wake of an armed wait",
+      "url": "https://github.com/xcl-dev/xcl/pull/2499",
+      "head_sha": "62f372122cb7c5efa8c2e78e4979e310b87dcb61",
+      "checked_by": [
+        "thehollowedone",
+        "throny"
+      ]
+    },
+    {
+      "number": 2503,
+      "title": "Recompiler: mask bridged V_CMP_* results with EXEC in per-lane lowering",
+      "url": "https://github.com/xcl-dev/xcl/pull/2503",
+      "head_sha": "10514822001f2302cd102b9431a9d8613e45cf3a",
+      "checked_by": [
+        "thehollowedone",
+        "throny"
+      ]
+    },
+    {
       "number": 2530,
       "title": "DirectStorage: reuse small sequential file input buffers",
       "url": "https://github.com/xcl-dev/xcl/pull/2530",
       "head_sha": "73643dae7e179eb0dfc2c27d3503aff7e2351f34",
+      "checked_by": [
+        "thehollowedone",
+        "throny"
+      ]
+    },
+    {
+      "number": 2534,
+      "title": "DXIL: fix negative preserved denormal qNaN in rm_sqrt and route rm_mad via by_mode",
+      "url": "https://github.com/xcl-dev/xcl/pull/2534",
+      "head_sha": "b3fced11b79fe70204212a03ec78e60dca110eb9",
+      "checked_by": [
+        "KOLESNiii",
+        "throny"
+      ]
+    },
+    {
+      "number": 2587,
+      "title": "DXIL assemble: guard null/empty DXC blobs, null COM interfaces, and 32-bit IR length",
+      "url": "https://github.com/xcl-dev/xcl/pull/2587",
+      "head_sha": "534deb254f8404238be1c7a89f4198cf26a65e1a",
+      "checked_by": [
+        "thehollowedone",
+        "throny"
+      ]
+    },
+    {
+      "number": 2761,
+      "title": "Recompiler: use u128 dependency masks for reload invalidation",
+      "url": "https://github.com/xcl-dev/xcl/pull/2761",
+      "head_sha": "7cbc6513999534d4479c3ad4801bd6f5991bd678",
+      "checked_by": [
+        "KOLESNiii",
+        "throny"
+      ]
+    },
+    {
+      "number": 2781,
+      "title": "Recompiler: Wave32 pixel mask writes kill one SGPR, not a pair",
+      "url": "https://github.com/xcl-dev/xcl/pull/2781",
+      "head_sha": "e1e5bbf0d9bd5b1567c58d55acf2be7ce8d44bc3",
+      "checked_by": [
+        "thehollowedone",
+        "throny"
+      ]
+    },
+    {
+      "number": 2855,
+      "title": "Direct DXIL: saturate v_pk_*_i16 CLAMP with masked select (NVIDIA)",
+      "url": "https://github.com/xcl-dev/xcl/pull/2855",
+      "head_sha": "651fc0502da4efd6bbcefa9faa9aed3dafb22d40",
       "checked_by": [
         "thehollowedone",
         "throny"
