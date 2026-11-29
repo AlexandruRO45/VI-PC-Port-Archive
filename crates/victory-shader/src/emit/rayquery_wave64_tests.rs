@@ -221,6 +221,7 @@ impl Fixture {
                 })
                 .collect(),
             completed_timeouts: vec![],
+            stack_stores: vec![],
             dead_exit_masks: vec![],
             shared_entry: None,
             committed_meta_loads: meta.into_iter().enumerate().map(|(i, kind)| ((2, i + 1), kind)).collect(),

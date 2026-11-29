@@ -293,6 +293,10 @@ pub(crate) struct RayLoop {
     pub committed_meta_loads: Vec<(Site, RayMetaKind)>,
     /// Original watchdog comparisons whose limit can be zero.
     pub completed_timeouts: Vec<Site>,
+    /// LDS stores outside the loop that a live-out of it only addresses or fills (a later
+    /// traversal's stack sentinel): the lift is valid only when the plan removes all of them
+    /// (`dead_bvh_lds_writes`: no LDS reader left outside the lifted traversals).
+    pub stack_stores: Vec<Site>,
 }
 
 /// Resolved DXIL `V` operands passed from `Lower` into [`emit_ray_loop`].
@@ -447,6 +451,10 @@ struct Analyzer<'a> {
     // A single non-reentrant query. Only its post-exit paths read native
     // metadata; all other paths keep the original guest load.
     post_path: Option<(usize, usize, HashSet<usize>)>,
+    /// Accept a live-out whose post-loop uses only build the address or data of LDS stores
+    /// (`stack_store_use`); the stores found are kept in `stack_stores` for the loop.
+    stack_stores_ok: bool,
+    stack_stores: std::cell::RefCell<Vec<Site>>,
 }
 
 /// Finds all verified XDXR BVH traversal loops in `p` that can be safely lifted
@@ -456,11 +464,13 @@ pub(crate) fn find_ray_loops(
     structured: &Structured,
     res: &Resources,
     scalar: &HashMap<Site, Address>,
+    stack_stores: bool,
 ) -> Vec<RayLoop> {
     if res.bvh.is_empty() || p.blocks.is_empty() {
         return Vec::new();
     }
-    let a = Analyzer::new(p, structured, res, scalar);
+    let mut a = Analyzer::new(p, structured, res, scalar);
+    a.stack_stores_ok = stack_stores;
     a.run()
 }
 
@@ -578,6 +588,8 @@ impl<'a> Analyzer<'a> {
             bvh_nodes,
             descriptors,
             post_path: None,
+            stack_stores_ok: false,
+            stack_stores: std::cell::RefCell::new(Vec::new()),
         }
     }
 
@@ -1000,6 +1012,7 @@ impl<'a> Analyzer<'a> {
         claimed_committed_meta: &HashMap<Site, (RayMetaKind, usize)>,
         claimed_cand_meta: &HashSet<Site>,
     ) -> Option<RayLoop> {
+        self.stack_stores.borrow_mut().clear();
         // 1. Determine template and primary (world-space) vs triangle-testing BVH site.
         let at = self.p.blocks[entry_block].offset;
         let w = |step: &'static str| move || format!("loop B{entry_block}@{at:#x}: {step}");
@@ -1190,6 +1203,12 @@ impl<'a> Analyzer<'a> {
             committed_meta_loads,
             dead_exit_masks,
             shared_entry: shared_entry.map(|(guard, pre, _)| (guard, pre)),
+            stack_stores: {
+                let mut v = std::mem::take(&mut *self.stack_stores.borrow_mut());
+                v.sort_unstable();
+                v.dedup();
+                v
+            },
         })
     }
 
@@ -5116,9 +5135,147 @@ impl<'a> Analyzer<'a> {
             });
         }
 
+        // Traversal scratch (the per-lane LDS stack pointer) that after the loop only builds
+        // the address or data of LDS stores (the next traversal's -1 sentinel): any value
+        // will do once those stores are removed, which the plan has to prove (`stack_stores`).
+        if matches!(reg, Reg::V(_)) && self.stack_stores_ok {
+            let mut stores = Vec::new();
+            if self.post_uses_match(v, loop_all, entry_block, lifted, lifted_blocks, |site, val| {
+                self.stack_store_use(site, val, loop_all, lifted_blocks, &mut stores, &mut HashSet::new())
+            }) && !stores.is_empty()
+            {
+                self.stack_stores.borrow_mut().extend(stores);
+                return Some(RayOutputBinding {
+                    value: v,
+                    output: RayOutput::Zero,
+                    fallback: None,
+                });
+            }
+        }
+
         // Unclassified live-out: fail-safe reject!
 
         None
+    }
+
+    /// The use of `v` at `site` builds only the address or data of LDS stores outside the
+    /// lifted traversals (`ds_write*`, no return value), directly or through plain per-lane
+    /// arithmetic whose results are used the same way (also through PHIs). The stores are
+    /// collected; they must all be removed for `v`'s value not to matter.
+    fn stack_store_use(
+        &self,
+        (b, i): Site,
+        _v: Value,
+        loop_all: &HashSet<usize>,
+        lifted_blocks: &HashSet<usize>,
+        stores: &mut Vec<Site>,
+        seen: &mut HashSet<Value>,
+    ) -> bool {
+        let inst = &self.p.blocks[b].insts[i];
+        if let Fields::Ds { gds: false, .. } = inst.fields
+            && inst.name().starts_with("ds_write")
+            && inst.writes.is_empty()
+        {
+            stores.push((b, i));
+            return true;
+        }
+        const ARITH: &[&str] = &[
+            "v_mov_b32",
+            "v_add_nc_u32",
+            "v_sub_nc_u32",
+            "v_subrev_nc_u32",
+            "v_and_b32",
+            "v_or_b32",
+            "v_xor_b32",
+            "v_lshlrev_b32",
+            "v_lshrrev_b32",
+            "v_bfe_u32",
+            "v_and_or_b32",
+            "v_lshl_add_u32",
+            "v_add_lshl_u32",
+            "v_lshl_or_b32",
+            "v_mad_u32_u24",
+            "v_mul_u32_u24",
+        ];
+        if !matches!(inst.fields, Fields::Valu(_))
+            || !ARITH.contains(&inst.name())
+            || !address::plain(inst)
+            || reads_across_lanes(inst)
+        {
+            return false;
+        }
+        let [(Reg::V(_), w)] = inst.writes[..] else {
+            return false;
+        };
+        self.stack_value_dead(w, loop_all, lifted_blocks, stores, seen)
+    }
+
+    /// Every use of `w` outside the lifted traversals is a [`Self::stack_store_use`] (PHIs
+    /// followed).
+    fn stack_value_dead(
+        &self,
+        w: Value,
+        loop_all: &HashSet<usize>,
+        lifted_blocks: &HashSet<usize>,
+        stores: &mut Vec<Site>,
+        seen: &mut HashSet<Value>,
+    ) -> bool {
+        if !seen.insert(w) {
+            return true;
+        }
+        if seen.len() > 256 {
+            return false;
+        }
+        for &(ub, at) in &self.uses[w.0 as usize] {
+            if loop_all.contains(&ub) || lifted_blocks.contains(&ub) {
+                continue;
+            }
+            match at {
+                Some(j) => {
+                    let inst = &self.p.blocks[ub].insts[j];
+                    let ops = operand_reads(self.p, inst);
+                    let operand = inst.reads.iter().any(|&(r, rv)| rv == w && ops.contains(&r));
+                    if !operand {
+                        // (a masked write keeps `w` in its other lanes: that result too)
+                        let kept: Vec<Value> = inst
+                            .reads
+                            .iter()
+                            .filter(|&&(_, rv)| rv == w)
+                            .filter_map(|&(r, _)| inst.write(r))
+                            .collect();
+                        for k in kept {
+                            if !self.stack_value_dead(k, loop_all, lifted_blocks, stores, seen) {
+                                return false;
+                            }
+                        }
+                        continue;
+                    }
+                    if !self.stack_store_use((ub, j), w, loop_all, lifted_blocks, stores, seen) {
+                        return false;
+                    }
+                    if let Some(k) = inst
+                        .reads
+                        .iter()
+                        .filter(|&&(_, rv)| rv == w)
+                        .find_map(|&(r, _)| inst.write(r))
+                        && self.st.guards[ub][j].is_some()
+                        && !self.stack_value_dead(k, loop_all, lifted_blocks, stores, seen)
+                    {
+                        return false;
+                    }
+                }
+                None => {
+                    for phi in &self.p.blocks[ub].phis {
+                        if phi.args.contains(&w)
+                            && !self.stack_value_dead(phi.value, loop_all, lifted_blocks, stores, seen)
+                        {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        true
     }
 
     /// A scalar mask can be dead per lane only when all its uses consume
@@ -5229,6 +5386,10 @@ impl<'a> Analyzer<'a> {
                             if !self.bools_meet(&next) {
                                 continue;
                             }
+                            if !self.dominates(b, pred) && self.entry_kill(b, pred, phi.value, &next) {
+                                // (overwritten in every lane that enters on this edge)
+                                continue;
+                            }
                             if self.dominates(b, pred) {
                                 // SSA mask atoms defined within this loop
                                 // can change at its next dynamic iteration.
@@ -5305,6 +5466,79 @@ impl<'a> Analyzer<'a> {
             }
         }
         true
+    }
+
+    /// The block-entry value `pv` (a PHI of `b`) is overwritten, before anything reads it,
+    /// in every lane that enters `b` from `pred` under `facts`: its only use is a full VGPR
+    /// write of its register in `b` with no EXEC change before it, and the write's lane
+    /// condition (`reach[b]` and its guard), evaluated on that edge, holds wherever `facts`
+    /// do. On the edge a lane-mask PHI of `b` is its incoming mask (`phi_masks`); a condition
+    /// is taken otherwise only when nothing in it is defined at or after `b`'s entry.
+    /// Used where a value enters a loop that rewrites the register on its first iteration
+    /// (a host-wave loop's guarded write keeps the old value only for lanes that left it).
+    fn entry_kill(&self, b: usize, pred: usize, pv: Value, facts: &[(Bool, bool)]) -> bool {
+        let Some(reg @ Reg::V(_)) = self.value_reg(pv) else {
+            return false;
+        };
+        let [(ub, Some(i))] = self.uses[pv.0 as usize][..] else {
+            return false;
+        };
+        let blk = &self.p.blocks[b];
+        let Some(pos) = blk.preds.iter().position(|&q| q == pred) else {
+            return false;
+        };
+        if ub != b
+            || blk.preds.iter().filter(|&&q| q == pred).count() != 1
+            || blk.insts[..i]
+                .iter()
+                .any(|x| x.write(Reg::S(EXEC)).is_some() || x.write(Reg::S(EXEC + 1)).is_some())
+        {
+            return false;
+        }
+        let inst = &blk.insts[i];
+        if !matches!(inst.fields, Fields::Valu(_))
+            || !address::plain(inst)
+            || reads_across_lanes(inst)
+            || inst.write(reg).is_none()
+            || inst.read(reg) != Some(pv)
+            || operand_reads(self.p, inst).contains(&reg)
+        {
+            return false;
+        }
+        let on_edge = |cond: Bool| -> Option<Bool> {
+            if cond == Bool::TRUE {
+                return Some(cond);
+            }
+            if let Some((Atom::Phi(x), lo, hi)) = self.st.bools.node(cond)
+                && lo == Bool::FALSE
+                && hi == Bool::TRUE
+                && blk.phis.iter().any(|ph| ph.value == x)
+            {
+                return self.st.phi_masks.get(&x).and_then(|m| m.get(pos).copied());
+            }
+            self.st
+                .bools
+                .support(cond)
+                .into_iter()
+                .all(|a| {
+                    atom_value(a).is_none_or(|v| {
+                        self.def_block(v)
+                            .is_some_and(|d| d != b && !self.dominates(b, d))
+                    })
+                })
+                .then_some(cond)
+        };
+        let mut conds = vec![self.st.reach[b]];
+        if let Some(g) = self.st.guards[b][i] {
+            conds.push(g);
+        }
+        conds.into_iter().all(|c| {
+            on_edge(c).is_some_and(|e| {
+                let mut f = facts.to_vec();
+                f.push((e, false));
+                !self.bools_meet(&f)
+            })
+        })
     }
 
     /// Returns `true` if `b` is a 1-block GFX10 waterfall loop (`v_readfirstlane_b32` +
@@ -5430,6 +5664,9 @@ impl<'a> Analyzer<'a> {
     ) -> Option<MetaAnalysisResult> {
         macro_rules! meta_fail {
             ($($arg:tt)*) => {{
+                if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+                    eprintln!("RayQuery recognizer: meta: {} [{}]", format!($($arg)*), super::lower::rt_label());
+                }
                 return None;
             }};
         }
@@ -5606,7 +5843,9 @@ impl<'a> Analyzer<'a> {
                                 }
                                 let mut phi_f_opt: Option<Vec<(Bool, bool)>> = None;
                                 if let Some(margs) = self.st.phi_masks.get(&phi.value) {
-                                    for (&arg, &mb) in phi.args.iter().zip(margs) {
+                                    for ((&arg, &mb), &pred) in
+                                        phi.args.iter().zip(margs).zip(&self.p.blocks[b].preds)
+                                    {
                                         if arg != v {
                                             continue;
                                         }
@@ -5614,7 +5853,10 @@ impl<'a> Analyzer<'a> {
                                         if mb != Bool::TRUE && !f.contains(&(mb, true)) {
                                             f.push((mb, true));
                                         }
-                                        if !self.bools_meet(&f) {
+                                        if !self.bools_meet(&f)
+                                            || !self.dominates(b, pred)
+                                                && self.entry_kill(b, pred, phi.value, &self.edge_facts(pred, b, &f))
+                                        {
                                             continue;
                                         }
                                         match &mut phi_f_opt {
@@ -5630,7 +5872,9 @@ impl<'a> Analyzer<'a> {
                                             continue;
                                         }
                                         let f = self.edge_facts(pred, b, &v_facts);
-                                        if !self.bools_meet(&f) {
+                                        if !self.bools_meet(&f)
+                                            || !self.dominates(b, pred) && self.entry_kill(b, pred, phi.value, &f)
+                                        {
                                             continue;
                                         }
                                         match &mut phi_f_opt {
@@ -8880,6 +9124,7 @@ mod tests {
                 },
             ],
             completed_timeouts: vec![],
+            stack_stores: vec![],
             committed_meta_loads: vec![],
             dead_exit_masks: vec![],
             shared_entry: None,
@@ -8972,6 +9217,7 @@ mod tests {
                 },
             ],
             completed_timeouts: vec![],
+            stack_stores: vec![],
             committed_meta_loads: vec![],
             dead_exit_masks: vec![],
             shared_entry: None,
@@ -9105,6 +9351,7 @@ mod tests {
                 },
             ],
             completed_timeouts: vec![],
+            stack_stores: vec![],
             committed_meta_loads: vec![],
             dead_exit_masks: vec![],
             shared_entry: None,
@@ -9247,6 +9494,7 @@ mod tests {
                 fallback: Some(Value(0)),
             }],
             completed_timeouts: vec![],
+            stack_stores: vec![],
             committed_meta_loads: vec![],
             dead_exit_masks: vec![],
             shared_entry: None,
@@ -9380,6 +9628,7 @@ mod tests {
                 },
             ],
             completed_timeouts: vec![],
+            stack_stores: vec![],
             committed_meta_loads: vec![],
             dead_exit_masks: vec![],
             shared_entry: None,
@@ -9577,6 +9826,7 @@ mod tests {
             ray_flags: RayInput::Const(ray_flag::SKIP_PROCEDURAL_PRIMITIVES),
             outputs: vec![],
             completed_timeouts: vec![],
+            stack_stores: vec![],
             committed_meta_loads: meta,
             dead_exit_masks: vec![],
             shared_entry: None,

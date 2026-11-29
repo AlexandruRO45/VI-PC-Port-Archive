@@ -61,6 +61,8 @@ pub(super) struct LiftPlan {
     inactive: HashMap<Value, Value>,
     timeouts: HashMap<Site, usize>,
     pub(super) counted_pair: bool,
+    /// A loop needs its `stack_stores` removed and the plan cannot remove them.
+    stack_refused: bool,
 }
 
 impl LiftPlan {
@@ -76,8 +78,13 @@ impl LiftPlan {
             return Self::software(PAIRED.get() && counted);
         }
         let scalar = x.res.scalar.iter().copied().collect();
-        let loops = lift::find_ray_loops(x.p, x.st, x.res, &scalar);
-        let all = Self::admit(x, loops, counted);
+        let loops = lift::find_ray_loops(x.p, x.st, x.res, &scalar, true);
+        let mut all = Self::admit(x, loops, counted);
+        if all.stack_refused {
+            // (the loops that needed their stack sentinel stores removed left out)
+            let loops = lift::find_ray_loops(x.p, x.st, x.res, &scalar, false);
+            all = Self::admit(x, loops, counted);
+        }
         if !all.entries.is_empty() {
             return all;
         }
@@ -317,8 +324,38 @@ impl LiftPlan {
                 if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
                     eprintln!("RayQuery declined: observable LDS operation {op} [{}]", rt_label());
                 }
-                return Self::default();
+                return Self {
+                    stack_refused: loops.iter().any(|r| !r.stack_stores.is_empty()),
+                    ..Self::default()
+                };
             }
+        }
+        // A live-out taken as "any value" because it only addresses LDS stores (a later
+        // traversal's stack sentinel) needs those stores gone: no LDS reader may be left.
+        let kept: Vec<Site> = loops
+            .iter()
+            .flat_map(|r| r.stack_stores.iter().copied())
+            .filter(|s| !plan.skip_insts.contains(s))
+            .collect();
+        if !kept.is_empty() {
+            if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+                eprintln!(
+                    "RayQuery declined: {} stack store(s) a lifted live-out addresses stay (an LDS reader is left) [{}]",
+                    kept.len(),
+                    rt_label()
+                );
+            }
+            return Self {
+                stack_refused: true,
+                ..Self::default()
+            };
+        }
+        if std::env::var_os("VICTORY_WAVE_WHY").is_some() && loops.iter().any(|r| !r.stack_stores.is_empty()) {
+            eprintln!(
+                "RayQuery: {} stack sentinel store(s) removed with the lifted traversals [{}]",
+                loops.iter().map(|r| r.stack_stores.len()).sum::<usize>(),
+                rt_label()
+            );
         }
         plan.loops = loops;
         plan
@@ -1317,6 +1354,11 @@ impl Lower<'_> {
 #[cfg(all(test, windows))]
 #[path = "rayquery_wave64_tests.rs"]
 mod wave64_tests;
+
+// Several traversals sharing one per-lane LDS stack, lifted together.
+#[cfg(all(test, windows))]
+#[path = "rayquery_multi_tests.rs"]
+mod multi_tests;
 
 #[cfg(test)]
 mod tests {
