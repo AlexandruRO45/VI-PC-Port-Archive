@@ -1118,6 +1118,23 @@ def run_suite(a, work: str) -> int:
                 "cs_buf_fmt8": [0x7F, 0x80, 0xFF, 0x01, 0, 0, 0xFF, 1],
             }[name]
             results.append((name,) + dump_result(rc, msg, want))
+        elif name == "cs_w64x_dynamic_r32_uint":
+            word = 0x8A600250
+            descriptor_at, value_at = 0x100, 0x180
+            with tempfile.TemporaryDirectory(prefix="dynamic-r32-", dir=work) as scratch:
+                heap = os.path.join(scratch, "heap.bin")
+                with open(heap, "wb") as stream:
+                    descriptor = struct.pack("<4I", value_at, 4 << 16, 1, (2 << 28) | (20 << 12) | 4)
+                    stream.write(descriptor)
+                    stream.write(bytes(value_at - descriptor_at - len(descriptor)))
+                    stream.write(struct.pack("<I", word))
+                env = dict(cs_env or os.environ, VKC_SGPRS=f"0,{descriptor_at}",
+                           VKC_HEAP_FILE=f"{heap}@{descriptor_at}")
+                command = [vk_compute, spv, "1", "dump"]
+                if not w64_emulated():
+                    command.append("--require-wave64")
+                rc, msg = run_cmd(command, env=env)
+            results.append((name,) + dump_result(rc, msg, [word] * 8))
         elif name == "cs_fmt_1010102":
             problem = fmt_1010102_test(a.build, spirv_dir, cs_env)
             results.append((name, not problem, problem or "64/64 dumped words exact"))

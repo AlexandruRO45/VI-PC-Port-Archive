@@ -3754,46 +3754,27 @@ class Gen:
             self.emit(f"{raw} = OpShiftRightLogical %uint {desc} {self.cu(7 + 6 * i)}")
             self.emit(f"{w} = OpBitwiseAnd %uint {raw} {self.cu(63)}")
             widths.append(w)
-        # The channel of the format that output component k takes: component c = c mod n.
-        # Its width and its bit offset (the sum of the widths before it), for each k; k is the run-time
-        # parameter params[2], so the selects below pick among the four candidates.
-        offsets = [self.cu(0)]
-        for i in range(1, 4):
-            o = self.tmp()
-            self.emit(f"{o} = OpIAdd %uint {offsets[-1]} {widths[i - 1]}")
-            offsets.append(o)
-        cands = [(widths[0], offsets[0])]
-        one, wid, off = self.tmp(), self.tmp(), self.tmp()
-        self.emit(f"{one} = OpIEqual %bool {ncomp} {self.cu(1)}")
-        self.emit(f"{wid} = OpSelect %uint {one} {widths[0]} {widths[1]}")
-        self.emit(f"{off} = OpSelect %uint {one} {offsets[0]} {offsets[1]}")
-        cands.append((wid, off))
-        two, wid, off = self.tmp(), self.tmp(), self.tmp()
-        self.emit(f"{two} = OpULessThanEqual %bool {ncomp} {self.cu(2)}")
-        self.emit(f"{wid} = OpSelect %uint {two} {widths[0]} {widths[2]}")
-        self.emit(f"{off} = OpSelect %uint {two} {offsets[0]} {offsets[2]}")
-        cands.append((wid, off))
-        two_eq, three = self.tmp(), self.tmp()
-        w1, w2, wid, o1, o2, off = (self.tmp() for _ in range(6))
-        self.emit(f"{two_eq} = OpIEqual %bool {ncomp} {self.cu(2)}")
-        self.emit(f"{three} = OpIEqual %bool {ncomp} {self.cu(3)}")
-        # component 3 takes channel 0 of a one- or three-channel format, channel 1 of a two-channel one
-        # and channel 3 of a four-channel one
-        self.emit(f"{w1} = OpSelect %uint {three} {widths[0]} {widths[3]}")
-        self.emit(f"{w2} = OpSelect %uint {two_eq} {widths[1]} {w1}")
-        self.emit(f"{wid} = OpSelect %uint {one} {widths[0]} {w2}")
-        self.emit(f"{o1} = OpSelect %uint {three} {offsets[0]} {offsets[3]}")
-        self.emit(f"{o2} = OpSelect %uint {two_eq} {offsets[1]} {o1}")
-        self.emit(f"{off} = OpSelect %uint {one} {offsets[0]} {o2}")
-        cands.append((wid, off))
-        # k picks its candidate; a k above 3 takes component 0's (the caller discards that result).
-        wid, off = cands[0]
-        for i in (1, 2, 3):
-            eq, ws, os_ = self.tmp(), self.tmp(), self.tmp()
-            self.emit(f"{eq} = OpIEqual %bool {params[2]} {self.cu(i)}")
-            self.emit(f"{ws} = OpSelect %uint {eq} {cands[i][0]} {wid}")
-            self.emit(f"{os_} = OpSelect %uint {eq} {cands[i][1]} {off}")
-            wid, off = ws, os_
+        # Select the source channel before extracting its width. With k in 0..3, formats with at least two
+        # channels wrap at most once. A single-channel format repeats channel 0 for every selector.
+        in_range, k, wraps, wrapped, reduced, multiple, channel = (self.tmp() for _ in range(7))
+        self.emit(f"{in_range} = OpULessThan %bool {params[2]} {self.cu(4)}")
+        self.emit(f"{k} = OpSelect %uint {in_range} {params[2]} {self.cu(0)}")
+        self.emit(f"{wraps} = OpUGreaterThanEqual %bool {k} {ncomp}")
+        self.emit(f"{wrapped} = OpISub %uint {k} {ncomp}")
+        self.emit(f"{reduced} = OpSelect %uint {wraps} {wrapped} {k}")
+        self.emit(f"{multiple} = OpUGreaterThan %bool {ncomp} {self.cu(1)}")
+        self.emit(f"{channel} = OpSelect %uint {multiple} {reduced} {self.cu(0)}")
+        width_bits, start, wid = (self.tmp() for _ in range(3))
+        self.emit(f"{width_bits} = OpIMul %uint {channel} {self.cu(6)}")
+        self.emit(f"{start} = OpIAdd %uint {width_bits} {self.cu(7)}")
+        self.emit(f"{wid} = OpBitFieldUExtract %uint {desc} {start} {self.cu(6)}")
+        off = self.cu(0)
+        for i, width in enumerate(widths[:3]):
+            earlier, include, total = (self.tmp() for _ in range(3))
+            self.emit(f"{earlier} = OpUGreaterThan %bool {channel} {self.cu(i)}")
+            self.emit(f"{include} = OpSelect %uint {earlier} {width} {self.cu(0)}")
+            self.emit(f"{total} = OpIAdd %uint {off} {include}")
+            off = total
         # A code outside FORMATS has no channel: keep the width at 1, so the shifts below stay defined.
         is0, wid2 = self.tmp(), self.tmp()
         self.emit(f"{is0} = OpIEqual %bool {wid} {self.cu(0)}")
