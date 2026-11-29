@@ -841,7 +841,7 @@ class Gen:
         if base_op(ins["op"]) == "v_writelane_b32":
             # A mask parked in one lane of a VGPR comes back through v_readlane as this lane's bit: the
             # parked SGPR slot keeps the per-lane value.
-            slot = lane_masks.lane_slot(a[0], a[2])
+            slot = lane_masks.lane_slot(a[0], a[2], wave64=self.wave64)
             if slot and slot[1:] in self.parked:
                 return False
         return True
@@ -8982,6 +8982,8 @@ class Gen:
             self.emit(f"{r} = OpGroupNonUniformShuffle %uint {self.cu(3)} {v} {first}")
             res = r if a[0]["k"] == "vgpr" or not mask_vgpr else self._vgpr_mask_lane_bit(r, a[1])
             self.dst(a[0], res)
+        elif op in ("image_gather4_c_lz", "image_gather4_c_lz_o"):
+            self.image_op(op, a, mods)
         elif op in ("image_sample_o", "image_sample_lz_o", "image_sample_l_o", "image_sample_b_o",
                     "image_sample_c_lz_o", "image_sample_c_o", "image_sample_c_b_o", "image_sample_cl_o", "image_sample_b_cl_o",
                     "image_sample_c_cl_o", "image_sample_c_b_cl_o") or                 op in ("image_sample", "image_sample_lz", "image_sample_l", "image_sample_b", "image_sample_c_lz",
