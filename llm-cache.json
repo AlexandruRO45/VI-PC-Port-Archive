@@ -526,6 +526,17 @@
       "test_tier": 0,
       "testing_hint": "Run `python -m unittest scripts/test_check_layout.py` and confirm all 8 tests pass. Then run `check_layout.py` with a missing directory, a missing `--xcl`, and a directory with a bad `.dxbc` to verify exit codes 2, 1, an"
     },
+    "2167:fa26aa785d51878afc6b95087fefd5253c0d58af": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Second test depends on an xcl::pe API (Pe::parse, Layout, dir, DIR_TLS, DIR_EXCEPTION) that is not shown in the diff; verify it exists",
+        "Raw-offset parsing duplicates the logic of the Pe-based test; the two tests could diverge",
+        "Requires a fresh xcl build; the TLS and exception directory assertions fail if the linker config changes"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run the low_va integration tests and confirm xcl.exe reports x64 machine type, LARGE_ADDRESS_AWARE, CUI subsystem, and non-empty TLS and exception directories. Confirm the xcl::pe API used compiles."
+    },
     "2171:628df6d4c56982ea424ada07b198452a6c10c3b4": {
       "gpu_targets": [
         "nvidia",
