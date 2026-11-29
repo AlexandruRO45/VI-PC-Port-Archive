@@ -647,10 +647,9 @@ fn lane_regions(st: &Structured) -> Option<Vec<(usize, Vec<bool>)>> {
     // Retreating edges `latch -> head` (`rpo[head] <= rpo[latch]`): intersect backward walk from
     // `latch` with forward reachability from `head` (exact natural loop on reducible CFGs, exact
     // loop SCC on irreducible CFGs without leaking into entry/preheaders), and merge all loop
-    // bodies sharing `head` so per-lane `continue` back-edges mark the whole loop body.
+    // bodies sharing `head`.
     let mut reach_by_head: Vec<Option<Vec<bool>>> = vec![None; n];
     let mut full_by_head: Vec<Option<Vec<bool>>> = vec![None; n];
-    let mut sub_loops: Vec<(usize, Vec<bool>)> = Vec::new();
     for latch in (0..n).filter(|&b| rpo[b] != usize::MAX) {
         for &head in &succ[latch] {
             if rpo[head] <= rpo[latch] {
@@ -690,7 +689,6 @@ fn lane_regions(st: &Structured) -> Option<Vec<(usize, Vec<bool>)>> {
                 for b in 0..n {
                     merged[b] |= body[b];
                 }
-                sub_loops.push((head, body));
             }
         }
     }
@@ -727,34 +725,49 @@ fn lane_regions(st: &Structured) -> Option<Vec<(usize, Vec<bool>)>> {
         {
             continue; // a wave-wide or uniform branch: all lanes go the same way
         }
-        // blocks reachable from the lane branch that do not post-dominate it, plus the full loop
-        // body of any loop this lane branch exits or re-enters (`continue` back-edge) per lane
+        // blocks reachable from the lane branch that do not post-dominate it, closed to a fixpoint
+        // over any enclosing loop `full_body` whose iteration stream `d` splits (via direct or
+        // shared-latch `continue` to `head`, or direct or guarded exit from `full_body`)
         let mut seen = vec![false; n];
+        let mut expanded = vec![false; n];
         let mut stack: Vec<usize> = succ[d].clone();
-        for (head, sub) in &sub_loops {
-            let full_body = full_by_head[*head].as_ref().expect("merged loop");
-            let splits = full_body[d]
-                && (succ[d].contains(head)
-                    || (succ[d].iter().any(|&t| full_body[t])
-                        && succ[d].iter().any(|&t| !full_body[t]))
-                    || (sub[d]
-                        && succ[d].iter().any(|&t| sub[t])
-                        && succ[d].iter().any(|&t| !sub[t])));
-            if splits {
-                for b in (0..n).filter(|&b| full_body[b]) {
-                    if !seen[b] {
-                        seen[b] = true;
-                        stack.extend(succ[b].iter().copied());
+        loop {
+            while let Some(b) = stack.pop() {
+                if seen[b] || pdom[d][b / 64] >> (b % 64) & 1 == 1 {
+                    continue;
+                }
+                seen[b] = true;
+                stack.extend(succ[b].iter().copied());
+            }
+            let mut grew = false;
+            for (head, maybe_body) in full_by_head.iter().enumerate() {
+                let Some(full_body) = maybe_body else { continue };
+                if expanded[head] || !full_body[d] {
+                    continue;
+                }
+                let splits = seen[head]
+                    || succ[d].contains(&head)
+                    || succ[d].iter().any(|&t| !full_body[t])
+                    || (0..n).any(|b| {
+                        seen[b]
+                            && (!full_body[b]
+                                || succ[b].contains(&head)
+                                || succ[b].iter().any(|&t| !full_body[t]))
+                    });
+                if splits {
+                    expanded[head] = true;
+                    grew = true;
+                    for b in (0..n).filter(|&b| full_body[b]) {
+                        if !seen[b] {
+                            seen[b] = true;
+                            stack.extend(succ[b].iter().copied());
+                        }
                     }
                 }
             }
-        }
-        while let Some(b) = stack.pop() {
-            if seen[b] || pdom[d][b / 64] >> (b % 64) & 1 == 1 {
-                continue;
+            if !grew {
+                break;
             }
-            seen[b] = true;
-            stack.extend(succ[b].iter().copied());
         }
         regions.push((d, seen));
     }
@@ -5780,7 +5793,46 @@ impl<'a> Lower<'a> {
             let i1t = self.s.t.i1;
             self.s.flags |= flags::WAVE_OPS;
             let (name, code) = if any { ("waveAnyTrue", 113) } else { ("waveAllTrue", 114) };
-            return Ok(self.s.op(c, name, Attr::NoUnwind, i1t, code, &[mine]));
+            let mut res = self.s.op(c, name, Attr::NoUnwind, i1t, code, &[mine]);
+            if let Some(a) = self.partial_active
+                && let LaneExit::Branch { taken, not_taken, .. } = self.x.st.exits[b]
+            {
+                // When an entire 32-lane host half-wave is unlaunched (`waveAnyTrue(a) == false`),
+                // steer directly to the exit successor on iteration 1 instead of spinning to
+                // `LOOP_LIMIT`.
+                let reaches_b = |start: usize| {
+                    let mut vis = vec![false; self.x.st.exits.len()];
+                    let mut stk = vec![start];
+                    while let Some(u) = stk.pop() {
+                        if u == b {
+                            return true;
+                        }
+                        if vis[u] {
+                            continue;
+                        }
+                        vis[u] = true;
+                        match self.x.st.exits[u] {
+                            LaneExit::Jump(t) => stk.push(t),
+                            LaneExit::Branch { taken, not_taken, .. } => {
+                                stk.extend([taken, not_taken]);
+                            }
+                            _ => {}
+                        }
+                    }
+                    false
+                };
+                let (taken_loops, not_taken_loops) = (reaches_b(taken), reaches_b(not_taken));
+                if taken_loops && !not_taken_loops && !any {
+                    let live = self.s.op(c, "waveAnyTrue", Attr::NoUnwind, i1t, 113, &[a]);
+                    res = self.s.m.bin(c, Bin::And, res, live);
+                } else if not_taken_loops && !taken_loops && any {
+                    let live = self.s.op(c, "waveAnyTrue", Attr::NoUnwind, i1t, 113, &[a]);
+                    let t = self.s.m.bool(true);
+                    let dead = self.s.m.bin(c, Bin::Xor, live, t);
+                    res = self.s.m.bin(c, Bin::Or, res, dead);
+                }
+            }
+            return Ok(res);
         }
         if self.twin.is_some() {
             // The paired form: the host wave is the console's, each thread with two of its

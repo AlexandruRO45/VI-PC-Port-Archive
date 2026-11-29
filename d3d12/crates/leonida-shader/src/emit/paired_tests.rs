@@ -1621,12 +1621,17 @@ fn counted_host_wide_loop_and_continue_or_irreducible_lane_regions() {
         sop2(0x0F, EXEC, 14, 106),  // s_and_b64 exec, s[14:15], vcc
         sopp(0x08, -5),             // s_cbranch_execz loop2
         sop1(0x04, EXEC, 14),       // s_mov_b64 exec, s[14:15]
-        // Cross-half lane read so `emit` uses `halves`/`exchange` + `host_wide` (`TEST_LOOPS_TAKEN >= 1`).
+        // Cross-half lane reads so `emit` uses `halves`/`exchange` + `host_wide` (`TEST_LOOPS_TAKEN >= 1`),
+        // and reading lane 40's `v6` proves an unlaunched upper half-wave (`count_in_group <= 32`)
+        // exits Loop 2 on iteration 1 (`v6 == 1`) instead of spinning to `LOOP_LIMIT`.
         0xD760_0006,
-        0x0001_0105,         // v_readlane_b32 s6, v5, 0
-        vop1(0x01, 3, 6),    // v3 = s6
+        0x0001_0105, // v_readlane_b32 s6, v5, 0
+        0xD760_0007,
+        (128 + 40) << 9 | (256 + 6), // v_readlane_b32 s7, v6, 40
+        vop1(0x01, 3, 6),            // v3 = s6
+        vop1(0x01, 9, 7),            // v9 = s7 (lane 40's Loop 2 count)
     ];
-    for (n, r) in [5u32, 6, 3, 1].into_iter().enumerate() {
+    for (n, r) in [5u32, 6, 9, 1].into_iter().enumerate() {
         entry.extend(store(r, 2, 4 * n as u32));
     }
     entry.push(0xBF81_0000); // s_endpgm
@@ -1724,7 +1729,17 @@ fn counted_host_wide_loop_and_continue_or_irreducible_lane_regions() {
             for idx in 0..128u32 {
                 let got = &out[0][(4 * idx) as usize..(4 * idx + 4) as usize];
                 if idx < count {
-                    assert_eq!(got, [3, 4, 3, idx], "{label} count={count} active idx={idx}");
+                    let g = idx / 64;
+                    let active_in_group = count.saturating_sub(g * 64).min(64);
+                    // Upper half-wave (lanes 32..63) has `waveAnyTrue(a) == false` when
+                    // `active_in_group <= 32`, exiting Loop 2 on iteration 1 (`v6 == 1`);
+                    // when `active_in_group > 32`, it runs all 4 iterations (`v6 == 4`).
+                    let want_lane40 = if active_in_group <= 32 { 1 } else { 4 };
+                    assert_eq!(
+                        got,
+                        [3, 4, want_lane40, idx],
+                        "{label} count={count} active idx={idx}"
+                    );
                 } else {
                     assert_eq!(got, [0, 0, 0, 0], "{label} count={count} inactive idx={idx}");
                 }
@@ -1858,5 +1873,133 @@ fn counted_host_wide_loop_and_continue_or_irreducible_lane_regions() {
         lower::all_lane_blocks(&tramp),
         Some(vec![true, false, false, false, false, true, false]),
         "trampolined per-lane continue (B2 -> B6 -> B1) must mark full loop body B1..B4 and B6"
+    );
+
+    // 4) Shared-latch per-lane `continue` (`0 -> 1(H) -> 2(lane -> 4 | 3), 3(uniform -> 4 | 5),
+    //    4(Jump 1), 5(End)`): single retreating edge `(4 -> 1)` where `2 -> 4` skips `3`.
+    let mut shared_latch = cont_st.clone();
+    shared_latch.wide.clear();
+    shared_latch.host_wide.clear();
+    shared_latch.wave_any = vec![None, None, Some(false), None, None, None];
+    shared_latch.exits = vec![
+        LaneExit::Jump(1),
+        LaneExit::Jump(2),
+        LaneExit::Branch {
+            when: lane_when,
+            taken: 4,
+            not_taken: 3,
+        },
+        LaneExit::Branch {
+            when: Bool::TRUE,
+            taken: 4,
+            not_taken: 5,
+        },
+        LaneExit::Jump(1),
+        LaneExit::End,
+    ];
+    assert_eq!(
+        lower::all_lane_blocks(&shared_latch),
+        Some(vec![true, false, false, false, false, true]),
+        "shared-latch per-lane continue must mark post-dominating B2 and B3 false"
+    );
+    assert_eq!(
+        lower::branches_around(&shared_latch, &[3]),
+        Some(vec![2]),
+        "branches_around must identify shared-latch continue branch B2"
+    );
+
+    // 5) Guarded `break` inside a per-lane branch (`0 -> 1(H) -> 2(lane -> 3 | 4),
+    //    3(uniform -> 6 | 4), 4 -> 5(uniform -> 1 | 6), 6(End)`): `2` must be marked false too.
+    let mut guarded_break = cont_st.clone();
+    guarded_break.wide.clear();
+    guarded_break.host_wide.clear();
+    guarded_break.wave_any = vec![None, None, Some(false), None, None, None, None];
+    guarded_break.exits = vec![
+        LaneExit::Jump(1),
+        LaneExit::Jump(2),
+        LaneExit::Branch {
+            when: lane_when,
+            taken: 3,
+            not_taken: 4,
+        },
+        LaneExit::Branch {
+            when: Bool::TRUE,
+            taken: 6,
+            not_taken: 4,
+        },
+        LaneExit::Jump(5),
+        LaneExit::Branch {
+            when: Bool::TRUE,
+            taken: 1,
+            not_taken: 6,
+        },
+        LaneExit::End,
+    ];
+    assert_eq!(
+        lower::all_lane_blocks(&guarded_break),
+        Some(vec![true, false, false, false, false, false, true]),
+        "guarded break inside per-lane branch must mark B2 false alongside B1, B3..B5"
+    );
+    assert_eq!(
+        lower::branches_around(&guarded_break, &[2]),
+        Some(vec![2]),
+        "branches_around must identify B2 when B2 itself needs all lanes"
+    );
+
+    // 6) Non-expansion checks:
+    //    a) Diamond `if/else` inside a uniform loop (`2 -> 3 | 4`, both joining at `5` before
+    //       uniform latch `5 -> 1 | 6`) keeps `1`, `2`, `5`, and `6` all `true`.
+    let mut diamond_in_loop = cont_st.clone();
+    diamond_in_loop.wide.clear();
+    diamond_in_loop.host_wide.clear();
+    diamond_in_loop.exits = vec![
+        LaneExit::Jump(1),
+        LaneExit::Jump(2),
+        LaneExit::Branch {
+            when: lane_when,
+            taken: 3,
+            not_taken: 4,
+        },
+        LaneExit::Jump(5),
+        LaneExit::Jump(5),
+        LaneExit::Branch {
+            when: Bool::TRUE,
+            taken: 1,
+            not_taken: 6,
+        },
+        LaneExit::End,
+    ];
+    assert_eq!(
+        lower::all_lane_blocks(&diamond_in_loop),
+        Some(vec![true, true, true, false, false, true, true]),
+        "diamond if/else reconverging inside a uniform loop must not expand the loop"
+    );
+
+    //    b) Inner per-lane loop (`2 -> 3(lane -> 2 | 4)`) inside an outer uniform loop
+    //       (`1 -> 2 .. 4 -> 5(uniform -> 1 | 6)`) marks only `{2, 3}`, leaving `{1, 4, 5}` true.
+    let mut nested_loop = cont_st.clone();
+    nested_loop.wide.clear();
+    nested_loop.host_wide.clear();
+    nested_loop.exits = vec![
+        LaneExit::Jump(1),
+        LaneExit::Jump(2),
+        LaneExit::Jump(3),
+        LaneExit::Branch {
+            when: lane_when,
+            taken: 2,
+            not_taken: 4,
+        },
+        LaneExit::Jump(5),
+        LaneExit::Branch {
+            when: Bool::TRUE,
+            taken: 1,
+            not_taken: 6,
+        },
+        LaneExit::End,
+    ];
+    assert_eq!(
+        lower::all_lane_blocks(&nested_loop),
+        Some(vec![true, true, false, false, true, true, true]),
+        "inner per-lane loop reconverging inside outer uniform loop must not mark outer loop"
     );
 }
