@@ -153,6 +153,8 @@ class TwoProcessJobTests(unittest.TestCase):
                 if p.poll() is None:
                     p.kill()
                     p.wait(timeout=10)
+                for pipe in (p.stdin, p.stdout, p.stderr):  # communicate() closed them unless a skip came first
+                    pipe.close()
         self.assertEqual(p.returncode, 0, err)
         self.assertEqual(json.loads(out), "ok")
 
