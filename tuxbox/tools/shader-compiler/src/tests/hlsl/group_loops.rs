@@ -19,7 +19,7 @@ fn a_hoisted_vote_is_false_where_the_guard_skips() {
 /// llvm-mc for gfx1030 wave64. Its guest waves run the loop at word 37 once
 /// and nine times; the loop leaves by `s_andn2_b64` and the `s_cbranch_scc1`
 /// that is instruction 27.
-const LOOP_67: [u32; 113] = [
+pub(crate) const LOOP_67: [u32; 113] = [
     0xd7650000, 0x000100c1, 0x7e000505, 0x9381ff03, 0x00040018, 0xd7660000, 0x000200c1,
     0x900a8700, 0xd7460001, 0x04010c01, 0xbe9403ff, 0x00000043, 0x7e2802ff, 0x80000000,
     0x7e3602ff, 0x04210440, 0x7d840280, 0x02283714, 0x7d8402ff, 0x00000042, 0xd5010015,
@@ -42,7 +42,7 @@ const ANDN2: usize = 40; // s_andn2_b64 s[44:45], s[44:45], vcc
 
 /// A 128-vertex mesh program with a position output and an empty root signature,
 /// in the FSSM image examples/lanes/raster_fixture.py builds.
-fn mesh(words: &[u32]) -> ShaderExtract {
+pub(crate) fn mesh(words: &[u32]) -> ShaderExtract {
     let mut image = vec![0u8; 0x280];
     image[..8].copy_from_slice(&6u64.to_le_bytes());
     for n in 0..12 {
@@ -62,7 +62,7 @@ fn mesh(words: &[u32]) -> ShaderExtract {
         stage: Stage::Mesh, shader_model: (6, 5), required_features: None, entry: program.entry,
         isa: program.isa, isa_data: program.isa_data, isa_offset_in_fssm: program.isa_offset,
         isa_preamble: program.preamble, fssm, bitcode_stripped: true, fspx_config: None,
-        ps09_pixel_inputs: None, flat_inputs: Vec::new(), flat_outputs: Vec::new(),
+        ps09_pixel_inputs: None, flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(),
         psv_threads: Some([128, 1, 1]), input_sig: Vec::new(), output_sig: vec![position],
         primitive_sig: Vec::new(), has_input_sig: false, has_output_sig: true, has_root_sig: true,
         has_psv0: true, resources: Vec::new(), gs_info: None,
@@ -126,4 +126,17 @@ fn a_mesh_loop_without_a_rendezvous_keeps_each_lane_s_own_exit() {
     assert!(!hlsl.contains("tb_group_any"));
     // Leaving early skips no barrier, so the loop has the iteration guard.
     assert!(hlsl.contains("} while (tb_c27 && ++tb_guard < 65536u);"), "{hlsl}");
+}
+
+#[test]
+fn a_mesh_loop_around_a_min_waterfall_reads_each_lane_s_own_index() {
+    // The waterfall loop after the launch sequence, before any branch of loop-67.
+    let mut words = LOOP_67[..10].to_vec();
+    words.extend(crate::hlsl::mesh_min_waterfall::tests::WATERFALL);
+    words.extend(&LOOP_67[10..]);
+    let hlsl = translate(&mesh(&words)).unwrap().hlsl;
+    // s52 is this lane's own current index, and the lane leaves at the end of its list.
+    assert!(hlsl.contains("s52 = v40;"), "{hlsl}");
+    assert!(hlsl.contains("scc = (s52 == 0xffffffffu) ? 1u : 0u;"), "{hlsl}");
+    assert!(!hlsl.contains("tb_page_read(tb_wave_tid, v40"), "{hlsl}");
 }

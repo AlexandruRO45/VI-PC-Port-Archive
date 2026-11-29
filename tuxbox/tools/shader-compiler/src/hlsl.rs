@@ -59,6 +59,9 @@ mod wide_atomic_test;
 #[path = "tests/hlsl/image_cmpswap.rs"]
 mod image_cmpswap;
 #[cfg(test)]
+#[path = "tests/hlsl/exec_gated_loads.rs"]
+mod exec_gated_loads_tests;
+#[cfg(test)]
 #[path = "tests/hlsl/cpu_oracle.rs"]
 mod cpu_oracle;
 #[cfg(test)]
@@ -77,6 +80,7 @@ mod fssm_bindings;
 mod micropoly;
 mod mesh;
 mod mesh_exports;
+mod mesh_min_waterfall;
 mod exec_group;
 mod exec_snapshot;
 mod hair_cluster;
@@ -108,8 +112,9 @@ mod hair_visibility_single;
 mod hair_visibility_indirect;
 mod packed_root;
 mod mesh_bindings;
+mod mesh_lds;
 mod params;
-pub(crate) use params::flat_registers;
+pub(crate) use params::{flat_registers, half_inputs};
 use params::Param;
 mod light_grid;
 mod lone_lane;
@@ -131,6 +136,7 @@ mod raw_index;
 mod reflection_compact;
 pub(crate) mod radiance_probe;
 pub(crate) mod scarlett_rays;
+mod ray_query;
 mod screen_gather;
 mod reflection_far;
 mod sampler_heap;
@@ -433,6 +439,13 @@ struct Emitter<'a> {
     hoisted_votes: BTreeSet<usize>,
     /// The program calls `tb_group_any` (see `group_loops`).
     group_votes: bool,
+    /// Inline BVH64 walks replaced by native queries (see `ray_query`), the
+    /// scene descriptors to resolve, the scene each query reads and the
+    /// committed-hit reads after them, all by instruction offset.
+    ray_queries: BTreeMap<usize, ray_query::InlineQuery>,
+    ray_query_captures: BTreeMap<usize, Vec<(u8, usize)>>,
+    ray_query_scenes: BTreeMap<usize, usize>,
+    ray_query_attrs: BTreeMap<usize, ray_query::AttrRead>,
     regs: BTreeSet<String>,
     body: String,
     tmp: usize,

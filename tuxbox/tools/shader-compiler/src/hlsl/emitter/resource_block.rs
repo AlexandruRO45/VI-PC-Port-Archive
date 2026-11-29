@@ -2,6 +2,23 @@
 use super::*;
 
 impl<'a> Emitter<'a> {
+    /// The scene a native query's `s_and_b32` mask captured. `symbols` is the
+    /// map from before address tracking rewrites the masked register.
+    fn record_ray_query_scenes(&mut self, ins: &Insn, symbols: &HashMap<u16, Sym>) -> Result<(), String> {
+        let Some(captures) = self.ray_query_captures.get(&ins.offset).cloned() else { return Ok(()) };
+        for (scene, query) in captures {
+            let candidates = self.desc_candidates(symbols.get(&(scene as u16))).ok_or_else(|| {
+                format!("ray query at {query:#x}: s{scene} is not a scene descriptor ({:?})", symbols.get(&(scene as u16)))
+            })?;
+            let [(table, offset)] = candidates[..] else {
+                return Err(format!("ray query at {query:#x}: the scene is one of several descriptors"));
+            };
+            let index = ray_query::resolve_scene(self, table, offset, query)?;
+            self.ray_query_scenes.insert(query, index);
+        }
+        Ok(())
+    }
+
     /// Transfer function for one basic block (also records resources / reports errors).
     pub(in crate::hlsl) fn res_block(
         &mut self,
@@ -80,6 +97,9 @@ impl<'a> Emitter<'a> {
                 continue;
               }
             }
+            // Address tracking below rewrites this mask's destination. The query
+            // still needs the descriptor the source held before that.
+            let query_symbols = self.ray_query_captures.contains_key(&ins.offset).then(|| sym.clone());
             // A word of one of several title scenes, joined from paths that load
             // different ones, is a word of the joined scene for the address steps.
             let scene_words: Vec<(u16, Sym)> = ins.src.iter().filter_map(sg).filter_map(|k| match sym.get(&k).copied() {
@@ -102,7 +122,16 @@ impl<'a> Emitter<'a> {
                 }
             }
             match stepped {
-                descriptor_address::Step::Address => continue,
+                descriptor_address::Step::Address => {
+                    if let Some(saved) = query_symbols.as_ref() {
+                        self.record_ray_query_scenes(ins, saved)?;
+                        if let Some(d) = ins.dst.first().and_then(sg) {
+                            sym.remove(&d);
+                            written.insert(d);
+                        }
+                    }
+                    continue;
+                }
                 descriptor_address::Step::Data(desc) => {
                     self.pointer_data.insert(idx, desc);
                 }
@@ -124,6 +153,14 @@ impl<'a> Emitter<'a> {
                         if let Some(Sym::MeshRawAddress { register, word: 1 }) = high {
                             sym.insert(d, Sym::MeshRawAddress { register, word: 2 });
                         }
+                        written.insert(d);
+                    }
+                }
+                Enc::Sop2 if ins.mnemonic == "s_and_b32" && self.ray_query_captures.contains_key(&ins.offset) => {
+                    // The masked address of a scene descriptor a native query replaced.
+                    self.record_ray_query_scenes(ins, sym)?;
+                    if let Some(d) = ins.dst.first().and_then(sg) {
+                        sym.remove(&d);
                         written.insert(d);
                     }
                 }
@@ -409,11 +446,21 @@ impl<'a> Emitter<'a> {
                         // In compute the heap pointer itself is verified (the one FSSM class-5
                         // user record), so any descriptor-sized load from it at a run-time
                         // SOFFSET is a heap fetch, however the byte offset was computed.
-                        // Nothing tells a constant buffer from a raw buffer in the heap.
-                        if self.pixel_heap && n == 4 && self.resource_heap_base == Some(table) {
-                            return Err(format!("s_load at {:#x}: heap buffer in a pixel shader", ins.offset));
+                        // Nothing in the program tells a constant buffer from a raw buffer
+                        // in the heap. The runtime's stride table (t1, space32766) does: it
+                        // holds 0 for a CBV and the view's stride for a buffer SRV or UAV.
+                        // The index must not come from a lane, so the branch on it is uniform.
+                        let pixel_buffer = self.pixel_heap && n == 4 && self.resource_heap_base == Some(table);
+                        if pixel_buffer && !(soff < 106 && lane_reads::clean(sym, soff)) {
+                            return Err(format!("s_load at {:#x}: heap buffer in a pixel shader at a lane's index", ins.offset));
                         }
-                        let heap_offset = sym.get(&soff) == Some(&Sym::HeapOffset)
+                        if pixel_buffer && !self.heap_strides {
+                            return Err(format!(
+                                "s_load at {:#x}: heap buffer in a pixel shader needs the console descriptor stride",
+                                ins.offset
+                            ));
+                        }
+                        let heap_offset = sym.get(&soff) == Some(&Sym::HeapOffset) || pixel_buffer
                             || (self.compute_heap && !self.pixel_heap && soff < 106 && written.contains(&soff));
                         if self.resource_heap_base == Some(table) && matches!(n, 4 | 8)
                             && (ins.aux.imm == 0 || (ins.aux.imm >= 0 && ins.aux.imm % 32 == 0 && sym.get(&soff) == Some(&Sym::HeapOffset)))
@@ -721,11 +768,17 @@ impl<'a> Emitter<'a> {
                             words.and_then(|w| sampler_heap::inline_sampler(self.ex, w, ins.op & 8 != 0))
                                 .or_else(|| self.static_sampler())
                         } else { self.static_sampler() } {
-                            if self.binding_spaces.insert((3, slot), space).is_some_and(|old| old != space) {
+                            // One register number used again in another space (the app's s6 in
+                            // space 1 and a recovered private s6 in space 32765) gets a name of its
+                            // own, as table_binding does; declarations map it back (register_of).
+                            let free = (0..16).map(|n| slot + n * SPACE_ALIAS)
+                                .find(|name| self.binding_spaces.get(&(3, *name)).is_none_or(|&used| used == space));
+                            let Some(name) = free.filter(|_| slot < SPACE_ALIAS) else {
                                 return Err(format!("static sampler s{slot} overlaps another space"));
-                            }
-                            self.table_samplers.insert(slot);
-                            samp_res.push((0, Res::Samp(slot)));
+                            };
+                            self.binding_spaces.insert((3, name), space);
+                            self.table_samplers.insert(name);
+                            samp_res.push((0, Res::Samp(name)));
                         } else {
                             let words: Vec<_> = (0..4).map(|n| match sym.get(&(ss + n)) { Some(Sym::InlineWord(w)) => format!("{w:#x}"), other => format!("{other:?}") }).collect();
                             return Err(format!("mimg at {:#x}: s{ss} not a sampler descriptor ({:?}) words [{}]", ins.offset, sym.get(&ss), words.join(", ")));

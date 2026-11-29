@@ -60,6 +60,9 @@ CHECKS = {
     **{f"wave-extrema-{width}": Check("check_wave_extrema", emitter="wave_extrema", dxc=True,
                                       extra=("--width", str(width)))
        for width in (32, 64)},
+    **{f"wave-f16-sum-{width}": Check("check_wave_f16_sum", emitter="wave_f16_sum", dxc=True,
+                                      extra=("--width", str(width)))
+       for width in (32, 64)},
     **{f"wave-guard-{width}-{variant}": Check("check_wave_guard", emitter="wave_guard",
                                               extra=("--width", str(width), "--variant", variant))
        for width in (32, 64) for variant in ("original", "chain", "chain-zero", "result-chain")},
@@ -85,6 +88,8 @@ CHECKS = {
     "straight-pixel-quads": Check("check_straight_pixel_quads", emitter="straight_pixel_quads", dxc=True),
     "pixel-interp": Check("check_pixel_interp", emitter="pixel_interp", dxc=True),
     "translated-mesh": Check("check_translated_mesh_gpu", emitter="xshader", llvm=True, dxc=True),
+    "bvh64-query": Check("check_bvh64_query", dxc=True,
+                         capture=("bvh64_walk_for_the_gpu_check", "--hlsl")),
     "pixel-link": Check("check_portable_pixel_link", emitter="xshader", dxc=True),
     "pixel-link-slot86": Check("check_slot86_portable_link", emitter="xshader", dxc=True),
     "raw-index": Check("check_raw_index",

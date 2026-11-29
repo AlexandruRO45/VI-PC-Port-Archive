@@ -26,7 +26,7 @@ pub fn shader(width: u32) -> (ShaderExtract, Vec<u32>, usize) {
     words.extend(&block);
     words.push(0xbf81_0000);
     let isa: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-    let ex = ShaderExtract { flat_inputs: Vec::new(), flat_outputs: Vec::new(),
+    let ex = ShaderExtract { flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(),
         stage: Stage::Compute,
         shader_model: (6, 0),
         required_features: None,
@@ -68,6 +68,9 @@ pub fn extrema(width: u32, operation: &str) -> ShaderExtract {
         "smax" => (0x24000000, Some(i32::MIN as u32)),
         "fmin" => (0x1e000000, Some(0x7f800000)),
         "fmax" => (0x20000000, Some(0xff800000)),
+        // v_add_f16. The inactive-lane select is already +0, which is the
+        // half-precision identity as well as the integer one.
+        "f16sum" => (0x64000000, None),
         _ => panic!("invalid operation"),
     };
     for word in &mut words {

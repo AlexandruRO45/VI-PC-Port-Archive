@@ -52,6 +52,7 @@ The launcher sets these for a Proton or Wine launch. A value you set yourself is
 | `TUXBOX_SHADER_PREP_UI` | on for ProjectScarlett | `1` shows a desktop progress window |
 | `TUXBOX_SCARLETT_SEED_PACK` | off | `1` prepares every shader in `shaders.rpf` |
 | `TUXBOX_LARGE_COMPILES` | `4` | Large compute pipelines compiling at once; `0` removes the limit |
+| `TUXBOX_LARGE_COMPILE_BYTES` | `524288` | Translated compute DXIL size from which a compile is large: it takes one of those slots and gets the pipeline deadline. Tests lower it |
 | `TUXBOX_TRACE_PIPELINE_REQUESTS` | `0` | With diagnostic logging enabled, also log start and completion of short slot-62 compute pipeline attempts, including the selected shader cache request key and byte size |
 | `TUXBOX_PIPELINE_DEADLINE` | `20` | Seconds, whole or fractional, before a large compile gets an empty stand-in, which the finished compile later replaces; `0` waits |
 | `TUXBOX_RESIDENT_PIPELINES` | `4096` | Graphics pipeline streams kept resident. Later ones are compiled, so the driver caches them, then released and rebuilt at their first bind, which saves host memory. `all` keeps every one |
@@ -80,6 +81,8 @@ The launcher sets these for a Proton or Wine launch. A value you set yourself is
 | `TUXBOX_REFERENCE_CBV` | `1` applies the constant-buffer layer to a provider TuxBox didn't build |
 | `TUXBOX_RASTER_ROOT_FALLBACK` | Try an unsupported raster root signature unchanged |
 | `TUXBOX_DESCRIPTOR_HEAP_LIMIT` | Cap shader-visible descriptor heaps to force paging |
+| `TUXBOX_PLACEMENT_LAZY_FLUSH` | `1` looks for written placed textures only on the first `D3DFlushEntireCpuCache` after a submission. Later flushes leave their uploads to the next submission, which a batch already waiting behind a label can then precede |
+| `TUXBOX_PLACEMENT_WATCH` | `0` checks every placed texture against the title's memory before each batch, instead of only those XMem's write watch saw written or cannot track |
 | `TUXBOX_REQUIRE_BUFFER_IMPORT` | `1` fails instead of falling back when memory can't be imported |
 | `TUXBOX_RUNTIME_SERVICES` | `0`, or a list such as `XUser,XGame`, limits the Xbox runtime services |
 | `TUXBOX_RUNTIME_PROBE` | `1` also exposes the unidentified runtime class |

@@ -77,6 +77,32 @@ pub fn translate_for_wave32_host(ex: &ShaderExtract) -> Result<Translated, Strin
     })
 }
 
+thread_local!(static ASSUME_HEAP_STRIDES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// Whether this translation is only read for its pixel interpolation and may
+/// assume the root carries the heap stride table (see [`pixel_input_interp`]).
+pub(in crate::hlsl) fn assume_heap_strides() -> bool {
+    ASSUME_HEAP_STRIDES.with(std::cell::Cell::get)
+}
+
+/// The interpolation modes a pixel shader gives its inputs, for linking the stage
+/// that feeds it. A pixel heap buffer read needs the runtime's stride table, which
+/// the runtime adds to the pixel's root only after this refusal. That does not
+/// change how the pixel interpolates, so a pixel refused for it is analysed again
+/// as if the table were present, and the refusal does not also cost the producer.
+pub fn pixel_input_interp(ex: &ShaderExtract) -> Result<InputInterp, String> {
+    match translate(ex) {
+        Ok(translated) => Ok(translated.ps_input_interp),
+        Err(first) if first.contains("needs the console descriptor stride") => {
+            ASSUME_HEAP_STRIDES.with(|c| c.set(true));
+            let retry = translate(ex);
+            ASSUME_HEAP_STRIDES.with(|c| c.set(false));
+            retry.map(|t| t.ps_input_interp).map_err(|_| first)
+        }
+        Err(first) => Err(first),
+    }
+}
+
 /// [`translate`] for the last stage before the rasteriser (VS or GS), given the
 /// [`Translated::ps_input_interp`] of the pixel shader it feeds: the outputs that pixel
 /// shader reads get the same interpolation modifiers, so both stages pack their signatures
@@ -237,6 +263,9 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
     let probe = radiance_probe::identify(ex);
     let probe_trace = probe.is_some() || scarlett_walk.is_some();
     if let Some(probe) = probe { radiance_probe::prepare(probe, &mut insns); }
+    // Other BVH64 walks are lowered by their structure; recognised programs
+    // above keep their own lowering.
+    let rays = if probe_trace { ray_query::Prepared::default() } else { ray_query::prepare(ex, &mut insns) };
     // Slot 80 explicitly selects a wave width. Only opt in straight-line
     // loads, stores and lane-local arithmetic with ordinary operands.
     let portable_compute_group = (ex.stage == Stage::Compute && insns.iter().all(|ins| {
@@ -386,6 +415,9 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
         }
     } }
     let mut em = Emitter::new(ex, insns);
+    em.ray_queries = rays.queries;
+    em.ray_query_captures = rays.captures;
+    em.ray_query_attrs = rays.attrs;
     if let Some(mode) = election {
         if compute_group(ex).into_iter().product::<u32>() <= 32 || em.insns.iter().any(|i| matches!(i.mnemonic.as_str(), "tb_first_exec_lane" | "s_ff1_i32_b64") && i.src == [Opnd::ExecLo]) {
             em.exec_snapshots = exec_snapshot::analyze(&em.insns, mode);
@@ -760,7 +792,7 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
             hlsl.insert_str(0, &page_waves::declarations(compute_group(ex), branchless));
         }
     }
-    if scarlett_walk.is_some() { let d = scarlett_rays::declarations(&hlsl); hlsl.insert_str(0, &d); }
+    if scarlett_walk.is_some() || !em.ray_queries.is_empty() { let d = scarlett_rays::declarations(&hlsl); hlsl.insert_str(0, &d); }
     { let d = super::bvh_node::declarations(&hlsl); hlsl.insert_str(0, &d); }
     if let Some(probe) = probe {
         hlsl.insert_str(0, radiance_probe::DECLARATIONS);
@@ -795,7 +827,7 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
         "cs_6_6"
     } else if em.uses_heap_sampler || em.resource_heap_base.is_some() || em.pixel_heap || em.straight_pixel_quad.is_some() {
         "ps_6_6"
-    } else if probe_trace || em.mask_ballots.is_some() {
+    } else if probe_trace || em.mask_ballots.is_some() || !em.ray_queries.is_empty() {
         "cs_6_5"
     } else if is_ps && !em.uav.is_empty() {
         "ps_5_1"

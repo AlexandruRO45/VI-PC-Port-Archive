@@ -193,7 +193,9 @@ fn heap(device: &ID3D12Device, bytes: u64, system: bool) -> Result<ID3D12Heap> {
     let mut created: Option<ID3D12Heap> = None;
     // SAFETY: D3D12 only borrows the description during creation.
     unsafe { device.CreateHeap(&desc, &mut created)? };
-    created.ok_or_else(|| windows::Win32::Foundation::E_POINTER.into())
+    let created: ID3D12Heap = created.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))?;
+    crate::device::charges::heap(&created, crate::device::charges::Category::Residency);
+    Ok(created)
 }
 
 /// The tile shapes of an image's unpacked mips and the packed tail's tiles.
@@ -416,6 +418,8 @@ impl super::upload::Transfer {
         let result = wanted.into_iter().try_for_each(|(texture, first)| {
             let flags = texture.desc.Flags;
             if texture.residency.map(device, &self.queue, &texture.native, flags, first, &mut room)? {
+                // Newly mapped mips hold nothing yet, whatever the write watch says.
+                texture.noted.store(true, Ordering::Release);
                 mapped.push(texture);
             }
             Ok(())
@@ -431,8 +435,8 @@ impl super::upload::Transfer {
             return Err(error);
         }
         for texture in mapped {
-            let mut contents = lock(&texture.contents);
-            contents.uploaded = contents.uploaded.max(tick);
+            let mut order = lock(&texture.order);
+            order.uploaded = order.uploaded.max(tick);
         }
         result
     }
