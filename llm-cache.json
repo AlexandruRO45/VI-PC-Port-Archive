@@ -1418,20 +1418,6 @@
       "test_tier": 3,
       "testing_hint": "Verify large (64+ block) compact-form shaders validate and render identically to the non-compact path, and that sdwa_sgpr_sources_are_uses passes. Confirm dead SGPR/SCC store elision does not drop reads."
     },
-    "3263:e618b7420706d8239c4462dba2cdbc0b49484731": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Abbreviation encoding in bitstream/module/lower changes DXIL output for all modules, not only the large-program path; the diff is truncated,",
-        "Stacked on two unmerged PRs; only the top commit is in scope, so the base changes may affect results",
-        "emit() debug_assert relaxed to allow width 32; the new reader and writer paths need validator-level checks beyond the synthetic repetition t"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Confirm that the new abbreviated DXIL encoding still validates and compiles on both drivers, and that programs over 2000 blocks take the compact form while smaller shaders stay plain. Check the abbreviation round-trip te"
-    },
     "3264:f8c01769a40b88f2ea2b7e1288ff91f39659a90b": {
       "gpu_targets": [
         "nvidia",

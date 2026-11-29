@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T19:54:53Z",
+  "generated_at": "2026-11-29T19:57:27Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 392,
-    "needing_tests": 191,
-    "ready_to_merge": 10,
-    "llm_cached": 191,
-    "llm_calls_this_run": 1
+    "needing_tests": 190,
+    "ready_to_merge": 11,
+    "llm_cached": 190,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -721,40 +721,6 @@
         "PR description is truncated mid-sentence (\"whenever a mul\"), so the HLSL bug rationale is incomplete",
         "Disassembly OOB check only runs when dxc is present, so it can pass silently without verifying the GEP index",
         "Test depends on exact HLSL string matches (e.g. \"(a + 4u) - ...u < 20u\"), which will break on harmless codegen formatting changes"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3263,
-      "title": "Recompiler: compact form also for branch-heavy programs of 2000+ blocks",
-      "url": "https://github.com/xcl-dev/xcl/pull/3263",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "e618b7420706d8239c4462dba2cdbc0b49484731",
-      "updated_at": "2026-11-29T19:37:29Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Kalmarv"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm that the new abbreviated DXIL encoding still validates and compiles on both drivers, and that programs over 2000 blocks take the compact form while smaller shaders stay plain. Check the abbreviation round-trip te",
-      "red_flags": [
-        "Abbreviation encoding in bitstream/module/lower changes DXIL output for all modules, not only the large-program path; the diff is truncated,",
-        "Stacked on two unmerged PRs; only the top commit is in scope, so the base changes may affect results",
-        "emit() debug_assert relaxed to allow width 32; the new reader and writer paths need validator-level checks beyond the synthetic repetition t"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5934,6 +5900,16 @@
       "checked_by": [
         "KOLESNiii",
         "throny"
+      ]
+    },
+    {
+      "number": 3263,
+      "title": "Recompiler: compact form also for branch-heavy programs of 2000+ blocks",
+      "url": "https://github.com/xcl-dev/xcl/pull/3263",
+      "head_sha": "e618b7420706d8239c4462dba2cdbc0b49484731",
+      "checked_by": [
+        "KOLESNiii",
+        "Kalmarv"
       ]
     }
   ]
