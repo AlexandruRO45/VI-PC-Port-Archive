@@ -746,16 +746,6 @@
       "test_tier": 0,
       "testing_hint": "Confirm the coverage gate decodes XCL output as UTF-8 under a non-UTF-8 locale, and that the new regression fails on the old text=True path and passes with encoding=\"utf-8\"."
     },
-    "2651:382a161b3eb112d2676825913bd451e9744232a7": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Get-Item on $log and $report assumes the source files exist at that point; confirm the failure path when they are missing",
-        "Test fixture renames mock.log to xcl.log, which changes the baseline other assertions rely on"
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run smoke.ps1 with -OutDir set to the log directory (including '.' and a case-variant path) and confirm xcl.log and report.json are unchanged while manifest.json and the smoke block are still produced."
-    },
     "2652:88d7b0a19a276f81491e8430acb5d7dd501ebb1e": {
       "gpu_targets": [
         "nvidia",
@@ -1093,6 +1083,20 @@
       ],
       "test_tier": 2,
       "testing_hint": "Run the new unit test a_released_resource_is_forgotten_by_the_resource_map and the D3D12.X smoke test with XCL_TRACE_FRAME set, confirming no GetDesc call on a released resource. Check the res_release ordering after the "
+    },
+    "3038:b8e2132c40af842228747d4658479b510884295f": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test body for the agreement check is empty in the diff, and the with_watertight helper it relies on is not shown; coverage of the off-path D",
+        "Changed files include DXIL lowering and PSO cache identity, so enabling the switch alters shader output and cache keys for any BVH-using pro",
+        "Code is ported from a GPL-3.0-or-later project and a Mesa MIT file; the license compatibility of the port needs review before merge."
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_BVH_WATERTIGHT unset, confirm the emitted HLSL and DXIL for BVH programs match main. With it set to 1, confirm a ray through a shared triangle edge hits at least one triangle, and that rendering is unchanged els"
     },
     "3101:daf03febbab3d2a5f58d66cab5c5685d210a7d52": {
       "gpu_targets": [

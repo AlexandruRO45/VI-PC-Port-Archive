@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T19:27:58Z",
+  "generated_at": "2026-11-29T19:29:21Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 380,
+    "gate_passing_candidates": 381,
     "needing_tests": 179,
     "ready_to_merge": 10,
     "llm_cached": 179,
@@ -3885,6 +3885,40 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3038,
+      "title": "Recompiler: watertight ray/triangle test for BVH triangle nodes, behind XCL_BVH_WATERTIGHT",
+      "url": "https://github.com/xcl-dev/xcl/pull/3038",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "b8e2132c40af842228747d4658479b510884295f",
+      "updated_at": "2026-11-29T19:17:30Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_BVH_WATERTIGHT unset, confirm the emitted HLSL and DXIL for BVH programs match main. With it set to 1, confirm a ray through a shared triangle edge hits at least one triangle, and that rendering is unchanged els",
+      "red_flags": [
+        "Test body for the agreement check is empty in the diff, and the with_watertight helper it relies on is not shown; coverage of the off-path D",
+        "Changed files include DXIL lowering and PSO cache identity, so enabling the switch alters shader output and cache keys for any BVH-using pro",
+        "Code is ported from a GPL-3.0-or-later project and a Mesa MIT file; the license compatibility of the port needs review before merge."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3032,
       "title": "D3D12.X: forget a released resource in the console heap's resource map",
       "url": "https://github.com/xcl-dev/xcl/pull/3032",
@@ -4694,34 +4728,6 @@
       "testing_hint": "Run scripts/test_coverage_gate.py and confirm the new U+0085, U+2028, and U+2029 subtests pass. Also confirm CRLF-terminated JSON output still parses and the last record is selected.",
       "red_flags": [
         "Splitting on LF only assumes xcl never separates records with bare CR; no test covers that case."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2651,
-      "title": "Scripts: allow smoke artifacts in source log directory",
-      "url": "https://github.com/xcl-dev/xcl/pull/2651",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "382a161b3eb112d2676825913bd451e9744232a7",
-      "updated_at": "2026-11-26T16:31:51Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run smoke.ps1 with -OutDir set to the log directory (including '.' and a case-variant path) and confirm xcl.log and report.json are unchanged while manifest.json and the smoke block are still produced.",
-      "red_flags": [
-        "Get-Item on $log and $report assumes the source files exist at that point; confirm the failure path when they are missing",
-        "Test fixture renames mock.log to xcl.log, which changes the baseline other assertions rely on"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
