@@ -497,6 +497,41 @@ fn view_cast_serial(view: &View) -> Option<u64> {
     crate::resource::cast_alias_serial(*resource as crate::object::This)
 }
 
+/// [`view_cast_serial`] of the view the descriptor record `words` names, if any.
+pub(crate) fn record_cast_serial(words: [u32; 3]) -> Option<u64> {
+    if words[0] != super::VIEW_TAG {
+        return None;
+    }
+    let view = match words[2] >> super::KIND_SHIFT {
+        super::PLACED => {
+            let views = super::views_read();
+            let payload = super::payload(words[1], words[2]);
+            let &(unordered, resource, _) =
+                views.shapes.get((payload >> super::PLACED_ADDRESS_BITS) as usize)?;
+            if unordered || resource[0] == 1 || resource[8] != 67 {
+                return None;
+            }
+            views.placed_of(words[1], words[2])?
+        }
+        0 => {
+            let views = super::views_read();
+            let (view, current) = views.list.get(words[1] as usize)?;
+            if *current != words[2] {
+                return None;
+            }
+            let View::Placed(false, resource, _) = view else {
+                return None;
+            };
+            if resource[0] == 1 || resource[8] != 67 {
+                return None;
+            }
+            view.clone()
+        }
+        _ => return None,
+    };
+    view_cast_serial(&view)
+}
+
 /// Slots shown late ([`show_after`]), the frames they waited, the longest;
 /// those that were given the neutral texture meanwhile; those not shown any
 /// more when their time came.
@@ -3540,7 +3575,17 @@ impl HostHeap {
             if let Some((at, view)) = stale_at {
                 let (s0, s1) = (views.slot(at), views.slot(at + 1));
                 let (kept, cast_serial) = make_twinned_info(&view, s0, Some(s1));
-                if let (Some(kept), Some(existing)) = (kept, views.made.get_mut(&words)) {
+                let Some(kept) = kept else {
+                    null_for(&view, s0);
+                    if let Some(existing) = views.made.get_mut(&words) {
+                        existing.kept = None;
+                        existing.twin = false;
+                        existing.listed.ready = (0, 0, false);
+                    }
+                    views.cast_serials.insert(words, u64::MAX);
+                    return None;
+                };
+                if let Some(existing) = views.made.get_mut(&words) {
                     existing.kept = kept;
                     existing.listed.ready = (0, 0, false);
                     match cast_serial {
@@ -4225,8 +4270,9 @@ impl HostHeap {
                 self.put(index);
             }
             self.twin_made(index, kept.is_some() && twinned(&view));
+            let is_made = kept.is_some();
             self.keep(index, kept.flatten());
-            self.note_cast_serial(index, cast_serial);
+            self.note_cast_serial(index, cast_serial.filter(|&cs| is_made || cs != 0));
             self.quick_is(index, if later || cast_serial.is_some() { 0 } else { key });
             drop(held);
             self.unmake_stale(index, stale);
@@ -4238,10 +4284,18 @@ impl HostHeap {
             if kept.is_none() {
                 null_for(&view, self.at(index));
             }
+            let is_made = kept.is_some();
             self.put(index);
-            self.twin_made(index, kept.is_some() && twinned(&view));
+            self.twin_made(index, is_made && twinned(&view));
             self.keep(index, kept.flatten());
-            self.note_cast_serial(index, cast_serial.or(Some(now_serial)));
+            self.note_cast_serial(
+                index,
+                if is_made {
+                    cast_serial.or(Some(now_serial))
+                } else {
+                    cast_serial.filter(|&cs| cs != 0)
+                },
+            );
             self.quick_is(index, 0);
         }
         Some(view)
@@ -5336,7 +5390,7 @@ fn make_twinned_info(
                 let texture = &copy.texture;
                 let mut srv = r9g9b9e5_srv_desc(texture, *desc);
                 if !fits(texture, true, srv.as_mut().map(|d| &mut d.Format), false) {
-                    return (None, Some(0));
+                    return (None, Some(copy.serial));
                 }
                 // SAFETY: a live castable texture and a slot of our heap.
                 unsafe {

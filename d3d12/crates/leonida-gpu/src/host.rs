@@ -12525,7 +12525,8 @@ impl Host {
 
     /// Whether a typed texture created through `ID3D12Device10::CreateCommittedResource3`
     /// can list compatible uncompressed formats (`D3D12_FEATURE_D3D12_OPTIONS12`
-    /// `RelaxedFormatCastingSupported`) for views to reinterpret in place; logged once.
+    /// `EnhancedBarriersSupported` and `RelaxedFormatCastingSupported`) for views
+    /// to reinterpret in place; logged once.
     pub(crate) fn relaxed_format_casting(&self) -> bool {
         static THERE: OnceLock<bool> = OnceLock::new();
         *THERE.get_or_init(|| {
@@ -12542,7 +12543,9 @@ impl Host {
                         )
                         .is_ok()
                 };
-            let supported = ok && options.RelaxedFormatCastingSupported.as_bool();
+            let supported = ok
+                && options.EnhancedBarriersSupported.as_bool()
+                && options.RelaxedFormatCastingSupported.as_bool();
             tracing::info!(supported, "relaxed format casting");
             supported
         })

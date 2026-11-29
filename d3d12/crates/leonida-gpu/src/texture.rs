@@ -3167,7 +3167,7 @@ mod alias_cast_tests {
     use crate::descriptor::View;
     use crate::descriptor::host::HostHeap;
     use crate::object::{This, guid};
-    use leonida_shader::native::ResourceType;
+    use leonida_shader::native::{ResourceType, RootType, UsedResource};
 
     struct CastFlagGuard(Option<bool>, Option<bool>);
 
@@ -3817,6 +3817,222 @@ mod alias_cast_tests {
         assert!(unsafe { host.device.GetDeviceRemovedReason() }.is_ok());
         heap.release(slots, 4);
         crate::object::release(source);
+    }
+
+    /// `State::tables` (`fresh_tables` CBV-snapshotted tables) hashes the active `cast_serial`
+    /// so mid-list console VA replacement (`source_1 -> source_2` at the same address without
+    /// rewriting descriptor memory) and mid-list `LEONIDA_AB` / `TEST_ALIAS_CAST` flips
+    /// (`true -> false -> true`) allocate/select the matching dynamic table and transition the
+    /// active resource cleanly, and `HostHeap::make_listed` returns `None` (overwriting its
+    /// cached slot with a null view) instead of copying a stale descriptor if a stale rebuild
+    /// fails.
+    #[test]
+    fn state_tables_fresh_cache_tracks_mid_list_va_reuse_and_live_cast_flip() {
+        let Some(host) = crate::host::host() else {
+            return;
+        };
+        if !host.relaxed_format_casting() {
+            return;
+        }
+        let _guard = CastFlagGuard::set(Some(true), Some(true));
+
+        let heap_iid = guid(0x8efb471d, 0x616c, 0x4f49, [0x90, 0xf7, 0x12, 0x7b, 0xb7, 0x63, 0xfa, 0x51]);
+        let heap_desc_words: [u32; 8] = [0, 16, 1, 0, 0, 0, 0, 0];
+        let mut title_heap: This = std::ptr::null();
+        assert_eq!(
+            crate::descriptor::create_heap(
+                std::ptr::null(),
+                heap_desc_words.as_ptr().cast(),
+                &heap_iid,
+                &mut title_heap,
+            ),
+            0
+        );
+        let heap_ref = crate::descriptor::heap(title_heap);
+        let host_heap = heap_ref.host().unwrap();
+        let table_base = heap_ref.start;
+
+        let cbv_mem = alloc_title_pages(65536);
+        let cbv_desc = [cbv_mem as u32, (cbv_mem >> 32) as u32, 256u32, 0u32];
+        crate::descriptor::create_cbv(std::ptr::null(), &cbv_desc, table_base);
+
+        let addr = alloc_title_pages(256 << 10);
+        let source_1 = make_source_at(addr, &tex_words(3, 8, 8, 1, 1, 42, 4));
+        let placed_res_words = tex_words(3, 8, 8, 1, 1, 67, 0);
+        let mut placed_desc = [0u32; 16];
+        placed_desc[..10].copy_from_slice(&[67, 4, 5768, 0, 0, 1, 0, 0, 0, 0]);
+        placed_desc[10] = addr as u32;
+        placed_desc[11] = (addr >> 32) as u32;
+        crate::descriptor::create_placed_srv(
+            std::ptr::null(),
+            &placed_res_words,
+            &placed_desc,
+            table_base + 32,
+        );
+
+        let plan = crate::draw::TablePlan::new(
+            &[
+                UsedResource {
+                    kind: ResourceType::Cbv,
+                    root: RootType::Table,
+                    table_offset_dwords: 0,
+                    lower_bound: 0,
+                    stride: 0,
+                    dwords: 4,
+                    user_data: 0,
+                    slot: 0,
+                },
+                UsedResource {
+                    kind: ResourceType::Srv,
+                    root: RootType::Table,
+                    table_offset_dwords: 8,
+                    lower_bound: 0,
+                    stride: 0,
+                    dwords: 8,
+                    user_data: 0,
+                    slot: 0,
+                },
+            ],
+            &[],
+        );
+        let mut state = crate::draw::test_state_for_table(title_heap, table_base);
+
+        let (out_buf, out_ptr) = host.shared_buffer(256).unwrap();
+        let out_gpu = unsafe { out_buf.GetGPUVirtualAddress() };
+        let write_cs = compile_cs(
+            "#define RS \"DescriptorTable(UAV(u0)), RootConstants(num32BitConstants=1, b0)\"\n\
+             RWTexture2D<uint> u : register(u0);\n\
+             cbuffer C : register(b0) { uint packed_val; };\n\
+             [RootSignature(RS)][numthreads(4, 4, 1)]\n\
+             void main(uint3 id : SV_DispatchThreadID) { u[id.xy] = packed_val; }",
+        );
+        let read_cs = compile_cs(
+            "#define RS \"DescriptorTable(SRV(t0)), UAV(u0), RootConstants(num32BitConstants=1, b0)\"\n\
+             Texture2D<float3> t : register(t0);\n\
+             RWByteAddressBuffer o : register(u0);\n\
+             cbuffer C : register(b0) { uint byte_off; };\n\
+             [RootSignature(RS)][numthreads(1, 1, 1)]\n\
+             void main(uint3 id : SV_DispatchThreadID) { o.Store3(byte_off, asuint(t.Load(int3(0, 0, 0)))); }",
+        );
+
+        let uav_slots = host_heap.dynamic(2).unwrap();
+        let uav_1 = View::Unordered(source_1 as usize, 0, Some([42, 4, 0, 0, 0, 0, 0, 0, 0, 0]));
+        host_heap.make_at(uav_slots, &uav_1);
+
+        let list = host.new_list().unwrap();
+        unsafe {
+            list.list.SetDescriptorHeaps(&[Some(host_heap.heap.clone())]);
+        }
+
+        let record_write = |uav_view: &View, uav_slot: u32, r: u32, g: u32, b: u32| {
+            let packed = pack_rgb9e5_unit(r, g, b);
+            crate::draw::readable(&list, ResourceType::Uav, uav_view);
+            unsafe {
+                list.list.SetComputeRootSignature(&write_cs.0);
+                list.list.SetPipelineState(&write_cs.1);
+                list.list.SetComputeRootDescriptorTable(0, gpu_slot(host_heap, uav_slot));
+                list.list.SetComputeRoot32BitConstants(1, 1, (&raw const packed).cast(), 0);
+                list.list.Dispatch(2, 2, 1);
+            }
+        };
+        let record_read = |srv_slot: u32, byte_off: u32| unsafe {
+            list.list.SetComputeRootSignature(&read_cs.0);
+            list.list.SetPipelineState(&read_cs.1);
+            list.list.SetComputeRootDescriptorTable(0, gpu_slot(host_heap, srv_slot));
+            list.list.SetComputeRootUnorderedAccessView(1, out_gpu);
+            list.list.SetComputeRoot32BitConstants(2, 1, (&raw const byte_off).cast(), 0);
+            list.list.Dispatch(1, 1, 1);
+        };
+
+        // 1. Cold `fresh_tables` build + immediate `fresh_tables` cache hit on `source_1`.
+        record_write(&uav_1, uav_slots, 45, 11, 22);
+        let copies_0 = TEST_ALIAS_COPIES.get();
+        let off_a = state.tables(&list, &plan, &[], true).to_vec()[0].1;
+        let off_a_hit = state.tables(&list, &plan, &[], true).to_vec()[0].1;
+        assert_eq!(off_a_hit, off_a, "unchanged source must hit fresh_tables");
+        assert_eq!(TEST_ALIAS_COPIES.get() - copies_0, 0);
+        record_read(off_a / 32 + 1, 0);
+
+        // 2. Mid-list VA replacement at the exact same address without touching `table_base + 32`.
+        crate::object::release(source_1);
+        let source_2 = make_source_at(addr, &tex_words(3, 8, 8, 1, 1, 42, 4));
+        let uav_2 = View::Unordered(source_2 as usize, 0, Some([42, 4, 0, 0, 0, 0, 0, 0, 0, 0]));
+        host_heap.make_at(uav_slots + 1, &uav_2);
+        record_write(&uav_2, uav_slots + 1, 75, 22, 88);
+        let copies_1 = TEST_ALIAS_COPIES.get();
+        let off_b = state.tables(&list, &plan, &[], true).to_vec()[0].1;
+        assert_ne!(off_b, off_a, "mid-list VA reuse must not reuse source_1's cached table");
+        assert_eq!(TEST_ALIAS_COPIES.get() - copies_1, 0);
+        record_read(off_b / 32 + 1, 16);
+
+        // 3. Mid-list live flip `true -> false` in the same HostList.
+        record_write(&uav_2, uav_slots + 1, 95, 33, 66);
+        let off_c = {
+            let _flip_off = CastFlagGuard::set(Some(false), Some(true));
+            let copies_2 = TEST_ALIAS_COPIES.get();
+            let off = state.tables(&list, &plan, &[], true).to_vec()[0].1;
+            assert_ne!(off, off_b, "flipping alias_cast off must allocate a separate copy-mode table");
+            assert_eq!(TEST_ALIAS_COPIES.get() - copies_2, 1);
+            off
+        };
+        record_read(off_c / 32 + 1, 32);
+
+        // 4. Mid-list live flip `false -> true` back to `source_2`'s cached zero-copy table.
+        record_write(&uav_2, uav_slots + 1, 125, 44, 19);
+        let copies_3 = TEST_ALIAS_COPIES.get();
+        let off_d = state.tables(&list, &plan, &[], true).to_vec()[0].1;
+        assert_eq!(off_d, off_b, "flipping alias_cast back on hits source_2's cast table and re-transitions it");
+        assert_eq!(TEST_ALIAS_COPIES.get() - copies_3, 0);
+        record_read(off_d / 32 + 1, 48);
+
+        list.close();
+        host.execute(&[&list]);
+        assert!(unsafe { host.device.GetDeviceRemovedReason() }.is_ok());
+
+        let expected = [
+            [45.0f32, 11.0, 22.0],
+            [75.0, 22.0, 88.0],
+            [95.0, 33.0, 66.0],
+            [125.0, 44.0, 19.0],
+        ];
+        for (i, want) in expected.iter().enumerate() {
+            let got = unsafe { out_ptr.add(i * 16).cast::<[f32; 3]>().read_volatile() };
+            assert_eq!(&got, want, "dispatch step {i}");
+        }
+
+        // 5. `make_listed` stale rebuild failure (`kept == None`) returns `None` instead of copying stale `s0`,
+        // and retries cleanly in the same recording once `alias_cast` turns back on.
+        let mut mismatch_desc = [0u32; 16];
+        mismatch_desc[..10].copy_from_slice(&[42, 4, 5768, 0, 0, 1, 0, 0, 0, 0]);
+        mismatch_desc[10] = addr as u32;
+        mismatch_desc[11] = (addr >> 32) as u32;
+        let mut mismatch_slot = [0u32; 8];
+        crate::descriptor::create_placed_srv(
+            std::ptr::null(),
+            &placed_res_words,
+            &mismatch_desc,
+            mismatch_slot.as_mut_ptr() as u64,
+        );
+        let mismatch_rec = [mismatch_slot[0], mismatch_slot[1], mismatch_slot[2]];
+        let check_slot = host_heap.dynamic(1).unwrap();
+        assert!(host_heap.make_listed(0x8888, mismatch_rec, check_slot).is_some());
+        {
+            let _flip_off = CastFlagGuard::set(Some(false), Some(true));
+            assert!(
+                host_heap.make_listed(0x8888, mismatch_rec, check_slot).is_none(),
+                "failed stale rebuild must return None instead of copying stale source descriptor"
+            );
+        }
+        assert!(
+            host_heap.make_listed(0x8888, mismatch_rec, check_slot).is_some(),
+            "subsequent call in same recording must retry and succeed once cast is valid again"
+        );
+
+        host_heap.release(check_slot, 1);
+        host_heap.release(uav_slots, 2);
+        drop(state);
+        crate::object::release(source_2);
+        crate::object::release(title_heap);
     }
 
     /// Reproduces the `d3d12/docs/findings.md` waterside aliased-view frame workload (`59` views,

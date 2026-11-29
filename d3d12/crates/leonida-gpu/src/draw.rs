@@ -3942,7 +3942,11 @@ impl State {
                 }
             };
             if crate::resource::cast_alias_of(resource).is_some() {
-                at_once();
+                if (shows_other || late || (sync_bake && upload_key.is_some()))
+                    && let Some(handle) = heap.handle(index)
+                {
+                    let _ = host.mirror(index, handle, true);
+                }
                 host.texture_slot_done(index, write, None);
                 continue;
             }
@@ -4964,6 +4968,26 @@ impl State {
                     }
                 }
             }
+            for group in &plan.groups {
+                if !selected_slot(&fresh, group.slot)
+                    && !group.indexed.is_empty()
+                    && let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(group.slot))
+                {
+                    for index in &group.indexed {
+                        let constant = self.user_value(
+                            compute,
+                            index.constant_slot,
+                            RootType::Constants,
+                            index.constant_dword,
+                        );
+                        let k = index.byte_offset.wrapping_add(constant << index.shift) / 32;
+                        if cast_conflict(table + u64::from(k) * 32) {
+                            fresh[usize::from(group.slot / 64)] |= 1u64 << (group.slot % 64);
+                            break;
+                        }
+                    }
+                }
+            }
         }
         let storing = STORES.get();
         for &(g, e) in &plan.direct {
@@ -5039,7 +5063,8 @@ impl State {
                 for k in 0..n {
                     let at = table + u64::from(k) * 32;
                     // SAFETY: a descriptor slot in title memory.
-                    h.add(unsafe { (at as *const [u32; 3]).read_unaligned() });
+                    let words = unsafe { (at as *const [u32; 3]).read_unaligned() };
+                    h.add(words);
                     // (Another table than the same slots made for a shader
                     // that reads them in the title's formats.)
                     if half.contains(&(slot, k * 8)) {
@@ -5047,6 +5072,8 @@ impl State {
                     }
                     if check_cast_conflict && cast_conflict(at) {
                         h.add([u32::MAX - 1, slot.into(), k]);
+                    } else if let Some(cs) = crate::descriptor::host::record_cast_serial(words) {
+                        h.add([u32::MAX - 2, cs as u32, (cs >> 32) as u32]);
                     }
                 }
                 (table, n, h.0)
@@ -6713,6 +6740,14 @@ impl State {
         }
         WrittenCastGuard(prev)
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_state_for_table(heap: This, table: u64) -> State {
+    let mut state = State::default();
+    state.heaps[0] = heap as usize;
+    state.compute = vec![Root::Table(table)];
+    state
 }
 
 #[cfg(test)]
