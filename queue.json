@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T07:18:32Z",
+  "generated_at": "2026-11-29T07:24:07Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 412,
-    "needing_tests": 163,
+    "gate_passing_candidates": 413,
+    "needing_tests": 164,
     "ready_to_merge": 46,
-    "llm_cached": 163,
+    "llm_cached": 164,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -2240,6 +2240,38 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3313,
+      "title": "D3D12.X: clear stale PC views when CBV, BVH, or buffer-at-VA overwrites a slot",
+      "url": "https://github.com/xcl-dev/xcl/pull/3313",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "d310d833960f51efbe0f9362e958c4a8e4e7f3b6",
+      "updated_at": "2026-11-29T07:15:51Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that CBV, BVH, and buffer-at-VA overwrites clear stale PC SRV/UAV descriptors in both heaps, and that sampler slots are skipped. Run the stale_view_clear_tests child test and a short D3D12 smoke run.",
+      "red_flags": [
+        "Test body is truncated in the diff, so its assertions and CopyDescriptorsSimple coverage cannot be confirmed.",
+        "clear_views takes HEAPS, GLOBAL, and SLOT_WRITES locks and is called while lock_tracked_srv_write is held; lock ordering and deadlock risk n",
+        "Unused clones (_source_owner, _nulls_heap) and raw-pointer borrows in an unsafe block warrant a lifetime and aliasing check."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3312,
       "title": "Recompiler: handle overflow, zero, and huge-denominator fallbacks in div_fixup",
       "url": "https://github.com/xcl-dev/xcl/pull/3312",
@@ -2309,7 +2341,7 @@
       "author": "grahamster2",
       "base": "main",
       "head_sha": "8d89ba9e36ae5a069c54791ce2fbd763e6b954ee",
-      "updated_at": "2026-11-29T07:08:28Z",
+      "updated_at": "2026-11-29T07:22:21Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",

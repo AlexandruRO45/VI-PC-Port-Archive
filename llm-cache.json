@@ -1834,6 +1834,20 @@
       "test_tier": 3,
       "testing_hint": "Run div_fixup_f32_and_f16_special_and_overflow_cases_on_gpu on both direct DXIL and HLSL backends, and confirm normal finite divisions still pass through unchanged."
     },
+    "3313:d310d833960f51efbe0f9362e958c4a8e4e7f3b6": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test body is truncated in the diff, so its assertions and CopyDescriptorsSimple coverage cannot be confirmed.",
+        "clear_views takes HEAPS, GLOBAL, and SLOT_WRITES locks and is called while lock_tracked_srv_write is held; lock ordering and deadlock risk n",
+        "Unused clones (_source_owner, _nulls_heap) and raw-pointer borrows in an unsafe block warrant a lifetime and aliasing check."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that CBV, BVH, and buffer-at-VA overwrites clear stale PC SRV/UAV descriptors in both heaps, and that sampler slots are skipped. Run the stale_view_clear_tests child test and a short D3D12 smoke run."
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",
