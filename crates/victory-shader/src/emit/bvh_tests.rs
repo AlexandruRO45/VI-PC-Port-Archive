@@ -863,7 +863,8 @@ fn box32_tail_crosses_a_title_memory_directory_and_32_bit_carry() {
     // The first two boxes fit beside the child indices at the end of that page.
     let node_at = 65536 - 64;
     first[node_at / 4..].copy_from_slice(&node[..16]);
-    for (lane, record) in first[..LANES * 16].chunks_exact_mut(16).enumerate() {
+    let (records, _) = first[..LANES * 16].as_chunks_mut::<16>();
+    for (lane, record) in records.iter_mut().enumerate() {
         let offset = if lane % 2 == 0 { node_at } else { local_at };
         rays[(lane / 2) % 2].write(record, (offset as u32 >> 3) | 5);
     }
@@ -912,13 +913,14 @@ fn box32_tail_crosses_a_title_memory_directory_and_32_bit_carry() {
                     [[1, INVALID, INVALID, INVALID]; 2]
                 };
                 assert_eq!(out[0].len(), LANES * 4);
-                for (lane, hit) in out[0].chunks_exact(4).enumerate() {
+                let (hits, _) = out[0].as_chunks::<4>();
+                for (lane, hit) in hits.iter().enumerate() {
                     let want = if lane % 2 == 0 {
                         expected[(lane / 2) % 2]
                     } else {
                         [2, INVALID, INVALID, INVALID]
                     };
-                    assert_eq!(hit, want, "{label}, wide={wide}, mapped={mapped}, lane {lane}");
+                    assert_eq!(*hit, want, "{label}, wide={wide}, mapped={mapped}, lane {lane}");
                 }
             }
         }
