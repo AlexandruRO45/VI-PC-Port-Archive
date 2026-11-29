@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T01:40:38Z",
+  "generated_at": "2026-11-29T01:44:29Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 388,
-    "needing_tests": 136,
+    "gate_passing_candidates": 387,
+    "needing_tests": 134,
     "ready_to_merge": 40,
-    "llm_cached": 136,
-    "llm_calls_this_run": 1
+    "llm_cached": 134,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -422,40 +422,6 @@
       "red_flags": [
         "The '..' folding assertion (C:\\a\\..\\b -> C:\\b) assumes std::path::absolute resolves '..', which may not hold; verify this test actually pass",
         "Length check runs on the absolute path only after an fallible call, so behavior depends on std::path::absolute output for relative and UNC i"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 842,
-      "title": "Recompiler: f16 results round to nearest even in the default mode (#111)",
-      "url": "https://github.com/xcl-dev/xcl/pull/842",
-      "author": "joeypercia",
-      "base": "main",
-      "head_sha": "feaeb7b0b437abfddcb6612f9d4bd1c853ebfb6a",
-      "updated_at": "2026-11-28T14:31:46Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "KOLESNiii"
-      ],
-      "disagrees": true,
-      "testing_hint": "Verify f16 add/sqrt/rcp/rsq/exp/log/ldexp results round to nearest even in both wave32 and wave64, and that v_fract_f16 never yields 1.0. Then check rendering of shaders using v_interp_p2_f16 and v_fma_mix*_f16 for unint",
-      "red_flags": [
-        "Diff's test file is truncated mid-function (gpu_fract_f16_stays_below_one), so the added test may not compile as submitted.",
-        "Default-mode narrowing change also alters v_interp_p2_f16 and v_fma_mix*_f16 output across many retail shaders, a wide rendering-visible eff",
-        "Rounding expectations rest on one raw-ISA citation and a census with sqrt/rcp/rsq/exp/log counted but not asserted, so hardware parity is on"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1407,36 +1373,6 @@
         "The XMA voice test returns early with a skip message when no audio device exists, so it can pass without exercising anything.",
         "The clamp change to 64 applies to every caller of pcm16_for_rate, not only the XMA branch; other channel-count paths may be affected.",
         "The 64-channel limit and Windows acceptance behavior come from one machine's observation and are asserted in code comments as fact."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1264,
-      "title": "VFS: hook FindFirstFileExA, which Windows does not send to the W hooks",
-      "url": "https://github.com/xcl-dev/xcl/pull/1264",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "3755c18e492f3f1e4bf473a6e1cfcddf3480d46d",
-      "updated_at": "2026-11-28T15:16:47Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the new vfs_find_ansi integration test on Windows and confirm FindFirstFileExA on G:\\data\\* lists the overlay file and excludes the whiteouted original for both info levels. Check that non-VFS paths still pass throug",
-      "red_flags": [
-        "Integration test calls install() on the global process hooks, so it may interfere with other tests in the same binary.",
-        "Test has no visible cfg(windows) gate, and the hook's behavior was verified only under Wine and on one Windows build."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

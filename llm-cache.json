@@ -159,16 +159,6 @@
       "test_tier": 1,
       "testing_hint": "Confirm mount_with_ui_async returns E_INVALIDARG for a null block and E_ABORT for a terminated queue without changing LIVE_MOUNTS, and that a normal mount still returns a usable handle that closes cleanly."
     },
-    "1264:3755c18e492f3f1e4bf473a6e1cfcddf3480d46d": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Integration test calls install() on the global process hooks, so it may interfere with other tests in the same binary.",
-        "Test has no visible cfg(windows) gate, and the hook's behavior was verified only under Wine and on one Windows build."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the new vfs_find_ansi integration test on Windows and confirm FindFirstFileExA on G:\\data\\* lists the overlay file and excludes the whiteouted original for both info levels. Check that non-VFS paths still pass throug"
-    },
     "1287:fe5b1f3b81b1ef64242c7ad1a8ef5f075b68d74a": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -1557,20 +1547,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run gpu_abs_neg_on_move_select_and_conversions with a GPU present, and confirm NaN payloads, -0 and denormals pass bit-exact through VOP3 v_mov_b32, v_cndmask_b32 and the f16/f64 converts."
-    },
-    "842:feaeb7b0b437abfddcb6612f9d4bd1c853ebfb6a": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff's test file is truncated mid-function (gpu_fract_f16_stays_below_one), so the added test may not compile as submitted.",
-        "Default-mode narrowing change also alters v_interp_p2_f16 and v_fma_mix*_f16 output across many retail shaders, a wide rendering-visible eff",
-        "Rounding expectations rest on one raw-ISA citation and a census with sqrt/rcp/rsq/exp/log counted but not asserted, so hardware parity is on"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify f16 add/sqrt/rcp/rsq/exp/log/ldexp results round to nearest even in both wave32 and wave64, and that v_fract_f16 never yields 1.0. Then check rendering of shaders using v_interp_p2_f16 and v_fma_mix*_f16 for unint"
     },
     "864:c371d6ec529be7423c8c0c5769655bc99e3fb674": {
       "gpu_targets": [],
