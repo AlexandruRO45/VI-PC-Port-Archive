@@ -4622,6 +4622,18 @@ class Gen:
             fits = self.tmp()
             self.emit(f"{fits} = OpULessThanEqual %bool {wide} {self.cl(0xFFFFFFFF)}")
             self.uses_long = True
+        # SQ_RSRC_BUF.TYPE is word3[31:30] and must be 0 (uint32(word3) < 0x40000000); non-zero types
+        # (T# image descriptors, S# samplers, etc.) are not valid buffers and are treated as OOB.
+        buf_type_oob = lit3 is not None and (lit3 & 0xFFFFFFFF) >= 0x40000000
+        if lit3 is None:
+            is_buf = self.tmp()
+            self.emit(f"{is_buf} = OpULessThan %bool {d3} {self.cu(0x40000000)}")
+            if fits is None:
+                fits = is_buf
+            else:
+                ok_fits = self.tmp()
+                self.emit(f"{ok_fits} = OpLogicalAnd %bool {fits} {is_buf}")
+                fits = ok_fits
         self.uses_psb = True
         l64, h64, sh, base, o64, addr = (self.tmp() for _ in range(6))
         self.emit(f"{l64} = OpUConvert %ulong {d0}")
@@ -4712,8 +4724,10 @@ class Gen:
             return r
 
         def check_end(end_bytes):
-            """in-range bool of an access that ends end_bytes after its first byte: the mode's rule, and an offset
-            that fits 32 bits."""
+            """in-range bool of an access that ends end_bytes after its first byte: the mode's rule, an offset
+            that fits 32 bits, and SQ_RSRC_BUF.TYPE == 0 (word3[31:30] == 0)."""
+            if buf_type_oob:
+                return "%false"
             ok = mode_check_end(end_bytes)
             if fits is None:
                 return ok
@@ -4810,7 +4824,7 @@ class Gen:
             # every use (the loads and stores used to compute it a second time).
             def part(k):
                 return in_b if k == 0 else check(k)
-            return addr, d3, in_b, (part if mode in (None, 0, 3) else None), step
+            return addr, d3, in_b, (part if not buf_type_oob and mode in (None, 0, 3) else None), step
         return addr, d3, in_b, step
 
     def _fmt_enc_chan_body(self, mode, val, w, is_signed):
@@ -13886,22 +13900,35 @@ class Gen:
         lim = None
         lim_val = None
         if sbuf:
-            # limit = NUM_RECORDS * stride, or NUM_RECORDS when stride is 0 (bytes, 64-bit so the product can't wrap)
+            # limit = NUM_RECORDS * stride, or NUM_RECORDS when stride is 0 (bytes, 64-bit so the product can't wrap);
+            # SQ_RSRC_BUF.TYPE is word3[31:30] and must be 0 (uint32(word3) < 0x40000000), else limit = 0.
             lit1 = self.sgpr_imm.get(base_slots[1]) if isinstance(base_slots[1], int) else None
             lit2 = self.sgpr_imm.get(base_slots[2]) if isinstance(base_slots[2], int) else None
-            if lit1 is not None and lit2 is not None:
-                stride = (lit1 >> 16) & 0x3FFF
-                lim_val = lit2 if stride == 0 else lit2 * stride
-                lim = self.cl(lim_val)
+            lit3 = self.sgpr_imm.get(base_slots[3]) if isinstance(base_slots[3], int) else None
+            if lit3 is not None and (lit3 & 0xFFFFFFFF) >= 0x40000000:
+                lim_val = 0
+                lim = self.cl(0)
             else:
-                stride, nr64, st64, prod, raw, lim = (self.tmp() for _ in range(6))
-                nr = load_slot(base_slots[2])
-                self.emit(f"{stride} = OpBitFieldUExtract %uint {word1} {self.cu(16)} {self.cu(14)}")
-                self.emit(f"{nr64} = OpUConvert %ulong {nr}")
-                self.emit(f"{st64} = OpUConvert %ulong {stride}")
-                self.emit(f"{prod} = OpIMul %ulong {nr64} {st64}")
-                self.emit(f"{raw} = OpIEqual %bool {stride} {self.cu(0)}")
-                self.emit(f"{lim} = OpSelect %ulong {raw} {nr64} {prod}")
+                if lit1 is not None and lit2 is not None:
+                    stride = (lit1 >> 16) & 0x3FFF
+                    lim_val = lit2 if stride == 0 else lit2 * stride
+                    lim = self.cl(lim_val)
+                else:
+                    stride, nr64, st64, prod, raw, lim = (self.tmp() for _ in range(6))
+                    nr = load_slot(base_slots[2])
+                    self.emit(f"{stride} = OpBitFieldUExtract %uint {word1} {self.cu(16)} {self.cu(14)}")
+                    self.emit(f"{nr64} = OpUConvert %ulong {nr}")
+                    self.emit(f"{st64} = OpUConvert %ulong {stride}")
+                    self.emit(f"{prod} = OpIMul %ulong {nr64} {st64}")
+                    self.emit(f"{raw} = OpIEqual %bool {stride} {self.cu(0)}")
+                    self.emit(f"{lim} = OpSelect %ulong {raw} {nr64} {prod}")
+                if lit3 is None:
+                    w3 = load_slot(base_slots[3])
+                    is_buf, gated_lim = self.tmp(), self.tmp()
+                    self.emit(f"{is_buf} = OpULessThan %bool {w3} {self.cu(0x40000000)}")
+                    self.emit(f"{gated_lim} = OpSelect %ulong {is_buf} {lim} {self.cl(0)}")
+                    lim = gated_lim
+                    lim_val = None
         guarded = {}
         if lim is not None and not (lim_val is not None and reg is None) and n > 1:
             # Every dword in range (the last one is, so all are): one wide load, the common case. Otherwise call
