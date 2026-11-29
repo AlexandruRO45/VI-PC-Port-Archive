@@ -2042,7 +2042,8 @@ static GUARDS: Mutex<Guards> = Mutex::new(Guards {
 });
 
 /// The guards' lock, with what faults opened without it settled first
-/// ([`settle`]).
+/// ([`settle`]), and the views made real while it was held elsewhere opened
+/// ([`title_memory_made_real`]).
 fn guards() -> std::sync::MutexGuard<'static, Guards> {
     let mut g = match GUARDS.try_lock() {
         Ok(g) => g,
@@ -2051,7 +2052,25 @@ fn guards() -> std::sync::MutexGuard<'static, Guards> {
         Err(std::sync::TryLockError::WouldBlock) => waited(3, || GUARDS.lock().unwrap_or_else(|e| e.into_inner())),
     };
     settle(&mut g);
+    open_made_real(&mut g);
     g
+}
+
+/// Views the runtime made real while the guards' lock was held elsewhere
+/// ([`title_memory_made_real`]): `(from, to)`, opened by the next to take it.
+static MADE_REAL: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+/// Whether [`MADE_REAL`] holds any.
+static MADE_REAL_ANY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Opens the views in [`MADE_REAL`].
+fn open_made_real(g: &mut Guards) {
+    if !MADE_REAL_ANY.swap(false, std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    let made = std::mem::take(&mut *MADE_REAL.lock().unwrap_or_else(|e| e.into_inner()));
+    for (from, to) in made {
+        open(g, from, to);
+    }
 }
 
 /// The 4 KiB pages of title memory that what shaders wrote was put into,
@@ -3334,12 +3353,32 @@ pub fn soft_view_guards() -> [u64; 2] {
 /// ([`open`]): all of them count as written at the next asking. Called when
 /// the view is there (as [`title_memory_remapped`] is), with the runtime's
 /// lock on its views held.
+///
+/// It never waits for the guards' lock: held elsewhere, the view is opened
+/// by the next to take it ([`guards`]), which every asking does first. Waiting
+/// here, with the runtime's lock held, the whole process stood still 76 s
+/// into run 91: a thread that holds the guards and touches a view kept in
+/// the books faults, and the handler has the runtime make it real (Rust's
+/// lock is not taken twice by one thread), or holds the guards and asks the
+/// runtime for a view made real while another holds the runtime's lock and
+/// waits here.
 pub fn title_memory_made_real(at: usize, len: usize) {
     if len == 0 {
         return;
     }
-    let mut g = guards();
-    open(&mut g, at, at.saturating_add(len));
+    let to = at.saturating_add(len);
+    let mut g = match GUARDS.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            MADE_REAL.lock().unwrap_or_else(|e| e.into_inner()).push((at, to));
+            MADE_REAL_ANY.store(true, std::sync::atomic::Ordering::Release);
+            return;
+        }
+    };
+    settle(&mut g);
+    open_made_real(&mut g);
+    open(&mut g, at, to);
 }
 
 /// Registers the handler that takes writes to guarded blocks, once, ahead
@@ -4455,7 +4494,13 @@ mod tests {
         };
         assert_eq!(view.Value as usize, soft);
         IN_BOOKS.lock().unwrap().retain(|view| view.0 != soft);
-        title_memory_made_real(soft, SIZE);
+        // Told while this thread holds the guards (a fault taken by a thread
+        // that holds them, run 91): no wait, and the next to take them opens
+        // the views.
+        {
+            let _held = guards();
+            title_memory_made_real(soft, SIZE);
+        }
         assert!(writable(soft));
         assert_eq!(guard(real, real + SIZE), Some(blocks(real)));
         assert_eq!(guard(soft, soft + SIZE), Some(blocks(soft)));
