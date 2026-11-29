@@ -1,16 +1,50 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T18:41:43Z",
+  "generated_at": "2026-11-29T18:45:15Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 378,
     "needing_tests": 175,
     "ready_to_merge": 10,
-    "llm_cached": 175,
+    "llm_cached": 174,
     "llm_calls_this_run": 0
   },
   "items": [
+    {
+      "number": 2349,
+      "title": "Recompiler: split native wave32 compute groups beyond [32, 1, 1]",
+      "url": "https://github.com/xcl-dev/xcl/pull/2349",
+      "author": "saintwolf",
+      "base": "main",
+      "head_sha": "ec6b695409e66eda2a2a9af1dcaee6bd944ac038",
+      "updated_at": "2026-11-29T08:09:37Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 2,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "Kalmarv",
+        "throny"
+      ],
+      "disagrees": true,
+      "testing_hint": "Verify bit-exact GPU output parity for split native wave32 compute dispatches across [8,4,1], [4,4,2], [8,8,1], and [128,1,1], including slabbed dispatch_split_by, and confirm dxil.dll validation passes for each split pi",
+      "red_flags": [
+        "Scope spans lanes, kernel, and split modules; single-wave 2D/3D path removes @xcl_wt and barriers, so race or ordering regressions are possi",
+        "Diff is truncated; the feature-recompute and heap-indexing loop changes cannot be fully reviewed",
+        "Guest barrier and shared-memory declines rely on has_xs gating; incorrect gating could silently miscompile multi-wave groups"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
     {
       "number": 2349,
       "title": "Recompiler: split native wave32 compute groups beyond [32, 1, 1]",
@@ -4831,37 +4865,6 @@
         "Diff is truncated; the device_x.rs change and the rest of the new tests are not fully visible for review",
         "New test depends on WARP or a GPU plus DXC and skips otherwise, so it may not run in CI",
         "Timing assertions (700 ms) and a 10 s build wait in the test may be flaky on loaded machines"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2533,
-      "title": "D3D12.X: the per-draw mirror sync writes only mirror pages whose bytes differ",
-      "url": "https://github.com/xcl-dev/xcl/pull/2533",
-      "author": "KOLESNiii",
-      "base": "main",
-      "head_sha": "509709e747cd70d43cb77a1890ec0571c086520a",
-      "updated_at": "2026-11-28T23:23:52Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify mirrored buffers render identically with and without the change, including a title that frees or protects pages under a mirror. With XCL_ACTIVITY set, check that the write and copy counters move as expected.",
-      "red_flags": [
-        "Diff and description are truncated mid-sentence (index-scan change incomplete), so the full index-range caching behavior cannot be reviewed",
-        "Per-thread INDEX_RANGES cache keyed on the mirror write count may return stale vertex ranges if writes race across threads",
-        "Box::leak per mirror plus ReadProcessMemory on a hot per-draw path adds unbounded memory and syscall cost to measure"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

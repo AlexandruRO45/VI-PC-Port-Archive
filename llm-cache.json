@@ -590,20 +590,6 @@
       "test_tier": 2,
       "testing_hint": "Verify null UAV fallbacks for 1D/2D/3D array and MSAA image UAVs and MSAA/typeless companion SRVs create without debug-layer errors or device removal (0x887A0001) on both vendors' drivers."
     },
-    "2533:509709e747cd70d43cb77a1890ec0571c086520a": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff and description are truncated mid-sentence (index-scan change incomplete), so the full index-range caching behavior cannot be reviewed",
-        "Per-thread INDEX_RANGES cache keyed on the mirror write count may return stale vertex ranges if writes race across threads",
-        "Box::leak per mirror plus ReadProcessMemory on a hot per-draw path adds unbounded memory and syscall cost to measure"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify mirrored buffers render identically with and without the change, including a title that frees or protects pages under a mirror. With XCL_ACTIVITY set, check that the write and copy counters move as expected."
-    },
     "2548:3407d22183bda181f3d90f9122bb0a518d040c07": {
       "gpu_targets": [
         "nvidia",
