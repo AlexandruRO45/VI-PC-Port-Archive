@@ -30,7 +30,7 @@ Leonida 是一个把 Xbox Series 版 Grand Theft Auto VI **静态重编译**到 
   （wave64 着色器以模拟方式运行），以及 MoltenVK 的浮点处理；详见 [`docs/testing.md`](../../testing.md)。
 - **AMD RDNA1（RX 5000）**：受支持的目标，接近主机的 RDNA2；它的 64 宽子组可原生运行 wave64 着色器。
 
-所有平台的 GPU 结果都汇总在 [issue #166](https://github.com/ItsNotRexed/Leonida/issues/166)。
+所有平台的 GPU 结果都通过 pull request 提交，向 [gpu-test-results/](../../../gpu-test-results) 添加文件。
 
 ## 前置条件
 
@@ -61,7 +61,7 @@ Leonida 是一个把 Xbox Series 版 Grand Theft Auto VI **静态重编译**到 
 2. **带子模块**克隆仓库：
 
    ```powershell
-   git clone --recursive https://github.com/ItsNotRexed/Leonida
+   git clone --recursive https://github.com/ubiquitarianism/leonida
    ```
 
    用 GitHub 的 “Download ZIP” 下载会缺少 `third_party/rpf9-explorer`：装了 `git` 时构建会自动获取，否则会告诉你该怎么做。
@@ -94,7 +94,7 @@ python -I make_game.py --game "D:\path\to\package" --wav  # 额外把 Ogg Opus �
 python -I make_game.py --wave64-emulate auto              # auto（默认）、on 或 off
 ```
 
-阶段顺序：`check` → `shaders` → `assets` → `runtime` → `pipelines`。`pipelines` 阶段在你的 GPU 驱动上创建每个
+`check` 阶段总是最先运行；选中后，`shaders`、`assets` 和 `runtime` 会一起运行（三者互不依赖）。`pipelines` 在翻译后的着色器就绪后开始。该阶段在你的 GPU 驱动上创建每个
 翻译后的着色器并检查能否编译，报告必须跳过的着色器，并把管线缓存保存到 `--out` 里的 `pipeline_cache.bin`；
 runtime 目前还不加载这个缓存，所以它不会加快首次启动。
 
@@ -146,4 +146,5 @@ commit 和 `tools/rpf9dump` 的源码）。其中任何一项改变时，只重�
 ## 参与贡献与运行 GPU 测试
 
 - GPU 测试指南（不需要游戏文件）：[`docs/testing.md`](../../testing.md)。
+- 提交 GPU 测试结果时，请参照现有报告的格式，通过 pull request 向 [gpu-test-results/](../../../gpu-test-results/) 添加一个文件。
 - 贡献规则、零游戏数据政策与任务协调：[`CONTRIBUTING.md`](../../../CONTRIBUTING.md)。

@@ -2,6 +2,7 @@
 
 Standard library only; no GPU, no Vulkan SDK, no game data: the checker is mocked.
 """
+import hashlib
 import io
 import json
 import os
@@ -55,8 +56,32 @@ class PipelinesJobsTest(unittest.TestCase):
         self.assertEqual(args[1:3], [os.path.join(self.work, "shaders", "spirv"),
                                      os.path.join(self.out, "pipeline_cache.bin")])
 
+    def test_invalid_index_shape_preserves_the_previous_crash_report(self):
+        index = os.path.join(self.work, "shaders", "spirv", "index.json")
+        os.makedirs(self.out)
+        report = os.path.join(self.out, "pipeline_crashes.json")
+        for invalid in (["shader"], "shader", 1):
+            with self.subTest(index=invalid):
+                with open(index, "w", encoding="utf-8", newline="\n") as f:
+                    json.dump(invalid, f)
+                with open(report, "w", encoding="utf-8", newline="\n") as f:
+                    f.write("previous crash report")
+                err = io.StringIO()
+                with mock.patch.object(make_game, "pipeline_check_exe", return_value="vk_pipeline_check.exe"), \
+                        mock.patch.object(make_game, "checker_supports", return_value=False), \
+                        mock.patch.object(make_game, "run", return_value=0) as run, \
+                        mock.patch.object(sys, "stderr", err), self.assertRaises(SystemExit):
+                    make_game.pipelines(self.work, self.out)
+                run.assert_not_called()
+                self.assertIn("must contain a JSON object", err.getvalue())
+                with open(report, encoding="utf-8") as f:
+                    self.assertEqual(f.read(), "previous crash report")
+
     def test_jobs_on_the_command_line_reach_the_checker(self):
-        self.assertEqual(self.jobs_of(self.checker_args(lambda: self.main_with("--jobs", "5"))), "5")
+        # main() clamps --jobs to the machine's hardware threads; pin them so 5 is in range anywhere (the
+        # GitHub Windows runners have 4).
+        with mock.patch.object(make_game.leonida_tui.os, "cpu_count", return_value=16):
+            self.assertEqual(self.jobs_of(self.checker_args(lambda: self.main_with("--jobs", "5"))), "5")
 
     def test_windows_reuses_the_checker_from_the_supplied_runtime_build(self):
         supplied = os.path.join(self.root, "unpacked runtime")
@@ -67,7 +92,10 @@ class PipelinesJobsTest(unittest.TestCase):
                 pass
         argv = ["make_game.py", "--game", self.game, "--work", self.work, "--out", self.out,
                 "--stages", "runtime,pipelines", "--runtime-build", supplied, "--jobs", "3"]
-        with mock.patch.object(sys, "argv", argv), mock.patch.object(make_game, "ROOT", self.root), \
+        # main() clamps --jobs to the hardware threads; pin them so 3 is in range anywhere (the
+        # GitHub Windows runners have 4, but a 2-vCPU machine would otherwise compare the clamped 2).
+        with mock.patch.object(make_game.leonida_tui.os, "cpu_count", return_value=16), \
+                mock.patch.object(sys, "argv", argv), mock.patch.object(make_game, "ROOT", self.root), \
                 mock.patch("os.name", "nt"), mock.patch.object(make_game, "below_normal"), \
                 mock.patch.object(make_game, "check", return_value={"expected_exe": "g.exe"}), \
                 mock.patch.object(make_game, "log"), mock.patch.object(make_game, "run") as run:
@@ -115,13 +143,13 @@ class PipelinesCrashRetryTest(unittest.TestCase):
         self.skip = os.path.join(self.out, "pipeline_crashes.txt")
         self.calls = []
 
-    def stage(self, script, supports=True):
+    def stage(self, script, supports=True, *, setup_error=False):
         """script(args, call_number) -> exit code; it may write the in-flight file first."""
         def fake_run(args, hint="", check=True, **kw):
             args = [str(a) for a in args]
             self.calls.append(args)
             code = script(args, len(self.calls))
-            if code in (0, 1) and "--inflight-file" in args:
+            if (code == 0 or (code == 1 and not setup_error)) and "--inflight-file" in args:
                 # A native checker that finishes its shader pass clears this report, even on validation failure.
                 with open(args[args.index("--inflight-file") + 1], "w", encoding="utf-8", newline="\n") as f:
                     f.write("")
@@ -150,6 +178,15 @@ class PipelinesCrashRetryTest(unittest.TestCase):
     def is_probe(self, args):
         return ("--count" in args and args[args.index("--count") + 1] == "1"
                 and "--jobs" in args and args[args.index("--jobs") + 1] == "1")
+
+    def test_bom_marked_index_reaches_the_native_checker_and_preserves_range(self):
+        with open(os.path.join(self.spirv, "index.json"), "w", encoding="utf-8-sig", newline="\n") as f:
+            f.write('{"b_mod": {}, "a_mod": {}, "c_mod": {}}')
+        failed, _ = self.stage(lambda args, n: 0)
+        self.assertIsNone(failed)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.calls[0][self.calls[0].index("--count") + 1], "3")
+        self.assertEqual(make_game.pipeline_names(self.spirv), ["a_mod", "b_mod", "c_mod"])
 
     def test_a_named_module_is_skipped_and_the_rest_checked(self):
         def script(args, n):
@@ -228,6 +265,134 @@ class PipelinesCrashRetryTest(unittest.TestCase):
         self.assertIsNotNone(failed)
         self.assertEqual(len([c for c in self.calls if not self.is_probe(c)]), make_game.PIPELINE_CRASH_RETRIES + 1)
         self.assertIn("still crashed after", err.getvalue())
+
+    def test_the_crash_report_names_the_module_and_its_spirv_hash(self):
+        blob = b"\x03\x02\x23\x07"
+        with open(os.path.join(self.spirv, "b_mod.spv"), "wb") as f:
+            f.write(blob)
+
+        def script(args, n):
+            if self.is_probe(args):
+                self.inflight_is("b_mod")
+                return ABORT
+            if n == 1:
+                self.inflight_is("b_mod")
+                return ABORT
+            return 1
+
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err):
+            failed, _ = self.stage(script)
+        self.assertIsNotNone(failed)
+        with open(os.path.join(self.out, "pipeline_crashes.json"), encoding="utf-8") as f:
+            doc = json.load(f)
+        self.assertEqual(doc, {"modules": [{"name": "b_mod", "spv_sha256":
+                                            __import__("hashlib").sha256(blob).hexdigest()}]})
+        self.assertIn("pipeline_crashes.json", err.getvalue())
+
+    def test_the_crash_report_survives_a_retry_setup_failure(self):
+        blob = b"synthetic module"
+        with open(os.path.join(self.spirv, "b_mod.spv"), "wb") as f:
+            f.write(blob)
+
+        def script(args, n):
+            if n == 1 or self.is_probe(args):
+                self.inflight_is("b_mod")
+                return ABORT
+            self.assertEqual(self.skipped(args), self.skip)
+            return 1   # setup fails before the checker writes its work report
+
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err):
+            failed, _ = self.stage(script, setup_error=True)
+        self.assertIsNotNone(failed)
+        self.assertEqual(len(self.calls), 3)
+        self.assertIn("before writing its work report", err.getvalue())
+        with open(os.path.join(self.out, "pipeline_crashes.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"modules": [{"name": "b_mod",
+                                                        "spv_sha256": hashlib.sha256(blob).hexdigest()}]})
+
+    def test_the_crash_report_survives_a_range_that_cannot_name_a_module(self):
+        # A module was already named and recorded, then the driver aborts without naming
+        # another one. The give-up path must keep the report instead of skipping it.
+        blob = b"\x03\x02\x23\x07"
+        with open(os.path.join(self.spirv, "b_mod.spv"), "wb") as f:
+            f.write(blob)
+        named = []
+
+        def script(args, n):
+            if self.is_probe(args):
+                self.inflight_is("b_mod")
+                return ABORT
+            if not named:
+                named.append(n)
+                self.inflight_is("b_mod")
+            return ABORT
+
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err):
+            failed, _ = self.stage(script)
+        self.assertIsNotNone(failed)
+        self.assertIn("no module could be named", err.getvalue())
+        with open(os.path.join(self.out, "pipeline_crashes.json"), encoding="utf-8") as f:
+            doc = json.load(f)
+        self.assertEqual([m["name"] for m in doc["modules"]], ["b_mod"])
+        self.assertEqual(doc["modules"][0]["spv_sha256"],
+                         __import__("hashlib").sha256(blob).hexdigest())
+
+    def test_a_failed_crash_report_does_not_hide_the_checker_diagnostic(self):
+        # The report is best-effort: a path that cannot be written warns, then the normal
+        # checker failure still names the modules.
+        os.makedirs(os.path.join(self.out, "pipeline_crashes.json"))
+
+        def script(args, n):
+            if self.is_probe(args):
+                self.inflight_is("b_mod")
+                return ABORT
+            if n == 1:
+                self.inflight_is("b_mod")
+                return ABORT
+            return 1
+
+        with mock.patch("sys.stderr", io.StringIO()):
+            err, logs = self.stage(script)
+        self.assertIsNotNone(err)
+        self.assertIn("vk_pipeline_check", err.getvalue())
+        self.assertIn("b_mod", err.getvalue())
+        self.assertNotIn("hashes in pipeline_crashes.json", err.getvalue())
+        self.assertTrue(any("cannot write pipeline_crashes.json" in line for line in logs))
+
+    def test_a_locked_old_crash_report_does_not_prevent_a_clean_check(self):
+        os.makedirs(self.out)
+        report = os.path.join(self.out, "pipeline_crashes.json")
+        old_report = '{"modules": [{"name": "old", "spv_sha256": null}]}'
+        with open(report, "w", encoding="utf-8", newline="\n") as f:
+            f.write(old_report)
+        remove = os.remove
+
+        def remove_unlocked(path):
+            if path == report:
+                raise PermissionError("report is locked")
+            remove(path)
+
+        with mock.patch.object(make_game.os, "remove", side_effect=remove_unlocked):
+            failed, logs = self.stage(lambda args, n: 0)
+
+        self.assertIsNone(failed)
+        self.assertEqual(len(self.calls), 1)
+        self.assertTrue(any("cannot remove old pipeline_crashes.json" in line for line in logs))
+        self.assertTrue(any("may be stale" in line for line in logs))
+        with open(report, encoding="utf-8") as f:
+            self.assertEqual(f.read(), old_report)
+
+    def test_a_clean_run_drops_an_old_crash_report(self):
+        os.makedirs(self.out)
+        report = os.path.join(self.out, "pipeline_crashes.json")
+        with open(report, "w", encoding="utf-8") as f:
+            f.write('{"modules": []}')
+        failed, _ = self.stage(lambda args, n: 0)
+        self.assertIsNone(failed)
+        self.assertFalse(os.path.exists(report))
 
     def test_a_clean_run_is_one_call_and_an_old_skip_list_is_dropped(self):
         os.makedirs(self.out)

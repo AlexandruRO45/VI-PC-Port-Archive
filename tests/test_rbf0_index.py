@@ -413,6 +413,27 @@ class OutputTest(unittest.TestCase):
             doc = json.load(f)
         self.assertEqual(doc["files"][0]["sample_strings"], ["alpha", "body"])
 
+    def test_json_failed_replace_preserves_previous_and_cleans_temp_files(self):
+        path = os.path.join(self.root, "out.json")
+        previous = '{"summary": {"previous": true}, "files": []}\n'
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(previous)
+        with mock.patch.object(rbf0_index, "replace_retry", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                rbf0_index.write_output(path, self.records, self.summary)
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), previous)
+        self.assertEqual(os.listdir(self.root), ["out.json"])
+
+    def test_json_successful_write_cleans_temp_files(self):
+        path = os.path.join(self.root, "out.json")
+        rbf0_index.write_output(path, self.records, self.summary)
+        self.assertEqual(os.listdir(self.root), ["out.json"])
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        self.assertEqual(doc["summary"]["rbf0"]["resources"], 1)
+        self.assertEqual(doc["files"][0]["root"], "TestRoot")
+
 
 class ScanDirCollisionAndTrailingTest(unittest.TestCase):
     def _make_rbf0(self, root_name):
@@ -449,6 +470,43 @@ class ScanDirCollisionAndTrailingTest(unittest.TestCase):
         self.assertEqual(chunks, 2)
         self.assertEqual(len(blob), 131072)
         self.assertEqual(parsed["status"], "trailing")
+
+    def test_publish_cleans_up_staged_file_when_replace_fails_even_if_readonly(self):
+        with tempfile.TemporaryDirectory() as folder:
+            report = os.path.join(folder, "report.json")
+            with open(report, "w", encoding="utf-8") as f:
+                f.write('{"initial": 1}\n')
+            os.chmod(report, 0o444)
+
+            real_unlink = os.unlink
+
+            def windows_strict_unlink(p):
+                mode = os.stat(p).st_mode
+                if not (mode & 0o200):
+                    raise PermissionError(13, f"Access is denied: {p}")
+                return real_unlink(p)
+
+            with mock.patch.object(rbf0_index, "replace_retry", side_effect=OSError(13, "Permission denied")), \
+                 mock.patch("os.unlink", side_effect=windows_strict_unlink):
+                with self.assertRaises(OSError):
+                    rbf0_index.write_json(report, {"updated": True})
+
+            leftover = [f for f in os.listdir(folder) if f.startswith(".rbf0_index-")]
+            self.assertEqual(leftover, [])
+
+    def test_publish_applies_published_mode_on_windows(self):
+        with tempfile.TemporaryDirectory() as folder:
+            report = os.path.join(folder, "report_win.json")
+            chmod_calls = []
+            real_chmod = os.chmod
+
+            def track_chmod(p, mode):
+                chmod_calls.append((p, mode))
+                real_chmod(p, mode)
+
+            with mock.patch("os.name", "nt"), mock.patch("os.chmod", side_effect=track_chmod):
+                rbf0_index.write_json(report, {"files": []})
+            self.assertTrue(len(chmod_calls) > 0)
 
 
 if __name__ == "__main__":

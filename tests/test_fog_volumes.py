@@ -112,6 +112,23 @@ def build_synthetic_fog_0x7a(volumes: list[dict]) -> bytes:
 
 
 class FogVolumesTests(unittest.TestCase):
+    def test_field_reads_stay_inside_each_volume(self):
+        raw = bytearray(build_synthetic_fog_0x7a([{"IsBox": 1}, {"IsBox": 0}]))
+        record_size = 512
+        end_field = record_size - 4
+        for at in range(0xB0, 0x1A0, 16):
+            field_hash, = struct.unpack_from("<I", raw, at)
+            if field_hash in (fv.FIELDS["Position"], fv.FIELDS["ProfileIndex"]):
+                struct.pack_into("<I", raw, at + 4, end_field)
+        for i, profile in enumerate((10, 12)):
+            struct.pack_into("<I", raw, 0x1B0 + i * record_size + end_field, profile)
+
+        rows = fv.parse_fog_volumes(raw)
+        self.assertEqual([row["ProfileIndex"] for row in rows], [10, 12])
+        self.assertEqual([row["IsBox"] for row in rows], [1, 0])
+        for row in rows:
+            self.assertNotIn("Position", row)
+
     def test_parse_and_summarize_carved_file(self):
         raw = build_synthetic_fog_0x7a([
             {"IsBox": 1, "Position": (0.0, 0.0, 0.0), "PositionOffset": (1.5, -2.0, 0.5),
@@ -313,6 +330,82 @@ class FogVolumesTests(unittest.TestCase):
                 offs, complete, incomplete = fv._scan_rpf_offsets(rpf, jobs=200)
         self.assertEqual((offs, complete, incomplete), ([], 0, 0))
         self.assertEqual(seen, [61])
+
+    def test_failed_replace_over_readonly_report_cleans_staging_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            out_file = os.path.join(td, "report.json")
+            fv._write_json_atomic(out_file, {"test": 1})
+            os.chmod(out_file, 0o444)
+            try:
+                with mock.patch.object(fv.os, "replace", side_effect=PermissionError("replace failed")):
+                    with self.assertRaisesRegex(PermissionError, "replace failed"):
+                        fv._write_json_atomic(out_file, {"test": 2})
+            finally:
+                try:
+                    os.chmod(out_file, 0o600)
+                except OSError:
+                    pass
+            self.assertEqual([n for n in os.listdir(td) if n.startswith(".fog-volumes-")], [])
+            with open(out_file, encoding="utf-8") as f:
+                self.assertEqual(json.load(f), {"test": 1})
+
+    @unittest.skipUnless(os.name == "nt", "Windows enforces read-only file replace and unlink")
+    def test_windows_readonly_report_failure_cleans_staging_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            out_file = os.path.join(td, "report.json")
+            fv._write_json_atomic(out_file, {"test": 1})
+            os.chmod(out_file, 0o444)
+            try:
+                with self.assertRaises(PermissionError):
+                    fv._write_json_atomic(out_file, {"test": 2})
+            finally:
+                try:
+                    os.chmod(out_file, 0o600)
+                except OSError:
+                    pass
+            self.assertEqual([n for n in os.listdir(td) if n.startswith(".fog-volumes-")], [])
+            with open(out_file, encoding="utf-8") as f:
+                self.assertEqual(json.load(f), {"test": 1})
+
+    def test_fdopen_failure_closes_descriptor_and_cleans_staging_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            out_file = os.path.join(td, "report.json")
+            real_mkstemp = fv.tempfile.mkstemp
+            real_close = os.close
+            created = []
+            closed = []
+
+            def spy_mkstemp(*args, **kwargs):
+                fd, temp = real_mkstemp(*args, **kwargs)
+                created.append((fd, temp))
+                return fd, temp
+
+            def spy_close(fd):
+                closed.append(fd)
+                return real_close(fd)
+
+            try:
+                with (
+                    mock.patch.object(fv.tempfile, "mkstemp", side_effect=spy_mkstemp),
+                    mock.patch.object(fv.os, "fdopen", side_effect=OSError("fdopen failed")),
+                    mock.patch.object(fv.os, "close", side_effect=spy_close),
+                ):
+                    with self.assertRaisesRegex(OSError, "fdopen failed"):
+                        fv._write_json_atomic(out_file, {"test": 1})
+                self.assertEqual(len(created), 1)
+                self.assertIn(created[0][0], closed)
+                self.assertEqual([n for n in os.listdir(td) if n.startswith(".fog-volumes-")], [])
+            finally:
+                for fd, temp in created:
+                    if fd not in closed:
+                        try:
+                            real_close(fd)
+                        except OSError:
+                            pass
+                    try:
+                        os.unlink(temp)
+                    except OSError:
+                        pass
 
 
 if __name__ == "__main__":

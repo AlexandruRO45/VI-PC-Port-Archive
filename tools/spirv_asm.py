@@ -5,8 +5,8 @@ conforming SPIR-V assembly targeting Vulkan 1.0–1.4) directly into binary SPIR
 words in memory.
 
 Grammar tables in tools/spirv_asm_tables.py are derived from Khronos Group
-SPIRV-Headers (MIT License): spirv.core.grammar.json and
-extinst.glsl.std.450.grammar.json.
+SPIRV-Headers (MIT License): spirv.core.grammar.json,
+extinst.glsl.std.450.grammar.json and extinst.nonsemantic.debugprintf.grammar.json.
 
 As a module:
     from spirv_asm import assemble
@@ -18,22 +18,32 @@ Usage: `python -I tools/spirv_asm.py --help` lists the options.
 """
 import argparse
 import array
+import math
 import os
 import re
 import struct
 import sys
+import tempfile
+from fractions import Fraction
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from spirv_asm_tables import BIT_ENUMS, GLSL_STD_450, INSTRUCTIONS, VALUE_ENUMS  # noqa: E402
+from file_mode import published_mode  # noqa: E402
+import replace_retry  # noqa: E402
+from report_paths import same_report_path  # noqa: E402
+from spirv_asm_tables import (  # noqa: E402
+    BIT_ENUMS, GLSL_STD_450, INSTRUCTIONS, NONSEMANTIC_DEBUGPRINTF,
+    NONSEMANTIC_SHADER_DEBUGINFO_100, VALUE_ENUMS,
+)
 
 SPIRV_MAGIC = 0x07230203
 
 TARGET_ENV_VERSION = {
     "vulkan1.0": 0x00010000,
     "vulkan1.1": 0x00010300,
+    "vulkan1.1spv1.4": 0x00010400,
     "vulkan1.2": 0x00010500,
     "vulkan1.3": 0x00010600,
     "vulkan1.4": 0x00010600,
@@ -49,7 +59,9 @@ TARGET_ENV_VERSION = {
 _ID_KINDS = frozenset(("IdRef", "IdResult", "IdResultType", "IdScope", "IdMemorySemantics"))
 _ID_RE = re.compile(r"%[A-Za-z0-9_]+")
 _EXT_SETS = {
+    "NonSemantic.Shader.DebugInfo.100": NONSEMANTIC_SHADER_DEBUGINFO_100,
     "GLSL.std.450": GLSL_STD_450,
+    "NonSemantic.DebugPrintf": NONSEMANTIC_DEBUGPRINTF,    # spirv-dis writes its instruction by name
 }
 
 # OpTypeForwardPointer takes an ID reference. Its matching OpTypePointer defines the type.
@@ -73,6 +85,40 @@ for _opname, (_opc, _hrt, _hres, _ospecs) in INSTRUCTIONS.items():
 
 class SpirvAsmError(ValueError):
     """Raised when SPIR-V assembly text cannot be encoded."""
+
+
+# Leave an unterminated literal together so the tokenizer reports its opening line.
+_QUOTED_OR_COMMENT = r'"[^"\\]*(?:\\[\s\S][^"\\]*)*(?:"|(?:\\)?\Z)|;[^\r\n]*'
+_ASSEMBLY_TOKEN = re.compile(_QUOTED_OR_COMMENT)
+_ASSEMBLY_PART = re.compile(_QUOTED_OR_COMMENT + r'|(\r\n?|\n)')
+
+
+def _line_break_count(text: str) -> int:
+    return text.count("\r") + text.count("\n") - text.count("\r\n")
+
+
+def _instruction_lines(text):
+    # Most modules have only single-line operands. Keep their bulk split on the fast path.
+    if not any("\r" in part[0] or "\n" in part[0] for part in _ASSEMBLY_TOKEN.finditer(text)):
+        return enumerate(text.replace("\r\n", "\n").replace("\r", "\n").split("\n"), 1)
+    return _multiline_instructions(text)
+
+
+def _multiline_instructions(text):
+    """Yield instruction text and its physical starting line, keeping quoted line endings."""
+    start = 0
+    instruction_line = physical_line = 1
+    for part in _ASSEMBLY_PART.finditer(text):
+        if part[1] is None:
+            token = part[0]
+            physical_line += _line_break_count(token)
+            continue
+        yield instruction_line, text[start:part.start()]
+        physical_line += 1
+        instruction_line = physical_line
+        start = part.end()
+    if start < len(text):
+        yield instruction_line, text[start:]
 
 
 def _tokenize_line(line: str, lineno: int) -> list[str]:
@@ -108,7 +154,9 @@ def _tokenize_line(line: str, lineno: int) -> list[str]:
                     j += 1
             else:
                 raise SpirvAsmError(f"line {lineno}: unterminated string literal")
-            tokens.append("".join(out))
+            token = "".join(out)
+            tokens.append(token)
+            lineno += _line_break_count(token)
             i = j
             continue
         j = i + 1
@@ -117,6 +165,33 @@ def _tokenize_line(line: str, lineno: int) -> list[str]:
         tokens.append(line[i:j])
         i = j
     return tokens
+
+
+def _instruction_tokens(text: str):
+    """Yield one token list per instruction, with its physical starting line."""
+    tokens = []
+    start_line = previous_line = 1
+    for line, raw_line in _instruction_lines(text):
+        for token in _tokenize_line(raw_line, line):
+            if token == "=" and len(tokens) > 1 and tokens[-1].startswith("%"):
+                # The ID before '=' begins the next instruction, even across a newline.
+                result_id = tokens.pop()
+                yield start_line, tokens
+                start_line, tokens = previous_line, [result_id]
+            elif (tokens and tokens[-1] != "=" and token.startswith("Op")
+                  and len(token) > 2 and "A" <= token[2] <= "Z"
+                  and not (len(tokens) == 4 and tokens[2] == "OpSpecConstantOp")):
+                # OpSpecConstantOp also accepts an Op-prefixed mnemonic as its first operand.
+                yield start_line, tokens
+                tokens = []
+            if not tokens:
+                start_line = line
+            tokens.append(token)
+            previous_line = line
+            if token.startswith('"'):
+                line += _line_break_count(token)
+    if tokens:
+        yield start_line, tokens
 
 
 def _unquote_string(tok: str, lineno: int) -> str:
@@ -185,20 +260,59 @@ def _u32_literal(tok: str, lineno: int) -> int:
 
 
 _HEX_FLOAT_RE = re.compile(r"^([+-]?)0[xX]([0-9a-fA-F]*)(?:\.([0-9a-fA-F]*))?[pP]([+-]?\d+)$")
-_FLOAT_SPEC = {
-    16: (5, 10, 15, "<e", "<H"),
-    32: (8, 23, 127, "<f", "<I"),
-    64: (11, 52, 1023, "<d", "<Q"),
+_DECIMAL_FLOAT_RE = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\Z")
+_FLOAT_SPEC = {     # width (or "bf16") -> (exponent bits, fraction bits, exponent bias)
+    16: (5, 10, 15),
+    32: (8, 23, 127),
+    64: (11, 52, 1023),
+    "bf16": (8, 7, 127),    # OpTypeFloat 16 BFloat16KHR: the top half of an f32
 }
+_BFLOAT16_KHR = VALUE_ENUMS["FPEncoding"]["BFloat16KHR"][0]
 
 
-def _parse_float_bits(tok: str, width: int, lineno: int) -> int:
-    """Encode a SPIR-V float literal (decimal or width-aware hex-float incl. Inf/NaN) as IEEE-754 bits."""
+def _round_float(negative: bool, sig: int, exp: int, width, to_nearest: bool, tie_break=None):
+    """The bits of (-1)^negative * sig * 2^exp in the float format `width`, or None when that overflows to infinity.
+
+    Rounds to nearest-even when `to_nearest`, otherwise toward zero; a value below the smallest subnormal becomes a
+    zero of the same sign. On an exact tie, `tie_break()` (when given) says whether the value the caller approximates
+    by sig * 2^exp lies above (> 0) or below (< 0) it, so a literal read through a wider format is rounded once.
+    """
+    exp_bits, mant_bits, bias = _FLOAT_SPEC[width]
+    sign = int(negative) << (exp_bits + mant_bits)
+    if sig == 0:
+        return sign
+    # The weight of the last fraction bit: set by the exponent, or fixed in the subnormal range.
+    quantum = max(exp + sig.bit_length() - 1, 1 - bias) - mant_bits
+    shift = quantum - exp
+    if shift <= 0:
+        n = sig << -shift
+    else:
+        n = sig >> shift
+        if to_nearest:
+            rem, half = sig & ((1 << shift) - 1), 1 << (shift - 1)
+            if rem == half:
+                above = tie_break() if tie_break is not None else 0
+                n += above > 0 or (above == 0 and n & 1)
+            elif rem > half:
+                n += 1
+    # A subnormal n is its own encoding; a normal one carries its leading bit into the exponent field.
+    bits = ((quantum + mant_bits + bias - 1) << mant_bits) + n
+    if bits >= ((1 << exp_bits) - 1) << mant_bits:
+        return None
+    return sign | bits
+
+
+def _parse_float_bits(tok: str, width, lineno: int) -> int:
+    """Encode a SPIR-V float literal (decimal or width-aware hex-float incl. Inf/NaN) as IEEE-754 bits.
+
+    `width` is 16, 32 or 64, or "bf16" for a 16-bit float with the BFloat16KHR encoding.
+    """
     spec = _FLOAT_SPEC.get(width)
     if spec is None:
         raise SpirvAsmError(f"line {lineno}: unsupported float constant width {width}")
-    exp_bits, mant_bits, bias, pack_fmt, unpack_fmt = spec
+    exp_bits, mant_bits, bias = spec
     exp_max = (1 << exp_bits) - 1
+    type_name = "bfloat16" if width == "bf16" else f"{width}-bit float"
     m = _HEX_FLOAT_RE.match(tok)
     if m:
         sign_s, ipart, fpart, exp_s = m.groups()
@@ -220,28 +334,39 @@ def _parse_float_bits(tok: str, width: int, lineno: int) -> int:
             else:
                 mant = frac >> (top - mant_bits)
             return (sign << (exp_bits + mant_bits)) | (exp_max << mant_bits) | mant
-        if e_biased > exp_max:
-            return (sign << (exp_bits + mant_bits)) | (exp_max << mant_bits)
-        if 0 < e_biased < exp_max and top <= mant_bits:
-            frac = sig & ((1 << top) - 1)
-            mant = frac << (mant_bits - top)
-            return (sign << (exp_bits + mant_bits)) | (e_biased << mant_bits) | mant
-        try:
-            fv = float.fromhex(tok)
-            return struct.unpack(unpack_fmt, struct.pack(pack_fmt, fv))[0]
-        except OverflowError:
-            return (sign << (exp_bits + mant_bits)) | (exp_max << mant_bits)
-        except ValueError as exc:
-            raise SpirvAsmError(f"line {lineno}: invalid float literal {tok!r}") from exc
-    try:
-        fv = float(tok)
-    except ValueError as exc:
-        raise SpirvAsmError(f"line {lineno}: invalid float literal {tok!r}") from exc
-    try:
-        return struct.unpack(unpack_fmt, struct.pack(pack_fmt, fv))[0]
-    except OverflowError:
-        sign = 1 if tok.startswith("-") else 0
-        return (sign << (exp_bits + mant_bits)) | (exp_max << mant_bits)
+        # SPIRV-Tools (HexFloat's operator>>) drops the digits that do not fit: a hex-float is truncated toward
+        # zero, in the subnormal range too, and one too large for the type is an infinity.
+        bits = _round_float(bool(sign), sig, exp, width, False)
+        return (sign << (exp_bits + mant_bits)) | (exp_max << mant_bits) if bits is None else bits
+    # The decimal spelling the C++ stream reads: no inf, nan or digit separators, which float() would also take.
+    if not _DECIMAL_FLOAT_RE.match(tok):
+        raise SpirvAsmError(f"line {lineno}: invalid float literal {tok!r}")
+    fv = float(tok)
+    if math.isinf(fv):
+        raise SpirvAsmError(f"line {lineno}: float literal {tok} is out of range for a {type_name}")
+    if width == 64:
+        return struct.unpack("<Q", struct.pack("<d", fv))[0]
+    # float() rounds the decimal once to a double, as strtod does. A narrower type is rounded from that double,
+    # except where the double sits on a tie of the narrower type: the exact decimal breaks it, so the result is the
+    # decimal rounded once to the nearest-even f32, as strtof (and so spirv-as) gives it.
+    negative = math.copysign(1.0, fv) < 0
+    sig, den = abs(fv).as_integer_ratio()
+    bits = _round_float(negative, sig, 1 - den.bit_length(), 32, True, lambda: _compare_decimal(tok, fv))
+    if bits is not None and width in (16, "bf16"):
+        # SPIRV-Tools reads a 16-bit decimal as that f32 and narrows it toward zero (ParseNormalFloat<Float16>, and
+        # the same for BFloat16), so 1.0006 is 0x3C00, not the nearer 0x3C01.
+        sig, den = abs(struct.unpack("<f", struct.pack("<I", bits))[0]).as_integer_ratio()
+        bits = _round_float(negative, sig, 1 - den.bit_length(), width, False)
+    if bits is None:
+        # A decimal that overflows the type is an error in spirv-as, not an infinity (a hex-float can spell one).
+        raise SpirvAsmError(f"line {lineno}: float literal {tok} is out of range for a {type_name}")
+    return bits
+
+
+def _compare_decimal(tok: str, approx: float) -> int:
+    """1 when the decimal literal `tok` is larger in magnitude than the double `approx` read from it, -1 when smaller."""
+    exact, near = abs(Fraction(tok)), Fraction(abs(approx))
+    return (exact > near) - (exact < near)
 
 
 def _encode_context_number(tok: str, type_info, lineno: int) -> list[int]:
@@ -254,7 +379,8 @@ def _encode_context_number(tok: str, type_info, lineno: int) -> list[int]:
         val = _int_literal(tok, width, bool(type_info[2]), lineno)
         return [val] if width <= 32 else [val & 0xFFFFFFFF, val >> 32]
     if kind == "float":
-        bits = _parse_float_bits(tok, width, lineno)
+        bf16 = width == 16 and type_info[2] == _BFLOAT16_KHR
+        bits = _parse_float_bits(tok, "bf16" if bf16 else width, lineno)
         if width <= 32:
             return [bits & 0xFFFFFFFF]
         if width == 64:
@@ -269,13 +395,23 @@ def assemble(text: str, target_env: str = "vulkan1.2") -> bytes:
     if version is None:
         raise SpirvAsmError(f"unsupported target environment: {target_env!r}")
 
+    # A successful line-by-line parse consists of complete instructions. Try this first
+    # for generated shaders, where the more expensive token grouping is rarely needed.
+    track_switch_types = "OpSwitch" in text
+    lines = ((lineno, _tokenize_line(raw, lineno)) for lineno, raw in _instruction_lines(text))
+    try:
+        return _assemble(lines, version, track_switch_types)
+    except SpirvAsmError:
+        pass
+    return _assemble(_instruction_tokens(text), version, track_switch_types)
+
+
+def _assemble(instructions, version: int, track_switch_types: bool) -> bytes:
     sym_to_id: dict[str, int] = {}
     next_id = 1
     defined_types: set[str] = set()
-    type_info: dict[int, tuple] = {}       # type_id -> ('int', width, signedness) | ('float', width)
+    type_info: dict[int, tuple] = {}       # type_id -> ('int', width, signedness) | ('float', width, encoding)
     id_to_type: dict[int, int] = {}        # result_id -> result_type_id
-    # Only OpSwitch needs a value's result type, to choose the case literal width.
-    track_switch_types = "OpSwitch" in text
     ext_imports: dict[int, dict[str, int]] = {}  # ext_set_id -> {name: opcode}
 
     def get_id(tok: str, lineno: int) -> int:
@@ -416,8 +552,7 @@ def assemble(text: str, target_env: str = "vulkan1.2") -> bytes:
 
         raise SpirvAsmError(f"line {lineno}: unsupported operand kind {kind!r}")
 
-    for lineno, raw_line in enumerate(text.splitlines(), 1):
-        toks = _tokenize_line(raw_line, lineno)
+    for lineno, toks in instructions:
         if not toks:
             continue
         res_tok = None
@@ -495,7 +630,13 @@ def assemble(text: str, target_env: str = "vulkan1.2") -> bytes:
         if opname == "OpTypeInt" and res_id is not None and arg_idx + 1 < len(toks):
             type_info[res_id] = ("int", _parse_int(toks[arg_idx], lineno), _parse_int(toks[arg_idx + 1], lineno))
         elif opname == "OpTypeFloat" and res_id is not None and arg_idx < len(toks):
-            type_info[res_id] = ("float", _parse_int(toks[arg_idx], lineno))
+            # The optional FPEncoding operand (BFloat16KHR) changes how a 16-bit constant is laid out.
+            encoding = None
+            if arg_idx + 1 < len(toks):
+                enc_tok = toks[arg_idx + 1]
+                entry = VALUE_ENUMS["FPEncoding"].get(enc_tok)
+                encoding = entry[0] if entry is not None else _u32_literal(enc_tok, lineno)
+            type_info[res_id] = ("float", _parse_int(toks[arg_idx], lineno), encoding)
         elif opname == "OpExtInstImport" and res_id is not None and arg_idx < len(toks):
             ext_name = _unquote_string(toks[arg_idx], lineno)
             if ext_name in _EXT_SETS:
@@ -503,7 +644,7 @@ def assemble(text: str, target_env: str = "vulkan1.2") -> bytes:
 
         cur_ext_table = None
         switch_type = None                 # (width, signed) of the OpSwitch selector's integer type
-        if opname == "OpExtInst" and arg_idx < len(toks):
+        if opname in ("OpExtInst", "OpExtInstWithForwardRefsKHR") and arg_idx < len(toks):
             cur_ext_table = ext_imports.get(get_id(toks[arg_idx], lineno))
         elif opname == "OpSwitch" and arg_idx < len(toks):
             sel_id = get_id(toks[arg_idx], lineno)
@@ -545,6 +686,43 @@ def assemble(text: str, target_env: str = "vulkan1.2") -> bytes:
     return words.tobytes()
 
 
+def _check_out_path(out_path: str) -> str:
+    """Validate `--out` upfront before reading or assembling source inputs; return its parent dir."""
+    if not out_path:
+        raise OSError("empty output path")
+    if os.path.isdir(out_path):
+        raise OSError(f"{out_path} is a directory")
+    parent = os.path.dirname(os.path.abspath(out_path))
+    if not os.path.isdir(parent):
+        raise OSError(f"output parent directory does not exist: {parent}")
+    return parent
+
+
+def _write_atomic_bytes(dest: str, parent: str, data: bytes) -> None:
+    """Stage binary output next to `dest` and atomically publish it with destination permissions."""
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "wb",
+            dir=parent,
+            prefix="." + os.path.basename(os.path.abspath(dest)) + ".",
+            suffix=".tmp",
+            delete=False,
+        ) as f:
+            tmp_path = f.name
+            f.write(data)
+            f.flush()
+        os.chmod(tmp_path, published_mode(dest))
+        replace_retry.replace(tmp_path, dest)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Pure-Python SPIR-V binary assembler (no spirv-as required).")
     ap.add_argument("src", help="input .spvasm file")
@@ -552,12 +730,14 @@ def main(argv=None) -> int:
     ap.add_argument("--target-env", default="vulkan1.2", choices=sorted(TARGET_ENV_VERSION),
                     help="target SPIR-V / Vulkan environment (default: vulkan1.2)")
     args = ap.parse_args(argv)
+    if same_report_path(args.src, args.out):
+        ap.error("output must not overwrite the source")
     try:
-        with open(args.src, encoding="utf-8") as f:
+        parent = _check_out_path(args.out)
+        with open(args.src, encoding="utf-8-sig", newline="") as f:
             text = f.read()
         data = assemble(text, target_env=args.target_env)
-        with open(args.out, "wb") as f:
-            f.write(data)
+        _write_atomic_bytes(args.out, parent, data)
     except (OSError, ValueError, SpirvAsmError) as exc:    # ValueError: a source file that is not UTF-8
         print(f"ERROR: {args.src}: {exc}" if isinstance(exc, UnicodeDecodeError) else f"ERROR: {exc}", file=sys.stderr)
         return 1

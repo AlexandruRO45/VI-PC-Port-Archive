@@ -107,7 +107,7 @@ UNDEF = _Undef()
 # Operations whose result is undefined when an operand is (they have no side effect and no control).
 _PURE = frozenset({
     "OpBitwiseAnd", "OpBitwiseOr", "OpBitwiseXor", "OpNot", "OpShiftLeftLogical", "OpShiftRightLogical",
-    "OpShiftRightArithmetic", "OpIAdd", "OpISub", "OpIMul", "OpUConvert", "OpBitCount", "OpIEqual",
+    "OpShiftRightArithmetic", "OpIAdd", "OpISub", "OpIMul", "OpUMod", "OpUConvert", "OpBitCount", "OpIEqual",
     "OpINotEqual", "OpSLessThan", "OpULessThan", "OpUGreaterThan", "OpUGreaterThanEqual", "OpCopyObject",
     "OpBitcast",
     "OpBitFieldUExtract", "OpBitFieldSExtract", "OpBitFieldInsert",
@@ -132,6 +132,25 @@ def ieee_nan(r, *operands):
     if r != r and not any(o != o for o in operands):
         return -math.nan
     return r
+
+
+def rsqrt_f64(x):
+    """1 / sqrt(x) for a finite binary64 x > 0, rounded once to nearest even (the result is always normal).
+
+    1.0 / math.sqrt(x) rounds the root and then the quotient, which can miss by one ulp. Here n = floor(r * 2^p),
+    with p chosen so n has about 64 bits, comes from an integer square root of the exact rational 4^p / x; the
+    remainder decides the rounding of n down to 53 bits."""
+    f = Fraction(x)
+    p = 64 - math.frexp(1.0 / math.sqrt(x))[1]
+    scaled = Fraction(4) ** p / f                    # (r * 2^p)^2, exactly
+    n = math.isqrt(scaled.numerator // scaled.denominator)
+    inexact = n * n != scaled
+    shift = n.bit_length() - 53
+    q, rem = divmod(n, 1 << shift)
+    half = 1 << (shift - 1)
+    if rem > half or (rem == half and (inexact or q & 1)):
+        q += 1
+    return math.ldexp(q, shift - p)
 
 
 class _F32(float):
@@ -189,6 +208,26 @@ def f32_bits(x):
 
 def bits_f32(b):
     return _F32(b & MASK)
+
+
+_HEX_FLOAT = re.compile(r"([+-]?)0[xX]([0-9a-fA-F]*)\.?([0-9a-fA-F]*)[pP]([+-]?\d+)")
+
+
+def f32_literal(tok):
+    """The value of a 32-bit OpConstant %float literal as spirv-as reads it: a decimal, or a hex-float, where exponent
+    +128 is the SPIRV-Tools spelling of an infinity (0x1p+128) or a NaN with its payload (0x1.8p+128, the quiet NaN),
+    as rdna2spirv.float_literal writes them."""
+    m = _HEX_FLOAT.fullmatch(tok)
+    if m is None:
+        return f32(float(tok))
+    sign, ipart, fpart, exp = m.groups()
+    sig = int(ipart + fpart or "0", 16)
+    top = sig.bit_length() - 1
+    if sig and int(exp) - 4 * len(fpart) + top == 128:
+        frac = sig & ((1 << top) - 1)
+        mant = frac << (23 - top) if top <= 23 else frac >> (top - 23)
+        return bits_f32((0x80000000 if sign == "-" else 0) | 0x7F800000 | mant)
+    return f32(float.fromhex(tok))
 
 
 def half_to_float(h):
@@ -309,6 +348,8 @@ class _Types:
             return tuple(self.zero(k[1]) for _ in range(k[2]))
         if k[0] == "arr":
             return [self.zero(k[1]) for _ in range(k[2])]
+        if k[0] == "struct":
+            return [self.zero(m) for m in k[1]]        # a list, so OpAccessChain can select a member
         raise UnsupportedConstruct(f"zero value of type {name} ({k[0]})")
 
     def size(self, name):
@@ -359,7 +400,9 @@ def run_fragment(text, inputs=None, push_constants=None, memory=None):
     (missing words read as zero). `memory` is a mutable {byte_address: word} mapping used for
     PhysicalStorageBuffer loads and stores.
 
-    Returns {output_variable_name: tuple_of_32bit_words}. Float outputs are returned as their bit patterns.
+    Returns {output_variable_name: tuple_of_32bit_words}. Float outputs are returned as their bit patterns, a
+    bool as 0 or 1, and an aggregate (a mesh shader's arrayed outputs) as its scalars in order. A mesh shader's
+    result also has "OpSetMeshOutputsEXT": (vertex count, primitive count) once that instruction has run.
     A module with a subgroup operation is rejected here; see run_workgroup.
     """
     gen = _invocation(text, inputs, push_constants, memory)
@@ -478,11 +521,30 @@ def run_workgroup(text, invocations, subgroup_size, inputs_for=None, push_consta
                                               f"{subgroup_size}-wide subgroup")
                     ident %= subgroup_size
                 results.append(group[ident][2] if ident in group else UNDEF)
+            elif kind in ("OpDPdxFine", "OpDPdyFine"):
+                # SPIR-V 3.32.16: fine screen-quad derivatives over 2x2 quads (lanes 0:(0,0), 1:(1,0), 2:(0,1),
+                # 3:(1,1) within each group of 4 contiguous invocations; helper invocations participate).
+                if invocations % 4 or slots != list(range(invocations)):
+                    raise UnsupportedConstruct(f"{kind} requires complete 2x2 pixel quads (4*n contiguous invocations)")
+                qbase = i & ~3
+                lo_idx, hi_idx = ((qbase + (i & 2), qbase + (i & 2) + 1) if kind == "OpDPdxFine"
+                                  else (qbase + (i & 1), qbase + 2 + (i & 1)))
+                lo_v, hi_v = pending[lo_idx][2], pending[hi_idx][2]
+                diff = lambda h, l: f32(ieee_nan(h - l, h, l))                    # noqa: E731
+                results.append(tuple(diff(h, l) for h, l in zip(hi_v, lo_v)) if isinstance(lo_v, tuple)
+                               else diff(hi_v, lo_v))
             else:
                 raise UnsupportedConstruct(kind)
         for i in range(invocations):
             advance(i, results[i])
     return (memory, invocation_outputs) if return_outputs else memory
+
+
+def run_quad(text, inputs_for, push_constants=None, memory=None, resources=None):
+    """Execute one 2x2 pixel quad (lanes 0:(x,y), 1:(x+1,y), 2:(x,y+1), 3:(x+1,y+1)) and return its four Output dicts."""
+    _, outs = run_workgroup(text, 4, 4, inputs_for=inputs_for, push_constants=push_constants, memory=memory,
+                            return_outputs=True, resources=resources)
+    return outs
 
 
 _TICK = ("tick", None, None, None)
@@ -539,6 +601,7 @@ def _invocation(text, inputs, push_constants, memory, step=False, workgroup=None
     first_fn = None
     body = []
     outputs = []
+    mesh_counts = []            # the OpSetMeshOutputsEXT operands, once it has run
 
     def val(x):
         if x in values:
@@ -600,7 +663,7 @@ def _invocation(text, inputs, push_constants, memory, step=False, workgroup=None
         elif op == "OpConstant":
             k = types.t[a[0]]
             if k[0] == "float":
-                constants[res] = values[res] = f32(float(a[1])) if k[1] == 32 else float(a[1])
+                constants[res] = values[res] = f32_literal(a[1]) if k[1] == 32 else float(a[1])
             elif k[0] == "int":
                 constants[res] = values[res] = int(a[1]) & ((1 << k[1]) - 1)
                 id_type[res] = a[0]
@@ -732,6 +795,12 @@ def _invocation(text, inputs, push_constants, memory, step=False, workgroup=None
         if op == "OpKill":
             killed = True
             break
+        if op == "OpSwitch":
+            key = val(a[0])
+            mask = wmask(id_type[a[0]])
+            target = next((label for literal, label in zip(a[2::2], a[3::2])
+                           if int(literal, 0) & mask == key & mask), a[1])
+            op, a = "OpBranch", [target]
         if op == "OpBranch":
             if a[0] not in labels:
                 raise UnsupportedConstruct(f"unknown branch target {a[0]}")
@@ -879,12 +948,41 @@ def _invocation(text, inputs, push_constants, memory, step=False, workgroup=None
             else:
                 p[0][p[1]] = new & MASK
             values[res] = old
+        elif op == "OpAtomicStore":
+            # <pointer> <scope> <semantics> <value>, no result: with invocations run one at a time, a plain store of
+            # the 32-bit word to the same pointers the atomics above take.
+            p, v = pointers[a[0]], val(a[3])
+            if p[0] == "pc":
+                raise UnsupportedConstruct(f"{op} on a PushConstant")
+            if isinstance(v, bool) or not isinstance(v, int) or v > MASK:
+                raise UnsupportedConstruct(f"{op} of a value that is not a 32-bit integer")
+            if p[0] == "psb":
+                memory[psb_word(p[1])] = v
+            else:
+                old = deref(p)
+                if isinstance(old, bool) or not isinstance(old, int):
+                    raise UnsupportedConstruct(f"{op} on a variable element that is not a 32-bit integer")
+                p[0][p[1]] = v
         elif op == "OpSelect":
             if not isinstance(val(a[1]), bool):
                 raise UnsupportedConstruct("OpSelect with a non-scalar-bool condition")
             values[res] = val(a[2]) if val(a[1]) else val(a[3])
         elif op == "OpCopyObject":
             values[res] = val(a[1])
+        elif op == "OpBitcast" and a[0] in ptr_types:
+            # A (low, high) pair of 32-bit words bitcast to a PhysicalStorageBuffer pointer (rdna2spirv.lower_addr64,
+            # as GL_EXT_buffer_reference_uvec2): the same address OpConvertUToPtr of the 64-bit value would give.
+            v = val(a[1])
+            vt = types.t.get(id_type.get(a[1]))
+            if not (vt and vt[0] == "vec" and vt[2] == 2 and types.t.get(vt[1], ())[:2] == ("int", 32)):
+                raise UnsupportedConstruct("OpBitcast to a pointer from a type other than a 2-component 32-bit "
+                                           "integer vector")
+            if not (isinstance(v, tuple) and len(v) == 2 and all(isinstance(x, int) and not isinstance(x, bool)
+                                                                 for x in v)):
+                raise UnsupportedConstruct("OpBitcast to a pointer from something other than two 32-bit words")
+            if ptr_types[a[0]][0] != "PhysicalStorageBuffer":
+                raise UnsupportedConstruct("OpBitcast to a pointer that is not PhysicalStorageBuffer")
+            values[res] = pointers[res] = ("psb", (v[0] & MASK) | ((v[1] & MASK) << 32))
         elif op == "OpBitcast":
             k, v = types.t[a[0]], val(a[1])
             source = types.t.get(id_type.get(a[1]))
@@ -949,6 +1047,9 @@ def _invocation(text, inputs, push_constants, memory, step=False, workgroup=None
             values[res] = (val(a[1]) + val(a[2])) & wmask(a[0])
         elif op == "OpISub":
             values[res] = (val(a[1]) - val(a[2])) & wmask(a[0])
+        elif op == "OpUMod":
+            divisor = val(a[2]) & wmask(a[0])
+            values[res] = (val(a[1]) & wmask(a[0])) % divisor if divisor else UNDEF
         elif op == "OpIMul":
             values[res] = (val(a[1]) * val(a[2])) & wmask(a[0])
         elif op == "OpUConvert":
@@ -1010,6 +1111,12 @@ def _invocation(text, inputs, push_constants, memory, step=False, workgroup=None
             # every earlier instruction, and with shared Workgroup memory sees the others' writes). run_fragment
             # refuses it, as it does a subgroup operation: a barrier belongs to a workgroup.
             yield (op, pc - 1, None, None)
+        elif op == "OpSetMeshOutputsEXT":
+            # <vertex count> <primitive count> (SPV_EXT_mesh_shader). The invocation's result reports them under
+            # this opcode's name. The extension allows one call per invocation.
+            if mesh_counts:
+                raise InvalidModule(f"{line!r}: OpSetMeshOutputsEXT runs a second time")
+            mesh_counts[:] = [val(a[0]), val(a[1])]
         elif op == "OpGroupNonUniformBroadcastFirst":
             if types.t[a[0]][0] != "int" or val(a[1]) != 3:
                 raise UnsupportedConstruct("OpGroupNonUniformBroadcastFirst other than a Subgroup-scope integer")
@@ -1062,9 +1169,15 @@ def _invocation(text, inputs, push_constants, memory, step=False, workgroup=None
         elif op in ("OpFAdd", "OpFSub", "OpFMul", "OpFDiv"):
             x, y = val(a[1]), val(a[2])
             if types.t[a[0]] == ("float", 64):
-                if op != "OpFMul":
-                    raise UnsupportedConstruct(f"{op} on binary64")
-                values[res] = x * y
+                # Python floats are binary64 with round to nearest even: the result needs no rounding of its own.
+                if op == "OpFMul":
+                    values[res] = x * y
+                elif op == "OpFDiv" and y == 0.0:
+                    raise UnsupportedConstruct("OpFDiv by zero (undefined in SPIR-V)")   # as for binary32
+                else:
+                    r = x + y if op == "OpFAdd" else x - y if op == "OpFSub" else (
+                        math.nan if math.isinf(x) and math.isinf(y) else x / y)
+                    values[res] = ieee_nan(r, x, y)
                 continue
 
             def _fdiv(p, q):
@@ -1157,6 +1270,11 @@ def _invocation(text, inputs, push_constants, memory, step=False, workgroup=None
         elif op == "OpConvertUToPtr":
             values[res] = ("psb", val(a[1]))
             pointers[res] = values[res]
+        elif op in ("OpDPdxFine", "OpDPdyFine"):
+            v = val(a[1])
+            if not (isinstance(v, float) or (isinstance(v, tuple) and all(isinstance(c, float) for c in v))):
+                raise UnsupportedConstruct(f"{op} on non-float")
+            values[res] = yield (op, pc - 1, v, None)
         elif op == "OpExtInst":
             if len(a) < 3 or a[1] != "%glsl":
                 raise UnsupportedConstruct("extended instruction set")
@@ -1234,6 +1352,10 @@ def _invocation(text, inputs, push_constants, memory, step=False, workgroup=None
                     values[res] = {"Log2": math.inf, "Sqrt": math.inf, "InverseSqrt": 0.0}[name]
                 elif name == "Log2":
                     values[res] = f32(math.log2(x))
+                elif types.t[a[0]] == ("float", 64):
+                    # A double result stays binary64: math.sqrt is correctly rounded, and 1.0 / math.sqrt(x)
+                    # would round twice, so the inverse root is rounded once from the exact value.
+                    values[res] = math.sqrt(x) if name == "Sqrt" else rsqrt_f64(x)
                 elif name == "Sqrt":
                     values[res] = f32(math.sqrt(x))         # sqrt(-0.0) is -0.0
                 else:
@@ -1293,8 +1415,17 @@ def _invocation(text, inputs, push_constants, memory, step=False, workgroup=None
     if killed:
         return {}
     result = {}
+
+    def flat(v):
+        """The scalars of an output in order: vector components, array elements and struct members."""
+        if isinstance(v, (list, tuple)):
+            for x in v:
+                yield from flat(x)
+        else:
+            yield v
+
     for name in outputs:
-        v = var_box[name][0]
-        flat = v if isinstance(v, tuple) else (v,)
-        result[name] = tuple(f32_bits(x) if isinstance(x, float) else x & MASK for x in flat)
+        result[name] = tuple(f32_bits(x) if isinstance(x, float) else x & MASK for x in flat(var_box[name][0]))
+    if mesh_counts:
+        result["OpSetMeshOutputsEXT"] = tuple(mesh_counts)
     return result

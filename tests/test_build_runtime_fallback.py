@@ -47,6 +47,19 @@ class FallbackBuildsTheHarnesses(unittest.TestCase):
         self.assertIn("vk_sampler_test", harnesses)
         self.assertEqual(harnesses - self.programs, set(), "missing from build_runtime.ps1's cl.exe fallback")
 
+    def test_the_fallback_builds_every_harness_a_tool_starts(self):
+        """EGEN-FALLBACK-SANDBOX-SWEEP: tools/sandbox.py starts runtime/build/vk_sandbox(.exe) and ends at
+        "unsupported: vk_sandbox is not built" without it; tools/ps_sweep.py --exe and
+        tools/ab_control_flow.py --all-attachments start runtime/build/vk_ps_sweep.exe. CMake builds both, the cl.exe
+        fallback built neither, so neither pixel check of translated shaders could run from a fallback build."""
+        named = set()
+        for folder in ("tools", "scripts", "runtime/test/shaders"):
+            for path in (ROOT / folder).rglob("*.py"):
+                named |= set(re.findall(r'"(vk_[a-z0-9_]+)"', path.read_text(encoding="utf-8")))
+        harnesses = {n for n in named if (ROOT / "runtime" / "test" / f"{n}.cpp").is_file()}
+        self.assertTrue({"vk_sandbox", "vk_ps_sweep"} <= harnesses)
+        self.assertEqual(harnesses - self.programs, set(), "missing from build_runtime.ps1's cl.exe fallback")
+
     def test_the_launcher_compiles_every_source_cmake_gives_gta6rt(self):
         """BUILD-680: main.cpp calls rt::fs::configure, but the fallback left out shims/file_system.cpp (LNK2019).
         Every source of CMake's add_executable(gta6rt ...) must be in the fallback's launcher list ($files)."""
@@ -64,6 +77,23 @@ class FallbackBuildsTheHarnesses(unittest.TestCase):
         for name in sources:
             with self.subTest(source=name):
                 self.assertTrue((ROOT / "runtime" / "test" / name).is_file())
+
+    def test_a_program_that_opens_a_window_links_user32(self):
+        """BUILD-FALLBACK-SANDBOX-USER32: CMake's Visual Studio and Ninja builds link kernel32, user32, gdi32 ... to
+        every program (CMAKE_CXX_STANDARD_LIBRARIES), but a plain cl line links none of them. vk_sandbox opens a
+        window, so without user32.lib the link stopped at 14 unresolved __imp_ symbols and the fallback exited 1."""
+        window_api = re.compile(r"\b(CreateWindowExW|RegisterClassW|PeekMessageW|DefWindowProcW|GetAsyncKeyState)\b")
+        checked = 0
+        for line in self.body.splitlines():
+            source = re.search(r'"\$src\\test\\([A-Za-z0-9_]+\.cpp)"', line)
+            if not source or " cl " not in f" {line}":
+                continue
+            text = (ROOT / "runtime" / "test" / source.group(1)).read_text(encoding="utf-8", errors="replace")
+            if window_api.search(text):
+                checked += 1
+                with self.subTest(source=source.group(1)):
+                    self.assertRegex(line, r"/link (\S+ )*user32\.lib( |$)")
+        self.assertGreaterEqual(checked, 1)
 
     def test_the_pipeline_checker_gets_the_stack_reserve_cmake_gives_it(self):
         """BUILD-1457: a driver compiles on vk_pipeline_check's threads, and AMD's Windows compiler overflows the
@@ -93,6 +123,22 @@ class FallbackBuildsTheHarnesses(unittest.TestCase):
         megabytes = re.search(r"run_entry\(void\* entry, std::size_t stack_bytes = (\d+)u << 20\);", shim).group(1)
         self.assertEqual(int(megabytes) << 20, int(reserve))
 
+    def test_the_loader_gets_the_host_base_cmake_gives_it(self):
+        cmake = (ROOT / "runtime" / "CMakeLists.txt").read_text(encoding="utf-8")
+        base = re.search(r"set\(GTA6RT_HOST_BASE (/BASE:0x[0-9A-Fa-f]+)\)", cmake).group(1)
+        self.assertRegex(cmake, r"target_link_options\(gta6rt PRIVATE [^)]*\$\{GTA6RT_HOST_BASE\}")
+        lines = [line for line in self.body.splitlines() if "/Fe:gta6rt.exe" in line]
+        self.assertEqual(len(lines), 1)
+        def has_exactly_the_cmake_base(line):
+            before, separator, after = line.partition(" /link ")
+            if not separator or "/Fe:gta6rt.exe" not in before:
+                return False
+            return [option for option in after.split() if option.upper().startswith("/BASE:")] == [base]
+
+        self.assertFalse(has_exactly_the_cmake_base(lines[0].replace(base, "")))
+        self.assertFalse(has_exactly_the_cmake_base(lines[0] + " /BASE:0x140000000"))
+        self.assertTrue(has_exactly_the_cmake_base(lines[0]))
+
     def test_build_cmd_sets_utf8_codepage_for_ninja_showincludes(self):
         text = SCRIPT.read_text(encoding="utf-8")
         self.assertIn("chcp 65001 >nul", text)
@@ -111,6 +157,8 @@ class FallbackBuildsTheHarnesses(unittest.TestCase):
         def run_probe(vs_dir: Path, path_dirs: list[Path]) -> tuple[str, str]:
             ps = (
                 "$ErrorActionPreference = 'Stop'\n"
+                # A redirected powershell.exe writes the OEM code page, and the probe prints paths.
+                "[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false\n"
                 "$vs = $env:LEONIDA_VS_DIR\n"
                 + snippet
                 + "\nWrite-Output \"CMAKE=$cmake\"\nWrite-Output \"NINJA=$ninja\"\n"
@@ -118,7 +166,7 @@ class FallbackBuildsTheHarnesses(unittest.TestCase):
             env = dict(os.environ, PATH=";".join(str(p) for p in path_dirs), LEONIDA_VS_DIR=str(vs_dir))
             res = subprocess.run(
                 ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps],
-                env=env, capture_output=True, text=True, check=True, timeout=30,
+                env=env, capture_output=True, text=True, encoding="utf-8", check=True, timeout=30,
             )
             found = {}
             for line in res.stdout.splitlines():
@@ -128,7 +176,8 @@ class FallbackBuildsTheHarnesses(unittest.TestCase):
             return found.get("CMAKE", ""), found.get("NINJA", "")
 
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp) / "tools-\u00f8"
+            root.mkdir()
             vs_empty = root / "vs_empty"
             msys_dir = root / "msys_bin"
             native_cmake_dir = root / "native_cmake_bin"

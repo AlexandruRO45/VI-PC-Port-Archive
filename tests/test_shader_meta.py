@@ -720,6 +720,72 @@ class OperandClassificationTests(unittest.TestCase):
         got_vcc = M.analyse_instructions([insns_vcc], [[]])
         self.assertEqual(got_vcc["user_sgpr_reads"], [{"sgpr": 0, "kind": "ptr64_lo"}])
 
+    def test_read_dxbc_meta_bounds_container_total_and_part_offsets(self):
+        good = make_dxbc([sfi0_chunk(M.SFI0_RESOURCE_DESCRIPTOR_HEAP_INDEXING)])
+        # Positive control: valid container followed by trailing bytes still parses SFI0.
+        meta_ok = M.read_dxbc_meta(good + b"\x00" * 32)
+        self.assertTrue(meta_ok.get("sfi0_resource_heap_directly_indexed"))
+
+        # Declared total larger than buffer length -> truncated container rejected.
+        trunc = bytearray(good)
+        struct.pack_into("<I", trunc, 24, len(good) + 16)
+        self.assertEqual(M.read_dxbc_meta(bytes(trunc)), {})
+
+        # Part payload extending past declared total into trailing bytes must be ignored.
+        past_total = bytearray(good + b"\x00" * 32)
+        struct.pack_into("<I", past_total, 24, len(good) - 4)
+        self.assertEqual(M.read_dxbc_meta(bytes(past_total)), {})
+
+        # Part offset aliasing the DXBC header (off < 32 + 4 * cnt) must be ignored.
+        # Put a fake SFI0 header at offset 4 inside the 16-byte digest field (bytes 4..19).
+        alias = bytearray(36)
+        alias[0:4] = b"DXBC"
+        alias[4:8] = b"SFI0"
+        struct.pack_into("<I", alias, 8, 8)
+        struct.pack_into("<Q", alias, 12, M.SFI0_RESOURCE_DESCRIPTOR_HEAP_INDEXING)
+        struct.pack_into("<III", alias, 20, 1, len(alias), 1)
+        struct.pack_into("<I", alias, 32, 4)
+        self.assertEqual(M.read_dxbc_meta(bytes(alias)), {})
+
+    def test_signed_minmax_bfe_sext_and_pack_fold_into_literal_sampler(self):
+        cases = [
+            (["s_min_i32 s13, s8, s9"], 0x80000000),             # signed: 0x80000000 < 0x000000f0
+            (["s_max_i32 s13, s8, s9"], 0x000000F0),
+            (["s_min_i32 s13, -5, 3"], 0xFFFFFFFB),
+            (["s_max_i32 s13, -5, -9"], 0xFFFFFFFB),
+            (["s_bfe_i32 s13, s9, 0x40004"], 0xFFFFFFFF),        # (0xf0 >> 4) & 0xf == 0xf -> -1
+            (["s_bfe_i32 s13, 0x800, 0x80004"], 0xFFFFFF80),     # (0x800 >> 4) & 0xff == 0x80 -> -128
+            (["s_bfe_i32 s13, 0x35, 0x40004"], 0x00000003),      # (0x35 >> 4) & 0xf == 3 -> positive
+            (["s_bfe_i32 s13, s8, 0x20001f"], 0xFFFFFFFF),       # width clamped to 1 at off=31 -> bit31=1 -> -1
+            (["s_bfe_i32 s13, s9, 0x4"], 0x00000000),            # width 0 -> 0
+            (["s_sext_i32_i8 s13, 0x80"], 0xFFFFFF80),
+            (["s_sext_i32_i8 s13, 0x7f"], 0x0000007F),
+            (["s_sext_i32_i8 s13, 0x180"], 0xFFFFFF80),
+            (["s_sext_i32_i16 s13, 0x8000"], 0xFFFF8000),
+            (["s_sext_i32_i16 s13, 0x7fff"], 0x00007FFF),
+            (["s_pack_ll_b32_b16 s13, 0x12345678, 0xabcd9ef0"], 0x9EF05678),
+            (["s_pack_lh_b32_b16 s13, 0x12345678, 0xabcd9ef0"], 0xABCD5678),
+            (["s_pack_hh_b32_b16 s13, 0x12345678, 0xabcd9ef0"], 0xABCD1234),
+        ]
+        for build, want in cases:
+            with self.subTest(build=build):
+                self.assertEqual(self._literal_samplers_with(build), [[0x92, want, 0, 0]])
+
+    def test_signed_sext_and_pack_of_unknown_source_is_not_a_literal(self):
+        for build in (
+            ["s_min_i32 s13, s3, s9"],
+            ["s_max_i32 s13, s9, s3"],
+            ["s_bfe_i32 s13, s3, 0x80004"],
+            ["s_bfe_i32 s13, s9, s3"],
+            ["s_mov_b32 s13, 0", "s_sext_i32_i8 s13, s3"],
+            ["s_mov_b32 s13, 0", "s_sext_i32_i16 s13, s3"],
+            ["s_pack_ll_b32_b16 s13, s3, 0x1234"],
+            ["s_pack_lh_b32_b16 s13, 0x1234, s3"],
+            ["s_pack_hh_b32_b16 s13, s3, 0x12340000"],
+        ):
+            with self.subTest(build=build):
+                self.assertEqual(self._literal_samplers_with(build), [])
+
 
 if __name__ == "__main__":
     unittest.main()

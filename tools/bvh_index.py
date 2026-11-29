@@ -152,7 +152,7 @@ def classify(head, size, tail=None):
         if printable >= len(probe) * 0.9 and b"<" in probe and b">" in probe:
             row.update(kind="xml", signature="xml", fragment=True)
             return row
-    if size == 208 and all(struct.unpack_from("<Q", head, off)[0] == val for off, val in INSTANCE_WORDS):
+    if size == 208 and len(head) >= 208 and all(struct.unpack_from("<Q", head, off)[0] == val for off, val in INSTANCE_WORDS):
         h = struct.unpack_from("<Q", head, 0x40)[0]
         w = struct.unpack_from("<I", head, 0xA4)[0]
         row.update(kind="instance208", signature="inst208:0x50000080", hash="%016x" % h,
@@ -194,6 +194,8 @@ def classify(head, size, tail=None):
                 # A payload larger than 8 MiB is split into 64 KiB-multiple RPF chunks; the header's node range
                 # continues in the following chunks, so the declared end is past this chunk's inflated size.
                 row.update(kind="bvh4-chunk", chunked=True, **common)
+    if row["kind"] == "raw" and len(head) < min(size, HEAD):
+        row.update(signature="truncated-head", truncated_head=True)
     return row
 
 
@@ -507,6 +509,15 @@ def same_output_path(first, second):
         return False
 
 
+def _inside(path, folder):
+    """True when `path` is `folder` or lies below it, compared as the report check compares paths."""
+    path, folder = _path_key(path), _path_key(folder)
+    try:
+        return os.path.commonpath([path, folder]) == folder
+    except ValueError:   # different drives on Windows
+        return False
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("target", help="RPF9 archive or a directory of .rpf/.bin payloads")
@@ -528,13 +539,23 @@ def main(argv=None):
             ap.error(f"{flag} is a folder, not a report file: {path}")
     if os.path.isdir(a.target):
         manifest = os.path.join(a.target, "index.json")
+
+        def unlistable(error):
+            # os.walk skips a folder it cannot list unless onerror stops it. A report path inside that folder could
+            # then be an input this check never saw, so refuse it. Any other unlistable folder is left to the scan,
+            # which names it and reports the run as incomplete (exit 1).
+            folder = error.filename or a.target
+            if _inside(path, folder):
+                ap.error(f"{flag} cannot be checked against the inputs: cannot list {folder}: "
+                         f"{error.strerror or error}")
+
         for flag, path in (("--out", a.out), ("--csv", a.csv)):
             if not path:
                 continue
             if os.path.isfile(manifest) and same_output_path(path, manifest):
                 ap.error(f"{flag} would overwrite the carve manifest: {path}")
             if os.path.isfile(path):
-                for root, _dirs, names in os.walk(a.target):
+                for root, _dirs, names in os.walk(a.target, onerror=unlistable):
                     for name in names:
                         if name.lower().endswith((".json", ".csv")):
                             continue

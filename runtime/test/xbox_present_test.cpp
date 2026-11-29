@@ -10,10 +10,12 @@
 // Needs a window and a Vulkan GPU with presentation.
 // Set LEONIDA_VK_VALIDATION=1 for VK_LAYER_KHRONOS_validation; any validation error fails the test, except that
 // the NVIDIA layer's known sRGB-swapchain STORAGE check makes the run skip rather than pass or fail.
+#include "test_temp_dir.h"
 #include "vk_test_device.h"
 #include "xbox_present_readback_size.h"
 #include "../shims/d3d12_com.h"
 #include "../shims/d3d12_xs_device.h"
+#include "../shims/d3d12_trace.h"
 #include "../shims/xbox_present.h"
 
 #include <algorithm>
@@ -24,6 +26,11 @@
 #include <cstdint>
 #include <cstdlib>
 #include <array>
+#include <filesystem>
+#include <fstream>
+#include <io.h>
+#include <iterator>
+#include <string>
 #include <vector>
 
 #define EXPECT(condition) do { \
@@ -33,6 +40,41 @@
 namespace {
 
 using XboxHeapHandleFn = std::uint64_t(WINAPI*)(void* heap);  // heap slot 9: 8-byte handle in RAX
+
+// Sends stderr (where the D3D12 trace goes) to a file while it lives, with the trace on or off. `redirected` is false
+// when the file could not be opened (the capture then holds nothing, which must not read as "no trace line").
+struct TraceCapture {
+    std::filesystem::path path;
+    int saved = -1;
+    bool redirected = false;
+    TraceCapture(const std::filesystem::path& file, bool trace_on) : path(file) {
+        std::fflush(stderr);
+        std::FILE* out = nullptr;
+        if (_wfopen_s(&out, path.c_str(), L"wb") != 0) out = nullptr;  // wide: a TEMP outside the ANSI code page
+        saved = _dup(2);
+        if (out && saved >= 0) redirected = _dup2(_fileno(out), 2) == 0;
+        if (out) std::fclose(out);
+        rt::d3d12_trace::set_enabled(trace_on);
+    }
+    std::string finish() {
+        rt::d3d12_trace::set_enabled(false);
+        std::fflush(stderr);
+        if (saved >= 0) {
+            _dup2(saved, 2);
+            _close(saved);
+            saved = -1;
+        }
+        std::ifstream in(path, std::ios::binary);
+        return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    }
+    ~TraceCapture() { finish(); }
+};
+
+int count_of(const std::string& text, const char* needle) {
+    int count = 0;
+    for (std::size_t at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1)) ++count;
+    return count;
+}
 
 template<class T>
 struct Ref {
@@ -327,15 +369,17 @@ int main() {
         EXPECT(SUCCEEDED(rt::d3d12::create_vulkan_device(info, IID_PPV_ARGS(&inner))));
         Ref<ID3D12Device> device;
         EXPECT(SUCCEEDED(rt::d3d12_xs::create_device_proxy(inner, __uuidof(ID3D12Device),
-                                                           reinterpret_cast<void**>(&device.p))));
+                                                           reinterpret_cast<void**>(&device.p), /*console_lists=*/false)));
         rt::d3d12::set_device_outer(inner, device.p);
         auto presenter = rt::d3d12::create_window_presenter(inner, window);
         EXPECT(presenter);
         EXPECT(presenter->enable_capture());
 
         leonida::ManualFrameClock clock;
-        auto owner = std::make_unique<rt::d3d12::XboxPresentation>(std::move(presenter), &clock);
+        auto owner = std::make_unique<rt::d3d12::XboxPresentation>(std::move(presenter), &clock,
+                                                                   rt::d3d12_xs::device_frame_tokens(device.p));
         rt::d3d12::XboxPresentation& xbox = *owner;
+        EXPECT(xbox.pacer().token_source() == rt::d3d12_xs::device_frame_tokens(device.p));
 
         D3D12_COMMAND_QUEUE_DESC queue_desc{};
         Ref<ID3D12CommandQueue> queue;
@@ -429,6 +473,29 @@ int main() {
             return rt::d3d12::XboxPresentPlaneParameters{t, 1, &s.resource.p, rect, 0};
         };
 
+        // Shell art covers startup clears. A single coloured source texel hands off the entire frame;
+        // later black frames must stay black. These shell presents consume no Xbox frame tokens.
+        {
+            Source shell, title;
+            const FLOAT black[4] = {0, 0, 0, 1};
+            EXPECT(make_source(DXGI_FORMAT_R8G8B8A8_UNORM, shell) && fill(shell, red));
+            EXPECT(make_source(DXGI_FORMAT_R8G8B8A8_UNORM, title) && fill(title, black));
+            auto& launch = xbox.presenter();
+            EXPECT(launch.present_splash(shell.resource.p));
+            EXPECT(SUCCEEDED(launch.present(title.resource.p, 1)));
+            EXPECT(launch.read_back(frame.bytes, &frame.extent, &frame.format));
+            EXPECT(region_is(frame, 0, 0, width, height, {255, 0, 0}));
+            const D3D12_RECT corner{0, 0, 1, 1};
+            EXPECT(fill(title, blue, 1, &corner));
+            EXPECT(SUCCEEDED(launch.present(title.resource.p, 1)));
+            EXPECT(launch.read_back(frame.bytes, &frame.extent, &frame.format));
+            EXPECT(region_is(frame, 0, 0, 1, 1, {0, 0, 255}));
+            EXPECT(region_is(frame, width - 1, height - 1, width, height, {0, 0, 0}));
+            EXPECT(SUCCEEDED(launch.present_blank(1)));
+            EXPECT(launch.read_back(frame.bytes, &frame.extent, &frame.format));
+            EXPECT(region_is(frame, 0, 0, width, height, {0, 0, 0}));
+        }
+
         // 1 plane, solid colour, RGBA8.
         Source rgba;
         EXPECT(make_source(DXGI_FORMAT_R8G8B8A8_UNORM, rgba));
@@ -440,12 +507,43 @@ int main() {
         EXPECT(region_is(frame, 0, 0, width, height, {51, 153, 230}));
         std::printf("1 plane, RGBA8 solid: ok (swapchain format %d)\n", int(frame.format));
 
-        // 0 planes: a black frame, and no token is needed.
-        EXPECT(xbox.PresentX(0, nullptr, nullptr) == S_OK);
+        // 0 planes: a black frame, and no token is needed. With the D3D12 trace on, each PresentX writes one line
+        // with its outcome, a refused call included; with it off, none.
+        {
+            std::error_code ignored;
+            const std::filesystem::path trace_file =
+                testfiles::temp_dir() / "leonida_xbox_present_trace.txt";
+            std::string trace, untraced;
+            HRESULT blank = E_FAIL, refused = S_OK, refused_untraced = S_OK;
+            bool captured = false, captured_untraced = false;
+            {
+                TraceCapture capture(trace_file, true);
+                captured = capture.redirected;
+                blank = xbox.PresentX(0, nullptr, nullptr);
+                refused = xbox.PresentX(3, &plane, nullptr);  // more than two planes: refused before anything is shown
+                trace = capture.finish();
+            }
+            {
+                TraceCapture capture(trace_file, false);
+                captured_untraced = capture.redirected;
+                refused_untraced = xbox.PresentX(3, &plane, nullptr);
+                untraced = capture.finish();
+            }
+            std::filesystem::remove(trace_file, ignored);
+            EXPECT(captured && captured_untraced);
+            EXPECT(blank == S_OK);
+            EXPECT(refused == E_INVALIDARG);
+            EXPECT(refused_untraced == E_INVALIDARG);
+            EXPECT(count_of(untraced, "[d3d12-trace]") == 0);
+            EXPECT(count_of(trace, " XboxPresentation::PresentX ok\n") == 1);
+            EXPECT(count_of(trace, " XboxPresentation::PresentX failed\n") == 1);
+            EXPECT(count_of(trace, "[d3d12-trace] #") == 2);
+        }
         EXPECT(grab(frame));
         EXPECT(region_is(frame, 0, 0, width, height, {0, 0, 0}, 0));
-        // (The blank frame is a frame in flight like any other: with latency 1 the next wait needs it shown first.)
-        EXPECT(xbox.pacer().frames_in_flight() == 2);  // the first frame and the blank one
+        // (The blank frame is a frame in flight like any other, but at most `latency` frames are: with latency 1 it
+        // replaces the first frame, which still waits for its vblank, and the next wait needs it shown first.)
+        EXPECT(xbox.pacer().frames_in_flight() == 1);
         clock.advance_us(period);
         std::printf("0 planes (blank): ok\n");
 
@@ -593,6 +691,22 @@ int main() {
         EXPECT(grab(frame));
         EXPECT(region_is(frame, 0, 0, width, height, {51, 153, 230}));
         EXPECT(xbox.presents() == presented_before + 3);
+
+        using DeviceWaitFrameEventFn = HRESULT(WINAPI*)(void*, UINT, UINT, void*, UINT, std::uint64_t*);
+        const auto device_wait =
+            reinterpret_cast<DeviceWaitFrameEventFn>((*reinterpret_cast<void***>(device.p))[80]);
+        std::uint64_t device_token = 0;
+        EXPECT(device_wait(device.p, rt::d3d12::xbox_frame_event_origin, 0, nullptr, 0, &device_token) == S_OK);
+        EXPECT(device_token != 0 && device_token == xbox.pacer().tokens_issued());
+        plane = plane_of(second, device_token + 1);
+        EXPECT(xbox.PresentX(1, &plane, nullptr) == E_INVALIDARG);
+        EXPECT(xbox.presents() == presented_before + 3);
+        plane = plane_of(rgba, device_token);
+        EXPECT(xbox.PresentX(1, &plane, nullptr) == S_OK);
+        EXPECT(xbox.presents() == presented_before + 4);
+        EXPECT(grab(frame));
+        EXPECT(region_is(frame, 0, 0, width, height, {51, 153, 230}));
+        std::printf("a token from device slot 80 (WaitFrameEventX) presents: ok\n");
 
         // Sources the GPU cannot blit are refused with DXGI_ERROR_UNSUPPORTED and present nothing: multisampled,
         // integer and block-compressed. The last frame stays on screen and the token is still usable afterwards.
@@ -863,20 +977,29 @@ int main() {
                 EXPECT(frame_matches(frame, &href, 1, false, 203.0, 2));
                 std::printf("compose: HDR10 plane to an SDR swapchain (tone mapped to SDR, white = 203 nits, peak 1000): within 2 levels of the model\n");
             } else {
-                // A real HDR10 swapchain: the 10-bit codes come out as they went in (plane 0, point, 1:1 PQ).
+                // A real HDR10 swapchain: the 10-bit codes come out as they went in (plane 0, point, 1:1 PQ). Vulkan packing:
+                // A2B10G10R10 has R in bits 0-9 and B in 20-29, A2R10G10B10 the reverse; G is bits 10-19 in both.
                 EXPECT(frame.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || frame.format == VK_FORMAT_A2R10G10B10_UNORM_PACK32);
+                const bool abgr = frame.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32;
                 bool ok = true;
                 for (UINT y = 0; y < height && ok; y += 7)
                     for (UINT x = 0; x < width && ok; x += 5) {
                         std::uint32_t word;
                         std::memcpy(&word, &frame.bytes[(std::size_t(y) * frame.extent.width + x) * 4], 4);
-                        const bool abgr = frame.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32;
-                        const int r = int(abgr ? (word & 1023) : ((word >> 20) & 1023));
-                        const auto want = hdr.tex.px[std::size_t(y / 4) * 80 + x / 4];
-                        ok = std::abs(r - int(std::lround(want[0] * 1023.0))) <= 1;
+                        const int lo = int(word & 1023), g = int((word >> 10) & 1023), hi = int((word >> 20) & 1023);
+                        const int got[3] = {abgr ? lo : hi, g, abgr ? hi : lo};
+                        const auto src = hdr.tex.px[std::size_t(y / 4) * 80 + x / 4];
+                        int want[3];
+                        for (int c = 0; c < 3; ++c) {
+                            want[c] = int(std::lround(src[c] * 1023.0));
+                            ok = ok && std::abs(got[c] - want[c]) <= 1;
+                        }
+                        if (!ok)
+                            std::fprintf(stderr, "HDR10 pixel %u,%u is %d,%d,%d, expected %d,%d,%d\n", x, y, got[0], got[1], got[2],
+                                         want[0], want[1], want[2]);
                     }
                 EXPECT(ok);
-                std::printf("compose: HDR10 plane to an HDR10 (ST.2084) swapchain: codes within 1 of the source: ok\n");
+                std::printf("compose: HDR10 plane to an HDR10 (ST.2084) swapchain: R, G and B codes within 1 of the source: ok\n");
             }
             // Same plane, conversions to the PQ encoding of an 8-bit swapchain (test hook): an SDR overlay over it.
             xbox.presenter().force_hdr_encoding(true);
@@ -947,6 +1070,78 @@ int main() {
                 xbox.set_sdr_eotf(leonida::PresentPlanes::SdrEotf::srgb);
                 xbox_present_ref::gamma22 = false;
                 std::printf("compose: SDR EOTF sRGB and gamma 2.2: linear blend matches the model, single planes unchanged: ok\n");
+
+                // C2b: premultiplied *_UNORM_SRGB plane 1 and additive premultiplied (a == 0) pixels.
+                // An *_UNORM_SRGB RTV blends in linear light and sRGB-encodes the premultiplied colour; texelFetch
+                // returns linear premultiplied RGB directly, so re-encoding and dividing by alpha blows out to 255.
+                Source srgb_ui;
+                EXPECT(make_source(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, srgb_ui, 8, 8));
+                const FLOAT half_premul[4] = {0.5f, 0.5f, 0.5f, 0.5f};
+                EXPECT(fill(srgb_ui, half_premul));
+                pair[0] = parameters(black.source, nullptr, xbox_scale_filter_point);
+                pair[1] = parameters(srgb_ui, nullptr, xbox_scale_filter_point, 0, rt::d3d12::xbox_plane_flag_overlay);
+                for (const bool g22 : {false, true}) {
+                    xbox.set_sdr_eotf(g22 ? leonida::PresentPlanes::SdrEotf::gamma22 : leonida::PresentPlanes::SdrEotf::srgb);
+                    EXPECT(present_planes(pair, 2) && composed_ok());
+                    EXPECT(region_is(frame, 0, 0, width, height, g22 ? Px{186, 186, 186} : Px{188, 188, 188}, 1));
+                }
+                xbox.set_sdr_eotf(leonida::PresentPlanes::SdrEotf::srgb);
+                const FLOAT quarter_premul[4] = {0.25f, 0.25f, 0.25f, 0.25f};
+                EXPECT(fill(srgb_ui, quarter_premul));
+                EXPECT(present_planes(pair, 2) && composed_ok());
+                EXPECT(region_is(frame, 0, 0, width, height, {137, 137, 137}, 1));
+                // Opaque pixel on an *_UNORM_SRGB plane 1 keeps stored-byte identity under gamma 2.2 (as plane 0 does).
+                const FLOAT dark_opaque[4] = {0.007f, 0.007f, 0.007f, 1.0f};  // sRGB byte 20
+                EXPECT(fill(srgb_ui, dark_opaque));
+                xbox.set_sdr_eotf(leonida::PresentPlanes::SdrEotf::gamma22);
+                EXPECT(present_planes(pair, 2) && composed_ok());
+                EXPECT(region_is(frame, 0, 0, width, height, {20, 20, 20}, 1));
+                // Straight-alpha *_UNORM_SRGB plane 1 still premultiplies after decode under both EOTFs.
+                const FLOAT half_straight[4] = {1.0f, 1.0f, 1.0f, 0.5f};
+                EXPECT(fill(srgb_ui, half_straight));
+                pair[1] = parameters(srgb_ui, nullptr, xbox_scale_filter_point, 0,
+                                     rt::d3d12::xbox_plane_flag_overlay | rt::d3d12::xbox_plane_flag_straight_alpha);
+                for (const bool g22 : {false, true}) {
+                    xbox.set_sdr_eotf(g22 ? leonida::PresentPlanes::SdrEotf::gamma22 : leonida::PresentPlanes::SdrEotf::srgb);
+                    EXPECT(present_planes(pair, 2) && composed_ok());
+                    EXPECT(region_is(frame, 0, 0, width, height, g22 ? Px{186, 186, 186} : Px{188, 188, 188}, 1));
+                }
+                xbox.set_sdr_eotf(leonida::PresentPlanes::SdrEotf::srgb);
+                std::printf("compose: premultiplied and straight *_UNORM_SRGB plane 1 overlays: ok\n");
+
+                // Additive premultiplied pixels (rgb > 0, a == 0) add light over the base; transparent black (0,0,0,0)
+                // and straight-alpha a == 0 leave the base untouched.
+                EXPECT(paint(black, {0, 0, LONG(width), LONG(height)}, 64, 64, 64, 255));
+                const FLOAT add_srgb[4] = {0.5f, 0.0f, 0.0f, 0.0f};
+                EXPECT(fill(srgb_ui, add_srgb));
+                pair[1] = parameters(srgb_ui, nullptr, xbox_scale_filter_point, 0, rt::d3d12::xbox_plane_flag_overlay);
+                EXPECT(present_planes(pair, 2) && composed_ok());
+                EXPECT(region_is(frame, 0, 0, width, height, {196, 64, 64}, 1));
+
+                const FLOAT add_unorm[4] = {188.0f / 255.0f, 0.0f, 0.0f, 0.0f};
+                EXPECT(fill(half_white.source, add_unorm));
+                pair[1] = parameters(half_white.source, nullptr, xbox_scale_filter_point, 0, rt::d3d12::xbox_plane_flag_overlay);
+                EXPECT(present_planes(pair, 2) && composed_ok());
+                EXPECT(region_is(frame, 0, 0, width, height, {197, 64, 64}, 1));
+                const FLOAT add_unorm_one_alpha[4] = {188.0f / 255.0f, 0.0f, 0.0f, 1.0f / 255.0f};
+                EXPECT(fill(half_white.source, add_unorm_one_alpha));
+                EXPECT(present_planes(pair, 2) && composed_ok());
+                EXPECT(region_is(frame, 0, 0, width, height, {197, 64, 64}, 2));
+
+                const FLOAT clear_zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                const FLOAT straight_zero_alpha[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+                for (Source* src : {&srgb_ui, &half_white.source}) {
+                    EXPECT(fill(*src, clear_zero));
+                    pair[1] = parameters(*src, nullptr, xbox_scale_filter_point, 0, rt::d3d12::xbox_plane_flag_overlay);
+                    EXPECT(present_planes(pair, 2) && composed_ok());
+                    EXPECT(region_is(frame, 0, 0, width, height, {64, 64, 64}, 1));
+                    EXPECT(fill(*src, straight_zero_alpha));
+                    pair[1] = parameters(*src, nullptr, xbox_scale_filter_point, 0,
+                                         rt::d3d12::xbox_plane_flag_overlay | rt::d3d12::xbox_plane_flag_straight_alpha);
+                    EXPECT(present_planes(pair, 2) && composed_ok());
+                    EXPECT(region_is(frame, 0, 0, width, height, {64, 64, 64}, 1));
+                }
+                std::printf("compose: additive premultiplied (a == 0) sRGB and UNORM plane 1 overlays: ok\n");
             }
 
             // C3: HDR10 -> SDR output is tone mapped, not clipped: identity on luminance up to 0.8 of SDR white (162 nits), then
@@ -1031,6 +1226,27 @@ int main() {
                 EXPECT(region_is(frame, 0, 0, width, height, {211, 211, 211}, 3));
                 std::printf("compose: HDR10 plane 1 (premultiplied, alpha 2/3) over SDR plane 0: HDR10 output byte %d (hand 155), SDR output byte %d (hand 211): ok\n",
                             hdr_byte, int(frame.at(5, 5).r));
+                // Additive premultiplied HDR10 plane 1 (100 nits grey, alpha 0) over black: PQ output ~130, SDR output ~186.
+                const int add100 = code(100);
+                EXPECT(paint10a(hdr_ui, {0, 0, 16, 16}, add100, add100, add100, 0));
+                xbox.presenter().force_hdr_encoding(true);
+                EXPECT(present_planes(pair, 2) && composed_ok());
+                EXPECT(region_is(frame, 0, 0, width, height, {130, 130, 130}, 3));
+                xbox.presenter().force_hdr_encoding(false);
+                EXPECT(present_planes(pair, 2) && composed_ok());
+                EXPECT(region_is(frame, 0, 0, width, height, {186, 186, 186}, 3));
+                std::printf("compose: HDR10 plane 1 additive premultiplied (a == 0) over SDR plane 0: ok\n");
+
+                EXPECT(paint10a(hdr_ui, {8, 0, 16, 16}, 0, 0, 0, 3));
+                pair[1] = parameters(hdr_ui.source, nullptr, xbox_scale_filter_linear,
+                                     rt::d3d12::xbox_color_space_g2084_p2020, rt::d3d12::xbox_plane_flag_overlay);
+                EXPECT(present_planes(pair, 2) && composed_ok());
+                const double luminance = xbox_present_ref::pq_decode(add100 / 1023.0);
+                for (UINT x = 0; x < width; ++x) {
+                    const double opaque_weight = std::clamp((x + 0.5) * 16.0 / width - 7.5, 0.0, 1.0);
+                    const int byte = int(std::lround(255 * xbox_present_ref::sdr_encode(luminance * (1.0 - opaque_weight) / 203.0)));
+                    EXPECT(region_is(frame, x, 0, x + 1, height, {byte, byte, byte}, 3));
+                }
             }
 
             // D: an SDR plane 1 next to an HDR10 plane 0 that is not flagged an overlay is the GameDVR copy: not shown.

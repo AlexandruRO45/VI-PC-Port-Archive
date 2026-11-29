@@ -18,8 +18,9 @@ Commands
                                  of the runtime's offline XGameSave (runtime/shims/xgameruntime_gamesave.cpp):
                                  DIR/local-user/<container>/<blob>, names %-encoded the same way.
                                  DIR defaults to %LOCALAPPDATA%\\Leonida\\saves (the shim's LEONIDA_SAVE_DIR default).
-                                 VERIFY: container/blob names are a guess until the executable shows them; by default
-                                 container = slot name (from the ASAV header), blob = payload file name. Use --map.
+                                 blob = "Save Game Data", the name the executable writes its payload under. Container
+                                 names come from a table the title fills at run time, so they are still a guess; the
+                                 default is the slot name from the ASAV header. Use --map to override either.
 """
 import json
 import os
@@ -32,6 +33,11 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from file_mode import published_mode  # noqa: E402
 from report_paths import same_report_path  # noqa: E402
+
+# The executable submits its save payload under this name: a literal at both `XGameSaveSubmitBlobWrite` call sites,
+# matched again by its read path, which also requires the 296-byte `Save Game Header` blob that precedes it. The
+# header is the title's own and an import cannot make one, so only the data blob is written here.
+SAVE_DATA_BLOB = 'Save Game Data'
 
 # ---------------------------------------------------------------------------------------------- ASAV
 ASAV_HDR = 0x170          # header size seen on every plain ASAV file
@@ -140,6 +146,35 @@ def build_profile(dwords=None, account_id=0, total_size=PROFILE_PAYLOAD_SIZE):
 JSAV_HDR = 16
 JSAV_ENTRY = struct.Struct('<IIIII')  # hash, flags (1), reserved (0), absolute offset, size
 JSAV_SEP = b',\r\n'
+# A save's deepest object is a handful of levels. Since 3.14 the C JSON decoder is iterative and no longer raises
+# RecursionError on a deeply nested document, so the limit is explicit and not the interpreter's: 512 is far above
+# real data and below the depth at which Python's recursive encoder (json.dump in extract/pack) fails.
+JSON_NESTING_LIMIT = 512
+
+
+def json_nesting_exceeds(text, limit=JSON_NESTING_LIMIT):
+    """Whether the JSON text nests arrays and objects deeper than `limit`, ignoring brackets inside strings."""
+    if isinstance(text, (bytes, bytearray)):
+        text = bytes(text).decode("latin-1")   # the structural characters are ASCII, so this cannot fail
+    depth = 0
+    in_string = escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch in "[{":
+            depth += 1
+            if depth > limit:
+                return True
+        elif ch in "]}":
+            depth -= 1
+    return False
 
 
 def parse_jsav(d):
@@ -163,8 +198,10 @@ def parse_jsav(d):
         raise ValueError('JSAV body marker not found after the entry table') from None
     try:
         body_text = d[body_off:].rstrip(b'\0').decode('utf-8')
+        if json_nesting_exceeds(body_text):
+            raise ValueError(f'nesting exceeds {JSON_NESTING_LIMIT} levels')
         _, json_end = json.JSONDecoder().raw_decode(body_text)
-    except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
+    except (UnicodeError, json.JSONDecodeError, RecursionError, ValueError) as exc:
         raise ValueError(f'JSAV body is not valid UTF-8 JSON: {exc}') from None
     # raw_decode returns a character offset, while the entry table uses byte offsets.
     # The last nonzero byte is not the JSON boundary: corrupt data can follow the document's padding.
@@ -378,6 +415,8 @@ def pack_from_dir(src, refuse=None):
 
     text = source('index.json')
     try:
+        if json_nesting_exceeds(text):
+            raise ValueError(f'nesting exceeds {JSON_NESTING_LIMIT} levels')
         idx = json.loads(text)
     except (ValueError, RecursionError) as exc:
         raise ValueError(f'{index_path}: invalid JSON ({exc})') from None
@@ -456,6 +495,8 @@ def verify(p):
     blocks = jsav_blocks(d, es)
     for index, b in enumerate(blocks):
         try:
+            if json_nesting_exceeds(b):
+                raise RecursionError
             json.loads(b)             # every block must be valid JSON on its own
         except RecursionError as e:
             raise ValueError(f'JSAV block {index} exceeds the JSON nesting limit') from e
@@ -613,12 +654,13 @@ def import_saves(args):
     if out is None:
         out = os.path.join(os.environ.get('LOCALAPPDATA', '.'), 'Leonida', 'saves')
     root = os.path.join(out, 'local-user')
-    manifest = {'note': 'VERIFY: container/blob names are a guess until the executable shows them',
+    manifest = {'note': 'blob names are measured ("Save Game Data"; the title also writes its own 296-byte '
+                        '"Save Game Header"), container names are not',
                 'layout': '<LEONIDA_SAVE_DIR>/local-user/<container>/<blob>', 'entries': []}
     plan = []
     for folder in folders:
         sd, payload, slot, title = save_slot(folder)
-        container, blob = slot, payload
+        container, blob = slot, SAVE_DATA_BLOB
         for key in (sd, payload, slot):
             if key in maps:
                 container = maps[key][0] or container

@@ -91,6 +91,23 @@ class ManifestTest(unittest.TestCase):
         return subprocess.run([sys.executable, "-I", TOOL, *args], capture_output=True,
                               text=True, errors="replace", timeout=60)
 
+    def test_music_id_collisions_keep_every_channel_and_manifest_row(self):
+        regular = entries(with_music=False)[-1]
+        desc, audio = music_blob([0x30, 0x30], 960, 48000)
+        audio = bytearray(audio)
+        audio[2050] = 0x78
+        audio[4098] = 0x7C
+        bank = Path(self.tmp.name) / "mix.awc"
+        bank.write_bytes(build_bank([regular, (0x50, [(0x48, desc), (0x55, audio)])]))
+        awc_manifest.awc_opus.export_bank(bank, self.tmp.name)
+        files = sorted((bank.parent / "mix").glob("*.ogg"))
+        self.assertEqual([p.stem for p in files], ["00000030", "00000030~2", "00000030~3"])
+        self.assertEqual([p.read_bytes()[-1] for p in files], [0xF8, 0x78, 0x7C])
+        rows = awc_manifest._bank_rows(bank, bank.name)
+        self.assertEqual([row["streamed_music"] for row in rows], [False, True, True])
+        for path, row in zip(files[1:], rows[1:]):
+            self.assertIn(path.stem, row["notes"])
+
     def test_csv_rows_codecs_and_bad_bank_skip(self):
         bank = self.write_bank()
         with open(os.path.join(self.tmp.name, "bad.awc"), "wb") as f:
@@ -355,13 +372,28 @@ class ManifestTest(unittest.TestCase):
             self.assertEqual(f.read(), '{"previous": true}\n')
         self.assertEqual(os.listdir(self.tmp.name), ["manifest.json"])   # no temporary file left
 
-    def test_failed_replace_of_read_only_manifest_removes_writable_temp(self):
+    def test_read_only_manifest_is_refused_without_staging_a_file(self):
+        # The writer opens the destination for writing first, to keep the direct writer's permission check. A
+        # read-only manifest raises there, before anything is staged, so the directory stays as it was.
+        if os.name != "nt" and os.geteuid() == 0:
+            self.skipTest("root bypasses read-only file mode")
         out = os.path.join(self.tmp.name, "manifest.json")
         previous = '{"previous": true}\n'
         with open(out, "w", encoding="utf-8") as f:
             f.write(previous)
         os.chmod(out, 0o444)
         self.addCleanup(lambda: os.path.exists(out) and os.chmod(out, 0o600))
+        with self.assertRaises(OSError):
+            awc_manifest.write_manifest([], 0, 0, "json", out)
+        with open(out, encoding="utf-8") as f:
+            self.assertEqual(f.read(), previous)
+        self.assertEqual(os.listdir(self.tmp.name), ["manifest.json"])
+
+    def test_failed_replace_removes_the_staging_file_and_keeps_the_manifest(self):
+        out = os.path.join(self.tmp.name, "manifest.json")
+        previous = '{"previous": true}\n'
+        with open(out, "w", encoding="utf-8") as f:
+            f.write(previous)
         made_writable = []
         real_chmod = os.chmod
 
@@ -370,7 +402,7 @@ class ManifestTest(unittest.TestCase):
                 made_writable.append(path)
             return real_chmod(path, mode, *args, **kwargs)
 
-        with mock.patch.object(awc_manifest.os, "replace", side_effect=OSError("replace denied")), \
+        with mock.patch.object(awc_manifest, "replace_retry", side_effect=OSError("replace denied")), \
                 mock.patch.object(awc_manifest.os, "chmod", chmod):
             with self.assertRaises(OSError):
                 awc_manifest.write_manifest([], 0, 0, "json", out)

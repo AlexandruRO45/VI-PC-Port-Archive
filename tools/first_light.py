@@ -45,11 +45,46 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TOOLS)
 sys.path.insert(0, os.path.join(ROOT, "runtime", "test", "shaders"))
 from compute_fixture import find_test_program  # noqa: E402
+sys.path.insert(0, TOOLS)   # python -I leaves the script's own folder off sys.path
+from file_mode import published_mode  # noqa: E402
+from replace_retry import replace as replace_retry  # noqa: E402
+from stale_build import newer_sources  # noqa: E402
+
+
+def _write_json_atomic(path: str, payload: dict) -> None:
+    dest = os.path.realpath(path)
+    parent = os.path.dirname(dest) or "."
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=parent, prefix=".first_light-", suffix=".tmp")
+    try:
+        try:
+            f = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
+        except BaseException:
+            os.close(fd)
+            raise
+        with f:
+            json.dump(payload, f, indent=1)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, published_mode(dest))
+        replace_retry(tmp, dest)
+    except BaseException:
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 DEFAULT_VS = "VS_main_170e32e6_Wrapped"
 DEFAULT_PS = "$PS_Rage_Untextured_14f8529b_Wrapped"
@@ -145,8 +180,7 @@ def ensure_carve(game: str, work: str) -> str:
 
 
 def choose(index_path: str, vs: str, ps: str) -> list[dict]:
-    with open(index_path, encoding="utf-8") as f:
-        entries = json.load(f)
+    entries = load_json(index_path, "carve index", list, entry_keys=("stage", "name", "file"))
     by_stage_and_name = {(entry["stage"], entry["name"]): entry for entry in entries}
     requested = (("vs", vs), ("ps", ps))
     missing = [f"{stage} {name}" for stage, name in requested if (stage, name) not in by_stage_and_name]
@@ -585,6 +619,24 @@ def uv_probes(vertices, indices, width: int, height: int, limit: int = 4) -> lis
     return found
 
 
+def warn_if_stale(harness: str) -> str:
+    """`harness`, after a warning when it is a build in this checkout's runtime/build older than vk_harness's sources
+    (a pull since it was built): it would draw with the old harness and say nothing. A harness outside runtime/build
+    (--harness or LEONIDA_VK_HARNESS naming another folder) isn't compared."""
+    build = os.path.abspath(os.path.join(ROOT, "runtime", "build"))
+    try:
+        ours = os.path.commonpath([build, os.path.abspath(harness)]) == build
+    except ValueError:   # another drive
+        ours = False
+    newer = newer_sources(harness, ROOT, "vk_harness") if ours else []
+    if newer:
+        more = f" and {len(newer) - 3} more" if len(newer) > 3 else ""
+        print(f"WARNING: {harness} is older than {', '.join(newer[:3])}{more}; rebuild it "
+              f"(cmake --build <build folder> --target vk_harness) to draw with this checkout's harness",
+              file=sys.stderr)
+    return harness
+
+
 def find_harness(explicit: str | None) -> str:
     executable = "vk_harness.exe" if os.name == "nt" else "vk_harness"
     build = os.path.join(ROOT, "runtime", "build")
@@ -595,11 +647,11 @@ def find_harness(explicit: str | None) -> str:
         *(os.path.join(folder, executable) for folder in build_dirs),
     ):
         if candidate and os.path.isfile(candidate):
-            return candidate
+            return warn_if_stale(candidate)
     for folder in build_dirs:
         configured = find_test_program(folder, "vk_harness")
         if configured:
-            return os.path.join(configured, executable)
+            return warn_if_stale(os.path.join(configured, executable))
     raise SystemExit(
         "vk_harness not found: build runtime/build/linux or runtime/build/windows (target vk_harness), "
         "or set --harness/LEONIDA_VK_HARNESS"
@@ -674,7 +726,7 @@ def rgba_probes_for_mesh(
 
 
 def check_image(data: bytes, manifest: dict) -> dict:
-    """The readback oracle: exact shape, coverage window, a clear corner and the centre UV.
+    """The readback oracle: exact shape, finite channels, coverage, a clear corner and the centre UV.
 
     tests/test_first_light.py imports this function, so the test and ``--check`` agree.
     """
@@ -699,6 +751,8 @@ def check_image(data: bytes, manifest: dict) -> dict:
             f"raw is {len(data)} bytes, expected {width * height * 16}"
         )
     pixels = struct.unpack(f"<{len(data) // 4}f", data)
+    if not all(map(math.isfinite, pixels)):
+        raise AssertionError("raw readback contains a non-finite channel")
     clear_val = manifest.get("clear", CLEAR)
     textured = (
         manifest.get("texture") is not None
@@ -827,8 +881,7 @@ def run_draw(args, manifest: dict, out_dir: str) -> dict:
             os.unlink(path)
     if "result" in manifest:
         del manifest["result"]
-        with open(manifest_path, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(manifest, f, indent=1)
+        _write_json_atomic(manifest_path, manifest)
     subprocess.run(cmd, check=True, env=env)
     if not os.path.isfile(raw):
         raise SystemExit(f"the harness exited successfully but did not write {raw}")
@@ -849,8 +902,7 @@ def run_draw(args, manifest: dict, out_dir: str) -> dict:
         "ratio": result["ratio"],
         "ppm": ppm,
     }
-    with open(manifest_path, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(manifest, f, indent=1)
+    _write_json_atomic(manifest_path, manifest)
     return result
 
 
@@ -960,6 +1012,8 @@ def main(argv=None) -> int:
         help="list VS/PS names in the carve index and exit",
     )
     a = ap.parse_args(argv)
+    if a.width < 1 or a.height < 1:
+        ap.error("--width and --height must be at least 1")
     if a.min_coverage is not None and not 0.0 <= a.min_coverage <= 1.0:
         ap.error("--min-coverage must be between 0 and 1")
     if a.camera:

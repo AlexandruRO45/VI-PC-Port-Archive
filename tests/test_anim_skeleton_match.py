@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 import zlib
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -60,6 +61,62 @@ class SkeletonMatchTests(unittest.TestCase):
                 with self.subTest(bad_in=bad_in), self.assertRaises(SystemExit) as cm:
                     asm.main([bad_in, anim_p])
                 self.assertEqual(cm.exception.code, 2)
+
+    def test_json_write_failure_preserves_previous_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            previous = '{"previous": true}\n'
+            path = os.path.join(tmp, "keep.json")
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(previous)
+            with mock.patch.object(asm, "replace_retry", side_effect=OSError(13, "Permission denied")):
+                with self.assertRaises(OSError):
+                    asm._write_json_report(path, '{"new": true}')
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), previous)
+
+    def test_publish_cleans_up_staged_file_when_replace_fails_even_if_readonly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "report.json")
+            real_unlink = os.unlink
+            unlink_calls = []
+
+            def windows_strict_unlink(p):
+                mode = os.stat(p).st_mode
+                if not (mode & 0o200):
+                    raise PermissionError(13, f"Access is denied: {p}")
+                unlink_calls.append(p)
+                return real_unlink(p)
+
+            replace_calls = []
+
+            def fake_replace(src, dst):
+                replace_calls.append((src, dst))
+                raise OSError(13, "Permission denied")
+
+            with mock.patch.object(asm, "published_mode", return_value=0o444), \
+                 mock.patch.object(asm, "replace_retry", side_effect=fake_replace), \
+                 mock.patch("os.unlink", side_effect=windows_strict_unlink):
+                with self.assertRaises(OSError):
+                    asm._write_json_report(path, '{"failed": true}')
+
+            self.assertEqual(len(replace_calls), 1)
+            self.assertEqual(len(unlink_calls), 1)
+            leftover = [f for f in os.listdir(tmp) if f.startswith(".anim_skeleton_match-")]
+            self.assertEqual(leftover, [])
+
+    def test_publish_applies_published_mode_on_windows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "report_win.json")
+            chmod_calls = []
+            real_chmod = os.chmod
+
+            def track_chmod(p, mode):
+                chmod_calls.append((p, mode))
+                real_chmod(p, mode)
+
+            with mock.patch("os.name", "nt"), mock.patch("os.chmod", side_effect=track_chmod):
+                asm._write_json_report(path, '{"win": true}')
+            self.assertTrue(any(p.endswith(".tmp") and mode == asm.published_mode(path) for p, mode in chmod_calls), chmod_calls)
 
 
 if __name__ == "__main__":

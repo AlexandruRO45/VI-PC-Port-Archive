@@ -9,6 +9,8 @@ import struct
 import subprocess
 import sys
 import tempfile
+import tracemalloc
+from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
@@ -79,6 +81,26 @@ class SceneBuildTests(unittest.TestCase):
         self.assertEqual((meshes, positions), (1, [(5.0, 0.0, 0.0)]))
         self.assertIn("placed=1 unresolved=4", report)
 
+    def test_explicit_center_discards_distant_rows_while_reading(self):
+        (self.models / "manifest.json").write_text(json.dumps({"Items": self.items}), encoding="utf-8", newline="\n")
+        placements = self.root / "entities.jsonl"
+        distant = json.dumps(entity("synthetic_prop", 100, note="x" * 8192)) + "\n"
+        with placements.open("w", encoding="utf-8", newline="\n") as f:
+            for _ in range(1024):
+                f.write(distant)
+            f.write(json.dumps(entity("synthetic_prop", 1)) + "\n")
+        args = SimpleNamespace(entities=placements, models=self.models, textures=[], center=(0, 0),
+                               radius=20, max_props=1, tex_size=256, out=self.root / "scene.bin")
+        tracemalloc.start()
+        try:
+            stats = sandbox_scene.build(args)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual((stats["selected_rows"], stats["entities"], stats["placed"]), (1025, 1, 1))
+        # The distant rows alone carry 8 MiB of metadata if the reader retains them.
+        self.assertLess(peak, 4 * 1024 * 1024)
+
     def test_name_key_mismatches_do_not_consume_placement_limit(self):
         wrong_key = f"{world_names.hash64('synthetic_other_prop'):016x}"
         rows = [entity("synthetic_prop", i + 1, key=wrong_key) for i in range(4)]
@@ -93,6 +115,25 @@ class SceneBuildTests(unittest.TestCase):
         rows.append(entity("synthetic_prop", 225, 25))
         meshes, positions, _ = self.build_scene(rows, max_props=1, center=None)
         self.assertEqual((meshes, positions), (1, [(225.0, 25.0, 0.0)]))
+
+    def test_auto_center_does_not_keep_distant_placement_payloads(self):
+        placements = self.root / "rows.jsonl"
+        with placements.open("w", encoding="utf-8", newline="\n") as out:
+            for i in range(1200):
+                row = entity("synthetic_missing", 1000 + i, note="x" * 4096)
+                out.write(json.dumps(row) + "\n")
+            out.write(json.dumps(entity("synthetic_prop", 25, 25)) + "\n")
+        (self.models / "manifest.json").write_text(json.dumps({"Items": self.items}), encoding="utf-8", newline="\n")
+        args = SimpleNamespace(entities=placements, models=self.models, textures=[], center=None,
+                               radius=1, max_props=1, out=self.root / "scene.bin")
+        tracemalloc.start()
+        try:
+            stats = sandbox_scene.build(args)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertEqual((stats["center"], stats["placed"], stats["selected_rows"]), ([25, 25, 0], 1, 1201))
+        self.assertLess(peak, 4 * 1024 * 1024)
 
     def test_models_without_usable_geometry_do_not_consume_limit(self):
         self.add_model("synthetic_empty", "o empty\n")
@@ -124,6 +165,7 @@ class SceneBuildTests(unittest.TestCase):
         meshes, positions, report = self.build_scene([entity("synthetic_prop", 1)], max_props=0)
         self.assertEqual((meshes, positions), (0, []))
         self.assertIn("entities=0 placed=0", report)
+        self.assertIn("selected_rows=1", report)
 
 
 if __name__ == "__main__":

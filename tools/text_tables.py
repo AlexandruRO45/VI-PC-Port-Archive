@@ -20,8 +20,8 @@ Conversation data pairs a dialogue key with its line labels as ``<ROOT>AU_<XXXX>
 labels has the audio waves ``<key>_01`` .. ``<key>_<N>`` (the stream names ``awc_names.py`` matches): wave ``_01``
 speaks the first label. Joining a label's hash to the string tables gives each wave its subtitle in every language.
 
-The tables carry no language field. Each table's language is guessed from its script (kana, hangul, CJK, Cyrillic)
-or, for Latin scripts, from distinctive letters and common words, and is ``xx`` when nothing decides it. Spanish and
+The tables carry no language field. Each table's language is guessed from its script (kana, hangul, CJK, Cyrillic,
+Arabic) or, for Latin scripts, from distinctive letters and common words, and is ``xx`` when nothing decides it. Spanish and
 Chinese ship two variants each; markers split them into ``es-ES``/``es-419`` and ``zh-Hant``/``zh-Hans`` (the plain
 code when a table has no marker).
 
@@ -35,6 +35,7 @@ keeps every table's own guess in ``guess`` and its nested archive's offset in ``
 Usage:
     python -I text_tables.py <source> [<source> ...] [--labels FILE ...]
                              [--dialogue dialogue.csv] [--tables tables.csv] [--strings strings.csv]
+                             [--native-speakers speakers.csv]
 
 A source is an ``rpf9_carve.py`` directory, an ``.rpf`` archive (read through ``gamedata_index.py``; nothing is
 written), or files and directories of whole resources. ``--labels`` adds label names (word lists or a
@@ -59,6 +60,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 from file_mode import published_mode  # noqa: E402
 from hashdict import joaat  # noqa: E402
+from psin_dialogue import speaker_rows  # noqa: E402
 
 RESOURCE_MAGIC = b"0DRP"
 RPF9_MAGIC = b"9FPR"
@@ -96,7 +98,8 @@ ES_ES = set("vosotros vosotras os vuestro vuestra vuestros vuestras habéis hac�
 ES_419 = set("ustedes carro celular ahorita chamba güey wey platicar chido neta pinche cuate computadora manejar "
              "órale acá chingar chingada pendejo mande güera".split())
 SCRIPTS = (("ja", re.compile(r"[\u3040-\u30ff]")), ("ko", re.compile(r"[\uac00-\ud7af]")),
-           ("zh", re.compile(r"[\u4e00-\u9fff]")), ("ru", re.compile(r"[\u0400-\u04ff]")))
+           ("zh", re.compile(r"[\u4e00-\u9fff]")), ("ru", re.compile(r"[\u0400-\u04ff]")),
+           ("ar", re.compile(r"[\u0600-\u06ff]")))
 LATIN_WORD = re.compile(r"[a-zà-ÿąćęłńóśźż]+")
 UNKNOWN = "xx"
 
@@ -213,9 +216,16 @@ def _chains(rows, read):
     """(offset, bytes) per logical blob: a stream plus the streams that continue a full one.
 
     A stream is full when its size is a whole number of 64 KiB blocks: a resource's first stream is often 128 or
-    192 KiB (docs/page_directory.md), not only 64 KiB, and its descriptors then end in the stream that follows."""
+    192 KiB (docs/page_directory.md), not only 64 KiB, and its descriptors then end in the stream that follows.
+    An indexed video ends the chain without reading its payload.
+    """
     cur_off, parts, last = None, [], 0
     for row in rows:
+        if row.get("type") == "bink2":
+            if cur_off is not None:
+                yield cur_off, b"".join(parts)
+            cur_off, parts, last = None, [], 0
+            continue
         data = read(row)
         continues = (cur_off is not None and last > 0 and last % BLOCK == 0 and not _is_resource(data)
                      and data[:4] != b"PSIN" and data[:4] != b"RBF0")
@@ -235,15 +245,13 @@ def blobs(source: str):
     if os.path.isdir(source) and os.path.isfile(os.path.join(source, "index.json")):
         import gamedata_index
         src = gamedata_index.DirectorySource(source)
-        rows = [r for r in src.rows if r.get("type") != "bink2"]
-        for off, data in _chains(rows, src.read):
+        for off, data in _chains(src.rows, src.read):
             yield source, off, data
     elif os.path.isfile(source) and source.lower().endswith(".rpf"):
         import gamedata_index
         src = gamedata_index.ArchiveSource(source)
         try:
-            rows = [r for r in src.rows if r.get("type") != "bink2"]
-            for off, data in _chains(rows, src.read):
+            for off, data in _chains(src.rows, src.read):
                 yield source, off, data
         finally:
             src.close()
@@ -259,6 +267,25 @@ def blobs(source: str):
             if os.path.getsize(path) <= MAX_RESOURCE_BYTES:
                 with open(path, "rb") as fh:
                     yield path, 0, fh.read()
+
+
+def input_under(source: str, address: str):
+    """The input file below directory `source` that a report at `address` would overwrite, or None.
+
+    blobs() reads every file below a plain directory and every carved stream beside an rpf9_carve.py index.json,
+    so checking a report only against the named sources left it free to replace one of those files.
+    """
+    if os.path.isfile(os.path.join(source, "index.json")):
+        import gamedata_index
+        return gamedata_index.carved_stream(address, source)
+    if not os.path.isfile(address):          # a new file is written after the scan, so it was never read
+        return None
+    from report_paths import same_report_path
+    for root, _dirs, names in os.walk(source):   # an unlistable folder fails the scan before anything is written
+        for name in names:
+            if same_report_path(address, os.path.join(root, name)):
+                return os.path.join(root, name)
+    return None
 
 
 def nested_archives(path: str) -> list:
@@ -405,6 +432,18 @@ class Scan:
                 yield row
 
 
+NATIVE_SPEAKER_FIELDS = ["source", "offset", "conversation_offset", "turn_offset", "line_offset",
+                         "speaker_slot", "character_hash", "cue", "label", "subtitle_hash"]
+
+
+def native_speaker_rows(source, offset, data):
+    for conversation, turn, line, slot, character, cue, label in speaker_rows(data):
+        yield {"source": source, "offset": f"{offset:#x}", "conversation_offset": f"{conversation:#x}",
+               "turn_offset": f"{turn:#x}", "line_offset": f"{line:#x}", "speaker_slot": slot,
+               "character_hash": f"{character:08x}" if character else "", "cue": cue,
+               "label": label, "subtitle_hash": f"{joaat(label):08x}"}
+
+
 def _clean(s: str) -> str:
     return s.replace("\t", " ").replace("\r", " ").replace("\n", " ")
 
@@ -436,9 +475,11 @@ def main(argv=None) -> int:
     ap.add_argument("--dialogue", help="CSV: wave, key, label, speaker, text per language")
     ap.add_argument("--tables", help="CSV: one row per string table (source, offset, lang, group, counts)")
     ap.add_argument("--strings", help="CSV: every string (source, offset, lang, hash, label, text)")
+    ap.add_argument("--native-speakers", help="CSV: native PSIN speaker hashes with source and line locations")
     a = ap.parse_args(argv)
     out_flags = [(flag, path) for flag, path in (("--dialogue", a.dialogue), ("--tables", a.tables),
-                                                 ("--strings", a.strings)) if path]
+                                                 ("--strings", a.strings),
+                                                 ("--native-speakers", a.native_speakers)) if path]
     outs = [path for _, path in out_flags]
     seen = []
     for flag, p in out_flags:
@@ -458,14 +499,22 @@ def main(argv=None) -> int:
         index = os.path.join(source, "index.json")
         if os.path.isdir(source) and os.path.isfile(index) and any(_same_output_path(index, o) for o in outs):
             ap.error(f"an output must not overwrite an input: {index}")
+        if os.path.isdir(source):
+            for flag, path in out_flags:
+                clash = input_under(source, path)
+                if clash:
+                    ap.error(f"{flag} would overwrite the input {clash}")
 
     scan = Scan()
+    native = []
     try:
         for source in a.sources:
             starts = archive_starts(source)
             for label, offset, data in blobs(source):
                 nested = archive_of(starts, offset) if starts else None
                 scan.add(label, offset, data, None if nested is None else (source, nested))
+                if a.native_speakers:
+                    native.extend(native_speaker_rows(label, offset, data))
         names = {}
         for path in a.labels:
             names.update(read_labels(path))
@@ -494,6 +543,8 @@ def main(argv=None) -> int:
                      ({"source": s, "offset": o, "lang": lang, "hash": f"{h:08x}", "label": names.get(h, ""),
                        "text": _clean(text)}
                       for s, o, lang, t in scan.tables for h, text in t.items())))
+    if a.native_speakers:
+        jobs.append((a.native_speakers, NATIVE_SPEAKER_FIELDS, native))
     # Stage every report next to its destination, then swap them all in. A write that fails part-way must
     # leave the previous reports intact instead of truncating the ones that came before it.
     staged = []
@@ -524,10 +575,14 @@ def main(argv=None) -> int:
                 originals[dest] = None
         for tmp, dest in staged:
             os.replace(tmp, dest)
-    except OSError as error:
+    except BaseException as error:
         for dest, backup in originals.items():
             try:
                 if os.path.lexists(dest):
+                    try:
+                        os.chmod(dest, 0o600)
+                    except OSError:
+                        pass
                     os.remove(dest)
                 if backup is not None:
                     os.replace(backup, dest)
@@ -535,14 +590,24 @@ def main(argv=None) -> int:
                 pass
         for tmp, _ in staged:
             try:
+                try:
+                    os.chmod(tmp, 0o600)
+                except OSError:
+                    pass
                 os.remove(tmp)
             except OSError:
                 pass
-        print(f"text_tables: error: cannot write: {error}", file=sys.stderr)
-        return 2
+        if isinstance(error, OSError):
+            print(f"text_tables: error: cannot write: {error}", file=sys.stderr)
+            return 2
+        raise
     for backup in originals.values():
         if backup is not None:
             try:
+                try:
+                    os.chmod(backup, 0o600)
+                except OSError:
+                    pass
                 os.remove(backup)
             except OSError:
                 pass

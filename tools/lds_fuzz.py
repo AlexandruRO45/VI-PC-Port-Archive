@@ -107,6 +107,7 @@ PERTURBATIONS = {
     "wrxchg2_swapped": ("wrxchg2", "ds_wrxchg2 stores data1 in its first element"),
     "bpermute_inactive_reads": ("bpermute", "ds_bpermute reads an inactive source lane's register, not 0"),
     "bpermute_wave64_cross": ("bpermute", "a wave64 ds_bpermute reaches all 64 lanes"),
+    "permute_wave64_cross": ("permute", "a wave64 ds_permute reaches all 64 lanes"),
     "swizzle_quad_reversed": ("swizzle", "the quad-permute selectors are taken in reverse lane order"),
     "swizzle_or_xor_swapped": ("swizzle", "the bit-mask or and xor fields are swapped"),
     "permute_no_zero": ("permute", "ds_permute_b32 leaves an unwritten lane's register alone instead of writing 0"),
@@ -733,7 +734,10 @@ class Program:
             for t in lanes:
                 if act[t]:
                     word = ((t * op["mul"] + op["add"]) * 4 + op["offset"]) >> 2
-                    sent[(t & ~31) | (word & 31)] = src[t]
+                    if self.wave == 64 and "permute_wave64_cross" in PERTURB:
+                        sent[(t & ~63) | (word & 63)] = src[t]
+                    else:
+                        sent[(t & ~31) | (word & 31)] = src[t]
             for t in range(T):
                 if act[t] and not ("permute_no_zero" in PERTURB and t not in sent):
                     regs[t][op["dst"]] = sent.get(t, 0)
@@ -804,11 +808,11 @@ def translate(progs, work, emulate, pc_tail=False):
         cmd.append("--wave64-emulate")
     if pc_tail:
         cmd.append("--pc-tail-ubo")
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     index = spirv / "index.json"
     if not index.exists():
         raise RuntimeError(f"rdna2spirv.py exited {r.returncode} without an index.json:\n{(r.stdout + r.stderr)[-2000:]}")
-    return json.loads(index.read_text(encoding="utf-8")) if index.exists() else {}
+    return json.loads(index.read_text(encoding="utf-8-sig")) if index.exists() else {}
 
 
 def run_gpu(p, spv, build, index_entry, emulate, dump, pc_tail=False):
@@ -826,7 +830,7 @@ def run_gpu(p, spv, build, index_entry, emulate, dump, pc_tail=False):
         env["VKC_SUBGROUP_SIZE"] = "32"
     if index_entry.get("subgroup_size") and not emulate:
         env["VKC_SUBGROUP_SIZE"] = str(index_entry["subgroup_size"])
-    r = subprocess.run(args, capture_output=True, text=True, env=env)
+    r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
     return r.returncode, (r.stdout + r.stderr).strip()
 
 
@@ -928,15 +932,19 @@ def hw_skip_reason(p, arch):
     emits is spelled the same on GFX10, GFX11 and GFX12 (assembled for gfx1030, gfx1100, gfx1150 and gfx1201), so
     the other skips are the assembler's own rejections, which the runner reports.
 
-    One behaviour differs on GFX12: a wave64 ds_bpermute_b32 reaches all 64 lanes there, while RDNA2 (the console's
-    generation, and what this model describes) keeps each 32-lane half separate. Measured with every lane asking for
-    lane (l + 32) mod 64: an RX 9070 XT (gfx1201) returns lane l ^ 32, a gfx1036 iGPU returns lane l, and on gfx1201
-    300 of 300 wave64 programs match --perturb bpermute_wave64_cross. So those programs can't check the RDNA2 model on
-    GFX12 and are skipped there; wave32 and every other wave64 program still run."""
+    One behaviour differs on GFX12: a wave64 ds_bpermute_b32 or ds_permute_b32 reaches all 64 lanes there, while
+    RDNA2 (the console's generation, and what this model describes) keeps each 32-lane half separate. Measured with
+    every lane asking for lane (l + 32) mod 64, and with every lane sending to that lane: an RX 9070 XT (gfx1201)
+    returns and delivers lane l ^ 32 in both directions, a gfx1036 iGPU returns and delivers lane l, and on gfx1201
+    300 of 300 wave64 programs match --perturb bpermute_wave64_cross. So those programs can't check the RDNA2 model
+    on GFX12 and are skipped there; wave32 and every other wave64 program still run."""
     from hw_oracle import asm
-    if asm.family(arch) == "gfx12" and p.wave == 64 and "bpermute_wave64_cross" not in PERTURB \
-            and any(op["kind"] == "bpermute" for op in p.ops):
-        return "a wave64 ds_bpermute_b32 reaches all 64 lanes on GFX12 (measured on gfx1201), not each 32-lane half"
+    if asm.family(arch) == "gfx12" and p.wave == 64:
+        cross = {"bpermute": "bpermute_wave64_cross", "permute": "permute_wave64_cross"}
+        kinds = {op["kind"] for op in p.ops} & set(cross)
+        if any(k for k in kinds if cross[k] not in PERTURB):
+            return ("a wave64 ds_bpermute_b32 / ds_permute_b32 reaches all 64 lanes on GFX12 (measured on gfx1201), "
+                    "not each 32-lane half")
     return None
 
 
@@ -1096,7 +1104,7 @@ def show(seed, index, wave, no_exec=(), arch=None, **opts):
         print(f"; hypothesis, op {i}: {p.ops[i]['hyp']}")
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--programs", type=int, default=50)
     ap.add_argument("--seed", type=int, default=1)
@@ -1132,7 +1140,7 @@ def main():
     ap.add_argument("--negative-control", action="store_true",
                     help="after the hardware run, re-judge its words with every perturbed model; exit 1 if one is "
                          "not caught")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
     a.pc_tail_ubo = a.pc_tail_ubo or pc_tail_env()
     if a.programs < 1 or a.max_report < 1:
         ap.error("--programs and --max-report must be at least 1")
@@ -1156,8 +1164,10 @@ def main():
     backends = tuple(dict.fromkeys(t.strip() for t in a.oracle.split(",")))
     if not backends or any(t not in ("translator", "hw") for t in backends):
         ap.error("--oracle takes translator, hw or translator,hw")
-    if (a.perturb or a.negative_control or a.minimize or a.keep) and "hw" not in backends and not a.model_only:
-        ap.error("--perturb, --negative-control, --minimize and --keep need --oracle hw")
+    if (a.perturb or a.negative_control or a.minimize or a.keep is not None) and ("hw" not in backends or a.model_only):
+        ap.error("--perturb, --negative-control, --minimize and --keep need --oracle hw (without --model-only)")
+    if a.keep is not None and (not a.keep or (os.path.exists(a.keep) and not os.path.isdir(a.keep))):
+        ap.error("--keep requires a directory path")
     if a.show is not None:
         parts = a.show.split(":")
         try:
@@ -1177,10 +1187,15 @@ def main():
     waves = (64, 32) if a.wave == "both" else (int(a.wave),)
     progs = programs(a.seed, a.programs, waves, tuple(a.no_exec), **a.opts)
     if a.only is not None:
+        tokens = [x.strip() for x in a.only.split(",")]
         try:
-            keep = {int(x) for x in a.only.split(",")}
+            if any(not tok for tok in tokens):
+                raise ValueError
+            keep = {int(tok) for tok in tokens}
         except ValueError:
-            ap.error("--only takes a comma-separated list of program indices")
+            ap.error("--only takes a comma-separated list of non-negative program indices")
+        if any(x < 0 for x in keep):
+            ap.error("--only takes non-negative program indices")
         progs = [p for p in progs if int(p.name.split("_")[3]) in keep]
         if not progs:
             ap.error("--only matches no program (the indices must be below --programs)")
@@ -1196,12 +1211,6 @@ def main():
             oracle = runner.open_oracle(arch=a.hw_arch)
         except runner.Unavailable as e:
             print(f"hardware oracle unavailable: {e}")
-            return 77
-        from hw_oracle import asm
-        why = asm.rdna23_skip_reason(oracle.arch)
-        if why:
-            oracle.close()
-            print(f"hardware oracle unavailable: {why}")
             return 77
         print(f"hardware oracle: {oracle.device}")
     tally, rcs, results = {}, [], []

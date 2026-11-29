@@ -18,11 +18,19 @@ class FirstLookPathTests(unittest.TestCase):
     def test_literal_image_loader_and_report_paths(self):
         source = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as tmp:
+            # Windows PowerShell 5.1 refuses to Set-Location into the 8.3 alias of a folder whose long name is not
+            # ASCII (tempfile gives C:\Users\OUZ~1\... for a user named Oğuz), so use the long name there. Keep the
+            # short one otherwise: an ASCII alias such as CI's RUNNER~1 still exercises the canonical path the
+            # dry-run check below expects.
+            long_name = os.path.realpath(tmp)
+            if not long_name.isascii():
+                tmp = long_name
             repo = Path(tmp, "checkout [1]")
             for folder in ("scripts", "tools", "runtime/build/Release"):
                 (repo / folder).mkdir(parents=True)
             for relative in ("scripts/first_look.ps1", "tools/pe_inspect.py", "tools/gdk_runtime_calls.py",
-                             "tools/gdk_runtime_classes.json", "tools/find_hash_lookup.py", "tools/exe_checklist.py"):
+                             "tools/gdk_runtime_classes.json", "tools/find_hash_lookup.py", "tools/exe_checklist.py",
+                             "tools/report_paths.py"):
                 shutil.copyfile(source / relative, repo / relative)
             game = Path(tmp, "package [1]")
             game.mkdir()
@@ -53,8 +61,10 @@ public class Loader { public static void Main(string[] args) { System.Console.Wr
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             out = repo / "reports/exe" / image.stem
             self.assertIn(hashlib.sha256(image.read_bytes()).hexdigest(), (out / "hash.txt").read_text("utf-16"))
+            # PowerShell's Resolve-Path hands the loader the canonical path: on Windows tempfile gives the 8.3
+            # name (RUNNER~1) and resolve() expands it to the long one.
             self.assertEqual((out / "dryrun.txt").read_text("utf-16").splitlines(),
-                             ["--dry-run", str(image), "--game-dir", str(game)])
+                             ["--dry-run", str(image.resolve()), "--game-dir", str(game.resolve())])
             imports = json.loads((out / (image.name + ".json")).read_text("utf-8"))["imports"]
             self.assertTrue(any(d["dll"].lower() == "xmem.dll" and d["where"] == "bundled" for d in imports))
             self.assertIn("fake_lib.dll", (out / "shim-todo.txt").read_text())

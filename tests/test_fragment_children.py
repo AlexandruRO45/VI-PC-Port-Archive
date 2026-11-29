@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 import zlib
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOL = os.path.join(ROOT, "tools", "fragment_children.py")
@@ -245,6 +246,55 @@ class TestCommandLine(unittest.TestCase):
                     self.assertIn("no-such-folder", result.stderr)
                     self.assertNotIn("a.rpf:", result.stdout)   # the scan did not start
                     self.assertFalse(os.path.exists(os.path.dirname(out)))
+
+    def test_json_write_failure_preserves_previous_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            previous = '{"previous": true}'
+            path = os.path.join(tmp, "totals.json")
+            with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(previous)
+            with mock.patch.object(fc, "replace_retry", side_effect=OSError(13, "Permission denied")):
+                with self.assertRaises(OSError):
+                    fc.write_json_report(path, {"fragments": 0})
+            with open(path, encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), previous)
+
+    def test_publish_cleans_up_staged_file_when_replace_fails_even_if_readonly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "totals.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write('{"initial": 1}\n')
+            os.chmod(path, 0o444)
+
+            real_unlink = os.unlink
+
+            def windows_strict_unlink(p):
+                mode = os.stat(p).st_mode
+                if not (mode & 0o200):
+                    raise PermissionError(13, f"Access is denied: {p}")
+                return real_unlink(p)
+
+            with mock.patch.object(fc, "replace_retry", side_effect=OSError(13, "Permission denied")), \
+                 mock.patch("os.unlink", side_effect=windows_strict_unlink):
+                with self.assertRaises(OSError):
+                    fc.write_json_report(path, {"fragments": 0})
+
+            leftover = [f for f in os.listdir(tmp) if f.startswith(".fragment_children-")]
+            self.assertEqual(leftover, [])
+
+    def test_publish_applies_published_mode_on_windows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "totals_win.json")
+            chmod_calls = []
+            real_chmod = os.chmod
+
+            def track_chmod(p, mode):
+                chmod_calls.append((p, mode))
+                real_chmod(p, mode)
+
+            with mock.patch("os.name", "nt"), mock.patch("os.chmod", side_effect=track_chmod):
+                fc.write_json_report(path, {"fragments": 0})
+            self.assertTrue(len(chmod_calls) > 0)
 
 
 if __name__ == "__main__":

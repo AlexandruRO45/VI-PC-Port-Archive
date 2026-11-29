@@ -6,6 +6,9 @@
 #include <windows.h>
 #include <shellapi.h>
 
+#include <fcntl.h>
+#include <io.h>
+
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
@@ -215,6 +218,59 @@ void check_getmainargs_environment() {
         ++failures;
     }
 }
+
+// __getmainargs/__wgetmainargs's `expand` (the CRT's _dowildcard): nonzero expands wildcards in the arguments, as
+// _configure_*_argv's mode 2 does; zero leaves them as typed. A null argc or argv fails instead of being written
+// through. Synthetic files in a temporary folder.
+void check_getmainargs_expand() {
+    using Narrow = int(__cdecl*)(int*, char***, char***, int, void*);
+    using Wide = int(__cdecl*)(int*, wchar_t***, wchar_t***, int, void*);
+    const auto narrow_fn = reinterpret_cast<Narrow>(rt::shims::find("msvcrt.dll", "__getmainargs"));
+    const auto wide_fn = reinterpret_cast<Wide>(rt::shims::find("msvcrt.dll", "__wgetmainargs"));
+    if (!narrow_fn || !wide_fn) return;  // check_getmainargs_environment reports it
+    wchar_t temp[MAX_PATH]{};
+    if (!GetTempPathW(MAX_PATH, temp)) {
+        std::fprintf(stderr, "FAIL GetTempPathW\n");
+        ++failures;
+        return;
+    }
+    const std::wstring dir = std::wstring(temp) + L"leonida_getmainargs_" + std::to_wstring(GetCurrentProcessId());
+    CreateDirectoryW(dir.c_str(), nullptr);
+    const std::wstring files[] = {dir + L"\\a1.lx", dir + L"\\a2.lx"};
+    for (const auto& f : files) {
+        const HANDLE h = CreateFileW(f.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    }
+    const std::wstring pattern = dir + L"\\*.lx";
+    rt::process::set_command_line(L"game.exe", {pattern});
+    for (const int expand : {0, 1}) {
+        const int want = expand ? 3 : 2;  // game.exe and the two files, or game.exe and the pattern
+        int argc = 0;
+        char** argv = nullptr;
+        if (narrow_fn(&argc, &argv, nullptr, expand, nullptr) != 0 || argc != want || !argv ||
+            (!expand && std::strchr(argv[1], '*') == nullptr) || (expand && std::strchr(argv[1], '*') != nullptr)) {
+            std::fprintf(stderr, "FAIL __getmainargs(expand=%d): argc %d, want %d\n", expand, argc, want);
+            ++failures;
+        }
+        int wargc = 0;
+        wchar_t** wargv = nullptr;
+        if (wide_fn(&wargc, &wargv, nullptr, expand, nullptr) != 0 || wargc != want || !wargv ||
+            (!expand && std::wcschr(wargv[1], L'*') == nullptr) || (expand && std::wcschr(wargv[1], L'*') != nullptr)) {
+            std::fprintf(stderr, "FAIL __wgetmainargs(expand=%d): argc %d, want %d\n", expand, wargc, want);
+            ++failures;
+        }
+    }
+    int argc = 0;
+    char** argv = nullptr;
+    wchar_t** wargv = nullptr;
+    if (narrow_fn(nullptr, &argv, nullptr, 0, nullptr) == 0 || narrow_fn(&argc, nullptr, nullptr, 0, nullptr) == 0 ||
+        wide_fn(nullptr, &wargv, nullptr, 0, nullptr) == 0 || wide_fn(&argc, nullptr, nullptr, 0, nullptr) == 0) {
+        std::fprintf(stderr, "FAIL __getmainargs/__wgetmainargs accepted a null argc or argv\n");
+        ++failures;
+    }
+    for (const auto& f : files) DeleteFileW(f.c_str());
+    RemoveDirectoryW(dir.c_str());
+}
 }  // namespace
 
 int main() {
@@ -231,6 +287,7 @@ int main() {
     check_import_names();
     check_argv_reset();
     check_getmainargs_environment();
+    check_getmainargs_expand();
     check_winmain(L"game.exe", {L"-foo", L"with space"}, L"-foo \"with space\"", "arguments after a plain name");
     check_winmain(L"C:\\My Games\\game.exe", {L"-x"}, L"-x", "a quoted program name with a space");
     check_winmain(L"game.exe", {}, L"", "no arguments");
@@ -245,6 +302,173 @@ int main() {
         if (code != 42) {
             std::fprintf(stderr, "FAIL run_entry with ExitThread(42) returned %d, want 42\n", code);
             ++failures;
+        }
+    }
+
+    // A console title pins threads to cores the host may lack. SetThreadAffinityMask must then not fail: it leaves the
+    // thread where it is and answers with the process mask. A bad handle still fails, and a mask the host accepts is
+    // applied and answers with the mask the thread had. SetThreadpoolAffinityMask (console-only) succeeds.
+    {
+        using SetMask = DWORD_PTR(WINAPI*)(HANDLE, DWORD_PTR);
+        using SetPool = BOOL(WINAPI*)(PTP_POOL, DWORD_PTR);
+        const auto set_mask = reinterpret_cast<SetMask>(rt::shims::find("kernel32.dll", "SetThreadAffinityMask"));
+        const auto set_pool = reinterpret_cast<SetPool>(rt::shims::find("kernel32.dll", "SetThreadpoolAffinityMask"));
+        DWORD_PTR process_mask = 0, system_mask = 0;
+        GetProcessAffinityMask(GetCurrentProcess(), &process_mask, &system_mask);
+        const DWORD_PTR missing = ~process_mask & (process_mask + 1);  // the lowest core outside the process mask, 0 if none
+        const DWORD_PTR lowest = process_mask & (~process_mask + 1);
+        if (!set_mask || !set_pool) {
+            std::fprintf(stderr, "FAIL SetThreadAffinityMask or SetThreadpoolAffinityMask is not served\n");
+            ++failures;
+        } else {
+            const HANDLE self = GetCurrentThread();
+            if (missing) {
+                SetLastError(ERROR_GEN_FAILURE);
+                const DWORD_PTR previous = set_mask(self, missing);
+                if (previous != process_mask) {
+                    std::fprintf(stderr, "FAIL a mask of cores the host lacks answered 0x%llx, want the process mask 0x%llx\n",
+                                 static_cast<unsigned long long>(previous), static_cast<unsigned long long>(process_mask));
+                    ++failures;
+                }
+            }
+            const DWORD_PTR first = set_mask(self, lowest);
+            const DWORD_PTR second = set_mask(self, process_mask);
+            if (first != process_mask || second != lowest) {
+                std::fprintf(stderr, "FAIL a valid mask answered 0x%llx then 0x%llx, want 0x%llx then 0x%llx\n",
+                             static_cast<unsigned long long>(first), static_cast<unsigned long long>(second),
+                             static_cast<unsigned long long>(process_mask), static_cast<unsigned long long>(lowest));
+                ++failures;
+            }
+            if (set_mask(reinterpret_cast<HANDLE>(static_cast<intptr_t>(-7)), lowest) != 0) {
+                std::fprintf(stderr, "FAIL SetThreadAffinityMask on a bad handle did not fail\n");
+                ++failures;
+            }
+            if (!set_pool(nullptr, ~DWORD_PTR{0})) {
+                std::fprintf(stderr, "FAIL SetThreadpoolAffinityMask did not succeed\n");
+                ++failures;
+            }
+
+            // Every name a title can import it under reaches the shim (a missing alias falls through to the host).
+            for (const char* dll : {"kernelbase.dll", "api-ms-win-core-processthreads-l1-1-0.dll",
+                                    "api-ms-win-core-processthreads-l1-1-1.dll", "api-ms-win-core-processthreads-l1-1-2.dll",
+                                    "api-ms-win-core-processthreads-l1-1-3.dll"})
+                if (rt::shims::find(dll, "SetThreadAffinityMask") != reinterpret_cast<void*>(set_mask)) {
+                    std::fprintf(stderr, "FAIL SetThreadAffinityMask is not served under %s\n", dll);
+                    ++failures;
+                }
+            if (rt::shims::find("kernelbase.dll", "SetThreadpoolAffinityMask") != reinterpret_cast<void*>(set_pool)) {
+                std::fprintf(stderr, "FAIL SetThreadpoolAffinityMask is not served under kernelbase.dll\n");
+                ++failures;
+            }
+
+            // An empty mask names no CPU: it fails with ERROR_INVALID_PARAMETER, as on Windows.
+            SetLastError(ERROR_SUCCESS);
+            if (set_mask(self, 0) != 0 || GetLastError() != ERROR_INVALID_PARAMETER) {
+                std::fprintf(stderr, "FAIL SetThreadAffinityMask with an empty mask did not fail with ERROR_INVALID_PARAMETER\n");
+                ++failures;
+            }
+
+            if (missing) {
+                // The substituted answer is the thread's own mask, so a caller that restores it leaves the thread
+                // pinned (with one allowed CPU the two masks are the same and this passes either way).
+                set_mask(self, lowest);
+                const DWORD_PTR answered = set_mask(self, missing);
+                const DWORD_PTR still = set_mask(self, process_mask);  // answers the mask the thread has now
+                if (answered != lowest || still != lowest) {
+                    std::fprintf(stderr,
+                                 "FAIL a pinned thread asking for absent cores answered 0x%llx and was left on 0x%llx, want 0x%llx twice\n",
+                                 static_cast<unsigned long long>(answered), static_cast<unsigned long long>(still),
+                                 static_cast<unsigned long long>(lowest));
+                    ++failures;
+                }
+
+                // The note about the substitution goes to stderr; when that pipe is closed the write fails and leaves
+                // its error behind, but the call succeeded, so the last error is clear.
+                std::fflush(stderr);
+                int fds[2];
+                const int saved = _dup(2);
+                if (_pipe(fds, 4096, _O_BINARY) == 0 && saved >= 0) {
+                    _close(fds[0]);  // no reader
+                    _dup2(fds[1], 2);
+                    _close(fds[1]);
+                    setvbuf(stderr, nullptr, _IONBF, 0);
+                    SetLastError(ERROR_GEN_FAILURE);
+                    set_mask(self, missing);
+                    const DWORD error = GetLastError();
+                    std::fflush(stderr);
+                    _dup2(saved, 2);
+                    if (error != ERROR_SUCCESS) {
+                        std::fprintf(stderr, "FAIL a substituted answer left last error %lu with stderr closed, want 0\n", error);
+                        ++failures;
+                    }
+                }
+                if (saved >= 0) _close(saved);
+            }
+        }
+    }
+
+    // The retail title pins threads with SetThreadGroupAffinity. A GROUP_AFFINITY of cores or a group the PC lacks must
+    // succeed, leave the thread where it is and hand back the affinity it had; an empty mask still fails.
+    {
+        using SetGroup = BOOL(WINAPI*)(HANDLE, const GROUP_AFFINITY*, PGROUP_AFFINITY);
+        const auto set_group = reinterpret_cast<SetGroup>(rt::shims::find("kernel32.dll", "SetThreadGroupAffinity"));
+        if (!set_group) {
+            std::fprintf(stderr, "FAIL SetThreadGroupAffinity is not served\n");
+            ++failures;
+        } else {
+            for (const char* dll : {"kernelbase.dll", "api-ms-win-core-processtopology-l1-1-0.dll",
+                                    "api-ms-win-core-processtopology-l1-1-1.dll", "api-ms-win-core-processtopology-l1-1-2.dll"})
+                if (rt::shims::find(dll, "SetThreadGroupAffinity") != reinterpret_cast<void*>(set_group)) {
+                    std::fprintf(stderr, "FAIL SetThreadGroupAffinity is not served under %s\n", dll);
+                    ++failures;
+                }
+            const HANDLE self = GetCurrentThread();
+            GROUP_AFFINITY own = {};
+            GetThreadGroupAffinity(self, &own);
+            // A processor group the PC does not have.
+            GROUP_AFFINITY absent_group = {~KAFFINITY{0}, static_cast<WORD>(GetActiveProcessorGroupCount()), {}};
+            GROUP_AFFINITY before = {1, 7, {}};
+            SetLastError(ERROR_GEN_FAILURE);
+            const BOOL ok = set_group(self, &absent_group, &before);
+            GROUP_AFFINITY after = {};
+            GetThreadGroupAffinity(self, &after);
+            if (!ok || GetLastError() != ERROR_SUCCESS || before.Group != own.Group || before.Mask != own.Mask ||
+                after.Group != own.Group || after.Mask != own.Mask) {
+                std::fprintf(stderr, "FAIL an absent group answered ok=%d error=%lu previous %u/0x%llx, want TRUE, 0, %u/0x%llx\n",
+                             ok, GetLastError(), before.Group, static_cast<unsigned long long>(before.Mask), own.Group,
+                             static_cast<unsigned long long>(own.Mask));
+                ++failures;
+            }
+            // Cores of the thread's own group that the process lacks (when it has every core of the group there is none).
+            DWORD_PTR process_mask = 0, system_mask = 0;
+            GetProcessAffinityMask(GetCurrentProcess(), &process_mask, &system_mask);
+            const KAFFINITY missing = ~process_mask & (process_mask + 1);
+            if (missing) {
+                GROUP_AFFINITY absent_core = {missing, own.Group, {}};
+                GROUP_AFFINITY before_core = {};
+                if (!set_group(self, &absent_core, &before_core) || before_core.Mask != own.Mask) {
+                    std::fprintf(stderr, "FAIL absent cores answered previous 0x%llx, want 0x%llx\n",
+                                 static_cast<unsigned long long>(before_core.Mask), static_cast<unsigned long long>(own.Mask));
+                    ++failures;
+                }
+            }
+            // A mask the host accepts is applied; the answer is the affinity the thread had.
+            const KAFFINITY lowest = own.Mask & (~own.Mask + 1);
+            GROUP_AFFINITY one = {lowest, own.Group, {}}, prior = {};
+            GROUP_AFFINITY now = {};
+            if (!set_group(self, &one, &prior) || prior.Mask != own.Mask || !GetThreadGroupAffinity(self, &now) ||
+                now.Mask != lowest) {
+                std::fprintf(stderr, "FAIL a valid group mask was not applied with the old mask answered\n");
+                ++failures;
+            }
+            set_group(self, &own, nullptr);
+            // An empty mask names no CPU: it fails with ERROR_INVALID_PARAMETER, as on Windows.
+            GROUP_AFFINITY empty = {0, own.Group, {}};
+            SetLastError(ERROR_SUCCESS);
+            if (set_group(self, &empty, nullptr) || GetLastError() != ERROR_INVALID_PARAMETER) {
+                std::fprintf(stderr, "FAIL SetThreadGroupAffinity with an empty mask did not fail with ERROR_INVALID_PARAMETER\n");
+                ++failures;
+            }
         }
     }
 

@@ -5,13 +5,17 @@ or third-party library is involved.
 
     python -I tests/test_glb_inspect.py
 """
+import contextlib
+import io
 import json
 import os
+import stat
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOL = os.path.join(ROOT, "tools", "glb_inspect.py")
@@ -167,6 +171,34 @@ def animated_gltf():
     return gltf
 
 
+def morph_fixture(interpolation, output_count):
+    """A point with two morph targets and two keyframes; all floats live in the BIN chunk."""
+    accessors, views = [], []
+    data = bytearray()
+
+    def add(values, kind, count, **fields):
+        packed = struct.pack(f"<{len(values)}f", *values)
+        index = len(views)
+        views.append({"buffer": 0, "byteOffset": len(data), "byteLength": len(packed)})
+        accessors.append({"bufferView": index, "componentType": 5126, "type": kind,
+                          "count": count, **fields})
+        data.extend(packed)
+        return index
+
+    base, left, right = (add(point, "VEC3", 1, min=point, max=point)
+                         for point in ([0, 0, 0], [-1, 0, 0], [1, 0, 0]))
+    times = add([0, 1], "SCALAR", 2, min=[0], max=[1])
+    weights = add([0.5] * output_count, "SCALAR", output_count)
+    return {
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"mode": 0, "attributes": {"POSITION": base},
+                                    "targets": [{"POSITION": left}, {"POSITION": right}]}]}],
+        "animations": [{"channels": [{"sampler": 0, "target": {"path": "weights", "node": 0}}],
+                        "samplers": [{"input": times, "output": weights, "interpolation": interpolation}]}],
+        "accessors": accessors, "bufferViews": views, "buffers": [{"byteLength": len(data)}],
+    }, data
+
+
 
 class GlbInspectTests(unittest.TestCase):
     def run_tool(self, *args):
@@ -187,6 +219,24 @@ class GlbInspectTests(unittest.TestCase):
         self.assertNotIn("Traceback", result.stderr)
         self.assertEqual(len(result.stderr.strip().splitlines()), 1, result.stderr)
 
+    def test_inspect_file_skips_bin_and_extension_payloads(self):
+        metadata = json_bytes(triangle_gltf())
+        data = raw_glb([(JSON_CHUNK, metadata), (BIN_CHUNK, bytes(4096)), (EXT_CHUNK, bytes(4096))])
+        expected = glb_inspect.build_report(glb_inspect.parse_glb(data), len(data))
+        bin_start = 12 + 8 + len(metadata) + 8
+        ext_start = bin_start + 4096 + 8
+
+        class MetadataReadsOnly(io.BytesIO):
+            def read(self, size=-1):
+                start = self.tell()
+                for payload in (bin_start, ext_start):
+                    if size < 0 or (start < payload + 4096 and start + size > payload):
+                        raise AssertionError("inspector read a binary payload")
+                return super().read(size)
+
+        with mock.patch("builtins.open", return_value=MetadataReadsOnly(data)):
+            self.assertEqual(glb_inspect.inspect_file("model.glb"), expected)
+
     def test_extension_only_base_color_image(self):
         for extension, uri in (("KHR_texture_basisu", "tile.ktx2"), ("EXT_texture_webp", "tile.webp")):
             with self.subTest(extension=extension):
@@ -205,6 +255,34 @@ class GlbInspectTests(unittest.TestCase):
                 result = self.run_bytes(glb(doc, triangle_bin()))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn('baseColorTexture="tile.png"', result.stdout)
+
+    def test_scene_inventory_preserves_root_order_and_default(self):
+        doc = {"nodes": [{"name": "Rig"}, {"name": "Body"}],
+               "scenes": [{}, {"name": "Preview", "nodes": [1, 0]}]}
+        for default in (None, 1):
+            if default is not None:
+                doc["scene"] = default
+            data = glb(doc)
+            report = glb_inspect.build_report(glb_inspect.parse_glb(data), len(data))
+            self.assertEqual(report["default_scene"], default)
+            self.assertNotIn("scene_issue", report)
+            self.assertEqual(report["scenes"][0]["issues"], [])
+            self.assertEqual(report["scenes"][1]["roots"], [{"node": 1, "name": "Body"},
+                                                           {"node": 0, "name": "Rig"}])
+            self.assertIn('root node=1 name="Body"', glb_inspect.format_report(report))
+
+    def test_scene_inventory_identifies_invalid_references(self):
+        doc = {"scene": 1, "nodes": [{}],
+               "scenes": [{"nodes": [0, 0, False, {}, 9]}, None, {"nodes": []}]}
+        data = glb(doc)
+        report = glb_inspect.build_report(glb_inspect.parse_glb(data), len(data))
+        self.assertEqual(report["scene_issue"], "default scene does not reference a scene")
+        self.assertEqual(report["invalid_counts"], {"scenes": 1})
+        self.assertEqual(report["scenes"][0]["issues"], ["nodes[1] repeats root node 0",
+            "nodes[2] does not reference a node", "nodes[3] does not reference a node",
+            "nodes[4] does not reference a node"])
+        self.assertEqual(report["scenes"][1]["index"], 2)
+        self.assertIn("non-empty array", report["scenes"][1]["issues"][0])
 
     def test_minimal_triangle_mesh_and_material(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -241,6 +319,28 @@ class GlbInspectTests(unittest.TestCase):
             self.assertEqual(report["materials"][0]["base_color_texture_index"], 0)
             self.assertEqual(report["position_bbox"], {"min": [0, 0, 0], "max": [1, 1, 0]})
             self.assertTrue(report["position_bbox_complete"])
+
+    def test_skin_reference_diagnostics(self):
+        doc = skinned_gltf()
+        doc["skins"] = [
+            {"joints": [1, 1, False, {}, 9], "skeleton": 99, "inverseBindMatrices": 0},
+            {"inverseBindMatrices": False},
+            {"joints": [1, 2], "skeleton": 0, "inverseBindMatrices": 4},
+        ]
+        doc["accessors"].append({"type": "MAT4", "componentType": 5126, "count": 3})
+        data = glb(doc)
+        report = glb_inspect.build_report(glb_inspect.parse_glb(data), len(data))
+        first, second, valid = report["skins"]
+        self.assertEqual(first["issues"], [
+            "joints[1] repeats node 1", "joints[2] does not reference a node",
+            "joints[3] does not reference a node", "joints[4] does not reference a node",
+            "skeleton does not reference a node", "inverseBindMatrices accessor must have type MAT4",
+            "inverseBindMatrices needs at least 5 matrices",
+        ])
+        self.assertEqual(second["issues"], ["joints must be a non-empty array",
+                                            "inverseBindMatrices does not reference an accessor"])
+        self.assertNotIn("issues", valid)
+        self.assertIn("issue: joints[1] repeats node 1", glb_inspect.format_report(report))
 
     def test_skinned_mesh_and_joint_count(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -461,6 +561,205 @@ class GlbInspectTests(unittest.TestCase):
             with open(source, "rb") as handle:
                 self.assertEqual(handle.read(), data)
 
+    def test_json_publishes_through_a_symlink(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "model.glb")
+            reports = os.path.join(folder, "reports")
+            os.mkdir(reports)
+            target = os.path.join(reports, "actual.json")
+            out = os.path.join(folder, "report.json")
+            with open(path, "wb") as handle:
+                handle.write(triangle_glb())
+            with open(target, "wb") as handle:
+                handle.write(b"previous report\n")
+            try:
+                os.symlink(os.path.join("reports", "actual.json"), out)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"symbolic links unavailable: {exc}")
+
+            result = self.run_tool(path, "--json", out)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(os.path.islink(out), "the report symlink was replaced")
+            self.assertTrue(os.path.samefile(out, target))
+            with open(target, encoding="utf-8") as handle:
+                self.assertEqual(json.load(handle)["meshes"][0]["name"], "Triangle")
+
+    def test_json_publishes_through_a_dangling_symlink(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "model.glb")
+            target = os.path.join(folder, "later.json")
+            out = os.path.join(folder, "report.json")
+            with open(path, "wb") as handle:
+                handle.write(triangle_glb())
+            try:
+                os.symlink("later.json", out)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"symbolic links unavailable: {exc}")
+
+            result = self.run_tool(path, "--json", out)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(os.path.islink(out), "the report symlink was replaced")
+            self.assertTrue(os.path.isfile(target), "the symlink target was not created")
+            with open(out, encoding="utf-8") as handle:
+                self.assertEqual(json.load(handle)["meshes"][0]["name"], "Triangle")
+
+    def test_json_trailing_separator_is_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "model.glb")
+            out = os.path.join(folder, "report.json")
+            with open(path, "wb") as handle:
+                handle.write(triangle_glb())
+            for separator in sorted({os.sep, os.altsep} - {None}):
+                with self.subTest(separator=separator):
+                    with open(out, "wb") as handle:
+                        handle.write(b"previous report\n")
+                    result = self.run_tool(path, "--json", out + separator)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn("is a directory", result.stderr)
+                    with open(out, "rb") as handle:
+                        self.assertEqual(handle.read(), b"previous report\n")
+                    self.assertEqual([name for name in os.listdir(folder) if name.startswith(".glb_inspect-")], [],
+                                     "a refused destination left its staging file behind")
+
+    def test_json_symlink_loop_is_an_error_and_keeps_both_links(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "model.glb")
+            first = os.path.join(folder, "first.json")
+            second = os.path.join(folder, "second.json")
+            with open(path, "wb") as handle:
+                handle.write(triangle_glb())
+            try:
+                os.symlink("second.json", first)
+                os.symlink("first.json", second)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"symbolic links unavailable: {exc}")
+
+            result = self.run_tool(path, "--json", first)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("cannot write", result.stderr)
+            self.assertTrue(os.path.islink(first), "the report symlink was replaced")
+            self.assertTrue(os.path.islink(second), "the other symlink was replaced")
+            self.assertEqual([name for name in os.listdir(folder) if name.startswith(".glb_inspect-")], [],
+                             "a failed publication left its staging file behind")
+
+    def test_json_missing_target_directory_keeps_the_symlink(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "model.glb")
+            out = os.path.join(folder, "report.json")
+            with open(path, "wb") as handle:
+                handle.write(triangle_glb())
+            try:
+                os.symlink(os.path.join("missing", "report.json"), out)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"symbolic links unavailable: {exc}")
+
+            result = self.run_tool(path, "--json", out)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("cannot write", result.stderr)
+            self.assertTrue(os.path.islink(out), "the report symlink was replaced")
+            self.assertFalse(os.path.exists(os.path.join(folder, "missing")))
+            self.assertEqual([name for name in os.listdir(folder) if name.startswith(".glb_inspect-")], [],
+                             "a failed publication left its staging file behind")
+
+    def test_json_refuses_a_symlink_to_the_input(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = os.path.join(folder, "model.glb")
+            out = os.path.join(folder, "report.json")
+            data = triangle_glb()
+            with open(source, "wb") as handle:
+                handle.write(data)
+            try:
+                os.symlink(os.path.basename(source), out)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"symbolic links unavailable: {exc}")
+
+            result = self.run_tool(source, "--json", out)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("must not overwrite the input", result.stderr)
+            self.assertTrue(os.path.islink(out), "the input guard replaced the symlink")
+            with open(source, "rb") as handle:
+                self.assertEqual(handle.read(), data, "the report path overwrote the input")
+
+    def test_json_hard_link_keeps_the_other_alias(self):
+        """os.replace publishes at one name, as story_index documents: the alias keeps the old report."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "model.glb")
+            out = os.path.join(folder, "report.json")
+            alias = os.path.join(folder, "alias.json")
+            with open(path, "wb") as handle:
+                handle.write(triangle_glb())
+            with open(out, "wb") as handle:
+                handle.write(b"previous report\n")
+            try:
+                os.link(out, alias)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"hard links unavailable: {exc}")
+
+            result = self.run_tool(path, "--json", out)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(os.path.samefile(out, alias))
+            with open(alias, "rb") as handle:
+                self.assertEqual(handle.read(), b"previous report\n")
+            with open(out, encoding="utf-8") as handle:
+                self.assertEqual(json.load(handle)["meshes"][0]["name"], "Triangle")
+
+    def test_json_publication_failure_preserves_the_previous_report(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "model.glb")
+            out = os.path.join(folder, "report.json")
+            with open(path, "wb") as handle:
+                handle.write(triangle_glb())
+            with open(out, "wb") as handle:
+                handle.write(b"previous report\n")
+
+            with mock.patch.object(glb_inspect.os, "replace", side_effect=PermissionError(13, "Access is denied")):
+                with contextlib.redirect_stdout(io.StringIO()) as stdout, \
+                        contextlib.redirect_stderr(io.StringIO()) as stderr:
+                    code = glb_inspect.main([path, "--json", out])
+            self.assertEqual(code, 2)
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertIn("cannot write", stderr.getvalue())
+            with open(out, "rb") as handle:
+                self.assertEqual(handle.read(), b"previous report\n")
+            self.assertEqual([name for name in os.listdir(folder) if name.startswith(".glb_inspect-")], [],
+                             "a failed publication left its staging file behind")
+
+    @unittest.skipUnless(os.name == "nt", "the read-only attribute is the Windows write protection")
+    def test_json_read_only_destination_preserves_the_previous_report(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "model.glb")
+            out = os.path.join(folder, "report.json")
+            with open(path, "wb") as handle:
+                handle.write(triangle_glb())
+            with open(out, "wb") as handle:
+                handle.write(b"previous report\n")
+            os.chmod(out, stat.S_IREAD)
+            try:
+                result = self.run_tool(path, "--json", out)
+            finally:
+                os.chmod(out, stat.S_IWRITE)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("cannot write", result.stderr)
+            with open(out, "rb") as handle:
+                self.assertEqual(handle.read(), b"previous report\n")
+            self.assertEqual([name for name in os.listdir(folder) if name.startswith(".glb_inspect-")], [],
+                             "a failed publication left its staging file behind")
+
+    @unittest.skipIf(os.name == "nt", "Windows exposes only the read-only bit, not POSIX permission bits")
+    def test_json_keeps_the_reports_permission_bits(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "model.glb")
+            out = os.path.join(folder, "report.json")
+            with open(path, "wb") as handle:
+                handle.write(triangle_glb())
+            with open(out, "wb") as handle:
+                handle.write(b"previous report\n")
+            os.chmod(out, 0o640)
+
+            result = self.run_tool(path, "--json", out)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o640)
+
     def test_json_only_glb_is_accepted(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "empty.glb")
@@ -479,6 +778,30 @@ class GlbInspectTests(unittest.TestCase):
                                                 "images": 0, "skins": 0, "animations": 0})
             self.assertIsNone(report["position_bbox"])
 
+    def test_invalid_bounds_do_not_distort_the_aggregate(self):
+        for lower, upper in (([0, 4, 0], [1, 3, 1]), ([0, 0, 0, 0], [9, 9, 9]),
+                             ([0, 0, 0], [9, 9, 9, 9]), ([0, False, 0], [9, 9, 9])):
+            with self.subTest(lower=lower, upper=upper):
+                doc = triangle_gltf()
+                doc["accessors"].append({"type": "VEC3", "count": 3, "min": lower, "max": upper})
+                doc["meshes"][0]["primitives"].append({"attributes": {"POSITION": 2}})
+                data = glb(doc)
+                report = glb_inspect.build_report(glb_inspect.parse_glb(data), len(data))
+                self.assertIsNone(report["meshes"][0]["primitives"][1]["bbox"])
+                self.assertEqual(report["position_bbox"], {"min": [0, 0, 0], "max": [1, 1, 0]})
+                self.assertFalse(report["position_bbox_complete"])
+                self.assertIn("(partial:", glb_inspect.format_report(report))
+
+    def test_overflowed_json_exponent_still_allows_strict_json_report(self):
+        doc = bbox_gltf(with_bounds=True)
+        doc["accessors"][0]["max"][0] = "huge"
+        payload = json_bytes(doc).rstrip(b" ").replace(b'"huge"', b"1e999")
+        data = container(payload + b" " * (-len(payload) % 4))
+        report = glb_inspect.build_report(glb_inspect.parse_glb(data), len(data))
+        self.assertIsNone(report["position_bbox"])
+        self.assertFalse(report["position_bbox_complete"])
+        json.dumps(report, allow_nan=False)
+
     def test_position_bbox_from_accessor_bounds(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "bounds.glb")
@@ -495,6 +818,26 @@ class GlbInspectTests(unittest.TestCase):
             self.assertEqual(report["position_bbox"], {"min": [-1.5, -2, -3], "max": [4, 5, 6]})
             self.assertTrue(report["position_bbox_complete"])
             self.assertEqual(report["meshes"][0]["primitives"][0]["bbox"], report["position_bbox"])
+
+    def test_additional_material_textures_resolve_each_declared_binding(self):
+        doc = triangle_gltf()
+        material = doc["materials"][0]
+        material["pbrMetallicRoughness"]["metallicRoughnessTexture"] = {"index": 1}
+        material.update(normalTexture={"index": 0}, occlusionTexture={"index": 1},
+                        emissiveTexture={"index": 99})
+        doc["textures"].append({"extensions": {"EXT_texture_webp": {"source": 1}}})
+        doc["images"].append({"uri": "packed.webp"})
+        doc["materials"].append({"normalTexture": {"index": True}})
+        data = glb(doc)
+        report = glb_inspect.build_report(glb_inspect.parse_glb(data), len(data))
+        packed = {"index": 1, "name": "packed.webp"}
+        self.assertEqual(report["materials"][0]["additional_textures"], {
+            "metallicRoughnessTexture": packed, "normalTexture": {"index": 0, "name": "red.png"},
+            "occlusionTexture": packed, "emissiveTexture": {"index": 99, "name": None},
+        })
+        self.assertEqual(report["materials"][1]["additional_textures"],
+                         {"normalTexture": {"index": None, "name": None}})
+        self.assertIn('metallicRoughnessTexture="packed.webp" (index 1)', glb_inspect.format_report(report))
 
     def test_missing_bounds_and_material_fields_are_reported_not_guessed(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -694,6 +1037,46 @@ class GlbInspectTests(unittest.TestCase):
             self.assertEqual(animation["channel_count"], 0)
             self.assertIn("animation channels is not an array", animation["issues"])
 
+    def animation_issues(self, doc, data):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "morph.glb")
+            out = os.path.join(folder, "report.json")
+            with open(path, "wb") as handle:
+                handle.write(glb(doc, data))
+            result = self.run_tool(path, "--json", out)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with open(out, encoding="utf-8") as handle:
+                return json.load(handle)["animations"][0]["issues"]
+
+    def test_morph_weight_output_count(self):
+        for mode, valid_count in (("LINEAR", 4), ("STEP", 4), ("CUBICSPLINE", 12)):
+            for count in (valid_count, valid_count // 2):
+                with self.subTest(mode=mode, count=count):
+                    issues = self.animation_issues(*morph_fixture(mode, count))
+                    if count == valid_count:
+                        self.assertEqual(issues, [])
+                    else:
+                        self.assertEqual(len(issues), 1, issues)
+                        self.assertIn(f"{count} output values", issues[0])
+
+    def test_morph_weight_sampler_shared_by_meshes_of_different_widths(self):
+        doc, data = morph_fixture("LINEAR", 4)
+        doc["nodes"].append({"mesh": 1})
+        doc["scenes"][0]["nodes"].append(1)
+        two_target = doc["meshes"][0]["primitives"][0]
+        doc["meshes"].append({"primitives": [{**two_target, "targets": two_target["targets"][:1]}]})
+        doc["animations"][0]["channels"].append({"sampler": 0, "target": {"path": "weights", "node": 1}})
+        issues = self.animation_issues(doc, data)
+        self.assertEqual(len(issues), 1, issues)
+        self.assertIn("channel[1]", issues[0])
+        self.assertIn("4 output values", issues[0])
+
+    def test_morph_weight_count_when_first_primitive_has_no_targets(self):
+        doc, data = morph_fixture("LINEAR", 2)
+        primitives = doc["meshes"][0]["primitives"]
+        primitives.insert(0, {"mode": 0, "attributes": primitives[0]["attributes"]})
+        self.assertTrue(any("2 output values" in issue for issue in self.animation_issues(doc, data)))
+
     def test_cubic_spline_output_count_is_validated(self):
         gltf = animated_gltf()
         gltf["animations"][0]["samplers"][0]["interpolation"] = "CUBICSPLINE"
@@ -720,6 +1103,24 @@ class GlbInspectTests(unittest.TestCase):
                 issues = json.load(handle)["animations"][0]["issues"]
             self.assertTrue(any("has 5 output values for 2 keys with CUBICSPLINE interpolation" in issue
                                 for issue in issues))
+
+
+    def test_scene_root_rejects_child_node(self):
+        doc = {"nodes": [{"children": [1]}, {"name": "child"}], "scenes": [{"nodes": [1]}]}
+        data = glb(doc)
+        report = glb_inspect.build_report(glb_inspect.parse_glb(data), len(data))
+        self.assertEqual(report["scenes"][0]["issues"], ["nodes[0] references child node 1 as a scene root"])
+
+    def test_skin_inverse_bind_matrices_require_float_component_type(self):
+        doc = skinned_gltf()
+        doc["skins"] = [{"joints": [1], "inverseBindMatrices": 4}]
+        doc["accessors"].append({"type": "MAT4", "componentType": 5123, "count": 1})
+        data = glb(doc)
+        report = glb_inspect.build_report(glb_inspect.parse_glb(data), len(data))
+        self.assertEqual(
+            report["skins"][0]["issues"],
+            ["inverseBindMatrices accessor must have componentType FLOAT (5126)"],
+        )
 
 
 if __name__ == "__main__":

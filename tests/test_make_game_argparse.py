@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -116,6 +116,39 @@ class ArgparseDefaultsAndTypesTest(unittest.TestCase):
                         make_game.main()
                     self.assertEqual(ctx.exception.code, 2, jobs)
                     self.assertIn("must be at least 1", mock_err.getvalue())
+
+    def test_empty_path_options_rejected_by_argparse(self):
+        # An empty value used to read as "not given": --out "" built into the default folder.
+        for option in ("--game", "--out", "--work", "--runtime-build"):
+            for value in ("", "  "):
+                with patch.object(sys, "argv", ["make_game.py", option, value]):
+                    with patch("sys.stderr", new_callable=io.StringIO) as mock_err:
+                        with self.assertRaises(SystemExit) as ctx:
+                            make_game.main()
+                        self.assertEqual(ctx.exception.code, 2, (option, value))
+                        self.assertIn("must not be empty", mock_err.getvalue(), (option, value))
+
+    def test_path_options_omitted_or_given_still_parse(self):
+        class Stop(Exception):
+            pass
+
+        orig_parse_args = argparse.ArgumentParser.parse_args
+        captured = []
+
+        def wrap_parse(parser_self, *args, **kwargs):
+            captured.append(orig_parse_args(parser_self, *args, **kwargs))
+            raise Stop
+
+        paths = ["--game", "G", "--out", "O", "--work", "W", "--runtime-build", "R"]
+        for argv in (["make_game.py"], ["make_game.py", *paths]):
+            with patch.object(sys, "argv", argv):
+                with patch.object(argparse.ArgumentParser, "parse_args", wrap_parse):
+                    with self.assertRaises(Stop):
+                        make_game.main()
+        omitted, given = captured
+        for name in ("game", "out", "work", "runtime_build"):
+            self.assertIsNone(getattr(omitted, name))
+        self.assertEqual((given.game, given.out, given.work, given.runtime_build), ("G", "O", "W", "R"))
 
     def test_unrecognized_argument_rejected(self):
         with patch.object(sys, "argv", ["make_game.py", "--unrecognized-option"]):
@@ -253,7 +286,7 @@ class StageValidationAndSequencingTest(unittest.TestCase):
         self.assertIsNotNone(manager.assets.call_args.kwargs["dump_jobs"])
         manager.runtime.assert_called_once_with(
             os.path.abspath(self.game_dir), os.path.abspath(self.out_dir), unittest.mock.ANY, None,
-            unittest.mock.ANY, work=os.path.abspath(self.work_dir))
+            unittest.mock.ANY, work=os.path.abspath(self.work_dir), sdl3=True)
         manager.pipelines.assert_called_once_with(
             os.path.abspath(self.work_dir), os.path.abspath(self.out_dir), unittest.mock.ANY,
             runtime_build=None)
@@ -276,7 +309,7 @@ class StageValidationAndSequencingTest(unittest.TestCase):
                         with patch("make_game.shaders") as mock_shaders:
                             ret = make_game.main()
                             self.assertEqual(ret, 0)
-                            mock_check.assert_called_once_with(os.path.abspath(self.game_dir), False)
+                            mock_check.assert_called_once_with(os.path.abspath(self.game_dir), False, jobs=ANY)
                             mock_preflight.assert_not_called()
                             mock_shaders.assert_not_called()
 
@@ -320,7 +353,10 @@ class JobsHandlingTest(unittest.TestCase):
             os.makedirs(game)
             with patch.object(sys, "argv", ["make_game.py", "--game", game, "--out", out, "--work", work,
                                             "--no-tui", "--stages", "shaders", "--jobs", "6"]):
-                with patch("make_game.below_normal"):
+                # main() clamps --jobs to the machine's hardware threads; pin them so 6 is in range anywhere
+                # (the GitHub Windows runners have 4).
+                with patch("make_game.leonida_tui.os.cpu_count", return_value=16), \
+                        patch("make_game.below_normal"):
                     with patch("make_game.check", return_value={"expected_exe": "g.exe"}):
                         with patch("make_game.preflight") as mock_preflight:
                             with patch("make_game.log"):
@@ -335,7 +371,7 @@ class JobsHandlingTest(unittest.TestCase):
                                     probe.assert_called_once_with("auto", mesh_compute=False)
                                     mock_preflight.assert_called_once_with(
                                         ["shaders"], os.path.abspath(work), False, None,
-                                        emulate=True, keep_emulated=True, fallbacks=(), jobs=6)
+                                        emulate=True, keep_emulated=True, fallbacks=(), jobs=6, overlap=True)
                                     mock_shaders.assert_called_once_with(os.path.abspath(game), os.path.abspath(work), 6,
                                                                          emulate=True, keep_emulated=True, fallbacks=())
 
@@ -347,7 +383,8 @@ class JobsHandlingTest(unittest.TestCase):
             os.makedirs(game)
             with patch.object(sys, "argv", ["make_game.py", "--game", game, "--out", out, "--work", work,
                                             "--no-tui", "--stages", "assets", "--wav", "--jobs", "10"]):
-                with patch("make_game.below_normal"):
+                # main() clamps --jobs to the machine's hardware threads; pin them so 10 is in range anywhere.
+                with patch("make_game.below_normal"), patch("make_game.leonida_tui.os.cpu_count", return_value=16):
                     with patch("make_game.check", return_value={"expected_exe": "g.exe"}):
                         with patch("make_game.preflight"):
                             with patch("make_game.log"):

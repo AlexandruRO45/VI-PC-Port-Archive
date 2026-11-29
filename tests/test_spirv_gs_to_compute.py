@@ -128,6 +128,21 @@ OpFunctionEnd
 """
 
 
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_rewrite_preserves_unicode_separators_in_quoted_names(newline):
+    entry_name = "main\u2028capture"
+    debug_name = "geometry\u0085capture"
+    geometry = PHI_GS.replace('"main"', f'"{entry_name}"', 1).replace(
+        "OpDecorate %in_pos", f'OpName %main "{debug_name}"\nOpDecorate %in_pos', 1,
+    )
+
+    lowered, _ = gsc.rewrite(geometry.replace("\n", newline))
+
+    assert f'OpEntryPoint GLCompute %main "{entry_name}"' in lowered
+    assert f'OpName %main "{debug_name}"' in lowered
+    assert "OpEntryPoint Geometry" not in lowered
+
+
 @pytest.mark.skipif(not HAVE_SPIRV, reason="needs spirv-as and spirv-val on PATH")
 def test_phi_from_entry_block_names_the_split_block(tmp_path):
     out, _ = gsc.rewrite(PHI_GS)
@@ -380,3 +395,182 @@ def test_entry_debug_lines_keep_locals_before_capture_setup(tmp_path: Path, befo
 
     assert lowered.index("%first = OpVariable") < lowered.index("%gsc_gidv = OpLoad")
     assert lowered.index("%second = OpVariable") < lowered.index("%gsc_gidv = OpLoad")
+
+
+def test_pointers_derived_from_interface_access_chains_take_the_new_storage_class(tmp_path: Path) -> None:
+    # Old #4126: a copy of, or an access chain into, a pointer from an input or output access chain kept its Input /
+    # Output result type, while its base now points into the input buffer or a private variable.
+    geometry = PHI_GS.replace(
+        "%out_pos = OpVariable %ptr_out_v4 Output",
+        "%ptr_in_float = OpTypePointer Input %float\n%ptr_out_float = OpTypePointer Output %float\n"
+        "%out_pos = OpVariable %ptr_out_v4 Output",
+    ).replace(
+        "%v = OpLoad %v4float %p\nOpStore %out_pos %v",
+        "%pc = OpCopyObject %ptr_in_v4 %p\n"
+        "%py = OpInBoundsAccessChain %ptr_in_float %pc %u1\n"
+        "%y = OpLoad %float %py\n"
+        "%v = OpLoad %v4float %pc\n"
+        "OpStore %out_pos %v\n"
+        "%ox = OpAccessChain %ptr_out_float %out_pos %u0\n"
+        "%oc = OpCopyObject %ptr_out_float %ox\n"
+        "OpStore %oc %y",
+    )
+    lowered, _ = gsc.rewrite(geometry)
+    assert "%pc = OpCopyObject %gsc_ptr_sb_v4 %p\n" in lowered
+    assert "%py = OpInBoundsAccessChain %gsc_ptr_sb_f %pc %u1\n" in lowered
+    assert "%ox = OpAccessChain %gsc_ptr_pv_f %gsc_out0 %u0\n" in lowered
+    assert "%oc = OpCopyObject %gsc_ptr_pv_f %ox\n" in lowered
+    assert "%ptr_in_v4 %p" not in lowered and "%ptr_in_float %pc" not in lowered
+    if HAVE_SPIRV:
+        for name, assembly in (("geometry", geometry), ("compute", lowered)):
+            module = tmp_path / f"{name}.spv"
+            subprocess.run(["spirv-as", "--target-env", "vulkan1.2", "-", "-o", str(module)],
+                           input=assembly, text=True, check=True)
+            subprocess.run(["spirv-val", "--target-env", "vulkan1.2", str(module)], check=True)
+
+    # OpPtrAccessChain gets the same treatment; a pointer to some other type is refused rather than mistyped.
+    ptr_chain = geometry.replace("%py = OpInBoundsAccessChain %ptr_in_float %pc %u1",
+                                 "%py = OpPtrAccessChain %ptr_in_float %pc %u0 %u1")
+    assert "%py = OpPtrAccessChain %gsc_ptr_sb_f %pc %u0 %u1\n" in gsc.rewrite(ptr_chain)[0]
+    odd = geometry.replace(
+        "%ptr_in_float = OpTypePointer Input %float",
+        "%ptr_in_float = OpTypePointer Input %float\n%ptr_in_uint = OpTypePointer Input %uint",
+    ).replace("%y = OpLoad %float %py", "%y = OpLoad %float %py\n%pu = OpAccessChain %ptr_in_uint %pc %u0")
+    with pytest.raises(gsc.Unsupported, match="unhandled type"):
+        gsc.rewrite(odd)
+
+
+def _validate_module(tmp_path: Path, name: str, assembly: str) -> None:
+    if not HAVE_SPIRV:
+        return
+    module = tmp_path / f"{name}.spv"
+    subprocess.run(["spirv-as", "--target-env", "vulkan1.2", "-", "-o", str(module)],
+                   input=assembly, text=True, check=True)
+    res = subprocess.run(["spirv-val", "--target-env", "vulkan1.2", str(module)],
+                         capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+
+
+@pytest.mark.skipif(not HAVE_SPIRV, reason="needs spirv-as and spirv-val on PATH")
+def test_emits_shader_capability_when_geometry_implied_it(tmp_path: Path) -> None:
+    geometry = PHI_GS.replace("OpCapability Shader\n", "")
+    _validate_module(tmp_path, "geometry", geometry)
+    lowered, _ = gsc.rewrite(geometry)
+    assert "OpCapability Geometry" not in lowered
+    assert lowered.splitlines().count("OpCapability Shader") == 1
+    _validate_module(tmp_path, "compute", lowered)
+
+
+@pytest.mark.skipif(not HAVE_SPIRV, reason="needs spirv-as and spirv-val on PATH")
+def test_converts_64bit_vertex_index_with_uconvert(tmp_path: Path) -> None:
+    geometry = PHI_GS.replace(
+        "OpCapability Geometry",
+        "OpCapability Geometry\nOpCapability Int64",
+    ).replace(
+        "%uint = OpTypeInt 32 0",
+        "%uint = OpTypeInt 32 0\n%ulong = OpTypeInt 64 0",
+    ).replace(
+        "%u0 = OpConstant %uint 0",
+        "%u0 = OpConstant %uint 0\n%ul0 = OpConstant %ulong 0",
+    ).replace(
+        "%p = OpAccessChain %ptr_in_v4 %in_pos %x",
+        "%p = OpAccessChain %ptr_in_v4 %in_pos %ul0",
+    )
+    _validate_module(tmp_path, "geometry", geometry)
+    lowered, _ = gsc.rewrite(geometry)
+    assert "OpUConvert %uint %ul0" in lowered
+    assert "OpBitcast %uint %ul0" not in lowered
+    _validate_module(tmp_path, "compute", lowered)
+
+
+@pytest.mark.skipif(not HAVE_SPIRV, reason="needs spirv-as and spirv-val on PATH")
+def test_lowers_output_variable_readback_load(tmp_path: Path) -> None:
+    geometry = PHI_GS.replace(
+        "OpStore %out_pos %v",
+        "OpStore %out_pos %v\n%v_back = OpLoad %v4float %out_pos\nOpStore %out_pos %v_back",
+    )
+    _validate_module(tmp_path, "geometry", geometry)
+    lowered, _ = gsc.rewrite(geometry)
+    assert "%v_back = OpLoad %v4float %gsc_out0" in lowered
+    assert "%out_pos" not in lowered
+    _validate_module(tmp_path, "compute", lowered)
+
+
+@pytest.mark.skipif(not HAVE_SPIRV, reason="needs spirv-as and spirv-val on PATH")
+def test_strips_decorate_string_and_decorate_id_for_removed_vars(tmp_path: Path) -> None:
+    geometry = PHI_GS.replace(
+        "OpCapability Geometry",
+        'OpCapability Geometry\nOpExtension "SPV_GOOGLE_decorate_string"',
+    ).replace(
+        "OpDecorate %out_pos BuiltIn Position",
+        'OpDecorate %out_pos BuiltIn Position\n'
+        'OpDecorateString %in_pos UserSemantic "POSITION"\n'
+        'OpDecorateStringGOOGLE %out_pos HlslSemanticGOOGLE "SV_POSITION"',
+    )
+    _validate_module(tmp_path, "geometry", geometry)
+    lowered, _ = gsc.rewrite(geometry)
+    assert "OpDecorateString " not in lowered
+    assert "OpDecorateStringGOOGLE " not in lowered
+    assert "%in_pos" not in lowered and "%out_pos" not in lowered
+    _validate_module(tmp_path, "compute", lowered)
+
+
+@pytest.mark.skipif(not HAVE_SPIRV, reason="needs spirv-as and spirv-val on PATH")
+def test_handles_inline_comments_on_entrypoint_phi_emit_and_return(tmp_path: Path) -> None:
+    geometry = PHI_GS.replace(
+        'OpEntryPoint Geometry %main "main" %in_pos %out_pos',
+        'OpEntryPoint Geometry %main "main" %in_pos %out_pos ; entry comment',
+    ).replace(
+        "%x = OpPhi %uint %u1 %t %u0 %entry",
+        "%x = OpPhi %uint %u1 %t %u0 %entry ; join",
+    ).replace(
+        "OpEmitVertex",
+        "OpEmitVertex ; emit vertex",
+    ).replace(
+        "OpEndPrimitive",
+        "OpEndPrimitive ; end prim",
+    ).replace(
+        "OpReturn",
+        "OpReturn ; finish",
+    )
+    _validate_module(tmp_path, "geometry", geometry)
+    lowered, _ = gsc.rewrite(geometry)
+    assert "%x = OpPhi %uint %u1 %t %u0 %gsc_body" in lowered
+    assert "OpEmitVertex" not in lowered
+    assert "OpEndPrimitive" not in lowered
+    assert "%gsc_metabase" in lowered
+    _validate_module(tmp_path, "compute", lowered)
+
+
+def test_rejects_helper_function_geometry_uses_and_stream_ops() -> None:
+    helper_emit = PHI_GS.replace(
+        "%main = OpFunction",
+        "%helper = OpFunction %void None %fn\n"
+        "%h_entry = OpLabel\n"
+        "OpEmitVertex\n"
+        "OpReturn\n"
+        "OpFunctionEnd\n"
+        "%main = OpFunction",
+    ).replace("OpEmitVertex\nOpEmitVertex", "%call = OpFunctionCall %void %helper\nOpEmitVertex", 1)
+    with pytest.raises(gsc.Unsupported, match="non-entry function"):
+        gsc.rewrite(helper_emit)
+
+    helper_var = PHI_GS.replace(
+        "%main = OpFunction",
+        "%helper = OpFunction %void None %fn\n"
+        "%h_entry = OpLabel\n"
+        "%hp = OpAccessChain %ptr_in_v4 %in_pos %u0\n"
+        "OpReturn\n"
+        "OpFunctionEnd\n"
+        "%main = OpFunction",
+    )
+    with pytest.raises(gsc.Unsupported, match="non-entry function"):
+        gsc.rewrite(helper_var)
+
+    stream_gs = PHI_GS.replace("OpEmitVertex", "OpEmitStreamVertex %u0", 1)
+    with pytest.raises(gsc.Unsupported, match="OpEmitStreamVertex"):
+        gsc.rewrite(stream_gs)
+
+    end_stream_gs = PHI_GS.replace("OpEndPrimitive", "OpEndStreamPrimitive %u0", 1)
+    with pytest.raises(gsc.Unsupported, match="OpEndStreamPrimitive"):
+        gsc.rewrite(end_stream_gs)

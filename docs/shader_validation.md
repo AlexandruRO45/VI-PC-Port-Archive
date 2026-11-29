@@ -5,7 +5,7 @@ the corpus is correct. The CPU differential oracle in `tools/shader_diff.py` is 
 tested (`tests/test_shader_diff.py`): it compares the ISA model in `tools/cpu_ref.py` against
 translated SPIR-V run in `tests/semantic/spirv_mini_interp.py` over seeded straight-line programs.
 Run it with `python -I tools/shader_diff.py --programs 200 --seed 7` (`--self-test` checks the
-harness itself). The GPU-side runners are described below: `tools/valu_fuzz.py` (16-bit and memory ops), `tools/lds_fuzz.py`, `tools/crosslane_fuzz.py`, `tools/cf_diff.py` and `tools/ab_control_flow.py` (corpus pixel shaders in both control-flow forms).
+harness itself). The GPU-side runners are described below: `tools/valu_fuzz.py` (16-bit and memory ops), `tools/lds_fuzz.py`, `tools/crosslane_fuzz.py`, `tools/cf_diff.py`, `tools/cf_gpu_run.py` (its programs on a GPU) and `tools/ab_control_flow.py` (corpus pixel shaders in both control-flow forms).
 
 ## Why `spirv-val` is not enough
 
@@ -134,11 +134,12 @@ python -I tools/cpu_ref.py <listing.s> --json
 python -I tests/test_cpu_ref.py
 ```
 
-The scalar ALU has its own differential fuzzer (FUZZ-4), `tools/salu_diff.py`: a separate reference for 87
-SOP1/SOP2/SOPC/SOPK opcodes with SCC kept explicit, seeded programs, the translated SPIR-V run in
-`tests/semantic/spirv_mini_interp.py`, and failing programs shrunk to the instructions that matter.
-64-bit mask ops are left out by default (the translator models them as wave masks), and `s_bfe_*` control
-words stay inside offset + width <= 32 unless `--bfe-any`. Its docstring lists the known divergences.
+The scalar ALU has its own differential fuzzer (FUZZ-4), `tools/salu_diff.py`. It has a separate reference for
+117 SOP1/SOP2/SOPC/SOPK opcodes in `OPS`, all listed by `--list-ops`. The default translator comparison selects
+from 104 opcodes, excluding the 13 wave-mask operations in `LANE_MASK_OPS`. The fuzzer keeps SCC explicit,
+generates seeded programs, runs translated SPIR-V in `tests/semantic/spirv_mini_interp.py`, and shrinks failing
+programs to the instructions that matter. `s_bfe_*` control words stay inside offset + width <= 32 unless
+`--bfe-any`. Its docstring lists the known divergences.
 
 `--branches` puts SCC into control flow, one lane: after an SCC producer comes either a chain of 1..3 consumers
 (`s_cselect_b32`, `s_addc_u32`, `s_subb_u32`) or `s_cbranch_scc0`/`scc1` forward over the next 1..3 scalar
@@ -532,12 +533,18 @@ python -I tools/lds_fuzz.py --oracle hw --programs 50 --seed 1 --wave 32 --only 
   no other program is skipped for its semantics; an assembler rejection is counted as `rejected`, never as a pass.
 - **GFX12** (`hw_oracle/asm.py` `sync_lines`): there is no `s_barrier` (a workgroup barrier is
   `s_barrier_signal -1` then `s_barrier_wait -1`), and the LDS wait is `s_wait_dscnt 0` instead of the legacy
-  `s_waitcnt lgkmcnt(0)`. **A wave64 `ds_bpermute_b32` reaches all 64 lanes on GFX12**, while RDNA2 (and gfx1150)
-  keep each 32-lane half separate: with every lane asking for lane `(l + 32) mod 64`, the RX 9070 XT returns lane
-  `l ^ 32` and a gfx1036 iGPU returns lane `l`. The model describes RDNA2, so on gfx12xx a wave64 program with a
-  `ds_bpermute` is skipped with that reason; under `--perturb bpermute_wave64_cross` all 1,000 wave64 programs of
-  seed 1 match there. RX 9070 XT, AMD 26.11.2, `--programs 1000`, seeds 1 and 2: wave32 1,000/1,000 match; wave64
-  537 and 506 match, 0 mismatch, the rest skipped for that reason. The gfx1036 iGPU gives 1,000/1,000 in both.
+  `s_waitcnt lgkmcnt(0)`. **A wave64 `ds_bpermute_b32` and `ds_permute_b32` reach all 64 lanes on GFX12**, while
+  RDNA2 (and gfx1150) keep each 32-lane half separate: with every lane asking for lane `(l + 32) mod 64`, the
+  RX 9070 XT returns lane `l ^ 32` and a gfx1036 iGPU returns lane `l`; and with every lane *sending* to lane
+  `(l + 32) mod 64`, the RX 9070 (gfx1201, same as the XT measurement) delivers the sender's value to lane
+  `l ^ 32`, all 64 lanes, with lane-`l`-to-lane-`l` sending as the control. A masked wave64 `ds_swizzle` keeps
+  its halves (0 mismatches in a 40-program `--swizzle-exec` run there). The model describes RDNA2, so on gfx12xx
+  a wave64 program with either op is skipped with that reason; under `--perturb bpermute_wave64_cross` /
+  `--perturb permute_wave64_cross` the programs that run match there (the `--extended` 40 programs of seed 1:
+  23 of 40 wave64 match, 0 mismatch, the rest skipped for the bpermute reason). RX 9070 XT, AMD 26.11.2,
+  `--programs 1000`, seeds 1 and 2: wave32 1,000/1,000 match; wave64 537 and 506 match, 0 mismatch, the rest
+  skipped for that reason; on the RX 9070, `--programs 500`, seed 1: wave32 500/500 match, wave64 250 match and
+  250 skipped, 0 mismatch, 0 rejected. The gfx1036 iGPU gives 1,000/1,000 in both.
 - **Wider op mix**, opt-in so that a seed keeps its programs: `--permute` (`ds_permute_b32`), `--swizzle-exec`
   (`ds_swizzle_b32` under EXEC masks), `--threads`, `--extended` (all three). `ds_permute_b32` and a masked
   `ds_swizzle_b32` carry a hypothesis (the model's reading of the ISA text); on the hardware a failing one is a
@@ -926,6 +933,34 @@ vscnt wait plus `s_dcache_inv`; vector accesses only need `s_waitcnt vmcnt(0)`.
   - Wave32 and wave64 produce identical results across all 1,088 kernels (0 differences).
   - The translator implements the IEEE mode 0 bit moves, which is exact on hardware.
 
+*Results on RDNA4 (RX 9070, gfx1201, RADV/Mesa 26.2.6, the Linux DRM launcher, AMD clang 23.1.5, `main` + this
+change).* The hardware gate is per family now: `f16` also runs on gfx1170 and gfx12xx (its kernels assemble clean
+for gfx1150, gfx1170 and gfx1201 — 300 programs per wave size each, 0 rejected; the generator's op_sel lines are
+respelled by `asm.opsel16_spelling` there, as the runner always has), and `mem` runs on gfx1150 and gfx1170
+(300 programs per wave size, every op kind, 0 rejected) and, in GFX12 spelling, on gfx12xx (below).
+`f16` numbers: `--programs 500` (1,000 kernels, wave32 and native wave64) 1,000/1,000 match, 0 mismatches,
+0 assembler rejections; the negative control caught every perturbation (100/87/85/42/31/90 of 100 programs for
+hi_zero, opsel_dst_ignored, pk_swapped, min_is_max, pack_swapped, i16_opsel_ignored). gfx1201 is not RDNA2: the
+match supports the model and settles nothing about the console.
+
+*`mem` on RDNA4 (RX 9060 XT, gfx1200, AMD Windows driver 26.11.2, the HIP launcher, AMD clang from rocm-sdk-core
+10.0.0).* The generator's GFX10/GFX11 text is respelled for gfx12 (`gfx12_lines`): a MUBUF soffset is `null`, not the
+literal `0`, which is what "operands are not valid for this GPU or mode" rejected on every `buffer_load/store_b*`;
+`s_waitcnt_vscnt` becomes `s_wait_storecnt`, and the legacy `s_waitcnt vmcnt(0)` / `lgkmcnt(0)`, which still
+assemble but to the old encoding, become `s_wait_loadcnt` / `s_wait_kmcnt`; `buffer_gl0_inv` and `buffer_gl1_inv`
+become `global_inv scope:SCOPE_DEV`. The V#s are unchanged: Mesa's `gfx12-rsrc.json` keeps word 1
+(BASE_ADDRESS_HI, STRIDE) and word 3's DST_SEL, FORMAT (the GFX11 table, 32_FLOAT = 22) and OOB_SELECT bits, adding
+STRIDE_SCALE and compression fields that stay 0. The gfx10, gfx11 and translator text is byte-identical to before.
+Seeds 2, 3 and 4 × 2,000 programs × wave32 and native wave64: **12,000 of 12,000 match, 0 mismatches, 0 assembler
+rejections**, so the four OOB_SELECT bounds rules of "Buffer bounds checking" hold on gfx1200 as measured on RDNA2
+and gfx1150. Negative control (`--programs 300`): unperturbed 0 of 600; caught 312, 33, 211, 39, 19, 353, 129 and 53
+(oob_ignore_mode, mode0_no_stride, idx_unchecked, soffset_unchecked, whole_access, oob_load_keeps, sbuf_no_bound,
+sbuf_stride_ignored). `--hw-sync` at seed 5 (500 programs, both wave sizes): `scalar` (the default) and `full`
+1,000 of 1,000, `sinv` 964, `min` 955, `none` 935. With the scalar loads left out (`--skip-op sload --skip-op sbuf`)
+`none` gives 1,000 of 1,000, and with `s_load` alone 979: on gfx1200, as on GFX11 above, a vector load after a store
+of the same thread needs no wait, and a scalar load after vector stores needs both the store wait and the
+scalar-cache invalidation.
+
 *Findings.* The OOB_SELECT per-mode rules, the per-dword straddle rule and the `s_buffer_load` bound of design.md hold
 on gfx1150 (they were measured on RDNA2 and, for the vector part, on this GPU before; the `s_buffer_load` bound and the
 `idxen offen` and offset-only soffset forms are new on gfx1150). The one difference is `v_pack_b32_f16` quieting
@@ -940,10 +975,11 @@ the GPU with VGPR sources. `tools/pk16_diff.py` adds the packed integer ops (`v_
 above) with `op_sel` on every source and on the destination half and `clamp`. Sources are VGPRs, SGPRs, integer and
 float inline constants and literals within the constant-bus limits. It runs one lane through
 `tests/semantic/spirv_mini_interp.py` against its own ISA model, with the shrinking, skips and exit codes of
-`salu_diff.py`. A constant whose high half a packed add/sub/mul/min/max/mad reads is left out unless `--known` (the
-translator rejects it; #2224 changes that).
+`salu_diff.py`. A constant source is its 32-bit dword, so `op_sel`/`op_sel_hi` take either half of it, the high
+half included; that form raised `Unsupported` until 2026-11-22 and is generated by default now (`KNOWN_DIVERGENCES` is
+empty).
 
-Measured on an RDNA2 iGPU (gfx1036) with `--oracle hw`: 2,300 programs, the `--known` forms included, match the
+Measured on an RDNA2 iGPU (gfx1036) with `--oracle hw`: 2,300 programs, the constant high-half reads included, match the
 model. A 16-bit VOP3 op keeps the other half of its destination. A constant source is its 32-bit value split like a
 register: `-16` is `0xfff0`/`0xffff`, `1.0` is `0x0000`/`0x3f80` (f32 bits, unlike the f16 ops), and a literal of a
 16-bit VOP3 op has 16 bits (`0xffff` with `op_sel` reads 0). The VOP2-named 16-bit ops (`v_mul_lo_u16`,
@@ -1134,6 +1170,20 @@ lane on, so a default run is a regression check. Two known gaps on `main` are op
 Results (`--max-ops 16`, half wave32, half wave64, nothing skipped): it found `s_and_b32 exec_lo, exec_lo, K` in
 wave32 and `s_ff0_i32_b64` of a negative constant (#1409), both fixed on `main` since; on `main` 7b7d73f8, 600 of
 600 match (seeds 401 to 403).
+
+For one case from a default wave32 run, `tools/wave_trace.py` writes a self-contained HTML report. Use the seed,
+zero-based case index, and `--max-ops` from `wave_diff.py --wave 32`. The report compares all 32 lanes after
+initialization and after each subsequent instruction. Select a register or jump to the first observed mismatch.
+
+```powershell
+python -I tools/wave_trace.py --seed 1 --case 0 --max-ops 12 --out wave.html
+```
+
+Each checkpoint re-translates a shorter program with the same observation epilogue, so liveness and lowering can
+change between checkpoints. The first mismatch identifies an observed prefix. The final checkpoint runs the full
+original case. The tool uses synthetic programs and the CPU interpreters above. It writes a report for mismatches
+and unavailable checkpoints as well. Exit 1 means a mismatch was observed, 2 means the comparison was incomplete
+or the command failed, and 0 means all checkpoints matched.
 
 ### 32-bit float VALU on the GPU (`tools/f32_fuzz.py`, FUZZ-3)
 
@@ -1486,6 +1536,90 @@ output scaling. This is a translation for the **inferred game MODE**, not a clai
 denormal-preserving or IEEE modes; native gfx1013 measurements of these new fixtures were not available.
 
 
+### v_div_scale on the hardware (`tools/div_scale_probe.py`, SHADER-DIV-SCALE-PROBE)
+
+**Not run on hardware yet.** This section describes a tool and has no results. The translator refuses
+`v_div_scale_f32` and `v_div_scale_f64`. Three public descriptions of them disagree at the edges, and the rule has to
+come from a measurement:
+- the ISA pseudocode (in the RDNA3, RDNA4 and CDNA3 wording; the RDNA2 document's was not read);
+- the D = S0 pass-through that LLVM's divide lowering relies on;
+- the rule tinygrad's RDNA3 emulator runs after fixes drawn from its hardware tests.
+
+Taken literally, the older f32 reading of the text makes LLVM's divide return +inf for 1.0 / 2^127.
+`tools/div_scale_probe.py` runs the measurement on a GFX10 GPU through `tools/hw_oracle`, the way
+`tools/f64_omod_probe.py` does: raw kernels, one lane, the kernel's MODE set from its descriptor, wave32 and wave64.
+It reads no game files.
+
+For both widths it runs 49 numerator/denominator pairs, each as the denominator call `(d, d, n)` and the numerator
+call `(n, d, n)` of LLVM's lowering, plus 10 cases with S0 = S1 = S2, which makes 108 rows per width. The pairs
+cover:
+- zero, infinite and NaN operands;
+- denormals, among them a denormal denominator under a mid-range numerator (2^-60 [2^-284]), whose exponent gap
+  is below 96 [768], so that the denormal-denominator branch is told apart from the gap branch;
+- biased-exponent gaps of 95/96/97 [767/768/769];
+- denominators on both sides of 2^126 [2^1022];
+- quotients on both sides of 2^-126 [2^-1022];
+- numerator exponent fields of 22/23/24 [52/53/54];
+- ordinary operands.
+
+Every row runs twice, once with the mask written to VCC and once to an SGPR (s10, or s[10:11] in wave64). The
+register is preset to all ones, so the probe records D, the lane's flag and the whole mask word. D is preset too,
+to a sentinel that no operand of the matrix and no candidate prediction equals, so a row whose D is not written
+reads the sentinel back and is reported as `d_unwritten` (counted in the summary, marked in `--json` and
+`--table`) instead of passing for a value. Thirty more rows per
+width put `neg` on each source and `clamp`, `mul:2` or `div:2` on the result. Each pair also runs through LLVM's whole
+divide sequence, and the final quotient is compared with the correctly rounded one and with that quotient flushed. The
+f32 sequence omits the `s_denorm_mode` switch that LLVM wraps around its f32 FMAs, so its verdicts are comparable
+with LLVM's lowering only in the MODE that keeps f32 denormals (`i0_d3_f32keep`); in the other MODEs the printed
+tallies are labeled as not comparable (and `llvm_comparable` is false in the JSON). It uses the five MODEs of
+`tools/f64_omod_probe.py`, `game_i0_d3` first.
+
+"D = S0 where no branch assigns it" is an assumption applied identically in all three candidates, for ordinary
+operands and inside every taken branch that assigns nothing; it is what LLVM's lowering relies on and it is not
+measured (the D sentinel above is what tests it). One public emulator initialises D differently: yoshou's amdgpu-sim
+(`gcn_processor.rs`) starts from `D = S0 * S2 / S1`; gem5's f64 model assigns D only in the branches that scale.
+Neither is a candidate.
+
+Each row is compared with three candidate readings, written in the tool from those sources and labelled as
+candidates:
+- `isa_newer`: the text as worded, where the f32 reciprocal test is made in binary64 and never fires;
+- `isa_recip_width`: the same text with the reciprocal tested in the operand's width (the public emulators of the
+  older instruction sets classify with "not normal", which also differs for a zero, infinite or NaN reciprocal and for
+  a quotient that underflows to zero; no candidate models that, and the matrix has rows that tell it apart);
+- `rdna3_emu`: tinygrad's rule.
+
+The summary gives, for each MODE and width, how many rows each candidate predicts exactly (D, with any NaN for a NaN,
+and the flag). `--json` writes every row and every divide with the candidates' predictions (the mask words as
+`mask_lo` and, in wave64, `mask_hi`); `--table` prints the rows under a one-line legend. The summary is not the
+measurement: a run without `--json` ends with a line saying so, and the file written by `--json` is what to post.
+The run is expected to settle:
+- which reading, if any, RDNA2 follows;
+- what a zero, denormal, inf or NaN operand does to D and to the flag in each MODE (whether `denorm_mode_32 = 0`
+  flushes the inputs before the tests);
+- the exact thresholds;
+- what clamp and the omods do;
+- whether an SGPR destination and wave64 behave like VCC and wave32.
+
+Only after a run can a `v_div_scale` row go into the contract table of `docs/design.md`.
+
+`--modes`, `--waves`, `--widths` (`f32,f64`), `--hw-arch` and `--json` work as in the other probes, and
+`--self-test` checks the candidates without a GPU. Exit codes:
+- 0: the run completed and wave32/wave64 and the VCC/SGPR destinations agree on every row, whichever candidate
+  matched;
+- 1: they disagree;
+- 2: a CLI or harness error;
+- 77: no oracle or no GFX10 device.
+
+`tests/test_div_scale_probe.py` checks the case matrix and its boundaries, the candidates' known disagreements and
+the parsing with a fake oracle. It also checks that the kernels assemble with `llvm-mc` where that is installed.
+
+```
+python -I tools/div_scale_probe.py --json div_scale.json     # all five MODEs, both widths, wave32 and wave64
+python -I tools/div_scale_probe.py --modes game_i0_d3 --table
+python -I tools/div_scale_probe.py --self-test
+python -I tests/test_div_scale_probe.py
+```
+
 ### f16 transcendentals on the hardware (`tools/f16_trans_sweep.py`, FUZZ-29)
 
 The `16-bit results` row of `docs/design.md` listed `v_exp_f16`/`v_log_f16` and the NaN and denormal operands as
@@ -1618,6 +1752,29 @@ Measured on an RX 6700 (gfx1031, AMD Windows driver 32.0.21045.29003, ROCm wheel
 `tests/test_d16_format_probe.py` checks the rules against the #489 counts and the descriptor bits. It checks that
 each value is staged once, and that the kernels assemble for gfx1031. A fake oracle plays the GPU to check the exit
 codes. On a GFX10 GPU the test runs UNORM8 and checks the controls.
+
+### d16 rounding of image loads and samples (`tools/d16_image_probe.py`)
+
+The image counterpart to `tools/d16_format_probe.py` checks how a GFX10 GPU (RDNA1/RDNA2, through `tools/hw_oracle`)
+rounds d16 image results to f16 across three paths: `image_load` (unnormalized integer coordinates), point-filtered
+`image_sample_lz`, and bilinear `image_sample_lz` (`--frac` texels to the right of the texel centre), in wave32 and
+wave64. It covers `unorm8`, `snorm8`, `unorm16`, `snorm16`, `float16` (control: returns its own bits), and `float32`
+(1,024 patterns starting with exact f16 halfway points such as `0x3f7ff000` and `0x3f7fb000` plus their neighbours).
+Point loads and point samples are compared against the candidate rules of `tools/d16_format_probe.py` (`rte`,
+`f32_rte`, and their toward-zero and denormal-flushing variants), while bilinear d16 samples are compared against the
+hardware's own f32 bilinear sample rounded to nearest even or toward zero.
+
+```
+python -I tools/d16_image_probe.py --formats unorm8,unorm16 --waves 32,64 --frac 0.5 --json out.json
+python -I tools/d16_image_probe.py --hw-arch gfx1031 --json out.json
+python -I tools/d16_image_probe.py --self-test
+python -I tests/test_d16_image_probe.py
+```
+
+Exit status is 0 when the sweep ran, 1 when wave32 and wave64 disagree, 2 on a harness or control error (f32 load
+mismatch, point sample differing from load, `float16` mismatch, or misaligned texture), and 77 when the hardware oracle
+is unavailable or the GPU is not GFX10. `tests/test_d16_image_probe.py` covers the rules, texel generators, descriptors,
+and exit codes without a GPU or game files.
 
 ### Widening a 16-bit float NaN in a typed buffer load (`tools/f16_widen_probe.py`)
 
@@ -1948,7 +2105,7 @@ the two wave sizes agree on every word. `tools/fma_mix_probe.py --oracle hw` (th
 `tests/semantic/spirv_mini_interp.py`, then compared with the hardware under the MODE the translator assumes for the
 game (IEEE 0, DX10_CLAMP 1, f32 denormals flushed, f16 denormals kept). It gives the same word for the float
 constants in every `op_sel`/`op_sel_hi` combination, for the integer constants as f16 halves, for clamp on values that
-are not NaN, and for the f16 denormals. It differs in five ways, none fixed here:
+are not NaN, and for the f16 denormals. It differs in five ways; item 2 is fixed since 2026-11-24:
 
 1. **f16 omod.** The translator applies `mul:2`/`mul:4`/`div:2` to every f16 result. The hardware ignores them in this
    MODE (24 words: `v_add/mul/fma/fmac/exp/rcp_f16`). `v_cvt_f16_f32` drops its omod and clamp today, so its omod
@@ -1958,6 +2115,7 @@ are not NaN, and for the f16 denormals. It differs in five ways, none fixed here
    when "output denormals" are off, the `SIFoldOperands.cpp` comment quoted above). That count needs the game files.
 2. **clamp of a NaN.** The interpreter refuses `FClamp` with a NaN operand, which GLSL.std.450 leaves undefined. The
    hardware gives +0 with DX10_CLAMP 1, for `v_fmac_f16`, `v_fma_mixlo_f16` and `v_fma_mix_f32` alike (SHADER-186).
+   **Fixed since 2026-11-24:** `Gen.clamp_mods` selects +0 for a NaN before `FClamp` (`tests/semantic/test_vop3_clamp_nan.py`).
 3. **Mix-op rounding.** The hardware rounds once (the section above).
 4. **f32 denormal operands of the mix ops.** They are not flushed with `denorm_mode_32 = 0`: `0x00000001`, `0x807fffff`
    and the integer constants `1` and `64` used as f32 give the denormal, where the hardware gives a zero of its sign
@@ -2058,53 +2216,6 @@ and w dwords). Limits: one draw of one triangle, mrt0 only; the vertex
 stage is the template's, compiled by the driver; the SPI behaviour comes from the driver's metadata, so a `--set`
 the hardware does not support is not refused here.
 
-### Packed 16-bit integer operations on RDNA2 (SHADER-302)
-
-*Measured on an RDNA2 iGPU (gfx1036), Windows 11, AMD Windows driver 32.0.21045.29003, HIP backend (`amdhip64_6.dll`), AMD clang 23.0.0git (`rocm-sdk-core 10.0.0`).*
-
-380 raw compute kernels covering all 11 packed 16-bit integer instructions (`v_pk_add_u16`, `v_pk_sub_u16`, `v_pk_add_i16`, `v_pk_sub_i16`, `v_pk_mul_lo_u16`, `v_pk_mad_u16`, `v_pk_mad_i16`, `v_pk_max_u16`, `v_pk_min_u16`, `v_pk_max_i16`, `v_pk_min_i16`), tested in both wave32 and wave64:
-
-- **Constant operands under `op_sel` / `op_sel_hi`:** Integer constants under VOP3P are uniformly treated as 32-bit dwords `C`. When `op_sel[i] == 0`, bits `[15:0]` are selected; when `op_sel[i] == 1`, bits `[31:16]` are selected. Positive inline constants zero-extend (`5` → `0x00000005`: lo=`0x0005`, hi=`0x0000`; `64` → `0x00000040`: lo=`0x0040`, hi=`0x0000`). Negative inline constants sign-extend (`-1` → `0xFFFFFFFF`: lo=`0xFFFF`, hi=`0xFFFF`; `-16` → `0xFFFFFFF0`: lo=`0xFFF0`, hi=`0xFFFF`). 32-bit literals preserve their full dword (`0x12345678`: lo=`0x5678`, hi=`0x1234`; `0x80017fff`: lo=`0x7fff`, hi=`0x8001`). Float inline tokens (`0.5`, `1.0`, `-2.0`, `4.0`) assemble as their 32-bit IEEE 754 bit patterns (`1.0` → `0x3f800000`: lo=`0x0000`, hi=`0x3f80`).
-- **`clamp` saturation:** Unsigned add/mad saturate to `0xFFFF`; unsigned sub saturates underflow to `0x0000`; signed add/sub/mad saturate to `[-32768, 32767]`.
-- **Silicon vs Translator parity:** 380 of 380 kernels match bit-for-bit between native hardware and `tools/rdna2spirv.py` lowered to SPIR-V (0 mismatches, 0 wave32/wave64 differences).
-### Pixel-shader ISA on the hardware (`tools/ps_oracle.py`, EGEN-TOOL-PS-ORACLE)
-
-`tools/hw_oracle` only launches compute kernels, so what only a pixel shader has (`v_interp_*` and the parameter
-words the SPI writes into LDS, the barycentric VGPRs, exports and their formats, helper lanes) could not be
-measured there. `tools/ps_oracle.py` runs hand-written RDNA2 pixel-shader ISA in a real draw on an AMD GPU, through
-Vulkan's `VK_KHR_pipeline_binary`:
-
-1. `vk_harness` builds a pipeline from a template vertex + pixel shader and writes its binary (`VKH_BINARY_OUT`).
-   On the AMD Windows driver that is one PAL ELF: `.text` with `_amdgpu_gs_main` (the vertex stage) and
-   `_amdgpu_ps_main`, and a `.note` with the PAL metadata in msgpack, from which the driver programs the register
-   counts and the SPI setup (`spi_ps_input_ena/addr`, `spi_ps_input_cntl` per parameter, `spi_shader_col_format`).
-2. The code under test is assembled with AMD clang (`LEONIDA_AMD_CLANG`, as for hw_oracle) and replaces
-   `_amdgpu_ps_main`; `.text` grows if needed and the pixel stage's VGPR/SGPR counts are raised to the registers
-   the code names. `--set PATH=JSON` changes a metadata entry as well, e.g.
-   `.graphics_registers/.spi_ps_input_cntl/0/.fp16_interp_mode=true`.
-3. `vk_harness` builds the pipeline from the patched binary (`VKH_BINARY_IN`), draws one full-screen triangle into
-   an RGBA32F target and reads every pixel's four mrt0 dwords back bit for bit.
-
-The template sets what the code finds when it starts, so `--show-template` prints the template's own ISA and SPI
-metadata to copy the conventions from. With the built-in `interp2` template on gfx1036 the pixel stage is wave64,
-the perspective I/J barycentrics are in v0/v1, M0 comes from s2 (`s_mov_b32 m0, s2`), and parameters 0 and 1 are
-the vertex shader's locations 0 = (u, v, 0, 1) and 1 = (u, v, 0, 0), u and v going 0..2 across the screen.
-
-```powershell
-$env:LEONIDA_VK_DEVICE = "radeon"
-python -I tools/ps_oracle.py --build <runtime build> --template interp2 --show-template
-python -I tools/ps_oracle.py --build <runtime build> --template interp2 --asm body.s --size 4 1 [--json out.json]
-```
-
-Checked on an AMD Radeon iGPU (gfx1036, Windows driver 26.10.1): the driver accepts a patched binary (there is no
-check over the code), the patched code runs as the pixel shader, and `v_interp_p1/p2_f32` of `attr0.x` at the four
-pixel centres of a 4 x 1 target gives u = 0.125, 0.375, 0.625, 0.875, with `v_interp_mov_f32` reading the
-parameter words P0 = 0 and P10 = 2.0 (`tests/test_ps_oracle.py`, which runs it on hardware when
-`LEONIDA_PS_ORACLE_BUILD` names a runtime build). On other drivers the binary is not a single PAL ELF (the NVIDIA
-driver returns two blobs) and the tool exits 77. Limits: one draw of one triangle, mrt0 as RGBA32F only; the vertex
-stage is the template's, compiled by the driver; the SPI behaviour comes from the driver's metadata, so a `--set`
-the hardware does not support is not refused here.
-
 **On Linux (RADV).** Mesa's RADV returns the pipeline as one binary per stage, as `radv_shader_serialize` writes it
 (Mesa 26.3 `radv_pipeline_cache.c`, structs in `radv_shader.h`): a type word, `struct ac_shader_config` (`num_sgprs`,
 `num_vgprs`, ..., `rsrc1`), `struct radv_shader_info`, `total_size`, then `code_size`, `exec_size` and the other
@@ -2119,7 +2230,6 @@ limits: `--set` is refused (RADV keeps the SPI setup in its own structs, so a te
 needs), and only GFX10 (RDNA1/RDNA2) devices are taken, from the chip name RADV puts in the device name; GFX11 and
 later interpolate with `lds_param_load` instead of `v_interp_*`, so e.g. an RX 9070 XT (`RADV GFX1201`) gets
 `unsupported architecture` and exit 77.
-### Packed 16-bit integer operations on RDNA2 (SHADER-302)
 
 Mesa optimises varyings across stages, so a template's parameter layout can differ from the Windows driver's:
 RADV moves `interp2`'s `in0 + in1` into the vertex shader and the pixel shader reads one parameter, attr0 =
@@ -2134,9 +2244,6 @@ the Windows check's `attr0.x` code (with `v40`, past the template's 8 VGPRs) giv
 P0 = 0 and P10 = 4.0 for the single parameter, and a second patch with another constant changes the result (nothing
 is cached).
 
-- **Constant operands under `op_sel` / `op_sel_hi`:** Integer constants under VOP3P are uniformly treated as 32-bit dwords `C`. When `op_sel[i] == 0`, bits `[15:0]` are selected; when `op_sel[i] == 1`, bits `[31:16]` are selected. Positive inline constants zero-extend (`5` → `0x00000005`: lo=`0x0005`, hi=`0x0000`; `64` → `0x00000040`: lo=`0x0040`, hi=`0x0000`). Negative inline constants sign-extend (`-1` → `0xFFFFFFFF`: lo=`0xFFFF`, hi=`0xFFFF`; `-16` → `0xFFFFFFF0`: lo=`0xFFF0`, hi=`0xFFFF`). 32-bit literals preserve their full dword (`0x12345678`: lo=`0x5678`, hi=`0x1234`; `0x80017fff`: lo=`0x7fff`, hi=`0x8001`). Float inline tokens (`0.5`, `1.0`, `-2.0`, `4.0`) assemble as their 32-bit IEEE 754 bit patterns (`1.0` → `0x3f800000`: lo=`0x0000`, hi=`0x3f80`).
-- **`clamp` saturation:** Unsigned add/mad saturate to `0xFFFF`; unsigned sub saturates underflow to `0x0000`; signed add/sub/mad saturate to `[-32768, 32767]`.
-- **Silicon vs Translator parity:** 380 of 380 kernels match bit-for-bit between native hardware and `tools/rdna2spirv.py` lowered to SPIR-V (0 mismatches, 0 wave32/wave64 differences).
 #### Helper lanes at a triangle edge (`tools/ps_helper_probe.py`, SHADER-681)
 
 What a pixel wave does with the helper lanes of a partly covered 2x2 quad, which the translator's EXEC model and
@@ -2170,16 +2277,6 @@ unwritten helper register:
 The last row is what the driver's own code relies on: RADV compiles the template as `s_wqm_b64 exec, exec` at entry,
 then the interpolation and an `exp mrt0 ... done vm` with the helpers still on. The programs are wave64; a wave32
 pixel stage (`RADV_PERFTEST=pswave32`) and GFX11+ exit 77. Not measured: wave32, RDNA1/gfx1013 and the Windows driver.
-
-### Packed 16-bit integer operations on RDNA2 (SHADER-302)
-
-*Measured on an RDNA2 iGPU (gfx1036), Windows 11, AMD Windows driver 32.0.21045.29003, HIP backend (`amdhip64_6.dll`), AMD clang 23.0.0git (`rocm-sdk-core 10.0.0`).*
-
-380 raw compute kernels covering all 11 packed 16-bit integer instructions (`v_pk_add_u16`, `v_pk_sub_u16`, `v_pk_add_i16`, `v_pk_sub_i16`, `v_pk_mul_lo_u16`, `v_pk_mad_u16`, `v_pk_mad_i16`, `v_pk_max_u16`, `v_pk_min_u16`, `v_pk_max_i16`, `v_pk_min_i16`), tested in both wave32 and wave64:
-
-- **Constant operands under `op_sel` / `op_sel_hi`:** Integer constants under VOP3P are uniformly treated as 32-bit dwords `C`. When `op_sel[i] == 0`, bits `[15:0]` are selected; when `op_sel[i] == 1`, bits `[31:16]` are selected. Positive inline constants zero-extend (`5` → `0x00000005`: lo=`0x0005`, hi=`0x0000`; `64` → `0x00000040`: lo=`0x0040`, hi=`0x0000`). Negative inline constants sign-extend (`-1` → `0xFFFFFFFF`: lo=`0xFFFF`, hi=`0xFFFF`; `-16` → `0xFFFFFFF0`: lo=`0xFFF0`, hi=`0xFFFF`). 32-bit literals preserve their full dword (`0x12345678`: lo=`0x5678`, hi=`0x1234`; `0x80017fff`: lo=`0x7fff`, hi=`0x8001`). Float inline tokens (`0.5`, `1.0`, `-2.0`, `4.0`) assemble as their 32-bit IEEE 754 bit patterns (`1.0` → `0x3f800000`: lo=`0x0000`, hi=`0x3f80`).
-- **`clamp` saturation:** Unsigned add/mad saturate to `0xFFFF`; unsigned sub saturates underflow to `0x0000`; signed add/sub/mad saturate to `[-32768, 32767]`.
-- **Silicon vs Translator parity:** 380 of 380 kernels match bit-for-bit between native hardware and `tools/rdna2spirv.py` lowered to SPIR-V (0 mismatches, 0 wave32/wave64 differences).
 
 
 ### Real pixel shaders on two GPUs (`tools/ps_sweep.py`, `runtime/test/vk_ps_sweep.cpp`)
@@ -2257,9 +2354,48 @@ used the first flag without the second, and its generated vertex shader wrote th
 both GPUs, with both flags and by default they are within 2e-3 on both, and `ps_interp_f32_mods` / `ps_interp_mov_mods`
 (plain f32 and mov reads) are exact with `--bary-fallback`. `ps_sweep.py` now builds the vertex shader of a pixel
 shader with `f16_halves` in its index entry so that the halves are decoded from the same words a default translation
-reads per vertex. Not shown: the 61 individually (a 12-shader subset of the 190 agreed between the two translations on
-the RTX 4080 SUPER; draws of these shaders take about 20 s each). Only 9 of the 480 read raw
-barycentrics and need the geometry shader; all 9 agree on both GPUs.
+reads per vertex. An exhaustive follow-up on all `480` sampled shaders (`--seed 20261122`, `main` at `dde82f27e`)
+and all `12,101` PS confirmed this on an AMD Radeon RX 6650 XT (RDNA2, Windows 11 driver `32.0.21045.29003`,
+`vk_ps_sweep` variant `z`, `--timeout 30`): `29` of `12,101` PS use `MinLod` (`image_sample_d_cl`, `273` occurrences;
+`10` also have `v_interp_*_f16`, `0` read raw barycentrics), and `0` of the `480` sampled PS declare `MinLod`, so
+the MinLod fallback plays no part in this `480`-shader difference. Across the `480` shaders, `272` modules are
+byte-identical across all three translations, `10` are refused (`computed I/J pair under --bary-fallback`), and
+`198` differ (`186` reading `v_interp_*_f16` — all `186` using `high` — `12` reading raw barycentrics with
+`.bary_gs.spv`, `0` combining both in the sample; across all `12,101` PS, `5` combine both, of which `3` translate
+under `--bary-fallback --f16-interp-fallback` + `.bary_gs.spv` and `2` hit `computed I/J pair under --bary-fallback`).
+On the `198` differing shaders on the RX 6650 XT, `default` vs `--bary-fallback` alone gave `90` OK on both (all `12`
+raw-bary GS draws plus `78` `v_interp_*_f16`), `54` differing beyond tolerance (`53` gross `>0.1`, `1` moderate
+`>1e-2`), `9` NaN or zero on one side (`8` NaN on `default` only with `371`/`507`/`960` NaNs, `1` zero on `default`
+only), `12` driver crashes on both (`0xC0000005`, unchanged with an 8 MiB stack), and `33` timeouts; all `63`
+differing/NaN/zero draws are `v_interp_*_f16` shaders where the default sweep vertex shader without `f16_halves` wrote
+smooth `[0, 1]` `f32` bits that `PerVertexKHR` `UnpackHalf2x16` interpreted as negative or large `f16` values (feeding
+`sqrt`/`log`/`pow`), whereas `--bary-fallback` alone read the positive smooth `f32` values directly. Re-running the
+same `198` shaders with `--bary-fallback --f16-interp-fallback` gave `153` OK on both (`141` `v_interp_*_f16` + all
+`12` raw-bary GS), `0` differing, `0` NaN/zero mismatch, `12` failures on both, and `33` timeouts, with `153/153`
+completing draws (`89` non-clear exact + `64` clear-only exact across `573/573` targets) bit-for-bit identical under
+`ps_sweep.py compare --exact`. All `3` whole-corpus shaders combining raw barycentrics and `v_interp_*_f16` also draw
+bit-for-bit identically (`3/3` draws, `11/11` targets) against `default` on the RX 6650 XT.
+
+### Op-scoped mutation testing for `tests/semantic` (`tools/semantic_mutants.py`)
+
+`tools/semantic_mutants.py` checks which one-line bugs in `tools/rdna2spirv.py` a given `tests/semantic` file would
+miss. You scope the slice by instruction branch (`--op`), translator method (`--function`), or 1-based line range
+(`--lines`); it generates one-line mutants (swapped SPIR-V and `GLSL.std.450` opcode pairs, comparison polarity and
+signedness flips, `self.cu(N)` off-by-one constants, swapped `OpSelect` arms, and duplicated trailing operands) in a
+private temporary copy of `tools/` and runs the test file against each copy through `LEONIDA_TOOLS_DIR` (the same hook
+used by `tests/semantic/test_mutations.py`), leaving the repository untouched.
+
+```
+python -I tools/semantic_mutants.py tests/semantic/test_alu_sad.py --op v_sad_u8
+python -I tools/semantic_mutants.py tests/semantic/test_alu_sad.py --op v_sad_u8 --list
+python -I tools/semantic_mutants.py tests/semantic/test_alu_sad.py --op v_sad_u8 --timeout 120
+python -I tests/test_semantic_mutants.py
+```
+
+Any mutant the test file still passes is reported as `SURVIVED` (read each lead before adding cases, since some mutants
+are equivalent). Exit status is 0 when every mutant is caught, 1 when any survives, and 2 on a usage error or when the
+unmutated baseline fails. Synthetic only (no GPU or game files); `tests/test_semantic_mutants.py` covers mutant
+generation, scoping, and CLI exit codes.
 
 ## Coverage plan and cost
 
@@ -2278,6 +2414,14 @@ covers the operations most shaders use. Then add, in order:
    loops, two-entry cycles), run by `tools/cf_ref.py` (cpu_ref plus branches, compares and saveexec)
    and by `tests/semantic/spirv_wave_interp.py` (every invocation of a subgroup, with structured
    reconvergence), compared lane by lane in both the structured and the dispatch-loop form.
+   `tools/cf_gpu_run.py` runs the same generated programs on a Vulkan GPU, each as a one-wave compute
+   program that stores v8..v11 of every lane, and compares every lane with `cf_ref`: it shows what the
+   driver makes of the translated control flow (reconvergence after a divergent if/else, per-lane loops
+   with a break mask, the saveexec idioms). It needs `runtime/build/vk_compute_test` and no `llvm-mc`
+   (the listings carry `cf_diff`'s `; encoding:` byte counts), runs wave64 programs on a 32-wide GPU
+   with `LEONIDA_W64_EMULATE=1`, and checks itself before each campaign with a deliberately wrong
+   reference (a flipped branch must show as a mismatch). It exits 1 on a mismatch, 2 when nothing ran
+   and 3 when that check fails; a skipped program is counted with its reason, never as a pass.
    The corpus-side counterpart is `tools/ab_control_flow.py`: it renders branchy pixel shaders
    translated both ways (real loops and conditionals, and `--dispatch-loop`) and compares the two
    images byte for byte. It needs a finished shaders stage and `runtime/build/vk_texture_test`, and

@@ -12,6 +12,7 @@ import os
 import struct
 import tempfile
 import unittest
+from unittest import mock
 from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -161,6 +162,7 @@ class TestTables(unittest.TestCase):
         self.assertEqual(T.language(["Привет"]), "ru")
         self.assertEqual(T.language(["안녕하세요"]), "ko")
         self.assertEqual(T.language(["你好世界"]), "zh")
+        self.assertEqual(T.language(["مرحبا بالعالم"]), "ar")
 
     def test_group(self):
         self.assertEqual(T.table_group(["BIL1_A_1", "BIL1_B_2", "BIL1_C_3", "OTHER"]), "BIL1")
@@ -352,6 +354,63 @@ class TestCli(unittest.TestCase):
             self.assertFalse([f for f in os.listdir(tmp) if f.startswith(".text_tables-")],
                              "staging and backup files must not be left behind")
 
+    def test_failed_later_write_with_readonly_destination_cleans_up_staged_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "src")
+            os.mkdir(src)
+            write(os.path.join(src, "conv.pso"), CONV)
+            dialogue = os.path.join(tmp, "dialogue.csv")
+            old = "OLD GOOD REPORT\n"
+            with open(dialogue, "w", encoding="utf-8") as fh:
+                fh.write(old)
+            os.chmod(dialogue, 0o444)
+            tables = os.path.join(tmp, "tables.csv")
+            os.mkdir(tables)                        # a later output that cannot be written
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(T.main([src, "--dialogue", dialogue, "--tables", tables]), 2)
+            self.assertIn("cannot write", err.getvalue())
+            with open(dialogue, encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), old)
+            self.assertFalse([f for f in os.listdir(tmp) if f.startswith(".text_tables-")])
+
+    def test_successful_write_with_readonly_destination_cleans_up_backup_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "src")
+            os.mkdir(src)
+            write(os.path.join(src, "conv.pso"), CONV)
+            dialogue = os.path.join(tmp, "dialogue.csv")
+            with open(dialogue, "w", encoding="utf-8") as fh:
+                fh.write("OLD\n")
+            os.chmod(dialogue, 0o444)
+            self.assertEqual(T.main([src, "--dialogue", dialogue]), 0)
+            self.assertFalse([f for f in os.listdir(tmp) if f.startswith(".text_tables-")])
+
+    def test_windows_readonly_file_removal_restores_write_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "src")
+            os.mkdir(src)
+            write(os.path.join(src, "conv.pso"), CONV)
+            dialogue = os.path.join(tmp, "dialogue.csv")
+            with open(dialogue, "w", encoding="utf-8") as fh:
+                fh.write("OLD\n")
+            os.chmod(dialogue, 0o444)
+            tables = os.path.join(tmp, "tables.csv")
+            os.mkdir(tables)
+
+            real_remove = os.remove
+
+            def windows_strict_remove(path):
+                mode = os.stat(path).st_mode
+                if not (mode & 0o200):
+                    raise PermissionError(13, f"Access is denied: {path}")
+                return real_remove(path)
+
+            with mock.patch("os.remove", side_effect=windows_strict_remove):
+                with contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(T.main([src, "--dialogue", dialogue, "--tables", tables]), 2)
+                self.assertIn("cannot write", err.getvalue())
+            self.assertFalse([f for f in os.listdir(tmp) if f.startswith(".text_tables-")])
+
     def test_report_cannot_replace_the_carve_index(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = os.path.join(tmp, "carve")
@@ -363,6 +422,46 @@ class TestCli(unittest.TestCase):
             self.assertIn("must not overwrite an input", err.getvalue())
             with open(index, "rb") as f:
                 self.assertEqual(f.read(), b'{"files": []}')
+
+    def test_report_cannot_replace_a_file_read_from_a_source_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "src")
+            os.makedirs(os.path.join(src, "sub"))
+            resource = write(os.path.join(src, "a.bin"), make_resource(EN))
+            nested = write(os.path.join(src, "sub", "notes.txt"), b"keep")
+            for flag, target, old in (("--tables", nested, b"keep"), ("--strings", resource, make_resource(EN))):
+                with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as code:
+                    T.main([src, flag, target])
+                self.assertEqual(code.exception.code, 2)
+                self.assertIn(f"{flag} would overwrite the input", err.getvalue())
+                with open(target, "rb") as f:
+                    self.assertEqual(f.read(), old)
+
+    def test_new_report_inside_a_source_directory_is_still_written(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "src")
+            os.mkdir(src)
+            write(os.path.join(src, "a.bin"), make_resource(EN))
+            out = os.path.join(src, "tables.csv")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(T.main([src, "--tables", out]), 0)
+            self.assertTrue(os.path.isfile(out))
+
+    def test_report_cannot_replace_a_carved_stream(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            carve = os.path.join(tmp, "carve")
+            os.mkdir(carve)
+            data = make_resource(EN)
+            stream = write(os.path.join(carve, f"{0x1100:012x}.bin"), data)
+            with open(os.path.join(carve, "index.json"), "w", encoding="utf-8") as fh:
+                json.dump({"files": [{"off": 0x1100, "stored": len(data), "size": len(data), "pre": "",
+                                      "head": data[:16].hex()}]}, fh)
+            with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as code:
+                T.main([carve, "--dialogue", stream])
+            self.assertEqual(code.exception.code, 2)
+            self.assertIn("--dialogue would overwrite the input", err.getvalue())
+            with open(stream, "rb") as f:
+                self.assertEqual(f.read(), data)
 
     def test_two_outputs_naming_one_file_are_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -531,6 +630,45 @@ class TestNestedArchiveLanguage(unittest.TestCase):
             with open(out, encoding="utf-8", newline="") as fh:
                 self.assertEqual([(r["lang"], r["guess"], r["archive"]) for r in csv.DictReader(fh)],
                                  [("xx", "xx", "")])
+
+
+class TestVideoBoundaries(unittest.TestCase):
+    def test_video_separates_blobs_in_archives_and_carve_folders(self):
+        import gamedata_index
+        import zlib
+
+        first, second = bytes(T.BLOCK), b"b" * 64
+        compressed = zlib.compress(first)
+        video = bytearray(64)
+        struct.pack_into("<4sI", video, 0, b"KB2n", len(video) - 8)
+        struct.pack_into("<II", video, 0x14, 16, 16)
+        header = struct.pack("<4sIII", b"9FPR", 16, 0, 0)
+        video_off = len(header) + len(compressed)
+        second_off = video_off + len(video)
+        expected = [(len(header), first), (second_off, second)]
+
+        def forbid_video(read):
+            def guarded(source, row):
+                self.assertNotEqual(row.get("type"), "bink2")
+                return read(source, row)
+            return guarded
+
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = os.path.join(tmp, "sample.rpf")
+            write(archive, header + compressed + video + zlib.compress(second))
+            for off, data in expected:
+                write(os.path.join(tmp, f"{off:012x}.bin"), data)
+            files = [{"off": off, "size": len(data)} for off, data in expected]
+            files.insert(1, {"off": video_off, "size": len(video), "type": "bink2"})
+            with open(os.path.join(tmp, "index.json"), "w", encoding="utf-8", newline="\n") as manifest:
+                json.dump({"files": files}, manifest)
+
+            for src, reader in ((archive, gamedata_index.ArchiveSource), (tmp, gamedata_index.DirectorySource)):
+                with self.subTest(source=reader.__name__), patch.object(reader, "read", forbid_video(reader.read)):
+                    actual = [(off, blob) for _source, off, blob in T.blobs(src)]
+                    self.assertEqual([(off, len(blob)) for off, blob in actual],
+                                     [(off, len(blob)) for off, blob in expected])
+                    self.assertEqual(actual, expected)
 
 
 if __name__ == "__main__":

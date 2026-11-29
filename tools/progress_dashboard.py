@@ -1,24 +1,25 @@
 """Progress dashboard: what works, what changed and what blocks next, from outcomes the project already produces.
 
     python -I tools/progress_dashboard.py --out <folder outside the repository> [--work <work>] [--run-tests]
-                                          [--junit FILE ...] [--github] [--login NAME]
+                                          [--ctest-junit FILE] [--junit FILE ...] [--github] [--login NAME]
 
 Writes, into --out only (a folder inside the repository is refused, so nothing here can be committed by accident):
     progress.html                 one self-contained page (no network, no packages; open it from disk)
-    snapshots/progress_<utc>.json the data behind it; a snapshot equal to the previous one is not written again
+    snapshots/progress_<utc>_<hash>.json  the data behind it; an unchanged snapshot is not written again
     history.json                  one summary line per snapshot, for the trend chart
     unit_results.json             the last --run-tests outcome, kept so a later run can show what changed since
 
 Sources, each optional and reported as missing rather than counted as zero when absent:
     unit tests      --run-tests runs tests/test_*.py the way CI selects them (standard-library files with a
                     __main__ block), one process each; the outcome and the commit it ran on are kept
-    ctest           runtime/build/Testing/Temporary/LastTest.log, and any --junit file (CTest or pytest flavour)
+    ctest           --ctest-junit selects the local CTest report (default: runtime/build/Testing/Temporary/LastTest.log).
+                    --junit adds independent CTest or pytest runs.
     gpu tests       --gpu-log: saved output of runtime/test/shaders/check.py, one panel group per GPU
     contract        the translator contract table in docs/design.md, by how each row says it was confirmed
     imports         the measured import tables in docs/runtime_imports.md
     corpus          --work: counts per stage from <work>/shaders/dxbc/index.json and <work>/shaders/spirv/index.json
     github          --github, read-only through `gh`: every pull request into main (merged = implemented, open =
-                    partial), latest CI runs on main, the D3D- table of #313 checked against those merges, the
+                    partial), latest CI runs on --ci-branch (default main), the D3D- table of the D3D12 tracking issue checked against those merges, the
                     coordination issue's section sizes and, with --login, that account's claims and pull requests
 
 No game data leaves the inputs: the page and the JSON carry counts, pass/fail, error classes and the project's
@@ -30,6 +31,7 @@ import base64
 import datetime as dt
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -39,9 +41,11 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import quote
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from file_mode import published_mode  # noqa: E402
+from report_paths import same_report_path  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEMPLATE = os.path.join(ROOT, "tools", "progress_dashboard.html")
@@ -49,7 +53,7 @@ LOGO = os.path.join(ROOT, "assets", "logo.png")
 SCHEMA = "leonida.progress/1"
 STATUSES = ("verified", "implemented", "partial", "failed", "missing", "blocked", "unknown")
 PYTEST_MARKERS = re.compile(r"^import pytest|^ *HAVE_NUMPY =", re.M)   # the CI selection rule (ci.yml)
-DEFAULT_REPO = "ItsNotRexed/Leonida"
+DEFAULT_REPO = "ProjectLeonida/mandy"
 
 
 # ----------------------------------------------------------------------------------------------- helpers
@@ -143,9 +147,19 @@ def scrub(text, limit=240):
         checkout = rf"(?<![\w.:/~]){re.escape(ROOT)}"
     # Consume a same-prefix sibling too, so shown() can redact its entire path.
     checkout_path = rf"{checkout}[^\s'\"]*"
-    drive_path = r"(?i:\b[a-z]:[\\/][^\s'\"]*)"
+    # A quoted drive path ends at its quote. An unquoted one goes on over spaces while a later part still has its
+    # separator, so `D:\My work\name` is one path, but only after a part with no dot or punctuation: the prose after
+    # a file name stays, slashes included (`D:/work/a.txt and tests/test_x.py`). The other separator continues it too
+    # (`D:/My work\name`), with no punctuation in the words before that part.
+    drive = r"\b[a-z]:"
+    quoted_path = rf"(?i:(?<='){drive}[\\/][^']*(?=')|(?<=\"){drive}[\\/][^\"]*(?=\"))"
+    folder = r"(?:[^\s'\"]*[\\/])?[^\s'\"\\/.,;:]*"
+    mixed = r"(?: +[^\s'\"\\/.,;:]+)*? +[^\s'\"\\/:]+[\\/]"
+    more = r"(?: +(?![a-z]:[\\/])[^\s'\"\\/]+)*? +(?![a-z]:[\\/])[^\s'\"\\/]+{sep}"
+    drive_path = "(?i:" + "|".join(rf"{drive}{sep}(?:{folder}(?:{mixed}|{more.format(sep=sep)}))*[^\s'\"]*"
+                                   for sep in (r"\\", "/")) + ")"
     posix_path = r"(?<![\w.:/~])/[^\s/'\"][^\s'\"]*"
-    line = re.sub(rf"{checkout_path}|{drive_path}|{posix_path}", shown, line)
+    line = re.sub(rf"{quoted_path}|{checkout_path}|{drive_path}|{posix_path}", shown, line)
     if HOME and len(HOME) > 3:
         line = line.replace(HOME, "~")
     line = re.sub(r"~[\\/][^\s'\"]*", "<path>", line)
@@ -370,6 +384,14 @@ def group_of_test(name):
 
 
 # ----------------------------------------------------------------------------------------------- ctest / junit
+def _test_duration(value: str | None) -> float | None:
+    try:
+        seconds = float(value or "")
+    except ValueError:
+        return None
+    return seconds if math.isfinite(seconds) and seconds >= 0 else None
+
+
 def parse_junit(xml):
     """[(name, result, seconds, detail)] from CTest (--output-junit) or pytest (--junitxml) XML."""
     root = xml if isinstance(xml, ET.Element) else ET.fromstring(xml)
@@ -389,33 +411,84 @@ def parse_junit(xml):
             name, cls = tc.get("name") or "?", tc.get("classname")
             if cls and cls != name:
                 name = f"{cls}::{name}"
-            try:
-                secs = float(tc.get("time")) if tc.get("time") else None
-            except ValueError:
-                secs = None
+            secs = _test_duration(tc.get("time"))
             detail = scrub((fail.get("message") or "") if fail is not None else "")
             out.append((name, res, secs, detail))
     return out
 
 
+_CTEST_HEADER_RE = re.compile(r"^\d+/\d+ Test: (.+)$")
+
+
+def _trailer_end_time_name(lines: list[str], end_of_output_index: int) -> str | None:
+    """Return `<name>` from the immediate CTest trailer's `\"<name>\" end time: ` line, or None."""
+    sep = "-" * 58
+    separators = 0
+    for idx in range(end_of_output_index + 1, len(lines)):
+        line = lines[idx]
+        if line == sep:
+            separators += 1
+            if separators >= 2:
+                return None
+            continue
+        if line.startswith('"'):
+            marker = line.rfind('" end time: ')
+            if marker > 0:
+                return line[1:marker]
+        if line == "<end of output>" or line == "Output:" or line.startswith(("Start testing: ", "End testing: ")):
+            return None
+        if _CTEST_HEADER_RE.match(line):
+            return None
+    return None
+
+
 def parse_lasttest(text: str) -> list[tuple[str, str, float | None]]:
     """[(name, result, seconds)] from CTest's Testing/Temporary/LastTest.log."""
+    sep = "-" * 58
     out, name, secs = [], None, None
     captured = False
-    nested_runs = 0
+    # Stack of [in_output, inner_test_name] for nested `Start testing:` runs inside captured output.
+    nested: list[list[object]] = []
     lines = text.splitlines()
     for index, line in enumerate(lines):
         next_line = lines[index + 1] if index + 1 < len(lines) else ""
         if captured:
-            # CTest writes child output verbatim, so it can contain complete nested logs.
-            if line.startswith("Start testing: ") and next_line == "-" * 58:
-                nested_runs += 1
-            elif nested_runs and line.startswith("End testing: "):
-                nested_runs -= 1
-            elif not nested_runs and line == "<end of output>" and next_line.startswith("Test time ="):
-                captured = False
+            # CTest writes child output verbatim, so it can contain complete or truncated nested logs.
+            if line.startswith("Start testing: ") and next_line == sep:
+                nested.append([False, None])
+            elif line == "<end of output>" and next_line.startswith("Test time ="):
+                # Unwind any nested runs whose Output: block is already closed (or never opened) and omitted End testing:.
+                while nested and not nested[-1][0]:
+                    nested.pop()
+                if not nested:
+                    captured = False
+                else:
+                    trailer_name = _trailer_end_time_name(lines, index)
+                    matched_depth = None
+                    if trailer_name is not None:
+                        for depth in range(len(nested) - 1, -1, -1):
+                            if nested[depth][1] == trailer_name:
+                                matched_depth = depth
+                                break
+                    if matched_depth is not None:
+                        del nested[matched_depth + 1:]
+                        nested[matched_depth][0] = False
+                    elif trailer_name is not None and trailer_name == name:
+                        # All open nested Output: blocks were truncated before their own `<end of output>`.
+                        nested.clear()
+                        captured = False
+                    else:
+                        nested[-1][0] = False
+            elif nested and not nested[-1][0]:
+                m = _CTEST_HEADER_RE.match(line)
+                if m:
+                    nested[-1][1] = m.group(1).strip()
+                elif line == "Output:" and next_line == sep:
+                    nested[-1][0] = True
+                elif line.startswith("End testing: "):
+                    nested.pop()
             continue
-        m = re.match(r"^\d+/\d+ Test: (.+)$", line)
+        m = _CTEST_HEADER_RE.match(line)
         if m:
             name, secs = m.group(1).strip(), None
             continue
@@ -423,10 +496,11 @@ def parse_lasttest(text: str) -> list[tuple[str, str, float | None]]:
             continue
         if line == "Output:":
             captured = True
+            nested.clear()
             continue
         m = re.match(r"^Test time =\s*([\d.]+) sec", line)
         if m:
-            secs = float(m.group(1))
+            secs = _test_duration(m.group(1))
             continue
         if line.startswith("Test Passed"):
             res = "pass"
@@ -449,25 +523,36 @@ def collect_ctest(col, args):
     seen = 0
     log = os.path.join(ROOT, "runtime", "build", "Testing", "Temporary", "LastTest.log")
     sets = []
-    if os.path.isfile(log):
+    reports = []
+    local_report = getattr(args, "ctest_junit", None)
+    if local_report:
+        reports.append(("ctest_junit", "ctest", local_report))
+    elif os.path.isfile(log):
         sets.append(("ctest", log, [(n, r, s, "") for n, r, s in parse_lasttest(read_utf8(log))], True))
         col.source("ctest_lasttest", log, "ok", len(sets[-1][2]))
     else:
         col.source("ctest_lasttest", log, "missing", note="no runtime/build CTest run on this machine")
     for path in args.junit or []:
+        if local_report and same_report_path(path, local_report):
+            continue
+        reports.append(("junit", "junit:" + os.path.basename(path), path))
+    for source_id, label, path in reports:
         if not os.path.isfile(path):
-            col.source("junit", path, "missing")
+            col.source(source_id, path, "missing")
             continue
         try:
             root = ET.parse(path).getroot()
-        except (ET.ParseError, LookupError, ValueError) as e:
-            col.source("junit", path, "invalid", note=str(e))
+        except (ET.ParseError, LookupError, ValueError, OSError) as e:
+            col.source(source_id, path, "invalid", note=str(e))
             continue
         # CTest writes a single testsuite with a disabled count and hostname. pytest wraps its suite in testsuites.
         is_ctest = root.tag == "testsuite" and {"disabled", "hostname"} <= root.attrib.keys()
+        if source_id == "ctest_junit" and not is_ctest:
+            col.source(source_id, path, "invalid", note="expected a CTest --output-junit report")
+            continue
         rows = parse_junit(root)
-        sets.append(("junit:" + os.path.basename(path), path, rows, is_ctest))
-        col.source("junit", path, "ok", len(rows))
+        sets.append((label, path, rows, is_ctest))
+        col.source(source_id, path, "ok", len(rows))
     for label, path, rows, is_ctest in sets:
         ran = os.path.getmtime(path)
         for name, res, secs, detail in rows:
@@ -818,11 +903,118 @@ def collect_pulls(col, repo, merged, open_prs, limit=PR_LIMIT):
              "items": item_ids(p.get("title")), "author": (p.get("author") or {}).get("login")} for p in latest]
 
 
-def collect_github(col, repo, login):
-    col.panel("d3d12", "D3D12 → Vulkan layer items (#313)", "D3D- items")
-    col.panel("ci", "CI on main", "workflows")
+D3D_ISSUE_TITLE = "D3D12 → Vulkan layer"
+
+
+def find_d3d_issue(repo):
+    """Number of the open issue that tracks the D3D12 → Vulkan layer in this repository, or None.
+
+    It is looked up by title, like the coordination issue: a fixed number only holds for one repository (it was
+    #313 where the project started), and in another one the same number is some unrelated issue or pull request."""
+    found = gh_json(["issue", "list", "-R", repo, "--state", "open", "--search", "D3D12 Vulkan layer in:title",
+                     "--json", "number,title"]) or []
+    want = re.sub(r"\W+", " ", D3D_ISSUE_TITLE).lower().split()
+    for issue in sorted(found, key=lambda i: i["number"]):
+        if re.sub(r"\W+", " ", issue.get("title") or "").lower().split()[:len(want)] == want:
+            return issue["number"]
+    return None
+
+
+CI_RUN_LIMIT = 40
+CI_WORKFLOW_LIMIT = 1000
+
+
+def ci_run_result(run):
+    """Dashboard status, precise CI state and next action; never turn missing evidence into a pass."""
+    status, conclusion = run.get("status"), run.get("conclusion")
+    if status == "action_required" or conclusion == "action_required":
+        return "blocked", "authorization_pending", "Maintainer: review the external workflow before authorizing it."
+    if status in ("queued", "requested", "waiting", "pending", "in_progress"):
+        return "unknown", "pending", "Wait for completion; inspect the run for queue, concurrency or approval blockers."
+    if status == "completed":
+        if conclusion == "success":
+            return "verified", "passed", "Inspect the linked run for its scope; this is not a verdict on all required checks."
+        if conclusion in ("failure", "timed_out", "startup_failure"):
+            return "failed", "failed", "Inspect failed jobs and steps in the linked run; preserve the failing gate."
+        if conclusion == "skipped":
+            return "unknown", "skipped", "Check workflow/job conditions and prerequisites; skipped is not tested."
+        if conclusion == "cancelled":
+            return "unknown", "cancelled", "Check cancellation or a superseding run; rerun only if still needed."
+        if conclusion == "neutral":
+            return "unknown", "neutral", "Inspect the run; a neutral result does not establish a passing check."
+    return "unknown", "unknown", "Inspect the run's status and conclusion; no pass or failure can be inferred."
+
+
+def collect_ci(col, repo, branch):
+    """Read metadata only. Run history is bounded; absence does not identify a trigger skip."""
+    runs = gh_json(["run", "list", "-R", repo, "--branch", branch, "--all", "--limit", str(CI_RUN_LIMIT),
+                    "--json", "workflowDatabaseId,workflowName,conclusion,status,headSha,createdAt,url,databaseId,attempt,event"])
+    workflows = gh_json(["workflow", "list", "-R", repo, "--all", "--limit", str(CI_WORKFLOW_LIMIT),
+                         "--json", "id,name,path,state"])
+    actions_url = f"https://github.com/{repo}/actions"
+    latest = {}
+    # Stable IDs keep renamed workflows together and equally named workflows separate.
+    for r in sorted(runs or [], key=lambda r: (r.get("createdAt") or "", r["databaseId"]), reverse=True):
+        latest.setdefault(r["workflowDatabaseId"], r)
+    inventory = {w["id"]: w for w in workflows or []}
+    col.source("github_ci", None, "invalid" if runs is None else "ok", len(latest),
+               note=f"Latest observed run per workflow on {branch}, within {CI_RUN_LIMIT} runs across all events. "
+                    + ("Run query failed: check gh authentication, read access and network."
+                       if runs is None else "Absence does not prove a skip or missing configuration; not a required-check verdict."))
+    col.source("github_ci_workflows", None, "invalid" if workflows is None else "ok", len(inventory),
+               note=("Workflow inventory query failed: check gh authentication, read access and network."
+                     if workflows is None else f"Repository-wide configuration, including disabled workflows; limit {CI_WORKFLOW_LIMIT}."
+                     + (" Limit reached; inventory may be incomplete." if len(workflows) >= CI_WORKFLOW_LIMIT else "")))
+    for wid in sorted(set(latest) | set(inventory)):
+        r, w = latest.get(wid), inventory.get(wid, {})
+        configuration = w.get("state")
+        disabled = configuration in ("disabled_manually", "disabled_inactivity", "disabled_fork", "deleted")
+        if r:
+            status, state, action = ci_run_result(r)
+            what = f"{state}: status={r.get('status') or 'unknown'}, conclusion={r.get('conclusion') or 'unknown'}"
+            what += f"; associated head {(r.get('headSha') or 'unknown')[:10]}; event={r.get('event') or 'unknown'}"
+        elif disabled:
+            status, state = "missing", "not_configured"
+            what = "not configured for execution"
+            action = "Maintainer: check whether this workflow should be enabled or restored."
+        elif runs is None:
+            status, state = "unknown", "source_unavailable"
+            what = "run evidence unavailable"
+            action = "Check gh authentication, read access and network; refresh the report."
+        elif configuration == "active":
+            status, state = "unknown", "not_observed"
+            what = f"no run observed on {branch} in the last {CI_RUN_LIMIT} runs"
+            action = "Check branch/path/event triggers and a wider run history; do not infer a skip."
+        else:
+            status, state = "unknown", "unknown"
+            what = "workflow configuration is unknown"
+            action = "Inspect repository Actions settings and workflow metadata."
+        if configuration:
+            what += f"; repository configuration={configuration}"
+            if r and disabled:
+                action += " Maintainer: also check whether this disabled workflow should be enabled or restored."
+        workflow_file = (w.get("path") or "").removeprefix(".github/workflows/")
+        workflow_url = f"{actions_url}/workflows/{quote(workflow_file, safe='')}" if workflow_file else actions_url
+        r = r or {}
+        col.add(f"ci.{wid}", "ci", "latest observed run per workflow", w.get("name") or r.get("workflowName") or str(wid),
+                status, detail=f"{what}. {action}", ci_state=state, action=action, configuration_state=configuration,
+                workflow_id=wid, workflow_path=w.get("path"), branch=branch, head_sha=r.get("headSha"),
+                run_id=r.get("databaseId"), run_attempt=r.get("attempt"), event=r.get("event"),
+                run_status=r.get("status"), conclusion=r.get("conclusion"), at=r.get("createdAt"), url=r.get("url") or workflow_url)
+    if not latest and not inventory:
+        unavailable = runs is None or workflows is None
+        state = "source_unavailable" if unavailable else "not_configured"
+        action = ("Check gh authentication, read access and network; refresh the report." if unavailable else
+                  "Maintainer: inspect Actions settings and expected workflow files; no workflows were returned.")
+        col.add("ci.inventory", "ci", "workflow configuration", "CI workflows", "unknown" if unavailable else "missing",
+                detail=f"{state}. {action}", ci_state=state, action=action, branch=branch, url=actions_url)
+
+
+def collect_github(col, repo, login, d3d_issue=None, ci_branch="main"):
+    col.panel("d3d12", "D3D12 → Vulkan layer items", "D3D- items")
+    col.panel("ci", f"CI on {ci_branch}", "workflows")
     if not shutil.which("gh"):
-        col.source("github", None, "missing", note="gh is not installed")
+        col.source("github", None, "missing", note="gh is not installed; install GitHub CLI to read CI evidence")
         return {}
     summary = {"repo": repo}
     # every pull request into main, so a merge shows up on the next run even before a tracking table is edited
@@ -837,28 +1029,18 @@ def collect_github(col, repo, login):
     else:
         summary["merged_latest"] = collect_pulls(col, repo, merged, open_prs)
         merged_set, open_set = {p["number"] for p in merged}, {p["number"] for p in open_prs}
-    runs = gh_json(["run", "list", "-R", repo, "--branch", "main", "--limit", "40",
-                    "--json", "workflowName,conclusion,status,headSha,createdAt,url"])
-    if runs is None:
-        col.source("github_ci", None, "invalid", note="gh run list failed (not logged in?)")
+    collect_ci(col, repo, ci_branch)
+    d3d_number = d3d_issue or find_d3d_issue(repo)
+    issue = None
+    if d3d_number is None:
+        col.source("github_d3d12", None, "missing",
+                   note=f'no open issue titled "{D3D_ISSUE_TITLE} ..." in {repo}: pass --d3d-issue N to name one')
     else:
-        latest, pending = {}, {}
-        for r in runs:      # newest first: the first completed run per workflow decides; a newer one still running is noted
-            if r["status"] == "completed":
-                latest.setdefault(r["workflowName"], r)
-            elif r["workflowName"] not in latest:
-                pending.setdefault(r["workflowName"], r)
-        for name in sorted(set(latest) | set(pending)):
-            r, newer = latest.get(name), pending.get(name)
-            if r is None:
-                status, what, r = "unknown", f"no completed run in the last 40; one {newer['status']}", newer
-            else:
-                status, what = ("verified" if r["conclusion"] == "success" else "failed"), r["conclusion"]
-            col.add(f"ci.{name}", "ci", "latest completed run per workflow", name, status,
-                    detail=f"{what} on {r['headSha'][:10]}" + (f"; a newer run is {newer['status']}" if newer and newer is not r else ""),
-                    at=r["createdAt"], url=r.get("url"))
-        col.source("github_ci", None, "ok", len(latest))
-    issue = gh_json(["issue", "view", "313", "-R", repo, "--json", "body,updatedAt"])
+        col.panel("d3d12", f"D3D12 → Vulkan layer items (#{d3d_number})", "D3D- items")
+        summary["d3d_issue"] = d3d_number
+        issue = gh_json(["issue", "view", str(d3d_number), "-R", repo, "--json", "body,updatedAt"])
+        if not issue:
+            col.source("github_d3d12", None, "invalid", note=f"issue #{d3d_number} could not be read")
     if issue:
         n = 0
         table_ids, table_done = set(), set()
@@ -877,19 +1059,19 @@ def collect_github(col, repo, login):
                 n += 1
                 col.add(f"d3d.{plain(row[0])}", "d3d12", why, f"{plain(row[0])} {plain(row[1])}"[:120], status,
                         detail=(st or why)[:200], owner=owner, prs=pr[:120])
-        col.source("github_313", None, "ok", n, note=f"issue updated {issue.get('updatedAt')}")
+        col.source("github_d3d12", None, "ok", n, note=f"issue #{d3d_number}, updated {issue.get('updatedAt')}")
         if n:
             # the table lists only items still in progress; a merged item leaves it, so the merges are counted where they are recorded
             lists_read = merged_set is not None
             merged_ids = d3d_item_ids(merged) if lists_read else set()
             open_ids = d3d_item_ids(open_prs) if lists_read else set()
-            pr_done = (merged_ids - table_ids) - open_ids    # rows in #313 keep the table's state; the rest need a merged PR and no open one
+            pr_done = (merged_ids - table_ids) - open_ids    # rows in the issue keep the table's state; the rest need a merged PR and no open one
             col.metric("d3d12.merged", "d3d12", "D3D- items merged on main" + ("" if lists_read else " (partial)"),
                        len(table_done | pr_done), len(table_ids | merged_ids | open_ids),
-                       "#313 rows whose state is implemented (d3d_state), plus D3D- IDs not in #313 that a merged PR title names "
-                       "and no open PR title names / all known D3D- IDs (#313 rows plus IDs named by any merged or open PR title)",
+                       "tracking-issue rows whose state is implemented (d3d_state), plus D3D- IDs not in it that a merged PR title names "
+                       "and no open PR title names / all known D3D- IDs (its rows plus IDs named by any merged or open PR title)",
                        note=None if lists_read else "partial: the merged or open PR list could not be read, "
-                                                     "so only the #313 rows are counted")
+                                                     "so only the tracking issue's rows are counted")
     coord = gh_json(["issue", "list", "-R", repo, "--state", "open", "--search", "Coordinating who works on what in:title",
                      "--json", "number,title,updatedAt"])
     if coord:
@@ -911,9 +1093,11 @@ def collect_github(col, repo, login):
             claims = []
             for n in [num] + ([int(prev.group(1))] if prev else []):
                 comments = gh_json(["issue", "view", str(n), "-R", repo, "--json", "comments"]) or {}
-                claims += [{"at": c.get("createdAt"), "issue": n, "text": plain(c["body"].splitlines()[0])[:160]}
-                           for c in comments.get("comments", [])
-                           if c.get("author", {}).get("login") == login and "claiming" in c["body"].lower()]
+                for c in comments.get("comments", []):
+                    body_text = c.get("body") or ""
+                    if (c.get("author") or {}).get("login") == login and "claiming" in body_text.lower():
+                        first_line = (body_text.splitlines() or [""])[0]
+                        claims.append({"at": c.get("createdAt"), "issue": n, "text": plain(first_line)[:160]})
             prs = gh_json(["pr", "list", "-R", repo, "--author", login, "--state", "all", "--limit", "50",
                            "--json", "number,title,state,isDraft,updatedAt"]) or []
             summary["mine"] = {"login": login, "claims": claims,
@@ -940,9 +1124,10 @@ def build(args, out_dir):
     collect_contract(col)
     collect_imports(col)
     collect_corpus(col, args.work)
-    gh = collect_github(col, args.repo, args.login) if args.github else {}
+    gh = collect_github(col, args.repo, args.login, args.d3d_issue, args.ci_branch or "main") if args.github else {}
     if not args.github:
-        col.source("github", None, "skipped", note="pass --github to read pull requests into main, CI, #313 and the coordination issue")
+        col.source("github", None, "skipped", note="pass --github to read pull requests into main, CI, the D3D12 tracking issue and the "
+                                                    "coordination issue")
     snap = {
         "schema": SCHEMA, "generated_at": iso(now_utc()), "git": g,
         "panels": [col.panels[k] for k in ("tests", "runtime", "gpu", "contract", "imports", "corpus", "merged", "d3d12", "ci") if k in col.panels],
@@ -977,14 +1162,32 @@ def render_page(snap, history):
     return template.replace("/*__PROGRESS_LOGO__*/", logo_src()).replace("/*__PROGRESS_DATA__*/null", payload)
 
 
+def _load_history(hist_path):
+    if not os.path.isfile(hist_path):
+        return []
+    try:
+        history = json.loads(read_utf8(hist_path).lstrip("\ufeff"))
+    except ValueError as exc:
+        raise ValueError(f"{hist_path}: invalid JSON: {exc}") from None
+    if not isinstance(history, list) or any(
+        not isinstance(item, dict)
+        or not isinstance(item.get("content_hash"), str)
+        or not isinstance(item.get("metrics"), dict)
+        for item in history
+    ):
+        raise ValueError(f"{hist_path}: expected a JSON list of snapshot summaries")
+    return history
+
+
 def write_outputs(snap, out_dir):
     os.makedirs(os.path.join(out_dir, "snapshots"), exist_ok=True)
     hist_path = os.path.join(out_dir, "history.json")
-    history = json.loads(read_utf8(hist_path)) if os.path.isfile(hist_path) else []
+    history = _load_history(hist_path)
     new = not history or history[-1]["content_hash"] != snap["content_hash"][:16]
     if new:
         stamp = snap["generated_at"].replace("-", "").replace(":", "")
-        save_text(os.path.join(out_dir, "snapshots", f"progress_{stamp}.json"), dump_json(snap))
+        archive = f"progress_{stamp}_{snap['content_hash']}.json"
+        save_text(os.path.join(out_dir, "snapshots", archive), dump_json(snap))
         history.append(summary_line(snap))
         save_text(hist_path, dump_json(history))
     save_text(os.path.join(out_dir, "progress.html"), render_page(snap, history))
@@ -999,13 +1202,31 @@ def main(argv=None):
     ap.add_argument("--tests", metavar="REGEX", help="with --run-tests, only the test files matching REGEX")
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2), help="test processes at a time")
     ap.add_argument("--test-timeout", type=int, default=300, help="seconds per test file")
-    ap.add_argument("--junit", nargs="*", metavar="FILE", help="CTest --output-junit or pytest --junitxml files")
+    ap.add_argument("--ctest-junit", metavar="FILE", help="use the local CTest --output-junit report in place of LastTest.log")
+    ap.add_argument("--junit", nargs="*", metavar="FILE", help="additional independent CTest or pytest JUnit reports")
     ap.add_argument("--gpu-log", nargs="*", metavar="FILE[=LABEL]",
                     help="saved output of runtime/test/shaders/check.py; LABEL names the GPU, driver and OS")
-    ap.add_argument("--github", action="store_true", help="read pull requests into main, CI runs, #313 and the coordination issue through gh")
+    ap.add_argument("--github", action="store_true", help="read pull requests into main, CI runs, the D3D12 tracking issue and the coordination issue "
+                                                         "through gh")
     ap.add_argument("--repo", default=DEFAULT_REPO, help=f"GitHub repository (default {DEFAULT_REPO})")
+    ap.add_argument("--ci-branch", help="with --github, CI branch to inspect (default main; PR panels still use main)")
+    ap.add_argument("--d3d-issue", type=int, metavar="N",
+                    help=f'with --github, the issue holding the D3D- table (default: the open issue titled '
+                         f'"{D3D_ISSUE_TITLE} ...")')
     ap.add_argument("--login", help="with --github, show this account's claims and pull requests")
     args = ap.parse_args(argv)
+    if args.ci_branch is not None and not args.github:
+        ap.error("--ci-branch requires --github")
+    if args.ci_branch is not None and not args.ci_branch.strip():
+        ap.error("--ci-branch must not be empty")
+    if args.login is not None and not args.github:
+        ap.error("--login requires --github")
+    if args.d3d_issue is not None and not args.github:
+        ap.error("--d3d-issue requires --github")
+    if args.d3d_issue is not None and args.d3d_issue < 1:
+        ap.error("--d3d-issue must be a positive integer")
+    if args.tests is not None and not args.run_tests:
+        ap.error("--tests requires --run-tests")
     if args.jobs < 1:
         ap.error("--jobs must be a positive integer")
     if args.test_timeout < 1:
@@ -1023,7 +1244,12 @@ def main(argv=None):
         print(f"--work {args.work} is not a folder", file=sys.stderr)
         return 2
     if args.run_tests:
-        args.test_files = [f for f in ci_test_files() if not args.tests or re.search(args.tests, f)]
+        try:
+            all_tests = ci_test_files()
+        except OSError as exc:
+            print(f"error: {exc.filename or ''}: {exc.strerror or exc}", file=sys.stderr)
+            return 2
+        args.test_files = [f for f in all_tests if not args.tests or re.search(args.tests, f)]
         if args.tests and not args.test_files:
             ap.error("--tests did not match any test files")
     if os.path.exists(out_dir) and not os.path.isdir(out_dir):
@@ -1036,10 +1262,13 @@ def main(argv=None):
         return 2
     try:
         snap = build(args, out_dir)
+        new = write_outputs(snap, out_dir)
     except OSError as exc:
         print(f"error: {exc.filename or ''}: {exc.strerror or exc}", file=sys.stderr)
         return 2
-    new = write_outputs(snap, out_dir)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     n = len(snap["components"])
     print(f"{n} units, {len(snap['metrics'])} metrics -> {os.path.join(out_dir, 'progress.html')}"
           + ("" if new else " (no change since the last snapshot)"))

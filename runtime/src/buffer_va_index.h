@@ -17,6 +17,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <set>
 #include <utility>
@@ -30,11 +31,16 @@ public:
     void insert(std::uint64_t va, std::uint64_t size, Id id) {
         if (!va || !size) return;
         const auto [it, added] = ranges_.try_emplace({va, id}, size);
+        try {
+            sizes_.insert(size);
+        } catch (...) {
+            if (added) ranges_.erase(it);
+            throw;
+        }
         if (!added) {  // the same (va, id) again: its new size replaces the old one
             drop_size(it->second);
             it->second = size;
         }
-        sizes_.insert(size);
         longest_ = *sizes_.rbegin();
     }
 
@@ -78,11 +84,30 @@ public:
         return found;
     }
 
+    // find() can return a shorter alias. Only a complete range can serve the view without new backing.
+    bool covers(std::uint64_t va, std::uint64_t bytes) const {
+        Hit hit{};
+        return find(va, hit, bytes) && bytes <= hit.size - (va - hit.start);
+    }
+
+    // Whether any range overlaps [va, va + bytes) (bytes 0 counts as 1).
+    bool overlaps(std::uint64_t va, std::uint64_t bytes) const {
+        Hit hit{};
+        if (find(va, hit)) return true;
+        const auto it = ranges_.lower_bound({va, Id{}});
+        return it != ranges_.end() && it->first.first - va < (bytes ? bytes : 1);
+    }
+
     std::size_t size() const { return ranges_.size(); }
     std::uint64_t longest() const { return longest_; }
+    // f(first VA, bytes) for every range, in VA order.
+    template <class F>
+    void for_each(F&& f) const {
+        for (const auto& [key, bytes] : ranges_) f(key.first, bytes);
+    }
 
 private:
-    static constexpr Id max_id() { return ~Id(0); }
+    static constexpr Id max_id() { return (std::numeric_limits<Id>::max)(); }
 
     void drop_size(std::uint64_t size) { sizes_.erase(sizes_.find(size)); }  // one copy, not every range of that size
 

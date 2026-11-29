@@ -8,9 +8,11 @@
 // exposed buffers form an offscreen ring; each present blits the current slot into the acquired native image.
 #include "../shims/dxgi_swapchain.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -36,6 +38,23 @@ struct Fake {
     VkImage blit_dst = VK_NULL_HANDLE;
     unsigned presents = 0;
     unsigned created_offscreen = 0;
+    // Failure injection for the failed-ResizeBuffers cases: the next N swapchain or image creations fail.
+    unsigned fail_swapchain_creates = 0;
+    unsigned fail_image_creates = 0;
+    unsigned swapchains_made = 0;
+    unsigned destroyed_images = 0;
+    VkSwapchainKHR live = VK_NULL_HANDLE;     // the swapchain that can acquire
+    VkSwapchainKHR retired = VK_NULL_HANDLE;  // retired by a vkCreateSwapchainKHR, failed or not
+    // For kevincommits' mock-driver findings in #1608 (RT-SWAPCHAIN-MOCK-FINDINGS):
+    std::vector<VkSwapchainKHR> old_swapchains;  // oldSwapchain of every vkCreateSwapchainKHR, failed or not
+    std::vector<VkSwapchainKHR> destroyed_swapchains;
+    unsigned unsupported_surfaces = 0;  // the next N surface-support queries answer VK_FALSE
+    unsigned surface_support_calls = 0;
+    unsigned destroyed_surfaces = 0;
+    VkCompositeAlphaFlagsKHR supported_alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    VkCompositeAlphaFlagBitsKHR create_alpha = VkCompositeAlphaFlagBitsKHR(0);
+    bool linear_filter = true;  // the format can be filtered with optimal tiling
+    VkFilter blit_filter = VK_FILTER_MAX_ENUM;
 };
 Fake g;
 
@@ -53,10 +72,21 @@ VKAPI_ATTR VkResult VKAPI_CALL create_win32_surface(VkInstance, const VkWin32Sur
     if (out) *out = reinterpret_cast<VkSurfaceKHR>(kSurface);
     return VK_SUCCESS;
 }
-VKAPI_ATTR void VKAPI_CALL destroy_surface(VkInstance, VkSurfaceKHR, const VkAllocationCallbacks*) {}
+VKAPI_ATTR void VKAPI_CALL destroy_surface(VkInstance, VkSurfaceKHR, const VkAllocationCallbacks*) {
+    ++g.destroyed_surfaces;
+}
 VKAPI_ATTR VkResult VKAPI_CALL surface_support(VkPhysicalDevice, std::uint32_t, VkSurfaceKHR, VkBool32* out) {
-    if (out) *out = VK_TRUE;
+    ++g.surface_support_calls;
+    const bool unsupported = g.unsupported_surfaces > 0;
+    if (unsupported) --g.unsupported_surfaces;
+    if (out) *out = unsupported ? VK_FALSE : VK_TRUE;
     return VK_SUCCESS;
+}
+VKAPI_ATTR void VKAPI_CALL format_properties(VkPhysicalDevice, VkFormat, VkFormatProperties* props) {
+    std::memset(props, 0, sizeof(*props));
+    props->optimalTilingFeatures = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT |
+                                   VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    if (g.linear_filter) props->optimalTilingFeatures |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
 }
 VKAPI_ATTR VkResult VKAPI_CALL surface_caps(VkPhysicalDevice, VkSurfaceKHR, VkSurfaceCapabilitiesKHR* caps) {
     if (!caps) return VK_ERROR_INITIALIZATION_FAILED;
@@ -69,6 +99,7 @@ VKAPI_ATTR VkResult VKAPI_CALL surface_caps(VkPhysicalDevice, VkSurfaceKHR, VkSu
     caps->supportedUsageFlags = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                                 VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     caps->currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    caps->supportedCompositeAlpha = g.supported_alpha;
     return VK_SUCCESS;
 }
 VKAPI_ATTR VkResult VKAPI_CALL surface_formats(VkPhysicalDevice, VkSurfaceKHR, std::uint32_t* count,
@@ -99,11 +130,23 @@ VKAPI_ATTR void VKAPI_CALL memory_properties(VkPhysicalDevice, VkPhysicalDeviceM
 VKAPI_ATTR VkResult VKAPI_CALL create_swapchain(VkDevice, const VkSwapchainCreateInfoKHR* info,
                                                 const VkAllocationCallbacks*, VkSwapchainKHR* out) {
     if (!info || !out) return VK_ERROR_INITIALIZATION_FAILED;
+    // The Vulkan rule this test leans on: oldSwapchain is retired even when creation fails.
+    g.old_swapchains.push_back(info->oldSwapchain);
+    g.create_alpha = info->compositeAlpha;
+    if (info->oldSwapchain) g.retired = info->oldSwapchain;
+    if (g.fail_swapchain_creates) {
+        --g.fail_swapchain_creates;
+        if (g.live == info->oldSwapchain) g.live = VK_NULL_HANDLE;
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
     g.create_min_image_count = info->minImageCount;
-    *out = reinterpret_cast<VkSwapchainKHR>(kSwapchain);
+    *out = reinterpret_cast<VkSwapchainKHR>(kSwapchain + 0x10 * g.swapchains_made++);
+    g.live = *out;
     return VK_SUCCESS;
 }
-VKAPI_ATTR void VKAPI_CALL destroy_swapchain(VkDevice, VkSwapchainKHR, const VkAllocationCallbacks*) {}
+VKAPI_ATTR void VKAPI_CALL destroy_swapchain(VkDevice, VkSwapchainKHR swapchain, const VkAllocationCallbacks*) {
+    g.destroyed_swapchains.push_back(swapchain);
+}
 VKAPI_ATTR VkResult VKAPI_CALL get_images(VkDevice, VkSwapchainKHR, std::uint32_t* count, VkImage* images) {
     if (!count) return VK_ERROR_INITIALIZATION_FAILED;
     if (images) {
@@ -112,9 +155,10 @@ VKAPI_ATTR VkResult VKAPI_CALL get_images(VkDevice, VkSwapchainKHR, std::uint32_
     *count = g.returned_images;
     return VK_SUCCESS;
 }
-VKAPI_ATTR VkResult VKAPI_CALL acquire_next_image(VkDevice, VkSwapchainKHR, std::uint64_t, VkSemaphore, VkFence,
-                                                  std::uint32_t* out) {
+VKAPI_ATTR VkResult VKAPI_CALL acquire_next_image(VkDevice, VkSwapchainKHR swapchain, std::uint64_t, VkSemaphore,
+                                                  VkFence, std::uint32_t* out) {
     if (!out || g.returned_images == 0) return VK_ERROR_INITIALIZATION_FAILED;
+    if (swapchain != g.live) return VK_ERROR_OUT_OF_DATE_KHR;  // a retired swapchain cannot acquire
     g.last_acquired = g.acquire_cursor % g.returned_images;
     ++g.acquire_cursor;
     *out = g.last_acquired;
@@ -122,6 +166,7 @@ VKAPI_ATTR VkResult VKAPI_CALL acquire_next_image(VkDevice, VkSwapchainKHR, std:
 }
 VKAPI_ATTR VkResult VKAPI_CALL queue_present(VkQueue, const VkPresentInfoKHR* info) {
     if (!info || info->swapchainCount != 1 || !info->pImageIndices) return VK_ERROR_INITIALIZATION_FAILED;
+    if (!info->pSwapchains || info->pSwapchains[0] != g.live) return VK_ERROR_OUT_OF_DATE_KHR;
     g.presented_image = info->pImageIndices[0];
     ++g.presents;
     return VK_SUCCESS;
@@ -140,10 +185,14 @@ VKAPI_ATTR VkResult VKAPI_CALL device_wait_idle(VkDevice) { return VK_SUCCESS; }
 VKAPI_ATTR VkResult VKAPI_CALL create_image(VkDevice, const VkImageCreateInfo*, const VkAllocationCallbacks*,
                                             VkImage* out) {
     if (!out) return VK_ERROR_INITIALIZATION_FAILED;
+    if (g.fail_image_creates) {
+        --g.fail_image_creates;
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
     *out = reinterpret_cast<VkImage>(static_cast<std::uintptr_t>(kOffscreenBase + g.created_offscreen++));
     return VK_SUCCESS;
 }
-VKAPI_ATTR void VKAPI_CALL destroy_image(VkDevice, VkImage, const VkAllocationCallbacks*) {}
+VKAPI_ATTR void VKAPI_CALL destroy_image(VkDevice, VkImage, const VkAllocationCallbacks*) { ++g.destroyed_images; }
 VKAPI_ATTR void VKAPI_CALL image_mem_req(VkDevice, VkImage, VkMemoryRequirements* req) {
     std::memset(req, 0, sizeof(*req));
     req->size = 4096;
@@ -179,7 +228,8 @@ VKAPI_ATTR void VKAPI_CALL cmd_barrier(VkCommandBuffer, VkPipelineStageFlags, Vk
                                        const VkMemoryBarrier*, std::uint32_t, const VkBufferMemoryBarrier*,
                                        std::uint32_t, const VkImageMemoryBarrier*) {}
 VKAPI_ATTR void VKAPI_CALL cmd_blit(VkCommandBuffer, VkImage src, VkImageLayout, VkImage dst, VkImageLayout,
-                                    std::uint32_t, const VkImageBlit*, VkFilter) {
+                                    std::uint32_t, const VkImageBlit*, VkFilter filter) {
+    g.blit_filter = filter;
     g.blit_src = src;
     g.blit_dst = dst;
 }
@@ -199,6 +249,7 @@ const Entry kEntries[] = {
     {"vkGetPhysicalDeviceSurfaceFormatsKHR", as_function(surface_formats)},
     {"vkGetPhysicalDeviceSurfacePresentModesKHR", as_function(surface_present_modes)},
     {"vkGetPhysicalDeviceMemoryProperties", as_function(memory_properties)},
+    {"vkGetPhysicalDeviceFormatProperties", as_function(format_properties)},
     {"vkCreateSwapchainKHR", as_function(create_swapchain)},
     {"vkDestroySwapchainKHR", as_function(destroy_swapchain)},
     {"vkGetSwapchainImagesKHR", as_function(get_images)},
@@ -246,10 +297,11 @@ int run_case(const char* label, std::uint32_t requested, std::uint32_t native, s
     g = Fake{};
     g.min_image_count = minimum;
     g.returned_images = native;
-    std::mutex mutex;
+    leonida::SubmitMutex mutex;
     leonida::VulkanSwapchain swapchain(get_instance_proc, reinterpret_cast<VkInstance>(1),
                                       reinterpret_cast<VkPhysicalDevice>(2), get_device_proc,
-                                      reinterpret_cast<VkDevice>(3), reinterpret_cast<VkQueue>(4), 0, mutex);
+                                      reinterpret_cast<VkDevice>(3), reinterpret_cast<VkQueue>(4), 0, mutex,
+                                      /*diagnostics=*/nullptr);
     if (!swapchain.create(reinterpret_cast<HWND>(static_cast<std::uintptr_t>(1)), 64, 64,
                           VK_FORMAT_B8G8R8A8_UNORM, requested))
         return fail("VulkanSwapchain::create");
@@ -326,6 +378,179 @@ int run_case(const char* label, std::uint32_t requested, std::uint32_t native, s
     return 0;
 }
 
+// Acquires and presents one frame on `swapchain`, which must still reach the live native swapchain.
+int present_one(const char* label, leonida::VulkanSwapchain& swapchain) {
+    std::uint32_t index = 0;
+    if (!swapchain.acquire_next_image(index)) {
+        std::fprintf(stderr, "FAIL: %s: acquire after the failed resize\n", label);
+        return 1;
+    }
+    const std::uint32_t current = swapchain.current_back_buffer_index();
+    if (current >= swapchain.image_count()) return fail("current index out of range after the failed resize");
+    g.presented_image = UINT32_MAX;
+    if (!swapchain.present(current) || g.presented_image == UINT32_MAX) {
+        std::fprintf(stderr, "FAIL: %s: present after the failed resize\n", label);
+        return 1;
+    }
+    return 0;
+}
+
+// After a failed ResizeBuffers the host's swap chain has no buffers (GetBuffer and Present are
+// DXGI_ERROR_INVALID_CALL; dxgi_swapchain_test compares that with the host), and the next successful
+// ResizeBuffers brings it back. This is the Vulkan side of that: whichever step fails (the offscreen ring, or
+// vkCreateSwapchainKHR, which retires the old swapchain even when it fails), a later resize still builds a
+// working swapchain, whether or not the native image count matches the request.
+int run_failed_resize(const char* label, std::uint32_t requested, std::uint32_t native, bool offscreen,
+                      bool fail_swapchain) {
+    g = Fake{};
+    g.min_image_count = 2;
+    g.returned_images = native;
+    leonida::SubmitMutex mutex;
+    leonida::VulkanSwapchain swapchain(get_instance_proc, reinterpret_cast<VkInstance>(1),
+                                      reinterpret_cast<VkPhysicalDevice>(2), get_device_proc,
+                                      reinterpret_cast<VkDevice>(3), reinterpret_cast<VkQueue>(4), 0, mutex,
+                                      /*diagnostics=*/nullptr);
+    if (!swapchain.create(reinterpret_cast<HWND>(static_cast<std::uintptr_t>(1)), 64, 64,
+                          VK_FORMAT_B8G8R8A8_UNORM, requested))
+        return fail("VulkanSwapchain::create");
+    if (swapchain.is_offscreen() != offscreen) return fail("unexpected path before the failed resize");
+    const VkSwapchainKHR before = g.live;
+
+    if (fail_swapchain) {
+        g.fail_swapchain_creates = 1;
+        if (swapchain.resize(64, 64)) return fail("resize succeeded although vkCreateSwapchainKHR failed");
+        if (g.retired != before || g.live) return fail("the failed create did not retire the old swapchain");
+    } else {
+        // 32x32 on a 64x64 surface needs an offscreen ring; its first image can't be made.
+        g.fail_image_creates = 1;
+        if (swapchain.resize(32, 32)) return fail("resize succeeded although the offscreen ring failed");
+    }
+    if (!swapchain.resize(64, 64)) {
+        std::fprintf(stderr, "FAIL: %s: the next resize did not recover\n", label);
+        return 1;
+    }
+    if (swapchain.image_count() != requested) return fail("the recovered swap chain changed the BufferCount");
+    if (swapchain.is_offscreen() != offscreen) return fail("the recovered swap chain took another path");
+    for (int frame = 0; frame < 3; ++frame)
+        if (const int r = present_one(label, swapchain)) return r;
+    return 0;
+}
+
+std::unique_ptr<leonida::VulkanSwapchain> make(leonida::SubmitMutex& mutex) {
+    return std::make_unique<leonida::VulkanSwapchain>(get_instance_proc, reinterpret_cast<VkInstance>(1),
+                                                      reinterpret_cast<VkPhysicalDevice>(2), get_device_proc,
+                                                      reinterpret_cast<VkDevice>(3), reinterpret_cast<VkQueue>(4), 0,
+                                                      mutex, /*diagnostics=*/nullptr);
+}
+HWND window() { return reinterpret_cast<HWND>(static_cast<std::uintptr_t>(1)); }
+
+// (a) A failed vkCreateSwapchainKHR still retires its oldSwapchain. The shim must not keep it: it is destroyed,
+// nothing is acquired from it, and the next create does not pass it as oldSwapchain again
+// (VUID-VkSwapchainCreateInfoKHR-oldSwapchain-01933).
+int run_retired_after_failed_create() {
+    g = Fake{};
+    g.returned_images = 4;
+    leonida::SubmitMutex mutex;
+    const auto swapchain = make(mutex);
+    if (!swapchain->create(window(), 64, 64, VK_FORMAT_B8G8R8A8_UNORM, 2)) return fail("(a) create");
+    const VkSwapchainKHR first = g.live;
+    g.fail_swapchain_creates = 1;
+    if (swapchain->resize(64, 64, VK_FORMAT_UNDEFINED, 2)) return fail("(a) resize succeeded");
+    if (std::find(g.destroyed_swapchains.begin(), g.destroyed_swapchains.end(), first) ==
+        g.destroyed_swapchains.end())
+        return fail("(a) the retired swapchain was not destroyed");
+    if (swapchain->image_count() != 0) return fail("(a) buffers are exposed without a swapchain");
+    std::uint32_t index = 0;
+    if (swapchain->acquire_next_image(index)) return fail("(a) acquired from the retired swapchain");
+    g.fail_swapchain_creates = 1;
+    if (swapchain->resize(64, 64, VK_FORMAT_UNDEFINED, 2)) return fail("(a) second resize succeeded");
+    if (g.old_swapchains.size() != 3 || g.old_swapchains[2] != VK_NULL_HANDLE)
+        return fail("(a) the retired swapchain was passed as oldSwapchain again");
+    if (!swapchain->resize(64, 64, VK_FORMAT_UNDEFINED, 2) || swapchain->image_count() != 2)
+        return fail("(a) no recovery after the failed creates");
+    return present_one("(a) recovered", *swapchain);
+}
+
+// (b) BufferCount 4 on 2 native images, and the ring of 4 can't be made. Nothing may stay exposed: without the
+// ring, image() and resource_binding() index the 2 native images, with indices up to 3.
+int run_failed_ring_exposes_nothing() {
+    g = Fake{};
+    g.returned_images = 2;
+    leonida::SubmitMutex mutex;
+    const auto swapchain = make(mutex);
+    if (!swapchain->create(window(), 64, 64, VK_FORMAT_B8G8R8A8_UNORM, 4)) return fail("(b) create");
+    if (swapchain->image_count() != 4 || !swapchain->is_offscreen()) return fail("(b) no ring of 4");
+    g.fail_image_creates = 1;
+    if (swapchain->resize(64, 64)) return fail("(b) resize succeeded");
+    if (swapchain->is_offscreen()) return fail("(b) the ring survived its failed rebuild");
+    if (swapchain->image_count() != 0) {
+        std::fprintf(stderr, "FAIL: (b) %u buffers exposed over 2 native images after the failed ring\n",
+                     swapchain->image_count());
+        return 1;
+    }
+    for (std::uint32_t i = 0; i < 4; ++i)
+        if (swapchain->image(i) || swapchain->resource_binding(i).image) return fail("(b) a buffer is still exposed");
+    if (swapchain->present(0)) return fail("(b) presented without buffers");
+    if (!swapchain->resize(64, 64, VK_FORMAT_UNDEFINED, 4) || swapchain->image_count() != 4)
+        return fail("(b) no recovery");
+    return present_one("(b) recovered", *swapchain);
+}
+
+// (c) A surface the queue family cannot present to is destroyed, and the next create() asks again.
+int run_unsupported_surface() {
+    g = Fake{};
+    g.unsupported_surfaces = 1;
+    leonida::SubmitMutex mutex;
+    const auto swapchain = make(mutex);
+    if (swapchain->create(window(), 64, 64)) return fail("(c) create on an unsupported surface succeeded");
+    if (g.destroyed_surfaces != 1) return fail("(c) the unsupported surface was kept");
+    if (!g.old_swapchains.empty()) return fail("(c) a swapchain was created on the unsupported surface");
+    if (!swapchain->create(window(), 64, 64)) return fail("(c) the second create failed");
+    if (g.surface_support_calls != 2) return fail("(c) the second create did not check surface support");
+    return 0;
+}
+
+// (d) The blit filters only when it scales and the format allows it, and the composite alpha is one the surface
+// offers.
+int run_filter_and_alpha() {
+    struct FilterCase {
+        const char* label;
+        std::uint32_t size;  // the surface is 64x64
+        bool linear;
+        VkFilter expected;
+    };
+    const FilterCase filters[] = {
+        {"(d) 1:1 blit", 64, true, VK_FILTER_NEAREST},
+        {"(d) scaled blit, filterable format", 32, true, VK_FILTER_LINEAR},
+        {"(d) scaled blit, format without linear filtering", 32, false, VK_FILTER_NEAREST},
+    };
+    for (const FilterCase& c : filters) {
+        g = Fake{};
+        g.returned_images = 2;
+        g.linear_filter = c.linear;
+        leonida::SubmitMutex mutex;
+        const auto swapchain = make(mutex);
+        if (!swapchain->create(window(), c.size, c.size, VK_FORMAT_B8G8R8A8_UNORM, 2)) return fail(c.label);
+        if (const int r = present_one(c.label, *swapchain)) return r;
+        if (g.blit_filter != c.expected) {
+            std::fprintf(stderr, "FAIL: %s: filter %d, expected %d\n", c.label, int(g.blit_filter),
+                         int(c.expected));
+            return 1;
+        }
+    }
+    leonida::SubmitMutex mutex;
+    g = Fake{};
+    g.supported_alpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+    if (!make(mutex)->create(window(), 64, 64)) return fail("(d) create with INHERIT only");
+    if (g.create_alpha != VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR)
+        return fail("(d) a composite alpha the surface does not offer");
+    g = Fake{};
+    g.supported_alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR | VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+    if (!make(mutex)->create(window(), 64, 64) || g.create_alpha != VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
+        return fail("(d) opaque is no longer the first choice");
+    return 0;
+}
+
 struct Case {
     const char* label;
     std::uint32_t requested;
@@ -342,13 +567,37 @@ int main() {
         {"driver returns 4 for BufferCount 2", 2, 4, 2, true},
         // The surface minimum exceeds the request (2): still expose the app's 2.
         {"minImageCount 3 for BufferCount 2", 2, 3, 3, true},
-        // Control: the app asks for more than minImageCount; native and exposed counts agree, no blit.
-        {"BufferCount 3 above minImageCount 2", 3, 3, 2, false},
+        // The app asks for more than minImageCount and the counts agree: still the ring, since Vulkan may acquire the
+        // native images out of order where DXGI cycles 0, 1, 2 (dxgi_host_answers_test).
+        {"BufferCount 3 above minImageCount 2", 3, 3, 2, true},
     };
     for (const Case& c : cases) {
         if (const int result = run_case(c.label, c.requested, c.native, c.minimum, c.offscreen)) return result;
     }
+    struct FailCase {
+        const char* label;
+        std::uint32_t requested;
+        std::uint32_t native;
+        bool offscreen;
+        bool fail_swapchain;
+    };
+    const FailCase fail_cases[] = {
+        {"offscreen ring, vkCreateSwapchainKHR fails", 2, 4, true, true},
+        {"offscreen ring, the new ring fails", 2, 4, true, false},
+        {"matching counts, vkCreateSwapchainKHR fails", 3, 3, true, true},
+        {"matching counts, the new ring fails", 3, 3, true, false},
+    };
+    for (const FailCase& c : fail_cases) {
+        if (const int result = run_failed_resize(c.label, c.requested, c.native, c.offscreen, c.fail_swapchain))
+            return result;
+    }
+    // Each finding runs even when an earlier one fails, so a run shows all of them.
+    int findings_failed = 0;
+    for (int (*run)() : {run_retired_after_failed_create, run_failed_ring_exposes_nothing, run_unsupported_surface,
+                         run_filter_and_alpha})
+        findings_failed |= run();
+    if (findings_failed) return 1;
     std::printf("dxgi_swapchain_count_test: PASS (3 cases: extra native images, min above request, "
-                "request above min)\n");
+                "request above min; 4 failed-resize cases; 4 mock-driver findings)\n");
     return 0;
 }

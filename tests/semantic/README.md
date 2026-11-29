@@ -2,8 +2,16 @@
 
 Standard library only; no GPU, no LLVM, no SPIRV-Tools, no game files.
 
-    python -I scripts/run_semantic_tests.py tests/semantic        # one file per core: 26 s instead of 253 s on 16 cores
-    python -m unittest discover -s tests/semantic -v             # the same tests, one file after another
+```sh
+python -I scripts/run_semantic_tests.py tests/semantic        # one file per core: 297 s instead of 2 401 s on 16 cores (Windows 11)
+python -m unittest discover -s tests/semantic -v             # the same tests, one file after another
+python -I scripts/run_semantic_tests.py tests/semantic -j 4 -p 'test_image_*.py'  # a matching subset
+```
+
+`-p PATTERN` / `--pattern PATTERN` selects Python test filenames, including those inside packages. It uses the
+same filename glob syntax as `unittest discover -p`; the default is `test*.py`. Quote the pattern to keep the shell
+from expanding it. Both serial and parallel runs return a nonzero status if no files match. Patterns match file
+basenames, not paths or individual test method names.
 
 The runner starts `python -m unittest <file>` for each file, several at a time, prints the output of the files that
 fail and one summary line; `-j N` sets how many run at once (`-j 1` is the discover command above) and `-v` prints
@@ -56,7 +64,7 @@ instruction family per file; the list below describes some of them, not every fi
   whose format differs from the instruction's, or is 0) and asserts the 52 words `check.py` expects, measured natively on a
   Radeon 680M; also the default `BUF_FMT_8_UNORM` byte, a format without an encoder staying `Unsupported`, and the
   store's data VGPRs counting as reads.
-- `test_buffer_formats_all.py` runs `buffer_load_format_xyzw` (through the V# and through tbuffer) and `buffer_store_format_xyzw` of the 33 formats
+- `test_buffer_formats_all.py` runs `buffer_load_format_xyzw` (through the V# and through tbuffer) and `buffer_store_format_xyzw` of the 45 formats
   the SCALED, SINT, 10_11_11 / 11_11_10 FLOAT, 2_10_10_10 and 10_10_10_2 families added, with edge values, NaN, infinity and denormals, against
   `tools/buffer_format_fuzz.py`'s model, which the Radeon 880M reproduced for 1.33 million validated elements (docs/buffer_formats.md). Two stores of
   older formats that differ from the hardware are pinned as expected failures.
@@ -75,6 +83,10 @@ instruction family per file; the list below describes some of them, not every fi
 - `test_saveexec_b64.py` does the same for `s_and_saveexec_b64`, `s_or_saveexec_b64`, `s_andn2_saveexec_b64` and
   `s_andn2_wrexec_b64` with S0 a compare result in VCC or in an SGPR pair (13 pairs of S0 and EXEC for each op and
   source), and runs the GPU test `cs_w64x_saveexec_b64`.
+- `test_exec_computed.py` runs the GPU tests `cs_w32_exec_computed` (32 lanes) and `cs_w64_exec_computed` (64
+  lanes): computed values (`s_lshl_b32`, `s_add_u32`, `s_bfm_b32`, `s_not_b32`, `s_mov_b32`, a lane mask
+  `s_and_b32` a number) written to `exec_lo` / `exec_hi` turn on only the lanes of that half whose bit is set
+  (SHADER-1264). A plain-Python reference recomputes the words from each case's EXEC.
 - `spirv_wave_interp.py` runs every invocation of one subgroup at once through structured control flow
   (split at a selection, rejoin at its merge, loops until no invocation is left) with the subgroup
   operations the translator emits. It is the SPIR-V side of `tools/cf_diff.py` (FUZZ-8);
@@ -105,6 +117,12 @@ instruction family per file; the list below describes some of them, not every fi
   single-lane rows (slots, both windings, misses, remap byte, t max and t sign, zero area, NaN and inf in the node
   and the ray, shared edges and vertices) and 84 lane results. The table is written from the raw outputs, not by
   hand.
+- `test_ms_prim_export.py` runs `fixtures/ms_prim_export.asm`, a 72-thread wave64 mesh shader, as a mesh shader and
+  with `--mesh-compute`, as one workgroup: `s_sendmsg(MSG_GS_ALLOC_REQ)` with m0 = prims << 12 | verts gives the
+  counts, `exp prim` gives indices from bits [8:0], [18:10] and [28:20] (the edge flags in bits 9, 19 and 29 are
+  not part of them) and CullPrimitiveEXT from the null-primitive bit 31, and threads at or past a count write no
+  vertex or primitive (Mesa 22.3 `ac_llvm_build.c`, `ac_pack_prim_export`). The interpreter returns a mesh
+  shader's arrayed outputs as words and the `OpSetMeshOutputsEXT` counts.
 - `test_interp.py` tests the interpreter against the SPIR-V / GLSL.std.450 definitions. The interpreter raises
   `UnsupportedConstruct` for anything it does not model instead of approximating it. It can seed Input variables,
   PushConstant words and a flat physical-address memory map for the tests above.
@@ -139,6 +157,11 @@ instruction family per file; the list below describes some of them, not every fi
   `ds_read2st64_b32`) and runs 32 lanes in lockstep; the 16 words come from a byte-level LDS model of the ISA rules
   and match what an RTX 4070 SUPER (driver 610.88) wrote. Three SPIR-V sabotages (zero-extending `_i8`/`_i16`, no
   high-half shift for `_d16_hi`, `st64` offset in dwords) must change the result.
+- `test_ds_permute_eager.py` (SHADER-PERMUTE-EAGER) checks that `ds_permute_b32` stores both subgroup shuffles of each
+  source lane before a select reads them, in a wave32 and a wave64 compute shader and a pixel shader, with
+  `test_dpp_eager_subgroup.py`'s model of SPIRV-Cross's single-use forwarding; the module with the stores taken out
+  again has all 64 shuffles in a ternary's arm. It also runs the stored form against `test_ds_permute.py`'s ISA
+  model with EXEC narrowed, sources that are off and a collision.
 - `test_negative_controls.py` sabotages the translated SPIR-V text and requires the result to change.
 - `test_mutations.py` sabotages a temporary copy of `tools/` (13 regressions across SDWA, min3/max3, `v_bfe_i32`,
   `v_pk_fma_f16`, `v_fma_f16 op_sel`, `v_subrev_co_ci_u32`, `v_cmpx_eq_u64`, `v_mul_i32_i24`, `v_ffbh_i32`,
@@ -158,12 +181,24 @@ instruction family per file; the list below describes some of them, not every fi
   modifiers on `v_cvt_f32_ubyte*`/`u32`/`f16` and `v_rcp_iflag_f32`), found by `tools/f32_fuzz.py` (FUZZ-3), and
   tests the interpreter's float operations against GLSL.std.450 (signed zeros, undefined inputs, a single-rounding
   `Fma`).
+- `test_fma_fused_fixture.py` (TEST-FMA-FUSED-F16-RUNTIME) runs the GPU test `cs_fma_fused` in the interpreter with
+  the four operand words of its header and expects the header's eight words, and checks that every register one of
+  its multiply-adds reads comes from `s4..s7`: with three literal operands the f16 one was a compile-time constant,
+  which MoltenVK 1.4.2 gets wrong (`docs/testing.md`, Known problems).
+- `test_valu_div_fixup.py` runs hand-written `v_div_fixup_f32` listings through the translator and asserts the
+  pure-integer lowering's op order, classification constants and NaN priority (`NaN(S2)` above `NaN(S1)` above
+  `0/0`, read off the dataflow) on the emitted SPIR-V, then one word per measured rule through
+  `spirv_mini_interp` (TEST-545: it replaces a hand-written Python model of the fixup that never ran the
+  translator, so it passed whatever the translator did).
 - `test_fixtures.py` checks `tests/semantic/fixtures/disasm/*.s` equals what `regen_fixtures.py` makes from
   `runtime/test/shaders/*.asm` (`python tests/semantic/regen_fixtures.py` rewrites them).
 - `test_dpp_eager_subgroup.py` (SHADER-529) checks that no DPP ballot or shuffle is left where SPIRV-Cross
   (MoltenVK) would inline it into a short-circuiting `&&`/`||` or a ternary's arm, for 11 DPP16/DPP8 forms with
   and without a lane off in EXEC, using a model of SPIRV-Cross's single-use forwarding (its own tests cover the
   model). It also runs the same programs in `spirv_wave_interp.py` against a plain-Python DPP reference.
+- `test_wave_mask_eager.py` (SHADER-WAVEMASK-EAGER) does the same for the whole-wave mask gather: `v_mbcnt`,
+  `s_bcnt1` and `s_ff1` of a compare mask, of VCC and of EXEC, read while EXEC is narrowed, leave no subgroup op in
+  a ternary's arm, in a compute, a vertex and a pixel shader, and `v_mbcnt` counts the lanes that are off.
 
 Limits: single lane (or lanes in lockstep, one instruction per lane per round, that exchange values only through
 `OpGroupNonUniformShuffle`, `Ballot`, `Any`, `All` and `BitwiseOr` Reduce), control flow followed one branch at a time (the fragment-exit discard test, the compute

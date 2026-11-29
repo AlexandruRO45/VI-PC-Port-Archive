@@ -1,15 +1,22 @@
 // Real GPU test for:
+// Real GPU test for:
 //   1) ExecuteIndirect with CountBuffer (ID3D12Device::CreateCommandSignature +
-//      ID3D12GraphicsCommandList::ExecuteIndirect -> vkCmdDrawIndirectCount, Vulkan 1.2 core).
+//      ID3D12GraphicsCommandList::ExecuteIndirect -> vkCmdDrawIndirectCount, Vulkan 1.2 core), and the argument clamp
+//      pass (runtime/src/vulkan_indirect_clamp.h): a draw record asking for four billion instances is clamped on the
+//      GPU and renders the same triangle as the in-range one, instead of running until the host resets the driver.
+//      The same pixel reference is also run natively: D3D12 draw-signature creation and a Vulkan counted-draw pixel
+//      reference over suballocated argument/count offsets, independent of the D3D12 command replay.
 //   2) Hardware Ray Tracing / BVH (ID3D12Device5::GetRaytracingAccelerationStructurePrebuildInfo +
 //      ID3D12GraphicsCommandList4::BuildRaytracingAccelerationStructure BLAS + TLAS + RayQueryKHR
 //      hit vs. miss; clean SKIP on GPUs without VK_KHR_acceleration_structure / VK_KHR_ray_query).
 // Set LEONIDA_VK_VALIDATION=1 to run under VK_LAYER_KHRONOS_validation (Core + Synchronization Validation).
 
 #include "../shims/d3d12_com.h"
+#include "../src/vulkan_indirect_clamp.h"
 #include "vulkan_loader.h"
 #include "../src/vulkan_device_filter.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -73,6 +80,38 @@ D3D12_RESOURCE_DESC make_buf_desc(UINT64 bytes, D3D12_RESOURCE_FLAGS flags = D3D
     d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
     d.Flags = flags;
     return d;
+}
+
+// A driver whose GENERIC acceleration structures do not sit at buffer address + offset, through the device's own
+// function lookup (VulkanDeviceInfo::get_instance_proc): vkGetAccelerationStructureDeviceAddressKHR answers the real
+// address plus kShiftedAsDelta. Only resource creation and the address lookup run on such a device, no builds: the
+// shifted address names no real structure.
+constexpr VkDeviceAddress kShiftedAsDelta = 0x10000000;
+PFN_vkGetInstanceProcAddr g_real_gipa = nullptr;
+PFN_vkGetDeviceProcAddr g_real_gdpa = nullptr;
+PFN_vkGetAccelerationStructureDeviceAddressKHR g_real_as_address = nullptr;
+
+VKAPI_ATTR VkDeviceAddress VKAPI_CALL shifted_as_address(VkDevice device,
+                                                         const VkAccelerationStructureDeviceAddressInfoKHR* info) {
+    const VkDeviceAddress real = g_real_as_address(device, info);
+    return real ? real + kShiftedAsDelta : 0;
+}
+
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL shifted_gdpa(VkDevice device, const char* name) {
+    if (!std::strcmp(name, "vkGetAccelerationStructureDeviceAddressKHR")) {
+        g_real_as_address =
+            reinterpret_cast<PFN_vkGetAccelerationStructureDeviceAddressKHR>(g_real_gdpa(device, name));
+        return g_real_as_address ? reinterpret_cast<PFN_vkVoidFunction>(&shifted_as_address) : nullptr;
+    }
+    return g_real_gdpa(device, name);
+}
+
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL shifted_gipa(VkInstance instance, const char* name) {
+    if (!std::strcmp(name, "vkGetDeviceProcAddr")) {
+        g_real_gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(g_real_gipa(instance, name));
+        return reinterpret_cast<PFN_vkVoidFunction>(&shifted_gdpa);
+    }
+    return g_real_gipa(instance, name);
 }
 
 }  // namespace
@@ -290,6 +329,7 @@ int main() {
     DF(vkCreateComputePipelines);
     DF(vkDestroyPipeline);
     DF(vkCreateDescriptorSetLayout);
+    DF(vkGetAccelerationStructureDeviceAddressKHR);
     DF(vkDestroyDescriptorSetLayout);
     DF(vkCreateDescriptorPool);
     DF(vkDestroyDescriptorPool);
@@ -307,6 +347,7 @@ int main() {
     DF(vkCmdPipelineBarrier);
     DF(vkCmdDrawIndirectCount);
     DF(vkCmdCopyImageToBuffer);
+    DF(vkGetAccelerationStructureBuildSizesKHR);
 #undef DF
 
     VkQueue vk_queue = VK_NULL_HANDLE;
@@ -339,7 +380,7 @@ int main() {
     cl->Close();
 
     // -------------------------------------------------------------------------
-    // Part 1: ExecuteIndirect with CountBuffer (vkCmdDrawIndirectCount)
+    // Part 1: draw-signature creation smoke + native vkCmdDrawIndirectCount reference
     // -------------------------------------------------------------------------
     {
         D3D12_INDIRECT_ARGUMENT_DESC arg_desc{D3D12_INDIRECT_ARGUMENT_TYPE_DRAW};
@@ -348,7 +389,7 @@ int main() {
         if (FAILED(dev->CreateCommandSignature(&sig_desc, nullptr, IID_PPV_ARGS(&cmd_sig))) || !cmd_sig)
             return fail("CreateCommandSignature");
 
-        // Verify COM command-list recording of ExecuteIndirect with CountBuffer.
+        // The Vulkan reference below uses two independently prefixed upload slices.
         D3D12_HEAP_PROPERTIES up_hp{D3D12_HEAP_TYPE_UPLOAD};
         constexpr VkDeviceSize buffer_size = 256, argument_base = 64, count_base = 128;
         auto b256 = make_buf_desc(buffer_size);
@@ -378,13 +419,12 @@ int main() {
         counts[1] = 1u;  // draw 1 fullscreen triangle
         count_buf->Unmap(0, nullptr);
 
-        alloc->Reset();
-        cl->Reset(alloc, nullptr);
-        cl->ExecuteIndirect(cmd_sig, 2, arg_buf, argument_base, count_buf, count_base + sizeof(std::uint32_t));
-        if (FAILED(cl->Close())) return fail("ExecuteIndirect COM record Close");
-
 #if defined(LEONIDA_TEST_VS_TRI_SPV) && defined(LEONIDA_TEST_FS_SOLID_SPV)
-        if (chosen12.drawIndirectCount) {
+        if (chosen12.drawIndirectCount) {  // enabled at device creation
+            constexpr std::uint32_t max_draws = 1;  // this oracle tests counts 0 and 1, not multiDrawIndirect
+            static_assert(sizeof(D3D12_DRAW_ARGUMENTS) == sizeof(VkDrawIndirectCommand));
+            if (!vkCmdDrawIndirectCount || chosen.limits.maxDrawIndirectCount < max_draws)
+                return fail("native counted-draw feature/limit mismatch");
             std::vector<std::uint32_t> vs_words, fs_words;
             if (!read_spv(LEONIDA_TEST_VS_TRI_SPV, vs_words) || !read_spv(LEONIDA_TEST_FS_SOLID_SPV, fs_words))
                 return fail("read vs_tri/fs_solid spv");
@@ -500,7 +540,132 @@ int main() {
             vkAllocateCommandBuffers(vk_dev, &cbai, &cb);
 
             leonida::ReplayFunctions rf{};
+            rf.external_graphics_scope = true;  // bind the graphics pipeline inside our own rendering scope below
             rf.draw_indirect_count = vkCmdDrawIndirectCount;
+            // The argument clamp pass (runtime/src/vulkan_indirect_clamp.h), installed as gta6rt installs it: every
+            // record of the ExecuteIndirect is copied on the GPU into scratch with its values bounded before the draw
+            // reads it, so a record left by a skipped compute pass cannot ask for four billion vertices or instances.
+            // A device without bufferDeviceAddress keeps the raw path.
+            VkPhysicalDeviceMemoryProperties mem_props{};
+            reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(
+                gipa(instance, "vkGetPhysicalDeviceMemoryProperties"))(physical, &mem_props);
+            const auto clamp_allocate = [&](const VkMemoryRequirements& requirements) -> VkDeviceMemory {
+                VkMemoryAllocateFlagsInfo flags{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
+                flags.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+                VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &flags};
+                ai.allocationSize = requirements.size;
+                const auto allocate = reinterpret_cast<PFN_vkAllocateMemory>(gdpa(vk_dev, "vkAllocateMemory"));
+                for (const std::uint32_t type : leonida::memory_type_order(mem_props, requirements.memoryTypeBits,
+                                                                           VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0,
+                                                                           requirements.size)) {
+                    ai.memoryTypeIndex = type;
+                    VkDeviceMemory out = VK_NULL_HANDLE;
+                    if (allocate(vk_dev, &ai, nullptr, &out) == VK_SUCCESS) return out;
+                }
+                return VK_NULL_HANDLE;
+            };
+            leonida::IndirectArgumentClamp clamp(gdpa, vk_dev, mem_props, chosen.limits, clamp_allocate);
+            auto clamp_batch = clamp.batch();
+            // LEONIDA_INDIRECT_CLAMP=0 turns the pass off at replay time, and then the raw argument buffer is read
+            // again: this test must not record its own pass either.
+            const bool clamp_on = clamp.loaded() && leonida::indirect_clamp_enabled();
+            if (clamp_on) {
+                rf.prepare_indirect_clamp = [&clamp_batch](VkBuffer args, VkDeviceSize args_offset, VkBuffer count,
+                                                           VkDeviceSize count_offset, std::uint32_t kind,
+                                                           std::uint32_t stride, std::uint32_t max_count,
+                                                           leonida::ClampedIndirect& out) {
+                    return clamp_batch->prepare(args, args_offset, count, count_offset, kind, stride, max_count, out);
+                };
+                rf.emit_indirect_clamp = [&clamp](VkCommandBuffer buffer, const leonida::ClampedIndirect& job) {
+                    clamp.emit(buffer, job);
+                };
+            }
+
+            // The native reference draws the same suballocated offsets with vkCmdDrawIndirectCount directly: a
+            // Vulkan-level pixel oracle for the counted draw, not a D3D12 command replay. Both bindings start after
+            // poison prefixes, and the buffer holds the same two records the command list replays below.
+            auto run_native_count = [&](VkDeviceSize count_offset, std::uint8_t exp_r, std::uint8_t exp_g,
+                                        std::uint8_t exp_b) -> int {
+                VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+                bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+                if (vkBeginCommandBuffer(cb, &bi) != VK_SUCCESS) return fail("begin native counted draw");
+
+                VkImageMemoryBarrier b_to_rt{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+                b_to_rt.srcAccessMask = 0;
+                b_to_rt.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+                b_to_rt.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                b_to_rt.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                b_to_rt.image = rt::d3d12::vulkan_image(rt);
+                b_to_rt.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                                     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                                     &b_to_rt);
+
+                VkRenderingAttachmentInfo att{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+                att.imageView = rt_view;
+                att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+                att.clearValue.color.float32[3] = 1.0f;
+                VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+                ri.renderArea = {{0, 0}, {kW, kH}};
+                ri.layerCount = 1;
+                ri.colorAttachmentCount = 1;
+                ri.pColorAttachments = &att;
+                vkCmdBeginRendering(cb, &ri);
+                VkViewport vp{0, 0, float(kW), float(kH), 0, 1};
+                VkRect2D sc{{0, 0}, {kW, kH}};
+                vkCmdSetViewport(cb, 0, 1, &vp);
+                vkCmdSetScissor(cb, 0, 1, &sc);
+                vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pso);
+
+                // Native reference, not a stateful D3D12 replay. Both bindings start after poison prefixes.
+                vkCmdDrawIndirectCount(cb, rt::d3d12::vulkan_buffer(arg_buf), argument_base,
+                                       rt::d3d12::vulkan_buffer(count_buf), count_base + count_offset,
+                                       max_draws, sizeof(VkDrawIndirectCommand));
+                vkCmdEndRendering(cb);
+
+                VkImageMemoryBarrier b_to_src{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+                b_to_src.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+                b_to_src.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                b_to_src.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                b_to_src.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                b_to_src.image = rt::d3d12::vulkan_image(rt);
+                b_to_src.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                     0, 0, nullptr, 0, nullptr, 1, &b_to_src);
+
+                VkBufferImageCopy bic{};
+                bic.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                bic.imageExtent = {kW, kH, 1};
+                vkCmdCopyImageToBuffer(cb, rt::d3d12::vulkan_image(rt), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                       rt::d3d12::vulkan_buffer(rb), 1, &bic);
+
+                VkMemoryBarrier host_b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+                host_b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                host_b.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+                vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host_b, 0,
+                                     nullptr, 0, nullptr);
+                if (vkEndCommandBuffer(cb) != VK_SUCCESS) return fail("end native counted draw");
+
+                VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+                si.commandBufferCount = 1;
+                si.pCommandBuffers = &cb;
+                if (vkQueueSubmit(vk_queue, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS ||
+                    vkQueueWaitIdle(vk_queue) != VK_SUCCESS) return fail("submit/wait native counted draw");
+
+                void* mp = nullptr;
+                if (FAILED(rb->Map(0, nullptr, &mp)) || !mp) return fail("map native counted-draw readback");
+                const auto* px = static_cast<const std::uint8_t*>(mp);
+                const bool ok = std::abs(int(px[0]) - int(exp_r)) <= 1 && std::abs(int(px[1]) - int(exp_g)) <= 1 &&
+                                std::abs(int(px[2]) - int(exp_b)) <= 1 && px[3] == 255;
+                rb->Unmap(0, nullptr);
+                if (!ok) return fail("native counted-draw pixel mismatch");
+                return 0;
+            };
+
+            // The same two records through the D3D12 command list and leonida::replay, so the ExecuteIndirect
+            // CountBuffer path - and the clamp pass it emits - is exercised, not just the native Vulkan call.
             auto run_indirect_count = [&](std::uint64_t count_offset, std::uint8_t exp_r, std::uint8_t exp_g,
                                           std::uint8_t exp_b) -> int {
                 leonida::CommandList ir;
@@ -509,9 +674,22 @@ int main() {
                                      count_offset});
                 ir.close();
 
+                // The clamp pass is recorded here, before the drawing scope: vkCmdCopyBuffer and a memory barrier with
+                // a transfer access are outside it (VUID-vkCmdCopyBuffer-renderpass), which is also where gta6rt
+                // emits it for an indirect draw. replay then reads the clamped scratch whose records it is told about.
+                leonida::ClampedIndirect clamped{};
+                const bool has_clamp = clamp_on;
+                if (has_clamp) {
+                    if (!clamp_batch->prepare(rt::d3d12::vulkan_buffer(arg_buf), argument_base,
+                                              rt::d3d12::vulkan_buffer(count_buf), count_base + count_offset,
+                                              leonida::indirect_clamp_draw, sizeof(D3D12_DRAW_ARGUMENTS), 2u, clamped))
+                        return fail("clamp prepare");
+                }
+
                 VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
                 bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
                 vkBeginCommandBuffer(cb, &bi);
+                if (has_clamp) clamp.emit(cb, clamped);
 
                 VkImageMemoryBarrier b_to_rt{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
                 b_to_rt.srcAccessMask = 0;
@@ -555,8 +733,23 @@ int main() {
                     if (id == rt::d3d12::resource_id(count_buf)) return &cnt_b;
                     return nullptr;
                 };
-                if (leonida::replay(ir, cb, resolver, rf) != leonida::ReplayResult::success)
+                if (has_clamp) {
+                    rf.prepare_indirect_clamp = [&clamped](VkBuffer, VkDeviceSize, VkBuffer, VkDeviceSize, std::uint32_t,
+                                                           std::uint32_t, std::uint32_t,
+                                                           leonida::ClampedIndirect& out) {
+                        out = clamped;  // prepared and emitted above, before the drawing scope
+                        return true;
+                    };
+                    rf.emit_indirect_clamp = [](VkCommandBuffer, const leonida::ClampedIndirect&) {};
+                } else {
+                    rf.prepare_indirect_clamp = {};
+                    rf.emit_indirect_clamp = {};
+                }
+                const auto replayed = leonida::replay(ir, cb, resolver, rf);
+                if (replayed != leonida::ReplayResult::success) {
+                    std::fprintf(stderr, "replay result %d (clamped=%d)\n", int(replayed), int(has_clamp));
                     return fail("leonida::replay(ExecuteIndirect CountBuffer)");
+                }
 
                 vkCmdEndRendering(cb);
 
@@ -581,26 +774,56 @@ int main() {
                 host_b.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
                 vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host_b, 0,
                                      nullptr, 0, nullptr);
-                vkEndCommandBuffer(cb);
+                if (vkEndCommandBuffer(cb) != VK_SUCCESS) return fail("end replayed counted draw");
 
                 VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
                 si.commandBufferCount = 1;
                 si.pCommandBuffers = &cb;
                 vkQueueSubmit(vk_queue, 1, &si, VK_NULL_HANDLE);
                 vkQueueWaitIdle(vk_queue);
+                // The clamp's record scratch is idle now: hand it back for the next run, as a completed submission does.
+                clamp.retire(VK_NULL_HANDLE, 0);
+                clamp.collect();
 
                 void* mp = nullptr;
-                rb->Map(0, nullptr, &mp);
+                if (FAILED(rb->Map(0, nullptr, &mp)) || !mp) return fail("map replayed counted-draw readback");
                 const auto* px = static_cast<const std::uint8_t*>(mp);
                 const bool ok = std::abs(int(px[0]) - int(exp_r)) <= 1 && std::abs(int(px[1]) - int(exp_g)) <= 1 &&
                                 std::abs(int(px[2]) - int(exp_b)) <= 1 && px[3] == 255;
                 rb->Unmap(0, nullptr);
-                if (!ok) return fail("ExecuteIndirect CountBuffer pixel mismatch");
+                if (!ok) return fail("replayed counted-draw pixel mismatch");
                 return 0;
             };
 
-            if (run_indirect_count(0, 0, 0, 0) != 0) return 1;        // count = 0 -> black
-            if (run_indirect_count(4, 32, 160, 240) != 0) return 1;   // count = 1 -> triangle
+            if (run_native_count(0, 0, 0, 0) != 0) return 1;        // count = 0 -> black
+            if (run_native_count(4, 32, 160, 240) != 0) return 1;   // count = 1 -> triangle
+            if (run_indirect_count(0, 0, 0, 0) != 0) return 1;      // count = 0 -> black, through replay
+            if (run_indirect_count(4, 32, 160, 240) != 0) return 1; // count = 1 -> triangle, through replay
+            if (clamp_on) {
+                // What a skipped or mistranslated compute pass leaves: an instance count of four billion, and a count
+                // buffer past max_command_count. The clamp cuts the instances to 2^26 / 3 and the count to
+                // max_command_count, so this draw completes in milliseconds instead of running until the host resets
+                // the display driver - and the triangle it renders is the same one.
+                void* mapped = nullptr;
+                if (FAILED(arg_buf->Map(0, nullptr, &mapped))) return fail("Map(indirect arguments) again");
+                auto* draws = reinterpret_cast<D3D12_DRAW_ARGUMENTS*>(static_cast<std::uint8_t*>(mapped) + argument_base);
+                draws[0] = {3, 0xFFFFFFFFu, 0, 0};
+                arg_buf->Unmap(0, nullptr);
+                if (FAILED(count_buf->Map(0, nullptr, &mapped))) return fail("Map(indirect count) again");
+                *reinterpret_cast<std::uint32_t*>(static_cast<std::uint8_t*>(mapped) + count_base) = 0xFFFFFFFFu;
+                count_buf->Unmap(0, nullptr);
+                if (run_indirect_count(0, 32, 160, 240) != 0) return 1;   // count is clamped to max_command_count
+                // Read the pass's counters: destroying the batch releases its slots, as a completed submission does.
+                clamp_batch.reset();
+                const auto counters = clamp.counters();
+                if (counters.records_clamped != 1 || counters.counts_clamped != 1)
+                    return fail("clamp counters after a garbage record");
+                std::printf("  [PASS] a draw record of 0xFFFFFFFF instances is clamped on the GPU (%llu record(s), "
+                            "%llu count(s), %llu over the batch budget)\n",
+                            static_cast<unsigned long long>(counters.records_clamped),
+                            static_cast<unsigned long long>(counters.counts_clamped),
+                            static_cast<unsigned long long>(counters.over_budget));
+            }
 
             vkDestroyCommandPool(vk_dev, pool, nullptr);
             vkDestroyImageView(vk_dev, rt_view, nullptr);
@@ -608,8 +831,11 @@ int main() {
             vkDestroyPipelineLayout(vk_dev, pl, nullptr);
             rb->Release();
             rt->Release();
-            std::printf("  [PASS] ExecuteIndirect with suballocated argument and count buffers "
-                        "(count=0 skipped, count=1 rendered)\n");
+            std::printf("  [PASS] native Vulkan counted-draw reference with suballocated argument/count offsets "
+                        "(count=0 black, count=1 solid triangle), and the same records through the D3D12\n"
+                        "         ExecuteIndirect replay (count=0 black, count=1 triangle)\n");
+        } else {
+            std::printf("  [SKIP] native counted-draw reference: drawIndirectCount unsupported\n");
         }
 #endif
         count_buf->Release();
@@ -774,6 +1000,274 @@ int main() {
             rt::d3d12::vulkan_acceleration_structure(dev, tlas_ptr_buf->GetGPUVirtualAddress());
         if (!tlas_vk || !tlas_ptr_vk) return fail("vulkan_acceleration_structure(TLAS)");
 
+        // The instance above holds the BLAS's GetGPUVirtualAddress(). Vulkan wants a value obtained from
+        // vkGetAccelerationStructureDeviceAddressKHR there (VUID-vkCmdBuildAccelerationStructuresKHR-pInfos-12281),
+        // so every AS resource's GPU VA must be what the driver reports for the structure behind it. GPU-assisted
+        // validation only accepts addresses it has seen that call return.
+        if (!vkGetAccelerationStructureDeviceAddressKHR) return fail("vkGetAccelerationStructureDeviceAddressKHR");
+        for (ID3D12Resource* as_buf : {blas_buf, tlas_buf, tlas_ptr_buf}) {
+            const D3D12_GPU_VIRTUAL_ADDRESS va = as_buf->GetGPUVirtualAddress();
+            VkAccelerationStructureDeviceAddressInfoKHR dai{
+                VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR};
+            dai.accelerationStructure = rt::d3d12::vulkan_acceleration_structure(dev, va);
+            if (!dai.accelerationStructure) return fail("vulkan_acceleration_structure(AS resource)");
+            const VkDeviceAddress driver_va = vkGetAccelerationStructureDeviceAddressKHR(vk_dev, &dai);
+            if (driver_va != va) {
+                std::fprintf(stderr,
+                             "FAIL: AS resource GPU VA 0x%llx, vkGetAccelerationStructureDeviceAddressKHR 0x%llx\n",
+                             static_cast<unsigned long long>(va), static_cast<unsigned long long>(driver_va));
+                return 1;
+            }
+        }
+        std::printf("  [PASS] AS resource GPU VAs are the driver's acceleration structure addresses\n");
+
+        // The same on a driver that answers another address than buffer address + offset: the resource's GPU VA is
+        // the driver's, the arena address still names the structure, and releasing the resource forgets both.
+        {
+            g_real_gipa = gipa;
+            rt::d3d12::VulkanDeviceInfo shifted_info = info;
+            shifted_info.get_instance_proc = &shifted_gipa;
+            ID3D12Device5* shifted = nullptr;
+            if (FAILED(rt::d3d12::create_vulkan_device(shifted_info, IID_PPV_ARGS(&shifted))) || !shifted)
+                return fail("create_vulkan_device(shifted AS addresses)");
+            ID3D12Resource* as_buf = nullptr;
+            if (FAILED(shifted->CreateCommittedResource(&def_hp, D3D12_HEAP_FLAG_NONE, &blas_desc,
+                                                        D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+                                                        nullptr, IID_PPV_ARGS(&as_buf))))
+                return fail("CreateCommittedResource(AS, shifted addresses)");
+            const D3D12_GPU_VIRTUAL_ADDRESS va = as_buf->GetGPUVirtualAddress();
+            VkAccelerationStructureDeviceAddressInfoKHR dai{
+                VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR};
+            dai.accelerationStructure = rt::d3d12::vulkan_acceleration_structure(shifted, va);
+            if (!dai.accelerationStructure) return fail("shifted AS: the GPU VA does not name the structure");
+            const VkDeviceAddress buffer_va = vkGetAccelerationStructureDeviceAddressKHR(vk_dev, &dai);
+            if (va != buffer_va + kShiftedAsDelta) {
+                std::fprintf(stderr, "FAIL: shifted AS: GPU VA 0x%llx, driver address 0x%llx\n",
+                             static_cast<unsigned long long>(va),
+                             static_cast<unsigned long long>(buffer_va + kShiftedAsDelta));
+                return 1;
+            }
+            if (rt::d3d12::vulkan_acceleration_structure(shifted, buffer_va) != dai.accelerationStructure)
+                return fail("shifted AS: the arena address does not name the structure");
+            as_buf->Release();
+            if (rt::d3d12::vulkan_acceleration_structure(shifted, va) ||
+                rt::d3d12::vulkan_acceleration_structure(shifted, buffer_va))
+                return fail("shifted AS: an address still names the structure after Release");
+            shifted->Release();
+            std::printf("  [PASS] a driver address other than buffer address + offset is the GPU VA; both freed\n");
+        }
+
+        // BLAS compaction size (inline postbuild + standalone 2-source EmitPostbuild), CLONE, COMPACT, and
+        // negative rejection checks.
+        ID3D12Fence* copy_fence = nullptr;
+        if (FAILED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&copy_fence))))
+            return fail("CreateFence(copy_fence)");
+
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS blas_compact_in = blas_in;
+        blas_compact_in.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE |
+                                D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION;
+        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO blas_compact_info{};
+        dev->GetRaytracingAccelerationStructurePrebuildInfo(&blas_compact_in, &blas_compact_info);
+        if (blas_compact_info.ResultDataMaxSizeInBytes == 0 || blas_compact_info.ScratchDataSizeInBytes == 0)
+            return fail("GetRaytracingAccelerationStructurePrebuildInfo(BLAS compact)");
+
+        // origin/main's GetRaytracingAccelerationStructurePrebuildInfo does not yet forward ALLOW_COMPACTION
+        // (tracked by #8695), while BuildRaytracingAccelerationStructure does. Query the driver's build sizes
+        // with ALLOW_COMPACTION_BIT_KHR and take the max so this test is valid both before and after #8695.
+        VkAccelerationStructureBuildSizesInfoKHR compact_vk_sizes{
+            VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
+        if (vkGetAccelerationStructureBuildSizesKHR) {
+            VkAccelerationStructureGeometryKHR vk_geom{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
+            vk_geom.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
+            vk_geom.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
+            vk_geom.geometry.triangles.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
+            vk_geom.geometry.triangles.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
+            vk_geom.geometry.triangles.vertexStride = 12;
+            vk_geom.geometry.triangles.maxVertex = 2;
+            vk_geom.geometry.triangles.indexType = VK_INDEX_TYPE_NONE_KHR;
+
+            VkAccelerationStructureBuildGeometryInfoKHR vk_bgi{
+                VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR};
+            vk_bgi.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+            vk_bgi.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR |
+                           VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR;
+            vk_bgi.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+            vk_bgi.geometryCount = 1;
+            vk_bgi.pGeometries = &vk_geom;
+            const std::uint32_t prim_count = 1;
+            vkGetAccelerationStructureBuildSizesKHR(vk_dev, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
+                                                    &vk_bgi, &prim_count, &compact_vk_sizes);
+        }
+        const UINT64 compact_blas_bytes =
+            std::max<UINT64>(blas_compact_info.ResultDataMaxSizeInBytes, compact_vk_sizes.accelerationStructureSize);
+        // Not nested std::max: MSVC 19.52 at /O2 reads the inner call's result from a stack slot it never wrote.
+        const UINT64 compact_scratch_bytes = std::max<UINT64>(
+            {tlas_info.ScratchDataSizeInBytes, blas_compact_info.ScratchDataSizeInBytes,
+             compact_vk_sizes.buildScratchSize});
+
+        auto compact_scratch_desc = make_buf_desc(align256(compact_scratch_bytes) + 256u,
+                                                  D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        auto blas_compact_src_desc = make_buf_desc(align256(compact_blas_bytes),
+                                                   D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        auto post_desc = make_buf_desc(256, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        auto post_rb_desc = make_buf_desc(256);
+
+        ID3D12Resource* compact_scratch = nullptr;
+        ID3D12Resource* blas_compact_src = nullptr;
+        ID3D12Resource* post_uav = nullptr;
+        ID3D12Resource* post_rb = nullptr;
+        ID3D12Resource* blas_cloned = nullptr;
+        ID3D12Resource* blas_compacted = nullptr;
+        ID3D12Resource* tlas_cloned = nullptr;
+        ID3D12Resource* tlas_compacted = nullptr;
+        ID3D12Resource* inst_cloned_buf = nullptr;
+        ID3D12Resource* inst_compacted_buf = nullptr;
+        if (FAILED(dev->CreateCommittedResource(&def_hp, D3D12_HEAP_FLAG_NONE, &compact_scratch_desc,
+                                                D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+                                                IID_PPV_ARGS(&compact_scratch))) ||
+            FAILED(dev->CreateCommittedResource(&def_hp, D3D12_HEAP_FLAG_NONE, &blas_compact_src_desc,
+                                                D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, nullptr,
+                                                IID_PPV_ARGS(&blas_compact_src))) ||
+            FAILED(dev->CreateCommittedResource(&def_hp, D3D12_HEAP_FLAG_NONE, &post_desc,
+                                                D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+                                                IID_PPV_ARGS(&post_uav))) ||
+            FAILED(dev->CreateCommittedResource(&rb_hp, D3D12_HEAP_FLAG_NONE, &post_rb_desc,
+                                                D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&post_rb))) ||
+            FAILED(dev->CreateCommittedResource(&def_hp, D3D12_HEAP_FLAG_NONE, &blas_compact_src_desc,
+                                                D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, nullptr,
+                                                IID_PPV_ARGS(&blas_cloned))) ||
+            FAILED(dev->CreateCommittedResource(&def_hp, D3D12_HEAP_FLAG_NONE, &tlas_desc,
+                                                D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, nullptr,
+                                                IID_PPV_ARGS(&tlas_cloned))) ||
+            FAILED(dev->CreateCommittedResource(&def_hp, D3D12_HEAP_FLAG_NONE, &tlas_desc,
+                                                D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, nullptr,
+                                                IID_PPV_ARGS(&tlas_compacted))) ||
+            FAILED(dev->CreateCommittedResource(&up_hp, D3D12_HEAP_FLAG_NONE, &inst_desc_buf,
+                                                D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+                                                IID_PPV_ARGS(&inst_cloned_buf))))
+            return fail("CreateCommittedResource(compaction/clone buffers)");
+
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC compact_blas_build{};
+        compact_blas_build.DestAccelerationStructureData = blas_compact_src->GetGPUVirtualAddress();
+        compact_blas_build.Inputs = blas_compact_in;
+        compact_blas_build.ScratchAccelerationStructureData = compact_scratch->GetGPUVirtualAddress();
+
+        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC inline_pb{};
+        inline_pb.DestBuffer = post_uav->GetGPUVirtualAddress();
+        inline_pb.InfoType = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE;
+
+        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC emit_pb{};
+        emit_pb.DestBuffer = post_uav->GetGPUVirtualAddress() + sizeof(UINT64);
+        emit_pb.InfoType = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE;
+        const D3D12_GPU_VIRTUAL_ADDRESS emit_sources[2] = {blas_compact_src->GetGPUVirtualAddress(),
+                                                           blas_compact_src->GetGPUVirtualAddress()};
+
+        D3D12_RESOURCE_BARRIER uav_to_src{};
+        uav_to_src.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        uav_to_src.Transition.pResource = post_uav;
+        uav_to_src.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        uav_to_src.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        uav_to_src.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+
+        alloc->Reset();
+        cl->Reset(alloc, nullptr);
+        cl->BuildRaytracingAccelerationStructure(&compact_blas_build, 1, &inline_pb);
+        cl->ResourceBarrier(1, &uav_b);
+        cl->EmitRaytracingAccelerationStructurePostbuildInfo(&emit_pb, 2, emit_sources);
+        cl->ResourceBarrier(1, &uav_to_src);
+        cl->CopyBufferRegion(post_rb, 0, post_uav, 0, 3 * sizeof(UINT64));
+        if (FAILED(cl->Close())) return fail("compact postbuild Close");
+        queue->ExecuteCommandLists(1, lists);
+        if (rt::d3d12::last_execute_result(queue) != leonida::ReplayResult::success)
+            return fail("ExecuteCommandLists(compact postbuild)");
+        queue->Signal(copy_fence, 1);
+        if (!wait_fence(copy_fence, 1)) return fail("wait_fence(compact postbuild)");
+
+        UINT64 size_inline = 0, size_emit0 = 0, size_emit1 = 0;
+        post_rb->Map(0, nullptr, &p);
+        const auto* pb_vals = static_cast<const UINT64*>(p);
+        size_inline = pb_vals[0];
+        size_emit0 = pb_vals[1];
+        size_emit1 = pb_vals[2];
+        post_rb->Unmap(0, nullptr);
+        if (size_inline == 0 || size_inline > compact_blas_bytes) {
+            std::fprintf(stderr, "FAIL: inline COMPACTED_SIZE=%llu outside (0, %llu]\n",
+                         static_cast<unsigned long long>(size_inline),
+                         static_cast<unsigned long long>(compact_blas_bytes));
+            return 1;
+        }
+        if (size_emit0 != size_inline || size_emit1 != size_inline) {
+            std::fprintf(stderr, "FAIL: EmitPostbuild mismatch inline=%llu emit0=%llu emit1=%llu\n",
+                         static_cast<unsigned long long>(size_inline),
+                         static_cast<unsigned long long>(size_emit0),
+                         static_cast<unsigned long long>(size_emit1));
+            return 1;
+        }
+        std::printf("  [PASS] KHR COMPACTED_SIZE postbuild (inline=%llu, emit2=[%llu, %llu])\n",
+                    static_cast<unsigned long long>(size_inline),
+                    static_cast<unsigned long long>(size_emit0),
+                    static_cast<unsigned long long>(size_emit1));
+
+        auto blas_compacted_desc = make_buf_desc(std::max<UINT64>(align256(size_inline), 256u),
+                                                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        if (FAILED(dev->CreateCommittedResource(&def_hp, D3D12_HEAP_FLAG_NONE, &blas_compacted_desc,
+                                                D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, nullptr,
+                                                IID_PPV_ARGS(&blas_compacted))) ||
+            FAILED(dev->CreateCommittedResource(&up_hp, D3D12_HEAP_FLAG_NONE, &inst_desc_buf,
+                                                D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+                                                IID_PPV_ARGS(&inst_compacted_buf))))
+            return fail("CreateCommittedResource(compacted BLAS/inst)");
+
+        inst_cloned_buf->Map(0, nullptr, &p);
+        D3D12_RAYTRACING_INSTANCE_DESC inst_cloned = inst;
+        inst_cloned.AccelerationStructure = blas_cloned->GetGPUVirtualAddress();
+        std::memcpy(p, &inst_cloned, sizeof(inst_cloned));
+        inst_cloned_buf->Unmap(0, nullptr);
+
+        inst_compacted_buf->Map(0, nullptr, &p);
+        D3D12_RAYTRACING_INSTANCE_DESC inst_compacted = inst;
+        inst_compacted.AccelerationStructure = blas_compacted->GetGPUVirtualAddress();
+        std::memcpy(p, &inst_compacted, sizeof(inst_compacted));
+        inst_compacted_buf->Unmap(0, nullptr);
+
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC tlas_cloned_build{};
+        tlas_cloned_build.DestAccelerationStructureData = tlas_cloned->GetGPUVirtualAddress();
+        tlas_cloned_build.Inputs = tlas_in;
+        tlas_cloned_build.Inputs.InstanceDescs = inst_cloned_buf->GetGPUVirtualAddress();
+        tlas_cloned_build.ScratchAccelerationStructureData = compact_scratch->GetGPUVirtualAddress();
+
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC tlas_compacted_build{};
+        tlas_compacted_build.DestAccelerationStructureData = tlas_compacted->GetGPUVirtualAddress();
+        tlas_compacted_build.Inputs = tlas_in;
+        tlas_compacted_build.Inputs.InstanceDescs = inst_compacted_buf->GetGPUVirtualAddress();
+        tlas_compacted_build.ScratchAccelerationStructureData = compact_scratch->GetGPUVirtualAddress();
+
+        alloc->Reset();
+        cl->Reset(alloc, nullptr);
+        cl->CopyRaytracingAccelerationStructure(blas_cloned->GetGPUVirtualAddress(),
+                                                blas_compact_src->GetGPUVirtualAddress(),
+                                                D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE);
+        cl->CopyRaytracingAccelerationStructure(blas_compacted->GetGPUVirtualAddress(),
+                                                blas_compact_src->GetGPUVirtualAddress(),
+                                                D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT);
+        cl->ResourceBarrier(1, &uav_b);
+        cl->BuildRaytracingAccelerationStructure(&tlas_cloned_build, 0, nullptr);
+        cl->ResourceBarrier(1, &uav_b);
+        cl->BuildRaytracingAccelerationStructure(&tlas_compacted_build, 0, nullptr);
+        cl->ResourceBarrier(1, &uav_b);
+        if (FAILED(cl->Close())) return fail("CLONE/COMPACT build Close");
+        queue->ExecuteCommandLists(1, lists);
+        if (rt::d3d12::last_execute_result(queue) != leonida::ReplayResult::success)
+            return fail("ExecuteCommandLists(CLONE/COMPACT)");
+        queue->Signal(copy_fence, 2);
+        if (!wait_fence(copy_fence, 2)) return fail("wait_fence(CLONE/COMPACT)");
+
+        VkAccelerationStructureKHR tlas_cloned_vk =
+            rt::d3d12::vulkan_acceleration_structure(dev, tlas_cloned->GetGPUVirtualAddress());
+        VkAccelerationStructureKHR tlas_compacted_vk =
+            rt::d3d12::vulkan_acceleration_structure(dev, tlas_compacted->GetGPUVirtualAddress());
+        if (!tlas_cloned_vk || !tlas_compacted_vk) return fail("vulkan_acceleration_structure(cloned/compacted TLAS)");
+
 #if defined(LEONIDA_TEST_CS_RAYQUERY_SPV)
         std::vector<std::uint32_t> rq_words;
         if (!read_spv(LEONIDA_TEST_CS_RAYQUERY_SPV, rq_words)) return fail("read cs_rayquery.spv");
@@ -924,6 +1418,40 @@ int main() {
         }
         std::printf("  [PASS] BLAS + TLAS (ARRAY and ARRAY_OF_POINTERS) + RayQueryKHR (hit=%u, miss=%u)\n", hit, miss);
 
+        const auto verify_copied_tlas = [&](VkAccelerationStructureKHR copy_tlas, const char* kind) -> bool {
+            as_write.pAccelerationStructures = &copy_tlas;
+            vkUpdateDescriptorSets(vk_dev, 1, writes, 0, nullptr);
+            VkCommandBuffer copy_cb = VK_NULL_HANDLE;
+            vkAllocateCommandBuffers(vk_dev, &cbai, &copy_cb);
+            vkBeginCommandBuffer(copy_cb, &bi);
+            vkCmdBindPipeline(copy_cb, VK_PIPELINE_BIND_POINT_COMPUTE, pso);
+            vkCmdBindDescriptorSets(copy_cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &dset, 0, nullptr);
+            vkCmdDispatch(copy_cb, 1, 1, 1);
+            vkCmdPipelineBarrier(copy_cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb,
+                                 0, nullptr, 0, nullptr);
+            vkEndCommandBuffer(copy_cb);
+            VkSubmitInfo copy_si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+            copy_si.commandBufferCount = 1;
+            copy_si.pCommandBuffers = &copy_cb;
+            vkQueueSubmit(vk_queue, 1, &copy_si, VK_NULL_HANDLE);
+            vkQueueWaitIdle(vk_queue);
+
+            out_buf->Map(0, nullptr, &p);
+            const auto* copy_res = static_cast<const std::uint32_t*>(p);
+            const std::uint32_t copy_hit = copy_res[0];
+            const std::uint32_t copy_miss = copy_res[1];
+            out_buf->Unmap(0, nullptr);
+            if (copy_hit != 1u || copy_miss != 0u) {
+                std::fprintf(stderr, "FAIL: RayQueryKHR %s expected hit=1 miss=0, got hit=%u miss=%u\n", kind,
+                             copy_hit, copy_miss);
+                return false;
+            }
+            return true;
+        };
+        if (!verify_copied_tlas(tlas_cloned_vk, "CLONE") || !verify_copied_tlas(tlas_compacted_vk, "COMPACT"))
+            return 1;
+        std::printf("  [PASS] KHR CopyRaytracingAccelerationStructure CLONE + COMPACT + RayQueryKHR (hit=1, miss=0)\n");
+
         vkDestroyCommandPool(vk_dev, pool, nullptr);
         vkDestroyPipeline(vk_dev, pso, nullptr);
         vkDestroyPipelineLayout(vk_dev, pl, nullptr);
@@ -931,6 +1459,63 @@ int main() {
         vkDestroyDescriptorSetLayout(vk_dev, dsl, nullptr);
         out_buf->Release();
 #endif
+        // Negative KHR CopyRaytracingAccelerationStructure and EmitPostbuild rejections before submission.
+        const auto expect_copy_refusal = [&](D3D12_GPU_VIRTUAL_ADDRESS dst_va, D3D12_GPU_VIRTUAL_ADDRESS src_va,
+                                             D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE mode,
+                                             leonida::ReplayResult want, const char* what) -> bool {
+            alloc->Reset();
+            cl->Reset(alloc, nullptr);
+            cl->CopyRaytracingAccelerationStructure(dst_va, src_va, mode);
+            if (FAILED(cl->Close())) return false;
+            queue->ExecuteCommandLists(1, lists);
+            if (rt::d3d12::last_execute_result(queue) != want) {
+                std::fprintf(stderr, "FAIL: %s (expected ReplayResult %d, got %d)\n", what, static_cast<int>(want),
+                             static_cast<int>(rt::d3d12::last_execute_result(queue)));
+                return false;
+            }
+            return true;
+        };
+        if (!expect_copy_refusal(blas_cloned->GetGPUVirtualAddress(), blas_cloned->GetGPUVirtualAddress(),
+                                 D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE,
+                                 leonida::ReplayResult::invalid_copy, "KHR CLONE with src==dst must fail invalid_copy") ||
+            !expect_copy_refusal(blas_cloned->GetGPUVirtualAddress(), blas_cloned->GetGPUVirtualAddress(),
+                                 D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT,
+                                 leonida::ReplayResult::invalid_copy,
+                                 "KHR COMPACT with src==dst must fail invalid_copy") ||
+            !expect_copy_refusal(compact_scratch->GetGPUVirtualAddress(), blas_compact_src->GetGPUVirtualAddress(),
+                                 D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE,
+                                 leonida::ReplayResult::unresolved_resource,
+                                 "KHR CLONE to non-AS dst must fail unresolved_resource") ||
+            !expect_copy_refusal(blas_cloned->GetGPUVirtualAddress(), blas_compact_src->GetGPUVirtualAddress(),
+                                 D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_SERIALIZE,
+                                 leonida::ReplayResult::unsupported, "KHR SERIALIZE mode must fail unsupported"))
+            return 1;
+
+        {
+            D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC short_pb{};
+            short_pb.DestBuffer = post_uav->GetGPUVirtualAddress() + 248u;  // 8 bytes left, 2 sources need 16
+            short_pb.InfoType = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE;
+            alloc->Reset();
+            cl->Reset(alloc, nullptr);
+            cl->EmitRaytracingAccelerationStructurePostbuildInfo(&short_pb, 2, emit_sources);
+            if (FAILED(cl->Close())) return fail("short postbuild Close");
+            queue->ExecuteCommandLists(1, lists);
+            if (rt::d3d12::last_execute_result(queue) != leonida::ReplayResult::invalid_copy)
+                return fail("KHR COMPACTED_SIZE short destination buffer must fail invalid_copy");
+        }
+        std::printf("  [PASS] KHR copy (src==dst, non-AS, SERIALIZE) and short postbuild refused before submission\n");
+
+        inst_compacted_buf->Release();
+        inst_cloned_buf->Release();
+        tlas_compacted->Release();
+        tlas_cloned->Release();
+        blas_compacted->Release();
+        blas_cloned->Release();
+        post_rb->Release();
+        post_uav->Release();
+        blas_compact_src->Release();
+        compact_scratch->Release();
+        copy_fence->Release();
         // A null entry in the pointer list is refused while the list is prepared, before anything is submitted.
         auto bad_ptr_desc = make_buf_desc(256);
         ID3D12Resource* bad_ptr_buf = nullptr;

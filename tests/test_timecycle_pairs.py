@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -85,6 +86,53 @@ class TimecyclePairsTests(unittest.TestCase):
         })
         self.assertEqual(summary["second_number"]["distinct_round6"], 2)
 
+    def test_non_ascii_root_extensions_are_not_target_documents(self):
+        for suffix in ("\u00e9", "\u6f22", "\u0301", "\u00b7"):
+            for target, payload in (("timecycle_modifier_data", SYNTH_MOD), ("timecycle_keyframe_data", SYNTH_KF)):
+                with self.subTest(suffix=suffix, target=target), tempfile.TemporaryDirectory() as tmp:
+                    lookalike = payload.replace(target.encode(), (target + suffix).encode("utf-8"))
+                    # These are valid XML names, but they identify different document types.
+                    self.assertEqual(tp.ET.fromstring(lookalike).tag, target + suffix)
+                    path = os.path.join(tmp, "lookalike.xml")
+                    with open(path, "wb") as f:
+                        f.write(lookalike)
+                    self.assertEqual(tp.load_documents([path]), [])
+                    self.assertEqual(tp.load_documents([tmp]), [])
+                    valid = os.path.join(tmp, "valid.xml")
+                    with open(valid, "wb") as f:
+                        f.write(payload)
+                    self.assertEqual(tp.load_documents([tmp]), [(target, payload)])
+
+    def test_carved_source_skips_non_ascii_root_extensions(self):
+        lookalike = SYNTH_MOD.replace(b"timecycle_modifier_data", "timecycle_modifier_data\u00e9".encode("utf-8"))
+
+        class Source:
+            rows = [{"off": 0}, {"off": 1}]
+
+            def read(self, row):
+                return (lookalike, SYNTH_MOD)[row["off"]]
+
+        docs = tp._iter_source_docs(Source())
+        self.assertEqual(docs, [("timecycle_modifier_data", SYNTH_MOD)])
+        self.assertEqual(tp.summarize_documents(docs)["modifiers"]["total"], 3)
+
+    def test_carved_root_name_boundary_can_arrive_in_the_next_stream(self):
+        marker = b"<timecycle_modifier_data"
+        split = SYNTH_MOD.index(marker) + len(marker)
+        for suffix in ("", "\u00e9"):
+            with self.subTest(suffix=suffix):
+                payload = SYNTH_MOD.replace(b"timecycle_modifier_data", ("timecycle_modifier_data" + suffix).encode())
+                chunks = (payload[:split], payload[split:], SYNTH_MOD)
+
+                class Source:
+                    rows = [{"off": i} for i in range(len(chunks))]
+
+                    def read(self, row):
+                        return chunks[row["off"]]
+
+                expected = [("timecycle_modifier_data", SYNTH_MOD)] * (1 if suffix else 2)
+                self.assertEqual(tp._iter_source_docs(Source()), expected)
+
     def test_cli_xml_directory_and_out(self):
         with tempfile.TemporaryDirectory() as tmp:
             with open(os.path.join(tmp, "kf.xml"), "wb") as f:
@@ -113,6 +161,82 @@ class TimecyclePairsTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as cm:
                 tp.main([os.path.join(tmp, "missing.rpf")])
             self.assertEqual(cm.exception.code, 2)
+
+    def test_failed_replace_over_readonly_report_cleans_staging_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            out_file = os.path.join(td, "report.json")
+            tp._write_json_atomic(out_file, {"test": 1})
+            os.chmod(out_file, 0o444)
+            try:
+                with mock.patch.object(tp.os, "replace", side_effect=PermissionError("replace failed")):
+                    with self.assertRaisesRegex(PermissionError, "replace failed"):
+                        tp._write_json_atomic(out_file, {"test": 2})
+            finally:
+                try:
+                    os.chmod(out_file, 0o600)
+                except OSError:
+                    pass
+            self.assertEqual([n for n in os.listdir(td) if n.startswith(".timecycle_pairs_")], [])
+            with open(out_file, encoding="utf-8") as f:
+                self.assertEqual(json.load(f), {"test": 1})
+
+    @unittest.skipUnless(os.name == "nt", "Windows enforces read-only file replace and unlink")
+    def test_windows_readonly_report_failure_cleans_staging_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            out_file = os.path.join(td, "report.json")
+            tp._write_json_atomic(out_file, {"test": 1})
+            os.chmod(out_file, 0o444)
+            try:
+                with self.assertRaises(PermissionError):
+                    tp._write_json_atomic(out_file, {"test": 2})
+            finally:
+                try:
+                    os.chmod(out_file, 0o600)
+                except OSError:
+                    pass
+            self.assertEqual([n for n in os.listdir(td) if n.startswith(".timecycle_pairs_")], [])
+            with open(out_file, encoding="utf-8") as f:
+                self.assertEqual(json.load(f), {"test": 1})
+
+    def test_fdopen_failure_closes_descriptor_and_cleans_staging_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            out_file = os.path.join(td, "report.json")
+            real_mkstemp = tp.tempfile.mkstemp
+            real_close = os.close
+            created = []
+            closed = []
+
+            def spy_mkstemp(*args, **kwargs):
+                fd, temp = real_mkstemp(*args, **kwargs)
+                created.append((fd, temp))
+                return fd, temp
+
+            def spy_close(fd):
+                closed.append(fd)
+                return real_close(fd)
+
+            try:
+                with (
+                    mock.patch.object(tp.tempfile, "mkstemp", side_effect=spy_mkstemp),
+                    mock.patch.object(tp.os, "fdopen", side_effect=OSError("fdopen failed")),
+                    mock.patch.object(tp.os, "close", side_effect=spy_close),
+                ):
+                    with self.assertRaisesRegex(OSError, "fdopen failed"):
+                        tp._write_json_atomic(out_file, {"test": 1})
+                self.assertEqual(len(created), 1)
+                self.assertIn(created[0][0], closed)
+                self.assertEqual([n for n in os.listdir(td) if n.startswith(".timecycle_pairs_")], [])
+            finally:
+                for fd, temp in created:
+                    if fd not in closed:
+                        try:
+                            real_close(fd)
+                        except OSError:
+                            pass
+                    try:
+                        os.unlink(temp)
+                    except OSError:
+                        pass
 
 
 

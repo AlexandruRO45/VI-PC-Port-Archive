@@ -42,12 +42,16 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 import bink_index  # noqa: E402
 import gamedata_index  # noqa: E402
+from file_mode import published_mode  # noqa: E402
+from report_paths import same_report_path  # noqa: E402
+from replace_retry import replace as replace_retry  # noqa: E402
 import gamedata_xml  # noqa: E402
 
 LIST_ENTRY = re.compile(r"<filename>\s*\$\(common\)/movies/([^<]+?\.bk2)\s*</filename>", re.I)
@@ -122,7 +126,8 @@ def read_mount_lists(paths):
     for data in mount_documents(paths):
         if LIST_MARKER not in data.lower():
             continue
-        text = data.decode("utf-8", errors="replace")
+        # Filename-shaped text in comments, CDATA or processing instructions is not an element.
+        text = gamedata_xml.COMMENT_MARKUP.sub(b" ", data).decode("utf-8", errors="replace")
         for name in LIST_ENTRY.findall(text):
             name = name.strip().replace("\\", "/")
             if name.lower() not in seen:
@@ -180,6 +185,10 @@ def load_streams(source, skip_report=None):
         out[-1]["source"] = out[-1]["source"].replace("\\", "/")  # an older Windows index wrote "\"
     # A directory of carved files sorts by file name; carves name files by archive offset.
     out.sort(key=lambda r: (r["source"], r["offset"]))
+    for i in range(1, len(out)):
+        prev, curr = out[i - 1], out[i]
+        if prev["source"] == curr["source"] and prev["offset"] == curr["offset"]:
+            raise ValueError(f"duplicate stream location: {curr['source']} at offset {curr['offset']}")
     return out
 
 
@@ -341,14 +350,76 @@ def name_streams(names, streams, pins=None, max_skip=MAX_SKIP):
 
 
 def write(out, rows, unmatched, summary):
-    if out.lower().endswith(".json"):
-        with open(out, "w", encoding="utf-8", newline="\n") as fh:
-            json.dump({"summary": summary, "streams": rows, "unmatched_list_entries": unmatched}, fh, indent=1)
+    """Publish a complete report, or leave the previous file intact on replace failure."""
+    destination = os.path.abspath(out)
+    parent = os.path.dirname(destination) or "."
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    try:
+        mode = os.stat(destination).st_mode
+    except FileNotFoundError:
+        mode = None
+    except OSError:
+        # Non-regular destinations (pipes/devices) keep a direct write.
+        _write_report_body(destination, rows, unmatched, summary)
+        return
+    if mode is not None:
+        # Retain the direct writer's permission check without truncating the report.
+        os.close(os.open(destination, os.O_WRONLY))
+
+    staged = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", newline="\n", delete=False,
+        dir=parent, prefix=".bink_names-", suffix=".tmp",
+    )
+    try:
+        with staged:
+            _write_report_body(staged, rows, unmatched, summary, json_out=out.lower().endswith(".json"))
+        os.chmod(staged.name, published_mode(destination))
+        replace_retry(staged.name, destination)
+    finally:
+        try:
+            os.chmod(staged.name, 0o600)
+        except OSError:
+            pass
+        try:
+            os.unlink(staged.name)
+        except FileNotFoundError:
+            pass
+
+
+def _write_report_body(fh_or_path, rows, unmatched, summary, json_out=None):
+    if isinstance(fh_or_path, str):
+        path = fh_or_path
+        if json_out is None:
+            json_out = path.lower().endswith(".json")
+        if json_out:
+            with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                json.dump({"summary": summary, "streams": rows, "unmatched_list_entries": unmatched}, fh, indent=1)
+        else:
+            with open(path, "w", encoding="utf-8", newline="") as fh:
+                w = csv.DictWriter(fh, fieldnames=FIELDS, lineterminator="\n")
+                w.writeheader()
+                w.writerows(rows)
+        return
+    fh = fh_or_path
+    if json_out:
+        json.dump({"summary": summary, "streams": rows, "unmatched_list_entries": unmatched}, fh, indent=1)
     else:
-        with open(out, "w", encoding="utf-8", newline="") as fh:
-            w = csv.DictWriter(fh, fieldnames=FIELDS, lineterminator="\n")
-            w.writeheader()
-            w.writerows(rows)
+        w = csv.DictWriter(fh, fieldnames=FIELDS, lineterminator="\n")
+        w.writeheader()
+        w.writerows(rows)
+
+
+def _inside_folder(path, folder):
+    """Whether a report path is inside a folder, including filesystem aliases."""
+    ancestor = os.path.realpath(os.path.abspath(path))
+    while True:
+        if same_report_path(ancestor, folder):
+            return True
+        parent = os.path.dirname(ancestor)
+        if parent == ancestor:
+            return False
+        ancestor = parent
 
 
 def main(argv=None):
@@ -376,12 +447,21 @@ def main(argv=None):
     if a.out and os.path.isdir(a.out):
         ap.error(f"--out is a folder, not a report file: {a.out}")
     if a.out:
+        def unlistable(error):
+            # os.walk skips a folder it cannot list unless onerror stops it. An --out inside that folder could then
+            # be an input this check never saw, so refuse it. Any other unlistable folder is left to the scan,
+            # which stops on it with exit 1 whether or not the report already exists.
+            locked = error.filename or folder
+            if _inside_folder(a.out, locked):
+                ap.error(f"--out cannot be checked against the inputs: cannot list {locked}: "
+                         f"{error.strerror or error}")
+
         for folder in [p for p in [a.source, *a.mount] if os.path.isdir(p)]:
             manifest = os.path.join(folder, "index.json")
             if bink_index.same_output_path(a.out, manifest):
                 ap.error(f"--out is reserved for the carve manifest: {a.out}")
             if os.path.isfile(a.out):
-                for root, _dirs, names in os.walk(folder):
+                for root, _dirs, names in os.walk(folder, onerror=unlistable):
                     for name in names:
                         if name.lower().endswith((".json", ".csv")):
                             continue
