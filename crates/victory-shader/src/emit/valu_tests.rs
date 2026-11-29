@@ -659,6 +659,51 @@ fn v_cmp_lg_is_false_for_nan() {
     }
 }
 
+/// v_cvt_off_f32_i4: the low nibble of src0 as a signed 4-bit integer,
+/// over 16, the upper bits ignored. The expected values are the table LLVM
+/// folds `llvm.amdgcn.cvt.off.f32.i4` to.
+#[test]
+fn v_cvt_off_f32_i4_uses_the_signed_low_nibble() {
+    const TABLE: [f32; 16] = [
+        0.0, 0.0625, 0.125, 0.1875, 0.25, 0.3125, 0.375, 0.4375, -0.5, -0.4375, -0.375, -0.3125,
+        -0.25, -0.1875, -0.125, -0.0625,
+    ];
+    let nibble = |x: u32| TABLE[(x & 0xF) as usize];
+    // v_cvt_off_f32_i4 v0, v1 (VOP1 opcode 0x00e)
+    let shader = build_valu_cs(&[vop1(0x00e, 0, vgpr(1))]);
+    let mut cases: Vec<u32> = (0..16).collect();
+    // Bits above the low nibble are ignored.
+    cases.extend([
+        0xABCD_EF05,
+        0xFFFF_FFF8,
+        0x1234_5670,
+        0x8000_000F,
+        0x0000_00F7,
+    ]);
+    let inputs: Vec<[u32; 4]> = cases.iter().map(|&x| [x, 0, 0, 0]).collect();
+    run_cases(&shader, &inputs, |backend, i, inp, got| {
+        let (want, x) = (nibble(cases[i]).to_bits(), inp[0]);
+        let f = f32::from_bits(got);
+        assert_eq!(
+            got, want,
+            "{backend}: v_cvt_off_f32_i4({x:#010x}) = {got:#010x} ({f:?}), want {want:#010x}",
+        );
+    });
+    // The VOP3 form (0x18e) with the output modifiers of a float result:
+    // clamp takes -0.5 to +0, omod 1 doubles.
+    for (clamp, omod, wants) in [(true, 0, [0.0f32, 0.4375]), (false, 1, [-1.0, 0.875])] {
+        let shader = build_valu_cs(&vop3_mod(0x18E, 0, vgpr(1), 0, 0, 0, 0, omod, clamp));
+        let inputs = [[0x8, 0, 0, 0], [0x7, 0, 0, 0]];
+        run_cases(&shader, &inputs, |backend, i, inp, got| {
+            let (want, x) = (wants[i].to_bits(), inp[0]);
+            assert_eq!(
+                got, want,
+                "{backend}: clamp {clamp} omod {omod}: v_cvt_off_f32_i4({x:#x}) = {got:#010x}",
+            );
+        });
+    }
+}
+
 #[test]
 fn v_fract_f32_never_returns_one() {
     // v_fract_f32 v0, v1 (VOP1 opcode 0x020)
