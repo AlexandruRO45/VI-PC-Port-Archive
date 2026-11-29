@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T13:49:58Z",
+  "generated_at": "2026-11-29T13:51:18Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 383,
-    "needing_tests": 162,
+    "gate_passing_candidates": 384,
+    "needing_tests": 163,
     "ready_to_merge": 34,
-    "llm_cached": 162,
-    "llm_calls_this_run": 0
+    "llm_cached": 163,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1710,6 +1710,37 @@
       "red_flags": [
         "GPU regression test is capability-guarded and may not run in standard CI, so the real-GPU path may go unverified",
         "Reordering whole-program resolution ahead of indirect_guard::check changes skip ordering on the compute path and needs a check for regressio"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3400,
+      "title": "D3D12.X: clamp single-adapter NodeMask and guard null riid in CreateCommandSignature",
+      "url": "https://github.com/xcl-dev/xcl/pull/3400",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "c586fbbadfcef075e3ecff67450525ebbd5fb87c",
+      "updated_at": "2026-11-29T13:42:15Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm CreateCommandSignature succeeds for NodeMask 0x3 and 0xFFFFFFFF, that null desc/riid/ppv return E_INVALIDARG, and that an undersized ByteStride still fails. Also check that DispatchX and DispatchMesh companion si",
+      "red_flags": [
+        "PR summary is truncated mid-sentence in the WARP test description, so the intended coverage is unclear",
+        "WARP test returns early without failing if the DXGI factory, WARP adapter, or device is unavailable, so it can pass vacuously",
+        "Companion DISPATCH_MESH signature now receives the clamped mask, a behavior change that is only lightly covered"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

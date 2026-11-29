@@ -1862,6 +1862,20 @@
       "test_tier": 2,
       "testing_hint": "Run the isolated resolve_query_data_x size test and confirm recorded write spans match per-type byte sizes (e.g. PIPELINE_STATISTICS1 = 112 B/query, SO_STATISTICS = 16 B/query). Then run a D3D12.X smoke pass that uses oc"
     },
+    "3400:c586fbbadfcef075e3ecff67450525ebbd5fb87c": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "PR summary is truncated mid-sentence in the WARP test description, so the intended coverage is unclear",
+        "WARP test returns early without failing if the DXGI factory, WARP adapter, or device is unavailable, so it can pass vacuously",
+        "Companion DISPATCH_MESH signature now receives the clamped mask, a behavior change that is only lightly covered"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Confirm CreateCommandSignature succeeds for NodeMask 0x3 and 0xFFFFFFFF, that null desc/riid/ppv return E_INVALIDARG, and that an undersized ByteStride still fails. Also check that DispatchX and DispatchMesh companion si"
+    },
     "3401:f59aa43937d0669c23fa33b34312d4986d8cfeb4": {
       "gpu_targets": [
         "nvidia",
