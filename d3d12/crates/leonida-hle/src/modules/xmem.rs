@@ -63,6 +63,16 @@ const PAGES_64K: u32 = PAGES_2M | PAGES_64K_BIT;
 const HOST_PROTECTION: u32 = 0x1ff;
 /// XMem flags of memory both processors reach: all of ours.
 const GRAPHICS: u64 = 3;
+/// The console's GPU access bits of a protection (`PAGE_GRAPHICS_NOACCESS` 0x800, `_READONLY`
+/// 0x1000, `_READWRITE` 0x2000, `_EXECUTE` 0x4000, `_EXECUTE_READ` 0x8000, `_EXECUTE_READWRITE`
+/// 0x10000), and of them those that let it write.
+const GPU_ACCESS: u32 = 0x800 | 0x1000 | 0x2000 | 0x4000 | 0x8000 | 0x1_0000;
+const GPU_WRITES: u32 = 0x2000 | 0x1_0000;
+
+/// Whether the console's protection `protect` has the GPU reach the memory without writing it.
+fn gpu_read_only(protect: u32) -> bool {
+    protect & GPU_ACCESS != 0 && protect & GPU_WRITES == 0
+}
 /// XMem flag bit of 32-bit graphics memory.
 const ADDRESS_32BIT: u64 = 4;
 /// The host's write watching (not in windows-sys' memory module).
@@ -118,6 +128,9 @@ pub extern "system" fn XMemVirtualAlloc(
             // the part is said all the same: the five parts of its 32-bit graphics heap,
             // which carry most of the bytes sent up and fetched a frame, come this way.)
             note_protection(asked, kind, flags, base as usize, size);
+            if gpu_read_only(asked) {
+                leonida_gpu::title_memory_gpu_read_only(base as usize, size);
+            }
             return base;
         }
         protect = PAGE_NOACCESS;
@@ -188,6 +201,11 @@ pub extern "system" fn XMemVirtualAlloc(
     // 50c15a1, GPL-3.0).
     if !at.is_null() && asked & 0x400 != 0 {
         leonida_gpu::title_memory_write_combined(at as usize, size);
+    }
+    // Leonida: memory the console has the GPU read only, where no shader writes
+    // (`LEONIDA_GPU_READ_ONLY_NO_BACK`).
+    if !at.is_null() && gpu_read_only(asked) {
+        leonida_gpu::title_memory_gpu_read_only(at as usize, size);
     }
     // (Grand Theft Auto VI asks for its 32-bit heap with kind 0x42000,
     // without the 64 KiB page bits: not `placeholder` above, though the host
@@ -2371,6 +2389,24 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The console protections the title asks for, by whether the GPU only reads them.
+    #[test]
+    fn gpu_read_only_protections() {
+        for (protect, read_only) in [
+            (0x1004, true),  // CPU read-write, GPU read-only
+            (0x1404, true),  // write-combined, GPU read-only
+            (0x8404, true),  // write-combined, GPU execute-read
+            (0x801, true),   // no access either side
+            (0x2404, false), // garlic: GPU read-write
+            (0x2004, false), // cached, GPU read-write
+            (0x22004, false), // onion: GPU read-write, coherent
+            (0x42404, false), // garlic, GPU uncached
+            (0x4, false),    // the CPU alone
+        ] {
+            assert_eq!(gpu_read_only(protect), read_only, "{protect:#x}");
+        }
+    }
 
     fn query(address: *const c_void) -> BasicInformation {
         // SAFETY: plain data; zero is a valid value.

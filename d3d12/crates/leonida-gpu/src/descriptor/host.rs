@@ -3478,6 +3478,8 @@ impl HostHeap {
             }
             let views = views.as_mut()?;
             if views.recording != recording {
+                // (Copies still noted read slots about to be made anew.)
+                flush_listed();
                 views.recording = recording;
                 views.made.clear();
             }
@@ -3502,17 +3504,32 @@ impl HostHeap {
                 views.made.insert(words, ListView { view, at, twin, stride_word, kept, listed });
             }
             let made = &views.made[&words];
-            self.copy_from(index, views.slot(made.at));
+            self.copy_listed(index, views.slot(made.at));
             if made.twin && twins {
-                self.copy_from(self.raw + index, views.slot(made.at + 1));
+                self.copy_listed(self.raw + index, views.slot(made.at + 1));
                 self.twins[index as usize].store(true, std::sync::atomic::Ordering::Relaxed);
             } else {
                 self.clear_twin(index);
             }
             self.write_stride(index, made.stride_word);
-            self.keep(index, made.kept.clone());
+            self.keep_ref(index, made.kept.as_ref());
             Some(made.listed)
         })
+    }
+
+    /// [`HostHeap::copy_from`] for [`HostHeap::make_listed`]: with [`batch_descriptors`] noted, and done by
+    /// [`flush_listed`] with the rest of the table in one `CopyDescriptors` call. The slots are the table's
+    /// dynamic ones, the list's alone, which the card reads only once the list is submitted.
+    fn copy_listed(&self, to: u32, from: D3D12_CPU_DESCRIPTOR_HANDLE) {
+        if !batch_descriptors() {
+            return self.copy_from(to, from);
+        }
+        #[cfg(feature = "diagnostics")]
+        if let Some(written) = self.written.get(to as usize) {
+            written.store(crate::host::coarse_ms() as u32, std::sync::atomic::Ordering::Relaxed);
+        }
+        let to = self.cpu(to);
+        LISTED_COPIES.with(|c| c.borrow_mut().push((to, from)));
     }
 
     /// As [`HostHeap::copy_to`], from the slot `from`, which the card does not
@@ -3588,6 +3605,27 @@ impl HostHeap {
         }
     }
 
+    /// As [`HostHeap::keep`], for a resource the caller holds: a reference is taken only when the slot
+    /// holds another. (Taken before the call, it was given back at once whenever the slot held the same
+    /// one already, which is most of a list's view slots: two atomic changes of a count that every
+    /// recording thread changes, 4 % of the list threads' samples with `keep` itself, 2026-11-29.)
+    fn keep_ref(&self, index: u32, resource: Option<&ID3D12Resource>) {
+        let Some(slot) = self.kept.get(index as usize) else {
+            return;
+        };
+        let old = {
+            use windows::core::Interface;
+            let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.as_ref().map(Interface::as_raw) == resource.map(Interface::as_raw) {
+                return;
+            }
+            std::mem::replace(&mut *slot, resource.cloned())
+        };
+        if let Some(old) = old {
+            crate::host::retire_resource(old);
+        }
+    }
+
     /// For the memory lines (`crate::census::log_slots`): every buffer and
     /// texture a slot of the heap shows and so keeps alive, once each, with
     /// how many slots show it. Every slot's lock is taken in turn: not for a
@@ -3643,7 +3681,7 @@ impl HostHeap {
         // (Bound by its handle, not read by index.)
         self.clear_twin(index);
         self.write_stride(index, 1);
-        self.keep(index, Some(buffer.clone()));
+        self.keep_ref(index, Some(buffer));
     }
 
     /// Makes slot `index` (a dynamic one) a raw buffer view that reads
@@ -3692,7 +3730,7 @@ impl HostHeap {
         self.put(index);
         self.clear_twin(index);
         self.write_stride(index, 1);
-        self.keep(index, Some(buffer.clone()));
+        self.keep_ref(index, Some(buffer));
     }
 
     /// Makes slot `index` (a dynamic one) a raw unordered access view of
@@ -3782,7 +3820,7 @@ impl HostHeap {
         self.write_stride(index, 0);
         // After the descriptor: what it showed is let go when nothing shows
         // it any more.
-        self.keep(index, holds.then(|| buffer.clone()));
+        self.keep_ref(index, holds.then_some(buffer));
     }
 
     /// Renderer port 5 (`crate::port_cbv`): makes slot `index` (a dynamic
@@ -3830,7 +3868,7 @@ impl HostHeap {
             host.device.CreateShaderResourceView(buffer, Some(&raw), twin);
         }
         self.twin_made(index, true);
-        self.keep(index, Some(buffer.clone()));
+        self.keep_ref(index, Some(buffer));
         true
     }
 
@@ -7454,6 +7492,58 @@ impl ListViews {
         debug_assert!(i < Self::SLOTS && !windows::core::Interface::as_raw(&self.heap).is_null());
         D3D12_CPU_DESCRIPTOR_HANDLE { ptr: self.start + i as usize * self.step }
     }
+}
+
+thread_local! {
+    /// Descriptor copies [`HostHeap::copy_listed`] noted that [`flush_listed`] has not done yet:
+    /// destination, source.
+    static LISTED_COPIES: std::cell::RefCell<Vec<(D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CPU_DESCRIPTOR_HANDLE)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Whether the descriptor copies of the views a list made before go into a table's dynamic slots in one
+/// `CopyDescriptors` call for the table instead of one `CopyDescriptorsSimple` call a slot
+/// (`LEONIDA_BATCH_DESCRIPTORS=1`, or by turns with `LEONIDA_AB`; off by default). After PL-VIP/sureVI
+/// 60cc6e4 (GPL-3.0), which found `make_listed` 40 % of binding in a gameplay profile and measured 13.0 fps
+/// against 10.9-11.2 at a like load; it left it off after one diagnostics run lost the device for a reason
+/// not known. Here `make_listed` was 17 % of the list threads' samples (2026-11-29), and in turns of 3 s
+/// (66 phases, standing) the frame was the same with it (-0.01 +-0.31 ms) and no device was lost: the list
+/// threads have room. The copies are done right after the table's loop (`draw.rs`), and before a thread's
+/// views of a recording are made anew.
+pub(crate) fn batch_descriptors() -> bool {
+    const SWITCH: &str = "LEONIDA_BATCH_DESCRIPTORS";
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick(SWITCH) {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on(SWITCH))
+}
+
+/// Does the copies [`HostHeap::copy_listed`] noted on this thread, in one call.
+pub(crate) fn flush_listed() {
+    LISTED_COPIES.with(|c| {
+        let mut copies = c.borrow_mut();
+        if copies.is_empty() {
+            return;
+        }
+        if let Some(host) = host() {
+            let (to, from): (Vec<_>, Vec<_>) = copies.iter().copied().unzip();
+            // SAFETY: slots of our heaps and of this thread's heap; every range is one descriptor.
+            unsafe {
+                host.device.CopyDescriptors(
+                    to.len() as u32,
+                    to.as_ptr(),
+                    None,
+                    from.len() as u32,
+                    from.as_ptr(),
+                    None,
+                    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                );
+            }
+        }
+        copies.clear();
+    });
 }
 
 thread_local! {

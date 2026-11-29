@@ -5361,6 +5361,9 @@ impl State {
                     }
                 }
             }
+            // The table's descriptor copies noted by `make_listed`, in one call
+            // (`LEONIDA_BATCH_DESCRIPTORS`): before anything else can make these slots.
+            crate::descriptor::host::flush_listed();
             made.push((slot, first * 32));
         }
         made

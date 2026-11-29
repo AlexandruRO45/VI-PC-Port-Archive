@@ -880,7 +880,19 @@ Picture faults found on the way:
   memory), 47 MB `0x2404` (write-combined, GPU read-write) and 100 MB `0x2004` (CPU cached, GPU read-write). The
   copy that carries most of a frame's traffic (174 MB, starting 11 MB in) spans the last four, so the whole-copy
   rule of `LEONIDA_WC_NO_BACK` never takes it; shader writes declared over its GPU read-only parts can be nothing
-  on the console. A per-range rule is the next step there.
+  on the console. Those parts are now left out of what shaders are declared to write
+  (`LEONIDA_GPU_READ_ONLY_NO_BACK`, on; `Shadow::gpu_writes`): 1,340 MB a frame were declared there standing,
+  and in turns of 3 s (23 phases) the frame was 0.76 +-0.72 ms shorter without them (means 1.29 +-0.79).
+
+- **The eight list threads, sampled** (`LEONIDA_PROFILE` on `leonida-list`, 81,000 samples in a minute standing):
+  43 % of their samples wait (35 % for work, 8 % on contended locks), so they are not what holds the frame. Of the
+  rest, `State::bind` is 51.5 % of all samples (mostly through the indirect executions' `prepare_for`),
+  `HostHeap::make_listed` 17.4 % (view creation 7.9 %, a `CopyDescriptorsSimple` a slot), `readable` 14.7 %,
+  `shadow::lookup` 6.3 %, the slots' references (`HostHeap::keep` 5.2 %, the COM reference counts 4 %), and the
+  driver and Direct3D runtime about 15 %. Now `keep` takes no reference for a slot that holds the resource already,
+  and a table's copies can go in one call (`LEONIDA_BATCH_DESCRIPTORS`, after PL-VIP/sureVI 60cc6e4): in turns of
+  3 s (66 phases) the frame was the same (-0.01 +-0.31 ms) and no device was lost, so it stays off: the list
+  threads have room, and what they spend does not hold the frame.
 
 What this points to, in order: the CPU's share first, since it stands right behind the card standing and in front
 of it moving (the card waited 21.5 ms a frame behind the submit thread on the tour) - the copy-back of
