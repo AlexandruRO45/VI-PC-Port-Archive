@@ -49,6 +49,46 @@ fn only_uniform_values_can_bypass_a_wave_broadcast() {
     assert!(validate(&[0xd8380100, 0x00020100]).is_err());
 }
 
+/// A loop that picks one index register value per pass, in the form the Scarlett
+/// compiler emits for a dynamically indexed register array: the lanes that hold
+/// the first lane's index run the pass, then leave EXEC through `exec ^= saved`.
+const XOR_WATERFALL: [u32; 7] = [
+    0x7e04_0543, // v_readfirstlane_b32 s2, v67
+    0x7d84_8602, // v_cmp_eq_u32 vcc, s2, v67
+    0xbeea_246a, // s_and_saveexec_b64 vcc, vcc
+    0xbefc_0302, // s_mov_b32 m0, s2
+    0x7e80_8711, // v_movrels_b32 v64, v17
+    0x89fe_6a7e, // s_xor_b64 exec, exec, vcc
+    0xbf89_fff9, // s_cbranch_execnz to the v_readfirstlane_b32
+];
+
+#[test]
+fn a_pass_closed_by_xor_of_the_saved_exec_reads_each_lane_s_own_index() {
+    let reads = |words: &[u32]| {
+        let bytes = words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>();
+        let body = disassemble(&bytes);
+        let own = waterfall_reads(&body);
+        (own.clone(), validate_lane_ops(&body, &own, true, false, false))
+    };
+    assert_eq!(reads(&XOR_WATERFALL), (BTreeSet::from([0]), Ok(())));
+    // The pass must run only the lanes whose index equals the first lane's.
+    let mut other = XOR_WATERFALL;
+    other[1] = 0x7d84_8802; // v_cmp_eq_u32 vcc, s2, v68
+    let mut below = XOR_WATERFALL;
+    below[1] = 0x7d82_8602; // v_cmp_lt_u32 vcc, s2, v67
+    // The close must flip back the EXEC this pass saved.
+    let mut elsewhere = XOR_WATERFALL;
+    elsewhere[5] = 0x89fe_007e; // s_xor_b64 exec, exec, s[0:1]
+    let mut clobbered = XOR_WATERFALL.to_vec();
+    clobbered.insert(5, 0xbeea_0400); // s_mov_b64 vcc, s[0:1]
+    clobbered[7] = 0xbf89_fff8;
+    for words in [&other[..], &below[..], &elsewhere[..], &clobbered[..]] {
+        let (own, result) = reads(words);
+        assert!(own.is_empty(), "{words:08x?}");
+        assert!(result.is_err_and(|e| e.contains("v_readfirstlane_b32 at 0x0 inside a loop")), "{words:08x?}");
+    }
+}
+
 #[test]
 fn a_scalar_add_reads_the_number_a_multiply_left_in_vcc() {
     let validate = |words: &[u32]| {
@@ -367,6 +407,30 @@ fn separate_count_exports() -> Vec<u32> {
 }
 
 #[test]
+fn a_128_vertex_count_may_sit_just_above_the_allocation_registers() {
+    // The recorded programs keep the primitive count in s8. The allocation
+    // writes only s[0:7] before its last read of the count.
+    let recognize = |words: &[u32]| super::mesh_exports::recognize(&disassemble(&bytes(words)), 128, None);
+    let mut words = separate_count_exports();
+    for (index, from, to) in [
+        (3, 0xbf068030, 0xbf068008),  // s_cmp_eq_u32 s8, 0
+        (7, 0xbf0a3006, 0xbf0a0806),  // s_cmp_lt_u32 s6, s8
+        (22, 0x00090230, 0x00090208), // v_cndmask_b32_e64 v3, s8, 1, s[2:3]
+        (44, 0x7d880030, 0x7d880008), // v_cmp_gt_u32_e32 vcc, s8, v0
+    ] {
+        assert_eq!(words[index], from, "word {index}");
+        words[index] = to;
+    }
+    let found = recognize(&words).unwrap_or_else(|reason| panic!("{reason}"));
+    assert_eq!((found.vertices, found.primitives), (Opnd::Sgpr(46), Opnd::Sgpr(8)));
+    // s7 is the high half of the s[6:7] mask the sequence writes.
+    for (index, to) in [(3, 0xbf068007), (7, 0xbf0a0706), (22, 0x00090207), (44, 0x7d880007)] {
+        words[index] = to;
+    }
+    assert!(recognize(&words).is_err());
+}
+
+#[test]
 fn sampler_heap_binding_uses_the_reaching_pointer() {
     use tuxbox_dxbc::mesh_table::MeshTableBinding;
 
@@ -423,4 +487,34 @@ fn validate_launch_ignores_readlane_sgpr_destination_matching_lane_vgpr() {
     let isa: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
     let body = disassemble(&isa);
     super::validate_launch(&body, 7, Opnd::Vgpr(2)).expect("v_readlane_b32 writes SGPR, not lane_index VGPR");
+}
+
+#[test]
+fn wave_cull_andn2_b64_sets_scc_from_lane_bit() {
+    let words = [
+        0x8a82_007eu32, // s_andn2_b64 s[2:3], exec, s[0:1]
+        0xbf81_0000,    // s_endpgm
+    ];
+    let isa: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+    let ex = heap_extract(&[], 0x800, &isa);
+    let insns = disassemble(&isa);
+
+    let mut cull = Emitter::new(&ex, insns.clone());
+    cull.wave_cull = true;
+    cull.hoist_wave_exchanges = true;
+    cull.emit_insn(0, &insns[0], false, None).unwrap();
+    assert!(
+        cull.body.contains("scc = ((t0l & 1u) != 0u) ? 1u : 0u;"),
+        "wave_cull s_andn2_b64 must test only bit 0 of the lane mask: {}",
+        cull.body
+    );
+
+    let mut plain = Emitter::new(&ex, insns.clone());
+    plain.wave_cull = false;
+    plain.emit_insn(0, &insns[0], false, None).unwrap();
+    assert!(
+        plain.body.contains("scc = ((t0l | t0h) != 0u) ? 1u : 0u;"),
+        "non-wave_cull s_andn2_b64 must keep full 64-bit scc test: {}",
+        plain.body
+    );
 }

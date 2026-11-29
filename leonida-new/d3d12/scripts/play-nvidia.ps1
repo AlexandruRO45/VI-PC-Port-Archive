@@ -21,6 +21,8 @@
 #                  unless a mode is given; with -Resolution, from the G-buffer pass, and it is then on (2) by
 #                  default on RTX 40 and 50 cards when its files are here.
 # -NoFrameGen      no DLSS frame generation (Smooth Motion instead, if the NVIDIA App has it on for leonida_sm.exe)
+# -MotionBlur      the title's own motion blur, left out by default: it blurs by the movement of one frame, so at
+#                  this port's frame rate its smears are twice as long as at 30 and break into blocks on camera turns
 # -Aspect          the window's shape: 21:9, 32:9, 16:9, W:H or auto (the screen's). The game still draws 16:9.
 # -PresentScale    fit (the 16:9 picture centred, black bars beside it: the default with -Aspect) or stretch
 # -Quality         fewer stretched/jumping bodies, slower (relay stage 1, no card steps)
@@ -56,6 +58,7 @@ param(
     [ValidateSet('quality', 'balanced', 'performance', 'ultra')][string]$Dlss,
     [ValidateRange(2, 6)][int]$FrameGen,
     [switch]$NoFrameGen,
+    [switch]$MotionBlur,
     [ValidatePattern('^(auto|\d+(\.\d+)?([:x/]\d+(\.\d+)?)?)$')][string]$Aspect,
     [ValidateSet('fit', 'stretch')][string]$PresentScale,
     [string]$Adapter,
@@ -164,10 +167,12 @@ $settings = @{
     # timing run 2.5 -> 1.2 to 1.6 ms together (two runs each way); left out in turns of 3.5 s they are 2.9 ms of
     # the frame as they were (+-0.6) and 1.3 ms paired (+-0.5); the shadows on the deck, the fence and the player
     # look the same in every frame of the standard moves (526 frames, in daylight). Only those two programs are
-    # translated again. Not here, until a frame with projected decals has been compared: the decals' tile
-    # classification 1f1fbd86759b3da2, which the paired form takes from 2.9 ms to 0.03 (timing runs; 2.3 ms of the
-    # frame to nothing when left out in turns).
-    LEONIDA_PAIRED_FOR = 'be6ce5d849d51127,922e1d0ee1e19a85'
+    # translated again. The decals' tile classification 1f1fbd86759b3da2 too since 2026-11-28: the paired form takes
+    # it from 2.9 ms to 0.03 (timing runs; 2.3 ms of the frame to nothing when left out in turns). Compared with
+    # projected decals: at the waterside save the decals in view are the player's (grime on arms and shirt; left out
+    # by turns in one view, run ds, they go); in a start with the paired form they are there as without it, nothing
+    # blocky, and the standard moves of a start each way show the same 6 one-frame blips (runs pf0, pf1).
+    LEONIDA_PAIRED_FOR = 'be6ce5d849d51127,922e1d0ee1e19a85,1f1fbd86759b3da2'
     # Leonida: the light stand-in stays on while the rays are off (below). Off, with every ray missing, shade went
     # black and the sky white (run n1, 453 frames); on, the same view is lit as on the console. What the title left
     # is kept up to 2 times the estimate (ambient.rs).
@@ -355,6 +360,18 @@ if ($env:LEONIDA_WATER_TRANSMISSION -ne '1') {
     if ($env:LEONIDA_HAIR_SHADOW_MASKS -eq '0') { $skip += '2889c21328c69e58', '888af37a584acf98' }
     if ($settings.LEONIDA_SKIP_PIPELINES) { $skip = @($settings.LEONIDA_SKIP_PIPELINES) + $skip }
     $settings.LEONIDA_SKIP_PIPELINES = $skip -join ','
+}
+# Leonida: the title's motion blur is left out unless -MotionBlur: its first pass, the downsample
+# (CS_MotionBlurDownSample*, four variants), so the later passes find no movement and blur nothing. The blur is
+# by the movement of one frame: at 12-14 frames a second its smears are twice as long as at the console's 30, and
+# its tiles show as blocks of an older picture on camera turns (the user's "ghosting" and "blocky glitches").
+# Waterside save, camera turns recorded (2026-11-28): with it, smears at the end of every turn (framescan) and
+# blocky streaks on trees (runs mb, hz1); without it, mbo1/mbo2, no smear in any turn and no stale blocks. Leaving
+# out a later pass instead pastes stale tiles (PS_MotionBlurLowRes) or keeps old movement (ProcessNeighborhood).
+# As voidopcode/vilocity a0aa988 (GPL-3.0) found: clean in 670 frames.
+if (-not $MotionBlur) {
+    $mb = '51e19585b4753814,aaabcd7a8ec90db8,9f3ecb8d133084bf,2a00e6082220d9a5'
+    $settings.LEONIDA_SKIP_PIPELINES = if ($settings.LEONIDA_SKIP_PIPELINES) { "$($settings.LEONIDA_SKIP_PIPELINES),$mb" } else { $mb }
 }
 if ($Adapter) { $settings.LEONIDA_ADAPTER = $Adapter }
 if ($PSBoundParameters.ContainsKey('WindowsBarMB')) {

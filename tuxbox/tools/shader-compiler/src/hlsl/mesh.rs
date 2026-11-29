@@ -5,6 +5,7 @@ use super::{
     disassemble, distinct_regs, mesh_bindings, mesh_exports, mesh_min_waterfall, params, r, semantic, sig_type, Emitter, Param,
     InputInterp, Translated,
 };
+use mesh_min_waterfall::waterfall_reads;
 use crate::{
     meta::SigElement,
     rdna2::{Enc, Insn, Opnd},
@@ -136,6 +137,8 @@ pub(super) fn translate(
     let mut em = Emitter::new(ex, body);
     em.reflected_lds_words = lds.then_some(info.shared_bytes / 4);
     em.compute_swizzle = swizzles;
+    // An index waterfall moves through a local array kept in registers (`v_movrels_b32`).
+    em.vreg_array = em.insns.iter().any(|i| i.mnemonic.starts_with("v_movrel"));
     em.chosen_samplers = chosen_samplers;
     for op in em.insns.iter().flat_map(|ins| ins.dst.iter().chain(&ins.src)) {
         if let Opnd::Temp(n @ super::LANE_TEMP_BASE..) = op {
@@ -781,38 +784,6 @@ pub(super) fn loops(body: &[Insn]) -> Vec<(usize, usize)> {
             Some((body.iter().position(|op| op.offset == target)?, back))
         })
         .collect()
-}
-
-/// First-lane reads that only select which lanes run the rest of an iteration:
-/// `s = readfirstlane(v); cmpx_eq(s, v); ...; exec = andn2_wrexec(left); loop while exec`.
-/// A lane runs the rest only when `s` is its own `v`, so it can read its own.
-fn waterfall_reads(body: &[Insn]) -> BTreeSet<usize> {
-    let mut found = BTreeSet::new();
-    for (head, back) in loops(body) {
-        let closes = body[back].mnemonic == "s_cbranch_execnz"
-            && back > head && body[back - 1].mnemonic == "s_andn2_wrexec_b64";
-        if !closes {
-            continue;
-        }
-        for i in head..back {
-            let read = &body[i];
-            let ([s @ Opnd::Sgpr(_)], [v @ Opnd::Vgpr(_)]) = (read.dst.as_slice(), read.src.as_slice()) else { continue };
-            if read.mnemonic != "v_readfirstlane_b32" {
-                continue;
-            }
-            // Only waits, scalar loads and further reads may come before the comparison.
-            let compare = body[i + 1..back].iter().find(|op| {
-                !(op.mnemonic == "v_readfirstlane_b32" || op.mnemonic == "v_nop"
-                    || op.enc == Enc::Sopp && Emitter::branch_cond(op.op).is_none())
-                    && (op.mnemonic.starts_with("v_cmpx") || op.enc != Enc::Smem || op.src.contains(s))
-            });
-            if compare.is_some_and(|op| op.mnemonic == "v_cmpx_eq_u32" && op.aux.sdwa.is_none() && op.src.len() >= 2
-                && (op.src[..2] == [*s, *v] || op.src[..2] == [*v, *s])) {
-                found.insert(i);
-            }
-        }
-    }
-    found
 }
 
 /// Loops that sample with a sampler picked per lane among sampler-heap entries:

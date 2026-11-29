@@ -271,8 +271,9 @@ pub unsafe extern "system" fn rehydrate(
         }
         // SAFETY: `owner` is the list's controlling guest device.
         let placed = unsafe { blas::replacement_destination(owner, guest, plan.extent, plan.result) }
-            .and_then(|(storage, native)| {
+            .and_then(|(storage, native, released)| {
                 retain(&state, &[&storage])?;
+                super::super::raytracing::release(&mut state, released)?;
                 Ok(native)
             });
         let native = match placed {
@@ -288,7 +289,20 @@ pub unsafe extern "system" fn rehydrate(
         state.active.has_commands = true;
         state.record_unknown_write();
         let late = !plan.late.is_empty();
-        unsafe { host.BuildRaytracingAccelerationStructure(&plan.build, None) };
+        let label = crate::diagnostics::gpu_trace::enabled().then(|| {
+            std::sync::Arc::<str>::from(format!(
+                "guest_dst={guest:#x} native_dst={native:#x} scratch={:#x} bytes={}",
+                plan.build.ScratchAccelerationStructureData,
+                plan.result
+            ))
+        });
+        crate::diagnostics::gpu_trace::around(
+            &host,
+            core::ptr::from_ref(list).addr(),
+            "rehydrate_as",
+            label.as_ref(),
+            || unsafe { host.BuildRaytracingAccelerationStructure(&plan.build, None) },
+        );
         if late {
             deferred += 1;
             state.scene_commands.push(SceneCommand::Rehydrate(Deferred { dest: guest, late: core::mem::take(&mut plan.late) }));
