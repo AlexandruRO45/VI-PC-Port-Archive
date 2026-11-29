@@ -561,33 +561,6 @@
       "test_tier": 2,
       "testing_hint": "Verify mirrored buffers render identically with and without the change, including a title that frees or protects pages under a mirror. With XCL_ACTIVITY set, check that the write and copy counters move as expected."
     },
-    "2548:3407d22183bda181f3d90f9122bb0a518d040c07": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "New test asserts wall-clock bounds (700 ms) that may be flaky on loaded or slow hosts",
-        "Diff is truncated in the test section, so the remainder of the new tests and the device_x.rs hunk cannot be fully reviewed"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify that Reset and CreateCommandList with a compute pipeline still being built return without waiting, and that the following dispatch defers to submit. Check that a pipeline that is already built still binds as befor"
-    },
-    "2550:f169911a9e5d53faebca1b5b56958bfc5c49a5b0": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-hunk at pso_async.rs, so that file's changes cannot be reviewed.",
-        "Test depends on hard-coded vtable slot indices and a manual vtable offset copy, which is fragile.",
-        "forget_list_for_test calls map() for its side effect, which may trigger an unused-result lint."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Confirm an occlusion query around a skipped ExecuteIndirect (pending pipeline, two-pass, or root-changing signature) reads visible, while a Dispatch signature reads not visible. Run the D3D12.X smoke test."
-    },
     "2565:97376ee13636653cf6d1853dd330fe0290285cab": {
       "gpu_targets": [
         "nvidia",

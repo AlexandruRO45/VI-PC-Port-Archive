@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T16:39:02Z",
+  "generated_at": "2026-11-29T16:46:58Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 370,
-    "needing_tests": 162,
+    "gate_passing_candidates": 368,
+    "needing_tests": 160,
     "ready_to_merge": 9,
-    "llm_cached": 162,
-    "llm_calls_this_run": 1
+    "llm_cached": 160,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -4356,68 +4356,6 @@
         "Rounding-tie check for V_CVT_RPI relies on an f32 add being exact; the guard may not hold for all large inputs.",
         "sin/cos use a loose 4e-3 absolute tolerance, so moderate precision regressions may pass unnoticed.",
         "Denormal lanes are skipped rather than checked, so denormal-mode behavior is untested."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2550,
-      "title": "D3D12.X: a skipped ExecuteIndirect inside an occlusion query leaves it visible",
-      "url": "https://github.com/xcl-dev/xcl/pull/2550",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "f169911a9e5d53faebca1b5b56958bfc5c49a5b0",
-      "updated_at": "2026-11-29T12:01:36Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm an occlusion query around a skipped ExecuteIndirect (pending pipeline, two-pass, or root-changing signature) reads visible, while a Dispatch signature reads not visible. Run the D3D12.X smoke test.",
-      "red_flags": [
-        "Diff is truncated mid-hunk at pso_async.rs, so that file's changes cannot be reviewed.",
-        "Test depends on hard-coded vtable slot indices and a manual vtable offset copy, which is fragile.",
-        "forget_list_for_test calls map() for its side effect, which may trigger an unused-result lint."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2548,
-      "title": "D3D12.X: Reset and CreateCommandList do not wait for a compute pipeline still being built",
-      "url": "https://github.com/xcl-dev/xcl/pull/2548",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "3407d22183bda181f3d90f9122bb0a518d040c07",
-      "updated_at": "2026-11-29T12:01:44Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that Reset and CreateCommandList with a compute pipeline still being built return without waiting, and that the following dispatch defers to submit. Check that a pipeline that is already built still binds as befor",
-      "red_flags": [
-        "New test asserts wall-clock bounds (700 ms) that may be flaky on loaded or slow hosts",
-        "Diff is truncated in the test section, so the remainder of the new tests and the device_x.rs hunk cannot be fully reviewed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
