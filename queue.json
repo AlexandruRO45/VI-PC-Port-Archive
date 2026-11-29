@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T06:28:55Z",
+  "generated_at": "2026-11-29T06:31:42Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 405,
-    "needing_tests": 153,
+    "gate_passing_candidates": 407,
+    "needing_tests": 155,
     "ready_to_merge": 46,
-    "llm_cached": 153,
-    "llm_calls_this_run": 1
+    "llm_cached": 155,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -2202,6 +2202,68 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3296,
+      "title": "Recompiler: export SV_StencilRef from exp mrtz channel 1 with adapter gating",
+      "url": "https://github.com/xcl-dev/xcl/pull/3296",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "537d0a06fb7a87dbe235821e7e9e554fccf4c773",
+      "updated_at": "2026-11-29T06:21:04Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "On a device reporting PSSpecifiedStencilRefSupported, verify stencil values written from exp mrtz channel 1 (uncompressed and compressed) match expected 8-bit refs. On NVIDIA, verify SV_StencilRef is stripped and _nosten",
+      "red_flags": [
+        "Diff is truncated; pso.rs gating and emit.rs changes cannot be fully reviewed",
+        "GPU test falls back to WARP when hardware lacks support, so the hardware stripping path may not be exercised",
+        "Claim that NVIDIA D3D12 drivers reject SV_StencilRef with E_INVALIDARG is not verified in the PR"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3294,
+      "title": "Frame clock: a 24 Hz frame interval (41,667 \u00b5s) is a valid one",
+      "url": "https://github.com/xcl-dev/xcl/pull/3294",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "036978af7fa0263c2866efabd6561ad2c32d27d1",
+      "updated_at": "2026-11-29T06:19:11Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm SetFrameIntervalX accepts a 41,667 \u00b5s interval and returns success instead of E_INVALIDARG, and that the frame clock actually paces at 24 Hz. Run interval_valid_accepts_24hz.",
+      "red_flags": [
+        "Coverage is unit-level only: interval_valid_accepts_24hz does not exercise SetFrameIntervalX or the runtime frame clock at 24 Hz",
+        "The \u00b142 \u00b5s window is slightly wider than the neighboring 16667 and 33333 windows; confirm the tolerance is intended"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

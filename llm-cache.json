@@ -1685,6 +1685,33 @@
       "test_tier": 3,
       "testing_hint": "Verify that depth-bias and derived PSO creation still succeed after the title frees its shader buffers, and that identical shaders across PSOs share one pooled copy that is released with the last PSO."
     },
+    "3294:036978af7fa0263c2866efabd6561ad2c32d27d1": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Coverage is unit-level only: interval_valid_accepts_24hz does not exercise SetFrameIntervalX or the runtime frame clock at 24 Hz",
+        "The \u00b142 \u00b5s window is slightly wider than the neighboring 16667 and 33333 windows; confirm the tolerance is intended"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Confirm SetFrameIntervalX accepts a 41,667 \u00b5s interval and returns success instead of E_INVALIDARG, and that the frame clock actually paces at 24 Hz. Run interval_valid_accepts_24hz."
+    },
+    "3296:537d0a06fb7a87dbe235821e7e9e554fccf4c773": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated; pso.rs gating and emit.rs changes cannot be fully reviewed",
+        "GPU test falls back to WARP when hardware lacks support, so the hardware stripping path may not be exercised",
+        "Claim that NVIDIA D3D12 drivers reject SV_StencilRef with E_INVALIDARG is not verified in the PR"
+      ],
+      "test_tier": 3,
+      "testing_hint": "On a device reporting PSSpecifiedStencilRefSupported, verify stencil values written from exp mrtz channel 1 (uncompressed and compressed) match expected 8-bit refs. On NVIDIA, verify SV_StencilRef is stripped and _nosten"
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",
