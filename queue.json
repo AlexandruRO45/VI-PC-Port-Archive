@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T21:55:30Z",
+  "generated_at": "2026-11-29T22:08:50Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 393,
-    "needing_tests": 186,
+    "needing_tests": 185,
     "ready_to_merge": 11,
-    "llm_cached": 186,
+    "llm_cached": 185,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -275,7 +275,7 @@
       "author": "mokkamokacaffe",
       "base": "main",
       "head_sha": "c32c65e05d561f50713abc6b37bd6aada9ebb0ea",
-      "updated_at": "2026-11-29T19:55:15Z",
+      "updated_at": "2026-11-29T22:07:17Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -306,7 +306,7 @@
       "author": "mokkamokacaffe",
       "base": "main",
       "head_sha": "f2fbd8a1ed21caf4e9af28171af303e835171809",
-      "updated_at": "2026-11-29T19:53:36Z",
+      "updated_at": "2026-11-29T22:07:13Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -981,7 +981,7 @@
       "author": "mokkamokacaffe",
       "base": "main",
       "head_sha": "a477b388b4fe6733267ec8cc2758f13cb5d5d98f",
-      "updated_at": "2026-11-29T19:04:04Z",
+      "updated_at": "2026-11-29T22:07:26Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5250,33 +5250,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2125,
-      "title": "Docs: explain the NVIDIA driver-blob workaround under Wine",
-      "url": "https://github.com/xcl-dev/xcl/pull/2125",
-      "author": "mokkamokacaffe",
-      "base": "main",
-      "head_sha": "468faa47a2af45678fc2ea6c18793a8b3b17f434",
-      "updated_at": "2026-11-29T19:32:24Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm that XCL_PSO_DISK_CACHE=0 is a real, read-only-compatible setting in the code and that the README wording and linked issue #2003 match its behavior.",
-      "red_flags": [
-        "Workaround is based on a single reporter's result; no reproduction or comparison data is included in the diff",
-        "Documents a crash in vkCreateGraphicsPipelines as addressed by a cache toggle without stating a verified root cause"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2122,
       "title": "Recompiler: close four wave64-on-wave32 partition classifier soundness holes",
       "url": "https://github.com/xcl-dev/xcl/pull/2122",
@@ -5312,7 +5285,7 @@
       "author": "mokkamokacaffe",
       "base": "main",
       "head_sha": "cea3f4fa1ae79e7a956cea6394c0495d1e9f2cfe",
-      "updated_at": "2026-11-29T19:39:57Z",
+      "updated_at": "2026-11-29T22:07:22Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
