@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T13:43:26Z",
+  "generated_at": "2026-11-29T13:45:34Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 384,
     "needing_tests": 162,
     "ready_to_merge": 34,
-    "llm_cached": 161,
-    "llm_calls_this_run": 0
+    "llm_cached": 162,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1684,6 +1684,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3401,
+      "title": "D3D12.X: clean up indirect_guard state on ExecuteIndirect skip paths",
+      "url": "https://github.com/xcl-dev/xcl/pull/3401",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "f59aa43937d0669c23fa33b34312d4986d8cfeb4",
+      "updated_at": "2026-11-29T13:33:35Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new CPU test and the capability-guarded GPU test on a compute list. Confirm skipped ExecuteIndirect dispatches keep the list's root signature and PSO, and that a later dispatch still succeeds.",
+      "red_flags": [
+        "GPU regression test is capability-guarded and may not run in standard CI, so the real-GPU path may go unverified",
+        "Reordering whole-program resolution ahead of indirect_guard::check changes skip ordering on the compute path and needs a check for regressio"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3393,
       "title": "D3D12.X: track exact per-query byte sizes in ResolveQueryData",
       "url": "https://github.com/xcl-dev/xcl/pull/3393",
@@ -2904,37 +2934,6 @@
         "Diff is truncated, so the full test coverage for the new T# and UAV paths cannot be verified from the excerpt",
         "3D UAV depth semantics changed from shifted resource depth to resolved WSize, which may alter existing content that relied on the old behavi",
         "CreateUnorderedAccessViewAt now routes through the checked path, changing sRGB and capability fallback behavior for existing callers"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3254,
-      "title": "Recompiler: honor S# FORCE_UNORMALIZED and scale unnormalized image_sample_d gradients in direct DXIL",
-      "url": "https://github.com/xcl-dev/xcl/pull/3254",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "ff6be42ecbb9a67fdc348a4082ba5a04e5f10ba7",
-      "updated_at": "2026-11-29T01:43:31Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that FORCE_UNORMALIZED samplers (static and heap S#) sample texel-space coordinates correctly, including image_sample_d mip selection, and that normalized samplers are unchanged. Confirm the shaders validate in CS",
-      "red_flags": [
-        "Diff and test module are truncated, so the full test coverage and the dynamic-S# guarded path cannot be fully reviewed",
-        "Dynamic heap path adds a GetDimensions query and wave-uniform branch to every non-cube sample, a possible performance and divergence concern",
-        "Summary text is cut off mid-sentence in the dynamic S# description, leaving the intended gradient handling ambiguous"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

@@ -1862,6 +1862,19 @@
       "test_tier": 2,
       "testing_hint": "Run the isolated resolve_query_data_x size test and confirm recorded write spans match per-type byte sizes (e.g. PIPELINE_STATISTICS1 = 112 B/query, SO_STATISTICS = 16 B/query). Then run a D3D12.X smoke pass that uses oc"
     },
+    "3401:f59aa43937d0669c23fa33b34312d4986d8cfeb4": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "GPU regression test is capability-guarded and may not run in standard CI, so the real-GPU path may go unverified",
+        "Reordering whole-program resolution ahead of indirect_guard::check changes skip ordering on the compute path and needs a check for regressio"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the new CPU test and the capability-guarded GPU test on a compute list. Confirm skipped ExecuteIndirect dispatches keep the list's root signature and PSO, and that a later dispatch still succeeds."
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",
