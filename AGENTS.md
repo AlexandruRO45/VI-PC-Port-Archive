@@ -190,11 +190,8 @@ cargo test --workspace --locked
 - Keep one concern per commit where practical; separate refactors from
   behaviour changes.
 - Sign off every commit (`git commit -s`).
-- Fill the pull-request template: what was wrong, what changed, how it was
-  tested, GPU/profile, before/after, wave sizes and the overlap search.
-- Label the pull request (`pr-fix`, `pr-feature`, `pr-performance`,
-  `pr-diagnostics`, `pr-refactor`, `pr-docs`, `pr-tests`, plus area labels) or
-  put the label in the title.
+- Describe what was wrong, what changed, how it was tested, the GPU/profile,
+  before/after numbers, wave sizes and the overlap search.
 - Do not force-push `main` or a shared branch. Force-push your own pull-request
   branch only when necessary, and say so in the pull request.
 - Do not rewrite published history of `main`.
