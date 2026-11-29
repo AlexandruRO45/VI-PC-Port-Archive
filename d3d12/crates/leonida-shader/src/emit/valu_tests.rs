@@ -723,6 +723,66 @@ fn max_and_min_order_negative_zero_below_positive_zero() {
     }
 }
 
+/// The two exact float rewrites (`lower::minmax_nonzero`, `lower::med3_clamp_on`): a maximum or minimum with a
+/// constant that is not a zero, and a median of a value and two normal constants, store the same bits rewritten as
+/// in the general form, on the card and on WARP, over signed zeros, denormals, NaNs and infinities; and the rewritten
+/// programs are smaller. A zero bound is left to the general form, so that program is the same either way.
+#[test]
+fn float_max_min_and_med3_with_constants_store_the_same_bits_rewritten() {
+    // VOP3 inline constants: 0 (128), 1.0 (242), -1.0 (243), 2.0 (244).
+    let (zero, one, minus_one, two) = (128u16, 242u16, 243u16, 244u16);
+    let programs: [(&str, [u32; 2], bool); 5] = [
+        ("v_max_f32 x, 1.0", vop3(0x110, 0, vgpr(1), one, 0), true),
+        ("v_min_f32 x, -1.0", vop3(0x10F, 0, vgpr(1), minus_one, 0), true),
+        ("v_med3_f32 x, -1.0, 2.0", vop3(0x157, 0, vgpr(1), minus_one, two), true),
+        ("v_med3_f32 2.0, x, -1.0", vop3(0x157, 0, two, vgpr(1), minus_one), true),
+        ("v_med3_f32 x, 0, 1.0", vop3(0x157, 0, vgpr(1), zero, one), false),
+    ];
+    let f = f32::to_bits;
+    let xs = [
+        0,
+        0x8000_0000,
+        1,
+        0x8000_0001,
+        0x007F_FFFF,
+        f(0.5),
+        f(1.0),
+        f(1.5),
+        f(2.0),
+        f(3.0),
+        f(-0.5),
+        f(-1.0),
+        f(-7.0),
+        f32::INFINITY.to_bits(),
+        f32::NEG_INFINITY.to_bits(),
+        f32::NAN.to_bits(),
+        0xFFC0_0001,
+    ];
+    let cases: Vec<[u32; 4]> = xs.iter().map(|&x| [x, 0, 0, 0]).collect();
+    for (name, body, smaller) in programs {
+        let build = |on: bool| {
+            lower::TEST_FLOAT_REWRITES.set(Some((on, on)));
+            let shader = build_valu_cs(&body);
+            lower::TEST_FLOAT_REWRITES.set(None);
+            shader
+        };
+        let (rewritten, general) = (build(true), build(false));
+        if smaller {
+            assert!(rewritten.dxil.len() < general.dxil.len(), "{name}: not rewritten");
+        } else {
+            assert_eq!(rewritten.dxil, general.dxil, "{name}: a zero bound was rewritten");
+        }
+        let mut stored = std::collections::HashMap::new();
+        run_cases(&general, &cases, |backend, i, _, got| {
+            stored.insert((backend.to_owned(), i), got);
+        });
+        run_cases(&rewritten, &cases, |backend, i, inp, got| {
+            let want = stored[&(backend.to_owned(), i)];
+            assert_eq!(got, want, "{backend}: {name} with x = {:#010x}: {got:#010x}, the general form {want:#010x}", inp[0]);
+        });
+    }
+}
+
 /// The f16 forms go through the same `max_min` helper, after widening to f32.
 #[test]
 fn f16_max_and_min_order_negative_zero_below_positive_zero() {
