@@ -179,7 +179,15 @@ $settings = @{
     # projected decals: at the waterside save the decals in view are the player's (grime on arms and shirt; left out
     # by turns in one view, run ds, they go); in a start with the paired form they are there as without it, nothing
     # blocky, and the standard moves of a start each way show the same 6 one-frame blips (runs pf0, pf1).
-    LEONIDA_PAIRED_FOR = 'be6ce5d849d51127,922e1d0ee1e19a85,1f1fbd86759b3da2'
+    # Since 2026-11-29 also the programs the chain gave an approximate form (each half-wave its own results, what the
+    # console computes once for its whole wave; docs/findings.md): the four opaque temporal resolves
+    # (CS_TemporalResolve*Opaque*: 0ffd3b911e35e7d0, 71883e40620a567a, 3c9d23fa83d63d43, 4031c6c05fa7ec48), the sun's
+    # shadow masks (CS_GenerateShadowMasks bc76c37f9fa3672b and _HairOnly 0a5ecfee6b79e13b) and the lights' clusters
+    # (CS_ClusterLightsWorldSpace d3e5b737ea7cc150 and ...IntensityBased 55d2bce91ec9abcc, each half of a cell given
+    # half of the lights). Two recorded tours of one build from the same save, these approximate against paired
+    # (runs d33, d34): in sunlight the player's cap, light grey with a dark brim, came out black as if in shadow in
+    # the approximate form, and lit in the paired one; indoors both were alike.
+    LEONIDA_PAIRED_FOR = 'be6ce5d849d51127,922e1d0ee1e19a85,1f1fbd86759b3da2,0ffd3b911e35e7d0,71883e40620a567a,3c9d23fa83d63d43,4031c6c05fa7ec48,bc76c37f9fa3672b,0a5ecfee6b79e13b,d3e5b737ea7cc150,55d2bce91ec9abcc'
     # Leonida: the light stand-in stays on while the rays are off (below). Off, with every ray missing, shade went
     # black and the sky white (run n1, 453 frames); on, the same view is lit as on the console. What the title left
     # is kept up to 2 times the estimate (ambient.rs).

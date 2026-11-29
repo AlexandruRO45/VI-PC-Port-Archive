@@ -4311,9 +4311,11 @@ int check_list_values() {
     EXPECT(!xs::list_values_idle(400) && fence_completed(b_gate) == 1);  // held: no timeout
     stats = xs::list_value_stats();
     EXPECT(stats.gates_released == 0 && stats.waits_met_at_submit >= 1);
-    const ULONGLONG presented = GetTickCount64();
+    // steady_clock, not GetTickCount64: avoids coarse 15.6 ms tick steps (upstream a5314101c)
+    const auto presented = std::chrono::steady_clock::now();
     xs::note_list_value_present();
-    EXPECT(xs::list_values_idle(3000) && fence_completed(b_gate) == 2 && GetTickCount64() - presented < 1000);
+    EXPECT(xs::list_values_idle(3000) && fence_completed(b_gate) == 2 &&
+           std::chrono::steady_clock::now() - presented < std::chrono::milliseconds(1000));
     stats = xs::list_value_stats();
     EXPECT(stats.gates_released == 1 && stats.released_present == 1 && stats.released_cycle == 0 &&
            stats.released_stalled == 0 && stats.met_after_release == 0);
