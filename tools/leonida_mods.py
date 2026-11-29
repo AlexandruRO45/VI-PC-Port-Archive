@@ -36,6 +36,11 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from types import SimpleNamespace
 
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+if TOOLS not in sys.path:
+    sys.path.insert(0, TOOLS)
+from report_paths import same_report_path
+
 EXPECTED_EXE = "game_scarlett_master.exe"
 MANIFEST = "mod.json"
 WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
@@ -56,6 +61,14 @@ class Swap:
 
 
 @dataclass
+class Camera:
+    """A manifest's "camera" section (docs/modding.md, "First-person view")."""
+    view_mode: str
+    first_person_value: int = 4
+    contexts: list[int] = field(default_factory=list)
+
+
+@dataclass
 class ModInfo:
     folder: str
     path: str
@@ -63,16 +76,20 @@ class ModInfo:
     enabled: bool
     game_version: str
     swaps: list[Swap] = field(default_factory=list)
+    camera: Camera | None = None
     warnings: list[str] = field(default_factory=list)
     raw: dict = field(default_factory=dict)
 
 
 def joaat(name: str) -> int:
-    """RAGE's joaat over the name's UTF-8 bytes, ASCII-lowercased like the C++ runtime."""
+    """RAGE's joaat over the lowercased latin-1 bytes, the rule ``tools/hashdict.py`` (the pinned name
+    dictionary) and every other name-hashing tool use.
+
+    Encoding to UTF-8 first gives a different hash for any non-ASCII character (``é`` is one byte 0xE9, not
+    0xC3 0xA9), so a model or swap name written with an accent would resolve to an id nothing in the package
+    has. Characters outside latin-1 hash as ``?``, as ``hashdict.joaat`` does."""
     h = 0
-    for byte in name.encode("utf-8"):
-        if 0x41 <= byte <= 0x5A:
-            byte += 0x20
+    for byte in name.lower().encode("latin-1", "replace"):
         h = (h + byte) & 0xFFFFFFFF
         h = (h + (h << 10)) & 0xFFFFFFFF
         h ^= h >> 6
@@ -84,6 +101,9 @@ def joaat(name: str) -> int:
 def parse_model_id(text: str) -> int:
     if not isinstance(text, str) or not text:
         raise ValueError("empty model name")
+    text = text.strip()
+    if not text:
+        raise ValueError("empty model name")
     if text.startswith(("0x", "0X")):
         digits = text[2:]
         if not digits:
@@ -92,6 +112,41 @@ def parse_model_id(text: str) -> int:
             raise ValueError(f"{text} is not a 32-bit hash")
         return int(digits, 16)
     return joaat(text)
+
+
+def whole_number(value: object, maximum: int) -> bool:
+    """A JSON number that is a whole value in [0, maximum], as `whole_number` in runtime/src/mods.h: 4.0 counts,
+    true and "4" do not."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= maximum and \
+        value == int(value)
+
+
+def parse_camera(data: dict, folder: str) -> Camera | None:
+    """The "camera" section, checked as `parse_mod` in runtime/src/mods.h checks it, so `check` refuses what the
+    runtime would skip. None when the manifest has no such section."""
+    if "camera" not in data:
+        return None
+    section = data["camera"]
+    if not isinstance(section, dict):
+        raise ModsError(f'{folder}: "camera" must be an object')
+    view = section.get("view_mode")
+    if not isinstance(view, str) or view not in ("first_person", "default"):
+        raise ModsError(f'{folder}: "camera": "view_mode" must be "first_person" or "default"')
+    camera = Camera(view)
+    if "first_person_value" in section:
+        if not whole_number(section["first_person_value"], 255):
+            raise ModsError(f'{folder}: "camera": "first_person_value" must be a whole number 0-255')
+        camera.first_person_value = int(section["first_person_value"])
+    if "contexts" in section:
+        contexts = section["contexts"]
+        if not isinstance(contexts, list):
+            raise ModsError(f'{folder}: "camera": "contexts" must be a list of numbers')
+        for context in contexts:
+            if not whole_number(context, 0xFFFFFFFF):
+                raise ModsError(f'{folder}: "camera": "contexts" must be a list of whole numbers from 0 to '
+                                "4294967295")
+            camera.contexts.append(int(context))
+    return camera
 
 
 def validate_manifest(data: object, folder: str, path: str = "") -> ModInfo:
@@ -113,13 +168,10 @@ def validate_manifest(data: object, folder: str, path: str = "") -> ModInfo:
         raise ModsError(f'{folder}: "enabled" must be true or false')
     mod.enabled = enabled
     swaps = data.get("archetype_swaps")
-    if swaps is None:
-        mod.warnings.append("no archetype_swaps; this mod currently changes nothing")
-        return mod
-    if not isinstance(swaps, list):
+    if "archetype_swaps" in data and not isinstance(swaps, list):   # null too, as the runtime
         raise ModsError(f'{folder}: "archetype_swaps" must be a list')
     seen = {}
-    for index, item in enumerate(swaps):
+    for index, item in enumerate(swaps or []):
         label = f"archetype_swaps[{index}]"
         if not isinstance(item, dict) or not isinstance(item.get("from"), str) or \
                 not isinstance(item.get("to"), str):
@@ -140,15 +192,32 @@ def validate_manifest(data: object, folder: str, path: str = "") -> ModInfo:
             mod.warnings.append(f'{label} repeats {seen[swap.from_id]}; the later swap wins')
         seen[swap.from_id] = label
         mod.swaps.append(swap)
-    if not mod.swaps:
-        mod.warnings.append("archetype_swaps is empty; this mod currently changes nothing")
+    mod.camera = parse_camera(data, folder)
+    if not mod.swaps and mod.camera is None:
+        # A "camera" section is a change of its own (mods/first_person has nothing else).
+        mod.warnings.append(("no archetype_swaps" if swaps is None else "archetype_swaps is empty") +
+                            "; this mod currently changes nothing")
     return mod
+
+
+def manifest_text(path: str) -> str:
+    """mod.json's text, read the way `parse_mod` in runtime/src/mods.h reads it: a UTF-8 byte-order mark in front
+    (Notepad's "UTF-8 with BOM", Windows PowerShell 5.1's `-Encoding utf8`) is skipped, and UTF-16 (PowerShell
+    5.1's `>`) is named instead of being reported as broken JSON."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raw = raw[3:]
+    elif len(raw) >= 2 and (raw[:2] in (b"\xff\xfe", b"\xfe\xff") or 0 in raw[:2]):
+        raise ModsError(f"{MANIFEST} is UTF-16; save it as UTF-8")
+    return raw.decode("utf-8")
 
 
 def read_manifest(path: str, folder: str) -> ModInfo:
     try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
+        data = json.loads(manifest_text(path))
+    except ModsError as exc:
+        raise ModsError(f"{folder}: {exc}") from None
     except UnicodeDecodeError as exc:
         raise ModsError(f"{folder}: {MANIFEST} is not UTF-8 ({exc})") from exc
     except json.JSONDecodeError as exc:
@@ -233,6 +302,20 @@ def safe_folder_name(text: str) -> str:
     return cleaned or "mod"
 
 
+def portable_name(name: str) -> bool:
+    """True when `name` is a file or folder name Windows and POSIX both keep as written: no separator, control or
+    reserved character, no trailing dot or space, and not a device name (`NUL`, `con.txt`, `COM1 .log`).
+
+    This is the test for a name that already exists, such as a package member. `safe_folder_name` is not: it makes
+    a tidy folder label out of free text, so it also collapses runs of spaces and cuts at 80 characters, and a name
+    it would have written differently is not thereby unsafe."""
+    if not name or name in (".", "..") or name != name.rstrip(" ."):
+        return False
+    if any(ord(c) < 32 or c in '<>:"/\\|?*' for c in name):
+        return False
+    return name.split(".", 1)[0].rstrip(" ").upper() not in WINDOWS_RESERVED
+
+
 def simple_selector(name: str) -> str:
     if not name or name in (".", "..") or os.path.basename(name) != name:
         raise ModsError(f"{name!r} is not an installed mod folder name")
@@ -281,7 +364,7 @@ def zip_parts(name: str) -> tuple[str, ...]:
     if not parts or parts[0] == "/" or ".." in parts or "." in parts:
         raise ModsError(f"unsafe ZIP member name {name!r}")
     for part in parts:
-        if safe_folder_name(part) != part:
+        if not portable_name(part):
             raise ModsError(f"unsafe ZIP member name {name!r}")
     return parts
 
@@ -317,9 +400,8 @@ def write_manifest(path: str, data: dict) -> None:
 
 def set_enabled_in_manifest(manifest_path: str, enabled: bool) -> None:
     try:
-        with open(manifest_path, encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        data = json.loads(manifest_text(manifest_path))
+    except (ModsError, OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ModsError(f"cannot update {manifest_path}: {exc}") from exc
     if not isinstance(data, dict):
         raise ModsError(f"{manifest_path} is not a JSON object")
@@ -474,15 +556,25 @@ def pack_mod(mods_dir: str, selector: str, output: str, force: bool) -> str:
         raise ModsError("the package output cannot be inside the mod being packed")
     if os.path.exists(output) and not force:
         raise ModsError(f"{output} exists; pass --force to replace it")
-    os.makedirs(os.path.dirname(output) or ".", exist_ok=True)
     folder = os.path.basename(path)
+    members = []
+    for base, dirs, files in os.walk(path, followlinks=False):
+        dirs.sort()
+        for name in sorted(files):
+            full = os.path.join(base, name)
+            member = PurePosixPath(folder, os.path.relpath(full, path).replace(os.sep, "/")).as_posix()
+            try:
+                zip_parts(member)       # what install checks: a package this writes is one it accepts
+            except ModsError:
+                raise ModsError(f"{full} has a name a package cannot carry (install would refuse it); "
+                                "rename it and pack again") from None
+            if same_report_path(output, full):
+                raise ModsError("the package output aliases a file in the mod being packed")
+            members.append((full, member))
+    os.makedirs(os.path.dirname(output) or ".", exist_ok=True)
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
-        for base, dirs, files in os.walk(path, followlinks=False):
-            dirs.sort()
-            for name in sorted(files):
-                full = os.path.join(base, name)
-                member = PurePosixPath(folder, os.path.relpath(full, path).replace(os.sep, "/"))
-                archive.write(full, member.as_posix())
+        for full, member in members:
+            archive.write(full, member)
     return output
 
 
@@ -545,32 +637,80 @@ def port_from_mods_dir(mods_dir: str | None) -> str | None:
     return None
 
 
+def describe_camera(camera: Camera) -> str:
+    if camera.view_mode != "first_person":
+        return "default (the game's own view)"
+    contexts = "contexts " + ", ".join(str(c) for c in camera.contexts) if camera.contexts else "every context"
+    return f"first_person (value {camera.first_person_value}; {contexts})"
+
+
+def swap_conflicts(mods: list[ModInfo]) -> tuple[dict[tuple[str, int], str], list[dict[str, str]]]:
+    """Find enabled archetype swaps that override an earlier enabled swap in load order."""
+    previous: dict[int, str] = {}
+    overrides: dict[tuple[str, int], str] = {}
+    conflicts: list[dict[str, str]] = []
+    for mod in mods:
+        if not mod.enabled:
+            continue
+        for idx, swap in enumerate(mod.swaps):
+            if swap.from_id in previous:
+                prev = previous[swap.from_id]
+                overrides[(mod.folder, idx)] = prev
+                conflicts.append({
+                    "from_hash": f"0x{swap.from_id:08X}",
+                    "from": swap.from_name,
+                    "winner": mod.folder,
+                    "overrides": prev,
+                })
+            previous[swap.from_id] = mod.folder
+    return overrides, conflicts
+
+
 def print_report(mods_dir: str, mods: list[ModInfo], errors: list[str]) -> None:
     print(f"mods dir: {mods_dir}")
     if not mods and not errors:
         print("no mods installed")
         return
-    previous = {}
+    overrides, _ = swap_conflicts(mods)
+    camera_owner = None
     for mod in mods:
         state = "enabled" if mod.enabled else "disabled"
         version = f", game {mod.game_version}" if mod.game_version else ""
         swaps = f"{len(mod.swaps)} swap" + ("" if len(mod.swaps) == 1 else "s")
+        if mod.camera is not None:
+            swaps += ", camera"
         print(f"{mod.folder}: {mod.name} [{state}; {swaps}{version}]")
         for warning in mod.warnings:
             print(f"  warning: {warning}")
-        for swap in mod.swaps:
-            conflict = ""
-            if mod.enabled and swap.from_id in previous:
-                conflict = f"  (overrides {previous[swap.from_id]})"
+        for idx, swap in enumerate(mod.swaps):
+            prev = overrides.get((mod.folder, idx))
+            conflict = f"  (overrides {prev})" if prev else ""
             print(f"  archetype {swap.from_name} (0x{swap.from_id:08X}) -> {swap.to_name} "
                   f"(0x{swap.to_id:08X}){conflict}")
+        if mod.camera is not None:
+            # The last enabled folder with a "camera" section decides (camera_of in runtime/src/mods.h).
+            conflict = f"  (overrides {camera_owner})" if mod.enabled and camera_owner else ""
+            print(f"  camera {describe_camera(mod.camera)}{conflict}")
             if mod.enabled:
-                previous[swap.from_id] = mod.folder
+                camera_owner = mod.folder
     for error in errors:
         print(f"skipped {error}")
 
 
 def report_json(mods_dir: str, mods: list[ModInfo], errors: list[str]) -> str:
+    overrides, conflicts = swap_conflicts(mods)
+
+    def swap_entry(mod: ModInfo, idx: int, swap: Swap) -> dict[str, str]:
+        entry = {
+            "from": swap.from_name, "to": swap.to_name,
+            "from_hash": f"0x{swap.from_id:08X}", "to_hash": f"0x{swap.to_id:08X}",
+            "when": swap.when,
+        }
+        prev = overrides.get((mod.folder, idx))
+        if prev:
+            entry["overrides"] = prev
+        return entry
+
     data = {
         "mods_dir": mods_dir,
         "mods": [{
@@ -579,12 +719,14 @@ def report_json(mods_dir: str, mods: list[ModInfo], errors: list[str]) -> str:
             "enabled": m.enabled,
             "game_version": m.game_version,
             "warnings": m.warnings,
-            "archetype_swaps": [{
-                "from": s.from_name, "to": s.to_name,
-                "from_hash": f"0x{s.from_id:08X}", "to_hash": f"0x{s.to_id:08X}",
-                "when": s.when,
-            } for s in m.swaps],
+            "archetype_swaps": [swap_entry(m, idx, s) for idx, s in enumerate(m.swaps)],
+            "camera": None if m.camera is None else {
+                "view_mode": m.camera.view_mode,
+                "first_person_value": m.camera.first_person_value,
+                "contexts": m.camera.contexts,
+            },
         } for m in mods],
+        "conflicts": conflicts,
         "errors": errors,
     }
     return json.dumps(data, indent=2, ensure_ascii=False)
@@ -596,8 +738,9 @@ def run_gui(args: argparse.Namespace, initial_mods_dir: str | None) -> int:
         import tkinter as tk
         from tkinter import filedialog, messagebox, ttk
     except ImportError as exc:
-        raise ModsError("Tkinter is not installed; on Windows install Python from python.org with Tcl/Tk") \
-            from exc
+        hint = ("on Windows install Python from python.org with Tcl/Tk" if os.name == "nt" else
+                "install your distribution's Tkinter package (Debian and Ubuntu: sudo apt install python3-tk)")
+        raise ModsError(f"Tkinter is not installed; {hint}") from exc
 
     class ModsApp:
         def __init__(self, root):
@@ -943,7 +1086,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_target_args(parser)
     commands = parser.add_subparsers(dest="command", required=True)
 
-    commands.add_parser("gui", help="open the Windows mod-manager window")
+    commands.add_parser("gui", help="open the mod-manager window")
     commands.add_parser("path", help="print the managed mods folder")
 
     listing = commands.add_parser("list", help="list installed mods")
@@ -951,6 +1094,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     check = commands.add_parser("check", help="validate installed manifests")
     check.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    check.add_argument("--strict", action="store_true",
+                       help="also fail on manifest warnings or swap conflicts")
 
     install = commands.add_parser("install", help="install a mod folder or ZIP/.leonidamod package")
     install.add_argument("source")
@@ -1022,8 +1167,11 @@ def main(argv: list[str] | None = None) -> int:
                 print(report_json(mods_dir, mods, errors))
             else:
                 print_report(mods_dir, mods, errors)
-            if args.command == "check" and errors:
-                return 1
+            if args.command == "check":
+                if errors:
+                    return 1
+                if args.strict and (any(m.warnings for m in mods) or swap_conflicts(mods)[1]):
+                    return 1
         elif args.command == "install":
             mod, target = install_mod(args.source, mods_dir, args.name, args.force, args.set_enabled)
             print(f"installed {mod.folder}: {mod.name} -> {target}")

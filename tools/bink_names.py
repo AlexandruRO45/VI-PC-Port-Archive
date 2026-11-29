@@ -50,6 +50,7 @@ if ROOT not in sys.path:
 import bink_index  # noqa: E402
 import gamedata_index  # noqa: E402
 from file_mode import published_mode  # noqa: E402
+from report_paths import same_report_path  # noqa: E402
 from replace_retry import replace as replace_retry  # noqa: E402
 import gamedata_xml  # noqa: E402
 
@@ -125,7 +126,8 @@ def read_mount_lists(paths):
     for data in mount_documents(paths):
         if LIST_MARKER not in data.lower():
             continue
-        text = data.decode("utf-8", errors="replace")
+        # Filename-shaped text in comments, CDATA or processing instructions is not an element.
+        text = gamedata_xml.COMMENT_MARKUP.sub(b" ", data).decode("utf-8", errors="replace")
         for name in LIST_ENTRY.findall(text):
             name = name.strip().replace("\\", "/")
             if name.lower() not in seen:
@@ -183,6 +185,10 @@ def load_streams(source, skip_report=None):
         out[-1]["source"] = out[-1]["source"].replace("\\", "/")  # an older Windows index wrote "\"
     # A directory of carved files sorts by file name; carves name files by archive offset.
     out.sort(key=lambda r: (r["source"], r["offset"]))
+    for i in range(1, len(out)):
+        prev, curr = out[i - 1], out[i]
+        if prev["source"] == curr["source"] and prev["offset"] == curr["offset"]:
+            raise ValueError(f"duplicate stream location: {curr['source']} at offset {curr['offset']}")
     return out
 
 
@@ -368,10 +374,13 @@ def write(out, rows, unmatched, summary):
     try:
         with staged:
             _write_report_body(staged, rows, unmatched, summary, json_out=out.lower().endswith(".json"))
-        if os.name != "nt":
-            os.chmod(staged.name, published_mode(destination))
+        os.chmod(staged.name, published_mode(destination))
         replace_retry(staged.name, destination)
     finally:
+        try:
+            os.chmod(staged.name, 0o600)
+        except OSError:
+            pass
         try:
             os.unlink(staged.name)
         except FileNotFoundError:
@@ -401,6 +410,18 @@ def _write_report_body(fh_or_path, rows, unmatched, summary, json_out=None):
         w.writerows(rows)
 
 
+def _inside_folder(path, folder):
+    """Whether a report path is inside a folder, including filesystem aliases."""
+    ancestor = os.path.realpath(os.path.abspath(path))
+    while True:
+        if same_report_path(ancestor, folder):
+            return True
+        parent = os.path.dirname(ancestor)
+        if parent == ancestor:
+            return False
+        ancestor = parent
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("source", help="an .rpf archive, a directory, or a bink_index.py CSV/JSON")
@@ -426,12 +447,21 @@ def main(argv=None):
     if a.out and os.path.isdir(a.out):
         ap.error(f"--out is a folder, not a report file: {a.out}")
     if a.out:
+        def unlistable(error):
+            # os.walk skips a folder it cannot list unless onerror stops it. An --out inside that folder could then
+            # be an input this check never saw, so refuse it. Any other unlistable folder is left to the scan,
+            # which stops on it with exit 1 whether or not the report already exists.
+            locked = error.filename or folder
+            if _inside_folder(a.out, locked):
+                ap.error(f"--out cannot be checked against the inputs: cannot list {locked}: "
+                         f"{error.strerror or error}")
+
         for folder in [p for p in [a.source, *a.mount] if os.path.isdir(p)]:
             manifest = os.path.join(folder, "index.json")
             if bink_index.same_output_path(a.out, manifest):
                 ap.error(f"--out is reserved for the carve manifest: {a.out}")
             if os.path.isfile(a.out):
-                for root, _dirs, names in os.walk(folder):
+                for root, _dirs, names in os.walk(folder, onerror=unlistable):
                     for name in names:
                         if name.lower().endswith((".json", ".csv")):
                             continue

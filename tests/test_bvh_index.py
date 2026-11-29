@@ -119,6 +119,17 @@ class ClassifyTest(unittest.TestCase):
         self.assertTrue(row["root_node_invalid"])
         self.assertEqual(row["root_node_type_name"], "invalid")
 
+    def test_truncated_head_on_208_byte_payload_does_not_crash(self):
+        for truncated in (b"\0" * 10, instance_payload()[:0x20]):
+            row = bvh_index.classify(truncated, 208)
+            self.assertEqual(row["kind"], "raw")
+            self.assertEqual(row["signature"], "truncated-head")
+            self.assertTrue(row["truncated_head"])
+        # With >= 0x30 bytes, a capped 208-byte instance record falls back to its 48-byte descriptor prefix cleanly.
+        row = bvh_index.classify(instance_payload()[:128], 208)
+        self.assertEqual(row["kind"], "descriptor")
+        self.assertEqual(row["signature"], "desc:0x5000xxxx")
+
     def test_bvh4_chunk(self):
         b = bytearray(65536)
         struct.pack_into("<I", b, 0x100, bvh_index.TAG)
@@ -448,7 +459,19 @@ class ScanTest(unittest.TestCase):
             doc = json.load(f)
         # Only 128 bytes were kept, so the 0x140-byte header cannot be read; the real size is still reported.
         self.assertEqual(doc["streams"][0]["kind"], "raw")
+        self.assertEqual(doc["streams"][0]["signature"], "truncated-head")
+        self.assertTrue(doc["streams"][0]["truncated_head"])
         self.assertEqual(doc["streams"][0]["size"], full)
+
+        with open(os.path.join(self.dir, "one.rpf"), "wb") as f:
+            f.write(make_rpf([instance_payload()]))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(bvh_index.main([self.dir, "--max-inflate", "128", "--out", out]), 0)
+        with open(out) as f:
+            inst_doc = json.load(f)
+        self.assertEqual(inst_doc["streams"][0]["kind"], "descriptor")
+        self.assertEqual(inst_doc["streams"][0]["signature"], "desc:0x5000xxxx")
+        self.assertEqual(inst_doc["streams"][0]["size"], 208)
 
     def test_cli_rejects_start_or_limit_for_a_directory(self):
         with open(os.path.join(self.dir, "one.rpf"), "wb") as f:
@@ -508,6 +531,60 @@ class ScanTest(unittest.TestCase):
                 bvh_index.main([self.dir, "--out", outdir])
         self.assertEqual(cm.exception.code, 2)
         self.assertIn("is a folder, not a report file", err.getvalue())
+
+    def _run_with_locked_folder(self, locked, out):
+        # Forcing os.scandir to raise for one folder gives the PermissionError os.walk hits for real, also on
+        # Windows where chmod cannot lock a folder.
+        real_scandir = os.scandir
+        target = os.path.normcase(os.path.abspath(locked))
+
+        def scandir(path, *args, **kwargs):
+            if os.path.normcase(os.path.abspath(os.fspath(path))) == target:
+                raise PermissionError(13, "Access is denied", os.fspath(path))
+            return real_scandir(path, *args, **kwargs)
+
+        err = io.StringIO()
+        with mock.patch.object(bvh_index.os, "scandir", scandir):
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    code = bvh_index.main([self.dir, "--out", out])
+                except SystemExit as e:
+                    code = e.code
+        return code, err.getvalue()
+
+    def test_overwrite_check_refuses_a_report_inside_an_unlistable_sub_folder(self):
+        # os.walk skips a folder it cannot list unless onerror stops it, so the report check used to pass over
+        # it and a report file inside it could be an input that gets overwritten.
+        locked = os.path.join(self.dir, "locked")
+        os.makedirs(locked)
+        with open(os.path.join(self.dir, "a.bin"), "wb") as f:
+            f.write(bvh_payload(4))
+        out = os.path.join(locked, "report.json")
+        with open(out, "w", encoding="utf-8") as f:
+            f.write("previous report")
+        code, err = self._run_with_locked_folder(locked, out)
+        self.assertEqual(code, 2, err)
+        self.assertIn("--out cannot be checked against the inputs", err)
+        self.assertIn(locked, err)
+        self.assertNotIn("Traceback", err)
+        with open(out, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "previous report")
+
+    def test_unlistable_sub_folder_gives_the_same_result_whether_or_not_the_report_exists(self):
+        # A report outside the unlistable folder is not refused: both runs go to the scan, which names the
+        # folder and reports the run as incomplete (exit 1). The second run used to be refused only because
+        # the first one had written the report.
+        locked = os.path.join(self.dir, "locked")
+        os.makedirs(locked)
+        with open(os.path.join(self.dir, "a.bin"), "wb") as f:
+            f.write(bvh_payload(4))
+        out = os.path.join(self.dir, "report.json")
+        for run in (1, 2):
+            code, err = self._run_with_locked_folder(locked, out)
+            self.assertEqual(code, 1, f"run {run}: {err}")
+            self.assertIn("the report is incomplete", err)
+            self.assertNotIn("cannot be checked against the inputs", err)
+            self.assertTrue(os.path.isfile(out), f"run {run}")
 
 
 class MissingTargetTest(unittest.TestCase):

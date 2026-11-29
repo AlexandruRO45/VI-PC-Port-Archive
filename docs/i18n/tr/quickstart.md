@@ -62,7 +62,7 @@ Proje henüz erken aşamadadır: **oyun şu an açılmıyor**.
 1. Yukarıdaki gereksinimleri kurun.
 2. Depoyu **alt modülüyle birlikte** klonlayın:
    ```powershell
-   git clone --recursive https://github.com/ItsNotRexed/Leonida
+   git clone --recursive https://github.com/ubiquitarianism/leonida
    ```
 3. **`Build.bat`** dosyasına çift tıklayın.
 
@@ -85,7 +85,7 @@ python -I make_game.py --game "D:\paket\yolu" --wav    # Opus akışlarını ayr
 python -I make_game.py --wave64-emulate off            # auto (varsayılan), on veya off
 ```
 
-Aşamalar şu sırayla çalışır: `check` → `shaders` → `assets` → `runtime` → `pipelines`.
+`check` aşaması her zaman ilk çalışır; ardından seçildiklerinde `shaders`, `assets` ve `runtime` birlikte çalışır (birbirlerine bağlı değildir). `pipelines` ise çevrilmiş shader'lar hazır olduğunda başlar.
 
 - **`--wave64-emulate`**: Wave64 compute ve mesh shader'larını her subgroup genişliğinde birebir çalışacak şekilde
   çevirir. NVIDIA ve Intel GPU'lar 32 şeritli subgroup kullandığı için buna ihtiyaç duyar. Varsayılan `auto` modu
@@ -127,7 +127,7 @@ Aşamalar şu sırayla çalışır: `check` → `shaders` → `assets` → `runt
    [`CONTRIBUTING.md`](../../../CONTRIBUTING.md) dosyasına bakın.
 
 [GPU test rehberi](../../testing.md), oyun dosyası olmadan testlerin nasıl çalıştırılacağını açıklar. GPU test
-sonuçlarını [issue #166](https://github.com/ItsNotRexed/Leonida/issues/166) altında (GPU ve sürücü başına bir yorum)
-paylaşabilirsiniz.
+sonuçlarını [gpu-test-results/](../../../gpu-test-results) altına dosya ekleyen bir pull request ile (GPU ve
+sürücü başına bir dosya) paylaşabilirsiniz.
 
-[coord]: https://github.com/ItsNotRexed/Leonida/issues?q=is%3Aissue%20is%3Aopen%20in%3Atitle%20%22Coordinating%20who%20works%20on%20what%22
+[coord]: https://github.com/ubiquitarianism/leonida/issues?q=is%3Aissue%20is%3Aopen%20in%3Atitle%20%22Coordinating%20who%20works%20on%20what%22

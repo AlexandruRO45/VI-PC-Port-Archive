@@ -3,7 +3,7 @@
 > [!NOTE]
 > La documentación en inglés ([`README.md`](../../../README.md), [`CONTRIBUTING.md`](../../../CONTRIBUTING.md) y
 > [`docs/README.md`](../../README.md)) es **la referencia oficial**. Esta guía solo recoge las instrucciones
-> estables de instalación y compilación (sincronizada con el commit `aa2988cc`). Para el estado del proyecto, que
+> estables de instalación y compilación (sincronizada con el commit `561b65a8`). Para el estado del proyecto, que
 > cambia a diario, consulte el [`README.md`](../../../README.md).
 
 ## Qué es Leonida
@@ -61,7 +61,7 @@ El proyecto está en una fase inicial: **el juego todavía no arranca**.
 1. Instale los requisitos anteriores.
 2. Clone el repositorio **con su submódulo**:
    ```powershell
-   git clone --recursive https://github.com/ItsNotRexed/Leonida
+   git clone --recursive https://github.com/ubiquitarianism/leonida
    ```
 3. Haga doble clic en **`Build.bat`**.
 
@@ -83,9 +83,8 @@ unidad.
 El runtime accede al paquete en su ubicación original. Si la unidad del paquete es de solo lectura, use
 `gta6rt --overlay <carpeta con permisos de escritura>`: `--overlay` es una opción de `gta6rt`.
 
-Conserve los archivos `.s` de `work/shaders/dxbc/disasm`: borrarlos junto con
-`work/shaders/spirv/index.json` puede hacer que la etapa de shaders parezca terminada con cero shaders. Si la
-etapa necesita vaciar `disasm`, rechazará esa carpeta cuando sea un enlace simbólico.
+Conserve los archivos `.s` de `work/shaders/dxbc/disasm`: la siguiente ejecución los compara con la lista de `disasm.done` y vuelve a desensamblar los que faltan (todos los de una carpeta cuyo `disasm.done` sea anterior a esa lista) y después traduce todos los shaders de nuevo. Borrarlos junto con `work/shaders/spirv/index.json` puede hacer que la etapa de shaders parezca terminada con cero shaders.
+Si la etapa necesita vaciar `disasm`, rechazará esa carpeta cuando sea un enlace simbólico.
 
 ### Desde un terminal (`make_game.py`)
 
@@ -101,7 +100,7 @@ python -I make_game.py --game "D:\ruta\al\paquete" --wav  # además decodifica e
 python -I make_game.py --wave64-emulate off            # auto (predeterminado), on u off
 ```
 
-Las etapas se ejecutan en este orden: `check` → `shaders` → `assets` → `runtime` → `pipelines`.
+La etapa `check` se ejecuta siempre primero; después, cuando se seleccionan, `shaders`, `assets` y `runtime` se ejecutan a la vez (no dependen entre sí). `pipelines` empieza en cuanto los shaders traducidos están listos.
 
 La traducción de shaders es la etapa más larga; por defecto usa la mitad de los hilos del procesador (ajustable
 con `--jobs`). La etapa `pipelines` comprueba que el controlador de su GPU puede crear los shaders traducidos e
@@ -218,7 +217,7 @@ descomprimido. Así evita compilar el runtime; la misma opción funciona en Wind
    [`CONTRIBUTING.md`](../../../CONTRIBUTING.md).
 
 La [guía de pruebas de GPU](../../testing.md) explica cómo ejecutarlas sin ningún archivo del juego. Publique sus
-resultados en la [issue #166](https://github.com/ItsNotRexed/Leonida/issues/166), un comentario por GPU y por
-controlador.
+resultados como pull request que añade un archivo a [gpu-test-results/](../../../gpu-test-results), un archivo
+por GPU y por controlador.
 
-[coord]: https://github.com/ItsNotRexed/Leonida/issues?q=is%3Aissue%20is%3Aopen%20in%3Atitle%20%22Coordinating%20who%20works%20on%20what%22
+[coord]: https://github.com/ubiquitarianism/leonida/issues?q=is%3Aissue%20is%3Aopen%20in%3Atitle%20%22Coordinating%20who%20works%20on%20what%22
