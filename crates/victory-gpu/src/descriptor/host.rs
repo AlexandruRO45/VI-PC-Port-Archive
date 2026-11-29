@@ -160,8 +160,16 @@ const MIN_DYNAMIC: u32 = 1 << 16;
 const NULL_RESERVE: u32 = 1024;
 
 /// Physical overflow slots carved out of a capped [`PORTABLE_VIEWS`] heap for
-/// active virtual title slots above the direct 1:1 range (`>= count`).
-const OVERFLOW_VIEWS: u32 = 1 << 18;
+/// active virtual title slots above the direct 1:1 range (`>= count`). With
+/// [`CAPPED_DYNAMIC`] below, this leaves 737,856 title slots (direct +
+/// overflow), above the ~720,000 the title has been seen to use.
+const OVERFLOW_VIEWS: u32 = 5 << 16;
+
+/// Dynamic slots of a capped heap: as many as an uncapped one gets. 2^16 ran
+/// out seconds into the world and dropped thousands of draws; 2^17 ran out in
+/// the opening cutscene, where a frame asks for up to 16,000 tables while the
+/// previous frame still holds its own.
+const CAPPED_DYNAMIC: u32 = DYNAMIC;
 
 fn table_slots(managed_end: u32, heap_views: u32) -> u32 {
     managed_end.max(heap_views)
@@ -226,7 +234,7 @@ impl HostHeap {
                 }
             }
         } else {
-            let direct = PORTABLE_VIEWS - MIN_DYNAMIC - OVERFLOW_VIEWS;
+            let direct = PORTABLE_VIEWS - CAPPED_DYNAMIC - OVERFLOW_VIEWS;
             tracing::warn!(
                 title_count,
                 direct,
@@ -237,7 +245,7 @@ impl HostHeap {
                 make(PORTABLE_VIEWS).ok()?,
                 direct,
                 OVERFLOW_VIEWS,
-                MIN_DYNAMIC - NULL_RESERVE,
+                CAPPED_DYNAMIC - NULL_RESERVE,
             )
         };
         // SAFETY: a live heap.

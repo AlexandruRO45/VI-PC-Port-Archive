@@ -28,9 +28,10 @@ fn capped_view_heap_remaps_high_slots_and_recycles_overflow_entries() {
     );
     let title_heap = crate::descriptor::heap(raw_heap);
     let h = title_heap.host().expect("capped host view heap");
-    assert_eq!(h.count(), PORTABLE_VIEWS - MIN_DYNAMIC - OVERFLOW_VIEWS);
+    assert_eq!(h.count(), PORTABLE_VIEWS - CAPPED_DYNAMIC - OVERFLOW_VIEWS);
     assert_eq!(h.overflow, OVERFLOW_VIEWS);
-    assert_eq!(h.dynamic, MIN_DYNAMIC - NULL_RESERVE);
+    assert_eq!(h.dynamic, CAPPED_DYNAMIC - NULL_RESERVE);
+    assert_eq!(h.count() + h.overflow + h.dynamic + NULL_RESERVE, PORTABLE_VIEWS);
 
     // Initialize `remap` and `view_addresses` so live updates are verified too.
     assert!(h.remap().is_some());
