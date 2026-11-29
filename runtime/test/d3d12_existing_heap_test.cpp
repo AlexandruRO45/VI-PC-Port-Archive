@@ -2079,7 +2079,287 @@ int check_gpu_copied_title_textures(ID3D12Device* device) {
         VirtualFree(pages, 0, MEM_RELEASE);
     }
 
-    std::puts("GPU-copied slot-133 textures survive refresh and evict_and_replace clears gpu_placements");
+    // 4. FIX 9a-2b: partial CopyTextureRegion (mip 0) onto a freshly created slot-133 BC7 texture (!mapped, fills==0,
+    //    !stale, !tracked) pre-fills unwritten mips (mip 1) from readable title memory instead of leaving them zero.
+    {
+        constexpr UINT width = 16, height = 16, mips = 3;
+        constexpr UINT mip0_bx = width / 4, mip0_by = height / 4, mip1_bx = 2, mip1_by = 2, block_bytes = 16;
+        constexpr UINT row_pitch = 256;
+        constexpr UINT upload_bytes = row_pitch * mip0_by;
+        rt::xg_xs::ResourceDesc x{};
+        x.dimension = rt::xg_xs::kTexture2D;
+        x.width = width;
+        x.height = height;
+        x.depth_or_array = 1;
+        x.mips = mips;
+        x.format = DXGI_FORMAT_BC7_UNORM;
+        x.samples = 1;
+        x.layout = 0;  // guessed default layout matching register_title_texture
+        rt::xg_xs::Texture tiled{};
+        EXPECT(rt::xg_xs::build_texture(x, tiled));
+        const SIZE_T alloc_bytes = std::max<SIZE_T>(2 * 65536, SIZE_T(tiled.layout.size));
+        void* pages = VirtualAlloc(nullptr, alloc_bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        EXPECT(pages);
+        std::memset(pages, 0, alloc_bytes);
+
+        // Pre-populate mip 1 (8x8 = 2x2 BC7 blocks) in title memory with non-zero pattern BEFORE creating dst.
+        std::vector<std::uint8_t> mip1_expected(mip1_bx * mip1_by * block_bytes);
+        for (std::size_t i = 0; i < mip1_expected.size(); ++i)
+            mip1_expected[i] = std::uint8_t(((i * 29 + 7) ^ 0x5Au) | 1u);
+        std::vector<std::uint64_t> cols;
+        rt::xg_xs::copy_elements<true>(tiled, 1, 0, mip1_expected.data(), static_cast<std::uint8_t*>(pages),
+                                       mip1_bx * block_bytes, std::uint32_t(mip1_expected.size()), cols);
+
+        D3D12_RESOURCE_DESC bc7{};
+        bc7.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        bc7.Width = width;
+        bc7.Height = height;
+        bc7.DepthOrArraySize = 1;
+        bc7.MipLevels = mips;
+        bc7.Format = DXGI_FORMAT_BC7_UNORM;
+        bc7.SampleDesc.Count = 1;
+        Ref<ID3D12Resource> dst;
+        EXPECT_HR(rt::d3d12::create_buffer_at_host_address(device, pages, bc7, 6, IID_PPV_ARGS(&dst.p)), S_OK);
+
+        D3D12_RESOURCE_DESC buf_desc{};
+        buf_desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        buf_desc.Width = upload_bytes;
+        buf_desc.Height = buf_desc.DepthOrArraySize = buf_desc.MipLevels = 1;
+        buf_desc.SampleDesc.Count = 1;
+        buf_desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        D3D12_HEAP_PROPERTIES upload_heap{D3D12_HEAP_TYPE_UPLOAD};
+        Ref<ID3D12Resource> upload;
+        EXPECT_HR(device->CreateCommittedResource(&upload_heap, D3D12_HEAP_FLAG_NONE, &buf_desc,
+                                                  D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&upload.p)),
+                  S_OK);
+        std::vector<std::uint8_t> mip0_expected(upload_bytes, 0);
+        for (UINT r = 0; r < mip0_by; ++r)
+            for (UINT c = 0; c < mip0_bx * block_bytes; ++c)
+                mip0_expected[r * row_pitch + c] = std::uint8_t(((r * 41 + c * 17) ^ 0x3Cu) | 1u);
+        void* mapped = nullptr;
+        EXPECT_HR(upload->Map(0, nullptr, &mapped), S_OK);
+        std::memcpy(mapped, mip0_expected.data(), upload_bytes);
+        upload->Unmap(0, nullptr);
+
+        GpuReader gpu;
+        EXPECT(!gpu.init(device, upload_bytes));
+        D3D12_TEXTURE_COPY_LOCATION dst_mip0{};
+        dst_mip0.pResource = dst.p;
+        dst_mip0.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        dst_mip0.SubresourceIndex = 0;
+        D3D12_TEXTURE_COPY_LOCATION src_mip0{};
+        src_mip0.pResource = upload.p;
+        src_mip0.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        src_mip0.PlacedFootprint.Offset = 0;
+        src_mip0.PlacedFootprint.Footprint = {DXGI_FORMAT_BC7_UNORM, width, height, 1, row_pitch};
+        // Partial CopyTextureRegion to mip 0 ONLY (dst has never been mapped, drawn, or tracked yet).
+        EXPECT_HR(gpu.allocator->Reset(), S_OK);
+        EXPECT_HR(gpu.list->Reset(gpu.allocator.p, nullptr), S_OK);
+        gpu.list->CopyTextureRegion(&dst_mip0, 0, 0, 0, &src_mip0, nullptr);
+        EXPECT(!submit_and_wait(gpu));
+
+        // Read back mip 1: must hold mip1_expected from title memory (NOT zeros)!
+        D3D12_TEXTURE_COPY_LOCATION src_mip1{};
+        src_mip1.pResource = dst.p;
+        src_mip1.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        src_mip1.SubresourceIndex = 1;
+        D3D12_TEXTURE_COPY_LOCATION rb_mip1{};
+        rb_mip1.pResource = gpu.readback.p;
+        rb_mip1.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        rb_mip1.PlacedFootprint.Offset = 0;
+        rb_mip1.PlacedFootprint.Footprint = {DXGI_FORMAT_BC7_UNORM, width / 2, height / 2, 1, row_pitch};
+        EXPECT_HR(gpu.allocator->Reset(), S_OK);
+        EXPECT_HR(gpu.list->Reset(gpu.allocator.p, nullptr), S_OK);
+        gpu.list->CopyTextureRegion(&rb_mip1, 0, 0, 0, &src_mip1, nullptr);
+        EXPECT(!submit_and_wait(gpu));
+        mapped = nullptr;
+        EXPECT_HR(gpu.readback->Map(0, nullptr, &mapped), S_OK);
+        const auto* got1 = static_cast<const std::uint8_t*>(mapped);
+        for (UINT r = 0; r < mip1_by; ++r)
+            EXPECT(std::memcmp(got1 + r * row_pitch, mip1_expected.data() + r * mip1_bx * block_bytes,
+                               mip1_bx * block_bytes) == 0);
+        gpu.readback->Unmap(0, nullptr);
+
+        // Read back mip 0: must still hold mip0_expected from the GPU CopyTextureRegion!
+        D3D12_TEXTURE_COPY_LOCATION rb_mip0 = src_mip0;
+        rb_mip0.pResource = gpu.readback.p;
+        EXPECT_HR(gpu.allocator->Reset(), S_OK);
+        EXPECT_HR(gpu.list->Reset(gpu.allocator.p, nullptr), S_OK);
+        gpu.list->CopyTextureRegion(&rb_mip0, 0, 0, 0, &dst_mip0, nullptr);
+        EXPECT(!submit_and_wait(gpu));
+        mapped = nullptr;
+        EXPECT_HR(gpu.readback->Map(0, nullptr, &mapped), S_OK);
+        const auto* got0 = static_cast<const std::uint8_t*>(mapped);
+        for (UINT r = 0; r < mip0_by; ++r)
+            EXPECT(std::memcmp(got0 + r * row_pitch, mip0_expected.data() + r * row_pitch, mip0_bx * block_bytes) == 0);
+        gpu.readback->Unmap(0, nullptr);
+
+        dst.p->Release();
+        dst.p = nullptr;
+        VirtualFree(pages, 0, MEM_RELEASE);
+    }
+
+    // 5. FIX 9a-2a: stale gpu_owned RT shadowed behind an earlier non-GPU-written slot-133 texture at the same base VA
+    //    is still matched by compatible slot-70 views (NEVER evicted while compatible), and cleanly evicted when an
+    //    incompatible slot-70 view reuses that base VA (so it is not permanently refused by gpu_owned).
+    {
+        void* pages = VirtualAlloc(nullptr, 4 * 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        EXPECT(pages);
+        std::memset(pages, 0x44, 4 * 65536);
+        D3D12_RESOURCE_DESC plain_32{};
+        plain_32.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        plain_32.Width = 32;
+        plain_32.Height = 32;
+        plain_32.DepthOrArraySize = 1;
+        plain_32.MipLevels = 1;
+        plain_32.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        plain_32.SampleDesc.Count = 1;
+        Ref<ID3D12Resource> base_tex;
+        EXPECT_HR(rt::d3d12::create_buffer_at_host_address(device, pages, plain_32, 6, IID_PPV_ARGS(&base_tex.p)), S_OK);
+
+        // Place an RT at the same address: register_title_texture keeps base_tex in title_textures[pages] and puts
+        // shadowed_rt in gpu_owned + gpu_placements.
+        D3D12_RESOURCE_DESC rt_desc = plain_32;
+        rt_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        Ref<ID3D12Resource> shadowed_rt;
+        EXPECT_HR(rt::d3d12::create_buffer_at_host_address(device, pages, rt_desc, 6, IID_PPV_ARGS(&shadowed_rt.p)),
+                  S_OK);
+
+        // Compatible 32x32 view MUST resolve to the live shadowed RT (not evicted!).
+        std::uint64_t addr_rt = 0;
+        EXPECT(make_slot70_srv(pages, plain_32, 0, &addr_rt));
+        EXPECT(addr_rt == rt::d3d12::resource_image_address(shadowed_rt.p));
+
+        // Incompatible 16x16 view triggers evict_and_replace + evict_incompatible_gpu_owned_at_base, clearing
+        // shadowed_rt from gpu_placements and gpu_owned!
+        D3D12_RESOURCE_DESC plain_16 = plain_32;
+        plain_16.Width = 16;
+        plain_16.Height = 16;
+        std::uint64_t addr_16 = 0;
+        EXPECT(make_slot70_srv(pages, plain_16, 0, &addr_16));
+        EXPECT(addr_16 == reinterpret_cast<std::uint64_t>(pages));
+
+        // Asking for 32x32 again must NOT resolve back to the evicted shadowed RT.
+        std::uint64_t addr_32_after = 0;
+        EXPECT(make_slot70_srv(pages, plain_32, 0, &addr_32_after));
+        EXPECT(addr_32_after != addr_rt);
+        EXPECT(addr_32_after == reinterpret_cast<std::uint64_t>(pages));
+
+        shadowed_rt.p->Release();
+        shadowed_rt.p = nullptr;
+        base_tex.p->Release();
+        base_tex.p = nullptr;
+        VirtualFree(pages, 0, MEM_RELEASE);
+    }
+
+    // 6. FIX 9a-3 GPU VVL test (LEONIDA_COPY_CLIP): copy whole 32x32 R32G32B32A32_UINT scratch (pSrcBox = nullptr)
+    //    into a 128x128 8-mip BC7_UNORM destination across mips 0 (32x32 blocks), 1 (16x16 blocks), 5 (1x1 block),
+    //    6 (2x2 texels, 1x1 block staged), and 7 (1x1 texel, 1x1 block staged), and verify exact readback bytes.
+    {
+        constexpr UINT scratch_side = 32, bc_side = 128, bc_mips = 8, block_bytes = 16;
+        constexpr UINT scratch_pitch = scratch_side * block_bytes;  // 512 bytes (multiple of 256)
+        constexpr UINT scratch_bytes = scratch_pitch * scratch_side;
+
+        D3D12_HEAP_PROPERTIES default_heap{D3D12_HEAP_TYPE_DEFAULT};
+        D3D12_HEAP_PROPERTIES upload_heap{D3D12_HEAP_TYPE_UPLOAD};
+        D3D12_RESOURCE_DESC scratch_desc{};
+        scratch_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        scratch_desc.Width = scratch_side;
+        scratch_desc.Height = scratch_side;
+        scratch_desc.DepthOrArraySize = 1;
+        scratch_desc.MipLevels = 1;
+        scratch_desc.Format = DXGI_FORMAT_R32G32B32A32_UINT;
+        scratch_desc.SampleDesc.Count = 1;
+        Ref<ID3D12Resource> scratch_tex;
+        EXPECT_HR(device->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &scratch_desc,
+                                                  D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                  IID_PPV_ARGS(&scratch_tex.p)),
+                  S_OK);
+
+        D3D12_RESOURCE_DESC bc7_desc{};
+        bc7_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        bc7_desc.Width = bc_side;
+        bc7_desc.Height = bc_side;
+        bc7_desc.DepthOrArraySize = 1;
+        bc7_desc.MipLevels = bc_mips;
+        bc7_desc.Format = DXGI_FORMAT_BC7_UNORM;
+        bc7_desc.SampleDesc.Count = 1;
+        Ref<ID3D12Resource> bc7_tex;
+        EXPECT_HR(device->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &bc7_desc,
+                                                  D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&bc7_tex.p)),
+                  S_OK);
+
+        D3D12_RESOURCE_DESC up_desc{};
+        up_desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        up_desc.Width = scratch_bytes;
+        up_desc.Height = up_desc.DepthOrArraySize = up_desc.MipLevels = 1;
+        up_desc.SampleDesc.Count = 1;
+        up_desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        Ref<ID3D12Resource> upload;
+        EXPECT_HR(device->CreateCommittedResource(&upload_heap, D3D12_HEAP_FLAG_NONE, &up_desc,
+                                                  D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&upload.p)),
+                  S_OK);
+        std::vector<std::uint8_t> src_blocks(scratch_bytes);
+        for (UINT y = 0; y < scratch_side; ++y)
+            for (UINT x = 0; x < scratch_side; ++x)
+                for (UINT b = 0; b < block_bytes; ++b)
+                    src_blocks[y * scratch_pitch + x * block_bytes + b] =
+                        std::uint8_t(((x * 7 + y * 53 + b * 11) ^ 0x6Du) | 1u);
+        void* mapped = nullptr;
+        EXPECT_HR(upload->Map(0, nullptr, &mapped), S_OK);
+        std::memcpy(mapped, src_blocks.data(), scratch_bytes);
+        upload->Unmap(0, nullptr);
+
+        GpuReader gpu;
+        EXPECT(!gpu.init(device, scratch_bytes));
+        EXPECT_HR(gpu.allocator->Reset(), S_OK);
+        EXPECT_HR(gpu.list->Reset(gpu.allocator.p, nullptr), S_OK);
+        D3D12_TEXTURE_COPY_LOCATION scratch_sub{scratch_tex.p, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {0}};
+        D3D12_TEXTURE_COPY_LOCATION up_fp{};
+        up_fp.pResource = upload.p;
+        up_fp.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        up_fp.PlacedFootprint.Footprint = {DXGI_FORMAT_R32G32B32A32_UINT, scratch_side, scratch_side, 1, scratch_pitch};
+        gpu.list->CopyTextureRegion(&scratch_sub, 0, 0, 0, &up_fp, nullptr);
+
+        D3D12_RESOURCE_BARRIER to_src{};
+        to_src.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        to_src.Transition = {scratch_tex.p, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_DEST,
+                             D3D12_RESOURCE_STATE_COPY_SOURCE};
+        gpu.list->ResourceBarrier(1, &to_src);
+
+        // Copy whole 32x32 scratch (nullptr box) into mips 0, 1, 5, 6, 7 of the 128x128 BC7 destination.
+        for (const UINT mip : {0u, 1u, 5u, 6u, 7u}) {
+            D3D12_TEXTURE_COPY_LOCATION dst_mip{bc7_tex.p, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {mip}};
+            gpu.list->CopyTextureRegion(&dst_mip, 0, 0, 0, &scratch_sub, nullptr);
+        }
+        EXPECT(!submit_and_wait(gpu));
+
+        // Read back each copied BC7 mip and verify exact clipped block bytes!
+        for (const UINT mip : {0u, 1u, 5u, 6u, 7u}) {
+            const UINT mip_dim = std::max(1u, bc_side >> mip);
+            const UINT blocks_dim = (mip_dim + 3u) / 4u;
+            const UINT pitch = ((blocks_dim * block_bytes + 255u) / 256u) * 256u;
+            D3D12_TEXTURE_COPY_LOCATION src_mip{bc7_tex.p, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {mip}};
+            D3D12_TEXTURE_COPY_LOCATION rb_fp{};
+            rb_fp.pResource = gpu.readback.p;
+            rb_fp.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            rb_fp.PlacedFootprint.Footprint = {DXGI_FORMAT_BC7_UNORM, mip_dim, mip_dim, 1, pitch};
+            EXPECT_HR(gpu.allocator->Reset(), S_OK);
+            EXPECT_HR(gpu.list->Reset(gpu.allocator.p, nullptr), S_OK);
+            gpu.list->CopyTextureRegion(&rb_fp, 0, 0, 0, &src_mip, nullptr);
+            EXPECT(!submit_and_wait(gpu));
+
+            mapped = nullptr;
+            EXPECT_HR(gpu.readback->Map(0, nullptr, &mapped), S_OK);
+            const auto* got = static_cast<const std::uint8_t*>(mapped);
+            for (UINT by = 0; by < blocks_dim; ++by)
+                EXPECT(std::memcmp(got + by * pitch, src_blocks.data() + by * scratch_pitch,
+                                   blocks_dim * block_bytes) == 0);
+            gpu.readback->Unmap(0, nullptr);
+        }
+    }
+
+    std::puts("GPU-copied slot-133 textures survive refresh, preserve unwritten mips on partial copy, evict stale gpu_owned, and clip oversized BC7 copies");
     return 0;
 }
 

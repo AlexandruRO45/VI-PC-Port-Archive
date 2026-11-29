@@ -44,6 +44,7 @@ namespace rt::d3d12 {
 bool record_gpu_label(ID3D12GraphicsCommandList* list, const leonida::label::Write& write);
 bool record_copy_memory(ID3D12GraphicsCommandList* list, std::uint64_t dst, std::uint64_t src, std::uint64_t size);
 bool record_sample_mask(ID3D12GraphicsCommandList* list, std::uint64_t mask);
+bool record_pipeline_sync(ID3D12GraphicsCommandList* list);
 std::uint8_t current_sample_mask(ID3D12GraphicsCommandList* list);
 
 // How a queue answers GetClockCalibration. With `calibrated` (vkGetCalibratedTimestampsKHR or its EXT alias, on a

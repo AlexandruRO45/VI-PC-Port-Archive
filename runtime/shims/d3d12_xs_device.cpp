@@ -3204,6 +3204,8 @@ constexpr unsigned kConsoleClearDepthStencilView = 51;
 constexpr unsigned kConsoleClearRenderTargetView = 52;
 constexpr unsigned kConsoleClearUavUint = 53;
 constexpr unsigned kConsoleClearUavFloat = 54;
+constexpr unsigned kConsoleSyncTopOfPipe = 131;
+constexpr unsigned kConsoleSyncBottomOfPipe = 132;
 constexpr unsigned kConsoleReset = 139;
 constexpr unsigned kConsoleOMSetSampleMask = 142;
 constexpr unsigned kConsoleBarrier = 146;
@@ -3785,6 +3787,45 @@ void record_console_sample_mask(ListProxy* self, std::uint64_t mask) {
     dispatch_sample_mask(self->real, mask);
 }
 
+using PipelineSyncHook = bool (*)(ID3D12GraphicsCommandList*, unsigned, std::uint64_t, std::uint64_t, std::uint64_t,
+                                  std::uint64_t);
+std::atomic<PipelineSyncHook> g_pipeline_sync_hook{nullptr};
+
+// SyncTopOfPipeX / SyncBottomOfPipeX: console list slots 131 (+0x418) and 132 (+0x420) in the newer console layout
+// (slots 129 and 130 in the older layout). Emits a full global pipeline memory barrier covering compute UAV/PSB writes
+// to subsequent vertex/index/mesh/indirect/transfer/shader reads.
+void record_console_pipeline_sync(ListProxy* self, unsigned slot, std::uint64_t flags, std::uint64_t control,
+                                  std::uint64_t address, std::uint64_t size) {
+    if (self->bundle) return;  // D3D12 forbids barriers inside bundles
+    const bool top_of_pipe = (slot == kConsoleSyncTopOfPipe || slot == 129);
+    static std::atomic<bool> logged_top{false}, logged_bottom{false};
+    if (first_call(top_of_pipe ? logged_top : logged_bottom))
+        std::fprintf(stderr,
+                     "[rt] d3d12_xs: list slot %u (%s) active (flags=0x%llx control=0x%llx addr=0x%llx size=0x%llx; "
+                     "emitting global pipeline memory barrier)\n",
+                     slot, top_of_pipe ? "SyncTopOfPipeX" : "SyncBottomOfPipeX",
+                     static_cast<unsigned long long>(flags), static_cast<unsigned long long>(control),
+                     static_cast<unsigned long long>(address), static_cast<unsigned long long>(size));
+    if (PipelineSyncHook hook = g_pipeline_sync_hook.load(std::memory_order_acquire)) {
+        hook(self->real, slot, flags, control, address, size);
+        return;
+    }
+#ifdef LEONIDA_VULKAN_DEVICE
+    if (rt::d3d12::record_pipeline_sync(self->real)) return;
+#endif
+    // Fallback for non-Vulkan PC/mock command lists: emit a global aliasing ResourceBarrier (PC slot 26).
+    if (self->real && self->pc_slot_count > 26) {
+        D3D12_RESOURCE_BARRIER barrier{};
+        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_ALIASING;
+        barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
+        barrier.Aliasing.pResourceBefore = nullptr;
+        barrier.Aliasing.pResourceAfter = nullptr;
+        using BarrierFn = void(WINAPI*)(ID3D12GraphicsCommandList*, UINT, const D3D12_RESOURCE_BARRIER*);
+        auto** const real_vtable = *reinterpret_cast<void***>(self->real);
+        reinterpret_cast<BarrierFn>(real_vtable[26])(self->real, 1, &barrier);
+    }
+}
+
 using CopyMemoryHook = bool (*)(ID3D12GraphicsCommandList*, std::uint64_t, std::uint64_t, std::uint64_t);
 std::atomic<CopyMemoryHook> g_copy_memory_hook{nullptr};
 
@@ -3869,6 +3910,18 @@ std::uint64_t WINAPI list_slot(ListProxy* self, std::uint64_t a1, std::uint64_t 
                     return 0;
                 }
             }
+            if constexpr (Slot == kConsoleSyncTopOfPipe || Slot == kConsoleSyncBottomOfPipe) {
+                if (layout != kConsoleLayoutOlder) {
+                    record_console_pipeline_sync(self, Slot, a1, a2, a3, a4);
+                    return 0;
+                }
+            }
+            if constexpr (Slot == 130) {
+                if (layout == kConsoleLayoutOlder) {
+                    record_console_pipeline_sync(self, Slot, a1, a2, a3, a4);
+                    return 0;
+                }
+            }
             if constexpr (Slot == kConsoleAllocateUpload) {
                 return upload_alloc(self->device, a1, a2);  // (size, alignment); the comment at UploadChunk
             }
@@ -3886,6 +3939,12 @@ std::uint64_t WINAPI list_slot(ListProxy* self, std::uint64_t a1, std::uint64_t 
             if constexpr (Slot == 60) {
                 if (layout == kConsoleLayoutOlder) {
                     record_console_copy_memory(self, a1, a2, a3);
+                    return 0;
+                }
+            }
+            if constexpr (Slot == 129) {
+                if (layout == kConsoleLayoutOlder) {
+                    record_console_pipeline_sync(self, Slot, a1, a2, a3, a4);
                     return 0;
                 }
             }
@@ -7337,6 +7396,11 @@ void set_sample_mask_hook(bool (*hook)(ID3D12GraphicsCommandList*, std::uint64_t
 }
 
 void refresh_sample_mask_env() { g_sample_mask_env.store(-1, std::memory_order_release); }
+
+void set_pipeline_sync_hook(bool (*hook)(ID3D12GraphicsCommandList*, unsigned, std::uint64_t, std::uint64_t,
+                                         std::uint64_t, std::uint64_t)) {
+    g_pipeline_sync_hook.store(hook, std::memory_order_release);
+}
 
 void note_list_value_present() { list_values::Pump::get().note_present(); }
 

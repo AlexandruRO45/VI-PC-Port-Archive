@@ -19,6 +19,7 @@
 #include "../shims/d3d12_com.h"
 #include "../shims/d3d12_xs_device.h"
 #include "../shims/xg_xs_layout.h"
+#include "../src/gfx10_descriptors.h"
 #include "../src/shader_library.h"
 #include "../src/title_texture_memory.h"
 
@@ -441,6 +442,214 @@ int main() {
             retire.reset();
             VirtualFree(pages, 0, MEM_RELEASE);
             std::printf("partial-mip GPU sample: clamped to mip 2 (green) while mip 0 unmapped, upgraded to mip 0 (red)\n");
+
+            // FIX 9a-1 regression (tsharp_index_words = true):
+            // A pending_stream texture (no pages committed yet) whose T# sits in both a console heap (full mip 0..5
+            // view in slot 0 + top-only mip 0..1 view in slot 1) and a layer-owned heap (`known_heap` in view_heap):
+            //   1. Initially gets dword 6 == 0 in the console heap GPU copy and view_heap (recorded as texture_waiting).
+            //   2. When mips 2..5 arrive (filled green), publish_streamed_texture(2) automatically refills slot 0 and
+            //      view_heap to a non-zero tagged dword 6 and samples green; top-only slot 1 stays dword 6 == 0 (waiting).
+            //   3. When mips 0..1 arrive (filled red), publish_streamed_texture(0) automatically refills slot 1 to
+            //      non-zero dword 6 (and updates slot 0 & view_heap) and all three sample red!
+            //   4. FIX 9a-2c VVL + RADV verification: a view with MostDetailedMip=2, MipLevels=4, ResourceMinLODClamp=3.0f
+            //      on mip 2 (green) / mip 3 (blue) samples blue (mip 3) with 0 VVL errors (minLod is absolute).
+            {
+                const bool prev_index_words = rt::d3d12::set_tsharp_index_words_for_test(inner, true);
+                auto* ps_pages = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, full_bytes, MEM_RESERVE, PAGE_NOACCESS));
+                EXPECT(ps_pages);
+
+                auto fill_ps_mip = [&](unsigned level, Texel color) {
+                    const auto& m = tiled.layout.plane[0].mips[level];
+                    const std::uint32_t row = m.width_elements * 4u;
+                    std::vector<std::uint8_t> src(std::size_t(row) * m.height_elements);
+                    for (std::size_t i = 0; i < src.size(); i += 4) std::memcpy(src.data() + i, color.data(), 4);
+                    rt::xg_xs::copy_elements<true>(tiled, level, 0, src.data(), ps_pages, row, std::uint32_t(src.size()), cols);
+                };
+
+                // Write full-mip (0..5) SRV into layer-owned view_heap AND raw CPU buffer, plus top-only (0..1) SRV.
+                D3D12_SHADER_RESOURCE_VIEW_DESC full_srv = psrv;
+                full_srv.Texture2D = {0, x.mips, 0, 0.0f};
+                std::memcpy(vwords.data(), &full_srv, sizeof(full_srv));
+                EXPECT(rt::d3d12::write_placed_texture_view(inner, false, rwords.data(), vwords.data(),
+                                                            reinterpret_cast<UINT64>(ps_pages),
+                                                            D3D12_CPU_DESCRIPTOR_HANDLE{SIZE_T(view_cpu)}));
+                std::array<std::uint32_t, 8> full_raw{};
+                EXPECT(rt::d3d12::write_placed_texture_view(inner, false, rwords.data(), vwords.data(),
+                                                            reinterpret_cast<UINT64>(ps_pages),
+                                                            D3D12_CPU_DESCRIPTOR_HANDLE{reinterpret_cast<SIZE_T>(full_raw.data())}));
+
+                D3D12_SHADER_RESOURCE_VIEW_DESC top_srv = psrv;
+                top_srv.Texture2D = {0, 2, 0, 0.0f};  // mips 0..1 only (last_mip = 1 < filled_from = 2)
+                std::memcpy(vwords.data(), &top_srv, sizeof(top_srv));
+                std::array<std::uint32_t, 8> top_raw{};
+                EXPECT(rt::d3d12::write_placed_texture_view(inner, false, rwords.data(), vwords.data(),
+                                                            reinterpret_cast<UINT64>(ps_pages),
+                                                            D3D12_CPU_DESCRIPTOR_HANDLE{reinterpret_cast<SIZE_T>(top_raw.data())}));
+
+                // Console heap holding slot 0 = full_raw, slot 1 = top_raw.
+                constexpr UINT ps_slots = 4;
+                constexpr std::uint64_t ps_heap_bytes = std::uint64_t(ps_slots) * kDescriptor;
+                auto* ps_title =
+                    static_cast<std::uint8_t*>(VirtualAlloc(nullptr, ps_heap_bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+                EXPECT(ps_title);
+                std::memset(ps_title, 0, ps_heap_bytes);
+                std::memcpy(ps_title + 0 * kDescriptor, full_raw.data(), kDescriptor);
+                std::memcpy(ps_title + 1 * kDescriptor, top_raw.data(), kDescriptor);
+                const D3D12_DESCRIPTOR_HEAP_DESC ps_heap_desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, ps_slots,
+                                                              D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+                Ref<ID3D12DescriptorHeap> ps_console_heap;
+                EXPECT(SUCCEEDED(rt::d3d12::create_console_descriptor_heap(device.p, &ps_heap_desc,
+                                                                           reinterpret_cast<std::uint64_t>(ps_title),
+                                                                           ps_heap_bytes,
+                                                                           IID_PPV_ARGS(&ps_console_heap.p))));
+                D3D12_DESCRIPTOR_HEAP_DESC ps_got{};
+                D3D12_GPU_VIRTUAL_ADDRESS ps_shader_va = 0;
+                EXPECT(rt::d3d12::descriptor_heap_info(ps_console_heap.p, ps_got, ps_shader_va));
+                EXPECT(ps_shader_va && ps_shader_va < (1ull << 32));
+
+                auto sample_at = [&](std::uint64_t table_gpu_va, UINT64 fence_val, std::vector<std::uint8_t>& out) -> bool {
+                    if (FAILED(allocator->Reset()) || FAILED(list->Reset(allocator.p, nullptr))) return false;
+                    D3D12_RESOURCE_BARRIER to_uav = transition(output.p, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                                               D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                    list->ResourceBarrier(1, &to_uav);
+                    ID3D12DescriptorHeap* h[] = {view_heap.p, sampler_heap.p};
+                    list->SetDescriptorHeaps(2, h);
+                    list->SetComputeRootSignature(root.p);
+                    list->SetPipelineState(pso.p);
+                    list->SetComputeRootUnorderedAccessView(1, output_va);
+                    list->SetComputeRootDescriptorTable(2, D3D12_GPU_DESCRIPTOR_HANDLE{table_gpu_va});
+                    list->SetComputeRootDescriptorTable(3, D3D12_GPU_DESCRIPTOR_HANDLE{sampler_gpu});
+                    const std::uint32_t c[2] = {0, 0};
+                    list->SetComputeRoot32BitConstants(0, 2, c, 0);
+                    list->Dispatch(1, 1, 1);
+                    D3D12_RESOURCE_BARRIER b = transition(output.p, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                                          D3D12_RESOURCE_STATE_COPY_SOURCE);
+                    list->ResourceBarrier(1, &b);
+                    list->CopyBufferRegion(readback.p, 0, output.p, 0, out.size());
+                    if (list->Close() != S_OK) return false;
+                    queue->ExecuteCommandLists(1, lists);
+                    if (rt::d3d12::last_execute_result(queue.p) != leonida::ReplayResult::success) return false;
+                    if (FAILED(queue->Signal(fence.p, fence_val)) || FAILED(fence->SetEventOnCompletion(fence_val, nullptr)))
+                        return false;
+                    void* p = nullptr;
+                    if (FAILED(readback->Map(0, nullptr, &p))) return false;
+                    std::memcpy(out.data(), p, out.size());
+                    readback->Unmap(0, nullptr);
+                    return true;
+                };
+                auto submit_empty = [&](UINT64 fence_val) -> bool {
+                    if (FAILED(allocator->Reset()) || FAILED(list->Reset(allocator.p, nullptr))) return false;
+                    if (list->Close() != S_OK) return false;
+                    queue->ExecuteCommandLists(1, lists);
+                    if (rt::d3d12::last_execute_result(queue.p) != leonida::ReplayResult::success) return false;
+                    return SUCCEEDED(queue->Signal(fence.p, fence_val)) &&
+                           SUCCEEDED(fence->SetEventOnCompletion(fence_val, nullptr));
+                };
+                auto has_live_index = [](std::uint32_t w) {
+                    return (w >> 28) == leonida::gfx10::kTsharpIndexTag && (w & 0xFFFFu) != 0;
+                };
+
+                std::uint32_t full_key[8]{}, top_key[8]{};
+                std::memcpy(full_key, full_raw.data(), sizeof(full_key));
+                std::memcpy(top_key, top_raw.data(), sizeof(top_key));
+
+                // 1. Before any pages arrive: empty submission fixes console heap -> both slots & view_heap have dword 6 == 0.
+                EXPECT(submit_empty(6));
+                std::uint32_t gpu_slot0[8]{}, gpu_slot1[8]{}, known_slot[8]{};
+                EXPECT(rt::d3d12::arena_gpu_read(inner, ps_shader_va + 0 * kDescriptor, gpu_slot0, kDescriptor));
+                EXPECT(rt::d3d12::arena_gpu_read(inner, ps_shader_va + 1 * kDescriptor, gpu_slot1, kDescriptor));
+                std::memcpy(known_slot, reinterpret_cast<const void*>(view_cpu), kDescriptor);
+                EXPECT(gpu_slot0[leonida::gfx10::kTsharpIndexDword] == 0);
+                EXPECT(gpu_slot1[leonida::gfx10::kTsharpIndexDword] == 0);
+                EXPECT(known_slot[leonida::gfx10::kTsharpIndexDword] == 0);
+                EXPECT(rt::d3d12::bindless_hash_lookup(device.p, full_key) == 0);
+                EXPECT(rt::d3d12::bindless_hash_lookup(device.p, top_key) == 0);
+
+                // 2. Commit mips 2..5 (mip 2 = green, mip 3 = blue, mips 4..5 = yellow so first_mip=2 minLod=3.0
+                //    genuinely discriminates absolute mip 3 from relative mip 2+3=5), notify map + writes.
+                constexpr Texel kBlue{10, 40, 235, 255};
+                constexpr Texel kYellow{240, 220, 10, 255};
+                EXPECT(VirtualAlloc(ps_pages, partial_bytes, MEM_COMMIT, PAGE_READWRITE) == ps_pages);
+                std::memset(ps_pages, 0, partial_bytes);
+                fill_ps_mip(2, kGreen);
+                fill_ps_mip(3, kBlue);
+                for (unsigned m = 4; m < x.mips; ++m) fill_ps_mip(m, kYellow);
+                leonida::title_memory_map::changed(ps_pages, partial_bytes);
+                leonida::title_texel_writes::note(ps_pages, partial_bytes);
+
+                // Submission triggers refresh_title_textures() -> publish_streamed_texture(2) -> refresh_console_heaps().
+                // Console slot 0 AND layer-owned view_heap must now carry non-zero tagged dword 6 matching the
+                // bindless index; top-only slot 1 (mips 0..1) still has dword 6 == 0 (waiting for mips 0..1).
+                EXPECT(submit_empty(7));
+                EXPECT(rt::d3d12::arena_gpu_read(inner, ps_shader_va + 0 * kDescriptor, gpu_slot0, kDescriptor));
+                EXPECT(rt::d3d12::arena_gpu_read(inner, ps_shader_va + 1 * kDescriptor, gpu_slot1, kDescriptor));
+                std::memcpy(known_slot, reinterpret_cast<const void*>(view_cpu), kDescriptor);
+                const std::uint32_t full_partial_idx = rt::d3d12::bindless_hash_lookup(device.p, full_key);
+                const std::uint32_t slot0_partial_word = gpu_slot0[leonida::gfx10::kTsharpIndexDword];
+                EXPECT(full_partial_idx != 0);
+                EXPECT(has_live_index(slot0_partial_word) && (slot0_partial_word & 0xFFFFu) == full_partial_idx);
+                EXPECT(known_slot[leonida::gfx10::kTsharpIndexDword] == slot0_partial_word);
+                EXPECT(gpu_slot1[leonida::gfx10::kTsharpIndexDword] == 0);
+                EXPECT(rt::d3d12::bindless_hash_lookup(device.p, top_key) == 0);
+
+                // 3. Commit mips 0..1 (red), notify map + writes: top-only console slot 1 MUST automatically refill
+                //    dword 6 to non-zero (previously stuck at dword 6 == 0 permanently!), and slot 0 + view_heap
+                //    MUST update from the partial clamped index to the full unclamped index.
+                EXPECT(VirtualAlloc(ps_pages + partial_bytes, full_bytes - partial_bytes, MEM_COMMIT, PAGE_READWRITE) ==
+                       ps_pages + partial_bytes);
+                fill_ps_mip(1, kRed);
+                fill_ps_mip(0, kRed);
+                leonida::title_memory_map::changed(ps_pages + partial_bytes, full_bytes - partial_bytes);
+                leonida::title_texel_writes::note(ps_pages + partial_bytes, full_bytes - partial_bytes);
+
+                EXPECT(submit_empty(8));
+                EXPECT(rt::d3d12::arena_gpu_read(inner, ps_shader_va + 0 * kDescriptor, gpu_slot0, kDescriptor));
+                EXPECT(rt::d3d12::arena_gpu_read(inner, ps_shader_va + 1 * kDescriptor, gpu_slot1, kDescriptor));
+                std::memcpy(known_slot, reinterpret_cast<const void*>(view_cpu), kDescriptor);
+                const std::uint32_t full_idx = rt::d3d12::bindless_hash_lookup(device.p, full_key);
+                const std::uint32_t top_idx = rt::d3d12::bindless_hash_lookup(device.p, top_key);
+                EXPECT(full_idx != 0 && top_idx != 0);
+                EXPECT(has_live_index(gpu_slot0[leonida::gfx10::kTsharpIndexDword]) &&
+                       (gpu_slot0[leonida::gfx10::kTsharpIndexDword] & 0xFFFFu) == full_idx);
+                EXPECT(gpu_slot0[leonida::gfx10::kTsharpIndexDword] != slot0_partial_word);  // upgraded from clamped view
+                EXPECT(has_live_index(gpu_slot1[leonida::gfx10::kTsharpIndexDword]) &&
+                       (gpu_slot1[leonida::gfx10::kTsharpIndexDword] & 0xFFFFu) == top_idx);
+                EXPECT(known_slot[leonida::gfx10::kTsharpIndexDword] == gpu_slot0[leonida::gfx10::kTsharpIndexDword]);
+
+                // 4. Restore tsharp_index_words (cs_set0_sample.comp hashes all 8 dwords with dword 6 == 0) and
+                //    verify live GPU sampling of full (red), top-only (red), and FIX 9a-2c first_mip=2 mip_count=4
+                //    ResourceMinLODClamp=3.0f (must sample mip 3 blue, NOT mip 2 green or relative mip 5 yellow!).
+                rt::d3d12::set_tsharp_index_words_for_test(inner, prev_index_words);
+                std::vector<std::uint8_t> ps_px(run_bytes);
+                std::memcpy(reinterpret_cast<void*>(view_cpu), top_raw.data(), kDescriptor);
+                EXPECT(sample_at(view_gpu, 9, ps_px));
+                for (UINT i = 0; i < texels; ++i)
+                    EXPECT(std::memcmp(ps_px.data() + i * 4, kRed.data(), 4) == 0);
+                std::memcpy(reinterpret_cast<void*>(view_cpu), full_raw.data(), kDescriptor);
+                EXPECT(sample_at(view_gpu, 10, ps_px));
+                for (UINT i = 0; i < texels; ++i)
+                    EXPECT(std::memcmp(ps_px.data() + i * 4, kRed.data(), 4) == 0);
+
+                D3D12_SHADER_RESOURCE_VIEW_DESC base2_srv = psrv;
+                base2_srv.Texture2D = {2, 4, 0, 3.0f};
+                std::memcpy(vwords.data(), &base2_srv, sizeof(base2_srv));
+                EXPECT(rt::d3d12::write_placed_texture_view(inner, false, rwords.data(), vwords.data(),
+                                                            reinterpret_cast<UINT64>(ps_pages),
+                                                            D3D12_CPU_DESCRIPTOR_HANDLE{SIZE_T(view_cpu)}));
+                EXPECT(sample_at(view_gpu, 11, ps_px));
+                for (UINT i = 0; i < texels; ++i)
+                    EXPECT(std::memcmp(ps_px.data() + i * 4, kBlue.data(), 4) == 0);
+
+                ps_console_heap.reset();
+                VirtualFree(ps_title, 0, MEM_RELEASE);
+                Ref<ID3D12Resource> ps_retire;
+                EXPECT(SUCCEEDED(
+                    rt::d3d12::create_buffer_at_host_address(inner, ps_pages, pdesc, 6, IID_PPV_ARGS(&ps_retire.p))));
+                ps_retire.reset();
+                VirtualFree(ps_pages, 0, MEM_RELEASE);
+                std::printf("pending_stream + top-only console-heap dword 6 refill (tsharp_index_words=true) and "
+                            "first_mip=2 minLod=3.0 VVL sampling passed\n");
+            }
         }
 
         for (auto* r : {&probe, &upload, &output, &readback}) r->reset();

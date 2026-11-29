@@ -507,6 +507,9 @@ void set_copy_memory_hook(bool (*hook)(ID3D12GraphicsCommandList*, std::uint64_t
 // Test helpers: intercept console OMSetSampleMaskX (newer list slot 142, 0x470) and refresh LEONIDA_SAMPLE_MASK.
 void set_sample_mask_hook(bool (*hook)(ID3D12GraphicsCommandList*, std::uint64_t mask));
 void refresh_sample_mask_env();
+// Test helper: intercept console pipeline syncs (SyncTopOfPipeX / SyncBottomOfPipeX: newer slots 131/132, older 129/130).
+void set_pipeline_sync_hook(bool (*hook)(ID3D12GraphicsCommandList*, unsigned slot, std::uint64_t flags,
+                                         std::uint64_t control, std::uint64_t address, std::uint64_t size));
 // The title called PresentX (the queue proxy calls it; a test may too): a present stands behind the held work.
 void note_list_value_present();
 // Test helper: LEONIDA_LIST_VALUES as if set to 0 (false) or unset (true), for lists made afterwards.

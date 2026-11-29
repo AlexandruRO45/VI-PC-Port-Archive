@@ -5346,6 +5346,89 @@ int check_console_command_list() {
 
             xs::set_sample_mask_hook(nullptr);
         }
+        // Console pipeline sync slots 131 (SyncTopOfPipeX, +0x418) and 132 (SyncBottomOfPipeX, +0x420) in the newer
+        // layout (slots 129 and 130 in the older layout):
+        //   - emit a global aliasing barrier (PC slot 26 ResourceBarrier with null before/after on mock lists),
+        //   - forward (slot, flags, control, address, size) through the pipeline-sync test hook when installed,
+        //   - keep slot 129 as DispatchMesh (PC slot 79) and slot 130 unforwarded in the newer layout,
+        //   - route slots 129 and 130 (NOT 131/132) to pipeline sync in the older layout,
+        //   - ignore pipeline sync cleanly on bundles (barriers are forbidden inside bundles).
+        {
+            EXPECT(hr_of(raw(list7_proxy, 139, word(allocator), 0)) == S_OK && xs::list_proxy_part_count(list7_proxy) == 1);
+            // 1. Without a hook: fallback emits a global aliasing ResourceBarrier (PC slot 26) on the real list.
+            const std::uint64_t rb_before = real_list7->calls[26];
+            raw(list7_proxy, 131, 0xc3c0ull, 0x80020000ull, 0x1000ull, 0x2000ull);
+            EXPECT(real_list7->calls[26] == rb_before + 1 && real_list7->args[26][0] == 1);
+            raw(list7_proxy, 132, 0x700000ull, 0ull, 0ull, 0ull);
+            EXPECT(real_list7->calls[26] == rb_before + 2 && real_list7->args[26][0] == 1);
+            // Slot 130 in newer layout is NOT a pipeline sync.
+            raw(list7_proxy, 130, 1, 2, 3, 4);
+            EXPECT(real_list7->calls[26] == rb_before + 2);
+            // Slot 129 in newer layout stays DispatchMesh (PC slot 79).
+            const std::uint64_t dm_before = real_list7->calls[79];
+            raw(list7_proxy, 129, 7, 1, 1, 0);
+            EXPECT(real_list7->calls[79] == dm_before + 1 && real_list7->calls[26] == rb_before + 2);
+            // Older layout: slots 129 and 130 emit global ResourceBarrier (NOT DispatchMesh); slots 131/132 do not.
+            const std::uint64_t old_rb_before = old_real_list->calls[26];
+            const std::uint64_t old_dm_before = old_real_list->calls[79];
+            raw(old_list, 129, 0xc3c0ull, 0x80020000ull, 0x3000ull, 0x4000ull);
+            raw(old_list, 130, 0x700000ull, 0ull, 0ull, 0ull);
+            EXPECT(old_real_list->calls[26] == old_rb_before + 2 && old_real_list->calls[79] == old_dm_before);
+            raw(old_list, 131, 1, 2, 3, 4);
+            raw(old_list, 132, 1, 2, 3, 4);
+            EXPECT(old_real_list->calls[26] == old_rb_before + 2);
+
+            // 2. With hook installed: verify exact arguments, layout routing, and bundle suppression.
+            static struct SyncCapture {
+                unsigned calls = 0;
+                ID3D12GraphicsCommandList* list = nullptr;
+                unsigned slot = 0;
+                std::uint64_t flags = 0, control = 0, address = 0, size = 0;
+            } sc;
+            sc = {};
+            xs::set_pipeline_sync_hook([](ID3D12GraphicsCommandList* l, unsigned s, std::uint64_t f, std::uint64_t c,
+                                          std::uint64_t a, std::uint64_t sz) -> bool {
+                ++sc.calls;
+                sc.list = l;
+                sc.slot = s;
+                sc.flags = f;
+                sc.control = c;
+                sc.address = a;
+                sc.size = sz;
+                return true;
+            });
+            raw(list7_proxy, 131, 0xc3c0ull, 0x80020000ull, 0x1111ull, 0x2222ull);
+            EXPECT(sc.calls == 1 && sc.list == reinterpret_cast<ID3D12GraphicsCommandList*>(real_list7) &&
+                   sc.slot == 131 && sc.flags == 0xc3c0ull && sc.control == 0x80020000ull &&
+                   sc.address == 0x1111ull && sc.size == 0x2222ull);
+            raw(list7_proxy, 132, 0x700000ull, 0x55ull, 0ull, 0ull);
+            EXPECT(sc.calls == 2 && sc.slot == 132 && sc.flags == 0x700000ull && sc.control == 0x55ull);
+            raw(old_list, 129, 0x11ull, 0x22ull, 0x33ull, 0x44ull);
+            EXPECT(sc.calls == 3 && sc.list == reinterpret_cast<ID3D12GraphicsCommandList*>(old_real_list) &&
+                   sc.slot == 129 && sc.flags == 0x11ull && sc.control == 0x22ull &&
+                   sc.address == 0x33ull && sc.size == 0x44ull);
+            raw(old_list, 130, 0x55ull, 0x66ull, 0x77ull, 0x88ull);
+            EXPECT(sc.calls == 4 && sc.slot == 130 && sc.flags == 0x55ull && sc.control == 0x66ull);
+            // Bundle ignores slots 131 & 132 cleanly.
+            void* sync_bundle = nullptr;
+            EXPECT(hr_of(raw(device, 12, 0, D3D12_COMMAND_LIST_TYPE_BUNDLE, word(allocator), 0, word(&list_iid),
+                             word(&sync_bundle))) == S_OK);
+            Mock* const sync_bundle_real = mock_device->last_child;
+            raw(sync_bundle, 131, 0xc3c0ull, 0x80020000ull, 0, 0);
+            raw(sync_bundle, 132, 0x700000ull, 0, 0, 0);
+            EXPECT(sc.calls == 4 && sync_bundle_real->calls[26] == 0);
+            EXPECT(release(sync_bundle) == 0);
+
+            // List cut after work + wait: sync on the new part hits the new real list cleanly.
+            volatile std::uint64_t wait_cell3 = 1;
+            raw(list7_proxy, 74, word(&wait_cell3), 7, 1, 1);  // cuts after DispatchMesh above
+            EXPECT(xs::list_proxy_part_count(list7_proxy) == 2);
+            raw(list7_proxy, 131, 0xaaull, 0xbbull, 0, 0);
+            EXPECT(sc.calls == 5 && sc.list != reinterpret_cast<ID3D12GraphicsCommandList*>(real_list7) &&
+                   sc.slot == 131);
+            EXPECT(hr_of(raw(list7_proxy, 9)) == S_OK);
+            xs::set_pipeline_sync_hook(nullptr);
+        }
         EXPECT(release(old_list) == 0 && release(old_alloc) == 0 && release(old_fence) == 0 &&
                release(old_queue) == 0 && release(old_dev) == 0);
     }

@@ -8227,6 +8227,11 @@ struct DeviceState {
                 const TitleImage result = bind_title_image(*this, words, &why,
                                                            tsharp_index_words ? &index_word : nullptr, &bound_address);
                 const bool unbound = result == TitleImage::unknown || result == TitleImage::refused;
+                // A pending_stream texture (or top-only partial view with last_mip < filled_from) returns
+                // TitleImage::bound while deferring its bindless entry, leaving index_word == 0 (black fallback).
+                // Record it as texture_waiting so SlotChange::texture_added always refills dword 6 once pages land.
+                const bool waiting_index =
+                    tsharp_index_words && !unbound && result != TitleImage::not_tsharp && index_word == 0;
                 if (unbound) {
                     note_refused_tsharp(heap, slot * kDescriptorSize, words, why);
                     ++heap.refused_reasons[why ? why : "?"];
@@ -8239,10 +8244,11 @@ struct DeviceState {
                     leonida::gfx10::decode(words, image);
                     // Waits under the address its texture is registered and announced at (note_texture_change).
                     texture_address = bound_address ? bound_address : tsharp_texture_key(image.address);
-                    texture = !unbound ? Records::texture_bound
-                              : why == kTsharpArrayFull || why == kTsharpStorageFull ? Records::texture_waiting_room
-                                                                                     : Records::texture_waiting;
-                    if (unbound) ++heap.texture_waits;
+                    texture = (!unbound && !waiting_index) ? Records::texture_bound
+                              : (unbound && (why == kTsharpArrayFull || why == kTsharpStorageFull))
+                                  ? Records::texture_waiting_room
+                                  : Records::texture_waiting;
+                    if (unbound || waiting_index) ++heap.texture_waits;
                     else if (Records::is_waiting(heap.records.state(slot, 0)) &&
                              heap.records.base(slot, 0) == texture_address)
                         ++heap.texture_refills;  // the T# waited for this address and is bound now
@@ -8250,7 +8256,7 @@ struct DeviceState {
                     // the T# waits: a texture coming, going or being replaced at its address fixes the slot again
                     // (apply_slot_changes), so the word follows the texture the T# names. The title's bytes and the
                     // T#'s key keep the title's dword 6.
-                    if (tsharp_index_words) w[leonida::gfx10::kTsharpIndexDword] = unbound ? 0u : index_word;
+                    if (tsharp_index_words) w[leonida::gfx10::kTsharpIndexDword] = (unbound || waiting_index) ? 0u : index_word;
                 }
             } else {
                 // Neither a buffer V# (TYPE is not 0) nor a T# the layer can decode: data the title keeps in the slot.
@@ -9592,6 +9598,8 @@ struct DeviceState {
                 if (const auto cached = tsharp_cache.find(words); cached != tsharp_cache.end()) {
                     InPlaceTsharpCached& entry = cached->second;
                     const bool unbound = entry.result == TitleImage::unknown || entry.result == TitleImage::refused;
+                    const bool waiting_index = tsharp_index_words && !unbound &&
+                                               entry.result != TitleImage::not_tsharp && entry.index_word == 0;
                     if (unbound) {
                         if (refusal_tracker.is_capped()) {
                             ++entry.capped_hits;
@@ -9601,14 +9609,17 @@ struct DeviceState {
                         }
                         ++heap.refused_reasons[entry.why ? entry.why : "?"];
                         ++heap.texture_waits;
+                    } else if (waiting_index) {
+                        ++heap.texture_waits;
                     }
                     ++heap.images[unsigned(entry.result)];
                     if (entry.result == TitleImage::not_tsharp) {
                         std::memset(w, 0, 16);
                     } else {
                         done[i].texture_address = entry.texture_address;
-                        done[i].texture = !unbound ? Records::texture_bound
-                                          : entry.why == kTsharpArrayFull || entry.why == kTsharpStorageFull
+                        done[i].texture = (!unbound && !waiting_index) ? Records::texture_bound
+                                          : (unbound && (entry.why == kTsharpArrayFull ||
+                                                         entry.why == kTsharpStorageFull))
                                               ? Records::texture_waiting_room
                                               : Records::texture_waiting;
                         if (tsharp_index_words) w[leonida::gfx10::kTsharpIndexDword] = entry.index_word;
@@ -9622,6 +9633,8 @@ struct DeviceState {
                     const TitleImage result = bind_title_image(
                         *this, words, &why, tsharp_index_words ? &index_word : nullptr, &bound_address);
                     const bool unbound = result == TitleImage::unknown || result == TitleImage::refused;
+                    const bool waiting_index =
+                        tsharp_index_words && !unbound && result != TitleImage::not_tsharp && index_word == 0;
                     bool counted_capped = false;
                     if (unbound) {
                         if (refusal_tracker.is_capped()) {
@@ -9631,6 +9644,8 @@ struct DeviceState {
                             note_refused_tsharp(heap, std::size_t(jobs[i].slot) * kDescriptorSize, words, why);
                         }
                         ++heap.refused_reasons[why ? why : "?"];
+                        ++heap.texture_waits;
+                    } else if (waiting_index) {
                         ++heap.texture_waits;
                     }
                     ++heap.images[unsigned(result)];
@@ -9642,8 +9657,8 @@ struct DeviceState {
                         leonida::gfx10::decode(words, image);
                         entry.texture_address = bound_address ? bound_address : tsharp_texture_key(image.address);
                         done[i].texture_address = entry.texture_address;
-                        done[i].texture = !unbound ? Records::texture_bound
-                                          : why == kTsharpArrayFull || why == kTsharpStorageFull
+                        done[i].texture = (!unbound && !waiting_index) ? Records::texture_bound
+                                          : (unbound && (why == kTsharpArrayFull || why == kTsharpStorageFull))
                                               ? Records::texture_waiting_room
                                               : Records::texture_waiting;
                         // The home's dword 6 is the index shaders take (tsharp_index_word), 0 while the T# waits; a
@@ -9651,7 +9666,7 @@ struct DeviceState {
                         // which is filtered and finished again, so the word follows the texture the T# names. The heap
                         // copy's write (fix_console_slot) is for heaps not read in place.
                         if (tsharp_index_words) {
-                            entry.index_word = unbound ? 0u : index_word;
+                            entry.index_word = (unbound || waiting_index) ? 0u : index_word;
                             w[leonida::gfx10::kTsharpIndexDword] = entry.index_word;
                         }
                     }
@@ -13083,6 +13098,9 @@ struct DeviceState {
         if (!storage && supports_min_lod_clamp(image.type) && (aspects & VK_IMAGE_ASPECT_COLOR_BIT)) {
             // Use the clamp in the T# itself: views with identical keys must sample identically.
             // For a partially-filled streamed texture, raise minLod to filled_from until finer mips arrive.
+            // Note: VkImageViewMinLodCreateInfoEXT::minLod is an absolute image mip index (not relative to
+            // baseMipLevel), verified empirically against Khronos VVL (VUID-VkImageViewMinLodCreateInfoEXT-minLod-06456)
+            // and RADV hardware sampling with baseMipLevel > 0.
             clamp.minLod = (std::max)(g::image_min_lod(words), partial_min_lod);
             if (clamp.minLod > float(image.first_mip + image.mip_count - 1)) {
                 empty_lod_range = true;
@@ -15422,58 +15440,66 @@ public:
     // ends before `from` so they read the fallback until their mips arrive).
     void enable_partial_stream(unsigned from) {
         if (!from || deferred_stream_ || !image_ || !device_.info.image_view_min_lod) return;
-        std::lock_guard lock(device_.descriptor_mutex);
-        deferred_stream_ = true;
-        auto& p = device_.pending_image_keys[image_];
-        p.first_mip = from;
-        std::vector<std::pair<leonida::DescriptorKey, DeviceState::PendingImageKey>> to_clamp;
-        bool detached_top_only = false;
-        const auto [first, last] = device_.image_keys.equal_range(image_address_);
-        for (auto it = first; it != last;) {
-            const auto entry = device_.image_entries.find(it->second);
-            if (entry == device_.image_entries.end() || entry->second.storage ||
-                entry->second.view_key.vk_image != image_) {
-                ++it;
-                continue;
-            }
-            leonida::gfx10::Image decoded{};
-            if (!leonida::gfx10::decode(it->second, decoded)) {
-                ++it;
-                continue;
-            }
-            decoded.address = image_address_;  // match bind_title_image_to normalization
-            const std::uint32_t min_mip =
-                leonida::effective_min_mip(decoded.first_mip, leonida::gfx10::image_min_lod(it->second));
-            if (min_mip < from) {
-                const std::uint32_t last_mip =
-                    decoded.mip_count ? decoded.first_mip + decoded.mip_count - 1 : decoded.first_mip;
-                DeviceState::PendingImageKey pk{decoded, entry->second.from_title_heap};
-                p.keys.try_emplace(it->second, pk);
-                if (from <= last_mip) {
-                    to_clamp.emplace_back(it->second, pk);
+        std::vector<leonida::DescriptorKey> changed_keys;
+        {
+            std::lock_guard lock(device_.descriptor_mutex);
+            deferred_stream_ = true;
+            auto& p = device_.pending_image_keys[image_];
+            p.first_mip = from;
+            std::vector<std::pair<leonida::DescriptorKey, DeviceState::PendingImageKey>> to_clamp;
+            bool detached_top_only = false;
+            const auto [first, last] = device_.image_keys.equal_range(image_address_);
+            for (auto it = first; it != last;) {
+                const auto entry = device_.image_entries.find(it->second);
+                if (entry == device_.image_entries.end() || entry->second.storage ||
+                    entry->second.view_key.vk_image != image_) {
                     ++it;
-                } else {
-                    // Accessible mip range ends before `from`: detach pre-existing view so it reads fallback until
-                    // `filled_from <= last_mip` (never sampling unfilled mips 0..from-1).
-                    if (device_.bindless) device_.bindless->erase_key(it->second);
-                    const auto vk_key = entry->second.view_key;
-                    const std::size_t key_pos = entry->second.sv_key_pos;
-                    const bool from_title = entry->second.from_title_heap;
-                    if (from_title && device_.title_heap_image_keys > 0) --device_.title_heap_image_keys;
-                    device_.image_entries.erase(entry);
-                    device_.detach_view_key_locked(vk_key, key_pos, from_title, /*upgrading=*/false, 0);
-                    it = device_.image_keys.erase(it);
-                    detached_top_only = true;
+                    continue;
                 }
-            } else {
-                ++it;
+                leonida::gfx10::Image decoded{};
+                if (!leonida::gfx10::decode(it->second, decoded)) {
+                    ++it;
+                    continue;
+                }
+                decoded.address = image_address_;  // match bind_title_image_to normalization
+                const std::uint32_t min_mip =
+                    leonida::effective_min_mip(decoded.first_mip, leonida::gfx10::image_min_lod(it->second));
+                if (min_mip < from) {
+                    const std::uint32_t last_mip =
+                        decoded.mip_count ? decoded.first_mip + decoded.mip_count - 1 : decoded.first_mip;
+                    DeviceState::PendingImageKey pk{decoded, entry->second.from_title_heap};
+                    p.keys.try_emplace(it->second, pk);
+                    if (from <= last_mip) {
+                        to_clamp.emplace_back(it->second, pk);
+                        ++it;
+                    } else {
+                        // Accessible mip range ends before `from`: detach pre-existing view so it reads fallback until
+                        // `filled_from <= last_mip` (never sampling unfilled mips 0..from-1).
+                        if (device_.tsharp_index_words) changed_keys.push_back(it->second);
+                        if (device_.bindless) device_.bindless->erase_key(it->second);
+                        const auto vk_key = entry->second.view_key;
+                        const std::size_t key_pos = entry->second.sv_key_pos;
+                        const bool from_title = entry->second.from_title_heap;
+                        if (from_title && device_.title_heap_image_keys > 0) --device_.title_heap_image_keys;
+                        device_.image_entries.erase(entry);
+                        device_.detach_view_key_locked(vk_key, key_pos, from_title, /*upgrading=*/false, 0);
+                        it = device_.image_keys.erase(it);
+                        detached_top_only = true;
+                    }
+                } else {
+                    ++it;
+                }
+            }
+            if (detached_top_only && device_.tsharp_index_words)
+                device_.note_texture_change(leonida::SlotChange::texture_gone, image_address_);
+            for (const auto& [words, pk] : to_clamp) {
+                device_.bind_image_locked(words, pk.image, image_, format_, aspects_, false, has_view_format_list(),
+                                          uint_backed_, nullptr, pk.evictable);
+                if (device_.tsharp_index_words) changed_keys.push_back(words);
             }
         }
-        if (detached_top_only && device_.tsharp_index_words)
-            device_.note_texture_change(leonida::SlotChange::texture_gone, image_address_);
-        for (const auto& [words, pk] : to_clamp)
-            device_.bind_image_locked(words, pk.image, image_, format_, aspects_, false, has_view_format_list(),
-                                      uint_backed_, nullptr, pk.evictable);
+        if (device_.tsharp_index_words && !changed_keys.empty())
+            device_.write_tsharp_index_words(changed_keys);
     }
 
     // The mips from `from` on are filled: views whose effective minimum mip is at or above `from` leave
@@ -15482,45 +15508,57 @@ public:
     // clamped to `from` (provided `from` lies within the view's accessible mip range).
     void publish_streamed_texture(unsigned from = 0) {
         if (!deferred_stream_) return;
-        std::lock_guard lock(device_.descriptor_mutex);
-        VkImage had_zero = VK_NULL_HANDLE;
-        std::map<leonida::DescriptorKey, DeviceState::PendingImageKey> to_bind;
-        if (const auto pending = device_.pending_image_keys.find(image_); pending != device_.pending_image_keys.end()) {
-            // Never regress an already-published finer fill.
-            if (from >= pending->second.first_mip && !pending->second.zero) {
-                if (!from) deferred_stream_ = false;
-                return;
-            }
-            had_zero = pending->second.zero;
-            if (from == 0) {
-                to_bind = std::move(pending->second.keys);
-                device_.pending_image_keys.erase(pending);
-            } else {
-                pending->second.zero = VK_NULL_HANDLE;
-                pending->second.first_mip = from;
-                for (auto it = pending->second.keys.begin(); it != pending->second.keys.end();) {
-                    const std::uint32_t min_mip = leonida::effective_min_mip(
-                        it->second.image.first_mip, leonida::gfx10::image_min_lod(it->first));
-                    if (min_mip >= from) {
-                        to_bind.emplace(it->first, it->second);
-                        it = pending->second.keys.erase(it);
-                    } else {
-                        if (device_.info.image_view_min_lod) to_bind.emplace(it->first, it->second);
-                        ++it;
+        std::vector<leonida::DescriptorKey> published_keys;
+        {
+            std::lock_guard lock(device_.descriptor_mutex);
+            VkImage had_zero = VK_NULL_HANDLE;
+            std::map<leonida::DescriptorKey, DeviceState::PendingImageKey> to_bind;
+            if (const auto pending = device_.pending_image_keys.find(image_); pending != device_.pending_image_keys.end()) {
+                // Never regress an already-published finer fill.
+                if (from >= pending->second.first_mip && !pending->second.zero) {
+                    if (!from) deferred_stream_ = false;
+                    return;
+                }
+                had_zero = pending->second.zero;
+                if (from == 0) {
+                    to_bind = std::move(pending->second.keys);
+                    device_.pending_image_keys.erase(pending);
+                } else {
+                    pending->second.zero = VK_NULL_HANDLE;
+                    pending->second.first_mip = from;
+                    for (auto it = pending->second.keys.begin(); it != pending->second.keys.end();) {
+                        const std::uint32_t min_mip = leonida::effective_min_mip(
+                            it->second.image.first_mip, leonida::gfx10::image_min_lod(it->first));
+                        if (min_mip >= from) {
+                            to_bind.emplace(it->first, it->second);
+                            it = pending->second.keys.erase(it);
+                        } else {
+                            if (device_.info.image_view_min_lod) to_bind.emplace(it->first, it->second);
+                            ++it;
+                        }
                     }
                 }
             }
+            const auto owner = device_.images_by_address.find(image_address_);
+            if (owner != device_.images_by_address.end() && owner->second == this) {
+                if (had_zero) device_.forget_image_views_locked(image_address_);
+                for (const auto& [words, pending_key] : to_bind) {
+                    device_.bind_image_locked(words, pending_key.image, image_, format_, aspects_, false,
+                                              has_view_format_list(), uint_backed_, nullptr, pending_key.evictable);
+                    if (device_.tsharp_index_words) published_keys.push_back(words);
+                }
+                // Its image is there now (or finer mips arrived): title-written T#s refused or zero-indexed while
+                // waiting (recorded as texture_waiting) wake via texture_added without forcing already-bound unchanged
+                // slots through filter_slot_locked (which would transiently zero dword 6 in WC BAR VRAM). Upgraded or
+                // replaced views already emit SlotChange::texture_gone in bind_image_views_locked / forget_image_views_locked.
+                device_.note_texture_change(leonida::SlotChange::texture_added, image_address_);
+            }
+            if (!from) deferred_stream_ = false;
         }
-        const auto owner = device_.images_by_address.find(image_address_);
-        if (owner != device_.images_by_address.end() && owner->second == this) {
-            if (had_zero) device_.forget_image_views_locked(image_address_);
-            for (const auto& [words, pending_key] : to_bind)
-                device_.bind_image_locked(words, pending_key.image, image_, format_, aspects_, false,
-                                          has_view_format_list(), uint_backed_, nullptr, pending_key.evictable);
-            // Its image is there now (or finer mips arrived): title-written T#s refused while it had none are fixed again.
-            device_.note_texture_change(leonida::SlotChange::texture_added, image_address_);
-        }
-        if (!from) deferred_stream_ = false;
+        // Patch layer-owned (known_heap) descriptors outside descriptor_mutex (write_tsharp_index_words locks
+        // visible_heap_mutex then descriptor_mutex).
+        if (device_.tsharp_index_words && !published_keys.empty())
+            device_.write_tsharp_index_words(published_keys);
     }
     // Some view still waits, or would wait, for mips not filled yet.
     bool deferred_stream() const { return deferred_stream_; }
@@ -16597,17 +16635,18 @@ void DeviceState::write_tsharp_index_words(const std::vector<leonida::Descriptor
     if (!tsharp_index_words || keys.empty()) return;
     namespace g = leonida::gfx10;
     const std::set<leonida::DescriptorKey> wanted(keys.begin(), keys.end());
+    // Hold visible_heap_mutex across the scan loop so concurrent ~DescriptorHeap() cannot free cpu_view_heaps
+    // storage while we read/write it (lock order visible_heap_mutex -> descriptor_mutex is acyclic).
+    std::lock_guard heap_lock(visible_heap_mutex);
     std::vector<std::pair<std::uint8_t*, std::size_t>> ranges;
-    {
-        std::lock_guard lock(visible_heap_mutex);
-        for (const auto& [offset, heap] : visible_heaps)
-            if (heap.type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
-                if (std::uint8_t* host = arena_host(offset, heap.end - offset))
-                    ranges.emplace_back(host, std::size_t(heap.end - offset));
-        for (const auto& [begin, end] : cpu_view_heaps)
-            ranges.emplace_back(reinterpret_cast<std::uint8_t*>(begin), std::size_t(end - begin));
-    }
-    std::lock_guard lock(descriptor_mutex);
+    for (const auto& [offset, heap] : visible_heaps)
+        if (heap.type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+            if (std::uint8_t* host = arena_host(offset, heap.end - offset))
+                ranges.emplace_back(host, std::size_t(heap.end - offset));
+    for (const auto& [begin, end] : cpu_view_heaps)
+        ranges.emplace_back(reinterpret_cast<std::uint8_t*>(begin), std::size_t(end - begin));
+    if (ranges.empty()) return;
+    std::lock_guard desc_lock(descriptor_mutex);
     for (const auto& [base, bytes] : ranges)
         for (std::size_t at = 0; at + kDescriptorSize <= bytes; at += kDescriptorSize) {
             g::ImageWords words;
@@ -20393,6 +20432,35 @@ void DeviceState::index_texture(const TitleTexture& t) {
     const std::uint64_t span = title_texture_active_span(t);
     if (filled && over_gpu_owned(t.cpu, t.cpu + span)) {
         ++gpu_owned_refusals;
+        static std::atomic<int> refusal_logged{0};
+        if (refusal_logged.fetch_add(1, std::memory_order_relaxed) < 16) {
+            const std::uintptr_t t_end = t.cpu + static_cast<std::uintptr_t>(span);
+            const void* hit_owner = nullptr;
+            GpuOwned hit_range{};
+            for (const auto& [owner, range] : gpu_owned) {
+                if (range.begin < t_end && t.cpu < range.end) {
+                    hit_owner = owner;
+                    hit_range = range;
+                    break;
+                }
+            }
+            const D3D12_RESOURCE_DESC td = t.resource->desc();
+            if (hit_owner) {
+                const D3D12_RESOURCE_DESC od = static_cast<const Resource*>(hit_owner)->desc();
+                std::fprintf(stderr,
+                             "[rt] d3d12: gpu_owned refusal #%llu: tex 0x%llx cpu 0x%llx+0x%llx (%llux%u mips %u fmt %d "
+                             "owned=%d) overlaps gpu_owned 0x%llx cpu 0x%llx..0x%llx (%llux%u mips %u fmt %d flags 0x%x)\n",
+                             static_cast<unsigned long long>(gpu_owned_refusals),
+                             static_cast<unsigned long long>(t.address), static_cast<unsigned long long>(t.cpu),
+                             static_cast<unsigned long long>(span), static_cast<unsigned long long>(td.Width),
+                             td.Height, unsigned(td.MipLevels), int(td.Format), int(t.owned),
+                             static_cast<unsigned long long>(hit_range.address),
+                             static_cast<unsigned long long>(hit_range.begin),
+                             static_cast<unsigned long long>(hit_range.end),
+                             static_cast<unsigned long long>(od.Width), od.Height, unsigned(od.MipLevels),
+                             int(od.Format), unsigned(od.Flags));
+            }
+        }
         texture_watch.untrack(t.address);
         return;
     }
@@ -23402,8 +23470,12 @@ public:
         TitleTexture& entry = *it->second;
         if (entry.gpu_written || entry.owned) return;
         Resource* r = entry.resource;
+        // For partial GPU copies/resolves onto a slot-133 texture (e.g. a BC3/BC7 composite where only a subset of
+        // mips or texels is overwritten by CopyTextureRegion), pre-fill from readable title memory even when the
+        // texture has not been mapped/drawn yet so unwritten mips keep their title texels instead of staying zero.
         if (partial && entry.layout_known &&
-            (entry.mapped || entry.fills > 0 || entry.stale || state_.texture_watch.tracked(entry.address))) {
+            !state_.over_gpu_owned(entry.cpu, entry.cpu + title_texture_active_span(entry))) {
+            if (entry.fills == 0 && entry.memory.pending()) entry.memory.retry();
             fill_title_texture(entry);
             if (!entry.resource || entry.resource != r) return;
         }
@@ -24858,23 +24930,85 @@ private:
             }
             ++state_.over_gpu_target[DeviceState::kOverTargetFormat];
         }
+        const bool can_replace =
+            !(d.flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL |
+                         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)) &&
+            d.dimension >= rt::xg_xs::kTexture1D && d.dimension <= rt::xg_xs::kTexture3D && d.samples <= 1;
+        // Evicts stale incompatible gpu_owned entries sitting at the exact same CPU base address (whether registered
+        // under `address`, `other_view(address)`, or shadowed behind a non-GPU-written slot-133 entry). Runs only after
+        // `matching_gpu_placement(d, address)` failed to match a compatible live GPU target, and only when the new
+        // slot-70 view has a valid non-GPU-written XG layout incompatible with the old resource.
+        const auto evict_incompatible_gpu_owned_at_base = [&]() -> bool {
+            if (!can_replace) return false;
+            const char* layout_why = nullptr;
+            rt::xg_xs::Texture layout{};
+            if (!title_layout(d, layout, layout_why)) return false;
+            const std::uintptr_t base_cpu = leonida::title_gpu_views::to_cpu(address);
+            std::vector<std::pair<Resource*, std::uint64_t>> stale_owners;
+            for (const auto& [owner_ptr, range] : state_.gpu_owned) {
+                if (range.begin != base_cpu || !owner_ptr) continue;
+                auto* owner = const_cast<Resource*>(static_cast<const Resource*>(owner_ptr));
+                const D3D12_RESOURCE_DESC& od = owner->desc();
+                // Never evict a live depth/stencil target or a same-extent mip-subset RT/UAV.
+                if (od.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) continue;
+                if (d.width == od.Width && d.height == od.Height && d.mips > 0 && d.mips < od.MipLevels) continue;
+                const char* fit_why = nullptr;
+                if (od.SampleDesc.Count > 1 || !title_layout_fits(layout, d, *owner, fit_why))
+                    stale_owners.emplace_back(owner, range.address);
+            }
+            if (stale_owners.empty()) return false;
+            for (const auto& [owner, reg_addr] : stale_owners) {
+                {
+                    std::lock_guard descriptors(state_.descriptor_mutex);
+                    state_.gpu_placements.remove(reg_addr, owner);
+                    if (reg_addr != address && owner->image_address() == reg_addr) {
+                        const auto img_it = state_.images_by_address.find(reg_addr);
+                        if (img_it != state_.images_by_address.end() && img_it->second == owner) {
+                            state_.images_by_address.erase(img_it);
+                            state_.forget_image_views_locked(reg_addr);
+                        } else {
+                            state_.note_texture_change(leonida::SlotChange::texture_gone, reg_addr);
+                        }
+                    } else {
+                        state_.note_texture_change(leonida::SlotChange::texture_gone, reg_addr);
+                    }
+                }
+                if (reg_addr != address) {
+                    const auto reg_it = textures.find(reg_addr);
+                    if (reg_it != textures.end() && reg_it->second->resource == owner && !reg_it->second->owned) {
+                        state_.texture_watch.untrack(reg_addr);
+                        textures.erase(reg_it);
+                    }
+                }
+                state_.drop_gpu_owned(owner);
+                static std::atomic<int> stale_gpu_logged{0};
+                if (stale_gpu_logged.fetch_add(1, std::memory_order_relaxed) < 32) {
+                    const D3D12_RESOURCE_DESC& old_d = owner->desc();
+                    std::fprintf(stderr,
+                                 "[rt] d3d12: evicted stale gpu_owned slot-133 texture at 0x%llx (%llux%ux%u mips %u "
+                                 "fmt %d) for incompatible slot-70 view at 0x%llx (%llux%ux%u mips %u fmt %u)\n",
+                                 static_cast<unsigned long long>(reg_addr),
+                                 static_cast<unsigned long long>(old_d.Width), old_d.Height,
+                                 unsigned(old_d.DepthOrArraySize), unsigned(old_d.MipLevels), int(old_d.Format),
+                                 static_cast<unsigned long long>(address), static_cast<unsigned long long>(d.width),
+                                 d.height, unsigned(d.depth_or_array), unsigned(d.mips), d.format);
+                }
+            }
+            return true;
+        };
         if (t && !t->owned) {  // the title's slot-133 texture
             ++title_stats_.of_slot133;
             // When a non-GPU-written slot-70 view reuses a VA still held by a stale non-owned slot-133 texture of an
             // incompatible shape or format, evict the stale registry mapping and create an owned slot-70 texture
             // instead of emitting a null view. The old slot-133 Resource* remains title-owned (COM refcount untouched,
             // never destroyed while in flight; title_texture_gone/forget_image_of check resource identity).
-            const bool can_replace =
-                !(d.flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL |
-                             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)) &&
-                d.dimension >= rt::xg_xs::kTexture1D && d.dimension <= rt::xg_xs::kTexture3D && d.samples <= 1;
             const auto evict_and_replace = [&]() -> bool {
                 const auto cur = textures.find(address);
                 if (cur == textures.end()) return false;
                 std::shared_ptr<TitleTexture> evicted = cur->second;
                 state_.texture_watch.untrack(address);
                 textures.erase(cur);
-                TitleTexture* replacement = make_title_texture(d, words, srv, address, view_mip, {});
+                TitleTexture* replacement = make_title_texture(d, words, srv, address, view_mip, {}, /*index_now=*/false);
                 if (!replacement) {
                     textures[address] = std::move(evicted);
                     state_.index_texture(*textures[address]);
@@ -24887,8 +25021,9 @@ private:
                         state_.note_texture_change(leonida::SlotChange::texture_gone, address);
                     }
                     state_.drop_gpu_owned(evicted->resource);
-                    state_.index_texture(*replacement);
                 }
+                evict_incompatible_gpu_owned_at_base();
+                state_.index_texture(*replacement);
                 static std::atomic<int> evicted_logged{0};
                 if (evicted_logged.fetch_add(1, std::memory_order_relaxed) < 32 && evicted->resource) {
                     const D3D12_RESOURCE_DESC& old_d = evicted->resource->desc();
@@ -24971,13 +25106,22 @@ private:
             retire_title_texture(*t);
             state_.texture_watch.untrack(address);
             textures.erase(address);
-            t = make_title_texture(d, words, srv, address, view_mip, same_shape ? formats : std::vector<DXGI_FORMAT>{});
+            t = make_title_texture(d, words, srv, address, view_mip, same_shape ? formats : std::vector<DXGI_FORMAT>{},
+                                   /*index_now=*/false);
+            if (t) {
+                evict_incompatible_gpu_owned_at_base();
+                state_.index_texture(*t);
+            }
         } else if (t) {
             ++title_stats_.of_cache;
             note_view_mip(*t, /*already_reindexed=*/false);
             refresh_title_texture(*t);
         } else {
-            t = make_title_texture(d, words, srv, address, view_mip, {});
+            t = make_title_texture(d, words, srv, address, view_mip, {}, /*index_now=*/false);
+            if (t) {
+                evict_incompatible_gpu_owned_at_base();
+                state_.index_texture(*t);
+            }
         }
         return t && write(*t);
     }
@@ -24996,7 +25140,7 @@ private:
 
     TitleTexture* make_title_texture(const rt::xg_xs::ResourceDesc& d, const std::array<std::uint32_t, 14>& words,
                                      const D3D12_SHADER_RESOURCE_VIEW_DESC& srv, std::uint64_t address,
-                                     unsigned view_mip, std::vector<DXGI_FORMAT> formats) {
+                                     unsigned view_mip, std::vector<DXGI_FORMAT> formats, bool index_now = true) {
         namespace xg = rt::xg_xs;
         if (d.flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL |
                        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))
@@ -25084,7 +25228,7 @@ private:
         const bool readable = title_fill_async() && title_texture_readable(*entry);
         ++title_stats_.made;
         TitleTexture* t = entry.get();
-        state_.index_texture(*entry);
+        if (index_now) state_.index_texture(*entry);
         state_.title_textures[address] = std::move(entry);
         if (readable) queue_title_fill(address);
         return t;
@@ -30450,13 +30594,16 @@ bool gpu_buffer_read(DeviceState& state, VkBuffer chunk, VkDeviceSize offset, st
         vk.vkCmdCopyBuffer(commands, chunk, readback, 1, &region);
         vk.vkEndCommandBuffer(commands);
         VkTimelineSemaphoreSubmitInfo values{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
-        values.waitSemaphoreValueCount = 1;
-        values.pWaitSemaphoreValues = &wait;
         const VkPipelineStageFlags stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
-        VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO, &values};
-        submit.waitSemaphoreCount = 1;
-        submit.pWaitSemaphores = &state.page_mirror.timeline;
-        submit.pWaitDstStageMask = &stage;
+        VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        if (state.page_mirror.timeline != VK_NULL_HANDLE) {
+            values.waitSemaphoreValueCount = 1;
+            values.pWaitSemaphoreValues = &wait;
+            submit.pNext = &values;
+            submit.waitSemaphoreCount = 1;
+            submit.pWaitSemaphores = &state.page_mirror.timeline;
+            submit.pWaitDstStageMask = &stage;
+        }
         submit.commandBufferCount = 1;
         submit.pCommandBuffers = &commands;
         std::lock_guard lock(state.context->submit_mutex());
@@ -30475,14 +30622,18 @@ bool gpu_buffer_read(DeviceState& state, VkBuffer chunk, VkDeviceSize offset, st
     if (memory) vk.vkFreeMemory(dev, memory, nullptr);
     return ok;
 }
-DeviceState* mirror_state(ID3D12Device* device) {
+DeviceState* device_state_for_test(ID3D12Device* device) {
     if (!device) return nullptr;
     ID3D12Device* real = rt::d3d12_xs::device_proxy_real_device(device);
     if (!real) real = device;
     const Device* d = Device::from<Device>(real);
     if (!d) return nullptr;
     auto& state = const_cast<DeviceState&>(d->state());
-    return state.page_mirror.mirror && state.context ? &state : nullptr;
+    return state.context ? &state : nullptr;
+}
+DeviceState* mirror_state(ID3D12Device* device) {
+    DeviceState* state = device_state_for_test(device);
+    return state && state->page_mirror.mirror ? state : nullptr;
 }
 }  // namespace
 
@@ -30503,15 +30654,16 @@ bool page_mirror_gpu_read(ID3D12Device* device, std::uint64_t title_va, void* ou
 }
 
 bool arena_gpu_read(ID3D12Device* device, std::uint64_t va, void* out, std::size_t bytes) {
-    DeviceState* state = mirror_state(device);
-    if (!state || !out || !bytes || va > state->arena.size || bytes > state->arena.size - va) return false;
+    DeviceState* state = device_state_for_test(device);
+    if (!state || !state->arena.buffer || !out || !bytes || va > state->arena.size || bytes > state->arena.size - va)
+        return false;
     // As a submission does: the mirror (heaps read in place filtered as their pages fill), the heaps (what the filter
     // left), then the binds.
-    state->refresh_page_mirror();
+    if (state->page_mirror.mirror) state->refresh_page_mirror();
     state->refresh_console_heaps();
-    state->flush_page_mirror();
+    if (state->page_mirror.mirror) state->flush_page_mirror();
     std::uint64_t wait = 0;
-    {
+    if (state->page_mirror.mirror) {
         std::lock_guard lock(state->page_mirror.mutex);
         wait = state->page_mirror.value;
     }
@@ -30519,7 +30671,7 @@ bool arena_gpu_read(ID3D12Device* device, std::uint64_t va, void* out, std::size
 }
 
 bool set_tsharp_index_words_for_test(ID3D12Device* device, bool on) {
-    DeviceState* state = mirror_state(device);
+    DeviceState* state = device_state_for_test(device);
     if (!state) return false;
     const bool was = state->tsharp_index_words;
     state->tsharp_index_words = on;

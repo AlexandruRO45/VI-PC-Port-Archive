@@ -825,7 +825,45 @@ public:
                         if (src_w < desc.Width || src_h < desc.Height || src_d < dst_depth) partial = true;
                     }
                 }
-                note_gpu_written_texture(dst->pResource, partial);
+                bool nothing_fits = false;
+                if (src->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX && leonida::detail::copy_clip_enabled()) {
+                    const auto dxgi_block_side = [](DXGI_FORMAT fmt) -> UINT {
+                        switch (fmt) {
+                        case DXGI_FORMAT_BC1_TYPELESS:
+                        case DXGI_FORMAT_BC1_UNORM:
+                        case DXGI_FORMAT_BC1_UNORM_SRGB:
+                        case DXGI_FORMAT_BC2_TYPELESS:
+                        case DXGI_FORMAT_BC2_UNORM:
+                        case DXGI_FORMAT_BC2_UNORM_SRGB:
+                        case DXGI_FORMAT_BC3_TYPELESS:
+                        case DXGI_FORMAT_BC3_UNORM:
+                        case DXGI_FORMAT_BC3_UNORM_SRGB:
+                        case DXGI_FORMAT_BC4_TYPELESS:
+                        case DXGI_FORMAT_BC4_UNORM:
+                        case DXGI_FORMAT_BC4_SNORM:
+                        case DXGI_FORMAT_BC5_TYPELESS:
+                        case DXGI_FORMAT_BC5_UNORM:
+                        case DXGI_FORMAT_BC5_SNORM:
+                        case DXGI_FORMAT_BC6H_TYPELESS:
+                        case DXGI_FORMAT_BC6H_UF16:
+                        case DXGI_FORMAT_BC6H_SF16:
+                        case DXGI_FORMAT_BC7_TYPELESS:
+                        case DXGI_FORMAT_BC7_UNORM:
+                        case DXGI_FORMAT_BC7_UNORM_SRGB: return 4u;
+                        default: return 1u;
+                        }
+                    };
+                    const UINT dst_mip = desc.MipLevels ? (dst->SubresourceIndex % desc.MipLevels) : 0u;
+                    const UINT64 dst_w = std::max<UINT64>(1, desc.Width >> dst_mip);
+                    const UINT dst_h = std::max<UINT>(1, desc.Height >> dst_mip);
+                    const UINT dst_d = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D
+                                           ? std::max<UINT>(1, UINT(desc.DepthOrArraySize) >> dst_mip)
+                                           : 1u;
+                    const UINT blk = dxgi_block_side(desc.Format);
+                    nothing_fits = (x / blk) >= ((dst_w + blk - 1) / blk) || (y / blk) >= ((dst_h + blk - 1) / blk) ||
+                                   z >= dst_d;
+                }
+                if (!nothing_fits) note_gpu_written_texture(dst->pResource, partial);
             }
         }
         if (!ok && reject()) {
@@ -1321,6 +1359,12 @@ public:
         if (defer([=](GraphicsCommandList& l) { l.set_sample_mask_pixels(pixels); })) return true;
         set_sample_mask_pixels(pixels);
         return true;
+    }
+    bool xbox_pipeline_sync() {
+        if (type_ == D3D12_COMMAND_LIST_TYPE_BUNDLE || list_->closed()) return false;
+        // Global memory barrier (VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, MEMORY_WRITE -> MEMORY_READ | MEMORY_WRITE)
+        // covering compute UAV/PSB writes -> vertex/index/mesh/indirect/transfer/shader reads.
+        return list_->aliasing_barrier({0, 0});
     }
     std::uint8_t current_sample_mask() const { return pixel_mask_; }
     static GraphicsCommandList* from(IUnknown* object) { return Child::from<GraphicsCommandList>(object); }
@@ -3275,6 +3319,13 @@ bool record_copy_memory(ID3D12GraphicsCommandList* list, std::uint64_t dst, std:
 bool record_sample_mask(ID3D12GraphicsCommandList* list, std::uint64_t mask) {
     auto* own = GraphicsCommandList::from(list);
     return own && own->xbox_sample_mask(mask);
+}
+
+bool record_pipeline_sync(ID3D12GraphicsCommandList* list) {
+    auto* own = GraphicsCommandList::from(list);
+    if (!own) return false;
+    own->xbox_pipeline_sync();
+    return true;  // handled by our Vulkan list (even if closed; avoid falling through to PC vtable fallback)
 }
 
 std::uint8_t current_sample_mask(ID3D12GraphicsCommandList* list) {

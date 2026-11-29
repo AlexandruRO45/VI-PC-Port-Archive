@@ -379,9 +379,86 @@ static int state_map_tests() {
         CHECK(bc_copy(3, 0, 0, 2, true, {4, 4, 0, 8, 8, 1}, p) == ReplayResult::success && staged(p));
         CHECK(p.staged_reads[0].imageOffset.x == 4 && extent_is(p.staged_reads[0].imageExtent, 2, 2) &&
               extent_is(p.staged_writes[0].imageExtent, 3, 3));
-        // What does not fit the destination's padded mip is refused, staged or not.
+        // With LEONIDA_COPY_CLIP=0 (opt-out), what does not fit the destination's padded mip is refused, staged or not.
+        detail::copy_clip_override().store(0, std::memory_order_release);
         CHECK(bc_copy(3, 0, 0, 0, true, {0, 0, 0, 16, 16, 1}, p) == ReplayResult::invalid_copy);
         CHECK(bc_copy(0, 16, 16, 1, false, {}, p) == ReplayResult::invalid_copy);
+        // With LEONIDA_COPY_CLIP=1 (default), oversized texture-to-texture copies clip to fit the destination mip.
+        detail::copy_clip_override().store(1, std::memory_order_release);
+        CHECK(bc_copy(3, 0, 0, 0, true, {0, 0, 0, 16, 16, 1}, p) == ReplayResult::success && staged(p));
+        CHECK(extent_is(p.staged_reads[0].imageExtent, 4, 4) && extent_is(p.staged_writes[0].imageExtent, 3, 3));
+        CHECK(bc_copy(0, 16, 16, 1, false, {}, p) == ReplayResult::success && p.image_copies.size() == 1);
+        CHECK(extent_is(p.image_copies[0].extent, 8, 8));
+        // Nothing fits past the destination mip edge -> dropped cleanly (no image copies or staged ops).
+        CHECK(bc_copy(3, 4, 0, 0, true, {0, 0, 0, 4, 4, 1}, p) == ReplayResult::success);
+        CHECK(p.image_copies.empty() && p.staged_reads.empty() && p.staged_writes.empty() &&
+              p.buffer_image_copies.empty());
+
+        // Decoration bake parity (Mandy 2ba139390): 32x32 R32G32B32A32_UINT scratch copied whole (no box) into every
+        // mip of a 128x128 8-mip BC7 texture (mips 0..7 = 32x32..1x1 blocks, with mips 6=2x2 and 7=1x1 staged).
+        ResourceBinding bc7 = color;
+        bc7.format = VK_FORMAT_BC7_UNORM_BLOCK;
+        bc7.width = bc7.height = 128;
+        bc7.depth = 1;
+        bc7.mip_levels = 8;
+        bc7.array_layers = 1;
+        ResourceBinding scratch = color;
+        scratch.format = VK_FORMAT_R32G32B32A32_UINT;
+        scratch.width = scratch.height = 32;
+        scratch.depth = 1;
+        scratch.mip_levels = 1;
+        scratch.array_layers = 1;
+        const auto bake_copy = [&](std::uint32_t dst_mip, std::uint32_t x, std::uint32_t y, bool has_box, CopyBox box,
+                                   detail::Prepared& out) {
+            out = {};
+            out.binding = bc7;
+            out.source = scratch;
+            CopyTexture c{};
+            c.dst = {1, false, dst_mip, 0, 0, 0, 0, 0};
+            c.src = {2, false, 0, 0, 0, 0, 0, 0};
+            c.x = x;
+            c.y = y;
+            c.has_box = has_box;
+            c.box = box;
+            return detail::prepare_texture_copy(c, out);
+        };
+        // Mip 0 (128x128 = 32x32 blocks): fits whole without clipping.
+        CHECK(bake_copy(0, 0, 0, false, {}, p) == ReplayResult::success && p.image_copies.size() == 1);
+        CHECK(extent_is(p.image_copies[0].extent, 32, 32));
+        // Mip 1 (64x64 = 16x16 blocks) and mip 5 (4x4 = 1x1 block): clipped to 16x16 and 1x1 scratch texels.
+        CHECK(bake_copy(1, 0, 0, false, {}, p) == ReplayResult::success && p.image_copies.size() == 1);
+        CHECK(extent_is(p.image_copies[0].extent, 16, 16));
+        CHECK(bake_copy(5, 0, 0, false, {}, p) == ReplayResult::success && p.image_copies.size() == 1);
+        CHECK(extent_is(p.image_copies[0].extent, 1, 1));
+        // Mip 6 (2x2 texels = 1x1 block) and mip 7 (1x1 texel = 1x1 block): clipped to 1x1 texel and staged!
+        CHECK(bake_copy(6, 0, 0, false, {}, p) == ReplayResult::success && staged(p));
+        CHECK(extent_is(p.staged_reads[0].imageExtent, 1, 1) && extent_is(p.staged_writes[0].imageExtent, 2, 2));
+        CHECK(bake_copy(7, 0, 0, false, {}, p) == ReplayResult::success && staged(p));
+        CHECK(extent_is(p.staged_reads[0].imageExtent, 1, 1) && extent_is(p.staged_writes[0].imageExtent, 1, 1));
+        // Offset box partially outside mip 2 (32x32 = 8x8 blocks) at x=16 (4 blocks): clipped to 4x8 texels.
+        CHECK(bake_copy(2, 16, 0, true, {0, 0, 0, 32, 32, 1}, p) == ReplayResult::success &&
+              p.image_copies.size() == 1);
+        CHECK(extent_is(p.image_copies[0].extent, 4, 8));
+        // Nothing fits at x=32 (8 blocks) on mip 2 (8x8 blocks): dropped cleanly.
+        CHECK(bake_copy(2, 32, 0, false, {}, p) == ReplayResult::success);
+        CHECK(p.image_copies.empty() && p.staged_reads.empty() && p.staged_writes.empty());
+        // LEONIDA_COPY_CLIP=0 rejects the 32x32 -> mip 1 (16x16 blocks) copy with invalid_copy.
+        detail::copy_clip_override().store(0, std::memory_order_release);
+        CHECK(bake_copy(1, 0, 0, false, {}, p) == ReplayResult::invalid_copy);
+        CHECK(bake_copy(6, 0, 0, false, {}, p) == ReplayResult::invalid_copy);
+        CHECK(bake_copy(2, 32, 0, false, {}, p) == ReplayResult::invalid_copy);
+        detail::copy_clip_override().store(-1, std::memory_order_release);
+
+        // prepare_resource_copy staging for 32x32 8-mip R32G32B32A32_UINT -> 128x128 8-mip BC7 (sub-block mips 6 & 7).
+        ResourceBinding scratch_mips = scratch;
+        scratch_mips.mip_levels = 8;
+        p = {};
+        p.binding = bc7;
+        p.source = scratch_mips;
+        CHECK(detail::prepare_resource_copy(p) == ReplayResult::success);
+        CHECK(p.image_copies.empty() && p.staged_reads.size() == 8 && p.staged_writes.size() == 8);
+        CHECK(extent_is(p.staged_reads[6].imageExtent, 1, 1) && extent_is(p.staged_writes[6].imageExtent, 2, 2));
+        CHECK(extent_is(p.staged_reads[7].imageExtent, 1, 1) && extent_is(p.staged_writes[7].imageExtent, 1, 1));
     }
 
     ResourceBinding depth_stencil = color;

@@ -2298,6 +2298,25 @@ inline bool copy_subresource(const ResourceBinding& resource, std::uint32_t subr
     return resource.image && subresource != all_subresources && image_range(resource, subresource, out);
 }
 
+// Test override for LEONIDA_COPY_CLIP (-1 = read env, 0 = off, 1 = on).
+inline std::atomic<int>& copy_clip_override() {
+    static std::atomic<int> v{-1};
+    return v;
+}
+
+// Whether a texture-to-texture CopyTextureRegion whose source region exceeds its destination mip level is clipped
+// to fit (on by default; LEONIDA_COPY_CLIP=0 opts out and returns invalid_copy). Matches Mandy's 2ba139390: baked
+// decorations compress into a 32x32 R32G32/R32G32B32A32_UINT scratch and copy whole (no box) into smaller BC mips.
+inline bool copy_clip_enabled() {
+    const int ov = copy_clip_override().load(std::memory_order_acquire);
+    if (ov >= 0) return ov != 0;
+    static const bool on = [] {
+        const char* v = std::getenv("LEONIDA_COPY_CLIP");
+        return !v || std::strcmp(v, "0") != 0;
+    }();
+    return on;
+}
+
 // CopyTextureRegion: texture to texture, footprint to texture (upload) or texture to footprint (readback).
 // Block-compressed footprints are padded to whole blocks; the Vulkan extent stops at the mip edge.
 inline ReplayResult prepare_texture_copy(const CopyTexture& copy, Prepared& p) {
@@ -2315,20 +2334,73 @@ inline ReplayResult prepare_texture_copy(const CopyTexture& copy, Prepared& p) {
         const VkExtent2D from = mip_extent(p.source, src.baseMipLevel), to = mip_extent(p.binding, dst.baseMipLevel);
         const auto from_depth = std::max(1u, p.source.depth >> src.baseMipLevel);
         const auto to_depth = std::max(1u, p.binding.depth >> dst.baseMipLevel);
-        const CopyBox box = copy.has_box ? copy.box : CopyBox{0, 0, 0, from.width, from.height, from_depth};
+        CopyBox box = copy.has_box ? copy.box : CopyBox{0, 0, 0, from.width, from.height, from_depth};
+        if (box.left >= box.right || box.top >= box.bottom || box.front >= box.back)
+            return ReplayResult::invalid_copy;
         // A block-compressed box is in whole blocks and may run to the block-padded edge of the mip (the host runtime
         // accepts it); Vulkan wants the extent to stop at the mip edge, as with a footprint.
-        const std::uint32_t block = block_format(p.source.format, src.aspectMask).block;
+        const BlockFormat src_fmt = block_format(p.source.format, src.aspectMask);
+        const BlockFormat dst_fmt = block_format(p.binding.format, dst.aspectMask);
+        const std::uint32_t block = src_fmt.block;
+        const std::uint32_t dst_block = dst_fmt.block;
         const auto padded = [block](std::uint32_t size) { return (size + block - 1) / block * block; };
-        if (box.right > padded(from.width) || box.bottom > padded(from.height) || box.back > from_depth)
+        const auto blocks = [](std::uint32_t size, std::uint32_t b) { return (size + b - 1) / b; };
+        if (!block || !dst_block || box.right > padded(from.width) || box.bottom > padded(from.height) ||
+            box.back > from_depth)
             return ReplayResult::invalid_copy;
-        if (const std::uint32_t dst_block = block_format(p.binding.format, dst.aspectMask).block; dst_block != block) {
+        if (dst_block != block) {
+            if (dst_fmt.bytes != src_fmt.bytes || (box.left | box.top) % block || (copy.x | copy.y) % dst_block ||
+                box.left >= from.width || box.top >= from.height)
+                return ReplayResult::invalid_copy;
+        } else if (block > 1) {
+            if ((box.left | box.top | copy.x | copy.y) % block || box.left >= from.width || box.top >= from.height)
+                return ReplayResult::invalid_copy;
+        }
+        // LEONIDA_COPY_CLIP (default ON): clip oversized texture-to-texture copies to fit the destination mip level
+        // in element/block units (blocks for BC formats, texels for uncompressed), dropping copies where nothing fits.
+        if (copy_clip_enabled()) {
+            const CopyBox orig = box;
+            const std::uint32_t dst_elems_x = blocks(to.width, dst_block);
+            const std::uint32_t dst_elems_y = blocks(to.height, dst_block);
+            const std::uint32_t dst_off_x = copy.x / dst_block;
+            const std::uint32_t dst_off_y = copy.y / dst_block;
+            const bool nothing_fits = dst_off_x >= dst_elems_x || dst_off_y >= dst_elems_y || copy.z >= to_depth;
+            auto log_clipped = [&](bool dropped) {
+                static std::atomic<std::uint64_t> counts[2]{0, 0};
+                const std::uint64_t n = counts[dropped ? 1 : 0].fetch_add(1, std::memory_order_relaxed) + 1;
+                if (n <= 8 || (n & (n - 1)) == 0)
+                    std::fprintf(stderr,
+                                 "[rt] replay: a texture copy larger than its destination level was %s "
+                                 "(LEONIDA_COPY_CLIP; #%llu, dst %ux%ux%u mip %u at %u,%u,%u, src %ux%ux%u mip %u "
+                                 "box [%u,%u,%u..%u,%u,%u) -> [%u,%u,%u..%u,%u,%u))\n",
+                                 dropped ? "left out: nothing of it fits" : "cut to it",
+                                 static_cast<unsigned long long>(n), to.width, to.height, to_depth, dst.baseMipLevel,
+                                 copy.x, copy.y, copy.z, from.width, from.height, from_depth, src.baseMipLevel,
+                                 orig.left, orig.top, orig.front, orig.right, orig.bottom, orig.back,
+                                 dropped ? 0u : box.left, dropped ? 0u : box.top, dropped ? 0u : box.front,
+                                 dropped ? 0u : box.right, dropped ? 0u : box.bottom, dropped ? 0u : box.back);
+            };
+            if (nothing_fits) {
+                log_clipped(true);
+                return ReplayResult::success;
+            }
+            const std::uint32_t room_x = dst_elems_x - dst_off_x;
+            const std::uint32_t room_y = dst_elems_y - dst_off_y;
+            const std::uint32_t room_z = to_depth - copy.z;
+            if (blocks(box.right - box.left, block) > room_x)
+                box.right = static_cast<std::uint32_t>(
+                    std::min<std::uint64_t>(std::uint64_t(box.left) + std::uint64_t(room_x) * block, from.width));
+            if (blocks(box.bottom - box.top, block) > room_y)
+                box.bottom = static_cast<std::uint32_t>(
+                    std::min<std::uint64_t>(std::uint64_t(box.top) + std::uint64_t(room_y) * block, from.height));
+            if (box.back - box.front > room_z) box.back = box.front + room_z;
+            if (box.right != orig.right || box.bottom != orig.bottom || box.back != orig.back) log_clipped(false);
+        }
+        if (dst_block != block) {
             // A BC format and its uncompressed equivalent ("Format Conversion using Direct3D 10.1"): one texel of the
             // uncompressed side is one block of the other. The box is in source texels, the offset in destination
             // texels, and Vulkan takes the extent in source texels, cut at the source's mip edge.
-            const auto blocks = [](std::uint32_t size, std::uint32_t b) { return (size + b - 1) / b; };
-            const bool same_bytes =
-                block_format(p.binding.format, dst.aspectMask).bytes == block_format(p.source.format, src.aspectMask).bytes;
+            const bool same_bytes = dst_fmt.bytes == src_fmt.bytes;
             if (!same_bytes || (box.left | box.top) % block || (copy.x | copy.y) % dst_block || box.left >= from.width ||
                 box.top >= from.height || !within(copy.z, box.back - box.front, to_depth) ||
                 copy.x / dst_block + blocks(box.right - box.left, block) > blocks(to.width, dst_block) ||
@@ -2575,19 +2647,36 @@ inline ReplayResult prepare_resource_copy(Prepared& p) {
         return ReplayResult::invalid_copy;
     // A depth <-> colour pair has one aspect on each side; the copies name each side's own (staged by the caller).
     const bool cross = dst.aspects != src.aspects;
+    bool stage_bc_partial_edge = false;
+    if (sb != db) {
+        for (std::uint32_t mip = 0; mip < dst.mip_levels; ++mip) {
+            const VkExtent2D extent = mip_extent(src, mip), to = mip_extent(dst, mip);
+            // More source blocks than the destination mip holds is refused (as by WARP).
+            if (blocks(extent.width, sb) > blocks(to.width, db) || blocks(extent.height, sb) > blocks(to.height, db))
+                return ReplayResult::invalid_copy;
+            if (db > 1 && (extent.width * db > to.width || extent.height * db > to.height))
+                stage_bc_partial_edge = true;
+        }
+    }
     for (const VkImageAspectFlags aspect : {VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT}) {
         if (!(dst.aspects & aspect)) continue;
         const VkImageAspectFlags src_aspect = cross ? src.aspects : aspect;
         for (std::uint32_t mip = 0; mip < dst.mip_levels; ++mip) {
             const VkExtent2D extent = mip_extent(src, mip), to = mip_extent(dst, mip);
-            // Lower mips can differ in blocks (BC 12x8 mip 1 is 2x1 blocks, R32G32 3x2 mip 1 is 1x1): more source
-            // blocks than the destination holds is refused, as by WARP. shortcut: a BC destination mip with a partial
-            // edge block cannot take a whole uncompressed texel per block in one vkCmdCopyImage; refused until such
-            // a copy is staged through a buffer.
-            if (sb != db && (blocks(extent.width, sb) * db > to.width || blocks(extent.height, sb) * db > to.height))
-                return ReplayResult::invalid_copy;
-            p.image_copies.push_back({{src_aspect, mip, 0, dst.array_layers}, {0, 0, 0}, {aspect, mip, 0, dst.array_layers},
-                                      {0, 0, 0}, {extent.width, extent.height, std::max(1u, src.depth >> mip)}});
+            const std::uint32_t depth = std::max(1u, src.depth >> mip);
+            if (stage_bc_partial_edge) {
+                const std::uint32_t dst_w = extent.width * db, dst_h = extent.height * db;
+                p.staged_reads.push_back(
+                    {0, extent.width, extent.height, {src_aspect, mip, 0, dst.array_layers}, {0, 0, 0},
+                     {extent.width, extent.height, depth}});
+                p.staged_writes.push_back(
+                    {0, dst_w, dst_h, {aspect, mip, 0, dst.array_layers}, {0, 0, 0},
+                     {std::min(dst_w, to.width), std::min(dst_h, to.height), depth}});
+            } else {
+                p.image_copies.push_back({{src_aspect, mip, 0, dst.array_layers}, {0, 0, 0},
+                                          {aspect, mip, 0, dst.array_layers}, {0, 0, 0},
+                                          {extent.width, extent.height, depth}});
+            }
         }
     }
     p.range = {dst.aspects, 0, dst.mip_levels, 0, dst.array_layers};
@@ -4215,20 +4304,6 @@ ReplayResult prepare(const CommandList& list, Resolve&& resolve, const ReplayFun
                 } else p.buffer_copies.push_back({src, dst, buffer_copy->size});
             } else if (const auto* texture_copy = std::get_if<CopyTexture>(&command)) {
                 result = detail::prepare_texture_copy(*texture_copy, p);
-                if (result == ReplayResult::success && !p.staged_reads.empty()) {
-                    // A block-compressed copy staged through transfer scratch (prepare_texture_copy): whole blocks of
-                    // the read's row length and height, one region a copy.
-                    const VkBufferImageCopy& read = p.staged_reads[0];
-                    const BlockFormat f = block_format(p.source.format, read.imageSubresource.aspectMask);
-                    const VkDeviceSize bytes = VkDeviceSize(read.bufferRowLength / f.block) *
-                                               (read.bufferImageHeight / f.block) * read.imageExtent.depth * f.bytes;
-                    VkDeviceSize base = 0;
-                    if (!f.bytes || !vk.copy_image_to_buffer || !vk.copy_buffer_to_image || !vk.copy_scratch ||
-                        !vk.copy_scratch(bytes, p.staged, base))
-                        return ReplayResult::invalid_copy;  // refused as before this path existed
-                    p.staged_reads[0].bufferOffset += base;
-                    p.staged_writes[0].bufferOffset += base;
-                }
                 // A depth plane footprint of a D24 texture stored as D32: words of 24-bit UNORM, floats in the image.
                 const bool upload = texture_copy->src.footprint;
                 // Diagnostic: a texture-to-buffer copy into a buffer whose GPU writes are not handed back (a slot-133
@@ -4308,6 +4383,30 @@ ReplayResult prepare(const CommandList& list, Resolve&& resolve, const ReplayFun
                 }
             } else {
                 result = detail::prepare_resource_copy(p);
+            }
+            if (result == ReplayResult::success && !p.staged_reads.empty()) {
+                // A block-compressed copy staged through transfer scratch (prepare_texture_copy / prepare_resource_copy):
+                // allocate 16-byte-aligned scratch slices across all staged regions.
+                VkDeviceSize total = 0;
+                std::vector<VkDeviceSize> offsets;
+                offsets.reserve(p.staged_reads.size());
+                for (const VkBufferImageCopy& read : p.staged_reads) {
+                    const BlockFormat f = block_format(p.source.format, read.imageSubresource.aspectMask);
+                    if (!f.bytes || !f.block) return ReplayResult::invalid_copy;
+                    offsets.push_back(total);
+                    const VkDeviceSize region_bytes = VkDeviceSize(read.bufferRowLength / f.block) *
+                                                      (read.bufferImageHeight / f.block) * read.imageExtent.depth *
+                                                      read.imageSubresource.layerCount * f.bytes;
+                    total += (region_bytes + 15) / 16 * 16;
+                }
+                VkDeviceSize base = 0;
+                if (!total || !vk.copy_image_to_buffer || !vk.copy_buffer_to_image || !vk.copy_scratch ||
+                    !vk.copy_scratch(total, p.staged, base))
+                    return ReplayResult::invalid_copy;  // refused as before this path existed
+                for (std::size_t r = 0; r < p.staged_reads.size(); ++r) {
+                    p.staged_reads[r].bufferOffset += base + offsets[r];
+                    p.staged_writes[r].bufferOffset += base + offsets[r];
+                }
             }
             if (result == ReplayResult::success && !p.image_copies.empty() &&
                 (p.image_copies[0].srcSubresource.aspectMask != p.image_copies[0].dstSubresource.aspectMask ||
@@ -6387,68 +6486,78 @@ inline void emit_commands(const PreparedList& prepared, VkCommandBuffer command_
                     vk.copy_image(command_buffer, p.source.image, src_layout, p.binding.image, dst_layout,
                                   count, p.image_copies.data());
                 }
-            } else if (p.binding.image) {
-                VkBuffer source = p.source.buffer;
-                const std::vector<VkBufferImageCopy>* regions = &p.buffer_image_copies;
-                if (p.tile_scratch) {
-                    vk.copy_buffer(command_buffer, source, p.tile_scratch, std::uint32_t(p.tile_rows.size()),
-                                   p.tile_rows.data());
-                    detail::memory_barrier(vk, command_buffer, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                           VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-                    source = p.tile_scratch;
-                } else if (p.has_depth24) {
-                    // The words become floats in the scratch buffer, which the copy then reads (tightly packed).
-                    detail::memory_barrier(vk, command_buffer, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                                           VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
-                                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-                    end_statistics();
-                    for (const auto& part : p.depth24_parts) run_depth24(part);
-                    begin_statistics();
-                    detail::memory_barrier(vk, command_buffer, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                           VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-                    converted_copies.assign(p.buffer_image_copies.begin(), p.buffer_image_copies.end());
-                    converted_copies[0].bufferOffset = p.depth24.scratch_offset;
-                    converted_copies[0].bufferRowLength = 0;
-                    converted_copies[0].bufferImageHeight = 0;
-                    regions = &converted_copies;
-                    source = p.depth24.scratch;
-                }
-                const VkImageLayout dst_layout = detail::copy_layout(
-                    vk, command_buffer, p.binding, dst_id, detail::planes_for_layout(p.binding, p.range, separate),
-                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, tracker);
-                vk.copy_buffer_to_image(command_buffer, source, p.binding.image, dst_layout,
-                                        std::uint32_t(regions->size()), regions->data());
-            } else {
-                const VkImageLayout src_layout = detail::copy_layout(
-                    vk, command_buffer, p.source, src_id, detail::planes_for_layout(p.source, p.source_range, separate),
-                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT, tracker);
-                if (!p.has_depth24) {
-                    const auto target = p.tile_scratch ? p.tile_scratch : p.binding.buffer;
-                    vk.copy_image_to_buffer(command_buffer, p.source.image, src_layout, target,
-                                            std::uint32_t(p.buffer_image_copies.size()), p.buffer_image_copies.data());
+            } else if (!p.buffer_image_copies.empty()) {
+                if (p.binding.image) {
+                    VkBuffer source = p.source.buffer;
+                    const std::vector<VkBufferImageCopy>* regions = &p.buffer_image_copies;
                     if (p.tile_scratch) {
+                        vk.copy_buffer(command_buffer, source, p.tile_scratch, std::uint32_t(p.tile_rows.size()),
+                                       p.tile_rows.data());
                         detail::memory_barrier(vk, command_buffer, VK_ACCESS_TRANSFER_WRITE_BIT,
                                                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT,
                                                VK_PIPELINE_STAGE_TRANSFER_BIT);
-                        vk.copy_buffer(command_buffer, p.tile_scratch, p.binding.buffer,
-                                       std::uint32_t(p.tile_rows.size()), p.tile_rows.data());
+                        source = p.tile_scratch;
+                    } else if (p.has_depth24) {
+                        // The words become floats in the scratch buffer, which the copy then reads (tightly packed).
+                        detail::memory_barrier(vk, command_buffer, VK_ACCESS_MEMORY_WRITE_BIT,
+                                               VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                               VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+                        end_statistics();
+                        for (const auto& part : p.depth24_parts) run_depth24(part);
+                        begin_statistics();
+                        detail::memory_barrier(vk, command_buffer, VK_ACCESS_SHADER_WRITE_BIT,
+                                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                                               VK_PIPELINE_STAGE_TRANSFER_BIT);
+                        converted_copies.assign(p.buffer_image_copies.begin(), p.buffer_image_copies.end());
+                        converted_copies[0].bufferOffset = p.depth24.scratch_offset;
+                        converted_copies[0].bufferRowLength = 0;
+                        converted_copies[0].bufferImageHeight = 0;
+                        regions = &converted_copies;
+                        source = p.depth24.scratch;
                     }
+                    const VkImageLayout dst_layout = detail::copy_layout(
+                        vk, command_buffer, p.binding, dst_id, detail::planes_for_layout(p.binding, p.range, separate),
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, tracker);
+                    vk.copy_buffer_to_image(command_buffer, source, p.binding.image, dst_layout,
+                                            std::uint32_t(regions->size()), regions->data());
                 } else {
-                    // The floats land tightly packed in the scratch buffer; the pass turns them into the footprint's words.
-                    VkBufferImageCopy region = p.buffer_image_copies[0];
-                    region.bufferOffset = p.depth24.scratch_offset;
-                    region.bufferRowLength = 0;
-                    region.bufferImageHeight = 0;
-                    vk.copy_image_to_buffer(command_buffer, p.source.image, src_layout, p.depth24.scratch, 1, &region);
-                    detail::memory_barrier(vk, command_buffer, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                                           VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
-                                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-                    end_statistics();
-                    for (const auto& part : p.depth24_parts) run_depth24(part);
-                    begin_statistics();
-                    detail::memory_barrier(vk, command_buffer, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                           VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
-                                           VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+                    const VkImageLayout src_layout = detail::copy_layout(
+                        vk, command_buffer, p.source, src_id,
+                        detail::planes_for_layout(p.source, p.source_range, separate),
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT, tracker);
+                    if (!p.has_depth24) {
+                        const auto target = p.tile_scratch ? p.tile_scratch : p.binding.buffer;
+                        vk.copy_image_to_buffer(command_buffer, p.source.image, src_layout, target,
+                                                std::uint32_t(p.buffer_image_copies.size()),
+                                                p.buffer_image_copies.data());
+                        if (p.tile_scratch) {
+                            detail::memory_barrier(vk, command_buffer, VK_ACCESS_TRANSFER_WRITE_BIT,
+                                                   VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                                                   VK_PIPELINE_STAGE_TRANSFER_BIT);
+                            vk.copy_buffer(command_buffer, p.tile_scratch, p.binding.buffer,
+                                           std::uint32_t(p.tile_rows.size()), p.tile_rows.data());
+                        }
+                    } else {
+                        // The floats land tightly packed in the scratch buffer; the pass turns them into the footprint's words.
+                        VkBufferImageCopy region = p.buffer_image_copies[0];
+                        region.bufferOffset = p.depth24.scratch_offset;
+                        region.bufferRowLength = 0;
+                        region.bufferImageHeight = 0;
+                        vk.copy_image_to_buffer(command_buffer, p.source.image, src_layout, p.depth24.scratch, 1,
+                                                &region);
+                        detail::memory_barrier(vk, command_buffer, VK_ACCESS_MEMORY_WRITE_BIT,
+                                               VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                               VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+                        end_statistics();
+                        for (const auto& part : p.depth24_parts) run_depth24(part);
+                        begin_statistics();
+                        detail::memory_barrier(vk, command_buffer, VK_ACCESS_SHADER_WRITE_BIT,
+                                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                               VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+                                               VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+                    }
                 }
             }
         } else if (std::holds_alternative<ResolveSubresource>(command)) {
