@@ -1779,6 +1779,19 @@
       "test_tier": 3,
       "testing_hint": "Under a queue of huge and AMD medium compute compiles, confirm late pipelines build sooner, helper count stays within XCL_HUGE_PSO_HANDOFFS, commit stays above the 3 GB helper floor, and the stats line reports handed-off"
     },
+    "3309:494aa53dd1c45fb8f0487baa468ac1eec2eea909": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The page_owners log output is not asserted by any test; only held_pages is checked directly.",
+        "Pages in group_tiles and used/used_extra are summed without deduplication, so overlap between them would inflate the count; the PR does not "
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the unit test page_owners_counts_the_pages_a_texture_holds_by_level, then a smoke run with XCL_TEXTURE_LEVEL_PAGES=1 and confirm the 'pages by level' MB figure is nonzero and the log line is otherwise unchanged."
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",
@@ -1905,16 +1918,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify f16 add, sqrt, rcp, rsq, exp, log and ldexp round to nearest even on both the direct DXIL and XCL_DIRECT_DXIL=0 paths, and that v_fract_f16 never returns 1.0 (0x3C00)."
-    },
-    "864:c371d6ec529be7423c8c0c5769655bc99e3fb674": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff only adds the unit test; the claimed function implementation and KERNELX_EXPORTS registration are not visible in the changed hunks",
-        "Test calls XMemIsToolsMemAvailable without showing it is defined in this change; confirm it compiles and is not a duplicate"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the kernelx unit tests and confirm XMemIsToolsMemAvailable returns 0 and resolves through KERNELX_EXPORTS when xmem.dll imports it, rather than falling back to an unresolved stub."
     },
     "926:8d0176d9b8099092d2c9809bf25630be68e7d7ee": {
       "gpu_targets": [],
