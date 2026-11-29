@@ -1619,6 +1619,20 @@
       "test_tier": 3,
       "testing_hint": "Verify packed SV_ClipDistance/SV_CullDistance clip and cull results on a GPU for both direct DXIL and HLSL paths, checking each element reads its own channel (.x/.y/.w) with no bleed. Confirm the 6-component signature va"
     },
+    "3349:5dc64ea70b240d48ee0da31b1deff64ae1260710": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated; the readback and error-count assertions in the new test cannot be fully verified from the visible text.",
+        "Test runs only on WARP and silently returns via skip_test when the debug layer, SM 6.6, or GPU-based validation is unavailable, which can hi",
+        "Reordering null_window_views after fill_nulls changes descriptor initialization order; hardware paths using the window views are not exercis"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the new WARP test shared_heap_preserves_null_window_raw_uavs and confirm it passes with zero debug/GBV errors. Then check that XCL_HEAP_WINDOWS=1 out-of-layout loads and stores through MEM_NULL_LOAD/MEM_NULL_STORE wo"
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",
