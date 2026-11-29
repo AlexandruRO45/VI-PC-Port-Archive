@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T01:19:41Z",
+  "generated_at": "2026-11-29T01:21:06Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 385,
-    "needing_tests": 135,
+    "gate_passing_candidates": 386,
+    "needing_tests": 136,
     "ready_to_merge": 39,
-    "llm_cached": 135,
+    "llm_cached": 136,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -524,6 +524,39 @@
         "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
         "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
         "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3247,
+      "title": "D3D12.X: honor XCL_FRAME_DUMP=0 to disable periodic frame dumps",
+      "url": "https://github.com/xcl-dev/xcl/pull/3247",
+      "author": "Saksukella",
+      "base": "main",
+      "head_sha": "5179437baef08f5c84bc15a85a7e7f7626c98022",
+      "updated_at": "2026-11-29T01:19:49Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the unit test, then launch a D3D12.X title with XCL_FRAME_DUMP set to 0, false, off, and empty (no frame_<n>.bmp should appear), and to 1 and 4 (dumps at every 120th and 4th frame).",
+      "red_flags": [
+        "Doc comment for frame_dump_due now sits above parse_frame_dump_every, so frame_dump_due loses its documentation",
+        "Parser now trims whitespace, so values like \" 4 \" are accepted where they previously fell back to 120",
+        "No test covers frame_dump_due itself or the OnceLock caching path"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1897,37 +1930,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3247,
-      "title": "D3D12.X: honor XCL_FRAME_DUMP=0 to disable periodic frame dumps",
-      "url": "https://github.com/xcl-dev/xcl/pull/3247",
-      "author": "Saksukella",
-      "base": "main",
-      "head_sha": "5179437baef08f5c84bc15a85a7e7f7626c98022",
-      "updated_at": "2026-11-29T01:09:35Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the unit test, then launch a D3D12.X title with XCL_FRAME_DUMP set to 0, false, off, and empty (no frame_<n>.bmp should appear), and to 1 and 4 (dumps at every 120th and 4th frame).",
-      "red_flags": [
-        "Doc comment for frame_dump_due now sits above parse_frame_dump_every, so frame_dump_due loses its documentation",
-        "Parser now trims whitespace, so values like \" 4 \" are accepted where they previously fell back to 120",
-        "No test covers frame_dump_due itself or the OnceLock caching path"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3245,
       "title": "HLE/Bink: neutralize skipped movie frame buffers to YUV black",
       "url": "https://github.com/xcl-dev/xcl/pull/3245",
@@ -2232,6 +2234,37 @@
         "Poison recovery via into_inner may hide a real failure left in shared BUILD state after a panic",
         "Other shaders.rs tests that compile compute pipelines still skip BUILD_TEST, so the shared-builder race may remain possible",
         "Fix is test-side serialization; the process-wide BUILD global that causes the leak is unchanged"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3179,
+      "title": "D3D12.X: remap superseded targets bound through descriptor tables",
+      "url": "https://github.com/xcl-dev/xcl/pull/3179",
+      "author": "Lakanya",
+      "base": "main",
+      "head_sha": "2c2bce36504a83b36ceece2abb8826855e2f9892",
+      "updated_at": "2026-11-29T01:10:05Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that a UAV target superseded by a same-VA R9G9B9E5 alias is remapped on descriptor-table bind and that its writes persist (not reading back as 0). Confirm no added per-draw latency when superseded targets exist.",
+      "red_flags": [
+        "note_superseded_in_tables scans up to 256 descriptor slots per table on every bind while any target is superseded; cost and hot-path impact ",
+        "same_texels uses hardcoded DXGI format ranges (0, 5..=8, 66, 68..=84, 94..=99) with no named constants or source reference",
+        "Description is truncated mid-sentence in the unit tests bullet, and the superseded_target_remaps_on_use_again test does not exercise the des"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
