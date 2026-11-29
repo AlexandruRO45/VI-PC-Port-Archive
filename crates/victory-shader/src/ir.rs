@@ -1,7 +1,8 @@
 //! One-to-one SSA form of a native program (decision 0003, step 1).
 //!
 //! Every machine instruction becomes one [`Inst`], except scheduling-only
-//! ones (`s_nop`, `s_waitcnt*`, `s_inst_prefetch`...), which are dropped.
+//! ones (`s_nop`, `s_waitcnt*`, `s_inst_prefetch`...) and conditional
+//! branches to the next instruction, which are dropped.
 //! Each register dword is a variable: a read names the [`Value`] it sees, a
 //! write defines a new one, and [`Phi`]s merge values where control flow
 //! joins. Nothing is raised: an instruction keeps its opcode and decoded
@@ -185,6 +186,18 @@ pub fn build(code: &[u8], wave64: bool, vgprs: u16) -> Result<Program, ShaderErr
             (*to, *from) = (parked[k].1, parked[k].2);
         }
         let fallthrough = || block_at(next.ok_or(isa(machine.offset, "falls off the code"))?);
+        // A conditional branch to the next instruction goes there either
+        // way. As a branch it would be two edges to that block, which the
+        // lowering keys by (from, to): one edge's block overwrote the
+        // other's, and the join's phis lost this path's values. So it is
+        // one edge, and the branch, which writes nothing, is dropped.
+        // (`s_call_b64`, a branch too, is SOPK and writes a return address.)
+        if machine.encoding == gfx10::Encoding::Sopp
+            && matches!(flow, Flow::Branch(t) if Some(t) == next)
+        {
+            blocks[b].exit = Exit::Jump(fallthrough()?);
+            continue;
+        }
         let ends = flow != Flow::Next || next.is_none_or(|n| leaders.binary_search(&n).is_ok());
         if ends {
             blocks[b].exit = match flow {
@@ -841,12 +854,18 @@ pub(crate) fn reverse_postorder(blocks: &[Block]) -> Vec<usize> {
     post
 }
 
-/// Recomputes every block's predecessors from the exits.
+/// Recomputes every block's predecessors from the exits. A branch has two
+/// different targets: the lowering keys edges by (from, to), so two edges
+/// to one block would give a join's phis one of them twice.
 fn link(blocks: &mut [Block]) {
     for block in blocks.iter_mut() {
         block.preds.clear();
     }
     for b in 0..blocks.len() {
+        debug_assert!(
+            !matches!(blocks[b].exit, Exit::Branch { taken, not_taken } if taken == not_taken),
+            "block {b} branches to one block both ways"
+        );
         for s in blocks[b].exit.successors() {
             blocks[s].preds.push(b);
         }
@@ -1578,6 +1597,35 @@ mod tests {
             .iter()
             .filter(|b| b.insts.last().is_some_and(|i| i.name() == "s_cbranch_execz"))
             .count()
+    }
+
+    /// A conditional branch to the next instruction is one edge: the next
+    /// block lists this one once among its predecessors, and the branch is
+    /// not kept.
+    #[test]
+    fn a_branch_to_the_next_instruction_is_one_edge() {
+        let p = build_words(
+            &[
+                0xBF06_0100, // s_cmp_eq_u32 s0, s1
+                0xBF85_0000, // s_cbranch_scc1 to the next instruction
+                0xBE82_0381, // s_mov_b32 s2, 1
+                S_ENDPGM,
+            ],
+            false,
+        );
+        assert!(
+            matches!(p.blocks[0].exit, Exit::Jump(1)),
+            "{:?}",
+            p.blocks[0].exit
+        );
+        assert_eq!(p.blocks[1].preds, [0]);
+        let names: Vec<_> = p
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .map(|i| i.name())
+            .collect();
+        assert!(!names.contains(&"s_cbranch_scc1"), "{names:?}");
     }
 
     #[test]
