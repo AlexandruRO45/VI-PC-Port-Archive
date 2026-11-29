@@ -11,8 +11,18 @@
 //     shares with gta6rt. exit() runs it newest first, as the CRT does, before the run ends; _exit(), _Exit(),
 //     quick_exit(), ExitProcess() and abort() do not. _cexit() runs it and returns, _c_exit() returns. A second
 //     thread that calls exit(), _exit(), _Exit() or quick_exit() while the first is leaving waits, as with the
-//     CRT's exit lock. Not covered yet: at_quick_exit() handlers (quick_exit() runs none) and the thread-local
-//     destructor callback (_register_thread_local_exe_atexit_callback); both still reach the host CRT.
+//     CRT's exit lock. Registration and the cleanup of exit(), quick_exit() and _cexit() (the thread-local
+//     callback, the table's drain and, for _cexit(), the stream flush) hold one lock of the run's own, as the UCRT's
+//     exit lock serializes them: a second thread in _cexit(), or registering while a drain runs, waits for that
+//     cleanup; the exiting thread may register from a handler (the lock is recursive). The lock is released before
+//     the run ends. A handler that lets a C++ exception escape terminates the run as the UCRT's terminate() would:
+//     abort(), exit code 3;
+//   - the game's at_quick_exit registrations (_crt_at_quick_exit) go to a second table of the run's own, which
+//     quick_exit() runs newest first; exit(), _exit() and _Exit() do not;
+//   - the EXE's thread-local destructor callback (_register_thread_local_exe_atexit_callback, which the EXE's CRT
+//     startup registers when the EXE has a thread_local with a destructor) is the run's own too: exit() and _cexit()
+//     call it for the exiting thread before the atexit handlers, as the UCRT does (see
+//     game_register_thread_local_exe_atexit_callback below). A second registration terminates, as in the UCRT.
 // Covered CRTs: the Universal CRT (api-ms-win-crt-runtime-l1-1-0.dll / ucrtbase.dll, what MSVC links; ucrtbased.dll in Debug) and
 // msvcrt.dll (MinGW). Calls made inside host DLLs, not through the game's imports, are not seen here.
 // The loader matches imports by exact DLL name, so GetCommandLineA/W and ExitProcess are served under every name a
@@ -83,7 +93,12 @@ std::string narrow(const std::wstring& w) {
     return s;
 }
 
+void release_cleanup_lock();
+
 [[noreturn]] void end_run(int code) {
+    // A handler may end the run from inside a drain: the cleanup lock it holds is released before the thread parks,
+    // so the host (and a later run_entry) can take it.
+    release_cleanup_lock();
     // Read before signalling: once g_done is set, run_entry can return and clear g_running while the host is still
     // finishing the run (main.cpp's "game exited" line and cleanup), which this thread must not cut short.
     const bool running = g_running;
@@ -103,37 +118,90 @@ std::string narrow(const std::wstring& w) {
 // ---- the game's atexit table
 using AtexitFn = void(__cdecl*)();
 using OnexitFn = int(__cdecl*)();
-std::mutex g_atexit_lock;
+using TlsCallback = void(NTAPI*)(PVOID, DWORD, PVOID);  // _tls_callback_type
+// The run's cleanup lock, as the UCRT's exit lock: registration takes it, and a cleanup (exit, quick_exit, _cexit)
+// holds it from before the thread-local callback through the table's drain, so two threads never clean up at once
+// and a registration from another thread waits for the drain. Recursive, so the exiting thread may register from a
+// handler. t_cleanup_held counts this thread's holds: end_run releases them all before the thread parks.
+std::recursive_mutex g_cleanup_lock;
+thread_local unsigned t_cleanup_held = 0;
 std::vector<AtexitFn> g_atexit;
+std::vector<AtexitFn> g_at_quick_exit;
+std::atomic<TlsCallback> g_thread_local_exit{nullptr};
 std::atomic<DWORD> g_exiting_thread{0};
 
-bool register_atexit(AtexitFn fn) {
-    std::lock_guard<std::mutex> lock(g_atexit_lock);
+struct CleanupLock {
+    CleanupLock() {
+        g_cleanup_lock.lock();
+        ++t_cleanup_held;
+    }
+    ~CleanupLock() {
+        --t_cleanup_held;
+        g_cleanup_lock.unlock();
+    }
+    CleanupLock(const CleanupLock&) = delete;
+    CleanupLock& operator=(const CleanupLock&) = delete;
+};
+void release_cleanup_lock() {
+    while (t_cleanup_held) {
+        --t_cleanup_held;
+        g_cleanup_lock.unlock();
+    }
+}
+
+bool register_in(std::vector<AtexitFn>& table, AtexitFn fn) {
+    CleanupLock lock;
     try {
-        g_atexit.push_back(fn);
+        table.push_back(fn);
     } catch (const std::bad_alloc&) {
         return false;  // the CRT reports a full table as a failed registration
     }
     return true;
 }
+bool register_atexit(AtexitFn fn) { return register_in(g_atexit, fn); }
 
-// Newest first. A handler registered while the handlers run goes on the end and so runs next, as in the UCRT.
-void run_atexit_handlers() {
-    for (;;) {
-        AtexitFn fn;
-        {
-            std::lock_guard<std::mutex> lock(g_atexit_lock);
-            if (g_atexit.empty()) return;
-            fn = g_atexit.back();
-            g_atexit.pop_back();
-        }
-        fn();
+void __cdecl game_abort();
+
+// A guest cleanup callback. A C++ exception it lets escape would unwind into the runtime; the UCRT's exit calls
+// terminate() if one throws, and its default handler aborts: exit code 3, and the remaining handlers do not run.
+// A thread_local destructor is noexcept, so one that throws reaches the game's own terminate() before this catch;
+// that abort() is the game's import, game_abort, and ends the run with the same code.
+template <typename Call>
+void guarded(const char* what, Call&& call) {
+    try {
+        call();
+    } catch (...) {
+        std::fprintf(stderr, "[rt] process: a %s threw a C++ exception; terminating as the UCRT does\n", what);
+        game_abort();
     }
+}
+
+// Newest first, with the cleanup lock held throughout (the caller took it). A handler registered while the handlers
+// run goes on the end and so runs next, as in the UCRT.
+void run_handlers(std::vector<AtexitFn>& table, const char* what) {
+    for (;;) {
+        if (table.empty()) return;
+        const AtexitFn fn = table.back();
+        table.pop_back();
+        guarded(what, fn);
+    }
+}
+// exit() and _cexit(): the exiting thread's thread_local destructors first (the UCRT calls the registered callback
+// with DLL_PROCESS_DETACH; a second call finds the thread's list empty), then the atexit handlers and static
+// destructors. The caller holds the cleanup lock.
+void run_atexit_handlers() {
+    if (const TlsCallback callback = g_thread_local_exit.load())
+        guarded("thread-local destructor", [&] { callback(nullptr, DLL_PROCESS_DETACH, nullptr); });
+    run_handlers(g_atexit, "atexit handler");
 }
 
 // UCRT: int _crt_atexit(_PVFV), 0 on success. MSVC's atexit() and the static destructors of an EXE reach it.
 int __cdecl game_crt_atexit(AtexitFn fn) {
     return fn && register_atexit(fn) ? 0 : -1;
+}
+// UCRT: int _crt_at_quick_exit(_PVFV), 0 on success. An EXE's at_quick_exit() reaches it.
+int __cdecl game_crt_at_quick_exit(AtexitFn fn) {
+    return fn && register_in(g_at_quick_exit, fn) ? 0 : -1;
 }
 // msvcrt.dll (MinGW): int atexit(void (*)(void)) and _onexit_t _onexit(_onexit_t).
 int __cdecl game_msvcrt_atexit(AtexitFn fn) { return game_crt_atexit(fn); }
@@ -151,27 +219,109 @@ bool take_exit_lock() {
     DWORD owner = 0;
     if (g_exiting_thread.compare_exchange_strong(owner, self)) return true;
     if (owner != self) {
+        release_cleanup_lock();  // parked for good: a drain it was in must not keep the owner waiting
         for (;;) Sleep(INFINITE);
     }
     return false;
 }
-// exit(): the game's handlers and static destructors, then the end of the run.
+// exit(): the game's handlers and static destructors, then the end of the run. The cleanup lock is taken after the
+// exit lock (a thread parked by the latter holds nothing) and released by end_run.
 void __cdecl game_exit(int code) {
-    if (take_exit_lock()) run_atexit_handlers();
+    if (take_exit_lock()) {
+        CleanupLock lock;
+        run_atexit_handlers();
+    }
     end_run(code);
 }
-// _exit(), _Exit(), quick_exit(): the end of the run without the atexit handlers.
-void __cdecl game_quick_exit(int code) {
+// _exit(), _Exit(): the end of the run without any handler.
+void __cdecl game_underscore_exit(int code) {
     take_exit_lock();
     end_run(code);
 }
-// _cexit() runs the handlers and flushes the streams, then returns; _c_exit() only returns.
+// quick_exit(): the at_quick_exit handlers, newest first, then the end of the run without the atexit handlers.
+void __cdecl game_quick_exit(int code) {
+    if (take_exit_lock()) {
+        CleanupLock lock;
+        run_handlers(g_at_quick_exit, "quick_exit handler");
+    }
+    end_run(code);
+}
+// _cexit() runs the handlers and flushes the streams, then returns; _c_exit() only returns. The flush is inside the
+// cleanup lock, as the UCRT's _cexit flushes under its exit lock. A second thread's _cexit() waits for the first's
+// cleanup, then finds the table empty.
 void __cdecl game_cexit() {
+    CleanupLock lock;
     run_atexit_handlers();
     std::fflush(nullptr);
 }
 void __cdecl game_c_exit() {}
 void __stdcall game_exit_process(UINT code) { end_run(static_cast<int>(code)); }
+
+// ---- threads and processors
+// The console has cores a PC may lack, and a title pins its threads to them with masks the host rejects: Windows
+// answers a mask with no CPU of the process (or one outside it) with 0 and ERROR_INVALID_PARAMETER, and a title that
+// checks the previous mask then aborts. The call succeeds on the console, so it does here: the thread stays where it
+// is and the answer is the mask the thread had (the process mask for a thread never pinned). A bad handle and an empty
+// mask still fail, as on Windows. The fact (answer instead of failing when the host call returns 0) is from sammwyy/xvalkyrie src/runtime/modules/kernel.cpp (commit
+// 53af7df77c10, GPL-3.0), reimplemented here in our own words and checked against the Win32 behaviour.
+DWORD_PTR __stdcall game_set_thread_affinity_mask(HANDLE thread, DWORD_PTR mask) {
+    DWORD_PTR previous = SetThreadAffinityMask(thread, mask);
+    if (previous != 0) return previous;
+    // An empty mask names no CPU on any machine: it fails as on Windows (the host's own answer, ERROR_INVALID_PARAMETER).
+    if (mask == 0) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    DWORD_PTR process = 0, system = 0;
+    if (GetLastError() != ERROR_INVALID_PARAMETER || !GetProcessAffinityMask(GetCurrentProcess(), &process, &system))
+        return 0;
+    // The caller expects the mask the thread had, which may be narrower than the process mask (it may restore it
+    // later). The host reports it only on a successful call, so widen the thread to the process mask, read the old
+    // mask from that call, and put the old mask back: the thread ends where it started.
+    const DWORD_PTR actual = SetThreadAffinityMask(thread, process);
+    if (actual == 0) return 0;  // the host's error stands (a bad handle)
+    if (actual != process) SetThreadAffinityMask(thread, actual);
+    // The first boot shows which masks the title asks for: the first few are named, the rest only counted.
+    static std::atomic<int> substituted{0};
+    const int n = ++substituted;
+    if (n <= 8)
+        std::fprintf(stderr, "[rt] process: SetThreadAffinityMask(0x%llx) names cores the host lacks; the thread stays, "
+                             "answered its mask 0x%llx (call %d)\n",
+                     static_cast<unsigned long long>(mask), static_cast<unsigned long long>(actual), n);
+    // The log may have failed (a closed stderr pipe leaves ERROR_NO_DATA); the call itself succeeded.
+    SetLastError(ERROR_SUCCESS);
+    return actual;
+}
+// The retail title imports the group form (processtopology API sets), not SetThreadAffinityMask. The same rule holds: a
+// GROUP_AFFINITY naming cores or a processor group the PC lacks is answered, not failed. The thread stays where it is,
+// the call returns TRUE and the out parameter gets the affinity the thread had. An empty mask names no CPU on any
+// machine and a bad handle is the host's own error: both are passed to the host and fail as on Windows.
+BOOL __stdcall game_set_thread_group_affinity(HANDLE thread, const GROUP_AFFINITY* requested, PGROUP_AFFINITY previous) {
+    // An empty mask names no CPU on any machine. Some Windows builds accept it and clear the affinity instead of
+    // failing, so answer the documented error before the host call rather than depending on the build.
+    if (!requested || requested->Mask == 0) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (SetThreadGroupAffinity(thread, requested, previous)) return TRUE;
+    if (GetLastError() != ERROR_INVALID_PARAMETER) return FALSE;
+    GROUP_AFFINITY actual = {};
+    if (!GetThreadGroupAffinity(thread, &actual)) return FALSE;  // the host's error stands
+    if (previous) *previous = actual;
+    static std::atomic<int> substituted{0};
+    const int n = ++substituted;
+    if (n <= 8)
+        std::fprintf(stderr, "[rt] process: SetThreadGroupAffinity(group %u, 0x%llx) names cores or a group the host lacks; "
+                             "the thread stays, answered group %u mask 0x%llx (call %d)\n",
+                     static_cast<unsigned>(requested->Group), static_cast<unsigned long long>(requested->Mask),
+                     static_cast<unsigned>(actual.Group), static_cast<unsigned long long>(actual.Mask), n);
+    // The log may have failed (a closed stderr pipe leaves ERROR_NO_DATA); the call itself succeeded.
+    SetLastError(ERROR_SUCCESS);
+    return TRUE;
+}
+// A console-only kernel32 export that pins a thread pool to cores. The host has no such call, and a pool with the
+// host's own affinity runs the same work, so it succeeds and changes nothing.
+BOOL __stdcall game_set_threadpool_affinity_mask(PTP_POOL, DWORD_PTR) { return TRUE; }
 void __cdecl game_abort() {
     std::fprintf(stderr, "[rt] process: the game called abort()\n");
     // The game's signal() import is not shimmed: its handler goes into the host CRT's process-wide table, which
@@ -184,6 +334,21 @@ void __cdecl game_abort() {
         if (previous != SIG_DFL && previous != SIG_IGN) std::raise(SIGABRT);
     }
     end_run(3);  // the CRT's abort exit code
+}
+// UCRT: void _register_thread_local_exe_atexit_callback(_tls_callback_type). An MSVC EXE's startup passes
+// vcruntime's TLS destructor callback, which its TLS directory also lists; run_atexit_handlers calls it as
+// (nullptr, DLL_PROCESS_DETACH, nullptr) for the exiting thread. Other threads' thread_local objects end through the
+// loader's thread-detach notification, which calls the same function from the TLS directory. The host CRT cannot
+// take it: the UCRT accepts one per process and fast-fails the second (gta6rt's own startup registers the first, so
+// the title stopped at boot on Windows), and Wine's ucrtbase replaces gta6rt's own and never calls the title's,
+// because the run ends through end_run. Here too the callback can be set once; a second registration calls
+// terminate(), which aborts.
+void __cdecl game_register_thread_local_exe_atexit_callback(TlsCallback callback) {
+    TlsCallback expected = nullptr;
+    if (!g_thread_local_exit.compare_exchange_strong(expected, callback)) {
+        std::fprintf(stderr, "[rt] process: the thread-local exit callback was registered twice\n");
+        game_abort();
+    }
 }
 
 // ---- arguments
@@ -324,30 +489,30 @@ wchar_t** current_wide_environment() {
     return _wenviron;
 }
 
-// msvcrt.dll: int __getmainargs(int* argc, char*** argv, char*** env, int expand, void* startinfo)
-int __cdecl game_getmainargs(int* argc, char*** argv, char*** env, int, void*) {
-    if (const int error = game_configure_narrow_argv(1)) return error;
+// msvcrt.dll: int __getmainargs(int* argc, char*** argv, char*** env, int expand, void* startinfo). A nonzero
+// `expand` (the CRT's _dowildcard) expands wildcards in the arguments, as _configure_narrow_argv's mode 2 does.
+int __cdecl game_getmainargs(int* argc, char*** argv, char*** env, int expand, void*) {
+    if (!argc || !argv) return -1;
+    if (const int error = game_configure_narrow_argv(expand ? 2 : 1)) return error;
     *argc = g_argc;
     *argv = g_argv_ptr;
     if (env) *env = current_environment();
     return 0;
 }
-int __cdecl game_wgetmainargs(int* argc, wchar_t*** argv, wchar_t*** env, int, void*) {
-    if (const int error = game_configure_wide_argv(1)) return error;
+int __cdecl game_wgetmainargs(int* argc, wchar_t*** argv, wchar_t*** env, int expand, void*) {
+    if (!argc || !argv) return -1;
+    if (const int error = game_configure_wide_argv(expand ? 2 : 1)) return error;
     *argc = g_argc;
     *argv = g_wargv_ptr;
     if (env) *env = current_wide_environment();
     return 0;
 }
 
-struct EntryCall {
-    void* entry;
-};
-
+// `p` is the entry point itself: run_entry can return (another thread ended the run) before this thread first runs,
+// so nothing of run_entry's frame may be read here.
 DWORD WINAPI game_thread(void* p) {
-    auto* call = static_cast<EntryCall*>(p);
     // An EXE entry point (mainCRTStartup and friends) takes the PEB pointer and returns the process exit code.
-    auto entry = reinterpret_cast<DWORD(WINAPI*)(void*)>(call->entry);
+    auto entry = reinterpret_cast<DWORD(WINAPI*)(void*)>(p);
     const DWORD code = entry(nullptr);
     end_run(static_cast<int>(code));  // returning from the entry point is an exit too
 }
@@ -378,17 +543,18 @@ void set_command_line(const std::wstring& program, const std::vector<std::wstrin
 
 int run_entry(void* entry, size_t stack_bytes) {
     {
-        std::lock_guard<std::mutex> lock(g_atexit_lock);
+        CleanupLock lock;
         g_atexit.clear();  // a run never sees the handlers of an earlier one
+        g_at_quick_exit.clear();
     }
+    g_thread_local_exit = nullptr;
     g_exiting_thread = 0;
     g_exited = false;
     g_exit_code = 0;
     g_done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!g_done) return -1;
     g_running = true;
-    EntryCall call{entry};
-    HANDLE thread = CreateThread(nullptr, stack_bytes, game_thread, &call, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+    HANDLE thread = CreateThread(nullptr, stack_bytes, game_thread, entry, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
     if (!thread) {
         g_running = false;
         CloseHandle(g_done);
@@ -421,10 +587,13 @@ int run_entry(void* entry, size_t stack_bytes) {
 namespace {
 using namespace rt::process;
 #define UCRT(dll) \
-    {dll, "exit", reinterpret_cast<void*>(&game_exit)}, {dll, "_exit", reinterpret_cast<void*>(&game_quick_exit)}, \
-    {dll, "_Exit", reinterpret_cast<void*>(&game_quick_exit)}, \
+    {dll, "exit", reinterpret_cast<void*>(&game_exit)}, {dll, "_exit", reinterpret_cast<void*>(&game_underscore_exit)}, \
+    {dll, "_Exit", reinterpret_cast<void*>(&game_underscore_exit)}, \
     {dll, "quick_exit", reinterpret_cast<void*>(&game_quick_exit)}, \
     {dll, "_crt_atexit", reinterpret_cast<void*>(&game_crt_atexit)}, \
+    {dll, "_crt_at_quick_exit", reinterpret_cast<void*>(&game_crt_at_quick_exit)}, \
+    {dll, "_register_thread_local_exe_atexit_callback", \
+     reinterpret_cast<void*>(&game_register_thread_local_exe_atexit_callback)}, \
     {dll, "_cexit", reinterpret_cast<void*>(&game_cexit)}, {dll, "_c_exit", reinterpret_cast<void*>(&game_c_exit)}, \
     {dll, "abort", reinterpret_cast<void*>(&game_abort)}, {dll, "__p___argc", reinterpret_cast<void*>(&game_p_argc)}, \
     {dll, "__p___argv", reinterpret_cast<void*>(&game_p_argv)}, \
@@ -436,6 +605,11 @@ using namespace rt::process;
     {dll, "_get_narrow_winmain_command_line", reinterpret_cast<void*>(&game_get_narrow_winmain_command_line)}, \
     {dll, "_get_wide_winmain_command_line", reinterpret_cast<void*>(&game_get_wide_winmain_command_line)}
 #define EXIT_PROCESS(dll) {dll, "ExitProcess", reinterpret_cast<void*>(&game_exit_process)}
+#define THREAD_AFFINITY(dll) {dll, "SetThreadAffinityMask", reinterpret_cast<void*>(&game_set_thread_affinity_mask)}
+#define THREAD_GROUP_AFFINITY(dll) \
+    {dll, "SetThreadGroupAffinity", reinterpret_cast<void*>(&game_set_thread_group_affinity)}
+#define POOL_AFFINITY(dll) \
+    {dll, "SetThreadpoolAffinityMask", reinterpret_cast<void*>(&game_set_threadpool_affinity_mask)}
 #define COMMAND_LINE(dll) \
     {dll, "GetCommandLineA", reinterpret_cast<void*>(&game_get_command_line_a)}, \
     {dll, "GetCommandLineW", reinterpret_cast<void*>(&game_get_command_line_w)}
@@ -446,7 +620,7 @@ SHIM_TABLE(process,
     UCRT("ucrtbase.dll"),
     UCRT("ucrtbased.dll"),  // the Debug UCRT: a Debug build of the stand-in game (run_tiny_game) links it
     {"msvcrt.dll", "exit", reinterpret_cast<void*>(&game_exit)},
-    {"msvcrt.dll", "_exit", reinterpret_cast<void*>(&game_quick_exit)},
+    {"msvcrt.dll", "_exit", reinterpret_cast<void*>(&game_underscore_exit)},
     {"msvcrt.dll", "atexit", reinterpret_cast<void*>(&game_msvcrt_atexit)},
     {"msvcrt.dll", "_onexit", reinterpret_cast<void*>(&game_onexit)},
     {"msvcrt.dll", "_cexit", reinterpret_cast<void*>(&game_cexit)},
@@ -457,6 +631,19 @@ SHIM_TABLE(process,
     EXIT_PROCESS("kernel32.dll"),
     EXIT_PROCESS("kernelbase.dll"),
     EXIT_PROCESS("api-ms-win-core-processthreads-l1-1-0.dll"),
+    THREAD_AFFINITY("kernel32.dll"),
+    THREAD_AFFINITY("kernelbase.dll"),
+    THREAD_AFFINITY("api-ms-win-core-processthreads-l1-1-0.dll"),
+    THREAD_AFFINITY("api-ms-win-core-processthreads-l1-1-1.dll"),
+    THREAD_AFFINITY("api-ms-win-core-processthreads-l1-1-2.dll"),
+    THREAD_AFFINITY("api-ms-win-core-processthreads-l1-1-3.dll"),
+    THREAD_GROUP_AFFINITY("kernel32.dll"),
+    THREAD_GROUP_AFFINITY("kernelbase.dll"),
+    THREAD_GROUP_AFFINITY("api-ms-win-core-processtopology-l1-1-0.dll"),
+    THREAD_GROUP_AFFINITY("api-ms-win-core-processtopology-l1-1-1.dll"),
+    THREAD_GROUP_AFFINITY("api-ms-win-core-processtopology-l1-1-2.dll"),
+    POOL_AFFINITY("kernel32.dll"),
+    POOL_AFFINITY("kernelbase.dll"),
     COMMAND_LINE("kernel32.dll"),
     COMMAND_LINE("kernelbase.dll"),
     COMMAND_LINE("api-ms-win-core-processenvironment-l1-1-0.dll"),
