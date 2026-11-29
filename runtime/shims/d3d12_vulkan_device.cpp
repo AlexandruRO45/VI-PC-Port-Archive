@@ -14903,7 +14903,8 @@ bool image_descriptor(const Resource& resource, const TextureView& asked, bool s
             return false;
         }
     }
-    if (!storage && !stencil && !depth_plane) {
+    // Both view kinds: a typeless texture needs a concrete view format, and a view format cannot be typeless.
+    if (!stencil && !depth_plane) {
         if (view.format == DXGI_FORMAT_UNKNOWN && vulkan_format(desc.Format, false).typeless) {
             log_once("typeless texture view requires a concrete view format:", int(desc.Format));
             return false;
