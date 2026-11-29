@@ -54,10 +54,36 @@ fn gap(taken: &[bool], n: usize) -> Option<usize> {
     None
 }
 
+/// A CPU allocation owned by its caller until the associated GPU resources are ready.
+pub(crate) struct Reservation(usize);
+
+impl Reservation {
+    pub(crate) fn address(&self) -> usize {
+        self.0
+    }
+
+    /// Successful arenas and the directory live for the life of the process.
+    pub(crate) fn into_address(self) -> usize {
+        let address = self.0;
+        std::mem::forget(self);
+        address
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
+
+        // SAFETY: reserve returned this allocation's base. Ownership has not been transferred.
+        let released = unsafe { VirtualFree(self.0 as *mut _, 0, MEM_RELEASE) };
+        debug_assert_ne!(released, 0);
+    }
+}
+
 /// Fresh zeroed memory in [4 GiB, 2^37) (where the directory of memory by
 /// address reaches, `MEMORY_PAGES`), write-watched as the title's own
 /// pools are (copies then take only written pages).
-pub(crate) fn reserve(len: usize) -> Option<usize> {
+pub(crate) fn reserve(len: usize) -> Option<Reservation> {
     use windows_sys::Win32::System::Memory::{
         MEM_ADDRESS_REQUIREMENTS, MEM_COMMIT, MEM_EXTENDED_PARAMETER, MEM_RESERVE, MemExtendedParameterAddressRequirements,
         PAGE_READWRITE, VirtualAlloc2,
@@ -84,7 +110,7 @@ pub(crate) fn reserve(len: usize) -> Option<usize> {
             1,
         )
     } as usize;
-    (at != 0).then_some(at)
+    (at != 0).then(|| Reservation(at))
 }
 
 impl Upload {
@@ -99,7 +125,7 @@ impl Upload {
             Some(place) => place,
             None => {
                 let blocks = n.max(ARENA / BLOCK);
-                let at = reserve(blocks * BLOCK)?;
+                let at = reserve(blocks * BLOCK)?.into_address();
                 crate::shadow::register(at, at as u64, (blocks * BLOCK) as u64);
                 tracing::info!(at = format_args!("{at:#x}"), bytes = blocks * BLOCK, "memory for lists' uploads, where shaders reach it by address");
                 arenas.push(Arena { at, taken: vec![false; blocks] });
@@ -167,6 +193,19 @@ mod tests {
         // SAFETY: the bytes were handed out.
         unsafe { d.start().add(ARENA).write(1) };
         drop(b);
+    }
+
+    #[test]
+    fn unpublished_reservation_is_released() {
+        use windows_sys::Win32::System::Memory::{MEM_FREE, MEMORY_BASIC_INFORMATION, VirtualQuery};
+
+        let allocation = reserve(BLOCK).unwrap();
+        let address = allocation.address();
+        drop(allocation);
+        // SAFETY: VirtualQuery inspects the address without dereferencing it.
+        let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        assert_ne!(unsafe { VirtualQuery(address as *const _, &mut info, size_of_val(&info)) }, 0);
+        assert_eq!(info.State, MEM_FREE);
     }
 
     #[test]
