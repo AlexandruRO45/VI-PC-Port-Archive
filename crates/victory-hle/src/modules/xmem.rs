@@ -706,12 +706,18 @@ pub extern "system" fn XMemMapPhysicalPages(
 ) -> *mut c_void {
     let base = address as usize;
     let mut physical = physical();
-    unmap(&mut physical, base, n * PAGE);
-    if pages.is_null() {
+    // SAFETY: the title passes `n` page numbers.
+    let shown = (!pages.is_null()).then(|| unsafe { std::slice::from_raw_parts(pages, n) });
+    // The pages already show there: unmapping and mapping them again would
+    // change no byte, yet split the views around them and tell the GPU side
+    // that the range shows new memory (its copies stop guarding it).
+    if shown.is_some_and(|pages| shows(&physical, base, pages)) {
         return address;
     }
-    // SAFETY: the title passes `n` page numbers.
-    let pages = unsafe { std::slice::from_raw_parts(pages, n) };
+    unmap(&mut physical, base, n * PAGE);
+    let Some(pages) = shown else {
+        return address;
+    };
     let mut i = 0;
     while i < n {
         let Some(first) = physical.pages.get(&pages[i]).cloned() else {
@@ -734,6 +740,25 @@ pub extern "system" fn XMemMapPhysicalPages(
         i += run;
     }
     address
+}
+
+/// Whether page `pages[k]` is what `base + k` pages shows, for every `k`.
+fn shows(physical: &Physical, base: usize, pages: &[usize]) -> bool {
+    !pages.is_empty()
+        && pages.iter().enumerate().all(|(k, page)| {
+            let at = base + k * PAGE;
+            let Some(page) = physical.pages.get(page) else {
+                return false;
+            };
+            physical
+                .views
+                .range(..=at)
+                .next_back()
+                .filter(|(start, (size, _))| at < *start + size)
+                .is_some_and(|(start, (_, s))| {
+                    s.key((at - start) / PAGE) == page.key(0)
+                })
+        })
 }
 
 /// One page at each address; null `pages`, or a page number 0, unmaps
@@ -1351,6 +1376,51 @@ mod tests {
         assert_eq!(query(a).host.State, MEM_COMMIT);
         assert_eq!(XMemMapPhysicalPages(a, 1, std::ptr::null()), a);
         assert_eq!(XMemFreePhysicalPages(2, pages.as_ptr()), 1);
+    }
+
+    #[test]
+    fn mapping_the_pages_already_shown_keeps_the_view() {
+        let pages = allocate(3);
+        let a = XMemVirtualAlloc(
+            std::ptr::null_mut(),
+            3 * PAGE,
+            MEM_RESERVE | PAGES_64K,
+            0,
+            PAGE_READWRITE,
+        );
+        assert!(!a.is_null());
+        assert_eq!(XMemMapPhysicalPages(a, 3, pages.as_ptr()), a);
+        let second = a.wrapping_byte_add(PAGE);
+        // SAFETY: mapped read-write.
+        unsafe { second.cast::<u8>().write(3) };
+
+        // Each page again at its own address, scattered and as a run.
+        let addresses: Vec<_> = (0..3).map(|k| a.wrapping_byte_add(k * PAGE)).collect();
+        assert_eq!(
+            XMemMapPhysicalPagesScatter(addresses.as_ptr(), 3, pages.as_ptr()),
+            1
+        );
+        let whole = || {
+            let physical = physical();
+            let view = physical.views.get(&(a as usize)).map(|v| v.0);
+            assert_eq!(view, Some(3 * PAGE), "the one view stays whole");
+            let key = physical.pages[&pages[1]].key(0);
+            assert_eq!(physical.shown[&key], [second as usize]);
+        };
+        whole();
+        assert_eq!(XMemMapPhysicalPages(second, 2, pages[1..].as_ptr()), second);
+        whole();
+        // SAFETY: still mapped.
+        assert_eq!(unsafe { second.cast::<u8>().read() }, 3);
+
+        // Another page there still replaces it.
+        assert_eq!(XMemMapPhysicalPages(second, 1, pages.as_ptr()), second);
+        // SAFETY: mapped read-write.
+        unsafe { a.cast::<u8>().write(8) };
+        // SAFETY: mapped, and showing page 0 as `a` does.
+        assert_eq!(unsafe { second.cast::<u8>().read() }, 8);
+        assert_eq!(XMemMapPhysicalPages(a, 3, std::ptr::null()), a);
+        assert_eq!(XMemFreePhysicalPages(3, pages.as_ptr()), 1);
     }
 
     /// `n` pages of one new allocation.
