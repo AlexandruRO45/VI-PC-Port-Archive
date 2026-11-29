@@ -1325,7 +1325,7 @@ def read_translation_index(index: str) -> dict:
     with open(index, encoding="utf-8-sig") as f:
         shaders = json.load(f)
     if not isinstance(shaders, dict):
-        raise ValueError("expected a JSON object keyed by shader name")
+        raise ValueError("must contain a JSON object keyed by shader name")
     return shaders
 
 
@@ -2982,8 +2982,6 @@ def require_translated_shaders(work: str) -> str:
     except (OSError, ValueError) as e:
         fail(f"The translated shader index {index} is unreadable ({getattr(e, 'strerror', None) or e}): "
              "run the shaders stage again.")
-    if not isinstance(translated, dict):
-        fail(f"The translated shader index {index} must contain a JSON object. Run the shaders stage again.")
     if not translated:
         # A build from before the shaders stage refused an empty merge can carry this marker.
         fail(f"The translated shader index {index} is empty, so there is nothing to check. Run the shaders stage again.")
@@ -3053,6 +3051,8 @@ def pipelines(work: str, out: str, jobs: "int | None" = None, *, runtime_build: 
             # Native setup failures also return 1. A finished pass writes/clears this report even when shaders
             # fail validation; setup failures return before writing it. Do not repeat setup for every batch.
             if code == 1 and not os.path.isfile(inflight):
+                if crashed:
+                    record_crashes(out, spirv, crashed)
                 fail("vk_pipeline_check exited with 1 before writing its work report; check Vulkan initialization "
                      "and report-file access in the output above")
             if code in (0, 1, 2) or interrupted(code):
