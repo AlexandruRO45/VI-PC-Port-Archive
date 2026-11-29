@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T01:23:38Z",
+  "generated_at": "2026-11-29T01:26:11Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 386,
-    "needing_tests": 135,
-    "ready_to_merge": 39,
-    "llm_cached": 135,
+    "needing_tests": 134,
+    "ready_to_merge": 40,
+    "llm_cached": 134,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -718,39 +718,6 @@
         "Test block is cut off mid-statement (\"VDS\") in the diff, so the final EXECZ assertion in the VOP3 test may not compile or run as shown.",
         "Summary says use_plan_matches_fallback_across_all_rdna2_instructions is extended to Variant::Sdwa, but no hunk for that test appears in the ",
         "uses_with_table drops the SRC2 skip for non-output per-lane operands and routes it through is_per_lane_mask; the lane-local SRC2 paths need "
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2501,
-      "title": "dxil: prefer live lanes in PS v_readfirstlane and lane-mask SCC tests",
-      "url": "https://github.com/xcl-dev/xcl/pull/2501",
-      "author": "Decodere",
-      "base": "main",
-      "head_sha": "de915b5adb519c9aa342107fb05fbe56540541ff",
-      "updated_at": "2026-11-29T01:18:01Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify the new wave32 and wave64 PS unit tests pass, and that the triangle-edge GPU test shows helper lanes excluded from v_readfirstlane and s_wqm lane-mask SCC checks while destination bits are preserved.",
-      "red_flags": [
-        "Diff of the GPU triangle-edge test is truncated mid-statement, so its full assertions cannot be reviewed.",
-        "Disassembly checks rely on string matching of LLVM IR text (select/firstbitlow pairing), which is brittle across DXC versions.",
-        "The GPU test is silently skipped when no GPU, DXC, or wave32/wave64 support is present, so rendering coverage may not run."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4394,6 +4361,16 @@
       "head_sha": "62f372122cb7c5efa8c2e78e4979e310b87dcb61",
       "checked_by": [
         "thehollowedone",
+        "throny"
+      ]
+    },
+    {
+      "number": 2501,
+      "title": "dxil: prefer live lanes in PS v_readfirstlane and lane-mask SCC tests",
+      "url": "https://github.com/xcl-dev/xcl/pull/2501",
+      "head_sha": "de915b5adb519c9aa342107fb05fbe56540541ff",
+      "checked_by": [
+        "fromthemoonx",
         "throny"
       ]
     },

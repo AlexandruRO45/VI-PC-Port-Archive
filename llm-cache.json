@@ -640,20 +640,6 @@
       "test_tier": 1,
       "testing_hint": "Run the recompiler unit tests and suite, focusing on image_sample_b/d/cd/c_o offset tests with a two-mip texture and point mip filter. Check that the texel read matches the mip actually sampled in PS and non-PS paths."
     },
-    "2501:de915b5adb519c9aa342107fb05fbe56540541ff": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff of the GPU triangle-edge test is truncated mid-statement, so its full assertions cannot be reviewed.",
-        "Disassembly checks rely on string matching of LLVM IR text (select/firstbitlow pairing), which is brittle across DXC versions.",
-        "The GPU test is silently skipped when no GPU, DXC, or wave32/wave64 support is present, so rendering coverage may not run."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify the new wave32 and wave64 PS unit tests pass, and that the triangle-edge GPU test shows helper lanes excluded from v_readfirstlane and s_wqm lane-mask SCC checks while destination bits are preserved."
-    },
     "2504:ea1258f89361c94d42f64901e28d582420147c4e": {
       "gpu_targets": [
         "nvidia",
