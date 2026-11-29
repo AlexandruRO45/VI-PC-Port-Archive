@@ -527,6 +527,13 @@ impl<'a> Tracer<'a> {
         let (Some(lo_in), Some(hi_in)) = (input(Reg::S(0)), input(Reg::S(1))) else {
             return false;
         };
+        // A root parameter occupies the same user data when a program uses
+        // s[0:1] as an ordinary root descriptor or constants. The explicit
+        // root signature takes precedence over the architectural memory
+        // pointer, which pipeline-library programs use without declaring it.
+        if self.param_value(lo_in).is_some() || self.param_value(hi_in).is_some() {
+            return false;
+        }
         lo == Term::Value(lo_in) && self.user_pointer_high(hi, hi_in)
     }
 
@@ -2630,6 +2637,23 @@ pub(crate) mod tests {
             HwStage::Vs,
         );
         assert_eq!(r.scalar, [((0, 2), at(MEMORY, 0))]);
+    }
+
+    /// A root descriptor declared in user data 0-1 is still that root
+    /// descriptor; only user data 0-1 outside the root signature is the
+    /// architectural memory pointer.
+    #[test]
+    fn root_descriptor_user_data_zero_takes_precedence_over_memory_pointer() {
+        let r = track_words(
+            &[
+                0xF408_0300,
+                0xFA00_0000, // s_load_dwordx4 s[12:15], s[0:1], null
+                S_ENDPGM,
+            ],
+            &[param(Descriptor, 0, 2)],
+            HwStage::Vs,
+        );
+        assert_eq!(r.scalar, [((0, 0), at(0, 0))]);
     }
 
     /// Pointers the program loads or takes from root constants address
