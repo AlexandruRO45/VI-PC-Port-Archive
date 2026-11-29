@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T00:37:37Z",
+  "generated_at": "2026-11-29T00:39:00Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 379,
     "needing_tests": 134,
     "ready_to_merge": 37,
     "llm_cached": 134,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -842,6 +842,39 @@
       "red_flags": [
         "read() is restructured into an iterative chain walk with new undef and write-back behavior on 0-pred and cyclic 1-pred blocks; this changes ",
         "PR description and test module appear truncated mid-sentence, so the full 0-pred fix rationale and final test assertions could not be verifi"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2128,
+      "title": "Recompiler: fix per-lane cross-lane mask lowering bugs",
+      "url": "https://github.com/xcl-dev/xcl/pull/2128",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "9e08a5a82b408f3272f7e340f56795946ba249ac",
+      "updated_at": "2026-11-29T00:37:39Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Kalmarv"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the recompiler unit tests for mbcnt_hi with a low-half mask, wave32 _B64 mask counts with a mixed SGPR pair, and readlane/readfirstlane on a mask SGPR. Confirm the stale-SCC partial-block case is still refused.",
+      "red_flags": [
+        "PR summary is truncated mid-item (third fix reads 'Bo'), so the readfirstlane/readlane change is not fully described",
+        "GPU-vs-HLSL equivalence test is skipped without a 32-lane-wave GPU and DXC, so hardware agreement is unverified",
+        "Unrelated-looking change from ssa.write(Var::Scc) to write_scc in the mask-count path; intent is not explained"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3459,7 +3492,7 @@
       "author": "Decodere",
       "base": "main",
       "head_sha": "a614d310d5fdfe14df504f63d0a9ab7e04008913",
-      "updated_at": "2026-11-28T20:18:53Z",
+      "updated_at": "2026-11-29T00:37:47Z",
       "goal": false,
       "gpu_targets": [
         "nvidia"
@@ -3538,37 +3571,6 @@
       "red_flags": [
         "sgpr_uses uses a name prefix match (starts_with S_CMOV), which is broader than the listed opcodes; confirm no other S_CMOV* variant is miscl",
         "mesh_wave test asserts fixed instruction-offset indices (e.g. [12]) that depend on encoding lengths and are fragile to encoder changes"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2128,
-      "title": "Recompiler: fix per-lane cross-lane mask lowering bugs",
-      "url": "https://github.com/xcl-dev/xcl/pull/2128",
-      "author": "Decodere",
-      "base": "main",
-      "head_sha": "9e08a5a82b408f3272f7e340f56795946ba249ac",
-      "updated_at": "2026-11-29T00:34:04Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the recompiler unit tests for mbcnt_hi with a low-half mask, wave32 _B64 mask counts with a mixed SGPR pair, and readlane/readfirstlane on a mask SGPR. Confirm the stale-SCC partial-block case is still refused.",
-      "red_flags": [
-        "PR summary is truncated mid-item (third fix reads 'Bo'), so the readfirstlane/readlane change is not fully described",
-        "GPU-vs-HLSL equivalence test is skipped without a 32-lane-wave GPU and DXC, so hardware agreement is unverified",
-        "Unrelated-looking change from ssa.write(Var::Scc) to write_scc in the mask-count path; intent is not explained"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
