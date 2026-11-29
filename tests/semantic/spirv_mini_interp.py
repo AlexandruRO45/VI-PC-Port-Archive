@@ -210,6 +210,26 @@ def bits_f32(b):
     return _F32(b & MASK)
 
 
+_HEX_FLOAT = re.compile(r"([+-]?)0[xX]([0-9a-fA-F]*)\.?([0-9a-fA-F]*)[pP]([+-]?\d+)")
+
+
+def f32_literal(tok):
+    """The value of a 32-bit OpConstant %float literal as spirv-as reads it: a decimal, or a hex-float, where exponent
+    +128 is the SPIRV-Tools spelling of an infinity (0x1p+128) or a NaN with its payload (0x1.8p+128, the quiet NaN),
+    as rdna2spirv.float_literal writes them."""
+    m = _HEX_FLOAT.fullmatch(tok)
+    if m is None:
+        return f32(float(tok))
+    sign, ipart, fpart, exp = m.groups()
+    sig = int(ipart + fpart or "0", 16)
+    top = sig.bit_length() - 1
+    if sig and int(exp) - 4 * len(fpart) + top == 128:
+        frac = sig & ((1 << top) - 1)
+        mant = frac << (23 - top) if top <= 23 else frac >> (top - 23)
+        return bits_f32((0x80000000 if sign == "-" else 0) | 0x7F800000 | mant)
+    return f32(float.fromhex(tok))
+
+
 def half_to_float(h):
     # Bit-level f16 -> f32 (sign, exponent, fraction; every result is exact in binary32). struct's '<e' is not
     # used because its NaN result depends on the Python version: before 3.14 it drops the payload and returns
@@ -624,7 +644,7 @@ def _invocation(text, inputs, push_constants, memory, step=False, workgroup=None
         elif op == "OpConstant":
             k = types.t[a[0]]
             if k[0] == "float":
-                constants[res] = values[res] = f32(float(a[1])) if k[1] == 32 else float(a[1])
+                constants[res] = values[res] = f32_literal(a[1]) if k[1] == 32 else float(a[1])
             elif k[0] == "int":
                 constants[res] = values[res] = int(a[1]) & ((1 << k[1]) - 1)
                 id_type[res] = a[0]
@@ -930,6 +950,20 @@ def _invocation(text, inputs, push_constants, memory, step=False, workgroup=None
             values[res] = val(a[2]) if val(a[1]) else val(a[3])
         elif op == "OpCopyObject":
             values[res] = val(a[1])
+        elif op == "OpBitcast" and a[0] in ptr_types:
+            # A (low, high) pair of 32-bit words bitcast to a PhysicalStorageBuffer pointer (rdna2spirv.lower_addr64,
+            # as GL_EXT_buffer_reference_uvec2): the same address OpConvertUToPtr of the 64-bit value would give.
+            v = val(a[1])
+            vt = types.t.get(id_type.get(a[1]))
+            if not (vt and vt[0] == "vec" and vt[2] == 2 and types.t.get(vt[1], ())[:2] == ("int", 32)):
+                raise UnsupportedConstruct("OpBitcast to a pointer from a type other than a 2-component 32-bit "
+                                           "integer vector")
+            if not (isinstance(v, tuple) and len(v) == 2 and all(isinstance(x, int) and not isinstance(x, bool)
+                                                                 for x in v)):
+                raise UnsupportedConstruct("OpBitcast to a pointer from something other than two 32-bit words")
+            if ptr_types[a[0]][0] != "PhysicalStorageBuffer":
+                raise UnsupportedConstruct("OpBitcast to a pointer that is not PhysicalStorageBuffer")
+            values[res] = pointers[res] = ("psb", (v[0] & MASK) | ((v[1] & MASK) << 32))
         elif op == "OpBitcast":
             k, v = types.t[a[0]], val(a[1])
             source = types.t.get(id_type.get(a[1]))
