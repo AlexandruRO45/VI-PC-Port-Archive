@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T06:12:48Z",
+  "generated_at": "2026-11-29T06:14:09Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 404,
     "needing_tests": 156,
     "ready_to_merge": 42,
     "llm_cached": 156,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1886,7 +1886,7 @@
       "author": "emirduran707",
       "base": "main",
       "head_sha": "3755c18e492f3f1e4bf473a6e1cfcddf3480d46d",
-      "updated_at": "2026-11-28T15:16:47Z",
+      "updated_at": "2026-11-29T06:12:42Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -2377,7 +2377,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "3370d35f36a8138acdb473b8acde435fbd9b2f45",
-      "updated_at": "2026-11-29T05:51:22Z",
+      "updated_at": "2026-11-29T06:11:58Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
