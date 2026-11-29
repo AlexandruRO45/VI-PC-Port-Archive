@@ -1090,8 +1090,19 @@ fn create() -> windows::core::Result<Host> {
             if let Some((adapter, name, own)) = victory_shader::emit::host::hardware_adapter()
                 && D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device).is_ok()
             {
-                on_card = true;
-                tracing::info!(adapter = %name, own_memory_mb = own >> 20, "host device on the card with the most memory of its own (VICTORY_ADAPTER names another)");
+                // A render driver can be enumerated without DXGI's software
+                // flag (a virtual machine's, a remote session's): it is
+                // Microsoft's, and it has no memory of its own.
+                on_card = adapter.GetDesc1().is_ok_and(|desc| {
+                    desc.Flags
+                        & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 | DXGI_ADAPTER_FLAG_REMOTE.0 as u32)
+                        == 0
+                        && desc.VendorId != 0x1414
+                        && desc.DedicatedVideoMemory > 0
+                });
+                if on_card {
+                    tracing::info!(adapter = %name, own_memory_mb = own >> 20, "host device on the card with the most memory of its own (VICTORY_ADAPTER names another)");
+                }
             }
             if device.is_none() {
                 D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?;

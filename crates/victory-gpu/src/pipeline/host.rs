@@ -1214,6 +1214,7 @@ mod tests {
         let Some(host) = host() else {
             return;
         };
+        eprintln!("host adapter: software={}", host.software);
         if host.software {
             eprintln!("the software adapter does not enforce depth bounds; skipped");
             return;
