@@ -964,6 +964,111 @@ fn card_clock_watch(clock: &'static CardClock) {
     }
 }
 
+/// Leonida: a gate in the card's queue ([`Host::execute_gated`]): its fence, which the queue waits
+/// on in front of the lists that need what is done before it opens; the host's fence, by which the
+/// gate's thread sees the card get as far as the list of ours it follows; the last value given out
+/// and the last one opened; and the line of what to do before each value is set.
+struct Gate {
+    fence: ID3D12Fence,
+    main: ID3D12Fence,
+    given: std::sync::atomic::AtomicU64,
+    opened: std::sync::atomic::AtomicU64,
+    line: Mutex<std::collections::VecDeque<GateWork>>,
+    moved: std::sync::Condvar,
+}
+
+/// The gate ([`Host::gate`]), made at the first ask.
+static GATE: OnceLock<Option<Gate>> = OnceLock::new();
+
+/// Leonida: the gate's last value given out and not opened yet, 0 none: a list with a draw that
+/// needs what the gate's thread does first waits behind it ([`HostList::wait_gate`]).
+pub(crate) fn gate_pending() -> u64 {
+    let Some(Some(gate)) = GATE.get() else {
+        return 0;
+    };
+    let given = gate.given.load(Ordering::Acquire);
+    if gate.opened.load(Ordering::Acquire) >= given { 0 } else { given }
+}
+
+/// What the gate's thread is given: the host fence's value to wait for, the gate's value to set
+/// then, and what to do before it sets it.
+type GateWork = (u64, u64, Box<dyn FnOnce() + Send>);
+
+// SAFETY: fences (free-threaded) and a line behind a lock.
+unsafe impl Send for Gate {}
+// SAFETY: as above.
+unsafe impl Sync for Gate {}
+
+/// Gates opened, and the microseconds from the card reaching one to its opening (the most the
+/// lists behind it waited on the card), for the frame lines ([`gate_line`]).
+#[cfg(feature = "diagnostics")]
+static GATE_US: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// The gate's thread: for each in turn, once the card has run everything up to its list, what it
+/// was given is done and the gate opened. A panic in it still opens the gate: the card would
+/// otherwise wait for good.
+fn gate_watch(gate: &'static Gate) {
+    // SAFETY: a plain event of our own.
+    let Ok(event) = (unsafe { CreateEventW(None, false, false, None) }) else {
+        return;
+    };
+    loop {
+        let (after, value, then) = {
+            let mut line = gate.line.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if let Some(next) = line.pop_front() {
+                    break next;
+                }
+                line = gate.moved.wait(line).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        // SAFETY: the host's fence and this thread's event.
+        unsafe {
+            if gate.main.GetCompletedValue() < after && gate.main.SetEventOnCompletion(after, event).is_ok() {
+                WaitForSingleObject(event, INFINITE);
+            }
+        }
+        #[cfg(feature = "diagnostics")]
+        let reached = std::time::Instant::now();
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(then)).is_err() {
+            tracing::warn!("what was to be done before a gate in the card's queue opened panicked; the gate is opened");
+        }
+        // SAFETY: the gate's fence, set from here.
+        if let Err(e) = unsafe { gate.fence.Signal(value) } {
+            tracing::warn!(error = %e, "a gate in the card's queue could not be opened");
+        }
+        gate.opened.store(value, Ordering::Release);
+        #[cfg(feature = "diagnostics")]
+        {
+            GATE_US[0].fetch_add(1, Ordering::Relaxed);
+            GATE_US[1].fetch_add(reached.elapsed().as_micros() as u64, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Submissions with a list behind a gate: those that found it open, and those the card had to wait
+/// for at it ([`Host::wait_at_gate`]).
+#[cfg(feature = "diagnostics")]
+static GATE_FOUND: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// The gates' line of the frame lines, per frame ([`GATE_US`], [`GATE_FOUND`]).
+#[cfg(feature = "diagnostics")]
+fn gate_line(frames: f64) {
+    let [opened, us] = [0, 1].map(|i| GATE_US[i].swap(0, Ordering::Relaxed));
+    let [open, shut] = [0, 1].map(|i| GATE_FOUND[i].swap(0, Ordering::Relaxed));
+    if opened + open + shut == 0 {
+        return;
+    }
+    tracing::info!(
+        "gates in the card's queue per frame (LEONIDA_BAKE_AHEAD): {:.2} opened, {:.3} ms on average from the card reaching \
+         the list they follow to the opening; submissions behind one {:.2} that found it open, {:.2} that made the card wait at it",
+        opened as f64 / frames,
+        us as f64 / 1e3 / opened.max(1) as f64,
+        open as f64 / frames,
+        shut as f64 / frames,
+    );
+}
+
 /// For the frame-rate line: [`CARD_CLOCK_US`] per frame, `ms` being the
 /// frame's time.
 fn card_clock_line(frames: f64, ms: f64) {
@@ -1511,6 +1616,15 @@ pub(crate) struct HostList {
     /// depends on ([`HostList::changed_something`]); no two lists have the
     /// same.
     epoch: std::sync::atomic::AtomicU64,
+    /// Leonida: the number of the copy of the picture without the interface the list recorded
+    /// (`crate::fg::before_target_draw`), 0: none; taken when the list is submitted.
+    hudless: std::sync::atomic::AtomicU64,
+    /// Leonida: the G-buffer pass's depth, motion vectors and size the list bound last
+    /// (`crate::fg::gbuffer`); taken when the list is submitted.
+    gbuffer: Mutex<Option<(u64, u64, [u32; 2])>>,
+    /// Leonida: the gate in the card's queue the list waits behind ([`Host::execute_gated`]): the
+    /// highest value asked for, 0 none; taken when the list is submitted.
+    gate: std::sync::atomic::AtomicU64,
     /// Counts the list in [`ALIVE`] while it lives.
     _alive: Counted,
     /// The texts of the markers `note_op` set, in order (for device-removed
@@ -3133,6 +3247,13 @@ struct Deferred {
     /// The title memory shaders of this list may write through buffer views
     /// ([`HostList::shaders_write`]), since its reset.
     shader_spans: Spans,
+    /// Of it, what was declared since the list's open batch of indirect records was opened
+    /// ([`HostList::batch_opened`]; `LEONIDA_INDIRECT_BATCH=4`).
+    batch_spans: Spans,
+    /// Diagnostics (`LEONIDA_BATCH_WHY=1`): the program bound now, and every range declared
+    /// since the batch was opened with the program it was declared for.
+    #[cfg(feature = "diagnostics")]
+    batch_writers: (std::sync::Arc<str>, Vec<(u64, u64, std::sync::Arc<str>)>),
     /// Of them, those the list's prelude copies into their host copies if
     /// the submission finds them changed ([`HostList::upload_in_prelude`]).
     prelude_uploads: Vec<crate::texture::PreludeUpload>,
@@ -3631,6 +3752,41 @@ static LINE_MOVED: std::sync::Condvar = std::sync::Condvar::new();
 
 fn line() -> std::sync::MutexGuard<'static, Line> {
     LINE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Leonida: who runs lists synchronously (`Host::execute`, `Host::execute_sync_internal`): each such
+/// call settles everything in the air first ("a synchronous submission or present" among the settles),
+/// which on a tour stood the submitting thread 9 to 12 ms a frame for seconds at a time (2026-11-29).
+/// Counted by the call's place in the code, with the time the call took, for the frame-rate line.
+#[cfg(feature = "diagnostics")]
+mod sync_callers {
+    use std::collections::HashMap;
+    use std::panic::Location;
+    use std::sync::Mutex;
+
+    static CALLS: Mutex<Option<HashMap<&'static Location<'static>, (u64, u64)>>> = Mutex::new(None);
+
+    pub(super) fn note(caller: &'static Location<'static>, took: std::time::Duration) {
+        let mut calls = CALLS.lock().unwrap_or_else(|e| e.into_inner());
+        let e = calls.get_or_insert_with(HashMap::new).entry(caller).or_default();
+        e.0 += 1;
+        e.1 += took.as_micros() as u64;
+    }
+
+    /// The places that ran lists synchronously since the last line, by the time they took.
+    pub(super) fn line(frames: f64) {
+        let Some(calls) = CALLS.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+        let mut by: Vec<_> = calls.into_iter().collect();
+        by.sort_by_key(|(_, (_, us))| std::cmp::Reverse(*us));
+        let text: Vec<String> = by
+            .iter()
+            .take(6)
+            .map(|(at, (n, us))| format!("{}:{} {:.2}/frame {:.2} ms", at.file(), at.line(), *n as f64 / frames, *us as f64 / 1000.0 / frames))
+            .collect();
+        if !text.is_empty() {
+            tracing::info!("lists run synchronously per frame, by where they were run: {}", text.join("; "));
+        }
+    }
 }
 
 /// Why flights were settled ([`LATE_STATS`]' places from 2 on).
@@ -4369,6 +4525,12 @@ pub(crate) fn settle_for_fence() {
     settle_now(WHY_FENCE);
 }
 
+/// Leonida: the number of the last submission the card has finished (for lists sent ahead with
+/// [`Host::execute_ahead`], which may be reset once it has).
+pub(crate) fn finished_submission() -> u64 {
+    FINISHED.load(Ordering::Acquire)
+}
+
 /// Whether a draw that finds no free dynamic descriptor slot waits for the
 /// next landing without the submission lock (`LEONIDA_DYNAMIC_WAIT=1`; off
 /// by default: everything in the air is settled under the submission lock,
@@ -4986,11 +5148,21 @@ fn late_line(frames: f64) {
     crate::texture::alias_line(frames);
     #[cfg(feature = "diagnostics")]
     crate::draw::dispatch_sizes_line(frames);
+    #[cfg(feature = "diagnostics")]
+    crate::draw::indirect_runs_line(frames);
+    #[cfg(feature = "diagnostics")]
+    sync_callers::line(frames);
+    #[cfg(feature = "diagnostics")]
+    gate_line(frames);
+    #[cfg(feature = "diagnostics")]
+    crate::draw::batch_why_line(frames);
     crate::watch::port_guard_line(frames);
     #[cfg(feature = "diagnostics")]
     crate::watch::fault_asks_line(frames);
     #[cfg(feature = "diagnostics")]
     retire_waits_line(frames);
+    #[cfg(feature = "diagnostics")]
+    buffers_made::line();
     #[cfg(feature = "diagnostics")]
     crate::residency::line();
     crate::port_journal::line(frames);
@@ -5011,6 +5183,8 @@ fn late_line(frames: f64) {
 
 pub(crate) mod aside;
 pub(crate) mod awake;
+#[cfg(feature = "diagnostics")]
+pub(crate) mod buffers_made;
 mod card_steps;
 pub(crate) mod indirects;
 // Leonida: the dot letters of the panel and the F1 settings menu.
@@ -5501,6 +5675,9 @@ impl Host {
                 batch_args: Mutex::default(),
                 coming: Mutex::default(),
                 epoch: std::sync::atomic::AtomicU64::new(next_epoch()),
+                hudless: std::sync::atomic::AtomicU64::new(0),
+                gbuffer: Mutex::new(None),
+                gate: std::sync::atomic::AtomicU64::new(0),
                 _alive: Counted::new(),
                 #[cfg(feature = "diagnostics")]
                 notes,
@@ -6555,18 +6732,28 @@ impl Host {
 
     /// Runs closed lists and waits for them, and with [`late`] for
     /// everything sent to the card before them, which is settled first.
+    #[cfg_attr(feature = "diagnostics", track_caller)]
     pub(crate) fn execute(&self, runs: &[&HostList]) {
+        #[cfg(feature = "diagnostics")]
+        let (caller, began) = (std::panic::Location::caller(), std::time::Instant::now());
         // Behind what the title's queues were given before it.
         crate::queue::before_sync();
         let _ = self.submit(runs, &[], false);
+        #[cfg(feature = "diagnostics")]
+        sync_callers::note(caller, began.elapsed());
     }
 
     /// Runs a closed internal upload-only host list synchronously without
     /// draining title queues (`queue::before_sync`), so it is deadlock-safe
     /// when invoked from `LEONIDA_THIN=1` worker threads. Settles in-flight
     /// GPU work and waits for the upload list's fence before returning.
+    #[cfg_attr(feature = "diagnostics", track_caller)]
     pub(crate) fn execute_sync_internal(&self, list: &HostList) {
+        #[cfg(feature = "diagnostics")]
+        let (caller, began) = (std::panic::Location::caller(), std::time::Instant::now());
         let _ = self.submit(&[list], &[], false);
+        #[cfg(feature = "diagnostics")]
+        sync_callers::note(caller, began.elapsed());
     }
 
     /// A queue's submission with [`late`]: the host lists `lists`, taken
@@ -6661,16 +6848,120 @@ impl Host {
         land();
     }
 
+    /// Leonida: [`Host::execute_own`] of `list`, a closed list of ours (none: nothing to run), and a
+    /// gate in the card's queue for what needs `then` done first: `then` runs on the gate's thread
+    /// as soon as the card has run everything up to here ([`gate_watch`]), and the gate opens
+    /// behind it. A list that needs it waits behind the gate's value that comes back
+    /// ([`HostList::wait_gate`]): on the card, only if the gate is still shut when the list's
+    /// submission is sent ([`Host::wait_at_gate`]). For the decoration bake's uploaded slots
+    /// (`draw.rs`): the bake's draw picks them by index, so its list must see them, and no list
+    /// may see one before its upload has run; nothing in the air is settled for it. Without
+    /// [`late`] (or without a gate) the list runs and is waited for, or with no list the flights
+    /// in the air are settled, and `then` runs here (the value is 0). Also back: the list's
+    /// submission number (it is not reset before that has finished, [`finished_submission`]; 0
+    /// if it has run).
+    pub(crate) fn execute_gated(&self, list: Option<&HostList>, then: Box<dyn FnOnce() + Send>) -> (u64, u64) {
+        let Some(gate) = late().then(|| self.gate()).flatten() else {
+            match list {
+                Some(list) => self.execute_sync_internal(list),
+                None => settle_for_fence(),
+            }
+            then();
+            return (0, 0);
+        };
+        let value = std::cell::Cell::new(0);
+        let close = |after: u64| {
+            let given = gate.given.fetch_add(1, Ordering::AcqRel) + 1;
+            gate.line.lock().unwrap_or_else(|e| e.into_inner()).push_back((after, given, then));
+            gate.moved.notify_one();
+            value.set(given);
+        };
+        let number = match list {
+            Some(list) => self.execute_own_then(list, close),
+            None => {
+                let submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
+                close(*submitted);
+                drop(submitted);
+                0
+            }
+        };
+        (number, value.get())
+    }
+
+    /// The card's queue waits at the gate ([`Host::execute_gated`]) until it has opened to `value`,
+    /// unless it has already: for a submission whose lists asked for it ([`HostList::wait_gate`]),
+    /// under the submission lock, before they are sent.
+    fn wait_at_gate(&self, value: u64) {
+        if value == 0 {
+            return;
+        }
+        let Some(Some(gate)) = GATE.get() else {
+            return;
+        };
+        // SAFETY: the gate's fence, a plain query.
+        if unsafe { gate.fence.GetCompletedValue() } >= value {
+            #[cfg(feature = "diagnostics")]
+            GATE_FOUND[0].fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        #[cfg(feature = "diagnostics")]
+        GATE_FOUND[1].fetch_add(1, Ordering::Relaxed);
+        // SAFETY: our queue and the gate's fence.
+        if let Err(e) = unsafe { self.queue.Wait(&gate.fence, value) } {
+            tracing::warn!(error = %e, "the card's queue could not wait at the gate: waited for it here instead");
+            while gate.opened.load(Ordering::Acquire) < value {
+                std::thread::yield_now();
+            }
+        }
+    }
+
+    /// The gate in the card's queue ([`Host::execute_gated`]), made at the first ask with its
+    /// thread; none if either could not be made.
+    fn gate(&self) -> Option<&'static Gate> {
+        static WATCHED: OnceLock<bool> = OnceLock::new();
+        let gate = GATE
+            .get_or_init(|| {
+                // SAFETY: a plain fence on our device.
+                let fence = unsafe { self.device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) }.ok()?;
+                Some(Gate {
+                    fence,
+                    main: self.fence.clone(),
+                    given: std::sync::atomic::AtomicU64::new(0),
+                    opened: std::sync::atomic::AtomicU64::new(0),
+                    line: Mutex::new(std::collections::VecDeque::new()),
+                    moved: std::sync::Condvar::new(),
+                })
+            })
+            .as_ref()?;
+        let watched = *WATCHED.get_or_init(|| {
+            match std::thread::Builder::new().name("leonida-gate".into()).spawn(move || gate_watch(gate)) {
+                Ok(_) => true,
+                Err(e) => {
+                    tracing::warn!(error = %e, "no thread for the gate in the card's queue: the bake's uploads are waited for");
+                    false
+                }
+            }
+        });
+        watched.then_some(gate)
+    }
+
     /// Sends `list`, a closed list of ours (the present's copy), as a
     /// flight ([`late_free_present`]): not waited for, settled with the
     /// others. The caller keeps the list and does not reset it before the
     /// submission whose number comes back has finished ([`FINISHED`]); 0 if
     /// it ran and was waited for after all.
     fn execute_own(&self, list: &HostList) -> u64 {
+        self.execute_own_then(list, |_| {})
+    }
+
+    /// [`Host::execute_own`], with `then` called under the submission lock right behind the list's
+    /// submission, given the host fence's value that follows it on the card.
+    fn execute_own_then(&self, list: &HostList, then: impl FnOnce(u64)) -> u64 {
         late_threads();
         let Some((submitted, sent)) = self.submit(&[list], &[], true) else {
             return 0;
         };
+        then(*submitted);
         let number = sent.number;
         {
             let mut line = line();
@@ -6914,6 +7205,26 @@ impl Host {
         // and the ranges shaders write are per host copy, not per submission.
         let mut stage = crate::timeline::span("submit: the submission lock");
         let mut submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
+        // Leonida: the copies of the picture without the interface these lists recorded, in
+        // submission order; the next present of their texture tags the first (`crate::fg`).
+        if crate::fg::hudless_wanted() {
+            for run in runs {
+                let id = run.take_hudless();
+                if id != 0 {
+                    crate::fg::hudless_submitted(id);
+                }
+            }
+        }
+        // Leonida: the G-buffer passes' depth and motion vectors these lists recorded, likewise: the
+        // presents served after this submission tag them, not those of a frame recorded since.
+        for run in runs {
+            if let Some((depth, motion, size)) = run.take_gbuffer() {
+                crate::fg::gbuffer_submitted(depth, motion, size);
+            }
+        }
+        // Leonida: the gate these lists wait behind (`Host::execute_gated`), asked of the card as
+        // they are sent.
+        let gated = runs.iter().map(|run| run.take_gate()).max().unwrap_or(0);
         let was_working = working(true);
         submitting(1, runs.len());
         #[cfg(feature = "diagnostics")]
@@ -7214,6 +7525,7 @@ impl Host {
             };
             let (lists, compare) = lists.split_at(compare_at.unwrap_or(lists.len()));
             let cuts: Vec<usize> = parts.iter().filter_map(|&n| firsts.get(n).copied()).collect();
+            self.wait_at_gate(gated);
             // SAFETY: closed lists; the fence is ours.
             let signalled = unsafe {
                 let mut from = 0;
@@ -7277,6 +7589,7 @@ impl Host {
         #[cfg(not(feature = "diagnostics"))]
         let groups = [lists];
         submitting(2, runs.len());
+        self.wait_at_gate(gated);
         for (i, group) in groups.iter().enumerate() {
             *submitted += 1;
             let started = std::time::Instant::now();
@@ -7869,6 +8182,9 @@ impl HostList {
         let started = std::time::Instant::now();
         let _resetting = crate::timeline::span("resetting a host list");
         self._alive.used();
+        self.hudless.store(0, Ordering::Relaxed);
+        *self.gbuffer.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.gate.store(0, Ordering::Relaxed);
         *self.coming.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.deferred() = Deferred::default();
         self.states.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -8543,7 +8859,52 @@ impl HostList {
     /// kept until the list is reset, for [`HostList::shaders_wrote`]. Only kept where it is
     /// asked (`crate::draw::batch_spans`).
     pub(crate) fn shaders_write(&self, address: u64, len: u64) {
-        self.deferred().shader_spans.add(address, address.saturating_add(len));
+        let mut deferred = self.deferred();
+        let end = address.saturating_add(len);
+        deferred.shader_spans.add(address, end);
+        deferred.batch_spans.add(address, end);
+        #[cfg(feature = "diagnostics")]
+        if crate::draw::batch_why() && end > address {
+            let writer = deferred.batch_writers.0.clone();
+            if deferred.batch_writers.1.len() < 4096 {
+                deferred.batch_writers.1.push((address, end, writer));
+            }
+        }
+    }
+
+    /// A batch of indirect records was opened in this list: what its shaders may write is
+    /// kept anew from here ([`HostList::shaders_wrote_since`]).
+    pub(crate) fn batch_opened(&self) {
+        let mut deferred = self.deferred();
+        deferred.batch_spans = Spans::default();
+        #[cfg(feature = "diagnostics")]
+        deferred.batch_writers.1.clear();
+    }
+
+    /// Whether shaders this list was told of ([`HostList::shaders_write`]) since its open batch
+    /// was opened ([`HostList::batch_opened`]) may write any of `[address, address + len)` of
+    /// title memory: a record there has to be clamped behind them, in another batch.
+    pub(crate) fn shaders_wrote_since(&self, address: u64, len: u64) -> bool {
+        self.deferred().batch_spans.touches(address, address.saturating_add(len))
+    }
+
+    /// Diagnostics (`LEONIDA_BATCH_WHY=1`): the program whose views are declared from here on.
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn batch_writer(&self, name: &str) {
+        let mut deferred = self.deferred();
+        if &*deferred.batch_writers.0 != name {
+            deferred.batch_writers.0 = name.into();
+        }
+    }
+
+    /// Diagnostics (`LEONIDA_BATCH_WHY=1`): the last range declared since the batch was opened
+    /// that reaches into `[address, address + len)`: its bytes and its program.
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn batch_writer_of(&self, address: u64, len: u64) -> Option<(u64, u64, std::sync::Arc<str>)> {
+        let end = address.saturating_add(len);
+        let deferred = self.deferred();
+        let hit = deferred.batch_writers.1.iter().rev().find(|w| w.0 < end && address < w.1)?;
+        Some((hit.0, hit.1 - hit.0, hit.2.clone()))
     }
 
     /// Whether shaders recorded in this list so far may have written any of
@@ -8891,6 +9252,43 @@ impl HostList {
         if let Ok(object) = object.cast::<windows::core::IUnknown>() {
             self.deferred().kept.push(object);
         }
+    }
+
+    /// Leonida: the list recorded copy `id` of the picture without the interface (`crate::fg`).
+    pub(crate) fn mark_hudless(&self, id: u64) {
+        self.hudless.store(id, Ordering::Relaxed);
+    }
+
+    /// The copy [`HostList::mark_hudless`] noted, 0: none.
+    pub(crate) fn hudless(&self) -> u64 {
+        self.hudless.load(Ordering::Relaxed)
+    }
+
+    /// Leonida: the list bound the G-buffer pass's depth and motion vectors of `size`
+    /// (`crate::fg::gbuffer`).
+    pub(crate) fn mark_gbuffer(&self, depth: u64, motion: u64, size: [u32; 2]) {
+        *self.gbuffer.lock().unwrap_or_else(|e| e.into_inner()) = Some((depth, motion, size));
+    }
+
+    /// What [`HostList::mark_gbuffer`] noted, taken (at submission).
+    fn take_gbuffer(&self) -> Option<(u64, u64, [u32; 2])> {
+        self.gbuffer.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// Leonida: the list runs behind the gate's value `value` ([`Host::execute_gated`]); 0 asks for
+    /// nothing.
+    pub(crate) fn wait_gate(&self, value: u64) {
+        self.gate.fetch_max(value, Ordering::Relaxed);
+    }
+
+    /// What [`HostList::wait_gate`] asked for, taken (at submission).
+    fn take_gate(&self) -> u64 {
+        self.gate.swap(0, Ordering::Relaxed)
+    }
+
+    /// As [`HostList::hudless`], taken (at submission).
+    fn take_hudless(&self) -> u64 {
+        self.hudless.swap(0, Ordering::Relaxed)
     }
 
     #[cfg(test)]
@@ -11165,8 +11563,16 @@ impl Host {
 
     #[cfg_attr(feature = "diagnostics", track_caller)]
     pub(crate) fn upload_buffer(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+        #[cfg(feature = "diagnostics")]
+        let began = std::time::Instant::now();
         MADE[0].fetch_add(1, Ordering::Relaxed);
         MADE[1].fetch_add(size, Ordering::Relaxed);
+        // A small one is placed in a block (`LEONIDA_SMALL_BUFFER_POOL`).
+        if let Some(placed) = crate::pool::small::buffer(&self.device, crate::pool::small::UPLOAD, size) {
+            #[cfg(feature = "diagnostics")]
+            buffers_made::made(buffers_made::UPLOAD, size, true, began, std::panic::Location::caller());
+            return Some(placed);
+        }
         let heap = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_UPLOAD,
             ..Default::default()
@@ -11213,6 +11619,8 @@ impl Host {
         {
             crate::book::made(b, || "an upload buffer".into());
         }
+        #[cfg(feature = "diagnostics")]
+        buffers_made::made(buffers_made::UPLOAD, size, false, began, std::panic::Location::caller());
         match made {
             Ok(()) => Some((buffer?, data.cast())),
             Err(e) => {
@@ -11226,7 +11634,7 @@ impl Host {
 
 /// The swap chain formats a presented texture can be copied into: its own
 /// family's.
-fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
+pub(crate) fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     Some(match format.0 {
         27..=32 => DXGI_FORMAT_R8G8B8A8_UNORM,
         87 | 90 | 91 => DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -11430,11 +11838,15 @@ impl Meter {
         {
             let [passes, pieces, compares] = [0, 1, 2].map(|i| CARD_PASSES[i].swap(0, Ordering::Relaxed) as f64 / frames);
             let wc_left = crate::shadow::WC_LEFT.swap(0, Ordering::Relaxed) as f64 / 1e6 / frames;
-            if passes + compares + wc_left > 0.0 {
+            let [ro_declared, ro_left] =
+                [0, 1].map(|i| crate::shadow::GPU_RO_DECLARED[i].swap(0, Ordering::Relaxed) as f64 / 1e6 / frames);
+            if passes + compares + wc_left + ro_declared > 0.0 {
                 tracing::info!(
                     "our passes over copies in the card's memory per frame: {passes:.0} hash passes over {pieces:.0} pieces after \
                      ranges were sent up (LEONIDA_CARD_REHASH_RUNS=1 joins them: now {}), {compares:.0} compare passes; \
-                     {wc_left:.1} MB declared written in write-combined memory left on the card (LEONIDA_WC_NO_BACK)",
+                     {wc_left:.1} MB declared written in write-combined memory left on the card (LEONIDA_WC_NO_BACK); \
+                     {ro_declared:.1} MB declared written in memory the console has the GPU read only, {ro_left:.1} MB of it \
+                     left out (LEONIDA_GPU_READ_ONLY_NO_BACK)",
                     if rehash_runs() { "on" } else { "off" }
                 );
             }
@@ -11603,7 +12015,7 @@ impl Meter {
                  dropped {dropped:.0} without a host pipeline ({making} being made) and \
                  {indirect:.0} indirect, of both per frame: {drop_reasons}; heap buffers {picked:.1} passes {picked_ms:.1} ms;                 texture slots written so far: {placed} placed, {objects} of objects; \
                  textures picked by index: {picked_textures} uploaded so far ({picked_mb} MB), \
-                 {picked_waiting} waiting, {picked_away} passed over unmapped; depth textures with                  unordered access: {du0} made, bound as depth {du1}x, cleared as depth {du2}x,                  unordered views refused {du3}x; buffer views left null as the host would refuse them: {refused}",
+                 {picked_waiting} waiting, {picked_away} passed over unmapped; depth textures with                  unordered access: {du0} made, bound as depth {du1}x, cleared as depth {du2}x,                  unordered views refused {du3}x; buffer views left null as the host would refuse them: {refused}; {rawcuts}",
                 picked_textures = crate::draw::HEAP_TEXTURES.load(Ordering::Relaxed),
                 picked_mb = crate::draw::HEAP_TEXTURE_BYTES.load(Ordering::Relaxed) >> 20,
                 picked_waiting = crate::draw::HEAP_TEXTURES_WAITING.load(Ordering::Relaxed),
@@ -11621,6 +12033,7 @@ impl Meter {
                     crate::resource::PLANES[1].load(Ordering::Relaxed),
                     crate::resource::PLANES[2].load(Ordering::Relaxed)
                 ),
+                rawcuts = crate::descriptor::host::raw_cuts_line(),
                 making = crate::pipeline::making(),
                 placed = crate::descriptor::host::PLACED_TEXTURE_SLOTS.load(Ordering::Relaxed),
                 objects = crate::descriptor::host::OBJECT_TEXTURE_SLOTS.load(Ordering::Relaxed)
@@ -11709,6 +12122,28 @@ impl Host {
     ) -> Option<bool> {
         // SAFETY: a live resource.
         let desc = unsafe { texture.GetDesc() };
+        // Leonida: whether the title presents the interface on a plane of its own (what frame generation could be
+        // given as the interface, apart from the scene), said each time that changes, a few times at most.
+        {
+            static LAST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+            static SAID: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+            let now = if overlay.is_some() { 2 } else { 1 };
+            if LAST.swap(now, Ordering::Relaxed) != now && SAID.fetch_add(1, Ordering::Relaxed) < 6 {
+                match overlay {
+                    Some((over, _)) => {
+                        // SAFETY: a live overlay resource.
+                        let d = unsafe { over.GetDesc() };
+                        tracing::info!(
+                            frame,
+                            scene = ?(desc.Width, desc.Height, desc.Format.0),
+                            interface = ?(d.Width, d.Height, d.Format.0),
+                            "presents: the interface on a plane of its own over the scene"
+                        );
+                    }
+                    None => tracing::info!(frame, scene = ?(desc.Width, desc.Height, desc.Format.0), "presents: one plane"),
+                }
+            }
+        }
         let planes = overlay.and_then(|(over, over_state)| {
             // SAFETY: a live overlay resource.
             let over_desc = unsafe { over.GetDesc() };
@@ -12051,9 +12486,15 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             crate::replay::record::present(texture, state);
             let mut showing = crate::timeline::span("the host's Present");
+            // Leonida: held to a fraction of the recent mean interval (`LEONIDA_PRESENT_SMOOTH`).
+            crate::smooth::hold();
+            // Leonida: for the A/B phase lines, when each frame is handed over to be shown.
+            #[cfg(feature = "diagnostics")]
+            crate::ab::shown();
             // Leonida: with bars, frame generation is told where in the buffer the picture is.
             crate::fg::picture_box((!whole).then_some([placed.left, placed.top, width, height]));
-            crate::fg::present_start();
+            // (With one plane, the texture whose copy without the interface is tagged.)
+            crate::fg::present_start(frame, (!composed).then_some(texture));
             if p.presents_tearing {
                 // ([`tearing`]: shown at once; a refused one ends that for the run.)
                 let shown = p.swap_chain.Present(0, DXGI_PRESENT_ALLOW_TEARING);
@@ -12065,7 +12506,8 @@ impl Host {
             } else {
                 let _ = p.swap_chain.Present(0, DXGI_PRESENT(0));
             }
-            crate::fg::present_end();
+            crate::smooth::presented();
+            crate::fg::present_end(frame);
             showing.next("the frame meter");
             #[cfg(feature = "diagnostics")]
             p.panel.frame(p.meter.line_due());
@@ -12301,8 +12743,16 @@ impl Host {
     /// the common state (buffers move out of it implicitly).
     #[cfg_attr(feature = "diagnostics", track_caller)]
     pub(crate) fn shared_buffer(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+        #[cfg(feature = "diagnostics")]
+        let began = std::time::Instant::now();
         MADE[2].fetch_add(1, Ordering::Relaxed);
         MADE[3].fetch_add(size, Ordering::Relaxed);
+        // A small one is placed in a block (`LEONIDA_SMALL_BUFFER_POOL`).
+        if let Some(placed) = crate::pool::small::buffer(&self.device, crate::pool::small::SHARED, size) {
+            #[cfg(feature = "diagnostics")]
+            buffers_made::made(buffers_made::SHARED, size, true, began, std::panic::Location::caller());
+            return Some(placed);
+        }
         let heap = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_CUSTOM,
             CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,
@@ -12353,6 +12803,8 @@ impl Host {
         {
             crate::book::made(b, || "a shared buffer".into());
         }
+        #[cfg(feature = "diagnostics")]
+        buffers_made::made(buffers_made::SHARED, size, false, began, std::panic::Location::caller());
         match made {
             Ok(()) => Some((buffer?, data.cast())),
             Err(e) => {
@@ -13566,6 +14018,66 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
         assert_eq!(ram_idle_ms(Some(0)), 2_000);
         // Missing falls back to normal
         assert_eq!(ram_idle_ms(None), 10_000);
+    }
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use super::*;
+
+    /// Leonida: a list behind the gate in the card's queue (`Host::execute_gated`,
+    /// `HostList::wait_gate`) runs only after what the gate's thread was given has been done,
+    /// however long that takes: the work writes a word into upload memory 30 ms after it is given
+    /// (the card has long reached the gate by then), and the list behind the gate copies the word
+    /// out. Without the gate the copy reads the 0 that was there before: `TEST_NO_GATE=1` leaves the
+    /// list's wait out, and the test fails (as it did on an RTX 4060 Ti, 2026-11-29).
+    #[test]
+    #[ignore = "wants LEONIDA_LATE_WAIT=3 and a process of its own"]
+    fn a_list_behind_the_gate_reads_what_was_done_before_it_opened() {
+        let Some(host) = host() else {
+            return;
+        };
+        assert!(late(), "set LEONIDA_LATE_WAIT=3");
+        let (slow_from, slow_to) = (host.uav_buffer(64 << 20).unwrap(), host.uav_buffer(64 << 20).unwrap());
+        for round in 1..=4u32 {
+            let (upload, data) = host.upload_buffer(4096).unwrap();
+            let (out, read) = host.shared_buffer(4096).unwrap();
+            // SAFETY: inside the mappings.
+            unsafe {
+                data.cast::<u32>().write_volatile(0);
+                read.cast::<u32>().write_volatile(1);
+            }
+            // A list of ours that keeps the card busy a little, as the bake's uploads do.
+            let a = host.new_list().unwrap();
+            // SAFETY: an open list; live buffers.
+            unsafe {
+                for _ in 0..4 {
+                    a.list.CopyBufferRegion(&slow_to, 0, &slow_from, 0, 64 << 20);
+                }
+            }
+            a.close();
+            let at = data as usize;
+            let then = Box::new(move || {
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                // SAFETY: the upload memory lives until the round's end, after the settle below.
+                unsafe { (at as *mut u32).write_volatile(0xC0DE_0000 | round) };
+            });
+            let (number, value) = host.execute_gated(Some(&a), then);
+            assert!(number > 0 && value > 0, "sent ahead with a gate, round {round}");
+            // The list that needs it: the word copied out, behind the gate.
+            let b = host.new_list().unwrap();
+            b.wait_gate(if std::env::var_os("TEST_NO_GATE").is_some() { 0 } else { value });
+            // SAFETY: an open list; live buffers.
+            unsafe { b.list.CopyBufferRegion(&out, 0, &upload, 0, 4) };
+            b.close();
+            let last = host.execute_own(&b);
+            settle_now(WHY_SYNC);
+            assert!(FINISHED.load(Ordering::Acquire) >= last);
+            // SAFETY: the mapping, written by the list, which has landed.
+            let got = unsafe { read.cast::<u32>().read_volatile() };
+            assert_eq!(got, 0xC0DE_0000 | round, "the word the gate's work wrote, round {round}");
+            drop((a, b, upload, out));
+        }
     }
 }
 

@@ -1633,6 +1633,57 @@ pub(super) fn with_first_half_pairs<R>(translate: impl FnOnce() -> R) -> R {
     result
 }
 
+/// The form of a pixel program for draws under the console's sample mask ([`with_pixel_mask`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PixelMask {
+    /// The row of the input signature the program reads `SV_Position` from when its own
+    /// signature has none: the row the stage before it writes the position in
+    /// ([`super::position_row`]); `None`, after the program's other rows. The host links a pixel
+    /// program's position by its row, as any other input: in another row than the vertex or mesh
+    /// program's, the pipeline is refused.
+    pub position_row: Option<u32>,
+}
+
+thread_local! {
+    /// The form pixel programs are translated in for draws under the console's sample mask
+    /// ([`with_pixel_mask`]); `None`: the plain one.
+    static PIXEL_MASK: std::cell::Cell<Option<PixelMask>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` (a translation, on this thread) with pixel programs made for draws under the
+/// console's sample mask (`OMSetSampleMaskX`): at entry each pixel whose place in its 2x2 quad
+/// has its bit clear in the dword the host sets ([`super::shader::USER_PIXEL_MASK`]) is
+/// discarded, and the program loses D3D12's early depth test (`LEONIDA_EARLY_DEPTH`), which
+/// would write the depth of the pixels it discards. Other stages are left alone.
+///
+/// The title fades between an object's levels of detail this way: the old and the new one drawn
+/// with complementary masks, a pixel of each quad more every few frames. A host pipeline has no
+/// mask that changes per draw and by pixel of the quad (its `SampleMask` is per sample of each
+/// pixel alike), so draws under one take a second translation of their pixel program, made only
+/// for them, and every other draw keeps the first. The caller keys its cache by the form
+/// (`leonida-gpu`'s `shader_cache`); the translator reads no switch for it.
+///
+/// From trustno1-coder/VIctory-NVIDIA 0938dd9 (GPL-3.0-or-later). There a program without
+/// `SV_Position` always reads it after its other rows ([`PixelMask::position_row`] `None`); a
+/// vertex program that writes the position before its attributes then has no pipeline with it.
+pub fn with_pixel_mask<R>(mask: PixelMask, f: impl FnOnce() -> R) -> R {
+    /// Puts the thread's choice back, also when `f` panics (a pipeline's build is caught and its
+    /// thread goes on to other programs).
+    struct Back(Option<PixelMask>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            PIXEL_MASK.set(self.0);
+        }
+    }
+    let _back = Back(PIXEL_MASK.replace(Some(mask)));
+    f()
+}
+
+/// Whether this thread translates in the masked form ([`with_pixel_mask`]).
+pub(super) fn pixel_mask_form() -> bool {
+    PIXEL_MASK.get().is_some()
+}
+
 /// How many exchanges of a console wave64 program in two host waves get dwords of their own
 /// (`LEONIDA_EXCHANGE_SITES`, 24 unless set; 0: all share one pair, as before). An exchange
 /// that runs once per thread (no loop around it) needs one group barrier, after the stores
@@ -1801,6 +1852,16 @@ struct Pack {
     group: [Option<V>; 3],
     /// Where this thread's slice of group-shared memory begins.
     base: Option<V>,
+}
+
+/// Whether a console program's LDS operations are bounded by its own allocation
+/// (`Shader::program_lds_dwords`): outside it a read gives 0 and a write or atomic is dropped, as
+/// on the console, so none reaches the translator's own words after it or a packed neighbour's
+/// slice. `LEONIDA_LDS_BOUNDS=0`: every address taken as in bounds, as before (a compare and a
+/// select fewer per access).
+fn lds_bounds() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LEONIDA_LDS_BOUNDS").is_none_or(|v| v != "0"))
 }
 
 /// Whether programs with console lanes in groups of several host waves take their console
@@ -2101,6 +2162,7 @@ impl<'a> Lower<'a> {
         } else if let StageIo::Cs(cs) = x.native.io {
             s.threads = Some(cs.threads);
             s.lds_dwords = cs.lds_bytes() / 4;
+            s.program_lds_dwords = Some(s.lds_dwords);
             // Code reading other lanes needs the console's wave size and
             // lane order; so do lane masks read as numbers, and LDS shared
             // within one wave, where the console compiler leaves out barriers.
@@ -2367,6 +2429,7 @@ impl<'a> Lower<'a> {
             s.prims = x.prims.clone();
             s.threads = Some([ms.threads, 1, 1]);
             s.lds_dwords = ms.lds_bytes.div_ceil(4);
+            s.program_lds_dwords = Some(s.lds_dwords);
             s.mesh = Some(super::shader::Mesh {
                 max_vertices: ms.max_vertices,
                 max_primitives: ms.max_primitives,
@@ -3222,6 +3285,11 @@ impl<'a> Lower<'a> {
             self.swap_lanes();
             r?;
         }
+        if self.s.pixel
+            && let Some(mask) = PIXEL_MASK.get()
+        {
+            self.pixel_mask(mask).map_err(|w| unsupported(0, w))?;
+        }
         if let Some(mesh) = self.s.mesh {
             self.mesh_prologue(mesh).map_err(|w| unsupported(0, w))?;
             self.block[order[0]] = Some(self.cur);
@@ -3499,6 +3567,57 @@ impl<'a> Lower<'a> {
             }
         };
         self.load_input(id, col)
+    }
+
+    /// The sample mask's test at entry ([`with_pixel_mask`]): the pixel's place in its 2x2 quad
+    /// from `SV_Position` (an input the program is given when its signature lacks one, in the row
+    /// `mask` names), its bit in the host's dword, and a discard where the bit is clear, as the
+    /// program's own kills are discarded. What it computes is `shader::quad_place`.
+    fn pixel_mask(&mut self, mask: PixelMask) -> Result<(), Why> {
+        self.s.flags &= !flags::EARLY_DEPTH_STENCIL;
+        if !self.s.inputs.iter().any(|e| e.kind == 3) {
+            let after = self.s.inputs.iter().filter_map(|e| e.row).map(|r| r + 1).max().unwrap_or(0);
+            let row = mask.position_row.unwrap_or(after);
+            // (Where the stage before writes the position, a pixel program linked to it reads
+            // nothing else.)
+            if self.s.inputs.iter().any(|e| e.row == Some(row)) {
+                return Err("the row of the position the sample mask reads is another input's");
+            }
+            // (Centroid beside a conservative depth output, as `emit` makes a declared one.)
+            let interp = if self.s.outputs.iter().any(|e| matches!(e.kind, 18 | 19)) { 5 } else { 4 };
+            self.s.inputs.push(SigElement {
+                name: "SV_Position".into(),
+                index: 0,
+                kind: 3,
+                comp: 9,
+                interp,
+                row: Some(row),
+                col: 0,
+                cols: 4,
+                usage: 0,
+                half: false,
+            });
+        }
+        let entry = self.s.entry;
+        let one = self.s.m.i32(1);
+        let mut parity = [one; 2];
+        for (c, bit) in parity.iter_mut().enumerate() {
+            let Val::I32(bits) = self.input(Input::Position(c as u8)) else {
+                return Err("the pixel's position for the sample mask");
+            };
+            let f = self.s.m.cast(entry, Cast::Bitcast, bits, self.s.t.f32);
+            let i = self.s.m.cast(entry, Cast::FpToUi, f, self.s.t.i32);
+            *bit = self.s.m.bin(entry, Bin::And, i, one);
+        }
+        let y = self.s.m.bin(entry, Bin::Shl, parity[1], one);
+        let place = self.s.m.bin(entry, Bin::Or, parity[0], y);
+        let mask = self.host_word(RootType::Other(super::shader::USER_PIXEL_MASK), 0, 0);
+        let kept = self.s.m.bin(entry, Bin::LShr, mask, place);
+        let kept = self.s.m.bin(entry, Bin::And, kept, one);
+        let zero = self.s.m.i32(0);
+        let kill = self.s.m.cmp(entry, pred::EQ, kept, zero);
+        self.s.op(entry, "discard", Attr::NoUnwind, self.s.t.void, 82, &[kill]);
+        Ok(())
     }
 
     /// A packed program's first code (`Pack`): the host thread's console group, found from the
@@ -6279,21 +6398,54 @@ impl<'a> Lower<'a> {
         if let Some(dwords) = paired_lds {
             return self.paired_lds(inst, a, guard, dwords);
         }
-        // shortcut: LDS addresses are taken as dword-aligned and in bounds
-        // (out-of-bounds console accesses read 0 and drop writes).
-        let dword = |l: &mut Self, bytes: u32| -> V {
+        // shortcut: LDS addresses are taken as dword-aligned.
+        // Leonida: past the program's own LDS (a dword beyond its allocation), as on the console, a
+        // read gives 0 and a write or atomic is dropped, so that no access reaches the words the
+        // translator keeps after it (the halves' counter, the exchange, the ticket) or a packed
+        // neighbour's slice. After D33T0X/Native-Runtime 733b7cc and 745db9a (its `xlate`,
+        // GPL-3.0-or-later): a console wave64 program there clearing 4,096 bytes of its 3,300
+        // wrote into the translator's exchange, and its shadow tile counts came out as other data.
+        // `LEONIDA_LDS_BOUNDS=0`: every address taken as in bounds, as before ([`lds_bounds`]).
+        let bound = lds_bounds().then(|| self.s.program_lds_dwords.unwrap_or(self.s.lds_dwords));
+        let dword = |l: &mut Self, bytes: u32| -> (V, Option<V>) {
             let c = l.cur;
             let o = l.s.m.i32(bytes);
             let at = l.s.m.bin(c, Bin::Add, a, o);
             let two = l.s.m.i32(2);
             let index = l.s.m.bin(c, Bin::LShr, at, two);
+            let (index, inside) = match bound {
+                Some(n) => {
+                    let (n, zero) = (l.s.m.i32(n), l.s.m.i32(0));
+                    let inside = l.s.m.cmp(c, pred::IULT, index, n);
+                    (l.s.m.select(c, inside, index, zero), Some(inside))
+                }
+                None => (index, None),
+            };
             // (packed: this console group's slice)
             let index = match l.pack_lds_base() {
                 Some(base) => l.s.m.bin(c, Bin::Add, index, base),
                 None => index,
             };
             let lds = l.s.lds();
-            l.s.m.element(c, lds, index)
+            (l.s.m.element(c, lds, index), inside)
+        };
+        // A lane's guard with its access's being inside.
+        let and = |l: &mut Self, guard: Option<V>, inside: Option<V>| -> Option<V> {
+            match (guard, inside) {
+                (Some(g), Some(i)) => Some(l.s.m.bin(l.cur, Bin::And, g, i)),
+                (g, None) => g,
+                (None, i) => i,
+            }
+        };
+        // A value read, 0 where the access was outside.
+        let zeroed = |l: &mut Self, x: V, inside: Option<V>| -> V {
+            match inside {
+                Some(i) => {
+                    let zero = l.s.m.i32(0);
+                    l.s.m.select(l.cur, i, x, zero)
+                }
+                None => x,
+            }
         };
         let width = |n: &str| match n.rsplit('_').next() {
             Some("b64") => 2,
@@ -6327,7 +6479,7 @@ impl<'a> Lower<'a> {
                 || name.ends_with("_d16_hi")
         });
         if let Some(bits) = sub {
-            let p = dword(self, offset);
+            let (p, inside) = dword(self, offset);
             let o = self.s.m.i32(offset);
             let at = self.s.m.bin(c, Bin::Add, a, o);
             let three = self.s.m.i32(3);
@@ -6337,6 +6489,7 @@ impl<'a> Lower<'a> {
             if name.starts_with("ds_read") {
                 let reg = dst_reg.ok_or("an LDS read result")?;
                 let w = self.s.m.load(c, p);
+                let w = zeroed(self, w, inside);
                 let x = self.s.m.bin(c, Bin::LShr, w, sh);
                 let x = if base.contains("_i") {
                     let k = self.s.m.i32(32 - bits);
@@ -6379,6 +6532,7 @@ impl<'a> Lower<'a> {
                 let ones = self.s.m.i32(u32::MAX);
                 let keep = self.s.m.bin(c, Bin::Xor, m, ones);
                 use super::bitcode::Rmw;
+                let guard = and(self, guard, inside);
                 let at = self.begin_guarded(guard);
                 self.s.m.atomic(self.cur, Rmw::And, p, keep);
                 self.s.m.atomic(self.cur, Rmw::Or, p, x);
@@ -6398,8 +6552,9 @@ impl<'a> Lower<'a> {
             let mut n = 0;
             for (off, w) in elements {
                 for k in 0..w {
-                    let p = dword(self, off + 4 * k);
+                    let (p, inside) = dword(self, off + 4 * k);
                     let x = self.s.m.load(self.cur, p);
+                    let x = zeroed(self, x, inside);
                     self.write(inst, Reg::V(reg + n), x, guard);
                     n += 1;
                 }
@@ -6423,8 +6578,11 @@ impl<'a> Lower<'a> {
             }
             let at = self.begin_guarded(guard);
             for (off, x) in stores {
-                let p = dword(self, off);
+                let (p, inside) = dword(self, off);
+                // (each dword dropped on its own where it lies outside)
+                let one = self.begin_guarded(inside);
                 self.s.m.store(self.cur, p, x);
+                self.end_guarded(one, &[]);
             }
             self.end_guarded(at, &[]);
             return Ok(());
@@ -6459,7 +6617,9 @@ impl<'a> Lower<'a> {
             Some((_, v)) => self.i32_of(v).unwrap_or(self.s.m.i32(0)),
             None => self.s.m.i32(0),
         };
-        let p = dword(self, offset);
+        // (an atomic outside is dropped: its lane keeps the register as it was)
+        let (p, inside) = dword(self, offset);
+        let guard = and(self, guard, inside);
         if let Some(max) = match op.as_str() {
             "max_f32" => Some(true),
             "min_f32" => Some(false),
