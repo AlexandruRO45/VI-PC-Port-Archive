@@ -681,6 +681,54 @@ fn half_sum_and_packed_lane_cross_host_halves() {
     }
 }
 
+/// The f16 sum in groups of two and four console waves (pair meetings on a
+/// host of 32-lane waves): every console wave sums its own lanes, over the
+/// whole wave and over its lanes below 40, and tags the sum with its own
+/// lane 31 or 63. The sum exchanges the halves' sums, then a ballot and a
+/// lane; each exchange is a meeting of the two halves.
+#[test]
+fn half_sums_in_groups_of_several_console_waves() {
+    let nvidia = super::Target {
+        lanes_min: 32,
+        lanes_max: 32,
+    };
+    for threads in [128, 256] {
+        for (name, below, sum_bits) in [("all", 64, 0x5400), ("first40", 40, 0x5100)] {
+            for (finish_low, lane) in [(true, 31), (false, 63)] {
+                let mut body = vec![
+                    0x7E0A_0300,                 // v_mov_b32 v5, v0
+                    0x360C_00BF,                 // v_and_b32 v6, 63, v0
+                    0x7D88_0C80 | (128 + below), // v_cmp_gt_u32 vcc, below, v6
+                    0x3408_0090,                 // v_lshlrev_b32 v4, 16, v0
+                    0x3800_08FF,
+                    0x3C00,      // v_or_b32 v0, 1.0h, v4
+                    0xBE8C_246A, // s_and_saveexec_b64 s[12:13], vcc
+                ];
+                body.extend(reduction_scan_of(0x32, 0x80, None, finish_low));
+                body.extend([
+                    0x88FE_0C7E, // s_or_b64 exec, exec, s[12:13]
+                    0x7E00_0305, // v_mov_b32 v0, v5 (restore the output index)
+                    0x7E04_020A, // v_mov_b32 v2, s10
+                ]);
+                let p = program(&body, threads);
+                emit_for(&p, nvidia)
+                    .unwrap_or_else(|e| panic!("{threads} threads, {name}, lane {lane}: {e:?}"));
+                let label = format!("{name}_tag{lane}");
+                // (the lane's thread tags the sum where the lane is summed)
+                let want = |t: u32| {
+                    let tag = if lane < below {
+                        64 * (t / 64) + lane
+                    } else {
+                        0
+                    };
+                    tag << 16 | sum_bits
+                };
+                program_case(&label, &p, want, true);
+            }
+        }
+    }
+}
+
 /// Without an adapter (CI, WARP): the scan above leaves one f16 sum whose
 /// high half is the lane it ends in (31 or 63), and it translates for a
 /// partial group too.

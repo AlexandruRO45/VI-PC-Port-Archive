@@ -1506,10 +1506,13 @@ impl<'a> Lower<'a> {
                     let bits = self.as_int(r);
                     let (lo, hi) = self.exchange(c, bits);
                     let (lo, hi) = (self.as_float(lo), self.as_float(hi));
-                    self.s.m.bin(c, Bin::Add, lo, hi)
+                    self.s.m.bin(self.cur, Bin::Add, lo, hi)
                 } else {
                     r
                 };
+                // (Pair meetings: each exchange of the halves goes on in a
+                // new block.)
+                let c = self.cur;
                 let r = self
                     .s
                     .op(c, "legacyF32ToF16", Attr::ReadNone, self.s.t.i32, 130, &[r]);
@@ -1517,6 +1520,7 @@ impl<'a> Lower<'a> {
                 // Lane `hi` runs the section on the console even where it is
                 // elsewhere on the host; there it holds the identity.
                 let (lo, upper) = self.console_ballot(c, on);
+                let c = self.cur;
                 let word = if hi < 32 { lo } else { upper };
                 let (sh, one, z) = (self.s.m.i32(hi % 32), self.s.m.i32(1), self.s.m.i32(0));
                 let bit = self.s.m.bin(c, Bin::LShr, word, sh);
@@ -1524,6 +1528,7 @@ impl<'a> Lower<'a> {
                 let there = self.s.m.cmp(c, pred::NE, bit, z);
                 let lane = self.s.m.i32(hi);
                 let at = self.console_read_lane(x, lane);
+                let c = self.cur;
                 let top = self.s.m.select(c, there, at, id);
                 let high = self.s.m.i32(0xFFFF_0000);
                 let top = self.s.m.bin(c, Bin::And, top, high);
