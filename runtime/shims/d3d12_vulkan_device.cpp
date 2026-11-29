@@ -12595,6 +12595,7 @@ struct DeviceState {
         ViewKey view_key{};
         std::size_t sv_key_pos = 0;
         bool from_title_heap = false;  // true when evictable (bind_title_image or eligible !known_heap console view)
+        bool in_known_heap = false;    // true when written into a layer-owned visible_heaps / cpu_view_heaps slot
         std::uint64_t last_seen_gen = 0;
     };
     std::unordered_map<leonida::DescriptorKey, ImageKeyEntry, DescriptorKeyHash> image_entries;
@@ -12644,6 +12645,7 @@ struct DeviceState {
     struct PendingImageKey {
         leonida::gfx10::Image image{};
         bool evictable = false;
+        bool in_known_heap = false;
     };
     struct PendingImage {
         VkImage zero = VK_NULL_HANDLE;
@@ -13018,7 +13020,7 @@ struct DeviceState {
     bool bind_image_locked(const leonida::gfx10::ImageWords& words, const leonida::gfx10::Image& image,
                            VkImage vk_image, VkFormat image_format, VkImageAspectFlags aspects, bool storage,
                            bool allow_channel_cast = false, VkFormat uint_backed = VK_FORMAT_UNDEFINED,
-                           const char** why = nullptr, bool evictable = false) {
+                           const char** why = nullptr, bool evictable = false, bool in_known_heap = false) {
         namespace g = leonida::gfx10;
         if (!bindless) return false;
         const bool effective_evictable = evictable || binding_from_title_heap;
@@ -13029,9 +13031,12 @@ struct DeviceState {
             const std::uint32_t filled_from = pending->second.first_mip;
             const std::uint32_t view_min_mip = leonida::effective_min_mip(image.first_mip, g::image_min_lod(words));
             if (view_min_mip < filled_from) {
-                auto [it, inserted] =
-                    pending->second.keys.try_emplace(words, PendingImageKey{image, effective_evictable});
-                if (!inserted && !effective_evictable) it->second.evictable = false;
+                auto [it, inserted] = pending->second.keys.try_emplace(
+                    words, PendingImageKey{image, effective_evictable, in_known_heap});
+                if (!inserted) {
+                    if (!effective_evictable) it->second.evictable = false;
+                    if (in_known_heap) it->second.in_known_heap = true;
+                }
                 const std::uint32_t last_mip = image.mip_count ? image.first_mip + image.mip_count - 1 : image.first_mip;
                 const bool can_partial_clamp =
                     !pending->second.zero && filled_from != UINT32_MAX && info.image_view_min_lod && !storage &&
@@ -13082,14 +13087,15 @@ struct DeviceState {
         const bool sampled_only = uint_backed || (view_format != image_format && view_format != VK_FORMAT_UNDEFINED);
         return bind_image_views_locked(words, image, vk_image, view_format, channels_format,
                                        uint_backed ? image_format : view_format, aspects, true, storage, {},
-                                       sampled_only, why, effective_evictable, is_zero_view, partial_min_lod);
+                                       sampled_only, why, effective_evictable, is_zero_view, partial_min_lod,
+                                       in_known_heap);
     }
     // The same for a view whose formats the caller has worked out: `view_format` of the sampled view (made when
     // `sampled`), `channels_format` whose channels the T#'s swizzle selects from, `storage_format` of the storage view.
     bool bind_image(const leonida::gfx10::ImageWords& words, const leonida::gfx10::Image& image, VkImage vk_image,
                     VkFormat view_format, VkFormat channels_format, VkFormat storage_format,
                     VkImageAspectFlags aspects, bool sampled, bool storage, VolumeSlices slices,
-                    const void* evictable_owner = nullptr) {
+                    const void* evictable_owner = nullptr, bool in_known_heap = false) {
         std::lock_guard lock(descriptor_mutex);
         bool evictable = false;
         if (evictable_owner) {
@@ -13097,13 +13103,15 @@ struct DeviceState {
             evictable = (it != images_by_address.end() && it->second == evictable_owner);
         }
         return bind_image_views_locked(words, image, vk_image, view_format, channels_format, storage_format, aspects,
-                                       sampled, storage, slices, true, nullptr, evictable, false, 0.0f);
+                                       sampled, storage, slices, true, nullptr, evictable, false, 0.0f,
+                                       in_known_heap);
     }
     bool bind_image_views_locked(const leonida::gfx10::ImageWords& words, const leonida::gfx10::Image& image,
                                  VkImage vk_image, VkFormat view_format, VkFormat channels_format,
                                  VkFormat storage_format, VkImageAspectFlags aspects, bool sampled, bool storage,
                                  VolumeSlices slices, bool sampled_only, const char** why = nullptr,
-                                 bool evictable = false, bool is_zero_view = false, float partial_min_lod = 0.0f) {
+                                 bool evictable = false, bool is_zero_view = false, float partial_min_lod = 0.0f,
+                                 bool in_known_heap = false) {
         namespace g = leonida::gfx10;
         if (!bindless) {
             if (storage) log_once("unordered-access view needs the Vulkan bindless set; type", int(image.type));
@@ -13115,9 +13123,12 @@ struct DeviceState {
                 const std::uint32_t filled_from = pending->second.first_mip;
                 const std::uint32_t view_min_mip = leonida::effective_min_mip(image.first_mip, g::image_min_lod(words));
                 if (view_min_mip < filled_from) {
-                    auto [it, inserted] =
-                        pending->second.keys.try_emplace(words, PendingImageKey{image, effective_evictable});
-                    if (!inserted && !effective_evictable) it->second.evictable = false;
+                    auto [it, inserted] = pending->second.keys.try_emplace(
+                        words, PendingImageKey{image, effective_evictable, in_known_heap});
+                    if (!inserted) {
+                        if (!effective_evictable) it->second.evictable = false;
+                        if (in_known_heap) it->second.in_known_heap = true;
+                    }
                     const std::uint32_t last_mip =
                         image.mip_count ? image.first_mip + image.mip_count - 1 : image.first_mip;
                     const bool can_partial_clamp =
@@ -13163,6 +13174,7 @@ struct DeviceState {
             existing->second.view_key.min_lod_bits == min_lod_bits) {
             const std::uint64_t gen = ++tsharp_use_gen;
             existing->second.last_seen_gen = gen;
+            if (in_known_heap) existing->second.in_known_heap = true;
             const auto sv_it = shared_views.find(existing->second.view_key);
             if (sv_it != shared_views.end()) {
                 const bool was_evictable = is_evictable_sv(sv_it->second);
@@ -13288,6 +13300,7 @@ struct DeviceState {
                 existing->second.view_key = vk_key;
                 existing->second.sv_key_pos = new_pos;
                 existing->second.from_title_heap = new_from_title;
+                if (in_known_heap) existing->second.in_known_heap = true;
                 existing->second.last_seen_gen = gen;
                 detach_view_key_locked(old_vk_key, old_pos, old_from_title, /*upgrading=*/true, old_addr);
                 // The console heap slots holding these words carry the read-only entry's index in their dword 6
@@ -13309,6 +13322,7 @@ struct DeviceState {
                 key_entry.view_key = vk_key;
                 key_entry.sv_key_pos = new_pos;
                 key_entry.from_title_heap = from_title;
+                key_entry.in_known_heap = in_known_heap;
                 key_entry.last_seen_gen = gen;
                 image_entries.emplace(words, std::move(key_entry));
                 image_keys.emplace(image.address, words);
@@ -15510,15 +15524,20 @@ public:
                 if (min_mip < from) {
                     const std::uint32_t last_mip =
                         decoded.mip_count ? decoded.first_mip + decoded.mip_count - 1 : decoded.first_mip;
-                    DeviceState::PendingImageKey pk{decoded, entry->second.from_title_heap};
-                    p.keys.try_emplace(it->second, pk);
+                    DeviceState::PendingImageKey pk{decoded, entry->second.from_title_heap,
+                                                    entry->second.in_known_heap};
+                    auto [pit, pinserted] = p.keys.try_emplace(it->second, pk);
+                    if (!pinserted) {
+                        if (!pk.evictable) pit->second.evictable = false;
+                        if (pk.in_known_heap) pit->second.in_known_heap = true;
+                    }
                     if (from <= last_mip) {
-                        to_clamp.emplace_back(it->second, pk);
+                        to_clamp.emplace_back(it->second, pit->second);
                         ++it;
                     } else {
                         // Accessible mip range ends before `from`: detach pre-existing view so it reads fallback until
                         // `filled_from <= last_mip` (never sampling unfilled mips 0..from-1).
-                        if (device_.tsharp_index_words) changed_keys.push_back(it->second);
+                        if (device_.tsharp_index_words && pit->second.in_known_heap) changed_keys.push_back(it->second);
                         if (device_.bindless) device_.bindless->erase_key(it->second);
                         const auto vk_key = entry->second.view_key;
                         const std::size_t key_pos = entry->second.sv_key_pos;
@@ -15537,8 +15556,8 @@ public:
                 device_.note_texture_change(leonida::SlotChange::texture_gone, image_address_);
             for (const auto& [words, pk] : to_clamp) {
                 device_.bind_image_locked(words, pk.image, image_, format_, aspects_, false, has_view_format_list(),
-                                          uint_backed_, nullptr, pk.evictable);
-                if (device_.tsharp_index_words) changed_keys.push_back(words);
+                                          uint_backed_, nullptr, pk.evictable, pk.in_known_heap);
+                if (device_.tsharp_index_words && pk.in_known_heap) changed_keys.push_back(words);
             }
         }
         if (device_.tsharp_index_words && !changed_keys.empty())
@@ -15587,8 +15606,9 @@ public:
                 if (had_zero) device_.forget_image_views_locked(image_address_);
                 for (const auto& [words, pending_key] : to_bind) {
                     device_.bind_image_locked(words, pending_key.image, image_, format_, aspects_, false,
-                                              has_view_format_list(), uint_backed_, nullptr, pending_key.evictable);
-                    if (device_.tsharp_index_words) published_keys.push_back(words);
+                                              has_view_format_list(), uint_backed_, nullptr, pending_key.evictable,
+                                              pending_key.in_known_heap);
+                    if (device_.tsharp_index_words && pending_key.in_known_heap) published_keys.push_back(words);
                 }
                 // Its image is there now (or finer mips arrived): title-written T#s refused or zero-indexed while
                 // waiting (recorded as texture_waiting) wake via texture_added without forcing already-bound unchanged
@@ -16604,7 +16624,7 @@ bool DeviceState::materialize_sample(const leonida::DescriptorKey& key) {
     }
     const auto image = sample.owner->bound_image();
     const bool ok = image && bind_image(key, sample.image, image, sample.view_format, sample.channels_format,
-                                      sample.view_format, sample.owner->aspects(), true, false, {});
+                                      sample.view_format, sample.owner->aspects(), true, false, {}, nullptr, true);
     if (ok) {
         context->note_shader_image(sample.owner->id());
         std::lock_guard lock(pending_view_mutex);
@@ -29718,7 +29738,8 @@ private:
             const bool registered = state_.bind_image(words, image, bound, view_format,
                                                        channels_format, storage_format, resource.aspects(),
                                                        sampled, storage, slices,
-                                                       maybe_evictable ? static_cast<const void*>(&resource) : nullptr);
+                                                       maybe_evictable ? static_cast<const void*>(&resource) : nullptr,
+                                                       known_heap);
             if (registered && (resource.sparse_image() || storage_plane)) state_.context->note_shader_image(resource.id());
             if (!registered && (g::multisampled(image.type) || storage_plane)) return;
             // In the layer's own heaps the bytes written here are what shaders load: dword 6 carries the index
