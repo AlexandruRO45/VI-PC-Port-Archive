@@ -83,6 +83,7 @@ const RTV_RING: u32 = 1024;
 pub(crate) struct Host {
     pub(crate) device: ID3D12Device,
     pub(crate) depth_bounds_supported: bool,
+    wave_target: victory_shader::emit::WaveTarget,
     queue: ID3D12CommandQueue,
     fence: ID3D12Fence,
     /// The last value signalled on `fence`, behind the submission lock.
@@ -182,6 +183,12 @@ pub(crate) fn host() -> Option<&'static Host> {
     .as_ref()
 }
 
+/// The selected translation target of the same device used for execution.
+/// Keep the legacy native mode when no device or capability probe is available.
+pub(crate) fn wave_target() -> victory_shader::emit::WaveTarget {
+    host().map_or(victory_shader::emit::WaveTarget::Native, |h| h.wave_target)
+}
+
 fn create() -> windows::core::Result<Host> {
     // SAFETY: plain D3D12 object creation with valid descriptions.
     unsafe {
@@ -245,10 +252,10 @@ fn create() -> windows::core::Result<Host> {
             )
             .is_ok()
             && options.DepthBoundsTestSupported.as_bool();
-        // Probe the actual D3D12 device, not the vendor name. This is only
-        // a capability report: no translation or cache policy changes yet.
+        // Probe the actual D3D12 device, not the vendor name.
+        use victory_shader::emit::WaveTarget;
         let mut waves = D3D12_FEATURE_DATA_D3D12_OPTIONS1::default();
-        match device.CheckFeatureSupport(
+        let wave_target = match device.CheckFeatureSupport(
             D3D12_FEATURE_D3D12_OPTIONS1,
             (&raw mut waves).cast(),
             size_of_val(&waves) as u32,
@@ -257,17 +264,28 @@ fn create() -> windows::core::Result<Host> {
                 let enabled = waves.WaveOps.as_bool();
                 let min = waves.WaveLaneCountMin;
                 let max = waves.WaveLaneCountMax;
+                let wave64 = wave_path(enabled, min, max, 64);
+                let target = if wave64 == WavePath::EmulationRequired {
+                    WaveTarget::Wave32Only
+                } else {
+                    WaveTarget::Native
+                };
                 tracing::info!(
                     wave_ops = enabled,
                     min_lanes = min,
                     max_lanes = max,
                     wave32 = ?wave_path(enabled, min, max, 32),
-                    wave64 = ?wave_path(enabled, min, max, 64),
+                    wave64 = ?wave64,
+                    target = ?target,
                     "host wave capabilities"
                 );
+                target
             }
-            Err(e) => tracing::warn!(error = %e, "host wave capabilities unknown"),
-        }
+            Err(e) => {
+                tracing::warn!(error = %e, "host wave capabilities unknown");
+                WaveTarget::Native
+            }
+        };
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
@@ -314,6 +332,7 @@ fn create() -> windows::core::Result<Host> {
         Ok(Host {
             device,
             depth_bounds_supported,
+            wave_target,
             queue,
             fence,
             submitted: Mutex::new(0),

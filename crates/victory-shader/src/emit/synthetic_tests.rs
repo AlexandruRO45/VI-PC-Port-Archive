@@ -69,6 +69,10 @@ fn build(words: &[u32]) -> Result<HostShader, crate::ShaderError> {
 }
 
 fn build_wave(words: &[u32], wave64: bool) -> Result<HostShader, crate::ShaderError> {
+    build_wave_for(words, wave64, super::WaveTarget::Native)
+}
+
+fn build_wave_for(words: &[u32], wave64: bool, target: super::WaveTarget) -> Result<HostShader, crate::ShaderError> {
     let wave = if wave64 { 64 } else { 32 };
     let range = |kind, table_offset_dwords, dwords, stride| UsedResource {
         kind,
@@ -103,7 +107,7 @@ fn build_wave(words: &[u32], wave64: bool) -> Result<HostShader, crate::ShaderEr
         }),
         code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
     };
-    let lowered = lowered(&native)?;
+    let lowered = lowered_for(&native, target)?;
     Ok(HostShader {
         stage: HwStage::Cs,
         dxil: lowered.dxil,
@@ -127,11 +131,15 @@ fn build_wave(words: &[u32], wave64: bool) -> Result<HostShader, crate::ShaderEr
 }
 
 fn lowered(native: &NativeProgram) -> Result<lower::Lowered, crate::ShaderError> {
+    lowered_for(native, super::WaveTarget::Native)
+}
+
+fn lowered_for(native: &NativeProgram, target: super::WaveTarget) -> Result<lower::Lowered, crate::ShaderError> {
     let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
     let st = structure::structure(&p).expect("structure");
     let res = resource::track(&p, &native.layout, native.stage, Some(&st)).expect("track");
     let io = io::raise(&p, native).expect("io::raise");
-    lower::lower(&lower::Parts {
+    lower::lower_for_target(&lower::Parts {
         native,
         p: &p,
         st: &st,
@@ -142,7 +150,25 @@ fn lowered(native: &NativeProgram) -> Result<lower::Lowered, crate::ShaderError>
         prims: Vec::new(),
         mesh_stride: 0,
         view_marks: false,
-    })
+    }, target)
+}
+
+// Temporary safety gate, until the equivalent Wave64 lowering is implemented.
+#[test]
+fn wave_target_refuses_pending_emulation() {
+    use super::WaveTarget::{Native, Wave32Only};
+    let words = [
+        0xBE84_0300, 0xBE85_0380, 0xF408_0A02, 0xFA00_0040,
+        0x4A04_00FF, 0x0000_4000, 0x3602_009F, 0x3402_0282,
+        0x4A02_02FF, 0x0000_0103, 0xDACC_000C, 0x0300_0201,
+        0x3420_0082, 0xBF8C_C07F, 0xE070_1000, 0x800A_0310,
+        0xBF81_0000,
+    ];
+    assert!(build_wave_for(&words, true, Native).is_ok());
+    assert!(build_wave_for(&words, false, Wave32Only).is_ok());
+    assert!(matches!(build_wave_for(&words, true, Wave32Only),
+        Err(crate::ShaderError::Unsupported { what: "Wave64 emulation required but not implemented", .. })
+    ));
 }
 
 /// The first texel of a footprint (see `Lower::gather_first`).

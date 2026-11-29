@@ -368,6 +368,27 @@ pub struct UserData {
     pub dword: u32,
 }
 
+/// Wave requirements of the host translation target, not the guest ISA.
+/// Keep the default native translation for offline callers and native GPUs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WaveTarget {
+    #[default]
+    Native,
+    /// The device can execute Wave32 but not Wave64. A Wave64 program
+    /// requiring its native width needs a separate, equivalent lowering.
+    Wave32Only,
+}
+
+impl WaveTarget {
+    /// Stable discriminator for translated shader and pre-build cache keys.
+    pub const fn cache_tag(self) -> u8 {
+        match self {
+            Self::Native => 0,
+            Self::Wave32Only => 1,
+        }
+    }
+}
+
 /// How a translation is made.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Options {
@@ -375,6 +396,7 @@ pub struct Options {
     /// "Write marks"); the host must then bind the view-mark table and the
     /// bitmap ([`HostShader::view_marks`]).
     pub view_marks: bool,
+    pub wave_target: WaveTarget,
 }
 
 /// Translates the vertex, pixel, compute or mesh program of a console
@@ -500,14 +522,18 @@ pub fn emit_with(
         mesh_stride,
         view_marks: options.view_marks,
     };
-    let l = match lower::lower(&parts(st, res)) {
+    let lower = |parts: &lower::Parts<'_>| match options.wave_target {
+        WaveTarget::Native => lower::lower(parts),
+        target => lower::lower_for_target(parts, target),
+    };
+    let l = match lower(&parts(st, res)) {
         // Discarded lanes kept on as helpers can read what no surviving
         // lane does (a register only killed lanes skipped writing); such a
         // program kills them as the console does (`structure::killing`).
         Err(_) if !st.discards.is_empty() => {
             let st = structure::killing(p)?;
             let res = resource::track(p, &native.layout, native.stage, Some(&st))?;
-            lower::lower(&parts(&st, &res))?
+            lower(&parts(&st, &res))?
         }
         l => l?,
     };

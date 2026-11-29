@@ -200,12 +200,14 @@ fn open(device: &ID3D12Device1, blob: Vec<u8>) -> Option<Library> {
 fn tag(blob: &[u8]) -> String {
     let limit = victory_shader::emit::loop_limit().to_le_bytes();
     let translator = victory_shader::SOURCE_HASH.as_bytes();
+    let wave_target = [crate::host::wave_target().cache_tag()];
     let mut h = blake3::Hasher::new();
     for part in [
         blob,
         translator,
         include_bytes!("../shader_cache.rs"),
         &limit,
+        &wave_target,
         include_bytes!("host.rs"),
         include_bytes!("library.rs"),
     ] {

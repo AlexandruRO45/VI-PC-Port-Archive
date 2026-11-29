@@ -96,9 +96,25 @@ enum Stop {
 }
 
 pub(crate) fn lower(parts: &Parts) -> Result<Lowered, ShaderError> {
+    lower_for_target(parts, super::WaveTarget::Native)
+}
+
+pub(crate) fn lower_for_target(
+    parts: &Parts,
+    target: super::WaveTarget,
+) -> Result<Lowered, ShaderError> {
     let mut bad = HashMap::new();
     loop {
-        match Lower::new(parts, &bad).run() {
+        let lower = Lower::new(parts, &bad);
+        // Until an equivalent Wave64 lowering exists, do not lie in the
+        // DXIL metadata or silently change the guest's lane semantics.
+        if target == super::WaveTarget::Wave32Only && lower.s.wave_size == Some(64) {
+            return Err(ShaderError::Unsupported {
+                offset: 0,
+                what: "Wave64 emulation required but not implemented",
+            });
+        }
+        match lower.run() {
             Ok(l) => return Ok(l),
             Err(Stop::Retry(v, why)) => {
                 if bad.insert(v, why).is_some() {
