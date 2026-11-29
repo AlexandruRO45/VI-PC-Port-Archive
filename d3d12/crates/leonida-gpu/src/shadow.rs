@@ -1009,6 +1009,29 @@ fn window_mapped_most() -> u64 {
 /// Bytes alive of windows in card memory the CPU maps.
 static WINDOW_MAPPED_BYTES: AtomicU64 = AtomicU64::new(0);
 
+/// What [`window_mapped_for`] may do with a cap of `most` bytes when the card
+/// does or does not have memory the CPU maps (`supported`: a resizable BAR,
+/// and a system and driver that offer it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MappedWindows {
+    /// The cap is 0, the default: windows never go there.
+    Off,
+    /// A cap is set but the card has no such memory: it does nothing, which
+    /// the log says once, and no window asks the card's budget for it.
+    Unsupported,
+    /// A cap is set and the card has the memory: windows go there while it
+    /// has room.
+    Try,
+}
+
+fn mapped_windows(most: u64, supported: bool) -> MappedWindows {
+    match (most, supported) {
+        (0, _) => MappedWindows::Off,
+        (_, false) => MappedWindows::Unsupported,
+        (_, true) => MappedWindows::Try,
+    }
+}
+
 /// A buffer for a window of `size` bytes in card memory the CPU maps, if it is
 /// to be there ([`window_mapped_most`]).
 fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
@@ -1017,6 +1040,21 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
         return None;
     }
     let host = host()?;
+    match mapped_windows(most, host.mapped_card_memory()) {
+        MappedWindows::Off => return None,
+        MappedWindows::Unsupported => {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| {
+                tracing::warn!(
+                    mb = most >> 20,
+                    "LEONIDA_WINDOWS_BAR_MB is set, but the card has no memory the CPU maps (no resizable BAR): \
+                     title memory windows stay out of it and the setting does nothing"
+                );
+            });
+            return None;
+        }
+        MappedWindows::Try => {}
+    }
     if let Some([budget, used, ..]) = host.video_memory()
         && used + size > budget / 10 * 8
     {
@@ -7461,6 +7499,22 @@ mod refresh_dirty_tests {
             assert_eq!(&side_whole[from_off..to_off], &title_mem[from_off..to_off]);
             assert_eq!(joined(copy_whole.take_dirty()), [(from_off, to_off)]);
         }
+    }
+}
+
+#[cfg(test)]
+mod mapped_windows_tests {
+    use super::{MappedWindows, mapped_windows};
+
+    #[test]
+    fn a_cap_does_nothing_on_a_card_without_memory_the_cpu_maps() {
+        let cap = 3072 << 20;
+        assert_eq!(mapped_windows(0, false), MappedWindows::Off);
+        assert_eq!(mapped_windows(0, true), MappedWindows::Off);
+        // Without a resizable BAR the launcher's cap is said once and skipped,
+        // before any window asks the card's budget.
+        assert_eq!(mapped_windows(cap, false), MappedWindows::Unsupported);
+        assert_eq!(mapped_windows(cap, true), MappedWindows::Try);
     }
 }
 
