@@ -1173,3 +1173,41 @@ the card's own 55 ms.
   about one launch in three there). Written down from a reviewed spec: the write is noted at the writing list's
   submission only while the texture is still the title's (a texture released and made again at its address does
   not inherit it).
+
+## Mesh programs on 32-lane waves, and their own output counts (2026-11-28)
+
+The indirect mesh draws (ExecuteIndirect kind 10) are 26 to 35 ms of a timing run's 53 to 65 ms frame on the
+RTX 4060 Ti, so whether their translation pays for the console's wave size, as the compute programs did before the
+paired form, was counted: `leonida translate` with `LEONIDA_HOST_WAVE=32` and `LEONIDA_SHADER_CENSUS` over the
+1,078 mesh programs eight runs of 2026-11-28 translated (their `shader translated stage="mesh"` lines).
+
+- **All 1,078 are wave64** on the console (`FLAG_WAVE32` clear). The six heaviest are groups of 128 threads (two
+  console waves) with maxima of 128 vertices and 128 primitives, the title's vertex programs wrapped as mesh
+  programs (`MS_VS_*`, `MSNC_VS_*`): lane n makes vertex n and primitive n of a meshlet whose counts its header
+  holds.
+- **Their translations pay nothing for it.** No group-shared memory (none of the six heaviest asks for LDS; 9 of
+  the 1,078 have LDS instructions), no group barrier, no ballot, no exchange between host waves: a mesh lane is
+  taken as itself (`Lower::lane_index`: the flat thread id & 63), and cross-lane operations in a mesh program are
+  refused (`cross_lane`), which none of them uses. The only wave operation is `WaveReadLaneFirst` (7,676 over the
+  1,078; 39 in `MSNC_VS_LinearDepthSkin` 910b4be059bfb28f, 71 in `MS_VS_PropFoliageDeferred` adc5c689b0552cc2),
+  the same on a host of any wave size: the console's waterfall loops over per-lane descriptors and its uniform
+  tests. So a paired or wave-wide form has nothing to take away from them.
+- What the translation does pay is elsewhere: the skinned programs are long (910b4be059bfb28f: about 3,000 console
+  instructions, 7,300 DXIL ones, 14 loops, 9 of them waterfall loops; the foliage ones twice that), the legacy
+  multiplies are a compare pair and a select each, and the counts were the declared maxima (below).
+
+**`LEONIDA_MESH_COUNTS=1` (off by default): the program's own counts.** The console asks for its group's vertices
+and primitives in one lane (`s_sendmsg` GS_ALLOC_REQ, M0 = primitives << 12 | vertices, in the title's programs
+the meshlet header's counts); without the switch the host is told 128 and 128 and every slot starts culled, so its
+primitive stage takes all 128 slots of every group. With it (`emit/mesh_counts.rs`) the counts are set in the
+deepest block before the request that every thread runs once, no loop before it, that comes before every export;
+M0 is made there again from the scalar instructions between, the group's first thread (the console's request lane)
+gives it to the group through one group-shared dword and a group barrier, and outputs past the counts are not
+written. A program without such a place keeps the maxima (`LEONIDA_WAVE_WHY=1` prints `MESH-COUNTS at the maxima:
+<why>`). The shader cache keys on the switch like on every `LEONIDA_*` switch the translator reads. Checked with
+hand-written programs (the place and the chain; dxil.dll's validator; on WARP a group that asks for no primitive
+draws nothing, as on the console, where the maxima draw every lane's). Not counted yet: how many of the 1,078 get
+their own counts (`LEONIDA_MESH_COUNTS=1 LEONIDA_WAVE_WHY=1 LEONIDA_HOST_WAVE=32 leonida translate --validate
+<shaders.rpf>`), and what it saves on the card: the GPU timing lines of 910b4be059bfb28f, ff2afa5e9a460ff0,
+adc5c689b0552cc2, 89a622617919c92a, 321d411b20a35ef9 and db875f50a166bd91 with and without it, with the
+translations and pipelines made ahead (`leonida shaders`, `leonida warm --used`) under the same setting.

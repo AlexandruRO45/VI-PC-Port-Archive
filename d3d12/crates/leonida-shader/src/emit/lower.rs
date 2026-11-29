@@ -467,6 +467,13 @@ struct Lower<'a> {
     flat: Option<V>,
     /// Mesh: IR blocks whose `s_barrier` is left out.
     no_barrier: HashSet<usize>,
+    /// Mesh (`LEONIDA_MESH_COUNTS=1`): where the program's own output counts are set
+    /// ([`super::mesh_counts`]), and the group-shared dword the first thread's request goes
+    /// through; taken when they are set ([`Self::own_mesh_counts`]).
+    mesh_counts: Option<(super::mesh_counts::Plan, u32)>,
+    /// Mesh: the vertex and primitive counts the program asked for, once set: outputs past
+    /// them are not written.
+    counted: Option<(V, V)>,
     /// IR blocks whose `s_barrier` not every lane is sure to reach (a lane
     /// branch lies between the entry and the block, or the program has a
     /// loop a lane can be cut out of): the barrier there keeps its fences
@@ -645,7 +652,7 @@ pub(super) const MASK_ELSEWHERE: Why = "a lane mask holding lanes elsewhere read
 /// Per IR block: every lane of the wave that started the program runs it – no per-lane branch
 /// separates it from the entry (it lies in no lane branch's region: the blocks reachable from
 /// the branch that do not post-dominate it). None with an indirect exit (not followed).
-fn all_lane_blocks(st: &Structured) -> Option<Vec<bool>> {
+pub(super) fn all_lane_blocks(st: &Structured) -> Option<Vec<bool>> {
     let n = st.exits.len();
     let mut all = vec![true; n];
     for (_, region) in lane_regions(st)? {
@@ -1790,7 +1797,7 @@ thread_local! {
 
 /// Per block, whether it lies on a cycle of the program's flow: whether a thread can run it
 /// more than once.
-fn in_cycle(p: &Program) -> Vec<bool> {
+pub(super) fn in_cycle(p: &Program) -> Vec<bool> {
     let n = p.blocks.len();
     let mut succ: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (b, block) in p.blocks.iter().enumerate() {
@@ -2561,11 +2568,36 @@ impl<'a> Lower<'a> {
             HashSet::new()
         };
         let mut no_barrier = HashSet::new();
+        let mut mesh_counts = None;
         if let StageIo::Ms(ms) = &x.native.io {
             s.prims = x.prims.clone();
             s.threads = Some([ms.threads, 1, 1]);
             s.lds_dwords = ms.lds_bytes.div_ceil(4);
             s.program_lds_dwords = Some(s.lds_dwords);
+            if super::mesh_counts::on() {
+                let found = all_lane_blocks(x.st)
+                    .ok_or("an indirect exit")
+                    .and_then(|all| super::mesh_counts::plan(p, &all, &in_cycle(p)))
+                    // (D3D12 gives a mesh shader 28 KiB of group-shared memory)
+                    .and_then(|plan| {
+                        if (s.lds_dwords + 1) * 4 <= 28 * 1024 {
+                            Ok(plan)
+                        } else {
+                            Err("no group-shared dword left")
+                        }
+                    });
+                match found {
+                    Ok(plan) => {
+                        mesh_counts = Some((plan, s.lds_dwords));
+                        s.lds_dwords += 1;
+                    }
+                    Err(why) => {
+                        if std::env::var_os("LEONIDA_WAVE_WHY").is_some() {
+                            eprintln!("MESH-COUNTS at the maxima: {why}");
+                        }
+                    }
+                }
+            }
             s.mesh = Some(super::shader::Mesh {
                 max_vertices: ms.max_vertices,
                 max_primitives: ms.max_primitives,
@@ -2699,6 +2731,8 @@ impl<'a> Lower<'a> {
             wave_rank: None,
             flat: None,
             no_barrier,
+            mesh_counts,
+            counted: None,
             fence_only,
             half_outputs: half_outputs(&x.native.io, &x.outputs),
             mask_data: match x.native.stage {
@@ -3458,6 +3492,13 @@ impl<'a> Lower<'a> {
             self.lds_last = None;
             let mut i = 0;
             while i < p.blocks[b].insts.len() {
+                if self
+                    .mesh_counts
+                    .as_ref()
+                    .is_some_and(|(plan, _)| plan.at.0 == b && plan.at.1 <= i)
+                {
+                    self.own_mesh_counts();
+                }
                 if self.twin.is_some() {
                     self.paired_inst(b, i)?;
                 } else {
@@ -3475,6 +3516,9 @@ impl<'a> Lower<'a> {
                     continue;
                 }
                 i += 1;
+            }
+            if self.mesh_counts.as_ref().is_some_and(|(plan, _)| plan.at.0 == b) {
+                self.own_mesh_counts();
             }
             self.mask_ok = self.mask_data == MaskData::Console;
             if self.lds_meet.as_ref().is_some_and(|(_, meet)| meet[b].1) {
@@ -6242,6 +6286,10 @@ impl<'a> Lower<'a> {
             }
             self.s.mesh = Some(mesh);
         }
+        if self.mesh_counts.is_some() {
+            // (the program's own counts, set where it asks: `own_mesh_counts`)
+            return Ok(());
+        }
         let e = self.s.entry;
         let void = self.s.t.void;
         let (v, p) = (
@@ -6279,6 +6327,102 @@ impl<'a> Lower<'a> {
             self.end_guarded(at, &[]);
         }
         Ok(())
+    }
+
+    /// Mesh (`LEONIDA_MESH_COUNTS=1`): the program's own counts, where its plan puts them
+    /// ([`super::mesh_counts`]). M0 of the allocation request is made here again from the scalar
+    /// instructions between; the group's first thread (the console's first lane of its first
+    /// wave, which sends the request) gives its value to the group through a group-shared dword
+    /// and a group barrier; the counts are its fields (vertices in bits 0-11, primitives from bit
+    /// 12), held to the declared maxima. Then the primitive slots below the count start culled,
+    /// as [`Self::mesh_prologue`] culls all of them. Where M0 does not come out here after all,
+    /// the declared maxima as without the switch (this place comes before every export too).
+    fn own_mesh_counts(&mut self) {
+        let Some((plan, slot)) = self.mesh_counts.take() else {
+            return;
+        };
+        let mesh = self.s.mesh.expect("a mesh program");
+        let threads = self.s.threads.expect("a mesh program")[0];
+        let x = self.x;
+        let mut made = Ok(());
+        for &(b, i) in &plan.chain {
+            self.mask_ok = false;
+            made = self.sop(&x.p.blocks[b].insts[i]);
+            if made.is_err() {
+                break;
+            }
+        }
+        let void = self.s.t.void;
+        let (v, p, dynamic) = match made.and_then(|()| self.i32_of(plan.m0)) {
+            Ok(m0) => {
+                let flat = self.mesh_thread();
+                let z = self.s.m.i32(0);
+                let first = self.s.m.cmp(self.cur, pred::EQ, flat, z);
+                let lds = self.s.lds();
+                let k = self.s.m.i32(slot);
+                let at = self.begin_guarded(Some(first));
+                let ptr = self.s.m.element(self.cur, lds, k);
+                self.s.m.store(self.cur, ptr, m0);
+                self.end_guarded(at, &[]);
+                // (waits for the group whatever `LEONIDA_GROUP_SYNC` says: every thread reads
+                // the first one's value)
+                let mode = self.s.m.i32(1 | 8);
+                self.s.op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
+                let c = self.cur;
+                let ptr = self.s.m.element(c, lds, k);
+                let m0 = self.s.m.load(c, ptr);
+                let mut field = |shift: u32, max: u32| {
+                    let (shift, max) = (self.s.m.i32(shift), self.s.m.i32(max));
+                    let bits = self.s.m.i32(0xFFF);
+                    let n = self.s.m.bin(c, Bin::LShr, m0, shift);
+                    let n = self.s.m.bin(c, Bin::And, n, bits);
+                    let over = self.s.m.cmp(c, pred::IUGT, n, max);
+                    self.s.m.select(c, over, max, n)
+                };
+                let v = field(0, mesh.max_vertices);
+                let p = field(12, mesh.max_primitives);
+                self.counted = Some((v, p));
+                (v, p, true)
+            }
+            Err(why) => {
+                if std::env::var_os("LEONIDA_WAVE_WHY").is_some() {
+                    eprintln!("MESH-COUNTS at the maxima: {why}");
+                }
+                (self.s.m.i32(mesh.max_vertices), self.s.m.i32(mesh.max_primitives), false)
+            }
+        };
+        self.s.op(self.cur, "setMeshOutputCounts", Attr::NoUnwind, void, 168, &[v, p]);
+        let flat = self.mesh_thread();
+        let z = self.s.m.i32(0);
+        for pass in 0..mesh.max_primitives.div_ceil(threads.max(1)) {
+            let index = if pass == 0 {
+                flat
+            } else {
+                let past = self.s.m.i32(pass * threads);
+                self.s.m.bin(self.cur, Bin::Add, flat, past)
+            };
+            let guard = (dynamic || (pass + 1) * threads > mesh.max_primitives)
+                .then(|| self.s.m.cmp(self.cur, pred::IULT, index, p));
+            let at = self.begin_guarded(guard);
+            self.s.op(self.cur, "emitIndices", Attr::NoUnwind, void, 169, &[index, z, z, z]);
+            self.end_guarded(at, &[]);
+        }
+    }
+
+    /// `guard` and, once the program's own counts are set, the thread's vertex (or primitive)
+    /// being below the count: what a mesh export writes under.
+    fn below_count(&mut self, guard: Option<V>, primitive: bool) -> Option<V> {
+        let Some((v, p)) = self.counted else {
+            return guard;
+        };
+        let n = if primitive { p } else { v };
+        let flat = self.mesh_thread();
+        let c = self.cur;
+        let below = self.s.m.cmp(c, pred::IULT, flat, n);
+        Some(match guard {
+            Some(g) => self.s.m.bin(c, Bin::And, g, below),
+            None => below,
+        })
     }
 
     /// Mesh: the thread's index in the group, which is its vertex and
@@ -14424,6 +14568,7 @@ impl<'a> Lower<'a> {
             } else {
                 guard
             };
+            let mesh_guard = self.below_count(mesh_guard, primitive);
             self.begin_guarded(mesh_guard)
         } else {
             None
@@ -14520,6 +14665,7 @@ impl<'a> Lower<'a> {
         } else {
             guard
         };
+        let guard = self.below_count(guard, true);
         let at = self.begin_guarded(guard);
         let c = self.cur;
         let z = self.s.m.i32(0);

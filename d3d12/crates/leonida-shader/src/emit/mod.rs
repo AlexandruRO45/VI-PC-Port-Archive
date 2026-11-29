@@ -94,6 +94,7 @@ mod lds_exact;
 mod lds_flags;
 mod lds_init;
 mod lower;
+mod mesh_counts;
 mod own_bits;
 #[cfg(all(test, windows))]
 mod permlane_tests;
@@ -2452,7 +2453,7 @@ mod tests {
 
     /// A pixel shader writing a constant colour.
     #[cfg(windows)]
-    fn constant_color() -> Vec<u8> {
+    pub(super) fn constant_color() -> Vec<u8> {
         let mut s = Shader::new(true);
         s.outputs.push(SigElement {
             name: "SV_Target".into(),
