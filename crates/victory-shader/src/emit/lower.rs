@@ -2398,6 +2398,21 @@ impl<'a> Lower<'a> {
         self.s.m.select(c, away, stepped, h)
     }
 
+    /// `hi`'s low half above `lo`'s low half, with one Bfi: neither needs a
+    /// mask, and no separate shift and Or.
+    fn high_half_into(&mut self, lo: V, hi: V) -> V {
+        let k16 = self.s.m.i32(16);
+        let i32t = self.s.t.i32;
+        self.s.op(
+            self.cur,
+            "quaternary.i32",
+            Attr::ReadNone,
+            i32t,
+            53,
+            &[k16, k16, hi, lo],
+        )
+    }
+
     /// `(a >> off[4:0]) & ((1 << width) - 1)`, sign-extended from the field's
     /// top bit when `signed`; widths from 32 on take every bit. A signed
     /// field that runs past bit 31 extends from bit 31, as the hardware
@@ -6502,9 +6517,7 @@ impl<'a> Lower<'a> {
                 let (a, bb) = (f(self, 0)?, f(self, 1)?);
                 let lo = self.f16_toward_zero(a);
                 let hi = self.f16_toward_zero(bb);
-                let sh = self.s.m.i32(16);
-                let hi = self.s.m.bin(c, Bin::Shl, hi, sh);
-                let r = self.s.m.bin(c, Bin::Or, lo, hi);
+                let r = self.high_half_into(lo, hi);
                 int(self, r)
             }
             "v_pack_b32_f16" => {
@@ -6531,15 +6544,7 @@ impl<'a> Lower<'a> {
                     }
                     halves.push(x);
                 }
-                let k16 = self.s.m.i32(16);
-                let r = self.s.op(
-                    c,
-                    "quaternary.i32",
-                    Attr::ReadNone,
-                    self.s.t.i32,
-                    53,
-                    &[k16, k16, halves[1], halves[0]],
-                );
+                let r = self.high_half_into(halves[0], halves[1]);
                 int(self, r)
             }
             "v_cndmask_b32" => {
@@ -11118,6 +11123,14 @@ mod tests {
         assert_eq!(count(&plain), 17, "plain v_pack_b32_f16");
         assert_eq!(count(&high), 19, "op_sel:[1,1] v_pack_b32_f16");
         assert_eq!(count(&signs), 21, "abs/neg v_pack_b32_f16");
+    }
+
+    #[test]
+    fn cvt_pkrtz_f16_f32_inserts_the_high_half_with_one_bfi() {
+        // v_cvt_pkrtz_f16_f32 v0, v1, v2
+        let words = [0x5E00_0501];
+        // Was 34: a shift and an Or.
+        assert_eq!(lower_valu(&words).unwrap().instructions, 33);
     }
 
     #[test]
