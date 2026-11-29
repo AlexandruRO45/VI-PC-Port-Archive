@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T01:56:03Z",
+  "generated_at": "2026-11-29T02:02:52Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 390,
     "needing_tests": 138,
     "ready_to_merge": 40,
     "llm_cached": 138,
-    "llm_calls_this_run": 2
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -728,7 +728,7 @@
       "author": "Decodere",
       "base": "main",
       "head_sha": "76ae89623c570f5d5bfc1b37115dd0451050d24a",
-      "updated_at": "2026-11-29T00:48:42Z",
+      "updated_at": "2026-11-29T02:01:34Z",
       "goal": false,
       "gpu_targets": [
         "amd"
