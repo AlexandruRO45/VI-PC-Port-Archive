@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T17:49:54Z",
+  "generated_at": "2026-11-29T17:54:02Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 371,
-    "needing_tests": 167,
+    "gate_passing_candidates": 372,
+    "needing_tests": 168,
     "ready_to_merge": 10,
-    "llm_cached": 167,
-    "llm_calls_this_run": 0
+    "llm_cached": 168,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -202,6 +202,39 @@
         "Journal open may truncate a file with a mismatched magic (set_len(0)) while another process could be reading it",
         "Diff excerpt is cut off mid-file; the pipelines.rs sharding logic and the journal's append and locking paths are not fully visible",
         "Concurrent reader (xcl pipelines --watch) against a live writer has no visible guard beyond torn-frame trimming at open"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1692,
+      "title": "Recompiler: compact dispatch can switch in two levels (XCL_COMPACT_NEST)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1692",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "fea0903ffb9ca5acc58546642f182a9e881beabf",
+      "updated_at": "2026-11-29T17:52:43Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify the A/B tests in tests_compact.rs pass, and that with XCL_COMPACT_NEST unset a large program's output is unchanged. With XCL_COMPACT_NEST set, confirm pipeline creation succeeds and rendering matches the normal fo",
+      "red_flags": [
+        "Description is truncated mid-sentence and the compact.rs diff appears cut off, so the full change cannot be reviewed",
+        "Two-level dispatch is env-gated (XCL_COMPACT_NEST) with unclear default behavior and an unproven DXC merge-block claim",
+        "Stacked on unmerged PRs with multiple rebase conflicts in pso.rs and shaders.rs; the test matrix may not reflect the final base"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
