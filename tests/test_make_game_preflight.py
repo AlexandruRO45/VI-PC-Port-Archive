@@ -904,10 +904,34 @@ class GameDiscoveryTest(unittest.TestCase):
         if os.name != "nt":
             self.assertEqual(folders, [])
             return
-        self.assertLessEqual(len(folders), len(make_game.KNOWN_FOLDERS))
+        # Without KF_FLAG_DONT_VERIFY the shell reports a known folder only where it exists, so the result is exactly
+        # the unverified paths that are directories: a missing or unreachable folder drops out, and an empty result
+        # passes only on a machine where none of the three exists.
+        self.assertEqual(folders, [path for path in self.unverified_known_folders() if os.path.isdir(path)])
         for folder in folders:
             self.assertTrue(os.path.isabs(folder), folder)
         self.assertEqual(make_game.known_folders(), folders)   # the shell's buffers are freed, calls repeat cleanly
+
+    @staticmethod
+    def unverified_known_folders():
+        """Each of make_game.KNOWN_FOLDERS as SHGetKnownFolderPath reports it with KF_FLAG_DONT_VERIFY (0x4000):
+        the configured path, whether or not the folder is there."""
+        import uuid
+        from ctypes import wintypes
+        shell32, ole32 = ctypes.WinDLL("shell32"), ctypes.WinDLL("ole32")
+        get = shell32.SHGetKnownFolderPath
+        get.argtypes = [ctypes.c_char_p, wintypes.DWORD, wintypes.HANDLE, ctypes.POINTER(ctypes.c_void_p)]
+        get.restype = ctypes.c_long
+        ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+        paths = []
+        for folder in make_game.KNOWN_FOLDERS:
+            path = ctypes.c_void_p()
+            try:
+                if get(uuid.UUID(folder).bytes_le, 0x4000, None, ctypes.byref(path)) == 0 and path.value:
+                    paths.append(ctypes.wstring_at(path.value))
+            finally:
+                ole32.CoTaskMemFree(path)
+        return paths
 
     def test_known_folders_keeps_available_paths_when_a_lookup_fails(self):
         expected = [r"C:\Redirected\Downloads", r"C:\Redirected\Documents"]
