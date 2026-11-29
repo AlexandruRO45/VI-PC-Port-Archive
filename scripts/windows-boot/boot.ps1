@@ -231,7 +231,8 @@ if ($Shaders) {
 
 # ------------------------------------------------------------------------------------------ environment
 
-# Defaults: used only when this shell has not set the variable. They match the Linux harness (scripts/linux-boot/).
+# Defaults: used only when this shell has not set the variable. Some are the Linux harness's too (scripts/linux-boot/); it
+# does not set LEONIDA_DEVICE_FAULT.
 $defaults = [ordered]@{
     LEONIDA_D3D12                     = "vulkan"
     LEONIDA_DEVICE_TYPE               = "6"            # Series S identity; the runtime answers the ConsoleMode registry read with it
@@ -242,7 +243,10 @@ $defaults = [ordered]@{
     # LEONIDA_PEEK: the game-state and session-state RVAs (measured locally, not kept in the repository) when
     # LEONIDA_GAME_STATE_RVA and LEONIDA_SESSION_STATE_RVA name them; see below.
     LEONIDA_PEEK_SECONDS              = "5"
-    LEONIDA_DEVICE_FAULT              = "1"            # device-loss report (VK_EXT_device_fault, checkpoints)
+    # 2: the device-loss report and checkpoints without NVIDIA's diagnostics config. =1 adds that config, which is part
+    # of every compute journal file name, so a journal pre-compiled without it would not match. LEONIDA_AFTERMATH=1
+    # gets 1 (below).
+    LEONIDA_DEVICE_FAULT              = "2"            # device-loss report (VK_EXT_device_fault, checkpoints)
     LEONIDA_CAPTURE_EVERY             = "60"
     LEONIDA_CAPTURE_LIMIT             = "40"
     DISABLE_RTSS_LAYER                = "1"            # third-party Vulkan overlay layers off
@@ -266,20 +270,25 @@ if ($Shaders) { $perRun["LEONIDA_SHADERS"] = $Shaders }
 if ($Stacks) { $perRun["LEONIDA_STACKS"] = $Stacks }
 
 $bootEnv = [ordered]@{}
+$given = @{}   # the variables this shell, -SetEnv or KEY=VALUE set, as opposed to the defaults above
 foreach ($k in $defaults.Keys) {
     $cur = [Environment]::GetEnvironmentVariable($k)
-    if ($cur) { $bootEnv[$k] = $cur } else { $bootEnv[$k] = $defaults[$k] }
+    if ($cur) { $bootEnv[$k] = $cur; $given[$k] = $true } else { $bootEnv[$k] = $defaults[$k] }
 }
 foreach ($k in $perRun.Keys) { $bootEnv[$k] = $perRun[$k] }
 # Other LEONIDA_* switches already set in this shell are passed through as they are; they are listed below.
 foreach ($item in (Get-ChildItem Env: | Where-Object { $_.Name -like "LEONIDA_*" })) {
     if (-not $bootEnv.Contains($item.Name)) { $bootEnv[$item.Name] = $item.Value }
 }
-foreach ($k in $SetEnv.Keys) { $bootEnv[[string]$k] = [string]$SetEnv[$k] }
+foreach ($k in $SetEnv.Keys) { $bootEnv[[string]$k] = [string]$SetEnv[$k]; $given[[string]$k] = $true }
 foreach ($pair in $EnvPairs) {
     if ($pair -notmatch '^([A-Za-z_][A-Za-z0-9_]*)=(.*)$') { throw "not a parameter and not KEY=VALUE: '$pair' (Get-Help $PSCommandPath -Full)" }
-    $bootEnv[$Matches[1]] = $Matches[2]
+    $bootEnv[$Matches[1]] = $Matches[2]; $given[$Matches[1]] = $true
 }
+# LEONIDA_AFTERMATH=1 wants NVIDIA's diagnostics config (shader debug info in the crash dump). The runtime reads
+# LEONIDA_DEVICE_FAULT first and leaves the config out for 2 (d3d12_vulkan_device.cpp), so the default becomes 1 then;
+# a value the user gave is kept.
+if ($bootEnv["LEONIDA_AFTERMATH"] -eq "1" -and -not $given["LEONIDA_DEVICE_FAULT"]) { $bootEnv["LEONIDA_DEVICE_FAULT"] = "1" }
 if ($bootEnv["LEONIDA_CAPTURE"]) { $Capture = $bootEnv["LEONIDA_CAPTURE"] }
 # The journal `gta6rt --precompile-pipelines` fills beside gta6rt.exe (when it runs without LEONIDA_PIPELINE_CACHE_DIR)
 # is read here as the runtime's read-only seed (LEONIDA_PIPELINE_JOURNAL_SEED_DIR, docs/d3d12_vulkan.md), so the pipelines
