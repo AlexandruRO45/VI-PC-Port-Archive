@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T02:34:10Z",
+  "generated_at": "2026-11-29T02:43:08Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 390,
@@ -2348,7 +2348,7 @@
       "author": "Lakanya",
       "base": "main",
       "head_sha": "1cd8d7fe1031723a9f7c4731ffec1dc629e5c0e5",
-      "updated_at": "2026-11-29T01:16:26Z",
+      "updated_at": "2026-11-29T02:41:21Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
