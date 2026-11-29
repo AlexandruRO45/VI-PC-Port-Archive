@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T15:13:26Z",
+  "generated_at": "2026-11-29T15:27:43Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 361,
-    "needing_tests": 151,
+    "needing_tests": 152,
     "ready_to_merge": 9,
-    "llm_cached": 151,
-    "llm_calls_this_run": 0
+    "llm_cached": 152,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2574,6 +2574,38 @@
         "Relies on WARP placement reserving lazy levels; if placement falls back, the test asserts may pass or fail for the wrong reason.",
         "Test adopts a raw device into global real:: state and depends on process-global VRAM state, so isolation depends on the child-process spawn.",
         "map_levels(r, None) return value is ignored; a mapping failure would be silent beyond existing logs."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3273,
+      "title": "Recompiler: unpatch Xbox FP16 placeholder exports for integer SV_Target in direct DXIL",
+      "url": "https://github.com/xcl-dev/xcl/pull/3273",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "98fc0cd13c37e3737bf1af52235ee7be65319b5f",
+      "updated_at": "2026-11-29T14:56:51Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify integer SV_Target exports (uint/sint) store raw 32-bit values without f16 conversion, float SV_Target exports keep legacyF32ToF16, and the DXIL validates. Run the new core_tests unit test.",
+      "red_flags": [
+        "Diff is truncated mid-function in unpatch_ps_int_exports (ends at 'lo = S'), so the full logic cannot be reviewed.",
+        "Doc comments assert console-driver PSO patching behavior that the code and test do not verify.",
+        "Test relies on hard-coded placeholder bit patterns and a magic DXIL immediate string match (i32 -4190212), which is brittle."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

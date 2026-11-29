@@ -1267,6 +1267,20 @@
       "test_tier": 3,
       "testing_hint": "Verify CFG-folded shaders validate with DoubleExtensions consistent with surviving f64 ops, including the fuzz_validate seeds 33/641/1448, and that compute movrel shaders mask m0 and include max VGPR branches."
     },
+    "3273:98fc0cd13c37e3737bf1af52235ee7be65319b5f": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-function in unpatch_ps_int_exports (ends at 'lo = S'), so the full logic cannot be reviewed.",
+        "Doc comments assert console-driver PSO patching behavior that the code and test do not verify.",
+        "Test relies on hard-coded placeholder bit patterns and a magic DXIL immediate string match (i32 -4190212), which is brittle."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify integer SV_Target exports (uint/sint) store raw 32-bit values without f16 conversion, float SV_Target exports keep legacyF32ToF16, and the DXIL validates. Run the new core_tests unit test."
+    },
     "3276:b161ba8b1968519a0a218d977397cbe61cc599d4": {
       "gpu_targets": [
         "nvidia",
