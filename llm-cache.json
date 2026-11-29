@@ -270,20 +270,6 @@
       "test_tier": 3,
       "testing_hint": "Verify bit-exact GPU output parity for split native wave32 compute dispatches across [8,4,1], [4,4,2], [8,8,1], and [128,1,1], including slabbed dispatch_split_by, and confirm dxil.dll validation passes for each split pi"
     },
-    "2436:cd1c1d8d76ce5f1b93910c28836a293923a8c89b": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The vram.rs diff is truncated, so the pool bounds, fence gating, and recycle_ready semantics cannot be fully reviewed.",
-        "hold() now also waits while vram::pending_recycles() is non-empty, which could stall or spin if a recycle fence never completes.",
-        "Recycling reuses a pointer after release, so stale RESERVED or title-texture state for reused addresses is a risk; note_reserved re-registra"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify that released reserved sampled textures are reused for matching descriptors without leaks or stale state, and that resources with private data or debug names are never recycled. Run a D3D12.X memory smoke test wit"
-    },
     "2451:2e6e6ab8d6d8e453947020d777ca335630d85940": {
       "gpu_targets": [
         "nvidia",
