@@ -232,7 +232,8 @@ static void* make_committed(void* device, D3D12_HEAP_TYPE type, const D3D12_RESO
 // Input descriptors the dispatch refuses, one reason each: dispatch-input-empty has zero records (a nonzero base,
 // word 3 zero), dispatch-input-past ends 16 bytes past the input buffer, dispatch-input-unplaced names memory between
 // the two buffers, dispatch-input-copied a third buffer placed there at an offset the desktop cannot alias, and
-// dispatch-input-null (all four words zero, an unbound buffer) is not refused and reads zeros;
+// dispatch-input-null (all four words zero, an unbound buffer) is not refused and reads zeros
+// (dispatch-records32-input-null: the same with the dispatch-records32 table);
 // dispatch-input-token writes the token of a texture view where the input descriptor was.
 // dispatch-input-token-typed and -raw replace it with a buffer view of the aliased input buffer (R32_UINT, or a raw
 // R32_TYPELESS view). dispatch-input-token-past records that typed view four elements past a custom-heap
@@ -264,6 +265,9 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
     constexpr UINT long_records = 2u << 20, long_frames = 48;
     const bool shared_uav = mode == "dispatch-read-write-uav";
     const bool typed_output_offset = mode == "dispatch-records32-output-offset";
+    // dispatch-records32-input-at-<bytes>: dispatch-records32 with the input descriptor that many bytes into its buffer.
+    const std::string input_at = "dispatch-records32-input-at-";
+    const UINT input_offset = mode.rfind(input_at, 0) == 0 ? static_cast<UINT>(std::stoul(mode.substr(input_at.size()))) : 0;
     const bool indirect = mode.rfind("dispatch-indirect-", 0) == 0;
     const bool heap_waterfall = mode.rfind("dispatch-heap-waterfall", 0) == 0;
     const bool pixel = mode.rfind("dispatch-indirect-pixel-", 0) == 0;
@@ -348,7 +352,7 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
     if (mode == "dispatch-input-empty") {
         const UINT view[4] = {0x32c, 0, 0, 0};
         std::memcpy(descriptors[0], view, sizeof(view));
-    } else if (mode == "dispatch-input-null") {
+    } else if (mode == "dispatch-input-null" || mode == "dispatch-records32-input-null") {
         std::memset(descriptors[0], 0, sizeof(descriptors[0]));  // an unbound buffer: all four words zero
     } else if (mode == "dispatch-input-past") {
         descriptors[0][2] = words + 4;
@@ -365,6 +369,10 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
         const UINT64 address = reinterpret_cast<UINT64>(buffers[1]) + 8;
         descriptors[1][0] = static_cast<UINT>(address);
         descriptors[1][1] = static_cast<UINT>(address >> 32) | fields[1][0] << 16;
+    } else if (input_offset) {
+        const UINT64 address = reinterpret_cast<UINT64>(buffers[0]) + input_offset;
+        descriptors[0][0] = static_cast<UINT>(address);
+        descriptors[0][1] = static_cast<UINT>(address >> 32) | fields[0][0] << 16;
     }
     const bool heap_short = mode == "dispatch-heap-waterfall-short";
     const struct {
@@ -418,7 +426,9 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
         std::memcpy(reinterpret_cast<void*>(cpu + 64), window, sizeof(window));
         std::memcpy(reinterpret_cast<void*>(cpu + 32), descriptors[1], sizeof(descriptors[1]));
     }
-    if (mode == "dispatch-records32" || typed_output_offset || shared_uav || mode.rfind("dispatch-cube", 0) == 0) {  // output at byte 32, none at byte 16
+    if (mode == "dispatch-records32" || typed_output_offset || input_offset || shared_uav ||
+        mode == "dispatch-srv-token-typed" || mode == "dispatch-records32-input-null" ||
+        mode.rfind("dispatch-cube", 0) == 0) {  // output at byte 32, none at byte 16
         std::memset(reinterpret_cast<void*>(cpu + sizeof(descriptors[0])), 0, sizeof(descriptors[1]));
         std::memcpy(reinterpret_cast<void*>(cpu + 32), descriptors[1], sizeof(descriptors[1]));
     }
@@ -485,6 +495,14 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
         std::memcpy(reinterpret_cast<void*>(cpu + 32), reinterpret_cast<const void*>(cpu + 64), 16);
         if (mode == "dispatch-uav-token-wrong-slot")
             reinterpret_cast<UINT*>(cpu + 32)[2] = 18;
+    }
+    if (mode == "dispatch-srv-token-typed") {
+        // dispatch-srv-token-typed: the input descriptor is the token of a typed buffer view (device slot 18) of the
+        // input buffer; for this mode the input's word 3 field is the view's DXGI format, its records field the elements.
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{static_cast<DXGI_FORMAT>(fields[0][2]), D3D12_SRV_DIMENSION_BUFFER,
+                                             D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+        view.Buffer.NumElements = fields[0][1];
+        invoke(device, 18, word(placed[0]), word(&view), cpu);
     }
     const bool heap_record = mode.rfind("dispatch-heap", 0) == 0 && !heap_waterfall;
     if (heap_record)

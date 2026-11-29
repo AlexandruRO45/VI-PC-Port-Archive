@@ -3,7 +3,9 @@
 // <key>.cs.cso. Bound from the compute tables recorded by slot 35 and compute root SRVs recorded by slot 43: raw
 // buffers (`srv <i> buf table <param> <byte>` and `srv <i> buf root <param>` inputs, `uav <i> table <param> <byte>`
 // outputs, `uav <i> bufhalf table <param> <byte> bytes <stride>` for typed half stores, or
-// `uav <i> packed_d16_x table <param> <byte>` for a one-component packed D16 store)
+// `uav <i> packed_d16_x table <param> <byte>` for a one-component packed D16 store; `srv <i> typed table
+// <param> <byte> bytes <n>` inputs and `uav <i> typed table <param> <byte> bytes <n>` outputs use a UINT view of
+// 32-bit components)
 // named by hardware buffer descriptors or 64-bit root SRV addresses, and textures
 // (`srv <i> tex1d|tex2d|tex2da|tex3d|texcubearr table <param> <byte>` inputs, `uav <i> tex1d/tex2d/tex2da/tex3d float table <param> <byte> channels <n>` outputs) named
 // by the token of a view the title created (device slots 18 and 19). An indexed buffer atomic
@@ -49,6 +51,7 @@ struct ComputeTranslation {
         unsigned channels = 4;
         D3D12_SRV_DIMENSION srv_dimension = D3D12_SRV_DIMENSION_UNKNOWN;
         unsigned half_buffer_bytes = 0;
+        unsigned typed_bytes = 0;  // `srv <i> typed`: the widest formatted load, 4 bytes per component
     };
     u64 key = 0;
     int state = 0;                    // 0 not loaded, 1 ready, 2 unavailable
@@ -149,6 +152,85 @@ bool half_buffer_descriptor_matches(const std::uint32_t* words, unsigned bytes)
     return (words[1] >> 16) == bytes && (words[3] & (0xfffff000u | selectors)) ==
         (0x01000000u | (format << 12) | (0xfacu & selectors));
 }
+// Channels of a gfx10 unified buffer FORMAT with 32-bit components (UINT, SINT or FLOAT; tools/startup/gfx2hlsl.py
+// names the codes): a UINT view of that width reads the bits buffer_load_format returns. 0 for any other FORMAT.
+unsigned typed_dword_format_channels(std::uint32_t code)
+{
+    switch (code) {
+    case 20: case 21: case 22: return 1;
+    case 62: case 63: case 64: return 2;
+    case 72: case 73: case 74: return 3;
+    case 75: case 76: case 77: return 4;
+    default: return 0;
+    }
+}
+
+// A hardware descriptor read (`srv <i> typed`) or written (`uav <i> typed`) through a UINT view of 32-bit
+// components: FORMAT, stride, the selects of the components used and the bounds mode. Sets channels; returns the
+// refusal or null.
+const char* typed_dword_descriptor(const std::uint32_t* words, unsigned components, bool output, UINT& channels)
+{
+    static const char* const reasons[2][4] = {
+        {"a typed input FORMAT is not 32 bits per channel", "a typed input stride is not its element size",
+         "a typed input DST_SEL is not the identity", "a typed input descriptor is swizzled or not bounds-checked by record"},
+        {"a typed output FORMAT is not 32 bits per channel", "a typed output stride is not its element size",
+         "a typed output DST_SEL is not the identity", "a typed output descriptor is swizzled or not bounds-checked by record"}};
+    const auto& reason = reasons[output];
+    channels = typed_dword_format_channels(x2w_startup::formatted_buffer_code(words[3]));
+    if (!channels) return reason[0];
+    if (((words[1] >> 16) & 0x3fff) != channels * 4) return reason[1];
+    for (unsigned c = 0; c < components; ++c)
+        if (((words[3] >> (3 * c)) & 7) != 4 + c) return reason[2];
+    // Unified FORMAT (RESOURCE_LEVEL 1), structured bounds (OOB_SELECT 0), no swizzle, index stride or ADD_TID.
+    if ((words[1] >> 30) || (words[3] & 0xfff80000u) != 0x01000000u) return reason[3];
+    return nullptr;
+}
+
+// Whether the device stores through a typed buffer UAV of this format (R32G32B32 has no typed UAV, for one).
+bool typed_buffer_store_supported(DXGI_FORMAT format)
+{
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT support{format};
+    constexpr UINT required = D3D12_FORMAT_SUPPORT1_BUFFER | D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW;
+    return SUCCEEDED(device_of(the_device)->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support))) &&
+           (support.Support1 & required) == required && (support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE);
+}
+
+// The view a translated buffer_load_format_* reads (`srv <i> typed`, a Buffer<uint4>): the title's descriptor
+// resolved as a buffer range, retyped to the UINT format of its 32-bit components. Returns the refusal or null.
+const char* typed_dword_input_view(Wrapper* self, const std::uint32_t* words, unsigned typed_bytes,
+                                   IndirectBufferView& range, D3D12_SHADER_RESOURCE_VIEW_DESC& view)
+{
+    UINT channels = 0;
+    if (words[0] == view_token_magic) {
+        ViewRecord record{};
+        const bool known = token_view(words, record);
+        D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
+        if (known && record.slot == 18 && record.desc_bytes >= ViewRecord::srv_desc_bytes)
+            std::memcpy(&desc, record.desc, ViewRecord::srv_desc_bytes);
+        if (desc.Format) desc.Format = desktop_format(desc.Format);
+        channels = x2w_startup::typed_dword_channels(desc);
+        if (!channels) return "a typed input token is not a typed buffer view with 32-bit channels";
+    } else if (words[0] || words[1] || words[2] || words[3]) {
+        // An all-zero descriptor is a null buffer: indirect_table_buffer gives it zeros, read as the program's width.
+        if (const char* reason = typed_dword_descriptor(words, typed_bytes / 4, false, channels)) return reason;
+    } else {
+        channels = 4;  // the 16 zero bytes indirect_table_buffer gives a null buffer, one element
+    }
+    if (channels * 4 < typed_bytes) return "a typed input has fewer channels than the program reads";
+    const char* reason = nullptr;
+    range = indirect_table_buffer(self, words, false, &reason, 16u << 20, 4, true);
+    if (reason) return reason;
+    const UINT element = channels * 4;
+    if (range.offset % element || range.bytes < element) return "a typed input range does not start at a whole element";
+    view = {};
+    view.Format = x2w_startup::typed_dword_uint_format(channels);
+    view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+    view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    view.Buffer.FirstElement = range.offset / element;
+    view.Buffer.NumElements = static_cast<UINT>(range.bytes / element);
+    return nullptr;
+}
+
 std::unordered_map<u64, ComputeTranslation>& compute_translations() { static std::unordered_map<u64, ComputeTranslation> m; return m; }
 LONG compute_dispatches_translated, compute_dispatches_refused, compute_dispatches_untranslated, compute_dispatches_unmodelled;
 LONG compute_inputs_gpu_copied, compute_inputs_snapshot, compute_inputs_snapshot_kib;  // inputs by path: this list's GPU copy, a title snapshot
@@ -278,6 +360,11 @@ const char* load_compute_translation(ComputeTranslation& tr)
             tr.srvs.push_back({a, b});
             tr.srvs.back().requires_identity_dst_sel = true;
         }
+        else if (std::sscanf(line.c_str(), "srv %u typed table %d %d bytes %u%n", &i, &a, &b, &x, &used) == 4 && whole() &&
+                 i == tr.srvs.size() && x && x <= 16 && x % 4 == 0) {
+            tr.srvs.push_back({a, b});
+            tr.srvs.back().typed_bytes = x;
+        }
         else if (std::sscanf(line.c_str(), "srv %u buf root %d%n", &i, &a, &used) == 2 && whole() && a >= 0 &&
                  i == tr.srvs.size()) {
             tr.srvs.push_back({a, 0});
@@ -298,6 +385,11 @@ const char* load_compute_translation(ComputeTranslation& tr)
                  i == tr.uavs.size()) {
             tr.uavs.push_back({a, b});
             tr.uavs.back().atomic = true;
+        }
+        else if (std::sscanf(line.c_str(), "uav %u typed table %d %d bytes %u%n", &i, &a, &b, &x, &used) == 4 && whole() &&
+                 i == tr.uavs.size() && x && x <= 16 && x % 4 == 0) {
+            tr.uavs.push_back({a, b});
+            tr.uavs.back().typed_bytes = x;
         }
         else if (std::sscanf(line.c_str(), "uav %u bufhalf table %d %d bytes %u%n", &i, &a, &b, &x, &used) == 4 &&
                  whole() && i == tr.uavs.size() && x2w::native_half_buffer_format(x) != DXGI_FORMAT_UNKNOWN) {
@@ -739,7 +831,7 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
     for (std::size_t i = 0; i < count && !reason; ++i) {
         const bool output = i >= inputs;
         const ComputeTranslation::Slot slot = output ? tr->uavs[i - inputs] : tr->srvs[i];
-        if (dispatch.signature && (slot.heap || slot.texture || slot.root)) {
+        if (dispatch.signature && (slot.heap || slot.texture || slot.root || slot.typed_bytes)) {
             reason = "translated indirect Dispatch requires fixed-table raw buffers";
             break;
         }
@@ -922,6 +1014,16 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
             views[i].wrapper = wrapper;
             continue;
         }
+        if (!output && slot.typed_bytes) {
+            IndirectBufferView range{};
+            D3D12_SHADER_RESOURCE_VIEW_DESC typed{};
+            reason = typed_dword_input_view(self, words, slot.typed_bytes, range, typed);
+            views[i] = {range.resource, range.offset, range.bytes, !range.upload, false, true};
+            views[i].desc.srv = typed;
+            views[i].stride = range.stride;
+            std::memcpy(views[i].words, words, sizeof(views[i].words));
+            continue;
+        }
         if (!output) {
             // Each condition of a complete GPU-backed buffer range has its own reason.
             auto view = indirect_table_buffer(self, words, false, &reason, 16u << 20, D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT, true,
@@ -977,6 +1079,14 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
                 if (!x2w::native_buffer_store_view(binding, token.view, token.backing.Width))
                     reason = "formatted D16 write has an incompatible typed buffer UAV";
             }
+            if (!reason && slot.typed_bytes) {  // the native route's view contract for a typed store
+                const x2w::ComputeViewBinding binding{x2w::ComputeViewKind::typed_buffer_uav, 0, 0, 0, slot.typed_bytes};
+                token.view.Format = desktop_format(token.view.Format);
+                if (!x2w::native_buffer_store_view(binding, token.view, token.backing.Width))
+                    reason = "a typed output token is not a typed buffer UAV of the stored width";
+                else if (!typed_buffer_store_supported(token.view.Format))
+                    reason = "an output typed buffer format does not support typed UAV stores";
+            }
             if (reason && token.placement == Placement::copied_buffer &&
                 trace_copied_compute_output(key, token.guest_resource, token.guest_base, token.offset, token.bytes)) {
                 log("x2w-compute-output-watch key=%016llx groups=%u,%u,%u indirect=%u owner=0x%llx gpuva=0x%llx",
@@ -1017,7 +1127,7 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
                     token.description_bytes, token.offset, token.bytes, reason ? reason : "bound");
             }
             views[i] = {token.resource, token.offset, token.bytes, true};
-            if (!reason && (slot.half_typed_bytes || slot.packed_d16_x)) {
+            if (!reason && (slot.half_typed_bytes || slot.packed_d16_x || slot.typed_bytes)) {
                 views[i].described = true;
                 views[i].desc.uav = token.view;
             }
@@ -1042,28 +1152,37 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
         const u64 address = words[0] | (u64{words[1] & 0xffff} << 32);
         const UINT stride = (words[1] >> 16) & 0x3fff;
         const unsigned half_bytes = slot.half_buffer_bytes;
+        const unsigned typed_bytes = slot.typed_bytes;  // `uav <i> typed`: 4 bytes per stored component
+        const unsigned element = half_bytes ? half_bytes : typed_bytes;
         const bool packed = slot.packed_d16_x && !slot.half_typed_bytes;
-        const unsigned alignment = half_bytes ? half_bytes : (packed ? 2u : D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT);
+        const unsigned alignment = element ? element : (packed ? 2u : D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT);
         const u64 bytes = u64{stride ? stride : 1} * words[2];
-        const bool sized = words[0] != view_token_magic && bytes && (half_bytes || packed || bytes % 4 == 0) && bytes <= (16u << 20);
+        const bool sized = words[0] != view_token_magic && bytes && (element || packed || bytes % 4 == 0) && bytes <= (16u << 20);
         const auto placed = sized ? placed_buffer_range(self->own().list_device, address, bytes) : PlacedVertexView{};
         const ResourceInfo* info = placed.alias ? resource_info(placed.owner) : nullptr;
         const u64 offset = placed.alias ? address - reinterpret_cast<u64>(placed.owner->own().title_memory) : 0;
+        UINT channels = 0;
+        const char* typed_refusal = typed_bytes ? typed_dword_descriptor(words, typed_bytes / 4, true, channels) : nullptr;
         if (words[0] == view_token_magic) reason = "an output buffer descriptor is a view token";
         else if (half_bytes && !half_buffer_descriptor_matches(words, half_bytes))
             reason = "a half buffer store requires matching format, stride and structured bounds";
+        else if (typed_refusal) reason = typed_refusal;
+        else if (typed_bytes && channels * 4 != typed_bytes)
+            reason = "a typed output FORMAT has another width than the stored components";
         else if (!bytes) reason = "an output buffer descriptor has zero records";
         else if (!sized) reason = half_bytes ? "an output half buffer range is over 16 MiB"
-                                           : packed ? "an output packed D16 buffer range is over 16 MiB"
-                                                    : "an output buffer range is over 16 MiB or not whole dwords";
+                                : typed_bytes ? "an output typed buffer range is over 16 MiB"
+                                : packed ? "an output packed D16 buffer range is over 16 MiB"
+                                         : "an output buffer range is over 16 MiB or not whole dwords";
         else if (placed.reject) reason = "an output range crosses the end of a placed buffer";
         else if (!placed.owner) reason = "an output is in title memory outside any placed buffer";
         else if (!placed.alias) reason = "an output is in a placed buffer that does not alias title memory";
         else if (!info || info->initial_state != D3D12_RESOURCE_STATE_COMMON)
             reason = "an output buffer's resource was not created in the common state";
         else if (offset % alignment) reason = half_bytes ? "an output half buffer is not element-aligned in its resource"
-                                                       : packed ? "an output packed D16 buffer is not element-aligned in its resource"
-                                                                : "an output buffer range is not 16-byte aligned in its resource";
+                                            : typed_bytes ? "an output typed buffer is not element-aligned in its resource"
+                                            : packed ? "an output packed D16 buffer is not element-aligned in its resource"
+                                                     : "an output buffer range is not 16-byte aligned in its resource";
         else if (!(placed.alias->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))
             reason = "an output buffer has no unordered access";
         for (std::size_t input = 0; input < inputs && !reason; ++input)
@@ -1076,30 +1195,24 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
                 "stride=%u bytes=%llu result=%s", key, slot.a, slot.b, entry, words[0], words[1], words[2], words[3],
                 stride, bytes, reason);
         views[i] = {placed.alias, offset, bytes, true};
-        if (!reason && half_bytes) {
-            const auto format = x2w::native_half_buffer_format(half_bytes);
-            D3D12_FEATURE_DATA_FORMAT_SUPPORT support{format};
-            constexpr UINT required = D3D12_FORMAT_SUPPORT1_BUFFER | D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW;
-            if (FAILED(device_of(the_device)->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support))) ||
-                (support.Support1 & required) != required ||
-                !(support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE)) {
-                reason = "an output half buffer format does not support typed UAV stores";
+        if (!reason && element) {
+            const auto format = half_bytes ? x2w::native_half_buffer_format(half_bytes)
+                                           : x2w_startup::typed_dword_uint_format(channels);
+            if (!typed_buffer_store_supported(format)) {
+                reason = half_bytes ? "an output half buffer format does not support typed UAV stores"
+                                    : "an output typed buffer format does not support typed UAV stores";
             } else {
                 views[i].described = true;
                 D3D12_UNORDERED_ACCESS_VIEW_DESC desc{};
                 desc.Format = format;
                 desc.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-                desc.Buffer.FirstElement = offset / half_bytes;
+                desc.Buffer.FirstElement = offset / element;
                 desc.Buffer.NumElements = words[2];
                 views[i].desc.uav = desc;
             }
         }
         if (!reason && packed) {
-            D3D12_FEATURE_DATA_FORMAT_SUPPORT support{packed_desc.Format};
-            constexpr UINT required = D3D12_FORMAT_SUPPORT1_BUFFER | D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW;
-            if (FAILED(device_of(the_device)->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support))) ||
-                (support.Support1 & required) != required ||
-                !(support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE)) {
+            if (!typed_buffer_store_supported(packed_desc.Format)) {
                 reason = "an output packed D16 buffer format does not support typed UAV stores";
             } else {
                 views[i].described = true;
@@ -1190,6 +1303,11 @@ const char* record_translated_dispatch(Wrapper* self, const TranslatedDispatch& 
                 : sampled_state(self, view.resource) | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             device_of(the_device)->CreateShaderResourceView(view.resource,
                 view.described ? &view.desc.srv : nullptr, dest);
+            continue;
+        }
+        if (i < inputs && view.described) {  // a typed buffer input
+            if (view.transition) require_state(self, view.resource, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            device_of(the_device)->CreateShaderResourceView(view.resource, &view.desc.srv, dest);
             continue;
         }
         if (i < inputs || i >= count) {

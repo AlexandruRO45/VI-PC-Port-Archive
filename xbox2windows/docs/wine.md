@@ -115,7 +115,9 @@ and the ALSA lines dropped from 4 to 0. The console audio path stays silent eith
 ## Reporting a run
 
 Summarize the run's log directory with [`triage_run.py`](../tools/startup/triage_run.py) and share
-only its output. The report keeps allowlisted counts, codes and slot numbers, and groups any other
+only its output. Pass `--shareable` so the ExecuteIndirect refusal table keeps counts and omits
+pipeline keys. The per-kind refusal counts are included; full per-pipeline keys require
+`X2W_INDIRECT_PIPELINE_KEYS=1` on the run being summarized. The report keeps allowlisted counts, codes and slot numbers, and groups any other
 text as `other (text omitted)`. Do not attach raw logs, paths, names or captures. Say that it is a
 Wine run and give the Proton and vkd3d-proton versions, the GPU and driver, the repository commit,
 the switches you set and the observation window. List Wine-only failures and capability skips
@@ -125,6 +127,7 @@ separately, as [Evidence and Windows verification handoff](non-windows-hosts.md#
 
 ```bash
 python3 -B tools/startup/triage_run.py out/startup/run1 --shader-cache out/startup/shader_cache
+python3 -B tools/startup/triage_run.py out/startup/run1 --shader-cache out/startup/shader_cache --shareable
 python3 -B tests/startup_triage_run_check.py
 pactl list short sink-inputs
 ```

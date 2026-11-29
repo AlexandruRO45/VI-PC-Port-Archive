@@ -13,6 +13,7 @@
 #include "startup_indirect_mesh_amplified_mesh.h"
 #include "startup_indirect_mesh_pixel.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <condition_variable>
@@ -1934,6 +1935,335 @@ bool check_indirect_other_refusal_census(const std::wstring& log_path)
     for (const auto& line : entries) std::printf("%s\n", line.c_str());
     return true;
 }
+
+// One ExecuteIndirect that must record `reason`, or a control that must refuse some other way.
+// The matching check's accept/refuse decision is what the control distinguishes.
+int run_bucket_refusal_case(ID3D12Device* device, ID3D12Device* guest, const char* name, bool control)
+{
+    const bool mesh_stream = std::strcmp(name, "mesh-profile-86") == 0;
+    const bool mesh_profile = mesh_stream || std::strcmp(name, "mesh-profile") == 0;
+    const bool pipeline_kind = std::strcmp(name, "pipeline-kind") == 0;
+    const bool non_direct = std::strcmp(name, "non-direct") == 0;
+    const bool guest_root = std::strcmp(name, "guest-root") == 0;
+    const bool draw_off = std::strcmp(name, "translated-draw-off") == 0;
+    const bool no_translation = std::strcmp(name, "no-translation") == 0;
+    const bool placeholder = std::strcmp(name, "placeholder") == 0;
+    const bool compute = std::strcmp(name, "compute-pipeline") == 0;
+    if (!(mesh_profile || pipeline_kind || non_direct || guest_root || draw_off || no_translation || placeholder || compute))
+        return 2;
+    if ((mesh_profile || pipeline_kind) && !supports_mesh(device)) {
+        std::puts("indirect mesh capability skip: mesh shaders unavailable");
+        return 77;
+    }
+    const bool opt_in = draw_off && control;
+    check(SetEnvironmentVariableA("X2W_TRANSLATED_INDIRECT_DRAW", opt_in ? "1" : nullptr) || !opt_in ? S_OK : E_FAIL,
+          "set translated indirect draw opt-in");
+    if (!opt_in && GetEnvironmentVariableA("X2W_TRANSLATED_INDIRECT_DRAW", nullptr, 0)) return 1;
+
+    const D3D12_ROOT_SIGNATURE_DESC root_desc{0, nullptr, 0, nullptr,
+                                              D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+    // Two empty signatures can share one desktop root, so the mismatch comparison sees them as equal.
+    // The hit case binds a one-constant signature. The pipeline stays on the empty root.
+    D3D12_ROOT_PARAMETER other_constant{};
+    other_constant.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    other_constant.Constants.ShaderRegister = 0;
+    other_constant.Constants.Num32BitValues = 1;
+    other_constant.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    const D3D12_ROOT_SIGNATURE_DESC other_desc{1, &other_constant, 0, nullptr,
+                                              D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+    const auto root_a = create_root(guest, root_desc);
+    const auto root_b = create_root(guest, (guest_root && !control) ? other_desc : root_desc);
+    const bool desktop = guest_root || pipeline_kind || (no_translation && control);
+    // The no-translation hit binds a slot 57 pipeline and no root, so the key comes from the
+    // creation-time stream hash. Its control still binds a matching desktop pipeline.
+    // mesh-profile-86 uses a slot 86 placeholder whose cache key stays 0, so the profile clause
+    // depends on the recorded path being 86 as well as 57.
+    const bool console = (mesh_profile && !mesh_stream && !control) || draw_off || (no_translation && !control);
+    ComPtr<IUnknown> pipeline;
+    if (desktop) {
+        const auto vs = compile("vertex", "vs_5_0");
+        const auto ps = compile("pixel", "ps_5_0");
+        pipeline = guest_pipeline<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS>(
+            guest, root_a.Get(), {vs->GetBufferPointer(), vs->GetBufferSize()}, {ps->GetBufferPointer(), ps->GetBufferSize()});
+    } else if (mesh_stream) {
+        alignas(8) unsigned char raw[8]{};
+        D3D12_PIPELINE_STATE_STREAM_DESC stream;
+        stream.SizeInBytes = sizeof(raw);
+        stream.pPipelineStateSubobjectStream = raw;
+        using Create = HRESULT (WINAPI*)(IUnknown*, const D3D12_PIPELINE_STATE_STREAM_DESC*, REFIID, void**);
+        check(slot<Create>(guest, 86)(guest, &stream, __uuidof(ID3D12PipelineState),
+                                       reinterpret_cast<void**>(pipeline.GetAddressOf())),
+              "create slot 86 placeholder");
+    } else if (console) {
+        // Slot 57 copies a 0x300-byte descriptor. A shorter buffer would be read past its end.
+        alignas(16) unsigned char raw[0x300]{};
+        auto* words = reinterpret_cast<std::uint64_t*>(raw);
+        words[0] = reinterpret_cast<std::uint64_t>(root_a.Get());
+        using Create = HRESULT (WINAPI*)(IUnknown*, const void*, REFIID, void**);
+        check(slot<Create>(guest, 57)(guest, raw, __uuidof(ID3D12PipelineState),
+                                       reinterpret_cast<void**>(pipeline.GetAddressOf())),
+              "create slot 57 pipeline");
+    }
+
+    const bool mesh_sig = (mesh_profile && !mesh_stream) || (mesh_stream && !control) || (pipeline_kind && !control);
+    const bool dispatch_sig = compute && !control;
+    D3D12_INDIRECT_ARGUMENT_DESC argument{};
+    argument.Type = mesh_sig ? D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH
+                  : dispatch_sig ? D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH
+                                 : D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
+    const UINT stride = mesh_sig ? sizeof(D3D12_DISPATCH_MESH_ARGUMENTS)
+                      : dispatch_sig ? sizeof(D3D12_DISPATCH_ARGUMENTS)
+                                     : sizeof(D3D12_DRAW_ARGUMENTS);
+    ComPtr<ID3D12CommandSignature> signature;
+    if (!placeholder || control) {
+        const D3D12_COMMAND_SIGNATURE_DESC desc{stride, 1, &argument, 0};
+        const HRESULT created = guest->CreateCommandSignature(&desc, nullptr, IID_PPV_ARGS(&signature));
+        if (mesh_sig && FAILED(created)) {
+            std::puts("indirect mesh capability skip: dispatch-mesh signature unavailable");
+            return 77;
+        }
+        check(created, "create bucket signature");
+    }
+
+    const auto list_type = non_direct && !control ? D3D12_COMMAND_LIST_TYPE_COMPUTE : D3D12_COMMAND_LIST_TYPE_DIRECT;
+    ComPtr<ID3D12CommandAllocator> allocator;
+    check(guest->CreateCommandAllocator(list_type, IID_PPV_ARGS(&allocator)), "create bucket allocator");
+    const auto list = begin_guest_list(guest, allocator.Get(), list_type);
+    using Bind = void (WINAPI*)(IUnknown*, IUnknown*);
+    ID3D12RootSignature* bound_root = nullptr;
+    if (guest_root) bound_root = control ? root_a.Get() : root_b.Get();
+    else if (draw_off || (desktop && control) || (pipeline_kind && !control)) bound_root = root_a.Get();
+    if (bound_root) slot<Bind>(list.Get(), 34)(list.Get(), bound_root);
+    if (pipeline) slot<Bind>(list.Get(), 25)(list.Get(), pipeline.Get());
+    // Hit: a target, viewport and scissor, and a root other than the pipeline's. The root clause
+    // refuses that call. The control binds the pipeline root and no target, so it is refused as
+    // no_render_target instead.
+    ComPtr<ID3D12Resource> guest_root_target;
+    ComPtr<ID3D12DescriptorHeap> guest_root_heap;
+    if (guest_root && !control) {
+        const D3D12_RESOURCE_DESC color_desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, width, height, 1, 1, format, {1, 0},
+            D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET};
+        D3D12_CLEAR_VALUE color_clear{format, {0, 0, 0, 1}};
+        guest_root_target = resource(device, color_desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, &color_clear);
+        const D3D12_DESCRIPTOR_HEAP_DESC heap_desc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+        check(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&guest_root_heap)), "create guest-root target heap");
+        const D3D12_CPU_DESCRIPTOR_HANDLE rtv = guest_root_heap->GetCPUDescriptorHandleForHeapStart();
+        guest->CreateRenderTargetView(guest_root_target.Get(), nullptr, rtv);
+        using Targets = void (WINAPI*)(IUnknown*, UINT, const D3D12_CPU_DESCRIPTOR_HANDLE*, BOOL, const D3D12_CPU_DESCRIPTOR_HANDLE*);
+        slot<Targets>(list.Get(), 50)(list.Get(), 1, &rtv, FALSE, nullptr);
+        const D3D12_VIEWPORT viewport{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
+        const D3D12_RECT scissor{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
+        using Viewport = void (WINAPI*)(IUnknown*, UINT, const D3D12_VIEWPORT*);
+        using Scissor = void (WINAPI*)(IUnknown*, UINT, const D3D12_RECT*);
+        slot<Viewport>(list.Get(), 21)(list.Get(), 1, &viewport);
+        slot<Scissor>(list.Get(), 22)(list.Get(), 1, &scissor);
+    }
+    using Execute = void (WINAPI*)(IUnknown*, IUnknown*, UINT, IUnknown*, UINT64, IUnknown*, UINT64);
+    slot<Execute>(list.Get(), 61)(list.Get(), signature.Get(), 1, nullptr, 0, nullptr, 0);
+
+    const char* expect = nullptr;
+    const char* absent = nullptr;
+    const bool other_target = control && (no_translation || draw_off || guest_root || pipeline_kind);
+    if (!control) {
+        if (no_translation) expect = "graphics/no_translation";
+        else if (mesh_profile) expect = "graphics/mesh_profile_missing";
+        else if (draw_off) expect = "graphics/translated_indirect_draw_off";
+        else if (guest_root) expect = "graphics/guest_root_mismatch";
+        else if (non_direct) expect = "graphics/non_direct_list";
+        else if (pipeline_kind) expect = "graphics/pipeline_kind_mismatch";
+        else if (placeholder) expect = "placeholder/placeholder_signature";
+        else expect = "compute/no_compute_pipeline";
+    } else if (mesh_stream) {
+        expect = "graphics/no_translation";
+        absent = "graphics/mesh_profile_missing";
+    } else if (other_target) {
+        absent = no_translation ? "graphics/no_translation"
+               : draw_off ? "graphics/translated_indirect_draw_off"
+               : guest_root ? "graphics/guest_root_mismatch"
+                            : "graphics/pipeline_kind_mismatch";
+    } else {
+        // No pipeline was bound, so the matching refusal is named instead of ranked as key 0.
+        expect = "graphics/no_pipeline_key";
+        absent = mesh_profile ? "graphics/mesh_profile_missing"
+               : non_direct ? "graphics/non_direct_list"
+               : placeholder ? "placeholder/placeholder_signature"
+                             : "compute/no_compute_pipeline";
+    }
+
+    const std::size_t needed = x2w_d3d12_census_report(nullptr, 0);
+    std::string report(needed + 1, '\0');
+    x2w_d3d12_census_report(report.data(), report.size());
+    report.resize(std::strlen(report.c_str()));
+    const auto has = [&](const char* reason) {
+        return reason && report.find(std::string("reason=") + reason + " ") != std::string::npos;
+    };
+    if (expect && !has(expect)) {
+        std::fprintf(stderr, "bucket %s%s missing %s\n%s\n", name, control ? " control" : "", expect, report.c_str());
+        return 1;
+    }
+    if (absent && has(absent)) {
+        std::fprintf(stderr, "bucket %s control recorded %s\n%s\n", name, absent, report.c_str());
+        return 1;
+    }
+    if (other_target && report.find("reason=no_render_target ") == std::string::npos) {
+        std::fprintf(stderr, "bucket %s control did not reach the target refusal\n%s\n", name, report.c_str());
+        return 1;
+    }
+    if (expect && !control && report.find("x2w-d3d12 indirect-pipeline refusals: total 1;") == std::string::npos) {
+        std::fprintf(stderr, "bucket %s census total was not 1\n%s\n", name, report.c_str());
+        return 1;
+    }
+    if (expect && !control && report.find("reason=no_render_target ") != std::string::npos) {
+        std::fprintf(stderr, "bucket %s reached the target refusal\n%s\n", name, report.c_str());
+        return 1;
+    }
+    if ((!control && (guest_root || mesh_profile || no_translation)) || (mesh_stream && control)) {
+        const auto at = report.find(std::string("reason=") + expect + " ");
+        const auto key_at = at == std::string::npos ? std::string::npos : report.rfind("key=", at);
+        if (key_at == std::string::npos || report.compare(key_at, 20, "key=0000000000000000") == 0) {
+            std::fprintf(stderr, "bucket %s recorded no pipeline key\n%s\n", name, report.c_str());
+            return 1;
+        }
+    }
+    if (expect && std::strcmp(expect, "graphics/no_pipeline_key") == 0) {
+        if (report.find("x2w-d3d12 indirect-pipeline no-pipeline-key: calls 1") == std::string::npos ||
+            report.find("key-total") != std::string::npos) {
+            std::fprintf(stderr, "bucket %s control ranked a missing pipeline\n%s\n", name, report.c_str());
+            return 1;
+        }
+    }
+    if (expect) {
+        const char* count_kind = "draw";
+        if (placeholder && !control) count_kind = "other";
+        else if (dispatch_sig) count_kind = "dispatch";
+        else if (mesh_sig) count_kind = "dispatchmesh";
+        char count_line[160];
+        std::snprintf(count_line, sizeof(count_line), "x2w-d3d12 indirect-pipeline count %s %s 1", count_kind, expect);
+        if (report.find(count_line) == std::string::npos) {
+            std::fprintf(stderr, "bucket %s missing per-kind count %s\n%s\n", name, count_line, report.c_str());
+            return 1;
+        }
+        if (mesh_profile && !control &&
+            report.find("count draw graphics/mesh_profile_missing ") != std::string::npos) {
+            std::fprintf(stderr, "bucket %s mixed a mesh refusal into draw\n%s\n", name, report.c_str());
+            return 1;
+        }
+    }
+    std::printf("bucket %s%s: %s\n", name, control ? " control" : "", expect ? expect : absent);
+    return 0;
+}
+
+// Two extended slot 57 descriptors that differ only by the relocations
+// normalize_mesh57_descriptor removes must share one refusal key. A byte that helper keeps
+// must not.
+int run_mesh57_stream_key(ID3D12Device* device, ID3D12Device* guest)
+{
+    if (!supports_mesh(device)) {
+        std::puts("indirect mesh capability skip: mesh shaders unavailable");
+        return 77;
+    }
+    const auto put = [](std::vector<unsigned char>& bytes, size_t offset, auto value) {
+        std::memcpy(bytes.data() + offset, &value, sizeof(value));
+    };
+    const auto build = [&](uint64_t section, uint64_t allocation) {
+        std::vector<unsigned char> bytes(0x300);
+        constexpr size_t offsets[]{
+            0x38, 0x78, 0x120, 0x128, 0x168, 0x178, 0x198, 0x1d8,
+            0x280, 0x288, 0x2c8, 0x2d8, 0x2f8
+        };
+        for (size_t i = 0; i < std::size(offsets); ++i)
+            put(bytes, offsets[i], section + i * 16);
+        put(bytes, 0x78, section - 16);
+        put(bytes, 0x110, static_cast<uint32_t>(section + 8 * 16));
+        put(bytes, 0x270, static_cast<uint32_t>(section + 16));
+        put(bytes, 0x30, uint64_t{512});
+        put(bytes, 0x70, uint64_t{1024});
+        put(bytes, 0x11c, uint32_t{0x04010000});
+        put(bytes, 0x27c, uint32_t{0x04010000});
+        put(bytes, 0x160, allocation);
+        put(bytes, 0x2c0, allocation);
+        return bytes;
+    };
+    const D3D12_ROOT_SIGNATURE_DESC root_desc{0, nullptr, 0, nullptr,
+                                              D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+    const auto root = create_root(guest, root_desc);
+    const auto stamp_root = [&](std::vector<unsigned char>& bytes) {
+        put(bytes, 0, reinterpret_cast<uint64_t>(root.Get()));
+    };
+    constexpr uint64_t section = 0x10020000;
+    constexpr uint64_t allocation = 0x30030000;
+    constexpr uint64_t shift = 0x3FE3000;
+    auto first = build(section, allocation);
+    auto relocated = build(section + shift, allocation + shift);
+    auto changed = first;
+    changed[0x207] = 1;
+    stamp_root(first);
+    stamp_root(relocated);
+    stamp_root(changed);
+
+    D3D12_INDIRECT_ARGUMENT_DESC argument{};
+    argument.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH;
+    const D3D12_COMMAND_SIGNATURE_DESC signature_desc{sizeof(D3D12_DISPATCH_MESH_ARGUMENTS), 1, &argument, 0};
+    ComPtr<ID3D12CommandSignature> signature;
+    const HRESULT created = guest->CreateCommandSignature(&signature_desc, nullptr, IID_PPV_ARGS(&signature));
+    if (FAILED(created)) {
+        std::puts("indirect mesh capability skip: dispatch-mesh signature unavailable");
+        return 77;
+    }
+    ComPtr<ID3D12CommandAllocator> allocator;
+    check(guest->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)),
+          "create stream-key allocator");
+    const auto list = begin_guest_list(guest, allocator.Get());
+    using Create = HRESULT (WINAPI*)(IUnknown*, const void*, REFIID, void**);
+    using Bind = void (WINAPI*)(IUnknown*, IUnknown*);
+    using Execute = void (WINAPI*)(IUnknown*, IUnknown*, UINT, IUnknown*, UINT64, IUnknown*, UINT64);
+    const auto refuse_one = [&](std::vector<unsigned char>& desc) {
+        ComPtr<IUnknown> pipeline;
+        check(slot<Create>(guest, 57)(guest, desc.data(), __uuidof(ID3D12PipelineState),
+                                       reinterpret_cast<void**>(pipeline.GetAddressOf())),
+              "create slot 57 stream-key pipeline");
+        slot<Bind>(list.Get(), 25)(list.Get(), pipeline.Get());
+        slot<Execute>(list.Get(), 61)(list.Get(), signature.Get(), 1, nullptr, 0, nullptr, 0);
+        return pipeline;
+    };
+    const auto kept_first = refuse_one(first);
+    const auto kept_relocated = refuse_one(relocated);
+    const auto kept_changed = refuse_one(changed);
+    (void)kept_first;
+    (void)kept_relocated;
+    (void)kept_changed;
+
+    const std::size_t needed = x2w_d3d12_census_report(nullptr, 0);
+    std::string report(needed + 1, '\0');
+    x2w_d3d12_census_report(report.data(), report.size());
+    report.resize(std::strlen(report.c_str()));
+    const std::string tag = "reason=graphics/mesh_profile_missing calls=";
+    struct Row { std::string key; unsigned long long calls; };
+    std::vector<Row> rows;
+    for (std::size_t at = 0; (at = report.find(tag, at)) != std::string::npos; at += tag.size()) {
+        const auto key_at = report.rfind("key=", at);
+        if (key_at == std::string::npos || at - key_at < 4 + 16) {
+            std::fprintf(stderr, "mesh57 stream key line has no key\n%s\n", report.c_str());
+            return 1;
+        }
+        unsigned long long calls = 0;
+        if (std::sscanf(report.c_str() + at + tag.size(), "%llu", &calls) != 1) {
+            std::fprintf(stderr, "mesh57 stream key line has no count\n%s\n", report.c_str());
+            return 1;
+        }
+        rows.push_back(Row{report.substr(key_at + 4, 16), calls});
+    }
+    const auto shared = std::find_if(rows.begin(), rows.end(), [](const Row& row) { return row.calls == 2; });
+    const auto other = std::find_if(rows.begin(), rows.end(), [](const Row& row) { return row.calls == 1; });
+    if (rows.size() != 2 || shared == rows.end() || other == rows.end() || shared->key == other->key ||
+        shared->key == "0000000000000000" || other->key == "0000000000000000") {
+        std::fprintf(stderr, "mesh57 stream key did not collapse relocations\n%s\n", report.c_str());
+        return 1;
+    }
+    std::printf("mesh57 stream key: shared %s, content %s\n", shared->key.c_str(), other->key.c_str());
+    return 0;
+}
+
 bool mesh57_descriptor_relocations()
 {
     using Bytes = std::vector<unsigned char>;
@@ -2062,7 +2392,8 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
     const bool heap = pixel_heap || GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_UINT_HEAP",nullptr,0) != 0;
     const bool buffers = heap || GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_BUFFERS", nullptr, 0) != 0;
     const bool constants = buffers || GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_CONSTANT", nullptr, 0) != 0;
-    const bool varying = constants || GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_VARYING", nullptr, 0) != 0;
+    const bool compare_vcc = GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_COMPARE_VCC", nullptr, 0) != 0;
+    const bool varying = compare_vcc || constants || GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57_VARYING", nullptr, 0) != 0;
     // Windows recycles process IDs. Retain failed runs for inspection without reading an old archive.
     const auto prefix = "mesh57-native-" + std::to_string(GetCurrentProcessId()) + "-";
     std::filesystem::path cache;
@@ -2113,6 +2444,13 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
         // Export PARAM12.xy = (1,0). The PS reads p0.x and p0.y back as (x,y,x,x).
         ms.insert(ms.end()-1, {constants ? 0x7e0c020cu : 0x7e0c0280u, 0xf80002c3, heap ? 0x0000060au : 0x00000604u});
         ps = {0xc8023002, 0xc8063102, 0xf800180f, 0x00000100, 0xbf810000};
+    }
+    if (compare_vcc) {
+        // Whole-quad tail: a uniform true compare mask AND VCC from SV_Position.x > 0,
+        // copied as a pair, then selected. The covered pixel is white with green left clear.
+        ps = {0xbe94047e, 0xbefe0a7e, 0xd4040004, 0x000100f2, 0x7e020280, 0x7e0402f2, 0x7e0602f2,
+              0xbefe0414, 0xd404006a, 0x00010100, 0x87866a04, 0xbe880406, 0xd5010000, 0x0021e480,
+              0xf800180f, 0x03020100, 0xbf810000};
     }
     if (buffers) {
         // s_load_dwordx4 table0+2848 and table1+32/+96; s_buffer_load_dword at +4 of each SRV.
@@ -2228,7 +2566,7 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
         const auto put = [&](const void* data, size_t n) { out.write(static_cast<const char*>(data), n); };
         put(&profile, sizeof(profile));
         if (varying) {
-            const UINT position_x = waterfall ? 1u<<8 : 0;
+            const UINT position_x = (compare_vcc || waterfall) ? 1u<<8 : 0;
             const x2w_startup::Mesh57PixelEntry entry{position_x,position_x,64};
             put(&entry,sizeof(entry));
             if (constants) {
@@ -2271,6 +2609,8 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
         return pso;
     };
     const auto pso = create();
+    if (compare_vcc)
+        std::printf("native fixed mesh compare mask: reviewed stage pair linked and created a color PSO\n");
     fields[15] = 1; // Same stages and root, unreviewed fixed pipeline state.
     const auto mismatched = create();
     {
@@ -2419,8 +2759,9 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
     ComPtr<ID3D12CommandSignature> signature;
     check(guest->CreateCommandSignature(&desc, nullptr, IID_PPV_ARGS(&signature)), "mesh signature");
     const auto work = writer_pipeline(device, writer, "write_one_mesh_group");
+    const char *reviewed = compare_vcc ? "native fixed mesh compare mask" : "native fixed mesh triangle";
     const bool ok = run(device, guest, writer, work.Get(), root.Get(), pso.Get(), signature.Get(), DrawKind::mesh, false,
-                        Refusal::none, "native fixed mesh triangle", nullptr, false, nullptr, false, false, 0, false, false,
+                        Refusal::none, reviewed, nullptr, false, nullptr, false, false, 0, false, false,
                         nullptr, nullptr, false, 1, &profile) &&
                     run(device, guest, writer, work.Get(), root.Get(), mismatched.Get(), signature.Get(), DrawKind::mesh,
                         false, Refusal::none, "unreviewed fixed mesh state", nullptr, false, nullptr, false, false, 0, false,
@@ -2525,6 +2866,23 @@ int main(int argc, char** argv) try
         (argc == 3 && std::strcmp(argv[2], "missing-shader-fallback-off") == 0);
     const bool other_refusal_census_control = argc == 3 && std::strcmp(argv[2], "indirect-other-refusal-census-control") == 0;
     const bool other_refusal_census = other_refusal_census_control || (argc == 3 && std::strcmp(argv[2], "indirect-other-refusal-census") == 0);
+    char bucket_name[64]{};
+    bool bucket_control = false;
+    const bool stream_key_case = argc == 3 && std::strcmp(argv[2], "mesh57-stream-key") == 0;
+    const bool bucket_case = argc == 3 && std::strncmp(argv[2], "bucket-", 7) == 0;
+    if (bucket_case) {
+        const char* rest = argv[2] + 7;
+        const std::size_t n = std::strlen(rest);
+        constexpr std::size_t suffix_n = 8;
+        if (n > suffix_n && std::memcmp(rest + n - suffix_n, "-control", suffix_n) == 0) {
+            bucket_control = true;
+            if (n - suffix_n >= sizeof(bucket_name)) return 2;
+            std::memcpy(bucket_name, rest, n - suffix_n);
+        } else {
+            if (n >= sizeof(bucket_name)) return 2;
+            std::memcpy(bucket_name, rest, n);
+        }
+    }
     const bool upload_index = argc == 3 && std::strcmp(argv[2], "translated-indexed-upload") == 0;
     const bool rect = argc == 3 && std::strcmp(argv[2], "translated-indexed-rect") == 0;
     const bool alias_disabled = argc == 3 && std::strcmp(argv[2], "translated-indexed-alias-off") == 0;
@@ -2539,7 +2897,8 @@ int main(int argc, char** argv) try
     else if (lease_arguments || console_mesh || desktop_as || (argc == 3 && std::strcmp(argv[2], "mesh") == 0))
         kind = DrawKind::mesh;
     else if (rect) kind = DrawKind::indexed_rect;
-    else if (argc != 2 && !count_control && !translated_indexed && !lease_writer) return 2;
+    else if (argc != 2 && !count_control && !translated_indexed && !lease_writer && !bucket_case && !stream_key_case)
+        return 2;
     const bool indexed = kind == DrawKind::indexed || kind == DrawKind::indexed_rect;
     const bool mesh = kind == DrawKind::mesh;
     const bool fixed_create_fixture = mesh && GetEnvironmentVariableA("X2W_FIXED_MESH_CREATE_FIXTURE", nullptr, 0);
@@ -2598,6 +2957,8 @@ int main(int argc, char** argv) try
     check(SetEnvironmentVariableA("X2W_D3D12_RENDER", "1") ? S_OK : HRESULT_FROM_WIN32(GetLastError()), "enable recording");
     const std::array<unsigned char, 64> parameters{};
     check(D3D12XboxCreateDevice(adapter.Get(), parameters.data(), IID_PPV_ARGS(&guest)), "create guest device");
+    if (bucket_case) return run_bucket_refusal_case(device.Get(), guest.Get(), bucket_name, bucket_control);
+    if (stream_key_case) return run_mesh57_stream_key(device.Get(), guest.Get());
     if (fixed_create_fixture) return fixed_mesh_create_contract(guest.Get()) ? 0 : 1;
     ComPtr<ID3D12InfoQueue> info;
     if (debug) check(device.As(&info), "get debug message queue");

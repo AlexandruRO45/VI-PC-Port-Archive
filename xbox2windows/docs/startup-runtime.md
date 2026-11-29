@@ -616,7 +616,9 @@ with the last refusal:
 
 - Up to 128 distinct `(key, reason)` pairs are stored with sanitized 64-byte reason strings, independent
   call counts, and `detail_entries = 8` first-seen detail budget hints; entries past the cap advance
-  `total` and `overflow calls` without unbounded allocation.
+  `total` and `overflow calls` without unbounded allocation. Per-key call totals continue past that cap,
+  up to 1024 keys. A report prints the 32 highest and one overflow line for the rest, including calls
+  whose key did not fit.
 - `report(emit, true)` skips emission when nothing changed since the previous periodic report and emits
   the summary line plus only the `(key, reason)` entries whose counts grew; `report(emit, false)`
   prints the full table without hiding the next periodic delta.
@@ -641,11 +643,49 @@ with the last refusal:
   distinct `(key, reason)` pairs even after the 16-call global refusal log limit is spent, emits deltas
   in the five-second report, and appends the full `x2w-d3d12 indirect-other refusals:` lines to
   `x2w_d3d12_census_report` whenever at least one `other` refusal occurred.
+- The same five-second report includes an `indirect-pipeline` census for the graphics-pipeline,
+  compute-pipeline and placeholder-signature buckets. Every refused call in those buckets increments
+  an interlocked counter for its code and signature kind (`other`, `dispatch`, `draw`, `drawindexed`,
+  `dispatchmesh`), so a mesh refusal and a draw refusal do not share a count. The report line is
+  `x2w-d3d12 indirect-pipeline count <kind> <bucket>/<code> N`. The keyed census, which looks up
+  `known_pipeline_key` and takes the census lock, runs for the first 8 calls of each code and kind,
+  or for every call when `X2W_INDIRECT_PIPELINE_KEYS=1`. Per-call logs stay at the first 16 calls plus
+  the first 8 pairs. Which calls are accepted does not change.
+  `known_pipeline_key` does not write translation request files. It returns, in order, the mesh-cache
+  key, the compute request key recorded for a slot 67 pipeline, an opt-in compute trace key, a console
+  translation key, the stream-translation key recorded for a slot 86 pipeline, and otherwise the guest
+  stream hash recorded at creation. That hash mixes the copied descriptor with the shader and state
+  bytes copied at the same time. Pointer words are cleared for slots 57 and 67. Slots 55, 62 and 86
+  keep the pointer words that were in the recorded bytes, so those hashes are not stable across
+  allocations of the same stream.
+  The graphics matching refusal still uses one decision and one message,
+  `indirect graphics requires a direct list with a matching desktop pipeline and root`. Codes that
+  can appear are:
+  `graphics/no_translation` (the matching refusal when a guest stream key was recorded and the call
+  is not one of the named clauses below), `graphics/no_pipeline_key` (that same matching refusal
+  when no guest stream was recorded), `graphics/mesh_profile_missing` (a slot 57 or 86 mesh pipeline
+  with no reviewed
+  `.mesh57-state` profile and no cached stage), `graphics/translated_indirect_draw_off`
+  (`X2W_TRANSLATED_INDIRECT_DRAW` is off), `graphics/guest_root_mismatch`,
+  `graphics/non_direct_list` (the call is on a compute list), `graphics/pipeline_kind_mismatch`,
+  `graphics/cached_mesh_root`, `graphics/cached_mesh_constants`,
+  `graphics/translated_draw_record` (recording a translated draw failed), `graphics/mesh_xmem_read`,
+  `graphics/mesh_bind`, `compute/no_compute_pipeline`, `compute/builder_gate` (the compute builder
+  gate refused the dispatch), `compute/translated_dispatch_shape`,
+  `compute/translated_dispatch_record` (recording a translated dispatch failed),
+  `placeholder/placeholder_signature`, and `unknown` when a site passed no code.
+  A call with no recorded key keeps its named code. `no_translation` with no recorded key is stored
+  as `no_pipeline_key`. Key 0 is not a ranked pipeline. Its calls are
+  `x2w-d3d12 indirect-pipeline no-pipeline-key: calls N`.
+  Pair rows stay capped at 128. Per-key totals are kept for up to 1024 non-zero keys. The report
+  prints the 32 highest keys (`x2w-d3d12 indirect-pipeline key-total N:`) and
+  `x2w-d3d12 indirect-pipeline key-overflow: keys K calls C unstored-calls U` for the rest.
+  Overflow calls do not include the no-pipeline-key count.
 
 Check without a device via
 `ctest --preset dev --no-tests=error -R '^startup_per_reason_refusal_census(_keep-(last|first)_control)?$' -V`:
-the pass run verifies interleaved reasons across two keys, detail limits, overflow accounting and delta
-reports; the `keep-last` and `keep-first` controls compile `PerReasonRefusalCensus` with
+the pass run verifies interleaved reasons across two keys, detail limits, pair overflow, per-key totals
+past the pair cap, delta reports, and that a zero key is named rather than ranked; the `keep-last` and `keep-first` controls compile `PerReasonRefusalCensus` with
 `X2W_CENSUS_KEEP_LAST` and `X2W_CENSUS_KEEP_FIRST`, print both expected reasons with counts in their
 mismatch output, and are marked `WILL_FAIL`.
 
@@ -661,7 +701,12 @@ The `other` pass runs warm up one translated pipeline key, interleave `missing_v
 non-`other` placeholder, graphics-pipeline and compute-pipeline refusals that must not be counted), and
 verify `x2w_d3d12_census_report` (4 refusals, 2 keys, 3 pairs, 0 overflow, no `indirect-draw` lines)
 and the three per-call log lines; its control replaces the second refusal on key 1 with a valid draw and
-must report `total 3; distinct keys 2, distinct pairs 2` as a mismatch.
+must report `total 3; distinct keys 2, distinct pairs 2` as a mismatch. Placeholder, graphics-pipeline
+and compute-pipeline refusals stay out of the `indirect-other` census and are counted on
+`indirect-pipeline` instead.
+`ctest --preset dev --no-tests=error -R '^startup_indirect_bucket_.+_warp$' -V` runs one source-built
+WARP case per code, and a control that must not record that code. The device-free census check covers
+the pair cap, the top-key report and the unstored-key overflow.
 
 ## Root constant buffer views
 
@@ -1372,6 +1417,14 @@ any count. Each cell can come from a different sample, so avoid summing the cell
 when scanning multiple runs. The section appears only after a complete census line and can show zero
 forwarded `dispatchmesh` calls alongside a graphics-pipeline refusal count. Forwarded counts describe
 the runtime's forwarding path. GPU completion and image readback require separate evidence.
+
+`ExecuteIndirect` Refusal Causes reads `x2w-d3d12 indirect-pipeline` lines from the five-second
+report. One row is the highest count for a pipeline key, bucket and reason. `--shareable` sums those
+counts by bucket and reason and omits every pipeline key, including the key table. The key-overflow
+line keeps the last well-formed counts and is counts only in either mode. The no-pipeline-key line
+keeps the highest well-formed call count and is counts only in either mode. Refusal Counts is the
+per-kind counter: the highest count for a signature kind, bucket and reason, with no pipeline key.
+A line whose reason is not `bucket/code` with a known bucket is ignored.
 
 The GPU Memory Budget section uses complete `x2w-budget` heartbeat lines from
 `X2W_D3D12_BUDGET=1`. It counts samples above the local DXGI budget and prints

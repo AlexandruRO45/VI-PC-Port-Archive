@@ -206,7 +206,7 @@ def main(consumer, dxc, adapter):
         text = manifest.read_text()
         buf = 'srv 0 buf table 1 0'
         assert text.count(buf) == 1
-        for other in ('srv 0 tex2d table 1 0', 'srv 0 buf heap rootconst 0 0'):
+        for other in ('srv 0 tex2d table 1 0', 'srv 0 buf heap rootconst 0 0', 'srv 0 typed table 1 0 bytes 4'):
             manifest.write_text(text.replace(buf, other))
             run = check(directory, consumer, env, '5', 5, 0)
             refusals = lines(run, 'ExecuteIndirect refused')

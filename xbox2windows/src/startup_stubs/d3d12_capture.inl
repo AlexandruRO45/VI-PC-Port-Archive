@@ -48,6 +48,7 @@ struct PipelineInfo {
     mutable std::vector<x2w::PixelHeapSpan> mesh57_pixel_spans;
     mutable UINT mesh57_heap_word = UINT_MAX; // R32_UINT at guest root constant[heap_word] & 1023.
     mutable std::vector<x2w_startup::Mesh57BufferRead> mesh57_reads; // Host SRV register order.
+    u64 guest_stream_key = 0;       // content hash of the copied descriptor, recorded at creation
 };
 struct ViewRecord {
     // Capture the guest descriptor layout, independent of the desktop SDK.
@@ -368,6 +369,47 @@ bool descriptor_has_live_view(u64 desktop_handle, u64 title_handle)
     return token_view(words, record, &live) && live;
 }
 
+// Content hash of the bytes copied at creation. A slot 57 record is hashed after
+// normalize_mesh57_descriptor, which drops the relocations that helper recognizes, so the key
+// follows the stream rather than the addresses in it. Slot 67 still clears only the early pointer
+// words below, and a slot 67 hash can still contain later addresses. Shader and state copies are
+// mixed in while they are still on the record; later request publishing may drop them.
+u64 hash_guest_stream(const PipelineInfo& info)
+{
+    const bool mesh_bytes = (info.fixed_ms && !info.fixed_ms->empty()) || (info.fixed_ps && !info.fixed_ps->empty());
+    if (info.desc.empty() && info.state_a.empty() && info.state_b.empty() && !mesh_bytes) return 0;
+    std::vector<unsigned char> bytes = info.desc;
+    if (info.path == 57) {
+        auto normalized = x2w_startup::normalize_mesh57_descriptor(bytes);
+        if (!normalized.empty())
+            bytes = std::move(normalized);
+        else {
+            static constexpr std::size_t pointer_words[] = {0, 1, 3, 5, 7, 9, 10, 13};
+            for (std::size_t index : pointer_words) {
+                const std::size_t at = index * sizeof(u64);
+                if (at + sizeof(u64) <= bytes.size()) std::memset(bytes.data() + at, 0, sizeof(u64));
+            }
+        }
+    } else if (info.path == 67) {
+        static constexpr std::size_t pointer_words[] = {0, 1, 3, 5, 7, 9, 10, 13};
+        for (std::size_t index : pointer_words) {
+            const std::size_t at = index * sizeof(u64);
+            if (at + sizeof(u64) <= bytes.size()) std::memset(bytes.data() + at, 0, sizeof(u64));
+        }
+    }
+    u64 hash = 1469598103934665603ull;
+    const auto mix = [&hash](const unsigned char* data, std::size_t size) {
+        if (!data) return;
+        for (std::size_t i = 0; i < size; ++i) hash = (hash ^ data[i]) * 1099511628211ull;
+    };
+    mix(bytes.data(), bytes.size());
+    mix(info.state_a.data(), info.state_a.size());
+    mix(info.state_b.data(), info.state_b.size());
+    if (info.fixed_ms) mix(info.fixed_ms->data(), info.fixed_ms->size());
+    if (info.fixed_ps) mix(info.fixed_ps->data(), info.fixed_ps->size());
+    return hash;
+}
+
 void note_pipeline(Wrapper* w, int path, const void* base, const void* desc, std::size_t bytes,
                    Translation* translation = nullptr, const D3D12_BLEND_DESC* blend = nullptr,
                    const D3D12_DEPTH_STENCIL_DESC* depth_stencil = nullptr,
@@ -420,6 +462,7 @@ void note_pipeline(Wrapper* w, int path, const void* base, const void* desc, std
         if (words[4] && words[4] <= 0x1000 && x2w_local::readable(reinterpret_cast<const void*>(words[3]), words[4]))
             info.state_b.assign(reinterpret_cast<const unsigned char*>(words[3]), reinterpret_cast<const unsigned char*>(words[3]) + words[4]);
     }
+    info.guest_stream_key = hash_guest_stream(info);
     AcquireSRWLockExclusive(&note_lock);
     pipeline_infos()[w] = std::move(info);
     ReleaseSRWLockExclusive(&note_lock);

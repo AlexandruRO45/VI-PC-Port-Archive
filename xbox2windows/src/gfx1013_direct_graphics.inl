@@ -1661,8 +1661,59 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
         return alu.ir.value("xor i1 " + helper + ", true");
     };
     GraphicsFullWave full_wave{alu, stage.wave32 ? 32u : 64u};
+    // A two-SGPR compare and the combines made from it. The bit is the lane's
+    // view of that pair. A 32-bit write to either half drops the pair.
+    struct CompareMaskBit {
+        string bit;
+        bool uniform = false;
+    };
+    std::map<unsigned, CompareMaskBit> compare_masks;
+    std::set<unsigned> broken_compare_masks;
+    bool compare_scc_unknown = false;
+    // First pc of each block. An entry holds only in the block that recorded
+    // it: a join or a sibling block reads the pair through the per-edge state.
+    std::set<unsigned> block_entries;
+    // Vertex class masks still use the symbolic pair. Recording them here would
+    // keep a CNDMASK source after a 32-bit half overwrite.
+    auto in_compare_tail = [&] {
+        return pixel && (whole_quad || exact_after_wqm);
+    };
     auto instruction = [&](const Inst &i, const State &state) {
         const auto pc = alu.graphics_pc = graphics.pc = i.pc;
+        if (block_entries.count(pc)) {
+            compare_masks.clear();
+            broken_compare_masks.clear();
+        }
+        // A scalar destination the tracker does not itself rewrite drops any
+        // pair it overlaps. Otherwise v_cndmask keeps a compare bit the guest
+        // register no longer holds.
+        struct UnclaimedMaskRelease {
+            bool claimed = false;
+            const Inst* inst = nullptr;
+            bool pixel = false;
+            const bool* whole_quad = nullptr;
+            const bool* exact_after_wqm = nullptr;
+            std::map<unsigned, CompareMaskBit>* masks = nullptr;
+            std::set<unsigned>* broken = nullptr;
+            ~UnclaimedMaskRelease() {
+                if (claimed || inst == nullptr || !pixel || (!*whole_quad && !*exact_after_wqm))
+                    return;
+                const unsigned width = GraphicsMaskRegions::scalar_width(*inst);
+                if (!width || inst->dst > 105)
+                    return;
+                for (unsigned reg = inst->dst; reg < inst->dst + width && reg <= 105; ++reg) {
+                    const unsigned base = reg & ~1u;
+                    masks->erase(base);
+                    broken->erase(base);
+                }
+            }
+        } mask_release;
+        mask_release.inst = &i;
+        mask_release.pixel = pixel;
+        mask_release.whole_quad = &whole_quad;
+        mask_release.exact_after_wqm = &exact_after_wqm;
+        mask_release.masks = &compare_masks;
+        mask_release.broken = &broken_compare_masks;
         if (waterfalls.restores.count(pc)) return;
         if (auto dead=waterfalls.poisoned.find(pc);dead!=waterfalls.poisoned.end())
             for (unsigned reg:dead->second) alu.write(reg,{});
@@ -1981,7 +2032,14 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
                     if (i.dst<it->first+(stage.wave32 ? 1u : 2u) && it->first<i.dst+width) it=saved_exec.erase(it);
                     else ++it;
         }
-        if (exact_after_wqm && i.enc != Encoding::Smem && i.enc != Encoding::Sopp &&
+        // A plain compare or select is the whole-quad tail's per-lane predicate.
+        // Other exact-mask operations stay refused.
+        const bool exact_mask_select = pixel && whole_quad && exact_after_wqm && !i.dpp_control && !i.subword &&
+            !i.scale && !i.clamp && !i.abs && !i.neg &&
+            ((i.enc == Encoding::Vopc && i.name.size() >= 6 && i.name.substr(0, 6) == "v_cmp_" &&
+              i.name.find("class") == std::string_view::npos) ||
+             i.name == "v_cndmask_b32");
+        if (exact_after_wqm && !exact_mask_select && i.enc != Encoding::Smem && i.enc != Encoding::Sopp &&
             i.enc != Encoding::Sop1 && i.enc != Encoding::Sop2 && i.enc != Encoding::Sopk &&
             i.enc != Encoding::Export &&
             !(i.name == "v_mov_b32" && i.dst >= 256 && !i.dpp_control && !i.subword) &&
@@ -2002,6 +2060,8 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
             i.name != "v_nop" && i.name != "s_nop" && i.name != "s_clause" &&
             i.name != "s_setprio" && i.name != "s_inst_prefetch" && i.name != "s_waitcnt")
             scalar_entry = false;
+        if (compare_scc_unknown && (i.name == "s_cselect_b32" || i.name == "s_cselect_b64"))
+            refuse(pc, "SCC read without an established wave-wide nonzero result");
         if (i.dpp_control) {
             if (i.mirror_mask())
                 refuse(pc, i.mirror_mask() == 7 ? "DPP half-row mirror requires a proven eight-lane pixel layout"
@@ -2100,6 +2160,11 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
                 alu.write(i.dst,{});
                 if (!stage.wave32) alu.write(i.dst+1,{});
                 alu.write(1024+pc,bit);
+                if (in_compare_tail() && i.dst <= 104 && !(i.dst & 1)) {
+                    compare_masks[i.dst] = {bit, alu.ir.dependencies[bit].none()};
+                    broken_compare_masks.erase(i.dst);
+                    mask_release.claimed = true;
+                }
             }
             if (i.dst == 106 && alu.graphics_predicate.empty() && scalar_operand(i.src[0]) && scalar_operand(i.src[1]) &&
                 alu.ir.dependencies[bit].none()) uniform_vcc_values.insert(bit);
@@ -2112,7 +2177,14 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
                 a = alu.subword(a, i.src_select[0], i.src_sext[0]);
                 b = alu.subword(b, i.src_select[1], i.src_sext[1]);
             }
-            auto mask = alu.graphics_lane_mask(i,state,i.src[2],"unproven graphics CNDMASK source");
+            string mask;
+            const auto tracked = in_compare_tail() ? compare_masks.find(i.src[2]) : compare_masks.end();
+            if (in_compare_tail() && i.src[2] <= 104 && broken_compare_masks.count(i.src[2]))
+                refuse(pc, "compare mask half overwritten");
+            else if (tracked != compare_masks.end())
+                mask = tracked->second.bit;
+            else
+                mask = alu.graphics_lane_mask(i,state,i.src[2],"unproven graphics CNDMASK source");
             alu.vector_write(i.dst, alu.place_subword(i, alu.select(alu.cmp("ne",mask,"0"), b, a)));
             return;
         }
@@ -2126,6 +2198,93 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
                 refuse(pc,"graphics readfirstlane requires a wave-uniform reaching value");
             alu.write(i.dst,value);
             return;
+        }
+        auto compare_mask_bit = [&](unsigned src) -> std::optional<CompareMaskBit> {
+            if (src > 104 || (src & 1))
+                return std::nullopt;
+            if (broken_compare_masks.count(src))
+                refuse(pc, "compare mask half overwritten");
+            if (auto found = compare_masks.find(src); found != compare_masks.end())
+                return found->second;
+            const auto &low = state[src];
+            const bool tagged = low.type == Symbol::Type::lane_mask || low.type == Symbol::Type::uniform_mask;
+            if (tagged && !low.offset && (stage.wave32 || state[src + 1] == Symbol{low.type, low.value, 1})) {
+                auto bit = alu.read(1024 + low.value);
+                CompareMaskBit saved{bit, alu.ir.dependencies[bit].none()};
+                compare_masks[src] = saved;
+                return saved;
+            }
+            return std::nullopt;
+        };
+        auto vcc_bit = [&]() -> std::optional<CompareMaskBit> {
+            auto found = alu.graphics_registers.find(106);
+            if (found == alu.graphics_registers.end() || found->second.empty())
+                return std::nullopt;
+            return CompareMaskBit{found->second, alu.ir.dependencies[found->second].none()};
+        };
+        if (in_compare_tail() && i.name == "s_mov_b64" && i.dst <= 104 && !(i.dst & 1) && i.src[0] <= 104) {
+            const bool known = broken_compare_masks.count(i.src[0]) || compare_masks.count(i.src[0]) ||
+                state[i.src[0]].type == Symbol::Type::lane_mask ||
+                state[i.src[0]].type == Symbol::Type::uniform_mask;
+            if (known) {
+                if (broken_compare_masks.count(i.src[0])) {
+                    broken_compare_masks.insert(i.dst);
+                    compare_masks.erase(i.dst);
+                    mask_release.claimed = true;
+                } else if (auto bit = compare_mask_bit(i.src[0])) {
+                    compare_masks[i.dst] = *bit;
+                    broken_compare_masks.erase(i.dst);
+                    mask_release.claimed = true;
+                }
+                alu.write(i.dst, {});
+                alu.write(i.dst + 1, {});
+                return;
+            }
+        }
+        // A wave32 mask is one SGPR, so the odd register is not its high half.
+        if (in_compare_tail() && !stage.wave32 && i.name == "s_mov_b32" && i.dst <= 105) {
+            const unsigned base = i.dst & ~1u;
+            if (compare_masks.count(base) || broken_compare_masks.count(base) ||
+                state[base].type == Symbol::Type::lane_mask || state[base].type == Symbol::Type::uniform_mask) {
+                broken_compare_masks.insert(base);
+                mask_release.claimed = true;
+            }
+        }
+        if (in_compare_tail() &&
+            (i.name == "s_and_b64" || i.name == "s_or_b64" || i.name == "s_andn2_b64") &&
+            i.dst <= 104 && !(i.dst & 1) && i.src[0] != 126 && i.src[1] != 126) {
+            auto resolve = [&](unsigned src) -> std::optional<CompareMaskBit> {
+                return src == 106 ? vcc_bit() : compare_mask_bit(src);
+            };
+            auto left = resolve(i.src[0]);
+            auto right = resolve(i.src[1]);
+            if (left && right) {
+                // s_andn2_b64 is S0 & ~S1. The operands are not interchangeable.
+                string bit = i.name == "s_or_b64" ? alu.ir.binary("or", left->bit, right->bit) :
+                    i.name == "s_and_b64" ? alu.ir.binary("and", left->bit, right->bit) :
+                    alu.ir.binary("and", left->bit, alu.ir.binary("xor", right->bit, "1"));
+                const bool uniform = left->uniform && right->uniform && alu.ir.dependencies[bit].none();
+                compare_masks[i.dst] = {bit, uniform};
+                broken_compare_masks.erase(i.dst);
+                mask_release.claimed = true;
+                alu.write(i.dst, {});
+                alu.write(i.dst + 1, {});
+                alu.write(1024 + pc, bit);
+                if (uniform) {
+                    alu.write(128, bit);
+                    compare_scc_unknown = false;
+                } else {
+                    alu.write(128, {});
+                    compare_scc_unknown = true;
+                }
+                return;
+            }
+            auto tracked = [&](unsigned src) {
+                return src == 106 || (src <= 104 && !(src & 1) &&
+                    (compare_masks.count(src) || broken_compare_masks.count(src)));
+            };
+            if (tracked(i.src[0]) && tracked(i.src[1]))
+                refuse(pc, "compare mask is not a 64-bit lane mask");
         }
         if (whole_quad && !exact_after_wqm && alu.graphics_predicate.empty() &&
             i.name == "s_and_b64" && i.dst <= 104 && !(i.dst & 1) &&
@@ -2259,6 +2418,8 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
         }
     };
     auto blocks = graphics_blocks(program, regions);
+    for (const auto &entry : blocks)
+        block_entries.insert(entry.first);
     std::map<unsigned, std::vector<GraphicsEdge>> edges;
     std::vector<unsigned> ready;
     if (!blocks.at(0).predecessors)
@@ -2306,6 +2467,8 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
                 alu.ir.body << "  br label %graphicsEnd\n";
             } else if (block.successors.size() == 2) {
                 const auto branch = regions.lane_branches.find(last.pc);
+                if (branch == regions.lane_branches.end() && last.op < 6 && compare_scc_unknown)
+                    refuse(last.pc, "SCC read without an established wave-wide nonzero result");
                 auto condition = branch != regions.lane_branches.end() ?
                     alu.cmp(branch->second.second ? "ne" : "eq", alu.read(branch->second.first), "0") :
                     alu.cmp((last.op & 1) ? "ne" : "eq", alu.read(last.op >= 6 ? 106 : 128), "0");

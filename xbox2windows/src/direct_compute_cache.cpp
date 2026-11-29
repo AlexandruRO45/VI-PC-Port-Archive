@@ -135,7 +135,7 @@ NativeComputeShader decode(std::string_view bytes) {
     unsigned n = in.count(1000000);
     shader.bindings.reserve(n);
     for (unsigned j = 0; j < n; ++j) {
-        auto kind = static_cast<ComputeViewKind>(in.count(static_cast<unsigned>(ComputeViewKind::heap_typed_srv)));
+        auto kind = static_cast<ComputeViewKind>(in.count(static_cast<unsigned>(ComputeViewKind::root_buffer_uav)));
         ComputeViewBinding b{kind, in.word(), in.word(), in.word(), in.word(), in.word(), in.word(), in.count(7)};
         b.scalar_table = static_cast<ComputeViewBinding::ScalarTable>(in.count(unsigned(ComputeViewBinding::ScalarTable::srv)));
         b.requires_identity_dst_sel = in.count(1) != 0;
@@ -898,9 +898,9 @@ static const char *view_kind_name(ComputeViewKind kind) {
         "comparison_texture_srv", "half2_texture_uav", "half4_texture_uav", "cube_sample_srv", "cube_comparison_srv",
         "indexed_atomic_uav", "d16_sample_srv", "byte_window_srv", "heap_buffer_srv", "heap_sampler",
         "uint_texture_uav", "float_texture_uav", "float2_texture_uav", "float3_texture_uav", "packed_d16_x_uav",
-        "indexed_raw_srv"};
+        "indexed_raw_srv", "heap_typed_srv", "root_buffer_uav"};
     // ponytail: catches a renamed last kind, not one appended after it; extend both together.
-    static_assert(std::size(names) == static_cast<size_t>(ComputeViewKind::indexed_raw_srv) + 1);
+    static_assert(std::size(names) == static_cast<size_t>(ComputeViewKind::root_buffer_uav) + 1);
     const auto index = static_cast<size_t>(kind);
     return index < std::size(names) ? names[index] : "unknown";
 }
@@ -966,6 +966,11 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
                 if (b.requires_identity_dst_sel)
                     srv_lines << " identity_dst_sel";
                 srv_lines << '\n';
+            } else if (b.kind == ComputeViewKind::typed_buffer_srv && b.array_count == 1 && b.required_bytes &&
+                       b.required_bytes <= 16 && b.required_bytes % 4 == 0) {
+                // buffer_load_format_*: read as Buffer<uint4>; bytes is the widest load (4 per component).
+                srv_lines << "srv " << b.shader_register << " typed table " << b.root_parameter << ' ' << b.byte_offset
+                          << " bytes " << b.required_bytes << '\n';
             } else if (b.kind == ComputeViewKind::texture_srv && b.array_count == 1 &&
                        (b.image_dimension == 0 || b.image_dimension == 1 || b.image_dimension == 2 ||
                         b.image_dimension == 5)) {
@@ -993,6 +998,11 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
                        (b.required_bytes == 2 || b.required_bytes == 4 || b.required_bytes == 8)) {
                 uav_lines << "uav " << b.shader_register << " bufhalf table " << b.root_parameter << ' '
                           << b.byte_offset << " bytes " << b.required_bytes << '\n';
+            } else if (b.kind == ComputeViewKind::typed_buffer_uav && b.array_count == 1 && b.required_bytes &&
+                       b.required_bytes <= 16 && b.required_bytes % 4 == 0) {
+                // buffer_store_format_*: an RWBuffer<uint4>; bytes is the stored width (4 per component).
+                uav_lines << "uav " << b.shader_register << " typed table " << b.root_parameter << ' ' << b.byte_offset
+                          << " bytes " << b.required_bytes << '\n';
             } else if (b.kind == ComputeViewKind::packed_d16_x_uav && b.array_count == 1 && b.required_bytes == 2) {
                 uav_lines << "uav " << b.shader_register << " packed_d16_x table " << b.root_parameter << ' '
                           << b.byte_offset << '\n';

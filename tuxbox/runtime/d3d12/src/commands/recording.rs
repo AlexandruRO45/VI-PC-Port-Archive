@@ -12,6 +12,7 @@ pub(super) struct ActiveList {
     pub(super) has_commands: bool,
     /// Whether an `ExecuteIndirect` recorded now reads its arguments in order.
     pub(super) indirect: indirect_order::Order,
+    pub(super) address_copy_writes: std::collections::HashMap<usize, Range<u64>>,
 }
 
 impl ActiveList {
@@ -27,6 +28,7 @@ impl ActiveList {
             raytracing,
             has_commands: false,
             indirect: Default::default(),
+            address_copy_writes: Default::default(),
         }
     }
 
@@ -536,6 +538,10 @@ impl Recording {
             }
             return;
         }
+        if self.bindings.has_refused_table::<true>() {
+            Self::skip("compute dispatch: a bound descriptor table was refused", E_INVALIDARG);
+            return;
+        }
         if self.descriptor_arena.is_some()
             && let Some(gap) = self.bindings.paged_layout_gap::<true>()
         {
@@ -619,6 +625,10 @@ impl Recording {
         rasterizes: bool,
         draw: impl FnOnce(&ID3D12GraphicsCommandList),
     ) {
+        // A pipeline with a shader named in TUXBOX_SKIP_SHADERS draws nothing.
+        if self.bindings.skip_draws {
+            return;
+        }
         // Unlike a dispatch or a copy, a draw is not taken as a writer of
         // indirect arguments: a barrier before each indirect draw would end
         // the host's render pass every time.
@@ -728,6 +738,10 @@ impl Recording {
             } else {
                 trace(self);
             }
+            return;
+        }
+        if self.bindings.has_refused_table::<false>() {
+            Self::skip("draw: a bound descriptor table was refused", E_INVALIDARG);
             return;
         }
         if self.descriptor_arena.is_some()

@@ -59,7 +59,7 @@ def check_slot57_entry(vector, blobs, canonical):
     assert gfx2hlsl.pipeline_key(*vector, b"ia\x00\xfe", slot57_entry=entry) == 0x06315afc32bae986
     entry_key = gfx2hlsl.pipeline_key(*blobs, slot57_entry=entry)
     assert entry_key == gfx2hlsl.fnv(entry, canonical) != canonical
-    accepted = check_request(blobs, entry_key, records={".ps57in": entry})
+    check_request(blobs, entry_key, records={".ps57in": entry})
     print("slot 57 entry: request keyed with its .ps57in accepted and published")
     check_request(blobs, canonical, BASE_MISMATCH, records={".ps57in": entry})
     check_request(blobs, entry_key, BASE_MISMATCH)
@@ -77,11 +77,12 @@ def check_slot57_entry(vector, blobs, canonical):
     check_request(blobs, both, "conflicting stream and slot-57 pixel entry records",
                   records={".psin": description, ".ps57in": entry})
     print("slot 57 entry: a request with both .psin and .ps57in refused by name")
-    # The translation does not read the record's values: another record under its own key gives the same shaders.
-    changed = check_request(blobs, gfx2hlsl.pipeline_key(*blobs, slot57_entry=other), records={".ps57in": other})
-    for stage in (".vs.hlsl", ".ps.hlsl"):
-        assert accepted[f"{entry_key:016x}{stage}"] == changed[f"{gfx2hlsl.fnv(other, canonical):016x}{stage}"], stage
-    print("slot 57 entry: two records with the same stages translate to the same HLSL")
+    # request_ps_inputs reads the record's values: an address the native fixed entry does not accept
+    # (2 or 0x8002 with 1 to 7 interpolants) is refused by layout even under its own key, so a changed
+    # record no longer translates to the same shaders. The key still hashes the record as stored.
+    check_request(blobs, gfx2hlsl.pipeline_key(*blobs, slot57_entry=other),
+                  "invalid slot-57 pixel entry layout", records={".ps57in": other})
+    print("slot 57 entry: a record outside the fixed entry's layout is refused by name")
     for correct in (True, False):
         base = entry_key if correct else canonical
         request = f"rtv1 {base} 28"

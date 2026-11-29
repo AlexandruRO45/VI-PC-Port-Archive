@@ -67,6 +67,14 @@ int main() {
              p.bindings[0].kind = K::texture_srv;
              p.bindings[0].array_count = 4;
          }},
+        {"SRV kind typed_buffer_srv", [](auto &p) {  // wider than four 32-bit components
+             p.bindings[0].kind = K::typed_buffer_srv;
+             p.bindings[0].required_bytes = 20;
+         }},
+        {"SRV kind typed_buffer_srv", [](auto &p) {  // not whole 32-bit components
+             p.bindings[0].kind = K::typed_buffer_srv;
+             p.bindings[0].required_bytes = 6;
+         }},
         {"SRV kind cube_comparison_srv cube", [](auto &p) {
              p.bindings[0].kind = K::cube_comparison_srv;
              p.bindings[0].image_dimension = 3;
@@ -80,7 +88,10 @@ int main() {
              p.bindings[0].kind = K::cube_sample_srv;
              p.bindings[0].image_dimension = 1;
          }},
-        {"UAV kind typed_buffer_uav", [](auto &p) { p.bindings[1].kind = K::typed_buffer_uav; }},
+        {"UAV kind typed_buffer_uav", [](auto &p) {  // a store wider than the four components a line carries
+             p.bindings[1].kind = K::typed_buffer_uav;
+             p.bindings[1].required_bytes = 20;
+         }},
         {"UAV kind indexed_atomic_uav array", [](auto &p) {
              p.bindings[1].kind = K::indexed_atomic_uav;
              p.bindings[1].array_count = 2;

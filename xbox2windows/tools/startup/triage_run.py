@@ -63,6 +63,189 @@ SLOT70_REASONS = {
     "console_layout_beyond_xg_size",
     "overlapping_resource",
 }
+# Fixed first-refusal reasons of the compute Dispatch path in src/startup_stubs/d3d12_compute_dispatch.inl.
+# Only an exact match is counted under its own name; every other string is "other (text omitted)" and is
+# never copied into the report. The program key, group counts, addresses and descriptor words are dropped.
+# check_allowlist_covers_source_reasons scans the C++ sources and fails when a reason literal is added
+# there without being added here too; update this set in the same PR that adds a refusal reason.
+COMPUTE_DISPATCH_REASONS = frozenset({
+    'a compute root SRV address is not 4-byte aligned',
+    'a compute root SRV crosses the end of a placed buffer',
+    'a compute root SRV has a null address',
+    'a compute root SRV has fewer than 4 aligned bytes in its placed buffer',
+    'a compute root SRV has fewer than 4 aligned bytes in its upload allocation',
+    'a compute root SRV is in a placed buffer that does not alias title memory',
+    'a compute root SRV is in title memory outside any placed buffer',
+    'a compute root SRV range is not 16-byte aligned in its resource',
+    'a compute root SRV range is outside its desktop buffer',
+    'a compute root SRV was not set since the compute root',
+    "a compute root SRV's resource is on another device",
+    "a compute root SRV's resource is released",
+    "a compute root SRV's resource was not created in the common state",
+    'a compute root input is not a shader resource view parameter',
+    'a content view token is not readable',
+    'a formatted input has no word 3 the program decodes',
+    'a group count is over the limit',
+    'a half buffer store requires matching format, stride and structured bounds',
+    "a heap index word is not in the list's upload memory",
+    'a heap index word is outside its table buffer',
+    "a heap record is outside the list's view heap",
+    'a null input could not get its zero bytes',
+    'a raw buffer writer was bound to a non-buffer UAV',
+    'a raw buffer writer was bound to a non-buffer backing',
+    'a resource heap range outside the supported layout',
+    'a resource that is not a raw table buffer or a 1D/2D/2D-array/3D/cube texture',
+    'a sampler from the sampler heap',
+    'a sampler that is not a plain static one',
+    'a table descriptor is not bound',
+    'a typed input DST_SEL is not the identity',
+    'a typed input FORMAT is not 32 bits per channel',
+    'a typed input descriptor is swizzled or not bounds-checked by record',
+    'a typed input has fewer channels than the program reads',
+    'a typed input range does not start at a whole element',
+    'a typed input stride is not its element size',
+    'a typed input token is not a typed buffer view with 32-bit channels',
+    'a typed output DST_SEL is not the identity',
+    'a typed output FORMAT has another width than the stored components',
+    'a typed output FORMAT is not 32 bits per channel',
+    'a typed output descriptor is swizzled or not bounds-checked by record',
+    'a typed output stride is not its element size',
+    'a typed output token is not a typed buffer UAV of the stored width',
+    'a whole copied output UAV requires X2W_COPIED_OBJECT_UAV',
+    'an MTBUF byte window requires a buffer SRV',
+    'an MTBUF byte window requires identity DST_SEL',
+    'an MTBUF byte window requires identity component mapping',
+    'an entry value names a descriptor that is not a buffer input or output',
+    'an entry value that is not a root constant or a buffer descriptor word',
+    'an entry value was not set since the compute root',
+    'an exact-width image store requires a matching output texture channel count',
+    'an exact-width image store requires typed UAV store support',
+    'an image atomic requires an R32_UINT UAV',
+    'an indexed atomic output needs a slot-19 token view',
+    'an indexed atomic output view has an unsupported stride or range',
+    'an input 1D texture has no recorded view description',
+    'an input 2D array texture has no recorded view description',
+    'an input 3D texture has no recorded view description',
+    'an input buffer descriptor has a null address',
+    'an input buffer descriptor has zero records',
+    'an input buffer range exceeds the D3D12 raw SRV limit or is not whole dwords',
+    'an input buffer range is not 16-byte aligned in its resource',
+    'an input buffer range is over 16 MiB or not whole dwords',
+    'an input buffer view has no element size or overflows',
+    'an input buffer view token names a committed buffer',
+    "an input buffer view token names the list's upload memory",
+    "an input buffer view token's buffer is placed on another device",
+    "an input buffer view token's placed buffer is not indexed at its range",
+    "an input buffer view token's resource does not hold its range",
+    "an input buffer view token's resource is not on a default or upload heap",
+    "an input buffer's resource is on another device",
+    "an input buffer's resource is released",
+    "an input buffer's resource was not created in the common state",
+    'an input cube texture has no recorded view description',
+    'an input is in a placed buffer that does not alias title memory',
+    'an input is in title memory outside any placed buffer',
+    'an input range could not be copied from title memory',
+    'an input range crosses the end of a placed buffer',
+    'an input range crosses the end of its upload allocation',
+    'an input range in title memory is not readable',
+    'an input range is outside its desktop buffer',
+    'an input texture could not be uploaded',
+    'an input texture entry is not the token of a shader resource view',
+    'an input texture has no desktop texture to sample',
+    'an input texture view does not fit its texture',
+    'an input texture view has a packed format',
+    'an input texture view is not 1D',
+    'an input texture view is not 2D',
+    'an input texture view is not 2D array',
+    'an input texture view is not 3D',
+    'an input texture view is not cube',
+    'an input view token has an unrecognized slot',
+    'an output 1D texture mip is outside the resource',
+    'an output 3D texture W range is outside the mip',
+    'an output 3D texture mip is outside the resource',
+    'an output UAV belongs to a different device',
+    'an output UAV covers only part of a copied placement',
+    'an output UAV has no supported byte interval',
+    'an output UAV interval crosses the end of its buffer',
+    'an output UAV interval is empty',
+    'an output UAV interval is not 16-byte aligned in its buffer',
+    'an output UAV interval is not whole dwords',
+    'an output UAV interval is over 16 MiB',
+    'an output UAV interval starts past its buffer',
+    'an output UAV placement address overflows',
+    'an output UAV range no longer resolves to its token owner',
+    'an output UAV range overlaps or crosses active placements',
+    'an output UAV without guest shadow is not on the default heap',
+    'an output buffer descriptor has zero records',
+    'an output buffer descriptor is a view token',
+    'an output buffer has no unordered access',
+    'an output buffer is also an input',
+    'an output buffer range is not 16-byte aligned in its resource',
+    'an output buffer range is over 16 MiB or not whole dwords',
+    "an output buffer's resource was not created in the common state",
+    'an output half buffer format does not support typed UAV stores',
+    'an output half buffer is not element-aligned in its resource',
+    'an output half buffer range is over 16 MiB',
+    'an output is in a placed buffer that does not alias title memory',
+    'an output is in title memory outside any placed buffer',
+    'an output packed D16 buffer format does not support typed UAV stores',
+    'an output packed D16 buffer is not element-aligned in its resource',
+    'an output packed D16 buffer range is over 16 MiB',
+    'an output range crosses the end of a placed buffer',
+    'an output texture array view is outside the resource',
+    'an output texture entry is not the token of an unordered access view',
+    'an output texture format is not a float or normalized one',
+    'an output texture is also an input of the dispatch',
+    'an output texture view has a packed format',
+    'an output texture view is not 2D',
+    'an output texture view is not a 2D array',
+    'an output texture view or resource is not 1D',
+    'an output texture view or resource is not 3D',
+    'an output texture view was not created on the desktop',
+    'an output token does not identify a slot-19 UAV',
+    'an output token has no desktop resource',
+    'an output token has no original ISA descriptor words for entry constants',
+    'an output token lacks a materialized explicit counterless UAV',
+    "an output token's backing could not be retained with the recording",
+    "an output token's backing does not uniquely alias its guest byte interval",
+    "an output token's backing lacks tracked UAV access",
+    'an output typed buffer format does not support typed UAV stores',
+    'an output typed buffer is not element-aligned in its resource',
+    'an output typed buffer range is over 16 MiB',
+    'an unknown manifest line',
+    'an unsupported compute output view',
+    'entry value, input or output count',
+    'formatted D16 write has an incompatible typed buffer UAV',
+    'formatted D16 write needs the original typed buffer view',
+    'manifest version',
+    'native translation from another compiler revision; rebuild it',
+    'native translation without a revision; rebuild it',
+    'no compiled program',
+    'no descriptor heap on this device',
+    'no translation',
+    'not a compute manifest',
+    'pipeline creation failed',
+    'pipeline creation failed (adapter has no 32-lane waves)',
+    'pipeline creation failed (adapter shader model below 6.6)',
+    'pipeline creation failed (adapter wave capability query failed)',
+    'root signature creation failed',
+    'the adapter has no 32-lane waves',
+    'the adapter reports shader model below 6.6',
+    'the compute root set is not the one the pipeline was created with',
+    'the indirect argument buffer is also a bound shader resource',
+    'the list type has no Dispatch',
+    'translated indirect Dispatch requires fixed-table raw buffers',
+})
+RE_COMPUTE_DISPATCH_REFUSED = re.compile(
+    r"x2w-draw compute [0-9a-fA-F]{16} Dispatch\([^)]*\) refused: (.+)$"
+)
+COMPUTE_TOTAL_NAMES = ("translated", "refused", "no translation", "not modelled", "builder gate refused")
+RE_COMPUTE_TOTALS = re.compile(
+    r"x2w-render compute dispatches: translated (\d{1,19}), refused (\d{1,19}), "
+    r"no translation (\d{1,19}), not modelled (\d{1,19}), builder gate refused (\d{1,19})"
+    # The runtime appends placed-input counters after the fifth number. Older logs omit them.
+    r"(?:; placed inputs from a GPU copy \d{1,19}, from a title snapshot \d{1,19} \(\d{1,19} KiB\))?"
+)
 DSTORAGE_FAIL_OUTCOMES = {
     "bcpack failed",
     "destination capacity exceeded",
@@ -81,6 +264,26 @@ INDIRECT_OUTCOMES = (
 )
 INDIRECT_KINDS = ("other", "dispatch", "draw", "drawindexed", "dispatchmesh")
 RE_INDIRECT_COUNT = re.compile(r"[0-9]{1,19}\Z")
+# Per-pipeline ExecuteIndirect refusals (indirect_pipeline_refusal_census in d3d12_xs_device.cpp).
+RE_PIPELINE_REFUSAL = re.compile(
+    r"x2w-d3d12 indirect-pipeline refusal [0-9]{1,4}: key=([0-9a-fA-F]{16}) "
+    r"reason=(graphics|compute|placeholder)/([a-z0-9_]{1,63}) calls=([0-9]{1,20})\Z"
+)
+RE_PIPELINE_KEY = re.compile(
+    r"x2w-d3d12 indirect-pipeline key-total [0-9]{1,4}: key=([0-9a-fA-F]{16}) calls=([0-9]{1,20})\Z"
+)
+RE_PIPELINE_OVERFLOW = re.compile(
+    r"x2w-d3d12 indirect-pipeline key-overflow: keys ([0-9]{1,10}) calls ([0-9]{1,20}) "
+    r"unstored-calls ([0-9]{1,20})\Z"
+)
+RE_PIPELINE_UNKEYED = re.compile(
+    r"x2w-d3d12 indirect-pipeline no-pipeline-key: calls ([0-9]{1,20})\Z"
+)
+RE_PIPELINE_COUNT = re.compile(
+    r"x2w-d3d12 indirect-pipeline count "
+    r"(other|dispatch|draw|drawindexed|dispatchmesh) "
+    r"(graphics|compute|placeholder)/([a-z0-9_]{1,63}) ([0-9]{1,20})\Z"
+)
 # The budget heartbeat is produced by report_budget() in d3d12_xs_device.cpp.
 BUDGET_DECIMAL = r"[0-9]{1,20}"
 BUDGET_SEGMENT = rf"(?:{BUDGET_DECIMAL}/{BUDGET_DECIMAL}|n/a)"
@@ -396,8 +599,15 @@ def summarize_lines(lines: Iterable[str]) -> dict[str, Any]:
     d3d12_unhandled: Counter[str] = Counter()
     slot133_outcomes: Counter[str] = Counter()
     indirect_peaks: Counter[tuple[str, str]] | None = None
+    pipeline_pairs: dict[tuple[str, str, str], int] = {}
+    pipeline_keys: dict[str, int] = {}
+    pipeline_overflow: tuple[int, int, int] | None = None
+    pipeline_unkeyed = 0
+    pipeline_counts: dict[tuple[str, str, str], int] = {}
     gpu_budget = GpuBudgetSummary()
     d3d12_debug: Counter[tuple[str, str]] = Counter()
+    compute_refusals: Counter[str] = Counter()
+    compute_totals: dict[str, int] | None = None
     dstorage_failures: Counter[str] = Counter()
     dstorage_hresults: Counter[str] = Counter()
     runtime_failures: Counter[tuple[str, str]] = Counter()
@@ -421,6 +631,22 @@ def summarize_lines(lines: Iterable[str]) -> dict[str, Any]:
                     indirect_peaks = Counter()
                 # The runtime emits cumulative snapshots. Counter union takes each bucket's maximum.
                 indirect_peaks |= Counter(snapshot)
+            continue
+
+        # Compute Dispatch refusals and cumulative totals. The runtime emits cumulative snapshots;
+        # keep each bucket's maximum, as for ExecuteIndirect. Keys, addresses and descriptors stay local.
+        m = RE_COMPUTE_DISPATCH_REFUSED.search(line)
+        if m:
+            reason = m.group(1).strip()
+            compute_refusals[reason if reason in COMPUTE_DISPATCH_REASONS else OTHER] += 1
+            continue
+        m = RE_COMPUTE_TOTALS.search(line)
+        if m:
+            snapshot = dict(zip(COMPUTE_TOTAL_NAMES, (int(value) for value in m.groups())))
+            if compute_totals is None:
+                compute_totals = snapshot
+            else:
+                compute_totals = {name: max(compute_totals[name], value) for name, value in snapshot.items()}
             continue
 
         # 1. slot70 memory SRV refusals
@@ -462,6 +688,31 @@ def summarize_lines(lines: Iterable[str]) -> dict[str, Any]:
 
         # 4. x2w-d3d12 unhandled/trapped/skipped slots & device removed
         if "x2w-d3d12" in line:
+            refusal = RE_PIPELINE_REFUSAL.fullmatch(line)
+            if refusal:
+                bucket, reason, key, calls = refusal.group(2), refusal.group(3), refusal.group(1), int(refusal.group(4))
+                pair = (bucket, reason, key)
+                pipeline_pairs[pair] = max(pipeline_pairs.get(pair, 0), calls)
+                continue
+            key_total = RE_PIPELINE_KEY.fullmatch(line)
+            if key_total:
+                key, calls = key_total.group(1), int(key_total.group(2))
+                pipeline_keys[key] = max(pipeline_keys.get(key, 0), calls)
+                continue
+            overflow = RE_PIPELINE_OVERFLOW.fullmatch(line)
+            if overflow:
+                pipeline_overflow = (int(overflow.group(1)), int(overflow.group(2)), int(overflow.group(3)))
+                continue
+            unkeyed = RE_PIPELINE_UNKEYED.fullmatch(line)
+            if unkeyed:
+                pipeline_unkeyed = max(pipeline_unkeyed, int(unkeyed.group(1)))
+                continue
+            counted = RE_PIPELINE_COUNT.fullmatch(line)
+            if counted:
+                cell = (counted.group(1), counted.group(2), counted.group(3))
+                calls = int(counted.group(4))
+                pipeline_counts[cell] = max(pipeline_counts.get(cell, 0), calls)
+                continue
             m = RE_D3D12_REMOVED.search(line)
             if m:
                 d3d12_unhandled[f"DEVICE REMOVED {_hexcode(m.group(1))}"] += 1
@@ -553,8 +804,15 @@ def summarize_lines(lines: Iterable[str]) -> dict[str, Any]:
         "d3d12_unhandled": d3d12_unhandled,
         "slot133_outcomes": slot133_outcomes,
         "indirect_peaks": indirect_peaks,
+        "pipeline_pairs": pipeline_pairs,
+        "pipeline_keys": pipeline_keys,
+        "pipeline_overflow": pipeline_overflow,
+        "pipeline_unkeyed": pipeline_unkeyed,
+        "pipeline_counts": pipeline_counts,
         "gpu_budget": gpu_budget,
         "d3d12_debug": d3d12_debug,
+        "compute_refusals": compute_refusals,
+        "compute_totals": compute_totals,
         "dstorage_failures": dstorage_failures,
         "dstorage_hresults": dstorage_hresults,
         "runtime_failures": runtime_failures,
@@ -644,12 +902,66 @@ def format_endpoint(endpoint: RunEndpoint) -> list[str]:
     return out
 
 
+def _pipeline_refusal_section(summary: dict[str, Any], max_items: int, shareable: bool) -> list[str]:
+    """Per-pipeline ExecuteIndirect refusals. Shareable output keeps counts and drops keys."""
+    pairs: dict[tuple[str, str, str], int] = summary["pipeline_pairs"]
+    keys: dict[str, int] = summary["pipeline_keys"]
+    overflow: tuple[int, int, int] | None = summary["pipeline_overflow"]
+    unkeyed = int(summary["pipeline_unkeyed"])
+    counts: dict[tuple[str, str, str], int] = summary["pipeline_counts"]
+    if not pairs and not keys and overflow is None and not unkeyed and not counts:
+        return []
+    out = [
+        "### `ExecuteIndirect` Refusal Causes",
+        "",
+        "Latest cumulative count per pipeline key and cause. A repeated report does not add.",
+        "",
+    ]
+    if shareable:
+        totals: Counter[tuple[str, str]] = Counter()
+        for (bucket, reason, _key), calls in pairs.items():
+            totals[(bucket, reason)] += calls
+        rows = [[calls, bucket, reason] for (bucket, reason), calls in totals.most_common()]
+        out.extend(_format_table(["Calls", "Bucket", "Reason"], rows, len(rows), sum(totals.values()), max_items))
+    else:
+        rows = [[calls, bucket, reason, key] for (bucket, reason, key), calls in pairs.items()]
+        rows.sort(key=lambda row: (-int(row[0]), str(row[1]), str(row[2]), str(row[3])))
+        out.extend(_format_table(
+            ["Calls", "Bucket", "Reason", "Key"], rows, len(rows), sum(int(row[0]) for row in rows), max_items,
+        ))
+        if keys:
+            out.extend(["### `ExecuteIndirect` Refusal Keys", "",
+                        "Top pipeline keys by refusal calls. Keys outside that set are the overflow line.", ""])
+            key_rows = [[calls, key] for key, calls in keys.items()]
+            key_rows.sort(key=lambda row: (-int(row[0]), str(row[1])))
+            out.extend(_format_table(["Calls", "Key"], key_rows, len(key_rows), sum(keys.values()), max_items))
+    if overflow is not None:
+        out.append(
+            f"Key overflow: `{overflow[0]}` keys, `{overflow[1]}` calls, `{overflow[2]}` unstored calls."
+        )
+        out.append("")
+    if unkeyed:
+        out.append(f"No pipeline key: `{unkeyed}` calls.")
+        out.append("")
+    if counts:
+        out.extend(["### `ExecuteIndirect` Refusal Counts", "",
+                    "Every refused call, by signature kind. A repeated report does not add.", ""])
+        count_rows = [[calls, kind, bucket, reason] for (kind, bucket, reason), calls in counts.items()]
+        count_rows.sort(key=lambda row: (-int(row[0]), str(row[1]), str(row[2]), str(row[3])))
+        out.extend(_format_table(
+            ["Calls", "Kind", "Bucket", "Reason"], count_rows, len(count_rows),
+            sum(int(row[0]) for row in count_rows), max_items,
+        ))
+    return out
+
+
 def format_markdown(
     summary: dict[str, Any],
     shader_failures: Counter[str],
     files_scanned: int,
     shader_cache_provided: bool,
     max_items: int,
+    shareable: bool = False,
 ) -> str:
     """Render aggregated counters as allowlisted Markdown."""
     out: list[str] = [
@@ -722,6 +1034,31 @@ def format_markdown(
         ])
         rows = [[outcome, *(indirect[outcome, kind] for kind in INDIRECT_KINDS)] for outcome in INDIRECT_OUTCOMES]
         out.extend(_format_table(["Outcome", *INDIRECT_KINDS], rows, len(rows), 0, len(rows)))
+
+    out.extend(_pipeline_refusal_section(summary, max_items, shareable))
+
+    # 2c. Compute Dispatch refusals by allowlisted reason, plus cumulative totals.
+    compute = summary["compute_refusals"]
+    totals = summary["compute_totals"]
+    if compute or totals is not None:
+        # The C++ logs the first 16 bind refusals and the first 16 untranslated or unmodelled
+        # dispatches per process, and does not log indirect dispatches. These rows count log lines,
+        # not dispatch counts; the cumulative row below is the dispatch count.
+        out.extend(["### Compute Dispatch Refusals (logged lines, capped per process)", ""])
+        compute_rows = [[count, f"`{reason}`"] for reason, count in compute.most_common()]
+        out.extend(
+            _format_table(
+                ["Count", "First Refusal Reason"],
+                compute_rows,
+                len(compute),
+                sum(compute.values()),
+                max_items,
+            )
+        )
+        if totals is not None:
+            out.extend(["| " + " | ".join(COMPUTE_TOTAL_NAMES) + " |", "| " + " | ".join(["---"] * len(COMPUTE_TOTAL_NAMES)) + " |"])
+            out.append("| " + " | ".join(str(totals[name]) for name in COMPUTE_TOTAL_NAMES) + " |")
+            out.append("")
 
     gpu_budget = summary["gpu_budget"]
     if gpu_budget.samples:
@@ -826,6 +1163,7 @@ def triage_run(
     logdir: Path,
     shader_cache: Path | None = None,
     max_items: int = 16,
+    shareable: bool = False,
 ) -> str:
     """Scan logdir (and optional shader_cache) and return an allowlisted Markdown summary."""
     log_files = iter_log_files(logdir)
@@ -864,6 +1202,7 @@ def triage_run(
         files_scanned=len(log_files),
         shader_cache_provided=shader_cache is not None,
         max_items=max(1, max_items),
+        shareable=shareable,
     )
 
 
@@ -898,10 +1237,17 @@ def main(argv: list[str] | None = None) -> int:
         default=16,
         help="Maximum rows per summary table (default: 16)",
     )
+    parser.add_argument(
+        "--shareable",
+        action="store_true",
+        help="Drop pipeline keys from the ExecuteIndirect refusal tables and keep counts",
+    )
     args = parser.parse_args(argv)
     try:
         _validate_args(args)
-        report = triage_run(args.logdir, shader_cache=args.shader_cache, max_items=args.max_items)
+        report = triage_run(
+            args.logdir, shader_cache=args.shader_cache, max_items=args.max_items, shareable=args.shareable,
+        )
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

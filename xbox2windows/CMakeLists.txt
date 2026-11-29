@@ -1760,6 +1760,18 @@ add_test(NAME startup_indirect_other_refusal_census_control_warp
     COMMAND startup_indirect_draw_indexed warp indirect-other-refusal-census-control)
 set_tests_properties(startup_indirect_other_refusal_census_control_warp PROPERTIES TIMEOUT 60
     PASS_REGULAR_EXPRESSION "got +'x2w-d3d12 indirect-other refusals: total 3. distinct keys 2, distinct pairs 2 \\(overflow calls 0\\)'")
+# One source-built case per ExecuteIndirect pipeline-bucket code, plus a control that must not record it.
+foreach(code IN ITEMS no-translation mesh-profile mesh-profile-86 translated-draw-off guest-root non-direct pipeline-kind placeholder compute-pipeline)
+    add_test(NAME startup_indirect_bucket_${code}_warp
+        COMMAND startup_indirect_draw_indexed warp bucket-${code})
+    add_test(NAME startup_indirect_bucket_${code}_control_warp
+        COMMAND startup_indirect_draw_indexed warp bucket-${code}-control)
+    set_tests_properties(startup_indirect_bucket_${code}_warp startup_indirect_bucket_${code}_control_warp
+        PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+endforeach()
+add_test(NAME startup_indirect_mesh57_stream_key_warp
+    COMMAND startup_indirect_draw_indexed warp mesh57-stream-key)
+set_tests_properties(startup_indirect_mesh57_stream_key_warp PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
 
 # Teardown of the four per-device caches that keep desktop D3D12 objects (#2572): the built d3d12_xs.dll is
 # loaded by explicit path, warmed through its own probe, then unloaded -- the caches must release what they
@@ -1970,6 +1982,9 @@ if(TARGET compile_dxil AND EXISTS "${DXC_BIN_DIR}/dxcompiler.dll" AND EXISTS "${
         add_test(NAME native_fixed_mesh57_mask_${backend} COMMAND startup_indirect_draw_indexed ${backend} mesh)
         set_tests_properties(native_fixed_mesh57_mask_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
             ENVIRONMENT "X2W_TEST_NATIVE_MESH57=1;X2W_TEST_NATIVE_MESH57_MRT=1;X2W_TEST_NATIVE_MESH57_MASK=1;X2W_NATIVE_SHADERS=${DXC_BIN_DIR}")
+        add_test(NAME native_fixed_mesh57_compare_vcc_${backend} COMMAND startup_indirect_draw_indexed ${backend} mesh)
+        set_tests_properties(native_fixed_mesh57_compare_vcc_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
+            ENVIRONMENT "X2W_TEST_NATIVE_MESH57=1;X2W_TEST_NATIVE_MESH57_COMPARE_VCC=1;X2W_NATIVE_SHADERS=${DXC_BIN_DIR}")
     endforeach()
     add_executable(native_store_replay tests/native_store_replay.cpp tests/desktop_gpu.cpp)
     target_include_directories(native_store_replay PRIVATE src tests)
@@ -5248,6 +5263,10 @@ if(EXISTS "${INTAKE_PYTHON}")
     # Startup shader translator: descriptor offsets inside wide scalar loads (no game data).
     add_test(NAME startup_translator COMMAND "${INTAKE_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_translator_check.py")
+    # Startup shader translator: slot 57 pixel entries (.ps57in) translate, and a cached plain-key
+    # translation is reused instead of the suffixed key (#3385).
+    add_test(NAME startup_gfx2hlsl_ps57in COMMAND "${INTAKE_PYTHON}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_gfx2hlsl_ps57in_check.py")
     # Startup shader translator: the SMEM offset 'off' is the literal 0; m0 and other operands keep their handling (#1674).
     add_test(NAME startup_gfx2hlsl_smem_offset COMMAND "${INTAKE_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_gfx2hlsl_smem_offset_check.py")

@@ -47,7 +47,9 @@ enum class ComputeViewKind {
     float3_texture_uav,
     packed_d16_x_uav, // Single low-halfword payload; desktop buffer view determines the element size.
     indexed_raw_srv, // Fixed-stride record read. required_bytes is one complete record and its checked stride.
-    heap_typed_srv   // A one-channel 32-bit typed buffer read the same way (HeapViewContract::typed_dword).
+    heap_typed_srv,  // A one-channel 32-bit typed buffer read the same way (HeapViewContract::typed_dword).
+    // A raw buffer bound as a root UAV. The guest address is the root pointer plus a VGPR offset.
+    root_buffer_uav
 };
 inline unsigned exact_texture_uav_channels(ComputeViewKind kind) {
     switch (kind) {
@@ -78,7 +80,8 @@ struct IndexedAtomicView {
 inline bool compute_uav(ComputeViewKind kind) {
     return kind == ComputeViewKind::texture_uav || kind == ComputeViewKind::half_scalar_uav ||
            kind == ComputeViewKind::half2_texture_uav || kind == ComputeViewKind::half4_texture_uav ||
-           kind == ComputeViewKind::uint_texture_uav || exact_texture_uav_channels(kind) || compute_buffer_uav(kind);
+           kind == ComputeViewKind::uint_texture_uav || kind == ComputeViewKind::root_buffer_uav ||
+           exact_texture_uav_channels(kind) || compute_buffer_uav(kind);
 }
 struct ComputeViewBinding {
     ComputeViewKind kind;

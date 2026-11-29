@@ -13327,19 +13327,39 @@ def request_ps_inputs(out_dir, key):
     """The pixel input masks (SPI_PS_INPUT_ENA, SPI_PS_INPUT_ADDR) of one graphics request, or None.
 
     They come from the stream description request_source() names: req_<key>.psin, the separately captured
-    description of exactly that pipeline (see read_ps_inputs), or for an RTV variant its source pipeline's. The
-    masks are part of the request's identity: the key must equal pipeline_key() of the stage blobs, root
-    signature, input layout and these masks, so a description copied from another pipeline, left stale after a
-    stage change or rewritten with another mask pair is refused, never applied. No file means no captured
-    description: the translation keeps its model without hardware inputs."""
+    description of exactly that pipeline (see read_ps_inputs), or for an RTV variant its source pipeline's; or
+    from the slot 57 pixel entry req_<key>.ps57in (see read_slot57_entry), whose address is both masks, as the
+    native fixed entry builds it. The masks are part of the request's identity: the key must equal
+    pipeline_key() of the stage blobs, root signature, input layout and these masks or that entry, so a
+    description copied from another pipeline, left stale after a stage change or rewritten with another mask
+    pair or entry is refused, never applied. No file means no captured description: the translation keeps its
+    model without hardware inputs. A request has one pixel entry or the other, never both. The entry's layout
+    is validated here: like the native fixed entry (src/direct_compute_cache.cpp prepare_direct_graphics),
+    only address 2 or 0x8002 with 1 to 7 interpolants is accepted; anything else is refused by name. The
+    native path additionally checks the count against the reflected pixel interface's attribute count and the
+    address against its reflected input address, which the Python reader has no interface for, so that part
+    stays native-only.
+    """
     _, base, _, description = request_source(out_dir, key)
     masks = read_ps_inputs(description, base)
-    if masks is None:
+    entry = read_slot57_entry(os.path.join(out_dir, 'req_%016x.ps57in' % base))
+    if masks is not None and entry:
+        raise Unsupported('conflicting stream and slot-57 pixel entry records')
+    if masks is None and not entry:
         return None
     name = os.path.join(out_dir, 'req_%016x' % base)
     a, b, root = (open(name + ext, 'rb').read() for ext in ('.a', '.b', '.root'))
     layout = open(name + '.ia', 'rb').read() if os.path.isfile(name + '.ia') else b''
-    if pipeline_key(a, b, root, layout, masks) != base:
+    if entry:
+        address, interpolants = struct.unpack('<II', entry[4:])
+        if address not in (2, 0x8002) or not 1 <= interpolants <= 7:
+            raise Unsupported('invalid slot-57 pixel entry layout')
+        masks = (address, address)
+        # The key hashes the entry alone: masks are derived from it, never hashed alongside it
+        # (pipeline_key hashes ps_inputs only for a .psin request, and the two never coexist).
+        if pipeline_key(a, b, root, layout, slot57_entry=entry) != base:
+            raise Unsupported('slot-57 pixel entry names another pipeline')
+    elif pipeline_key(a, b, root, layout, masks) != base:
         raise Unsupported('pixel input description names another pipeline')
     return masks
 
@@ -13520,7 +13540,10 @@ def translate_request(out_dir, key):
                 raise Unsupported('pixel input description missing for a request translated with one')
             kinds, root, formats, request, fetch, _, attr_map = load_request(out_dir, key, validate_base_key=True)
             ps_inputs = request_ps_inputs(out_dir, key)
-            if ps_inputs is not None:
+            # A .psdep records a result as depending on req_<base>.psin; pending_keys withdraws it when that
+            # file is gone. A slot 57 entry has no .psin to lose (its bytes are part of the key, so a changed
+            # entry is a different request), so no record is written for it.
+            if ps_inputs is not None and not os.path.isfile(os.path.join(out_dir, 'req_%016x.ps57in' % base)):
                 record_dependency(out_dir, key, base, ps_inputs)  # before the manifest is published
         except Unsupported:
             # A result published earlier was translated from sources or masks this request no longer confirms.

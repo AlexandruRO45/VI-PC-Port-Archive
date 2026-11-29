@@ -1361,6 +1361,9 @@ def main():
                     assert f"frontend_cache_hit={warm}" in result.stdout
         check("patch-range", "gfx1013-container-ps", patched_pixel(3), "record outside")
         check("pixel", "gfx1013-direct-constant-ps", words(0x7e0002f2, 0xf800180f, 0, end))
+        from native_pixel_compare_mask_check import container_cases
+        for label, blob, reason in container_cases():
+            check("pixel-" + label, "gfx1013-container-ps", blob, reason)
 
 
 if __name__ == "__main__":

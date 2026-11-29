@@ -137,6 +137,9 @@ x2w_startup::TokenNullCensus token_null_census;
 x2w_startup::MemorySrvWrites memory_srv_writes;
 x2w_startup::PerReasonRefusalCensus indirect_draw_refusal_census{"indirect-draw"};
 x2w_startup::PerReasonRefusalCensus indirect_other_refusal_census{"indirect-other"};
+// Graphics-pipeline, compute-pipeline and placeholder-signature refusals, by pipeline key.
+// Acceptance is unchanged; this census only names the cause.
+x2w_startup::PerReasonRefusalCensus indirect_pipeline_refusal_census{"indirect-pipeline"};
 
 enum Kind : int {
     device_kind, queue_kind, fence_kind, allocator_kind, list_kind, descriptor_heap_kind, root_signature_kind,
@@ -3721,6 +3724,148 @@ constexpr const char* builder_gate = "builder_gate";
 constexpr const char* unknown = "unknown";
 }  // namespace indirect_other_refusal_code
 
+// Causes inside the graphics-pipeline, compute-pipeline and placeholder buckets. The matching
+// check still refuses exactly when it did; the code only says which clause fired.
+namespace indirect_pipeline_refusal_code {
+constexpr const char* no_translation = "no_translation";
+constexpr const char* no_pipeline_key = "no_pipeline_key";
+constexpr const char* mesh_profile_missing = "mesh_profile_missing";
+constexpr const char* translated_indirect_draw_off = "translated_indirect_draw_off";
+constexpr const char* guest_root_mismatch = "guest_root_mismatch";
+constexpr const char* non_direct_list = "non_direct_list";
+constexpr const char* pipeline_kind_mismatch = "pipeline_kind_mismatch";
+constexpr const char* placeholder_signature = "placeholder_signature";
+constexpr const char* no_compute_pipeline = "no_compute_pipeline";
+constexpr const char* builder_gate = "builder_gate";
+constexpr const char* translated_dispatch_shape = "translated_dispatch_shape";
+constexpr const char* translated_dispatch_record = "translated_dispatch_record";
+constexpr const char* cached_mesh_root = "cached_mesh_root";
+constexpr const char* cached_mesh_constants = "cached_mesh_constants";
+constexpr const char* translated_draw_record = "translated_draw_record";
+constexpr const char* mesh_xmem_read = "mesh_xmem_read";
+constexpr const char* mesh_bind = "mesh_bind";
+constexpr const char* unknown = "unknown";
+}  // namespace indirect_pipeline_refusal_code
+
+// Which clause of the indirect-graphics matching refusal fired. Called only after that refusal
+// has already been decided. A desktop pipeline is one whose root was recorded on the pass.
+const char* indirect_graphics_match_code(const Pass& pass, bool mesh, bool translated, D3D12_COMMAND_LIST_TYPE type)
+{
+    using namespace indirect_pipeline_refusal_code;
+    if (type != D3D12_COMMAND_LIST_TYPE_DIRECT) return non_direct_list;
+    const auto& recorded = pass.indirect_graphics;
+    const bool desktop = recorded.root != nullptr;
+    if (!translated && desktop && recorded.constant_guest == UINT_MAX && recorded.root != pass.graphics_root)
+        return guest_root_mismatch;
+    if (!translated && desktop && recorded.mesh != mesh) return pipeline_kind_mismatch;
+    const bool console = pass.pipeline && !pass.pipeline->own().real;
+    const PipelineInfo* info = pass.pipeline ? pipeline_info(pass.pipeline) : nullptr;
+    const bool mesh_slot = pass.pipeline && (pass.pipeline->own().mesh86_key ||
+        (info && (info->path == 57 || info->path == 86)));
+    if (!translated && mesh && console && mesh_slot && !recorded.cached_mesh) return mesh_profile_missing;
+    if (!translated && !mesh && console && (pass.graphics_root || pass.deferred_root) &&
+        !x2w_local::env_on("X2W_TRANSLATED_INDIRECT_DRAW"))
+        return translated_indirect_draw_off;
+    return no_translation;
+}
+
+// Always-on totals for the three pipeline buckets, one cell per code and signature kind.
+// The keyed census below is the first detail_entries calls of each cell, or every call when
+// X2W_INDIRECT_PIPELINE_KEYS=1. Classification does not change which call is refused.
+struct PipelineRefusalName {
+    const char* bucket;
+    const char* code;
+};
+enum PipelineRefusalIndex : unsigned {
+    ipc_no_translation = 0,
+    ipc_mesh_profile_missing,
+    ipc_translated_dispatch_record,
+    ipc_no_pipeline_key,
+    ipc_translated_indirect_draw_off,
+    ipc_guest_root_mismatch,
+    ipc_non_direct_list,
+    ipc_pipeline_kind_mismatch,
+    ipc_cached_mesh_root,
+    ipc_cached_mesh_constants,
+    ipc_translated_draw_record,
+    ipc_mesh_xmem_read,
+    ipc_mesh_bind,
+    ipc_no_compute_pipeline,
+    ipc_builder_gate,
+    ipc_translated_dispatch_shape,
+    ipc_placeholder_signature,
+    ipc_unknown,
+    pipeline_refusal_code_count
+};
+const PipelineRefusalName pipeline_refusal_names[pipeline_refusal_code_count] = {
+    {"graphics", "no_translation"},
+    {"graphics", "mesh_profile_missing"},
+    {"compute", "translated_dispatch_record"},
+    {"graphics", "no_pipeline_key"},
+    {"graphics", "translated_indirect_draw_off"},
+    {"graphics", "guest_root_mismatch"},
+    {"graphics", "non_direct_list"},
+    {"graphics", "pipeline_kind_mismatch"},
+    {"graphics", "cached_mesh_root"},
+    {"graphics", "cached_mesh_constants"},
+    {"graphics", "translated_draw_record"},
+    {"graphics", "mesh_xmem_read"},
+    {"graphics", "mesh_bind"},
+    {"compute", "no_compute_pipeline"},
+    {"compute", "builder_gate"},
+    {"compute", "translated_dispatch_shape"},
+    {"placeholder", "placeholder_signature"},
+    {"graphics", "unknown"},
+};
+volatile LONG64 pipeline_refusal_counts[pipeline_refusal_code_count][5];
+volatile LONG pipeline_refusal_samples[pipeline_refusal_code_count][5];
+constexpr LONG pipeline_key_sample_limit = x2w_startup::PerReasonRefusalCensus::detail_entries;
+
+unsigned pipeline_refusal_index(const char* code)
+{
+    if (!code) return ipc_unknown;
+    for (unsigned i = 0; i < pipeline_refusal_code_count; ++i)
+        if (std::strcmp(code, pipeline_refusal_names[i].code) == 0) return i;
+    return ipc_unknown;
+}
+
+bool pipeline_keys_opt_in()
+{
+    static const bool on = x2w_local::env_on("X2W_INDIRECT_PIPELINE_KEYS");
+    return on;
+}
+
+// True for the first pipeline_key_sample_limit calls of this cell, or for every call when the
+// opt-in is set. The sample counter stops at the limit so it cannot wrap back into the window.
+bool pipeline_refusal_keyed(unsigned code, int kind)
+{
+    if (pipeline_keys_opt_in()) return true;
+    if (code >= pipeline_refusal_code_count || kind < 0 || kind >= 5) return false;
+    for (;;) {
+        const LONG seen = pipeline_refusal_samples[code][kind];
+        if (seen >= pipeline_key_sample_limit) return false;
+        if (InterlockedCompareExchange(&pipeline_refusal_samples[code][kind], seen + 1, seen) == seen)
+            return true;
+    }
+}
+
+template <class Emit>
+void emit_pipeline_refusal_counts(Emit emit)
+{
+    static const char* const kinds[] = {"other", "dispatch", "draw", "drawindexed", "dispatchmesh"};
+    char line[160];
+    for (unsigned code = 0; code < pipeline_refusal_code_count; ++code) {
+        for (int kind = 0; kind < 5; ++kind) {
+            const LONG64 calls = pipeline_refusal_counts[code][kind];
+            if (!calls) continue;
+            const PipelineRefusalName& name = pipeline_refusal_names[code];
+            std::snprintf(line, sizeof(line), "x2w-d3d12 indirect-pipeline count %s %s/%s %lld", kinds[kind],
+                          name.bucket, name.code, static_cast<long long>(calls));
+            emit(static_cast<const char*>(line));
+        }
+    }
+}
+
 // Opt-in (X2W_SPLIT_INDIRECT_DISPATCH=1): a batched or counted indirect Dispatch with a desktop compute pipeline is
 // split into single-command calls (split_indirect_dispatch.h). Without it the native call runs on every adapter.
 bool split_indirect_dispatch_enabled()
@@ -3753,8 +3898,8 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
     }
     Wrapper* refusal_pipeline = nullptr;
     u64 trace_call = 0;
-    const auto refuse = [&kind, &refusal_pipeline, &trace_call](const char* reason, int outcome = indirect_other,
-                                                               const char* code = nullptr) {
+    const auto refuse = [&kind, &refusal_pipeline, &trace_call, self](const char* reason, int outcome = indirect_other,
+                                                                    const char* code = nullptr) {
         InterlockedIncrement64(&indirect_calls[outcome][static_cast<int>(kind)]);
         if (trace_call)
             log("x2w-mesh86-trace call=%llu stage=record outcome=refused reason=%s", trace_call, reason);
@@ -3765,6 +3910,34 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
             const bool first_pair = indirect_other_refusal_census.note(key, reason_code);
             if (first_pair || first_calls(refusals, 16))
                 log("x2w-render ExecuteIndirect refused, key %016llx [%s]: %s", key, reason_code, reason);
+            return;
+        }
+        if (outcome == indirect_graphics_pipeline || outcome == indirect_compute_pipeline || outcome == indirect_placeholder) {
+            const char* reason_code = code ? code : indirect_pipeline_refusal_code::unknown;
+            unsigned index = pipeline_refusal_index(reason_code);
+            const int kind_index = static_cast<int>(kind);
+            // A null pipeline has no stream. The keyed sample below still reclassifies a bound
+            // pipeline whose recorded stream is empty.
+            if (index == ipc_no_translation && !refusal_pipeline) index = ipc_no_pipeline_key;
+            if (static_cast<unsigned>(kind_index) < 5)
+                InterlockedIncrement64(&pipeline_refusal_counts[index][kind_index]);
+            if (!pipeline_refusal_keyed(index, kind_index)) return;
+            Wrapper* pipeline = refusal_pipeline ? refusal_pipeline : pass_of(self).pipeline;
+            const u64 key = known_pipeline_key(pipeline);
+            if (!key && std::strcmp(reason_code, indirect_pipeline_refusal_code::no_translation) == 0)
+                reason_code = indirect_pipeline_refusal_code::no_pipeline_key;
+            const unsigned keyed = pipeline_refusal_index(reason_code);
+            if (keyed != index && static_cast<unsigned>(kind_index) < 5) {
+                InterlockedExchangeAdd64(&pipeline_refusal_counts[index][kind_index], -1);
+                InterlockedIncrement64(&pipeline_refusal_counts[keyed][kind_index]);
+            }
+            const char* bucket = outcome == indirect_graphics_pipeline ? "graphics"
+                : outcome == indirect_compute_pipeline ? "compute" : "placeholder";
+            char stored[x2w_startup::PerReasonRefusalCensus::max_reason_bytes];
+            std::snprintf(stored, sizeof(stored), "%s/%s", bucket, reason_code);
+            const bool first_pair = indirect_pipeline_refusal_census.note(key, stored);
+            if (first_pair || first_calls(refusals, 16))
+                log("x2w-render ExecuteIndirect refused, key %016llx [%s]: %s", key, stored, reason);
             return;
         }
         if (first_calls(refusals, 16)) log("x2w-render ExecuteIndirect refused: %s", reason);
@@ -3786,7 +3959,8 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
     if (!count_buffer && count_offset)
         return refuse("count offset without a count buffer", indirect_other, indirect_other_refusal_code::count_offset_without_buffer);
     if (!sig || sig->own().kind != command_signature_kind || !sig->own().real)
-        return refuse("missing or placeholder signature", indirect_placeholder);
+        return refuse("missing or placeholder signature", indirect_placeholder,
+                      indirect_pipeline_refusal_code::placeholder_signature);
     const Wrapper* device = self->own().list_device;
     if (!device || sig->own().signature_device != device)
         return refuse("requires a supported signature from this device", indirect_other, indirect_other_refusal_code::signature_device_mismatch);
@@ -3807,7 +3981,8 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
     // cannot reach ExecuteIndirect.
     if (command == IndirectCommand::dispatch && pass.pipeline && pass.pipeline->own().builder_pipeline &&
         !compute_builder_dispatch_allowed(self, "ExecuteIndirect"))
-        return refuse("the compute builder gate refused the Dispatch", indirect_compute_pipeline, indirect_other_refusal_code::builder_gate);
+        return refuse("the compute builder gate refused the Dispatch", indirect_compute_pipeline,
+                      indirect_pipeline_refusal_code::builder_gate);
     const bool translated_compute = command == IndirectCommand::dispatch && pass.pipeline && pass.pipeline->own().compute_request_key;
     const bool translated = (command == IndirectCommand::draw || indexed) && pass.pipeline && !pass.pipeline->own().real &&
         (pass.graphics_root || pass.deferred_root) && x2w_local::env_on("X2W_TRANSLATED_INDIRECT_DRAW");
@@ -3839,7 +4014,7 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
                         pass.pipeline->own().mesh86_key);
             }
             return refuse("indirect graphics requires a direct list with a matching desktop pipeline and root",
-                          indirect_graphics_pipeline);
+                          indirect_graphics_pipeline, indirect_graphics_match_code(pass, mesh, translated, type));
         }
         if (pass.indirect_graphics.cached_mesh) {
             const auto& pso = pass.indirect_graphics;
@@ -3850,12 +4025,14 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
                 return refuse("cached mesh requires matching color and depth attachments, viewport and scissor",
                               indirect_other, indirect_other_refusal_code::cached_mesh_attachments);
             if (!pass.root || pass.root != pso.guest_root_params || (pass.root_heap_flags != 0) != (pso.constant_guest != UINT_MAX))
-                return refuse("cached mesh creation root or indexing mode differs", indirect_graphics_pipeline);
+                return refuse("cached mesh creation root or indexing mode differs", indirect_graphics_pipeline,
+                              indirect_pipeline_refusal_code::cached_mesh_root);
             for (std::size_t i = 0; i < pass.root->size(); ++i) {
                 if (i == pso.cached_srv_root || (pso.constant_guest != UINT_MAX && i != pso.constant_guest)) continue;
                 const auto mask = (1u << (*pass.root)[i].constants_count) - 1;
                 if ((pass.constant_words_bound[i] & mask) != mask)
-                    return refuse("cached mesh root constants are incomplete", indirect_graphics_pipeline);
+                    return refuse("cached mesh root constants are incomplete", indirect_graphics_pipeline,
+                                  indirect_pipeline_refusal_code::cached_mesh_constants);
             }
         } else if (translated) {
             if (!pass.targets_bound || (!pass.target_count && pass.dsv_format == DXGI_FORMAT_UNKNOWN) ||
@@ -3891,9 +4068,11 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
         }
     } else if (translated_compute) {
         if (count != 1 || count_buffer || sig->own().signature_root)
-            return refuse("translated Dispatch requires one rootless command and no count buffer", indirect_compute_pipeline);
+            return refuse("translated Dispatch requires one rootless command and no count buffer", indirect_compute_pipeline,
+                          indirect_pipeline_refusal_code::translated_dispatch_shape);
     } else if (!pass.compute_pipeline || !pass.compute_root) {
-        return refuse("requires a desktop compute pipeline and root", indirect_compute_pipeline);
+        return refuse("requires a desktop compute pipeline and root", indirect_compute_pipeline,
+                      indirect_pipeline_refusal_code::no_compute_pipeline);
     } else if (sig->own().signature_root && sig->own().signature_root != pass.compute_root) {
         return refuse("signature root constants require the bound compute root", indirect_other, indirect_other_refusal_code::compute_root_mismatch);
     } else if (sig->own().signature_root && (count != 1 || count_buffer)) {
@@ -3920,7 +4099,8 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
     auto* resource = static_cast<ID3D12Resource*>(buffer->own().real);
     if (translated_compute) {
         const TranslatedDispatch dispatch{{}, static_cast<ID3D12CommandSignature*>(sig->own().real), resource, offset};
-        if (const char* failure = record_translated_dispatch(self, dispatch)) return refuse(failure, indirect_compute_pipeline);
+        if (const char* failure = record_translated_dispatch(self, dispatch))
+            return refuse(failure, indirect_compute_pipeline, indirect_pipeline_refusal_code::translated_dispatch_record);
         InterlockedIncrement64(&indirect_calls[indirect_forwarded][static_cast<int>(kind)]);
         return;
     }
@@ -3974,7 +4154,7 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
     if (translated) {
         const char* failure = draw_translated_indirect(self, static_cast<ID3D12CommandSignature*>(sig->own().real), resource,
                                                        offset, index_view);
-        if (failure) return refuse(failure, indirect_graphics_pipeline);
+        if (failure) return refuse(failure, indirect_graphics_pipeline, indirect_pipeline_refusal_code::translated_draw_record);
         InterlockedIncrement64(&indirect_calls[indirect_forwarded][static_cast<int>(kind)]);
         return;
     }
@@ -4000,7 +4180,8 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
     if (input_count) {
         if (const char* failure = record_mesh_xmem_reads(self, inputs, input_count, trace_call))
             return refuse(failure, mesh_srv != UINT_MAX ? indirect_graphics_pipeline : indirect_other,
-                          indirect_other_refusal_code::mesh_xmem_read);
+                          mesh_srv != UINT_MAX ? indirect_pipeline_refusal_code::mesh_xmem_read
+                                               : indirect_other_refusal_code::mesh_xmem_read);
         if (leased_arguments) {
             draw_arguments = inputs[input_count - 1].resource;
             draw_offset = inputs[input_count - 1].offset;
@@ -4034,7 +4215,7 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
             const auto count = (*pass.root)[guest].constants_count;
             std::copy_n(pass.constants[guest], count, words);
             if (const char* why = bind_mesh57_buffers(self, pass, list, resource))
-                return refuse(why, indirect_graphics_pipeline);
+                return refuse(why, indirect_graphics_pipeline, indirect_pipeline_refusal_code::mesh_bind);
             list->SetGraphicsRoot32BitConstants(0, (count + 3) & ~3u, words, 0);
         } else if (pass.indirect_graphics.cached_mesh) {
             const UINT srv = pass.indirect_graphics.cached_srv_root;
@@ -7756,9 +7937,17 @@ HRESULT __stdcall queue_present(Wrapper* self, UINT planes, const void* plane_pa
         // by default, every plane with X2W_PRESENT_COMPOSITE=1. The compositor draws the steps in order.
         if (render_mode()) {
             const PresentedPlanes presented = presented_planes(planes, plane_parameters);
-            if (presented.count)
+            static LONG no_plane_log;
+            static LONG plane_log;
+            if (!presented.count) {
+                if (first_calls(no_plane_log, 4))
+                    log("x2w-present render mode: no drawable planes resolved");
+            } else {
+                if (first_calls(plane_log, 4))
+                    log("x2w-present render mode: %u drawable planes", presented.count);
                 shown_in_window = present_to_window(static_cast<ID3D12CommandQueue*>(self->own().real), presented.steps, presented.count,
                                                     presented.drawable, present_composite_enabled() ? window_planes : 1);
+            }
             if (present_composite_enabled() && presented.top && presented.top_plane > 0) {
                 raw_surface = presented.top;
                 raw_plane = presented.top_plane;
@@ -7921,6 +8110,8 @@ HRESULT __stdcall queue_present(Wrapper* self, UINT planes, const void* plane_pa
         memory_srv_writes.report([](const char* line) { log("%s", line); }, true);
         indirect_draw_refusal_census.report([](const char* line) { log("%s", line); }, true);
         indirect_other_refusal_census.report([](const char* line) { log("%s", line); }, true);
+        indirect_pipeline_refusal_census.report([](const char* line) { log("%s", line); }, true);
+        emit_pipeline_refusal_counts([](const char* line) { log("%s", line); });
         log("x2w-d3d12 heartbeat: %ld frames presented in %.1f s (%.1f fps overall); frame waits by type %ld/%ld/%ld/%ld, "
             "%lld ms slept", frame, (now - started) / 1000.0, frame * 1000.0 / (now - started ? now - started : 1),
             frame_waits[0], frame_waits[1], frame_waits[2], frame_waits[3], static_cast<long long>(frame_wait_ms));
@@ -7948,6 +8139,8 @@ extern "C" __declspec(dllexport) std::size_t x2w_d3d12_census_report(char* out, 
     memory_srv_writes.report(emit, false);
     if (indirect_draw_refusal_census.total()) indirect_draw_refusal_census.report(emit, false);
     if (indirect_other_refusal_census.total()) indirect_other_refusal_census.report(emit, false);
+    if (indirect_pipeline_refusal_census.total()) indirect_pipeline_refusal_census.report(emit, false);
+    emit_pipeline_refusal_counts(emit);
     if (out && capacity) out[length < capacity ? length : capacity - 1] = 0;
     return length;
 }
@@ -8135,6 +8328,15 @@ void note_texture_write(void* base, UINT bc7_width, UINT bc7_height)
     ReleaseSRWLockExclusive(&written_lock);
 }
 }  // namespace
+
+// Test seam (#3366): the fixture checks the presenter's refusal line, and a refusal needs no
+// device. queue_present only reaches present_to_window once a drawable plane has resolved, so the
+// refusal cannot be driven through the COM queue. Not exported; only tests/startup_present_log_check
+// calls it, through the d3d12_xs_device object.
+bool x2w_present_to_window_refusal_for_test()
+{
+    return present_to_window(nullptr, nullptr, 0, nullptr, 1);
+}
 
 void x2w_startup::attach_device(ID3D12Device* device, void** wrapped)
 {

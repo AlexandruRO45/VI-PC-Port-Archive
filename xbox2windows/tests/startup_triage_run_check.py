@@ -34,6 +34,9 @@ x2w-runtime 12345678::slot5(0x1, 0x2, 0x3 | 0x4, 0x5) -> 0xffffffff80004005 from
 x2w-runtime 12345678::slot5(0x1, 0x2, 0x3 | 0x4, 0x5) -> 0x80004005 from +0x104
 x2w-runtime 12345678::slot6(0x1, 0x2, 0x3 | 0x4, 0x5) -> 0x0 from +0x108
 x2w-runtime persistent local storage: local object instead of 0x80070005
+x2w-draw compute 8d990b92ca548681 Dispatch(5, 5, 33) refused: an input is in a placed buffer that does not alias title memory
+x2w-draw compute 8d990b92ca548681 Dispatch(5, 5, 33) refused: C:\\Users\\alice\\secret\\key words
+x2w-render compute dispatches: translated 1, refused 2, no translation 3, not modelled 4, builder gate refused 5; placed inputs from a GPU copy 6, from a title snapshot 7 (8 KiB)
 """
 
 
@@ -84,7 +87,10 @@ def check_aggregation_and_redaction(failures: list[str]) -> None:
             "| 1 | `compute: image_load_mip tfe` |",
             "| 1 | `compute: runtime manifest: UAV kind texture_uav cube` |",
             f"| 1 | `compute: {triage_run.OTHER}` |",
+            "| 1 | `an input is in a placed buffer that does not alias title memory` |",
             f"| 1 | `{triage_run.OTHER}` |",
+            "| translated | refused | no translation | not modelled | builder gate refused |",
+            "| 1 | 2 | 3 | 4 | 5 |",
         ]
         for snippet in expected_snippets:
             if snippet not in report:
@@ -304,6 +310,139 @@ def check_slot133_outcomes(failures: list[str]) -> None:
         triage_run.RE_D3D12_SLOT133, triage_run.RE_D3D12_SLOT133_UNCOMMITTED = saved
     if old.get("Device::slot133") != 5:
         failures.append(f"control did not reproduce the old unhandled noise: {dict(old)}")
+
+
+def check_compute_dispatch_refusals(failures: list[str]) -> None:
+    refused = "x2w-draw compute 8d990b92ca548681 Dispatch(5, 5, 33) refused: "
+    # The runtime's real line continues after the fifth number with the placed-input counters.
+    totals = (
+        "x2w-render compute dispatches: translated {}, refused {}, no translation {}, "
+        "not modelled {}, builder gate refused {}; placed inputs from a GPU copy 6, "
+        "from a title snapshot 7 (8 KiB)\n"
+    )
+    known = "an input is in a placed buffer that does not alias title memory"
+    lines = [
+        refused + known + "\n",
+        refused + known + "\n",
+        refused + "no translation\n",
+        refused + "C:\\Users\\alice\\secret\\game.exe words\n",
+        totals.format(1, 10, 0, 0, 0),
+        totals.format(2, 20, 0, 0, 0),
+        totals.format(0, 5, 0, 0, 0),
+    ]
+    summary = triage_run.summarize_lines(lines)
+    counts = dict(summary["compute_refusals"])
+    if counts != {known: 2, "no translation": 1, triage_run.OTHER: 1}:
+        failures.append(f"compute refusal counts wrong: {counts}")
+    if summary["compute_totals"] != {
+        "translated": 2, "refused": 20, "no translation": 0, "not modelled": 0, "builder gate refused": 0,
+    }:
+        failures.append(f"compute totals did not take per-bucket maxima: {summary['compute_totals']}")
+    with tempfile.TemporaryDirectory() as tmp:
+        logdir = Path(tmp)
+        (logdir / "stderr.txt").write_text("".join(lines), encoding="utf-8")
+        # trap.log mirrors one line already in stderr.txt; the deduplication must not double-count it.
+        (logdir / "trap.log").write_text(refused + known + "\n", encoding="utf-8")
+        report = triage_run.triage_run(logdir)
+    for snippet in (
+        "### Compute Dispatch Refusals (logged lines, capped per process)",
+        f"| 2 | `{known}` |",
+        "| 1 | `no translation` |",
+        "| 2 | 20 | 0 | 0 | 0 |",
+    ):
+        if snippet not in report:
+            failures.append(f"compute dispatch section missing {snippet!r}:\n{report}")
+    for private in ("alice", "secret", "8d990b92ca548681", "Dispatch(5, 5, 33)"):
+        if private in report:
+            failures.append(f"compute dispatch report copied private text {private!r}:\n{report}")
+    # A totals-only log must still produce the section: the table is not the condition for it.
+    totals_only = triage_run.summarize_lines([totals.format(3, 4, 0, 0, 0)])
+    if totals_only["compute_totals"]["refused"] != 4 or totals_only["compute_refusals"]:
+        failures.append(f"totals-only line not classified: {totals_only}")
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "stderr.txt").write_text(totals.format(3, 4, 0, 0, 0), encoding="utf-8")
+        report = triage_run.triage_run(Path(tmp))
+    if "| 3 | 4 | 0 | 0 | 0 |" not in report:
+        failures.append(f"totals-only log produced no totals row:\n{report}")
+    # Negative control: without the rule the refusals and the section both disappear.
+    saved = triage_run.RE_COMPUTE_DISPATCH_REFUSED
+    triage_run.RE_COMPUTE_DISPATCH_REFUSED = re.compile(r"(?!)")
+    try:
+        old = triage_run.summarize_lines(lines)
+        if old["compute_refusals"]:
+            failures.append("control still classified compute refusals")
+    finally:
+        triage_run.RE_COMPUTE_DISPATCH_REFUSED = saved
+
+
+def check_allowlist_covers_source_reasons(failures: list[str]) -> None:
+    """Every reason literal the Dispatch refusal line can carry must be allowlisted.
+
+    Reviewers flagged reasons from compute_root_srv_buffer, compute_token_output,
+    volume_uav_range_error, load_compute_translation and indirect_table_buffer that had
+    folded into `other (text omitted)`. Scanning the source here makes a new reason fail
+    the test instead of silently disappearing from reports.
+    """
+    quote = chr(34)
+    reason_start = re.compile(
+        "^(?:a|an|the|no|not|zeros|formatted|translated indirect|manifest|native|root|pipeline|entry|"
+        "more than|resource|view above|stride words)\\b",
+        re.I,
+    )
+    # Source labels printed beside a reason, not refusal reasons themselves.
+    labels = {
+        "a GPU copy this list made", "a snapshot of title memory", "zeros for a null descriptor",
+        "native", "native ", "no token",
+    }
+
+    def literals(text: str) -> set[str]:
+        # The * matters: L"" pairs must stay aligned or every later string is mispaired.
+        return {
+            s for s in re.findall(quote + "([^" + quote + "]*)" + quote, text)
+            if reason_start.match(s) and s not in labels
+        }
+
+    def function_body(text: str, name: str) -> str:
+        m = re.search(r"\b" + re.escape(name) + r"\s*\(", text)
+        if m is None:
+            failures.append(f"source function {name} not found")
+            return ""
+        i = m.end()
+        depth = 1
+        while depth:
+            if text[i] == "(":
+                depth += 1
+            elif text[i] == ")":
+                depth -= 1
+            i += 1
+        while text[i] in " \n\t":
+            i += 1
+        start = i
+        depth = 0
+        for j in range(start, len(text)):
+            if text[j] == "{":
+                depth += 1
+            elif text[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    return text[start:j + 1]
+        failures.append(f"unbalanced source function {name}")
+        return ""
+
+    dispatch_path = REPO_ROOT / "src" / "startup_stubs" / "d3d12_compute_dispatch.inl"
+    draw_path = REPO_ROOT / "src" / "startup_stubs" / "d3d12_draw.inl"
+    if not dispatch_path.exists() or not draw_path.exists():
+        failures.append("compute Dispatch source files not found")
+        return
+    found = literals(dispatch_path.read_text(encoding="utf-8"))
+    found |= literals(function_body(draw_path.read_text(encoding="utf-8"), "indirect_table_buffer"))
+    missing = sorted(s for s in found if s not in triage_run.COMPUTE_DISPATCH_REASONS)
+    if missing:
+        failures.append("source reasons missing from COMPUTE_DISPATCH_REASONS: " + ", ".join(repr(s) for s in missing))
+    # The two entries a reviewer found stale on main must not come back.
+    for stale in ("zeros for a null descriptor", "an output texture view is not 1D"):
+        if stale in triage_run.COMPUTE_DISPATCH_REASONS:
+            failures.append(f"stale reason still allowlisted: {stale!r}")
 
 
 def check_cli_invocation(failures: list[str]) -> None:
@@ -605,6 +744,84 @@ def check_indirect_outcomes(failures: list[str]) -> None:
             failures.append("a malformed snapshot produced an indirect summary")
 
 
+def check_indirect_pipeline_refusals(failures: list[str]) -> None:
+    first = (
+        "x2w-d3d12 indirect-pipeline refusal 1: key=0123456789abcdef "
+        "reason=graphics/no_translation calls=4"
+    )
+    later = first.replace("calls=4", "calls=9")
+    compute = (
+        "x2w-d3d12 indirect-pipeline refusal 2: key=fedcba9876543210 "
+        "reason=compute/no_compute_pipeline calls=3"
+    )
+    placeholder = (
+        "x2w-d3d12 indirect-pipeline refusal 3: key=aaaaaaaaaaaaaaaa "
+        "reason=placeholder/placeholder_signature calls=1"
+    )
+    key_lines = (
+        "x2w-d3d12 indirect-pipeline key-total 1: key=0123456789abcdef calls=9",
+        "x2w-d3d12 indirect-pipeline key-total 2: key=fedcba9876543210 calls=3",
+        "x2w-d3d12 indirect-pipeline key-total 1: key=0123456789abcdef calls=4",
+    )
+    count_lines = (
+        "x2w-d3d12 indirect-pipeline count dispatchmesh graphics/mesh_profile_missing 20",
+        "x2w-d3d12 indirect-pipeline count dispatchmesh graphics/mesh_profile_missing 7",
+        "x2w-d3d12 indirect-pipeline count draw graphics/no_translation 5",
+    )
+    overflow_old = "x2w-d3d12 indirect-pipeline key-overflow: keys 10 calls 20 unstored-calls 1"
+    overflow = "x2w-d3d12 indirect-pipeline key-overflow: keys 268 calls 12000 unstored-calls 5"
+    unkeyed_old = "x2w-d3d12 indirect-pipeline no-pipeline-key: calls 2"
+    unkeyed = "x2w-d3d12 indirect-pipeline no-pipeline-key: calls 7"
+    private = "x2w-d3d12 indirect-pipeline refusal 4: key=0123456789abcdef reason=NOT_A_CODE calls=99"
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "stderr.txt"
+        log.write_text(
+            "\n".join((first, later, compute, placeholder, *key_lines, *count_lines, overflow_old, overflow,
+                       unkeyed_old, unkeyed, private)),
+            encoding="utf-8")
+        report = triage_run.triage_run(log)
+        shareable = triage_run.triage_run(log, shareable=True)
+        for snippet in (
+            "### `ExecuteIndirect` Refusal Causes",
+            "| 9 | graphics | no_translation | 0123456789abcdef |",
+            "| 3 | compute | no_compute_pipeline | fedcba9876543210 |",
+            "| 1 | placeholder | placeholder_signature | aaaaaaaaaaaaaaaa |",
+            "### `ExecuteIndirect` Refusal Keys",
+            "| 9 | 0123456789abcdef |",
+            "Key overflow: `268` keys, `12000` calls, `5` unstored calls.",
+            "No pipeline key: `7` calls.",
+            "| 20 | dispatchmesh | graphics | mesh_profile_missing |",
+            "| 5 | draw | graphics | no_translation |",
+        ):
+            if snippet not in report:
+                failures.append(f"missing pipeline refusal line: {snippet!r}")
+        if "| 4 | 0123456789abcdef |" in report or "| 7 | dispatchmesh | graphics | mesh_profile_missing |" in report:
+            failures.append("a later smaller cumulative count replaced the higher one")
+        for snippet in (
+            "| 9 | graphics | no_translation |",
+            "| 3 | compute | no_compute_pipeline |",
+            "| 1 | placeholder | placeholder_signature |",
+            "Key overflow: `268` keys, `12000` calls, `5` unstored calls.",
+            "No pipeline key: `7` calls.",
+            "| 20 | dispatchmesh | graphics | mesh_profile_missing |",
+            "| 5 | draw | graphics | no_translation |",
+        ):
+            if snippet not in shareable:
+                failures.append(f"missing shareable pipeline refusal line: {snippet!r}")
+        if "### `ExecuteIndirect` Refusal Keys" in shareable:
+            failures.append("shareable output included the per-key table")
+        for secret in ("0123456789abcdef", "fedcba9876543210", "aaaaaaaaaaaaaaaa", "NOT_A_CODE"):
+            if secret in shareable:
+                failures.append(f"shareable output copied a key or private text: {secret!r}")
+        if "NOT_A_CODE" in report:
+            failures.append("pipeline refusal table copied a malformed reason")
+        if "calls=4" in report or "No pipeline key: `2` calls." in report:
+            failures.append("an older cumulative count replaced the later one")
+        log.write_text(private + "\n", encoding="utf-8")
+        if "### `ExecuteIndirect` Refusal Causes" in triage_run.triage_run(log):
+            failures.append("a malformed pipeline refusal produced a section")
+
+
 def check_gpu_memory_budget(failures: list[str]) -> None:
     def sample(local, texture, commit=""):
         return (
@@ -664,7 +881,10 @@ def main() -> int:
     check_empty_and_missing_dirs(failures)
     check_cli_invocation(failures)
     check_slot133_outcomes(failures)
+    check_compute_dispatch_refusals(failures)
+    check_allowlist_covers_source_reasons(failures)
     check_indirect_outcomes(failures)
+    check_indirect_pipeline_refusals(failures)
     check_gpu_memory_budget(failures)
     check_run_endpoint(failures)
     check_every_shader_reason_entry_is_reachable(failures)

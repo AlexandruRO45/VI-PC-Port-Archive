@@ -686,7 +686,21 @@ Translation* cached_translation(const void* a, std::size_t a_bytes, const void* 
     u64 key = fnv_bytes(root_blob.data(), root_blob.size(), fnv_bytes(b, b_bytes, fnv_bytes(a, a_bytes, seed)));
     // A stream's input layout (stream_input_layout) feeds the vertex fetch, so it is part of the key.
     if (!layout.empty()) key = fnv_bytes(layout.data(), layout.size(), key);
-    if (!slot57_entry.empty()) key = fnv_bytes(slot57_entry.data(), slot57_entry.size(), key);
+    std::string pixel_entry = slot57_entry;
+    if (!pixel_entry.empty()) {
+        // #3385: with X2W_NATIVE_SHADERS set, the fixed pixel entry used to join every slot 57 key, so a
+        // translation already cached under the plain key never hit and the Python fallback refused the
+        // suffixed request (it never read .ps57in). Reuse the cached plain-key translation when one is
+        // already published: the pipeline already ran with it, and the native path can still try the plain
+        // request. Only a cold pipeline keeps the entry in its key. In native-shaders-only mode .txt
+        // manifests are ignored, so a leftover Python manifest must not strip the entry from the request
+        // the native path receives: the reuse is skipped there and the entry stays in the key.
+        wchar_t base_path[MAX_PATH];
+        const bool base_cached = !native_shaders_only() && cache_path(base_path, L"", key, L".txt") &&
+            GetFileAttributesW(base_path) != INVALID_FILE_ATTRIBUTES;
+        if (base_cached) pixel_entry.clear();
+        else key = fnv_bytes(pixel_entry.data(), pixel_entry.size(), key);
+    }
     auto& entry = translation_by_key()[key];
     if (!entry) {
         entry = new Translation;
@@ -695,7 +709,7 @@ Translation* cached_translation(const void* a, std::size_t a_bytes, const void* 
         if (publish_shader_request(key, L".b", b, b_bytes) &&
             publish_shader_request(key, L".root", root_blob.data(), root_blob.size()) &&
             (layout.empty() || publish_shader_request(key, L".ia", layout.data(), layout.size())) &&
-            (slot57_entry.empty() || publish_shader_request(key, L".ps57in", slot57_entry.data(), slot57_entry.size())))
+            (pixel_entry.empty() || publish_shader_request(key, L".ps57in", pixel_entry.data(), pixel_entry.size())))
             publish_shader_request(key, L".a", a, a_bytes);
         load_translation(*entry);
     }
@@ -1228,22 +1242,28 @@ void request_translation(Wrapper* pipeline)
 }
 
 // Side-effect-free pipeline key lookup for ExecuteIndirect refusal attribution: never writes
-// translation request files and returns 0 when the pipeline has no known console shader key.
+// translation request files and returns 0 when the pipeline has no recorded guest stream.
+// Order: mesh cache key, compute request key, opt-in compute trace, a console translation,
+// a slot 86 stream-translation key, then the guest stream hash recorded at creation.
 u64 known_pipeline_key(Wrapper* pipeline)
 {
     if (!pipeline) return 0;
     if (pipeline->own().mesh86_key) return pipeline->own().mesh86_key;
+    if (pipeline->own().compute_request_key) return pipeline->own().compute_request_key;
     if (pipeline->own().compute_trace_key) return pipeline->own().compute_trace_key;
-    if (pipeline->own().real) return 0;
-    AcquireSRWLockShared(&draw_lock);
-    const auto& by_pipeline = translation_by_pipeline();
-    const auto known = by_pipeline.find(pipeline);
-    u64 key = known != by_pipeline.end() && known->second && known->second->translation
-        ? known->second->translation->key : 0;
-    ReleaseSRWLockShared(&draw_lock);
+    u64 key = 0;
+    if (!pipeline->own().real) {
+        AcquireSRWLockShared(&draw_lock);
+        const auto& by_pipeline = translation_by_pipeline();
+        const auto known = by_pipeline.find(pipeline);
+        key = known != by_pipeline.end() && known->second && known->second->translation
+            ? known->second->translation->key : 0;
+        ReleaseSRWLockShared(&draw_lock);
+    }
     if (!key) {
         const PipelineInfo* info = pipeline_info(pipeline);
         if (info && info->path == 86 && info->stream_translation) key = info->stream_translation->key;
+        if (!key && info) key = info->guest_stream_key;
     }
     return key;
 }

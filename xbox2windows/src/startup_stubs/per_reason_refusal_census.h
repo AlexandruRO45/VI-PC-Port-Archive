@@ -1,8 +1,12 @@
 // Experimental (docs/startup-runtime.md): lock-protected, bounded per-(key, reason) refusal census.
 //
-// Records every distinct (key, reason) refusal pair with its own count so a later refusal on the
-// same pipeline key does not overwrite or hide earlier refusal reasons. Memory is bounded by
-// max_entries; calls past the table continue to advance total_ and overflow_calls_.
+// Records distinct (key, reason) refusal pairs so a later refusal on the same pipeline key does
+// not overwrite or hide earlier reasons. Memory is bounded by max_entries; calls past the table
+// continue to advance total_ and overflow_calls_. Per-key totals are kept separately, up to
+// max_keys, so a run whose pairs exceed the cap still reports the top_keys keys and an overflow
+// count. note() takes the mutex and scans those tables. It is a bounded sample or an opt-in,
+// not the per-draw path: a caller that sees every refused draw counts elsewhere and calls note()
+// only for that sample.
 #pragma once
 
 #include <cstddef>
@@ -17,6 +21,8 @@ class PerReasonRefusalCensus {
 public:
     static constexpr unsigned max_entries = 128;
     static constexpr unsigned detail_entries = 8;
+    static constexpr unsigned max_keys = 1024;
+    static constexpr unsigned top_keys = 32;
     static constexpr std::size_t max_label_bytes = 32;
     static constexpr std::size_t max_reason_bytes = 64;
 
@@ -34,7 +40,8 @@ public:
 
         std::lock_guard<std::mutex> lock(mutex_);
         ++total_;
-        // Linear scan over max_entries under mutex_ is sized for refusal paths, not a per-draw hot path.
+        note_key_locked(key);
+        // The scan is the keyed sample, not the per-draw path. Callers count every refusal outside this lock.
         for (unsigned i = 0; i < entry_count_; ++i) {
 #if defined(X2W_CENSUS_KEEP_LAST) || defined(X2W_CENSUS_KEEP_FIRST)
             if (entries_[i].key == key) {
@@ -95,6 +102,7 @@ public:
                           static_cast<unsigned long long>(entry.calls));
             emit(static_cast<const char*>(line));
         }
+        emit_key_totals_locked(emit, only_if_changed, line, sizeof(line));
         return true;
     }
 
@@ -149,14 +157,106 @@ private:
         return false;
     }
 
+    void note_key_locked(std::uint64_t key)
+    {
+        // Key 0 is not a pipeline. It is counted apart from the ranked totals.
+        if (key == 0) {
+            ++unkeyed_calls_;
+            return;
+        }
+        for (unsigned i = 0; i < key_count_; ++i) {
+            if (keys_[i].key == key) {
+                ++keys_[i].calls;
+                return;
+            }
+        }
+        if (key_count_ >= max_keys) {
+            ++unstored_key_calls_;
+            return;
+        }
+        KeyTotal& slot = keys_[key_count_++];
+        slot.key = key;
+        slot.calls = 1;
+        slot.reported_calls = 0;
+    }
+
+    // Highest totals first. Equal totals keep the smaller key, so the printed set is stable.
+    template <class Emit>
+    void emit_key_totals_locked(Emit emit, bool only_if_changed, char* line, std::size_t line_size)
+    {
+        if (!key_count_ && !unstored_key_calls_ && !unkeyed_calls_) return;
+        bool picked[max_keys] = {};
+        unsigned ranked[top_keys] = {};
+        unsigned shown = 0;
+        std::uint64_t shown_calls = 0;
+        const unsigned limit = key_count_ < top_keys ? key_count_ : top_keys;
+        for (unsigned n = 0; n < limit; ++n) {
+            unsigned best = key_count_;
+            for (unsigned i = 0; i < key_count_; ++i) {
+                if (picked[i]) continue;
+                if (best == key_count_ || keys_[i].calls > keys_[best].calls ||
+                    (keys_[i].calls == keys_[best].calls && keys_[i].key < keys_[best].key))
+                    best = i;
+            }
+            picked[best] = true;
+            ranked[shown++] = best;
+            shown_calls += keys_[best].calls;
+        }
+        for (unsigned n = 0; n < shown; ++n) {
+            KeyTotal& slot = keys_[ranked[n]];
+            if (only_if_changed && slot.calls == slot.reported_calls) continue;
+            if (only_if_changed) slot.reported_calls = slot.calls;
+            std::snprintf(line, line_size, "x2w-d3d12 %s key-total %u: key=%016llx calls=%llu", label_, n + 1,
+                          static_cast<unsigned long long>(slot.key), static_cast<unsigned long long>(slot.calls));
+            emit(static_cast<const char*>(line));
+        }
+        const unsigned rest_keys = key_count_ - shown;
+        const std::uint64_t accounted = shown_calls + unstored_key_calls_ + unkeyed_calls_;
+        const std::uint64_t rest_calls = total_ > accounted ? total_ - accounted : 0;
+        const bool overflow_changed = rest_keys != reported_overflow_keys_ || rest_calls != reported_overflow_calls_ ||
+            unstored_key_calls_ != reported_unstored_calls_;
+        if (!(only_if_changed && !overflow_changed) && (key_count_ || unstored_key_calls_)) {
+            if (only_if_changed) {
+                reported_overflow_keys_ = rest_keys;
+                reported_overflow_calls_ = rest_calls;
+                reported_unstored_calls_ = unstored_key_calls_;
+            }
+            if (!only_if_changed || rest_keys || rest_calls || unstored_key_calls_) {
+                std::snprintf(line, line_size, "x2w-d3d12 %s key-overflow: keys %u calls %llu unstored-calls %llu", label_,
+                              rest_keys, static_cast<unsigned long long>(rest_calls),
+                              static_cast<unsigned long long>(unstored_key_calls_));
+                emit(static_cast<const char*>(line));
+            }
+        }
+        if (!unkeyed_calls_ || (only_if_changed && unkeyed_calls_ == reported_unkeyed_calls_)) return;
+        if (only_if_changed) reported_unkeyed_calls_ = unkeyed_calls_;
+        std::snprintf(line, line_size, "x2w-d3d12 %s no-pipeline-key: calls %llu", label_,
+                      static_cast<unsigned long long>(unkeyed_calls_));
+        emit(static_cast<const char*>(line));
+    }
+
+    struct KeyTotal {
+        std::uint64_t key = 0;
+        std::uint64_t calls = 0;
+        std::uint64_t reported_calls = 0;
+    };
+
     mutable std::mutex mutex_;
     char label_[max_label_bytes] = {};
     Entry entries_[max_entries] = {};
+    KeyTotal keys_[max_keys] = {};
     unsigned entry_count_ = 0;
+    unsigned key_count_ = 0;
     unsigned distinct_keys_ = 0;
+    unsigned reported_overflow_keys_ = 0;
     std::uint64_t total_ = 0;
     std::uint64_t reported_ = 0;
     std::uint64_t overflow_calls_ = 0;
+    std::uint64_t unstored_key_calls_ = 0;
+    std::uint64_t reported_overflow_calls_ = 0;
+    std::uint64_t reported_unstored_calls_ = 0;
+    std::uint64_t unkeyed_calls_ = 0;
+    std::uint64_t reported_unkeyed_calls_ = 0;
 };
 
 }  // namespace x2w_startup
