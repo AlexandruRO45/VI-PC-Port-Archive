@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T03:44:01Z",
+  "generated_at": "2026-11-29T03:50:31Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 397,
-    "needing_tests": 149,
+    "gate_passing_candidates": 398,
+    "needing_tests": 150,
     "ready_to_merge": 41,
-    "llm_cached": 149,
-    "llm_calls_this_run": 0
+    "llm_cached": 150,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2268,6 +2268,37 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3280,
+      "title": "D3D12.X: fix default_dsv MSAA/1D dimensions and DXGI_FORMAT_UNKNOWN on typeless depth buffers",
+      "url": "https://github.com/xcl-dev/xcl/pull/3280",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "035b2b290ed1853cae4ae74f14b46babd027bc32",
+      "updated_at": "2026-11-29T03:42:03Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify CreateDepthStencilView with NULL desc and with DXGI_FORMAT_UNKNOWN on MSAA, 1D, and array typeless depth buffers succeeds without device removal, and that D16_UNORM over R24G8_TYPELESS maps to D24.",
+      "red_flags": [
+        "Diff is truncated mid-test (ends at 'use windows:'), so the new WARP child-process test likely does not compile or run as submitted",
+        "Explicit DSV with UNKNOWN format on a non-typeless resource yields format 0 with no fallback; the intended behavior there is unclear",
+        "Test spawns a child process with a self-referential --exact path, which is fragile and depends on the test binary and harness"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

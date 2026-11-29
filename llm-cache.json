@@ -1626,6 +1626,20 @@
       "test_tier": 2,
       "testing_hint": "Run gpu_image_store_d16_sign_extends_sint on a GPU-ready machine and confirm negative SINT D16 lanes keep their sign on both Direct DXIL and HLSL paths, while UINT and FLOAT outputs are unchanged."
     },
+    "3280:035b2b290ed1853cae4ae74f14b46babd027bc32": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-test (ends at 'use windows:'), so the new WARP child-process test likely does not compile or run as submitted",
+        "Explicit DSV with UNKNOWN format on a non-typeless resource yields format 0 with no fallback; the intended behavior there is unclear",
+        "Test spawns a child process with a self-referential --exact path, which is fragile and depends on the test binary and harness"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify CreateDepthStencilView with NULL desc and with DXGI_FORMAT_UNKNOWN on MSAA, 1D, and array typeless depth buffers succeeds without device removal, and that D16_UNORM over R24G8_TYPELESS maps to D24."
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",
