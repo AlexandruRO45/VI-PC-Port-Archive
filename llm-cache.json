@@ -1511,6 +1511,20 @@
       "test_tier": 3,
       "testing_hint": "With XCL_SAMPLE_MASK=1, a draw whose quad mask is partial should discard exactly the masked pixels in both HLSL and direct DXIL pixel shaders. With the flag off, output should be unchanged."
     },
+    "3101:284cda778a5c030f5f324b2e9c5c9c4f1da11f3a": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-line in warm_replay.rs; the checkpoint, discard_since, accepted() signature, and v2-index rejection logic are not visi",
+        "Test references warm_replay::capture_for_test, which is not in the shown diff, so compilation cannot be confirmed.",
+        "Receipt deferral depends on the new Pass enum and file stamps; stale or incomplete index revalidation paths need exercising."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify a two-pass mesh recipe is deferred only when both its mesh and compute receipts exist and match, and that a failed heap-window attempt's receipts are dropped before the switch-form retry."
+    },
     "3119:e7211ea60ab6a3a7f8660a74ef8cbe08114e3164": {
       "gpu_targets": [
         "nvidia",

@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T14:12:38Z",
+  "generated_at": "2026-11-30T14:14:06Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 494,
-    "needing_tests": 211,
+    "gate_passing_candidates": 495,
+    "needing_tests": 212,
     "ready_to_merge": 14,
-    "llm_cached": 211,
-    "llm_calls_this_run": 0
+    "llm_cached": 212,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -911,7 +911,7 @@
       "author": "b3IKK",
       "base": "main",
       "head_sha": "7fa09f37b99fc8feef6a063f4f4d07cbb50b73cb",
-      "updated_at": "2026-11-30T13:36:49Z",
+      "updated_at": "2026-11-30T14:11:28Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -940,7 +940,7 @@
       "author": "hajduzsolt",
       "base": "main",
       "head_sha": "afaca49b5ca96c66a590b67bc8e5eeb88db941d0",
-      "updated_at": "2026-11-30T13:22:18Z",
+      "updated_at": "2026-11-30T14:11:26Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -969,7 +969,7 @@
       "author": "hajduzsolt",
       "base": "main",
       "head_sha": "58b4e7568ad94ff3217826846b62e72d7b705e50",
-      "updated_at": "2026-11-30T13:22:19Z",
+      "updated_at": "2026-11-30T14:11:23Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -998,7 +998,7 @@
       "author": "hajduzsolt",
       "base": "main",
       "head_sha": "a7f5d8be9b4d131f801ca3716d9843363f4df875",
-      "updated_at": "2026-11-30T13:22:19Z",
+      "updated_at": "2026-11-30T14:11:20Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3147,6 +3147,39 @@
         "When breadcrumbs are off, an Err from GetAutoBreadcrumbsOutput is reported as 'not switched on' and its HRESULT is dropped.",
         "dred_breadcrumbs_on re-reads XCL_DRED and duplicates enable_dred_once's gating, so the two can drift apart.",
         "The new test covers only the pure dred_unplaced_page_fault helper, not the log_device_removed branches it feeds."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3101,
+      "title": "Shaders: verify native two-pass recipe receipts",
+      "url": "https://github.com/xcl-dev/xcl/pull/3101",
+      "author": "thehollowedone",
+      "base": "main",
+      "head_sha": "284cda778a5c030f5f324b2e9c5c9c4f1da11f3a",
+      "updated_at": "2026-11-30T14:01:54Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify a two-pass mesh recipe is deferred only when both its mesh and compute receipts exist and match, and that a failed heap-window attempt's receipts are dropped before the switch-form retry.",
+      "red_flags": [
+        "Diff is truncated mid-line in warm_replay.rs; the checkpoint, discard_since, accepted() signature, and v2-index rejection logic are not visi",
+        "Test references warm_replay::capture_for_test, which is not in the shown diff, so compilation cannot be confirmed.",
+        "Receipt deferral depends on the new Pass enum and file stamps; stale or incomplete index revalidation paths need exercising."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
