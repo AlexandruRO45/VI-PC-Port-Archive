@@ -61,6 +61,12 @@ class PictureTests(unittest.TestCase):
 
 
 class FetchTests(unittest.TestCase):
+    def folder(self):
+        # A temporary folder removed after this test's file server has stopped (cleanups run last in, first out), and
+        # whose removal does not fail the test if the server's handler thread still holds a file open there: on Windows
+        # that was PermissionError [WinError 32] on art.jpg, now and then.
+        return self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))
+
     def files_at(self, folder):
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(QuietFiles, directory=folder))
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -69,22 +75,22 @@ class FetchTests(unittest.TestCase):
         return f"http://127.0.0.1:{server.server_address[1]}/"
 
     def test_kept_by_what_came_back(self):
-        with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as dst:
-            Path(src, "art.jpg").write_bytes(WEBP)
-            path = serve.fetch_art(dst, self.files_at(src) + "art.jpg")
-            self.assertEqual(path, os.path.join(dst, "background.webp"))
-            self.assertEqual(Path(path).read_bytes(), WEBP)
-            self.assertEqual(serve.background_picture({"background": ""}, dst), path)
+        src, dst = self.folder(), self.folder()
+        Path(src, "art.jpg").write_bytes(WEBP)
+        path = serve.fetch_art(dst, self.files_at(src) + "art.jpg")
+        self.assertEqual(path, os.path.join(dst, "background.webp"))
+        self.assertEqual(Path(path).read_bytes(), WEBP)
+        self.assertEqual(serve.background_picture({"background": ""}, dst), path)
 
     def test_anything_else_is_not_kept(self):
-        with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as dst:
-            Path(src, "page.html").write_bytes(b"<html>not a picture</html>")
-            url = self.files_at(src)
-            with self.assertRaises(ValueError):
-                serve.fetch_art(dst, url + "page.html")
-            with self.assertRaises(OSError):
-                serve.fetch_art(dst, url + "missing.jpg")
-            self.assertEqual(os.listdir(dst), [])
+        src, dst = self.folder(), self.folder()
+        Path(src, "page.html").write_bytes(b"<html>not a picture</html>")
+        url = self.files_at(src)
+        with self.assertRaises(ValueError):
+            serve.fetch_art(dst, url + "page.html")
+        with self.assertRaises(OSError):
+            serve.fetch_art(dst, url + "missing.jpg")
+        self.assertEqual(os.listdir(dst), [])
 
 
 class ServerTests(unittest.TestCase):
