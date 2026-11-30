@@ -2081,7 +2081,7 @@ impl Tracer<'_> {
         let [Operand::Vector { reg, .. }, lane] = v.src[..] else {
             return None;
         };
-        self.spilled(inst.read(Reg::V(reg))?, lane_of(lane)?, &mut Vec::new())
+        self.spilled(inst.read(Reg::V(reg))?, selected_lane(lane, self.p.wave64)?, &mut Vec::new())
             .ok()
             .flatten()
     }
@@ -2115,7 +2115,7 @@ impl Tracer<'_> {
         if inst.name() != "v_writelane_b32" {
             return Err(());
         }
-        if lane_of(*at).ok_or(())? != lane {
+        if selected_lane(*at, self.p.wave64).ok_or(())? != lane {
             return self.spilled(inst.read(Reg::V(reg)).ok_or(())?, lane, seen);
         }
         match *value {
@@ -2138,6 +2138,10 @@ pub(crate) fn lane_of(op: Operand) -> Option<u32> {
         Operand::Literal(x) => Some(x),
         _ => None,
     }
+}
+
+pub(crate) fn selected_lane(op: Operand, wave64: bool) -> Option<u32> {
+    lane_of(op).map(|v| v & if wave64 { 63 } else { 31 })
 }
 
 /// What dword `k` of a move's result copies.

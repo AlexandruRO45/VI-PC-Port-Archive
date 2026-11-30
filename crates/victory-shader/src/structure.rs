@@ -30,7 +30,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 use crate::ShaderError;
 use crate::gfx10::{Fields, NULL, Operand};
 use crate::ir::{EXEC, Exit, Inst, Program, Reg, VCC, Value};
-use crate::resource::lane_of;
+use crate::resource::selected_lane;
 
 /// A per-lane boolean: a node of [`Bools`]. Equal functions are equal nodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -632,7 +632,7 @@ impl<'a> Lanes<'a> {
             if let Fields::Valu(v) = &inst.fields
                 && inst.name() == "v_readlane_b32"
                 && let [Operand::Vector { reg, .. }, lane] = v.src[..]
-                && let Some(lane) = lane_of(lane)
+                && let Some(lane) = selected_lane(lane, p.wave64)
                 && let Some(spill) = inst.read(Reg::V(reg))
                 && let Ok(Some(s)) = l.spilled(spill, lane, &mut Vec::new())
                 && let Some(&(_, r)) = inst.writes.first()
@@ -673,7 +673,7 @@ impl<'a> Lanes<'a> {
         if inst.name() != "v_writelane_b32" {
             return Err(());
         }
-        if lane_of(*at).ok_or(())? != lane {
+        if selected_lane(*at, self.p.wave64).ok_or(())? != lane {
             return self.spilled(inst.read(Reg::V(reg)).ok_or(())?, lane, seen);
         }
         match *value {
@@ -1576,6 +1576,22 @@ mod tests {
             s.bools.node(when),
             Some((Atom::Lane(cmp), Bool::TRUE, Bool::FALSE))
         );
+    }
+
+    #[test]
+    fn constant_lane_selects_the_low_bits_of_the_guest_width() {
+        for wave64 in [false, true] {
+            let p = build(&[
+                0xD761_0007, 128 << 9 | 4, // write s4 to lane 0
+                0xD761_0007, 160 << 9 | 5, // write s5 to lane 32
+                0xD760_0006, 128 << 9 | 263, // read lane 0
+                S_ENDPGM,
+            ], wave64);
+            let st = structure(&p).unwrap();
+            let insts = &p.blocks[0].insts;
+            let (i, r) = if wave64 { (0, 4) } else { (1, 5) };
+            assert_eq!(st.restored.get(&insts[2].write(Reg::S(6)).unwrap()).copied(), insts[i].read(Reg::S(r)));
+        }
     }
 
     #[test]
