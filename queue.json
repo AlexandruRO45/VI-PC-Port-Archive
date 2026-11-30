@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T15:21:41Z",
+  "generated_at": "2026-11-30T15:24:10Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 504,
     "needing_tests": 213,
     "ready_to_merge": 20,
     "llm_cached": 213,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -108,6 +108,37 @@
         "Diff is truncated mid-test (\"asse\"), so the test bodies are incomplete in this copy.",
         "reserve(Some(at)) can leak a placeholder when the address is taken and the returned pointer differs from the requested one.",
         "Module is unused (dead_code allowed), so runtime risk is low but the unsafe Send/Sync impls and placeholder APIs are untested in-game."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1763,
+      "title": "Tests: generate RDNA2 programs for compile-time measurements (#1269)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1763",
+      "author": "BetterJdue",
+      "base": "main",
+      "head_sha": "0f257d19e5b3950ebf00b61090ab78d25fc45ea4",
+      "updated_at": "2026-11-30T15:18:47Z",
+      "goal": true,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 0,
+      "areas": [
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "saintwolf"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the compile_bench tests (CPU only) and confirm all 7 pass, including the 24 knob combinations translating with structured control flow on and off. Check that the disassembly counts match the requested knobs.",
+      "red_flags": [
+        "The main.rs diff is cut off mid-statement (`l.text.split_whitespace().next().un`), so the remaining tests cannot be reviewed.",
+        "Divergent-if and loop offsets are hand-computed from byte lengths; a wrong SOPP offset would only surface as a translation failure or a wron"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -329,35 +360,6 @@
         "refused pipelines falls back to 0 when report.json is absent, not n/a as the summary states",
         "refused count is the length of translation_errors, not a dedicated counter; its meaning depends on report.json structure",
         "the new test's check() assertion uses an arbitrary path and a lambda, so it does not verify the counter values"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1763,
-      "title": "Tests: generate RDNA2 programs for compile-time measurements (#1269)",
-      "url": "https://github.com/xcl-dev/xcl/pull/1763",
-      "author": "BetterJdue",
-      "base": "main",
-      "head_sha": "0f257d19e5b3950ebf00b61090ab78d25fc45ea4",
-      "updated_at": "2026-11-30T15:18:47Z",
-      "goal": true,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 0,
-      "areas": [
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the compile_bench tests (CPU only) and confirm all 7 pass, including the 24 knob combinations translating with structured control flow on and off. Check that the disassembly counts match the requested knobs.",
-      "red_flags": [
-        "The main.rs diff is cut off mid-statement (`l.text.split_whitespace().next().un`), so the remaining tests cannot be reviewed.",
-        "Divergent-if and loop offsets are hand-computed from byte lengths; a wrong SOPP offset would only surface as a translation failure or a wron"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -784,6 +786,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3528,
+      "title": "D3D12.X: use whole form once ready for split ExecuteIndirect",
+      "url": "https://github.com/xcl-dev/xcl/pull/3528",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "49eb78efbd8e4aaac3ce2d750ecc5b026b6ce337",
+      "updated_at": "2026-11-30T15:22:41Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "tiagonleal"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that after the whole form is ready, split compute indirect dispatches issue a single whole-form ExecuteIndirect, and that the frame rate recovers versus main. Check warm-run whole-form loading too.",
+      "red_flags": [
+        "Regression run reports only the baseline (main) numbers; no post-fix frame-rate or presents-per-2s results are shown.",
+        "execute_indirect no longer issues the whole-form ExecuteIndirect itself; correctness now depends on bind.rs handling Indirect::Whole.",
+        "build() queues whole-form builds for EARLIER_INDIRECT_USED programs at preparation time, which adds background work on warm starts."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3323,
       "title": "D3D12.X: count Wait32/64BitValueX waits made on the CPU, by reason",
       "url": "https://github.com/xcl-dev/xcl/pull/3323",
@@ -1085,37 +1120,6 @@
       "red_flags": [
         "Diff is truncated; the half_0 test body and remaining hunks could not be fully reviewed.",
         "VAR_VGPR_HI range (512..768) is asserted to be free below VAR_TMP; the collision check is not visible in the diff."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3528,
-      "title": "D3D12.X: use whole form once ready for split ExecuteIndirect",
-      "url": "https://github.com/xcl-dev/xcl/pull/3528",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "49eb78efbd8e4aaac3ce2d750ecc5b026b6ce337",
-      "updated_at": "2026-11-30T15:20:06Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that after the whole form is ready, split compute indirect dispatches issue a single whole-form ExecuteIndirect, and that the frame rate recovers versus main. Check warm-run whole-form loading too.",
-      "red_flags": [
-        "Regression run reports only the baseline (main) numbers; no post-fix frame-rate or presents-per-2s results are shown.",
-        "execute_indirect no longer issues the whole-form ExecuteIndirect itself; correctness now depends on bind.rs handling Indirect::Whole.",
-        "build() queues whole-form builds for EARLIER_INDIRECT_USED programs at preparation time, which adds background work on warm starts."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
