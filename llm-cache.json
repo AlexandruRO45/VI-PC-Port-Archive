@@ -1357,20 +1357,6 @@
       "test_tier": 2,
       "testing_hint": "Run with XCL_ADAPTER set to each vendor's adapter and confirm the adapter, tier, and DXGI budget output is reported, and that WARP or no-GPU hosts skip cleanly. Check the tiling and memory snapshots are plausible."
     },
-    "2814:15e88d74df3ae653a6cda85fa0538acbe2554731": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test snippet references undefined identifiers V and the diff's test text is truncated, so it may not compile as shown",
-        "Hoisted check in Lw::inst now runs before all encoding dispatch, which can change error behaviour for other encodings matching f32_round_uns",
-        "Control programs only check DXIL container parsing via a test helper, not the emitted interpolation semantics"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Verify that V_INTERP_P1/P2_F32 under ENC_VINTRP and ENC_VOP3 fail with the directed f32 rounding error when MODE[1:0] is set, while default rounding and V_INTERP_MOV_F32 still translate. Run the round_tests unit suite fo"
-    },
     "2858:c3467c18e0cccebd224e0ee3c260d3fa3bead52f": {
       "gpu_targets": [
         "nvidia",
