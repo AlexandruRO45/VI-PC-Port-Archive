@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T08:13:25Z",
+  "generated_at": "2026-11-30T08:18:14Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 426,
-    "needing_tests": 180,
+    "gate_passing_candidates": 427,
+    "needing_tests": 181,
     "ready_to_merge": 3,
-    "llm_cached": 180,
+    "llm_cached": 181,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -231,6 +231,39 @@
         "refused pipelines falls back to 0 when report.json is absent, not n/a as the summary states",
         "refused count is the length of translation_errors, not a dedicated counter; its meaning depends on report.json structure",
         "the new test's check() assertion uses an arbitrary path and a lambda, so it does not verify the counter values"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1692,
+      "title": "Recompiler: compact dispatch can switch in two levels (XCL_COMPACT_NEST)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1692",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "cf6d415843984e9c86eef29220fa2f188bfbcb60",
+      "updated_at": "2026-11-30T08:10:23Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that compact-form translation of programs over 20,000 instructions matches the normal form, and that XCL_COMPACT_NEST accepts 0 or a power of two up to 65536 while warning and disabling on other values. Confirm th",
+      "red_flags": [
+        "Stacked PR that carries rebased and edited commits from another PR; the scope of the diff against main is hard to isolate",
+        "The provided diff is truncated mid-function in compact.rs, so the full translation and dispatch logic cannot be reviewed",
+        "Driver limit claim (12,288 words OK, 15,360 fails with E_OUTOFMEMORY on one GPU) is asserted in a comment without a reproducible test"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

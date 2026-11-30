@@ -414,6 +414,20 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl recompiler unit tests, including nested_loop_tests, and confirm the fast closure matches the reference oracle on all subsets and seeded random cases. Spot-check a shader with crossing loops."
     },
+    "1692:cf6d415843984e9c86eef29220fa2f188bfbcb60": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Stacked PR that carries rebased and edited commits from another PR; the scope of the diff against main is hard to isolate",
+        "The provided diff is truncated mid-function in compact.rs, so the full translation and dispatch logic cannot be reviewed",
+        "Driver limit claim (12,288 words OK, 15,360 fails with E_OUTOFMEMORY on one GPU) is asserted in a comment without a reproducible test"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that compact-form translation of programs over 20,000 instructions matches the normal form, and that XCL_COMPACT_NEST accepts 0 or a power of two up to 65536 while warning and disabling on other values. Confirm th"
+    },
     "1827:cea3f4fa1ae79e7a956cea6394c0495d1e9f2cfe": {
       "gpu_targets": [
         "nvidia",
