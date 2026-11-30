@@ -2305,7 +2305,6 @@ impl HostList {
             // unused-assignment warnings for arms that reassign it before reading.
             let copied = match step {
                 &Step::Copy(dst, src, len) => {
-                    let mut started = std::time::Instant::now();
                     #[cfg(feature = "diagnostics")]
                     {
                         add(C::Copies, 1);
@@ -2313,7 +2312,7 @@ impl HostList {
                     }
                     batch.title_written();
                     // The flush counted its own time; the copy starts here.
-                    started = std::time::Instant::now();
+                    let mut started = std::time::Instant::now();
                     #[cfg(feature = "diagnostics")]
                     let _timed = crate::watch::Timed(started, C::StepCopyUs);
                     copy_mapped(dst as *mut u8, src as *const u8, len, true);
@@ -2321,7 +2320,6 @@ impl HostList {
                     len
                 }
                 &Step::Fill(dst, src, len) => {
-                    let mut started = std::time::Instant::now();
                     #[cfg(feature = "diagnostics")]
                     {
                         add(C::Copies, 1);
@@ -2329,7 +2327,7 @@ impl HostList {
                     }
                     batch.title_written();
                     // The flush counted its own time; the copy starts here.
-                    started = std::time::Instant::now();
+                    let mut started = std::time::Instant::now();
                     #[cfg(feature = "diagnostics")]
                     let _timed = crate::watch::Timed(started, C::StepCopyUs);
                     copy_mapped(dst as *mut u8, src as *const u8, len, false);
