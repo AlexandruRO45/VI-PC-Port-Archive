@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T14:48:21Z",
+  "generated_at": "2026-11-30T14:51:35Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 501,
-    "needing_tests": 210,
+    "gate_passing_candidates": 502,
+    "needing_tests": 211,
     "ready_to_merge": 19,
-    "llm_cached": 210,
+    "llm_cached": 211,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -1057,6 +1057,37 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3528,
+      "title": "D3D12.X: use whole form once ready for split ExecuteIndirect",
+      "url": "https://github.com/xcl-dev/xcl/pull/3528",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "49eb78efbd8e4aaac3ce2d750ecc5b026b6ce337",
+      "updated_at": "2026-11-30T14:39:50Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that after the whole form is ready, split compute indirect dispatches issue a single whole-form ExecuteIndirect, and that the frame rate recovers versus main. Check warm-run whole-form loading too.",
+      "red_flags": [
+        "Regression run reports only the baseline (main) numbers; no post-fix frame-rate or presents-per-2s results are shown.",
+        "execute_indirect no longer issues the whole-form ExecuteIndirect itself; correctness now depends on bind.rs handling Indirect::Whole.",
+        "build() queues whole-form builds for EARLIER_INDIRECT_USED programs at preparation time, which adds background work on warm starts."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
