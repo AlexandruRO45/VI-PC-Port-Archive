@@ -1439,7 +1439,7 @@ impl<'a> Lanes<'a> {
     /// closing a block with successors `taken` and `not_taken` (see
     /// [`Structured::discards`]): a branch to the discard's exit when no
     /// lane is left, on the SCC of `s_andn2 X, X, exec` at the wave's width,
-    /// where `X` is a mask an `s_wqm` turns whole quads back on from.
+    /// in a program that turns whole quads on ([`Self::whole_quads`]).
     fn discard_at(&self, inst: &Inst, taken: usize, not_taken: usize) -> Option<(usize, usize)> {
         let exit = match inst.name() {
             "s_cbranch_scc0" => taken,
@@ -1449,12 +1449,11 @@ impl<'a> Lanes<'a> {
         let &(db, di) = inst.read(Reg::Scc).and_then(|v| self.defs.get(&v))?;
         let def = &self.p.blocks[db].insts[di];
         let Fields::Sop {
-            dst: Some(d), src, ..
+            dst: Some(d @ Operand::Scalar { .. }),
+            src,
+            ..
         } = &def.fields
         else {
-            return None;
-        };
-        let &Operand::Scalar { code, .. } = d else {
             return None;
         };
         let andn2 = if self.p.wave64 {
@@ -1466,19 +1465,21 @@ impl<'a> Lanes<'a> {
             && src.first() == Some(d)
             && matches!(src.get(1), Some(Operand::Scalar { code: EXEC, .. }))
             && self.kill_exit(exit)
-            && self.quads_from(code))
+            && self.whole_quads())
         .then_some((db, di))
     }
 
-    /// Whether some `s_wqm` reads SGPR `code`: the console turns whole quads
-    /// back on from a discard's live mask, which keeps a discarded lane
-    /// running as a helper. Without one it stays off.
-    fn quads_from(&self, code: u8) -> bool {
-        self.p.blocks.iter().flat_map(|b| &b.insts).any(|inst| {
-            inst.name().starts_with("s_wqm_b")
-                && matches!(&inst.fields, Fields::Sop { src, .. }
-                    if matches!(src.first(), Some(&Operand::Scalar { code: c, .. }) if c == code))
-        })
+    /// Whether the program turns whole quads on (`s_wqm`): the console's code
+    /// does so again after a discard, of the live mask (`s_wqm exec, live`, or
+    /// `s_and exec, exec, live` and `s_wqm exec, exec`), which keeps a
+    /// discarded lane running as a helper. A program without one has no use
+    /// for the discarded lanes.
+    fn whole_quads(&self) -> bool {
+        self.p
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .any(|inst| inst.name().starts_with("s_wqm_b"))
     }
 
     /// Whether a lane entering block `b` leaves the program doing nothing but

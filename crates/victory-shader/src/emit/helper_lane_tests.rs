@@ -139,12 +139,14 @@ fn quad_perm(dst: u32, src: u32, sel: [u32; 4]) -> [u32; 2] {
 /// A pixel program that discards the pixels whose x and y are both odd
 /// (lane 3 of every quad) the way the console's compiler does: the lanes to
 /// discard become EXEC, `s_andn2` takes them out of the live mask, and a
-/// branch on "no lane is left" leads to a null export. The live mask's
-/// `s_wqm` then turns whole quads back on, so a discarded lane runs on as
-/// a helper of its quad's derivatives. Before the discard v3 = 3x + 5y;
-/// after it v4 = v3 * v3; the program exports (ddx_fine(v4), ddx_fine(v3),
-/// v3, v4), its derivatives taken by quad permutes. In wave32 or wave64.
-fn discard_then_derivatives_words(wave64: bool) -> Vec<u32> {
+/// branch on "no lane is left" leads to a null export. Whole quads of the
+/// live mask then come back on, by `s_wqm exec, live`, or (`restored`) as
+/// the console's own code does it: the branch's EXEC restored, ANDed with
+/// the live mask, and `s_wqm exec, exec`. So a discarded lane runs on as a
+/// helper of its quad's derivatives. Before the discard v3 = 3x + 5y; after
+/// it v4 = v3 * v3; the program exports (ddx_fine(v4), ddx_fine(v3), v3,
+/// v4), its derivatives taken by quad permutes. In wave32 or wave64.
+fn discard_then_derivatives_words(wave64: bool, restored: bool) -> Vec<u32> {
     // (wave32, wave64) forms of the mask instructions
     let pick = |w32: u32, w64: u32| if wave64 { w64 } else { w32 };
     let mut words = vec![
@@ -162,10 +164,19 @@ fn discard_then_derivatives_words(wave64: bool) -> Vec<u32> {
         0x0606_0903,                    // v_add_f32 v3, v3, v4
         pick(0xBE8C_3C6A, 0xBE8C_246A), // s_and_saveexec s12 (s[12:13]), vcc
         pick(0x8A0A_7E0A, 0x8A8A_7E0A), // s_andn2 s10, s10, exec
-        0xBF84_0010,                    // s_cbranch_scc0 (the null export, 16 dwords on)
-        pick(0xBEFE_090A, 0xBEFE_0A0A), // s_wqm exec, s10
-        0x1008_0703,                    // v_mul_f32 v4, v3, v3
+        0xBF84_0000,                    // s_cbranch_scc0 (the null export; set below)
     ];
+    let branch = words.len() - 1;
+    if restored {
+        words.extend([
+            pick(0x887E_0C7E, 0x88FE_0C7E), // s_or exec, exec, s12: the branch's EXEC back
+            pick(0x877E_0A7E, 0x87FE_0A7E), // s_and exec, exec, s10
+            pick(0xBEFE_097E, 0xBEFE_0A7E), // s_wqm exec, exec
+        ]);
+    } else {
+        words.push(pick(0xBEFE_090A, 0xBEFE_0A0A)); // s_wqm exec, s10
+    }
+    words.push(0x1008_0703); // v_mul_f32 v4, v3, v3
     words.extend(quad_perm(5, 4, [1, 1, 3, 3]));
     words.extend(quad_perm(6, 4, [0, 0, 2, 2]));
     words.push(0x080A_0D05); // v_sub_f32 v5, v5, v6
@@ -176,7 +187,11 @@ fn discard_then_derivatives_words(wave64: bool) -> Vec<u32> {
         pick(0x877E_0A7E, 0x87FE_0A7E), // s_and exec, exec, s10
         0xF800_180F,                    // exp mrt0 v5, v6, v3, v4 done vm
         0x0403_0605,
-        0xBF81_0000,                    // s_endpgm
+        0xBF81_0000, // s_endpgm
+    ]);
+    // the null export, in dwords past the branch
+    words[branch] |= (words.len() - branch - 1) as u32;
+    words.extend([
         pick(0xBEFE_0380, 0xBEFE_0480), // s_mov exec, 0
         0xF800_1890,                    // exp null off, off, off, off done vm
         0x0000_0000,
@@ -185,8 +200,8 @@ fn discard_then_derivatives_words(wave64: bool) -> Vec<u32> {
     words
 }
 
-fn discard_then_derivatives_shader(wave64: bool) -> super::HostShader {
-    let words = discard_then_derivatives_words(wave64);
+fn discard_then_derivatives_shader(wave64: bool, restored: bool) -> super::HostShader {
+    let words = discard_then_derivatives_words(wave64, restored);
     pixel_program(&words, wave64)
 }
 
@@ -202,13 +217,13 @@ fn find(p: &crate::ir::Program, name: &str) -> (usize, usize) {
 /// The discard's `s_andn2` is found, with the lanes the compare chose to
 /// discard, and its lanes stay live: the "no lane is left" branch is never
 /// taken. [`crate::structure::killing`] takes them out as the console does,
-/// and so does the structure of a program that never turns whole quads
-/// back on from its live mask.
+/// and so does the structure of a program that never turns whole quads on.
 #[test]
 fn a_pixel_discard_keeps_its_lanes_live_until_the_host_discards_them() {
     use crate::structure::{Bool, LaneExit};
-    for wave64 in [false, true] {
-        let mut words = discard_then_derivatives_words(wave64);
+    for (wave64, restored) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("wave64 {wave64}, restored {restored}");
+        let words = discard_then_derivatives_words(wave64, restored);
         let p = crate::ir::build(&code(&words), wave64, 8).unwrap();
         let (b, i) = find(&p, if wave64 { "s_andn2_b64" } else { "s_andn2_b32" });
         let (cb, ci) = find(&p, "v_cmp_ne_u32");
@@ -216,23 +231,19 @@ fn a_pixel_discard_keeps_its_lanes_live_until_the_host_discards_them() {
             .write(crate::ir::Reg::S(106))
             .unwrap();
         let st = crate::structure::structure(&p).unwrap();
-        assert_eq!(st.discards.len(), 1, "wave64 {wave64}");
-        assert_eq!(
-            st.discards.get(&(b, i)),
-            st.masks.get(&vcc),
-            "wave64 {wave64}"
-        );
+        assert_eq!(st.discards.len(), 1, "{case}");
+        assert_eq!(st.discards.get(&(b, i)), st.masks.get(&vcc), "{case}");
         assert_ne!(st.discards[&(b, i)], Bool::TRUE);
         let LaneExit::Branch { when, .. } = st.exits[b] else {
             panic!("the discard's block ends in a branch");
         };
-        assert_eq!(when, Bool::FALSE, "wave64 {wave64}");
+        assert_eq!(when, Bool::FALSE, "{case}");
         let killing = crate::structure::killing(&p).unwrap();
         assert!(killing.discards.is_empty());
         let LaneExit::Branch { when, .. } = killing.exits[b] else {
             panic!("the discard's block ends in a branch");
         };
-        assert_ne!(when, Bool::FALSE, "wave64 {wave64}");
+        assert_ne!(when, Bool::FALSE, "{case}");
         // an exit that runs vector code is no discard's: `v_mov_b32 v0, 0` for
         // its `s_mov exec, 0`
         let mut other = words.clone();
@@ -242,13 +253,23 @@ fn a_pixel_discard_keeps_its_lanes_live_until_the_host_discards_them() {
         let p = crate::ir::build(&code(&other), wave64, 8).unwrap();
         assert!(crate::structure::structure(&p).unwrap().discards.is_empty());
         assert!(!crate::structure::finds_discards(&p));
-        // `s_mov exec, s10` for the `s_wqm exec, s10`: the lanes stay off
-        let wqm = if wave64 { 0xBEFE_0A0A } else { 0xBEFE_090A };
-        let at = words.iter().position(|&w| w == wqm).unwrap();
-        words[at] = if wave64 { 0xBEFE_040A } else { 0xBEFE_030A };
-        let p = crate::ir::build(&code(&words), wave64, 8).unwrap();
+        // every `s_wqm` an `s_mov` of the same source: the lanes stay off
+        let mut exact = words.clone();
+        for w in exact.iter_mut().filter(|w| **w >> 16 == 0xBEFE) {
+            let op = *w >> 8 & 0xFF;
+            if op == 0x09 || op == 0x0A {
+                *w = (*w & !0xFF00) | ((op - 6) << 8);
+            }
+        }
+        let p = crate::ir::build(&code(&exact), wave64, 8).unwrap();
+        assert!(
+            !p.blocks
+                .iter()
+                .flat_map(|b| &b.insts)
+                .any(|i| i.name().starts_with("s_wqm"))
+        );
         let st = crate::structure::structure(&p).unwrap();
-        assert!(st.discards.is_empty(), "wave64 {wave64}");
+        assert!(st.discards.is_empty(), "{case}");
     }
 }
 
@@ -472,16 +493,18 @@ fn draw(host: &Host, ps: &super::HostShader, triangles: &[[[f32; 4]; 3]]) -> Vec
 fn a_discarded_pixel_stays_a_helper_of_its_quads_derivatives() {
     let v = |x: usize, y: usize| 3.0 * (x as f32 + 0.5) + 5.0 * (y as f32 + 0.5);
     let mut failures = Vec::new();
-    for ((name, warp), wave64) in [("WARP", true), ("hardware", false)]
+    for ((name, warp), wave64, restored) in [("WARP", true), ("hardware", false)]
         .into_iter()
         .flat_map(|d| [(d, false), (d, true)])
+        .flat_map(|(d, w)| [(d, w, false), (d, w, true)])
     {
         let Ok(host) = Host::new(warp) else {
             eprintln!("no SM 6.6 {name} device; skipped");
             continue;
         };
-        let name = format!("{name}, wave{}", if wave64 { 64 } else { 32 });
-        let pixels = draw_target(&host, &discard_then_derivatives_shader(wave64));
+        let wave = if wave64 { 64 } else { 32 };
+        let name = format!("{name}, wave{wave}, restored {restored}");
+        let pixels = draw_target(&host, &discard_then_derivatives_shader(wave64, restored));
         let (mut wrong, mut beside, mut first) = (0, 0, None);
         for y in 0..SIZE {
             for x in 0..SIZE {
