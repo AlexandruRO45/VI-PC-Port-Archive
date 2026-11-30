@@ -2337,7 +2337,7 @@ impl HostList {
                     len
                 }
                 Step::Refresh(shadow, address, len) => {
-                    let mut started = std::time::Instant::now();
+                    let started = std::time::Instant::now();
                     #[cfg(feature = "diagnostics")]
                     let _timed = crate::watch::Timed(started, C::StepRefreshUs);
                     #[cfg(feature = "diagnostics")]
@@ -2370,7 +2370,7 @@ impl HostList {
                     continue;
                 }
                 Step::GpuWrite(shadow, address, len, marked, _) => {
-                    let mut started = std::time::Instant::now();
+                    let started = std::time::Instant::now();
                     #[cfg(feature = "diagnostics")]
                     let _timed = crate::watch::Timed(started, C::StepGpuWriteUs);
                     // The shaders start from the title's data, which a
@@ -2385,7 +2385,7 @@ impl HostList {
                 // Brought up to date before the submission's lists were made.
                 Step::Texture(..) => continue,
                 Step::Heap(viewed) => {
-                    let mut started = std::time::Instant::now();
+                    let started = std::time::Instant::now();
                     #[cfg(feature = "diagnostics")]
                     let _timed = crate::watch::Timed(started, C::StepHeapUs);
                     crate::bindless::refresh(viewed, |s, a, l| batch.add(s, a, l));
@@ -2393,7 +2393,7 @@ impl HostList {
                     continue;
                 }
                 &Step::Memory(heap) => {
-                    let mut started = std::time::Instant::now();
+                    let started = std::time::Instant::now();
                     #[cfg(feature = "diagnostics")]
                     let _timed = crate::watch::Timed(started, C::StepMemoryUs);
                     crate::memory::prepare(heap, |s, a, l| batch.add(s, a, l));
