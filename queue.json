@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T02:06:56Z",
+  "generated_at": "2026-11-30T02:08:37Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 398,
-    "needing_tests": 175,
+    "gate_passing_candidates": 397,
+    "needing_tests": 174,
     "ready_to_merge": 10,
-    "llm_cached": 175,
+    "llm_cached": 174,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1064,7 +1064,7 @@
       "author": "real-alponzo",
       "base": "main",
       "head_sha": "cdf2078e9bbccc5fd40caa7da167bd5be0c4cad5",
-      "updated_at": "2026-11-28T15:17:12Z",
+      "updated_at": "2026-11-30T02:07:32Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3401,36 +3401,6 @@
         "Diff is truncated; the Bits::put u128 widening and the BC6H/BC7 anchor bitmask changes cannot be reviewed.",
         "Bits::put uses a 64-bit mask before widening; verify shifts of 64 or more cannot occur.",
         "pairs() zips against as_chunks_mut and silently truncates on length mismatch; no assertion guards the input length."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2693,
-      "title": "D3D12.X: keep the FLAGS subobject of a console compute stream (#2607)",
-      "url": "https://github.com/xcl-dev/xcl/pull/2693",
-      "author": "kotekompotek",
-      "base": "main",
-      "head_sha": "ab87bf620d811915898eabfaa185164070d11dd0",
-      "updated_at": "2026-11-27T02:14:06Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new unit test a_compute_stream_keeps_its_flags_subobject and confirm the FLAGS subobject value reaches dev_create_compute_pso for stream-built compute PSOs. Check that the PSO cache key changes as expected.",
-      "red_flags": [
-        "Changes the PSO cache key for stream-created compute PSOs, which may invalidate existing driver cache entries",
-        "Unit test checks only the projected descriptor, not the driver cache key or the dev_create_compute_pso call path"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
