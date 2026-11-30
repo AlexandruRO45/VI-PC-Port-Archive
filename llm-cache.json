@@ -1,16 +1,5 @@
 {
   "entries": {
-    "1030:cdf2078e9bbccc5fd40caa7da167bd5be0c4cad5": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Large unsafe AVX2 block uses raw pointer writes and get_unchecked with no bounds checks in release builds",
-        "Diff truncated before the half=4 and later passes and post-rotation, so their correctness is unverified in the visible portion",
-        "Speedup figures come from a single-machine benchmark and are not reproduced by the test suite"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the new avx2_imdct_matches_scalar_for_all_xma_sizes test and confirm AVX2+FMA output matches scalar for N=64..512 within 1e-5. Also confirm the scalar fallback is used when AVX2 or FMA is unavailable."
-    },
     "1072:6de9cf7945400f125efe10bf14a5e8f80cde81f2": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -404,6 +393,16 @@
       ],
       "test_tier": 1,
       "testing_hint": "Verify that v_cvt_f16_f32, v_mul_f16 and v_pk_mul_f16 translate through the per-lane form with round-to-nearest-even, and that sub-f16-denormal inputs to v_cvt_f16_f32 produce the expected result rather than 0."
+    },
+    "2197:e616da2a45613f51e1833d27fcfbb296330a300e": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "existing.bin and nested.bin fixture creation is not in this diff; the hardcoded 123 and 456 byte sizes depend on it",
+        "GetDiskFreeSpaceW/A assertions depend on the host volume and cannot be checked for specific values"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run the pls_quota integration test and confirm the new disk-space and file-attribute assertions pass, including ANSI/wide parity and the 123 B and 456 B size checks on the mounted fixtures."
     },
     "2228:f3f292295195d96f3e245733562145cf4a7b2475": {
       "gpu_targets": [
@@ -1920,19 +1919,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify that known operational XCL_* switches leave the prepared-cache key unchanged, while an unknown XCL_* variable changes it and forces a rebuild. Confirm the shader/PSO cache is not reused after such a change."
-    },
-    "3474:54544682011e89267ed230e19c064b8ff589a3aa": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test now bypasses the late_release::hold_pipeline path, so that deferred-release behavior is no longer covered by this test",
-        "Test manually calls unref on the winner pipeline pointer, which relies on the let_go hook and must match the real release contract"
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run the concurrent_shell_miss_reuses_winner_and_releases_loser_pipeline test alone and in the full standin suite, repeating several times, to confirm it passes consistently with the expected refcounts (0,0,1)."
     },
     "3484:1f517a05efdb76b13744ffc1b7a48be3270029b4": {
       "gpu_targets": [

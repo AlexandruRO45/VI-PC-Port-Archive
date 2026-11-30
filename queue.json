@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T02:14:11Z",
+  "generated_at": "2026-11-30T02:15:33Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 397,
-    "needing_tests": 170,
-    "ready_to_merge": 13,
-    "llm_cached": 170,
-    "llm_calls_this_run": 0
+    "gate_passing_candidates": 399,
+    "needing_tests": 169,
+    "ready_to_merge": 15,
+    "llm_cached": 169,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -554,38 +554,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3474,
-      "title": "Tests: the stand-in race test keeps the let-go pipeline on its thread",
-      "url": "https://github.com/xcl-dev/xcl/pull/3474",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "54544682011e89267ed230e19c064b8ff589a3aa",
-      "updated_at": "2026-11-30T01:56:21Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 0,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "tiagonleal"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the concurrent_shell_miss_reuses_winner_and_releases_loser_pipeline test alone and in the full standin suite, repeating several times, to confirm it passes consistently with the expected refcounts (0,0,1).",
-      "red_flags": [
-        "Test now bypasses the late_release::hold_pipeline path, so that deferred-release behavior is no longer covered by this test",
-        "Test manually calls unref on the winner pipeline pointer, which relies on the let_go hook and must match the real release contract"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3442,
       "title": "Shaders: startup preparation builds a split program's whole, not its chain",
       "url": "https://github.com/xcl-dev/xcl/pull/3442",
@@ -717,6 +685,35 @@
         "Per-draw index-range cache trusts the mirror write count; a stale range is possible if title memory changes without a mirror write",
         "Unsafe ReadProcessMemory path with a fallback that depends on copy_committed_pages behaving correctly for freed or protected pages",
         "Description is truncated mid-sentence (\"an indexed draw who\", \"Befo\"), so the full intended behavior cannot be verified from the text"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2197,
+      "title": "Tests: expand pls_quota integration tests for disk free space and file attributes hooks",
+      "url": "https://github.com/xcl-dev/xcl/pull/2197",
+      "author": "heditrigui",
+      "base": "main",
+      "head_sha": "e616da2a45613f51e1833d27fcfbb296330a300e",
+      "updated_at": "2026-11-30T02:12:43Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the pls_quota integration test and confirm the new disk-space and file-attribute assertions pass, including ANSI/wide parity and the 123 B and 456 B size checks on the mounted fixtures.",
+      "red_flags": [
+        "existing.bin and nested.bin fixture creation is not in this diff; the hardcoded 123 and 456 byte sizes depend on it",
+        "GetDiskFreeSpaceW/A assertions depend on the host volume and cannot be checked for specific values"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -935,36 +932,6 @@
         "Suspend/resume of peer threads around raw pointer writes risks deadlock or inconsistent TEB state if a suspended thread holds loader lock",
         "Diff is truncated; unverified that phase-2 restore handles threads that exited between phases",
         "Stale MOVED pruning relies on WaitForSingleObject liveness; TID reuse and handle lifetime need verification"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1030,
-      "title": "XAudio2: vectorize XMA2 ImdctPlan::imdct_half with runtime AVX2+FMA",
-      "url": "https://github.com/xcl-dev/xcl/pull/1030",
-      "author": "real-alponzo",
-      "base": "main",
-      "head_sha": "cdf2078e9bbccc5fd40caa7da167bd5be0c4cad5",
-      "updated_at": "2026-11-30T02:07:32Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the new avx2_imdct_matches_scalar_for_all_xma_sizes test and confirm AVX2+FMA output matches scalar for N=64..512 within 1e-5. Also confirm the scalar fallback is used when AVX2 or FMA is unavailable.",
-      "red_flags": [
-        "Large unsafe AVX2 block uses raw pointer writes and get_unchecked with no bounds checks in release builds",
-        "Diff truncated before the half=4 and later passes and post-rotation, so their correctness is unverified in the visible portion",
-        "Speedup figures come from a single-machine benchmark and are not reproduced by the test suite"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5153,6 +5120,16 @@
   ],
   "ready_to_merge": [
     {
+      "number": 1030,
+      "title": "XAudio2: vectorize XMA2 ImdctPlan::imdct_half with runtime AVX2+FMA",
+      "url": "https://github.com/xcl-dev/xcl/pull/1030",
+      "head_sha": "cdf2078e9bbccc5fd40caa7da167bd5be0c4cad5",
+      "checked_by": [
+        "saintwolf",
+        "throny"
+      ]
+    },
+    {
       "number": 1119,
       "title": "PE loader: thread callbacks wait for a DLL to be initialised",
       "url": "https://github.com/xcl-dev/xcl/pull/1119",
@@ -5281,6 +5258,16 @@
       "checked_by": [
         "relativespace2K",
         "throny"
+      ]
+    },
+    {
+      "number": 3474,
+      "title": "Tests: the stand-in race test keeps the let-go pipeline on its thread",
+      "url": "https://github.com/xcl-dev/xcl/pull/3474",
+      "head_sha": "54544682011e89267ed230e19c064b8ff589a3aa",
+      "checked_by": [
+        "Parakeet-Wheat",
+        "tiagonleal"
       ]
     }
   ]
