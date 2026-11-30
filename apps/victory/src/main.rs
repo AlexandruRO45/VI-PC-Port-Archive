@@ -6,17 +6,11 @@
 mod census;
 mod inspect;
 mod prebuild;
-#[cfg(windows)]
-mod private_heap;
 mod run;
 mod shader;
 mod translate;
 
 use std::num::NonZeroUsize;
-#[cfg(windows)]
-#[global_allocator]
-static ALLOC: private_heap::PrivateHeap = private_heap::PrivateHeap;
-
 use std::path::PathBuf;
 
 use anyhow::Result;
@@ -143,10 +137,15 @@ enum Console {
     SeriesS,
 }
 
-/// Diagnostics: the heap bytes Rust code holds, for the statistics.
 #[cfg(all(windows, feature = "diagnostics"))]
+use victory_gpu::CountingAlloc as HostAlloc;
+#[cfg(all(windows, not(feature = "diagnostics")))]
+use victory_gpu::PrivateHeap as HostAlloc;
+
+/// Host allocations use a private heap, counted in diagnostics builds.
+#[cfg(windows)]
 #[global_allocator]
-static ALLOC: victory_gpu::CountingAlloc = victory_gpu::CountingAlloc;
+static ALLOC: HostAlloc = HostAlloc;
 
 fn main() -> Result<()> {
     victory_core::logging::init("info");

@@ -176,6 +176,40 @@ mod tests {
 
     const ALIGNMENTS: &[usize] = &[1, 8, 16, 32, 64, 256, 4096];
 
+    #[cfg(feature = "diagnostics")]
+    #[test]
+    fn diagnostics_counts_private_heap_blocks() {
+        use crate::copystat::{CountingAlloc, HEAP_BYTES};
+        use windows_sys::Win32::System::Memory::HeapSize;
+
+        // The library test binary doesn't install CountingAlloc globally.
+        let bytes = || HEAP_BYTES.load(Ordering::Relaxed);
+        let before = bytes();
+        let small = Layout::from_size_align(64, MIN_ALIGN).unwrap();
+        let large = Layout::from_size_align(128, MIN_ALIGN).unwrap();
+        // SAFETY: nonempty layouts; each block is passed back to the same
+        // allocator with its current layout. MIN_ALIGN needs no back-pointer,
+        // so HeapSize receives the actual heap block, not an interior address.
+        unsafe {
+            let p = CountingAlloc.alloc(small);
+            assert!(!p.is_null());
+            assert_eq!(bytes(), before + 64);
+            let size = HeapSize(handle(), 0, p.cast());
+            assert_ne!(size, usize::MAX);
+            assert!(size >= small.size());
+            let q = CountingAlloc.realloc(p, small, large.size());
+            assert!(!q.is_null());
+            assert_eq!(bytes(), before + 128);
+            let z = CountingAlloc.alloc_zeroed(small);
+            assert!(!z.is_null());
+            assert_eq!(bytes(), before + 192);
+            assert_eq!(z.read(), 0);
+            CountingAlloc.dealloc(z, small);
+            CountingAlloc.dealloc(q, large);
+        }
+        assert_eq!(bytes(), before);
+    }
+
     #[test]
     fn handle_is_distinct_from_process_heap() {
         let priv_heap = handle();

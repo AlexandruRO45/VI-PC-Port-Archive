@@ -372,11 +372,11 @@ fn note_large(size: usize) {
     INSIDE.with(|i| i.set(false));
 }
 
-// SAFETY: every call goes to the system allocator unchanged; only counted.
+// SAFETY: every call goes to the same private heap unchanged; only counted.
 unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
         // SAFETY: the caller's layout, passed on.
-        let p = unsafe { std::alloc::System.alloc(layout) };
+        let p = unsafe { crate::PrivateHeap.alloc(layout) };
         if !p.is_null() {
             HEAP_BYTES.fetch_add(layout.size() as u64, Relaxed);
             if layout.size() >= LARGE {
@@ -388,7 +388,7 @@ unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
 
     unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
         // SAFETY: as above.
-        let p = unsafe { std::alloc::System.alloc_zeroed(layout) };
+        let p = unsafe { crate::PrivateHeap.alloc_zeroed(layout) };
         if !p.is_null() {
             HEAP_BYTES.fetch_add(layout.size() as u64, Relaxed);
             if layout.size() >= LARGE {
@@ -401,12 +401,12 @@ unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
     unsafe fn dealloc(&self, p: *mut u8, layout: std::alloc::Layout) {
         HEAP_BYTES.fetch_sub(layout.size() as u64, Relaxed);
         // SAFETY: a block this allocator handed out with this layout.
-        unsafe { std::alloc::System.dealloc(p, layout) }
+        unsafe { crate::PrivateHeap.dealloc(p, layout) }
     }
 
     unsafe fn realloc(&self, p: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
         // SAFETY: as above.
-        let q = unsafe { std::alloc::System.realloc(p, layout, size) };
+        let q = unsafe { crate::PrivateHeap.realloc(p, layout, size) };
         if !q.is_null() {
             HEAP_BYTES.fetch_sub(layout.size() as u64, Relaxed);
             HEAP_BYTES.fetch_add(size as u64, Relaxed);

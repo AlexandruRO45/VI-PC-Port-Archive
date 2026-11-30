@@ -46,6 +46,8 @@ pub mod pipeline;
 mod placement;
 #[cfg(windows)]
 mod primitive;
+#[cfg(windows)]
+mod private_heap;
 pub mod query;
 pub mod queue;
 pub mod resource;
@@ -71,6 +73,8 @@ mod watch;
 pub use copystat::CountingAlloc;
 #[cfg(windows)]
 pub use host::on_failure;
+#[cfg(windows)]
+pub use private_heap::PrivateHeap;
 #[cfg(windows)]
 pub use watch::{
     Writing as KernelWrite, title_memory_aliased, title_memory_remapped,
