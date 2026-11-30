@@ -234,6 +234,11 @@ $settings = @{
     # Ryzen 5 7600X (2026-11-29), two runs: the frame's median -0.83 ms (+-0.16) and -0.94 (+-0.52), the submitting
     # thread -0.49 (+-0.12) and -0.74 (+-0.62). '8' in -More: eight, as before.
     LEONIDA_THIN_THREADS = '6'
+    # Leonida: a texture whose bytes hashed the same four turns running is hashed one turn in 16 (texture.rs). By
+    # turns of 4 s standing, same PC and save (2026-11-29, runs d118): the frame's median -1.67 (+-0.81) and -0.76
+    # (+-0.82) ms, the submitting thread -2.88 (+-0.50) and -2.62 (+-0.49); a tour with it on (d121) showed no texture
+    # late or wrong. '0' in -More: every texture hashed every turn, as before.
+    LEONIDA_TEXTURE_HASH_BACKOFF = '1'
     # Fog bounded by 1.5 times the light around; a NaN a shader writes is made 0 before blur and the upscaler spread it.
     LEONIDA_AMBIENT_AIR = '1.5'; LEONIDA_NAN_SCRUB = '1'
     # Leonida: reflections no brighter than half the room's light (ambient.rs, after CS_UpdateHistory). Without rays
