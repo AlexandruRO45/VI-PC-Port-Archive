@@ -44,20 +44,27 @@ use crate::streamline as sl;
 /// says now (the F1 menu changes it while running).
 fn wanted_now() -> u32 {
     // Leonida: by turns, for what generation costs a rendered frame (`LEONIDA_AB=<s>,LEONIDA_FG_TURNS`, diagnostics
-    // builds): off in the phases the switch is off, as the F1 menu turns it off (its resources kept).
+    // builds): off in the phases the switch is off, as the F1 menu turns it off (its resources kept). Only here: the
+    // start ([`wanted`]) goes by the setting alone, or a first phase with the switch off would leave Streamline unstarted
+    // for the whole run (run d236).
     #[cfg(feature = "diagnostics")]
     if crate::ab::pick("LEONIDA_FG_TURNS") == Some(false) {
         return 0;
     }
+    asked_now()
+}
+
+/// What `LEONIDA_FRAME_GEN` asks for now (1 = 2x .. 5 = 6x, 0: off).
+fn asked_now() -> u32 {
     std::env::var("LEONIDA_FRAME_GEN").ok().and_then(|v| v.trim().parse::<u32>().ok()).map_or(0, |n| n.clamp(1, 6) - 1)
 }
 
-/// [`wanted_now`] at the start: whether Streamline is started at all (its proxy swap chain is
+/// [`asked_now`] at the start: whether Streamline is started at all (its proxy swap chain is
 /// made once; with it, the amount and off/on change while running).
 pub(crate) fn wanted() -> u32 {
     static N: OnceLock<u32> = OnceLock::new();
     *N.get_or_init(|| {
-        let n = wanted_now();
+        let n = asked_now();
         // Not together with the ray-tracing structure builder: each runs at about 15 frames a
         // second alone and the two at 0.1 (11/26 r_rtE/F/G: from the moment Streamline has its
         // first constants in the world, recording takes seconds a frame; Reflex off and no
