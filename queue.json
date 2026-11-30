@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T16:10:07Z",
+  "generated_at": "2026-11-30T16:15:39Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 511,
-    "needing_tests": 216,
+    "gate_passing_candidates": 512,
+    "needing_tests": 217,
     "ready_to_merge": 24,
-    "llm_cached": 216,
-    "llm_calls_this_run": 0
+    "llm_cached": 217,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -996,6 +996,37 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3534,
+      "title": "D3D12.X: a single presented plane in a packed float format goes through the compositor",
+      "url": "https://github.com/xcl-dev/xcl/pull/3534",
+      "author": "throny",
+      "base": "main",
+      "head_sha": "1d54e15edab452f794e814208f6806372b79e561",
+      "updated_at": "2026-11-30T16:01:09Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Present a single R11G11B10_FLOAT or R9G9B9E5_SHAREDEXP plane and confirm it is drawn through the compositor into a float swap chain. Also confirm an undrawable packed float plane warns once and leaves the window's pictur",
+      "red_flags": [
+        "The copy branch in present_now is an empty no-op for conversion formats and relies on the earlier can_draw check; a future reordering would ",
+        "Uses Option::is_none_or, which needs a recent Rust toolchain; verify the crate's MSRV.",
+        "The diff is truncated mid-test, so the new unit test's remaining assertions and upload path are not reviewable."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
