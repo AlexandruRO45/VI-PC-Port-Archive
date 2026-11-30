@@ -6532,14 +6532,14 @@ class Gen:
         after write, on the same memory) waits for the next round, whose barrier orders the memory. A scalar load
         (s_load / s_buffer_load) is a read of the same memory as the vector ops: on hardware every lane's earlier
         store is done before the wave issues it, but here the other half could load before this half has stored
-        (#1587: valu_fuzz --family mem --emulate, lanes 32-63 read the fill pattern). Not ordered: sampling an
-        image the wave wrote."""
+        (#1587: valu_fuzz --family mem --emulate, lanes 32-63 read the fill pattern). Image samples, gathers, and
+        BVH ray-intersection reads also count as memory reads so they order against earlier/later stores."""
         if op in ("ds_swizzle_b32", "ds_bpermute_b32", "ds_permute_b32", "ds_nop"):
             return
         if op.startswith("ds_"):
             kind = "lds"
         elif op.startswith(("buffer_", "tbuffer_", "global_", "flat_", "image_load", "image_store", "image_atomic",
-                            "s_load_", "s_buffer_load_")):
+                            "image_sample", "image_gather4", "image_bvh", "s_load_", "s_buffer_load_")):
             kind = "mem"
         else:
             return
@@ -8553,9 +8553,11 @@ class Gen:
             const = (src["v"] & 0xFFFFFFFF) if src["k"] == "imm" else None
             if src["k"] == "fimm":
                 const = struct.unpack("<I", struct.pack("<f", src["v"]))[0]
-            # an SGPR that isn't a mask (a constant, say) gives each lane its own bit, as a constant does (mask_src)
-            val = None if const is not None else (self.mask_src(src, wide=False) if src["k"] == "sgpr"
-                                                  else self.src_u(src))
+            # Any non-mask source (plain SGPR, m0, scc/src_scc, plain-data vcc_lo/vcc_hi, null) gives each lane
+            # its own bit via exec_bit; a lane-mask source already holds 0/~0 per lane in src_u.
+            val = None if const is not None else (
+                self.src_u(src) if self.holds_lane_mask(src) else self.exec_bit(self.src_u(src))
+            )
             self.exec_half_write(0 if a[0]["t"] == "exec_lo" else 1, val, const)
         elif op == "v_mov_b32" or op == "s_mov_b32":
             lit_val = None
