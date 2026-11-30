@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T02:25:23Z",
+  "generated_at": "2026-11-30T02:26:48Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 395,
-    "needing_tests": 166,
+    "needing_tests": 167,
     "ready_to_merge": 18,
-    "llm_cached": 166,
-    "llm_calls_this_run": 1
+    "llm_cached": 167,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -293,6 +293,39 @@
         "lazy::mark visibility widened from pub(crate) to pub, expanding the crate's exported API surface",
         "ensure_segments issues a ReadProcessMemory syscall per segment entry on hot file I/O paths, with lazy-lock overhead on every call",
         "Hooks add a shared-lock ensure on every ReadFileEx/WriteFile call, including non-lazy buffers, so the cost on normal I/O is unmeasured"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2693,
+      "title": "D3D12.X: keep the FLAGS subobject of a console compute stream (#2607)",
+      "url": "https://github.com/xcl-dev/xcl/pull/2693",
+      "author": "kotekompotek",
+      "base": "main",
+      "head_sha": "ab87bf620d811915898eabfaa185164070d11dd0",
+      "updated_at": "2026-11-30T02:25:31Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "brainhay5"
+      ],
+      "disagrees": true,
+      "testing_hint": "Build a compute PSO through a console stream desc with a FLAGS subobject and confirm the driver receives the nonzero Flags value. Also confirm that existing driver cache entries still resolve after the cache key change.",
+      "red_flags": [
+        "Changing Flags alters the PSO cache key, so previously cached stream-created compute PSOs may miss or be invalidated.",
+        "The new test depends on helpers from another module and hand-built stream and pointer layouts, so it may be brittle if those layouts change.",
+        "Subobject type 20 mapping to FLAGS is asserted but not verified against the console stream format in this diff."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -718,6 +751,40 @@
         "IR assertions in the CPU test are skipped when DXC is unavailable, so the cast checks may not run in some environments",
         "Cast checks rely on substring matches of disassembled IR (\"uitofp i32\"), which may be fragile across DXC versions",
         "Diff is truncated; the GPU test's full expected values and HLSL comparison path could not be fully reviewed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2066,
+      "title": "Recompiler: a V# with ADD_TID_ENABLE indexes buffers by lane",
+      "url": "https://github.com/xcl-dev/xcl/pull/2066",
+      "author": "upipibi",
+      "base": "main",
+      "head_sha": "b81d47c33ef0529b6707496ce44de3b43a1d1850",
+      "updated_at": "2026-11-30T02:24:16Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run gpu_buffer_add_tid_indexes_by_lane on a GPU-enabled host (not skipped), then confirm that V#s without ADD_TID_ENABLE and buffer atomics/sub-dword paths still index as before.",
+      "red_flags": [
+        "Test returns early when gpu_ready() is false, so it can pass without executing",
+        "Cited external issues (AnyPS5#21970, #24781) cannot be verified from this diff; the hardware behavior rests on those references",
+        "Emit uses lane_id and lower_mem uses self.lane; their per-lane semantics are not shown in the diff and need confirmation"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3035,38 +3102,6 @@
         "Diff is truncated, so the full change to on_set_pipeline_state and the rest of the list-state sync cannot be fully reviewed.",
         "The on_create_with_backing edit leaves an empty `if` body after removing the state assignment, which is dead code and should be cleaned up.",
         "Changing the DSVFormat of all graphics PSOs to the PC format alters rendering output across every title using format 118, so it needs visual"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2753,
-      "title": "D3D12.X: a 3-D texture XG cannot size is taken at its texels' bytes",
-      "url": "https://github.com/xcl-dev/xcl/pull/2753",
-      "author": "MacieGx",
-      "base": "main",
-      "head_sha": "e07d03bf0fc1bcbfac3d369d2f7eeed5eba6afd7",
-      "updated_at": "2026-11-27T14:58:32Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that 3-D render-target and UAV textures XG cannot lay out get texel-byte sizes with no overlap between neighbours, and that sampled 3-D textures still use XG's size. Run the D3D12.X memory smoke test.",
-      "red_flags": [
-        "Texel-byte size is a lower bound, not a known console layout; placement may still differ from the console's actual layout for these textures",
-        "volume_texel_bytes silently caps mip levels at 16 and falls back to a computed mip count when mips is 0; these edge cases lack explicit test",
-        "The new fallback also changes sizing for any 3-D texture XG rejects, and the change is not gated on the flags or the title, so the blast rad"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

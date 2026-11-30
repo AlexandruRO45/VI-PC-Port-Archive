@@ -269,6 +269,20 @@
       "test_tier": 3,
       "testing_hint": "On a GPU reporting conservative rasterization NOT_SUPPORTED (RX 580), confirm pipelines requesting it are created without E_INVALIDARG and draw. On a supporting GPU, confirm output and pipeline creation are unchanged."
     },
+    "2066:b81d47c33ef0529b6707496ce44de3b43a1d1850": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test returns early when gpu_ready() is false, so it can pass without executing",
+        "Cited external issues (AnyPS5#21970, #24781) cannot be verified from this diff; the hardware behavior rests on those references",
+        "Emit uses lane_id and lower_mem uses self.lane; their per-lane semantics are not shown in the diff and need confirmation"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run gpu_buffer_add_tid_indexes_by_lane on a GPU-enabled host (not skipped), then confirm that V#s without ADD_TID_ENABLE and buffer atomics/sub-dword paths still index as before."
+    },
     "2070:86e96d09fa03b5e4af76d2f4d159c7f9ad2a7d90": {
       "gpu_targets": [
         "nvidia",
@@ -909,6 +923,20 @@
       "test_tier": 0,
       "testing_hint": "Confirm that logs/report.prev.json is ignored by git status after a rotation, and that tracked files and the existing report.json ignore rule are unaffected."
     },
+    "2693:ab87bf620d811915898eabfaa185164070d11dd0": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Changing Flags alters the PSO cache key, so previously cached stream-created compute PSOs may miss or be invalidated.",
+        "The new test depends on helpers from another module and hand-built stream and pointer layouts, so it may be brittle if those layouts change.",
+        "Subobject type 20 mapping to FLAGS is asserted but not verified against the console stream format in this diff."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Build a compute PSO through a console stream desc with a FLAGS subobject and confirm the driver receives the nonzero Flags value. Also confirm that existing driver cache entries still resolve after the cache key change."
+    },
     "2702:d4baa281541c058cda6cd4553d5c0f9f26249918": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -930,20 +958,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Confirm report.json lists first_args/last_args for called stubs with correct first/last R8/R9 values, and that the fields are omitted when no args were recorded. Run the stubs_args_tests module."
-    },
-    "2753:e07d03bf0fc1bcbfac3d369d2f7eeed5eba6afd7": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Texel-byte size is a lower bound, not a known console layout; placement may still differ from the console's actual layout for these textures",
-        "volume_texel_bytes silently caps mip levels at 16 and falls back to a computed mip count when mips is 0; these edge cases lack explicit test",
-        "The new fallback also changes sizing for any 3-D texture XG rejects, and the change is not gated on the flags or the title, so the blast rad"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify that 3-D render-target and UAV textures XG cannot lay out get texel-byte sizes with no overlap between neighbours, and that sampled 3-D textures still use XG's size. Run the D3D12.X memory smoke test."
     },
     "2791:442775d9b55a25341799a622b3bfb36ca9fe8b6c": {
       "gpu_targets": [
