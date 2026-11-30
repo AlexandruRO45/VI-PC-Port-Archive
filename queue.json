@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T07:13:53Z",
+  "generated_at": "2026-11-30T07:26:23Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 413,
-    "needing_tests": 166,
+    "gate_passing_candidates": 417,
+    "needing_tests": 170,
     "ready_to_merge": 3,
-    "llm_cached": 166,
-    "llm_calls_this_run": 0
+    "llm_cached": 170,
+    "llm_calls_this_run": 4
   },
   "items": [
     {
@@ -181,7 +181,7 @@
       "author": "adiologydev",
       "base": "main",
       "head_sha": "03ceddb0be3d06287ca21ae800dbb0d7f98049e7",
-      "updated_at": "2026-11-27T06:56:29Z",
+      "updated_at": "2026-11-30T07:22:32Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -2526,6 +2526,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3039,
+      "title": "D3D12.X: XCL_TEXTURE_SYSMEM puts streamed texture levels in system memory",
+      "url": "https://github.com/xcl-dev/xcl/pull/3039",
+      "author": "treybertram06",
+      "base": "main",
+      "head_sha": "97715129a6df100b489ff8d8b59c9438a90e2952",
+      "updated_at": "2026-11-30T07:13:10Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_TEXTURE_SYSMEM=1 and XCL_TEXTURE_LEVEL_PAGES=1, confirm streamed texture levels come from system-memory pool heaps, render targets stay in video memory, and freed pages reuse after cooling. Run the new unit test",
+      "red_flags": [
+        "Title and summary describe vram.rs and XCL_TEXTURE_SYSMEM, but the visible diff only changes sparse.rs and uses XCL_SPARSE_SYSMEM; the PR ma",
+        "Diff is truncated before the vram.rs changes and the named test, so that code and its test could not be reviewed.",
+        "Shared sysmem pool logic with SYS bit-31 tagging and cooling queues touches residency and budget accounting; a memory-budget regression test"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3038,
       "title": "Recompiler: watertight ray/triangle test for BVH triangle nodes, behind XCL_BVH_WATERTIGHT",
       "url": "https://github.com/xcl-dev/xcl/pull/3038",
@@ -2617,6 +2650,39 @@
         "Diff is truncated mid-statement inside fault_dump::log (the lock and recursion guard are cut off), so the final logging path cannot be revie",
         "Memory reads via ReadProcessMemory run inside the unhandled exception filter on possibly corrupted state; the reentrancy guard that handles ",
         "The 'fault under upper half' candidate rule and 256-byte window are only covered by pure-function unit tests; no end-to-end test of the filt"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2987,
+      "title": "D3D12.X: sparse tiles outside the GPU heaps can live in system memory",
+      "url": "https://github.com/xcl-dev/xcl/pull/2987",
+      "author": "treybertram06",
+      "base": "main",
+      "head_sha": "15b74314fd7545504f2cf22ea057ff29f4f804cc",
+      "updated_at": "2026-11-30T07:13:08Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_SPARSE_SYSMEM unset, confirm sparse behavior is unchanged. With it set to 1, run a 60s smoke test and check that GPU-heap tiles stay in video memory while other sparse tiles use system-memory pools.",
+      "red_flags": [
+        "Diff is truncated; the swap path that replaces parked system-memory tiles at hot addresses is not fully visible for review",
+        "New unsafe code: raw pool indices tagged with a SYS bit, unsafe impl Send for SysPools, and global Mutex state",
+        "Lock ordering across SYS_POOLS, HOT, and State fields (pool_heap, cool, take_sys_tile) is not evident and needs checking for deadlock"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4397,7 +4463,7 @@
       "author": "b3IKK",
       "base": "main",
       "head_sha": "6aa7f058d96adb76a5985646703efff61a01bf5d",
-      "updated_at": "2026-11-30T07:08:14Z",
+      "updated_at": "2026-11-30T07:22:09Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4446,6 +4512,38 @@
       "red_flags": [
         "Known keys come from serializing Config::default(); any Option field that is None there is omitted and would be flagged as unknown when the ",
         "unknown_keys uses unwrap_or_default on the Config serialization, so a failure would make every key appear unknown with no error."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1162,
+      "title": "Recompiler: treat SDST=null (125) as Dst::Null in ENC_SOPK",
+      "url": "https://github.com/xcl-dev/xcl/pull/1162",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "cdbb516a5277f033bfaa871ed09f633dd7d1727f",
+      "updated_at": "2026-11-29T07:40:17Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm the recompiler emits valid HLSL for SOPK ops with SDST=125 (null), including s_addk_i32 leaving SCC correct, in both wave32 and split wave64 paths. Run the new gpu_sopk_null_sdst_emits_valid_hlsl test and the exi",
+      "red_flags": [
+        "Test asserts only sgpr[0] (SCC capture) and never checks the MOVK/CMOVK/MULK null-write results, so those ops are only covered by not crashi",
+        "Test runs the recompiler via run_wave; it does not show DXC compilation of the emitted HLSL, so the claimed compile regression may not be gu",
+        "Comment says s_addk reads 0 with SDST null, but the value read from null is not verified by the assertion."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4508,6 +4606,38 @@
       "red_flags": [
         "Sources are now read twice for v_fma_mix* and v_dot2 (once in sources(), again in the override or raws), so the earlier decode in u is partl",
         "Test expectations are hand-computed and the fix was only reported as verified-failing before, not validated against hardware results."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1058,
+      "title": "d3d12x: accelerate sparse UMA window chunk scanning",
+      "url": "https://github.com/xcl-dev/xcl/pull/1058",
+      "author": "UnkwnDev",
+      "base": "main",
+      "head_sha": "dbcaee766a1d9e0d9c1f9894c63eaf29dc843046",
+      "updated_at": "2026-11-26T05:25:06Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify sparse UMA window dirty-chunk detection matches the previous behavior, including zero-filled chunks and mixed zero/non-zero pages, with unaligned and page-aligned buffers. Run a 60s smoke test.",
+      "red_flags": [
+        "Zero-chunk skip assumes hash_words(zero words) == ZERO_HASH; if not, change detection differs from before",
+        "Aligned [u64; 8] read from a u8 slice is unverified for vector codegen; the 256-bit load and sync-latency claims have no benchmark",
+        "Second loop skips all-zero chunks before the ZERO_HASH check; equivalence needs confirming"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

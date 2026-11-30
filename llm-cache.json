@@ -13,6 +13,20 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests llvm_gfx10_ds_text, llvm_gfx10_flat_text, llvm_gfx10_buffer_text and buffer_address_format_and_flags, and confirm the DS, MUBUF/MTBUF and FLAT/GLOBAL/SCRATCH disasm lines match LLVM's output."
     },
+    "1058:dbcaee766a1d9e0d9c1f9894c63eaf29dc843046": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Zero-chunk skip assumes hash_words(zero words) == ZERO_HASH; if not, change detection differs from before",
+        "Aligned [u64; 8] read from a u8 slice is unverified for vector codegen; the 256-bit load and sync-latency claims have no benchmark",
+        "Second loop skips all-zero chunks before the ZERO_HASH check; equivalence needs confirming"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify sparse UMA window dirty-chunk detection matches the previous behavior, including zero-filled chunks and mixed zero/non-zero pages, with unaligned and page-aligned buffers. Run a 60s smoke test."
+    },
     "1062:0117b92df882ded62dda4060a4f0444499ee4c2d": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -59,6 +73,20 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run gpu_sat_pk_u8_i16_preserves_other_half on wave32 and split wave64. Confirm the untouched VDST half is preserved for VOP1 and VOP3 with OP_SEL[3]=1, and that signed i16 inputs saturate to [0,255]."
+    },
+    "1162:cdbb516a5277f033bfaa871ed09f633dd7d1727f": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test asserts only sgpr[0] (SCC capture) and never checks the MOVK/CMOVK/MULK null-write results, so those ops are only covered by not crashi",
+        "Test runs the recompiler via run_wave; it does not show DXC compilation of the emitted HLSL, so the claimed compile regression may not be gu",
+        "Comment says s_addk reads 0 with SDST null, but the value read from null is not verified by the assertion."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Confirm the recompiler emits valid HLSL for SOPK ops with SDST=125 (null), including s_addk_i32 leaving SCC correct, in both wave32 and split wave64 paths. Run the new gpu_sopk_null_sdst_emits_valid_hlsl test and the exi"
     },
     "1171:a74e3513c2d17c8a27efc1aefe5af9969d990a04": {
       "gpu_targets": [],
@@ -1027,6 +1055,20 @@
       "test_tier": 1,
       "testing_hint": "Run a DirectStorage zlib/BCPack request twice with XCL_DSTORAGE_CACHE set and confirm identical output, a hit on the second run, and E_FILE_HANDLE on a closed file. Corrupt one stored entry and confirm it is decoded agai"
     },
+    "2987:15b74314fd7545504f2cf22ea057ff29f4f804cc": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated; the swap path that replaces parked system-memory tiles at hot addresses is not fully visible for review",
+        "New unsafe code: raw pool indices tagged with a SYS bit, unsafe impl Send for SysPools, and global Mutex state",
+        "Lock ordering across SYS_POOLS, HOT, and State fields (pool_heap, cool, take_sys_tile) is not evident and needs checking for deadlock"
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_SPARSE_SYSMEM unset, confirm sparse behavior is unchanged. With it set to 1, run a 60s smoke test and check that GPU-heap tiles stay in video memory while other sparse tiles use system-memory pools."
+    },
     "3027:dd6ea9199a0568ea9e5be9afeb7495e272183fda": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -1065,6 +1107,20 @@
       ],
       "test_tier": 3,
       "testing_hint": "With XCL_BVH_WATERTIGHT=1, trace a ray through a shared triangle edge in a bvh_intersect shader and confirm at least one triangle hits. With the switch unset, confirm the emitted HLSL and DXC cache keys match main."
+    },
+    "3039:97715129a6df100b489ff8d8b59c9438a90e2952": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Title and summary describe vram.rs and XCL_TEXTURE_SYSMEM, but the visible diff only changes sparse.rs and uses XCL_SPARSE_SYSMEM; the PR ma",
+        "Diff is truncated before the vram.rs changes and the named test, so that code and its test could not be reviewed.",
+        "Shared sysmem pool logic with SYS bit-31 tagging and cooling queues touches residency and budget accounting; a memory-budget regression test"
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_TEXTURE_SYSMEM=1 and XCL_TEXTURE_LEVEL_PAGES=1, confirm streamed texture levels come from system-memory pool heaps, render targets stay in video memory, and freed pages reuse after cooling. Run the new unit test"
     },
     "3101:ff893a2e4d2383f5fcac4c892bcb2ef0252d8238": {
       "gpu_targets": [
