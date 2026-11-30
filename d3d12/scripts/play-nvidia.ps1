@@ -235,6 +235,13 @@ $settings = @{
     # (+-1.7) mean, -6.0 (+-3.3) p90, of 63-69. Its fallback made 7,528 view records no store told of (about one a
     # frame; writers outside the title's image), the player saw no flicker and no black textures.
     LEONIDA_PORT_DESCRIPTORS = '1'
+    # Leonida: a title copy or placed write in a submission's steps forgets only the copies refreshed ahead that it
+    # touches (host.rs title_written_at), not all of them. Series X, RX 6800, from a new game (2026-11-29, run ab-06,
+    # LEONIDA_AB in turns of 4 s, 185 world phases): the frame -2.2 ms (+-1.0) median, -2.5 (+-1.2) mean, -3.4 (+-2.4)
+    # p90, of 59-62; about 13 scoped forgettings a frame kept ~1,600 copies, none fell back to forgetting all.
+    # (In the same run LEONIDA_REFRESH_NEXT, the next submission's front spans refreshed early by helpers, found
+    # ~24 spans and no bytes to copy and cost +1.2 ms (+-0.7); LEONIDA_WIDE_SPIN=30 -0.6 (+-1.8). Both left off.)
+    LEONIDA_COPY_SCOPED = '1'
     # Leonida: the light stand-in stays on while the rays are off (below). Off, with every ray missing, shade went
     # black and the sky white (run n1, 453 frames); on, the same view is lit as on the console. What the title left
     # is kept up to 2 times the estimate (ambient.rs).
