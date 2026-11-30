@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T03:45:15Z",
+  "generated_at": "2026-11-30T03:46:31Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 386,
-    "needing_tests": 159,
+    "needing_tests": 160,
     "ready_to_merge": 2,
-    "llm_cached": 159,
+    "llm_cached": 160,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -2727,6 +2727,40 @@
         "The warm_replay.rs hunk is truncated mid-line (a stray '-t'), so the v3 receipt index and pass-role logic cannot be reviewed.",
         "Old graphics receipts are revalidated rather than dropped; migration and revalidation behavior needs direct testing.",
         "Switch-form retry now discards receipts via checkpoint and discard_since; a missed discard could let stale files satisfy the retry."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3038,
+      "title": "Recompiler: watertight ray/triangle test for BVH triangle nodes, behind XCL_BVH_WATERTIGHT",
+      "url": "https://github.com/xcl-dev/xcl/pull/3038",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "5b45711dde12f3877d669bea5200a24c0c2b800e",
+      "updated_at": "2026-11-30T03:35:14Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_BVH_WATERTIGHT=1, trace a ray through a shared triangle edge in a bvh_intersect shader and confirm at least one triangle hits. With the switch unset, confirm the emitted HLSL and DXC cache keys match main.",
+      "red_flags": [
+        "Diff is truncated mid-test ('fn t'), so the test coverage claimed in the summary cannot be verified from this text.",
+        "DXIL lowering off-branch byte equality with main is explicitly not covered by a test.",
+        "Ported code from a GPL-3.0-or-later source is added to the codebase; license compatibility needs review."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
