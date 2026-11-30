@@ -724,7 +724,7 @@ fn a_proven_root_word_load_is_one_while_the_host_says_the_structures_are_not_bui
     };
     let build = |roots: Vec<usize>, probe: bool| {
         super::ROOT_WORD_FOR_TESTS.with(|c| c.set(Some(probe)));
-        lower::set_root_loads(roots);
+        lower::set_root_loads(roots.into_iter().map(|at| (at, 1)).collect());
         let r = build_compute_shader(&native);
         lower::set_root_loads(Vec::new());
         super::ROOT_WORD_FOR_TESTS.with(|c| c.set(None));

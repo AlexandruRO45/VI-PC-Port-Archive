@@ -31,7 +31,7 @@ pub(super) mod intersect;
 #[path = "rayquery_lower.rs"]
 mod rayquery_lower;
 use rayquery_lower::{LiftPlan, RayState};
-pub(super) use rayquery_lower::{rt_label, set_root_loads, set_rt_label};
+pub(super) use rayquery_lower::{SHARED_ROOT, rt_label, set_root_loads, set_rt_label};
 
 type Why = &'static str;
 
@@ -3768,18 +3768,18 @@ impl<'a> Lower<'a> {
                 &[h, byte, iu, mask, align],
             );
             // (hardware ray tracing) The root word of a structure only the host has built.
-            let rootless = (n == 1 && crate::emit::root_word_given() && rayquery_lower::is_root_load(inst.machine.offset)).then(|| {
+            let rootless = rayquery_lower::root_load(inst.machine.offset).filter(|_| n == 1 && crate::emit::root_word_given()).map(|word| {
                 let flag = self.host_word(RootType::Other(crate::emit::USER_BVH_EMPTY), 0, 0);
                 let zero = self.s.m.i32(0);
-                self.s.m.cmp(self.cur, pred::NE, flag, zero)
+                (self.s.m.cmp(self.cur, pred::NE, flag, zero), word)
             });
             let c = self.cur;
             for k in 0..n {
                 let x = self.s.m.extract(c, r, u32::from(k));
                 let mut x = self.as_int(x);
-                if let Some(empty) = rootless {
-                    let one = self.s.m.i32(1);
-                    x = self.s.m.select(c, empty, one, x);
+                if let Some((empty, word)) = rootless {
+                    let word = self.s.m.i32(word);
+                    x = self.s.m.select(c, empty, word, x);
                 }
                 self.write(inst, Reg::V(reg + k), x, guard);
             }
@@ -3948,6 +3948,13 @@ impl<'a> Lower<'a> {
             lo = sum;
         }
         let (iu, align) = (self.s.m.undef(i32t), self.s.m.i32(4));
+        // (hardware ray tracing) The root word of a structure only the host has built, in the
+        // scalar form of a traversal whose wave shares one top level.
+        let rootless = rayquery_lower::root_load(inst.machine.offset).filter(|_| count == 1 && crate::emit::root_word_given()).map(|word| {
+            let flag = self.host_word(RootType::Other(crate::emit::USER_BVH_EMPTY), 0, 0);
+            let zero = self.s.m.i32(0);
+            (self.s.m.cmp(self.cur, pred::NE, flag, zero), word)
+        });
         for first in (0..count).step_by(4) {
             let n = (count - first).min(4);
             let (lo, hi) = self.address_plus(lo, hi, offset + 4 * i32::from(first));
@@ -3964,7 +3971,11 @@ impl<'a> Lower<'a> {
             );
             for k in 0..n {
                 let x = self.s.m.extract(c, r, u32::from(k));
-                let x = self.as_int(x);
+                let mut x = self.as_int(x);
+                if let Some((empty, word)) = rootless {
+                    let word = self.s.m.i32(word);
+                    x = self.s.m.select(c, empty, word, x);
+                }
                 self.write(inst, Reg::S(code + first + k), x, None);
             }
         }

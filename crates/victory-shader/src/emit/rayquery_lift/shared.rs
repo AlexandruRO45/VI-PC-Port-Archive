@@ -1,6 +1,21 @@
 //! Entry and hit-state proofs for the shared XDXR TLAS/BLAS traversal.
 use super::*;
 
+thread_local! {
+    /// Per loop header, the machine offset of the scalar load [`Analyzer::shared_root`] proved
+    /// to read the top level's root word, in the program this thread last looked at.
+    static SHARED_ROOTS: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The root-word load proven for the shared traversal with header `h`.
+pub(super) fn root_load_of(h: usize) -> Option<usize> {
+    SHARED_ROOTS.with(|r| r.borrow().iter().find(|e| e.0 == h).map(|e| e.1))
+}
+
+pub(super) fn forget_root_loads() {
+    SHARED_ROOTS.with(|r| r.borrow_mut().clear());
+}
+
 impl Analyzer<'_> {
     fn incoming_word(&self, v: Value, h: usize, pre: usize) -> Option<Value> {
         match self.defs[v.0 as usize] {
@@ -145,7 +160,13 @@ impl Analyzer<'_> {
             Some(desc.writes.get(1)?.1),
             0,
         )
-        .then_some(())
+        .then_some(())?;
+        SHARED_ROOTS.with(|r| {
+            let mut r = r.borrow_mut();
+            r.retain(|e| e.0 != h);
+            r.push((h, load.machine.offset));
+        });
+        Some(())
     }
 
     /// The second BLAS enable term is the validity of *this instance's root*.

@@ -46,7 +46,7 @@ thread_local! {
     /// The machine offsets of the loads of a structure's root word (`global_load_dword` of the
     /// top level's header dword 12) that a root-dispatch peel proved, in the program this
     /// thread lowers ([`set_root_loads`]).
-    static ROOT_LOADS: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+    static ROOT_LOADS: std::cell::RefCell<Vec<(usize, u32)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The root-word loads of the program about to be lowered (none: `Vec::new()`).
@@ -58,12 +58,21 @@ thread_local! {
 /// miss behind the loops). While the host says the title's structures are not built
 /// (`USER_BVH_EMPTY`; [`crate::emit::root_word_given`]) such a load gives 1: the query then runs on the structure the host
 /// bound, an empty one where the title has none.
-pub(in crate::emit) fn set_root_loads(offsets: Vec<usize>) {
+///
+/// Each load with the word it gives then: 1 for the per-lane form (`global_load_dword`, only
+/// compared with 0), [`SHARED_ROOT`] for the scalar form of a traversal that shares one top
+/// level per wave (`s_load_dword`), whose entry guard also asks for a box node.
+pub(in crate::emit) fn set_root_loads(offsets: Vec<(usize, u32)>) {
     ROOT_LOADS.with(|l| *l.borrow_mut() = offsets);
 }
 
-pub(in crate::emit) fn is_root_load(offset: usize) -> bool {
-    ROOT_LOADS.with(|l| l.borrow().contains(&offset))
+/// The word a scalar root load gives while the title's structures are not built: positive,
+/// a box node (bit 2) and no instance (bit 1), as `ir::SharedRayEntry`'s guard asks before
+/// it lets a wave onto the ray query.
+pub(in crate::emit) const SHARED_ROOT: u32 = 5;
+
+pub(in crate::emit) fn root_load(offset: usize) -> Option<u32> {
+    ROOT_LOADS.with(|l| l.borrow().iter().find(|r| r.0 == offset).map(|r| r.1))
 }
 
 pub(in crate::emit) fn rt_label() -> String {

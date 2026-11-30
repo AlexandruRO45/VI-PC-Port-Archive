@@ -14,6 +14,7 @@ pub(crate) fn peel(p: &Program, st: &Structured, res: &Resources, threads: u32) 
         }
         let scalar = res.scalar.iter().copied().collect();
         let mut selected = None;
+        shared::forget_root_loads();
         super::isolated_ray_loops(p, st, res, &scalar, |loops| {
             let [r] = loops.as_slice() else {
                 return false;
@@ -27,6 +28,12 @@ pub(crate) fn peel(p: &Program, st: &Structured, res: &Resources, threads: u32) 
                 nodes.extend(&ah.body_blocks);
             }
             selected = crate::ir::version_shared_ray(p, r.entry_block, pre, &nodes, guard);
+            // (`shared_root` proved it the scalar load of the top level's root word)
+            if selected.is_some()
+                && let Some(at) = shared::root_load_of(r.entry_block)
+            {
+                crate::emit::lower::set_root_loads(vec![(at, crate::emit::lower::SHARED_ROOT)]);
+            }
             selected.is_some()
         });
         return selected;
@@ -45,7 +52,7 @@ pub(crate) fn peel(p: &Program, st: &Structured, res: &Resources, threads: u32) 
             })?;
             let prefix = super::initial::prefix(&a, (pre, h), dispatch, site.0, root, &nodes, threads)?;
             // (`root_dispatch` proved it the load of the top level's root word)
-            roots.borrow_mut().push(a.def_inst(root)?.1.machine.offset);
+            roots.borrow_mut().push((a.def_inst(root)?.1.machine.offset, 1));
             Some(prefix)
         })
         .collect::<Vec<_>>();
