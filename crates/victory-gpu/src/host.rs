@@ -8575,23 +8575,25 @@ impl HostList {
         Some(gpu)
     }
 
-    /// As [`HostList::defer_fill`], for upload memory that only `slot` (a
-    /// title heap's address, and the slot) shows.
+    /// As [`HostList::defer_fill`], for upload memory that only `slot` shows.
     pub(crate) fn defer_constants(
         &self,
         dst: *mut u8,
         src: *const u8,
         len: usize,
-        slot: (std::sync::Weak<crate::descriptor::host::HostHeap>, u32),
+        slot: (std::sync::Arc<crate::descriptor::host::HostHeap>, u32),
     ) {
         let mut deferred = self.deferred();
-        let Some(heap) = slot.0.upgrade() else {
-            return;
-        };
+        let heap = slot.0.clone();
         deferred.heaps.entry(heap.id()).or_insert_with(|| heap.clone());
         deferred
             .copies
-            .push(Step::Fill(dst as usize, src as usize, len, Some(card_steps::FillTo::Slot(slot.0, slot.1))));
+            .push(Step::Fill(
+                dst as usize,
+                src as usize,
+                len,
+                Some(card_steps::FillTo::Slot(slot.0, slot.1)),
+            ));
     }
 
     /// As [`HostList::defer_fill`], for the beginning of a buffer
@@ -12497,6 +12499,7 @@ mod list_upload_tests {
             pool.0.clear();
             pool.1 = 0;
         }
+
         // Sole reference returns to pool and is recycled for matching size/kind.
         let u = take_list_upload(host, 200 << 10, false).expect("list upload");
         assert_eq!(u.size, 256 << 10);
@@ -12532,6 +12535,34 @@ mod list_upload_tests {
     }
 
     const LIST_UPLOAD_MAX_TEST: u64 = 16 << 20;
+}
+
+#[cfg(test)]
+mod descriptor_heap_lifetime_tests {
+    use super::*;
+
+    #[test]
+    fn list_keeps_descriptor_owner_through_its_fence_then_releases_on_reset() {
+        let Some(heap) = crate::descriptor::host::HostHeap::new(false, 4) else {
+            return;
+        };
+        let heap = std::sync::Arc::new(heap);
+        let weak = std::sync::Arc::downgrade(&heap);
+        let mut deferred = Deferred::default();
+        deferred.heaps.insert(heap.id(), heap.clone());
+        drop(heap);
+        assert!(
+            weak.upgrade().is_some(),
+            "the fence's list retains the descriptor owner"
+        );
+
+        drop(deferred);
+
+        assert!(
+            weak.upgrade().is_none(),
+            "reset releases the descriptor owner after the fence"
+        );
+    }
 }
 
 #[cfg(test)]

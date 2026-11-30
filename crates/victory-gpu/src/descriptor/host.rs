@@ -2609,6 +2609,14 @@ impl HostHeap {
         self.checked_view_at_slot(handle).flatten()
     }
 
+    fn view_at_registered_slot(&self, handle: u64) -> Option<(View, u64)> {
+        let key = record_key(handle);
+        let view = (key != 0)
+            .then(|| view_at(key as u32, (key >> 32) as u32))
+            .flatten()?;
+        Some((view, key))
+    }
+
     /// Makes the first `total` slots null: one null slot in a CPU-side heap,
     /// doubled by copies to a block, the block copied over the heap.
     fn fill_null(&self, kind: D3D12_DESCRIPTOR_HEAP_TYPE, total: u32) -> windows::core::Result<()> {
@@ -4330,6 +4338,17 @@ impl HostHeap {
         self.kept.get(index as usize)?.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    #[cfg(test)]
+    pub(crate) fn kept_in_test(&self, index: u32) -> Option<ID3D12Resource> {
+        self.kept_in(index)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn descriptor_bytes_test(&self, index: u32) -> [u8; 32] {
+        // SAFETY: a host descriptor slot in the live heap.
+        unsafe { (self.cpu(index).ptr as *const [u8; 32]).read_unaligned() }
+    }
+
     /// Makes slot `index` (a dynamic one) a raw buffer view of `len` bytes
     /// of `buffer` from byte `offset` (a multiple of 16): a root SRV with a
     /// size, whose reads past it return zeros instead of reaching whatever
@@ -4663,7 +4682,17 @@ impl HostHeap {
     /// views are made only for draws (`for_draw`), which also copy their
     /// data: a host copy of a buffer is made on first use.
     pub(crate) fn mirror(&self, index: u32, handle: u64, for_draw: bool) -> Option<View> {
-        self.mirror_inner(index, handle, for_draw, None)
+        self.mirror_inner(index, handle, for_draw, false, None)
+    }
+
+    /// Mirrors while the caller holds the descriptor registry read lock.
+    pub(crate) fn mirror_registered(
+        &self,
+        index: u32,
+        handle: u64,
+        for_draw: bool,
+    ) -> Option<View> {
+        self.mirror_inner(index, handle, for_draw, true, None)
     }
 
     /// As [`HostHeap::mirror`], buffering [`TextureQueue`] `WRITE` updates into
@@ -4675,7 +4704,7 @@ impl HostHeap {
         for_draw: bool,
         batch: &mut QueueBatch,
     ) -> Option<View> {
-        self.mirror_inner(index, handle, for_draw, Some(batch))
+        self.mirror_inner(index, handle, for_draw, false, Some(batch))
     }
 
     fn mirror_inner(
@@ -4683,6 +4712,7 @@ impl HostHeap {
         index: u32,
         handle: u64,
         for_draw: bool,
+        registered: bool,
         batch: Option<&mut QueueBatch>,
     ) -> Option<View> {
         if index >= self.count {
@@ -4699,9 +4729,12 @@ impl HostHeap {
             }
             return None;
         }
-        let Some(record) = self.checked_view_at_slot(handle) else {
-            return None;
+        let record = if registered {
+            Some(self.view_at_registered_slot(handle))
+        } else {
+            self.checked_view_at_slot(handle)
         };
+        let record = record?;
         let key = record.as_ref().map_or(0, |&(_, key)| key);
         // Made from this record, and nothing has changed it: most of the
         // asks, from five recording threads, behind one lock while another
@@ -7867,6 +7900,28 @@ mod tests {
         );
         a.release_many(a.id(), &[(first, 2)]);
         assert_eq!(a.free.load(std::sync::atomic::Ordering::Relaxed), after_alloc + 2);
+    }
+
+    #[test]
+    fn dynamic_slots_retire_to_an_unregistered_surviving_owner() {
+        let Some(heap) = HostHeap::new(false, 4) else {
+            return; // no host GPU
+        };
+        let heap = std::sync::Arc::new(heap);
+        let first = heap.dynamic(2).unwrap();
+        let free = heap.free.load(std::sync::atomic::Ordering::Relaxed);
+
+        crate::descriptor::release_dynamic_batch([(
+            std::sync::Arc::downgrade(&heap),
+            heap.id(),
+            first,
+            2,
+        )]);
+
+        assert_eq!(
+            heap.free.load(std::sync::atomic::Ordering::Relaxed),
+            free + 2
+        );
     }
 
     #[test]

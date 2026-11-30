@@ -262,7 +262,7 @@ fn mirror(handle: u64) {
     };
     if let Some(host) = heap.host.get() {
         if let Some(host) = host {
-            host.mirror(index, handle, false);
+            host.mirror_registered(index, handle, false);
         }
         return;
     }
@@ -272,7 +272,7 @@ fn mirror(handle: u64) {
         Some(host) => {
             drop(pending);
             if let Some(host) = host {
-                host.mirror(index, handle, false);
+                host.mirror_registered(index, handle, false);
             }
         }
     }
@@ -331,7 +331,7 @@ fn mirror_range(dst: u64, count: u32, step: u64) {
                 if index >= heap.desc.count {
                     break;
                 }
-                host.mirror(index, dst + u64::from(i) * step, false);
+                host.mirror_registered(index, dst + u64::from(i) * step, false);
             }
         }
         return;
@@ -350,7 +350,7 @@ fn mirror_range(dst: u64, count: u32, step: u64) {
                     if index >= heap.desc.count {
                         break;
                     }
-                    host.mirror(index, dst + u64::from(i) * step, false);
+                    host.mirror_registered(index, dst + u64::from(i) * step, false);
                 }
             }
         }
@@ -600,7 +600,7 @@ pub(crate) fn sync_heaps() {
                 if host.copied_tabled(index, frame) {
                     of_tables.fetch_add(1, Relaxed);
                 } else {
-                    host.mirror(index, start + u64::from(index) * step, false);
+                    host.mirror_registered(index, start + u64::from(index) * step, false);
                 }
             }
         });
@@ -1008,39 +1008,41 @@ pub(crate) fn with_heap_id<T>(
     (host.id() == expected_id).then(|| f(heap, host))
 }
 
-/// Gives back a batch of dynamic slot ranges under a single `SHADER_HEAPS`
-/// read lock, grouping consecutive runs belonging to the same heap and `id`.
+/// Gives back a batch of dynamic slot ranges to the original host owners,
+/// grouping consecutive runs belonging to the same heap and `id`.
 #[cfg(windows)]
-pub(crate) fn release_dynamic_batch(items: impl IntoIterator<Item = (usize, u64, u32, u32)>) {
+pub(crate) fn release_dynamic_batch(
+    items: impl IntoIterator<Item = (std::sync::Weak<host::HostHeap>, u64, u32, u32)>,
+) {
     let mut iter = items.into_iter().peekable();
     if iter.peek().is_none() {
         return;
     }
-    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
-    let mut current: Option<(usize, u64, Option<&host::HostHeap>)> = None;
+    let mut current: Option<(std::sync::Arc<host::HostHeap>, u64)> = None;
     let mut batch: Vec<(u32, u32)> = Vec::new();
-    let flush = |current: &Option<(usize, u64, Option<&host::HostHeap>)>, batch: &mut Vec<(u32, u32)>| {
-        if let Some((_, id, Some(host))) = current
+    let flush = |current: &Option<(std::sync::Arc<host::HostHeap>, u64)>,
+                 batch: &mut Vec<(u32, u32)>| {
+        if let Some((host, id)) = current
             && !batch.is_empty()
         {
             host.release_many(*id, batch);
         }
         batch.clear();
     };
-    for (heap, id, first, n) in iter {
-        if !matches!(current, Some((h, i, _)) if h == heap && i == id) {
+    for (owner, id, first, n) in iter {
+        let Some(host) = owner.upgrade() else {
             flush(&current, &mut batch);
-            let host = if heaps.iter().any(|&(_, _, h)| h == heap) {
-                // SAFETY: registered heaps are live (removed when dropped).
-                unsafe { &*(heap as *const Heap) }.host.get().and_then(Option::as_ref)
-            } else {
-                None
-            };
-            current = Some((heap, id, host.map(|host| &**host)));
+            current = None;
+            continue;
+        };
+        if current
+            .as_ref()
+            .is_none_or(|(current, current_id)| !std::sync::Arc::ptr_eq(current, &host) || *current_id != id)
+        {
+            flush(&current, &mut batch);
+            current = Some((host, id));
         }
-        if matches!(current, Some((_, _, Some(_)))) {
-            batch.push((first, n));
-        }
+        batch.push((first, n));
     }
     flush(&current, &mut batch);
 }
@@ -2538,6 +2540,33 @@ mod tests {
 #[cfg(all(test, windows))]
 mod audit_regressions {
     use super::*;
+
+    fn heap_with_host(
+        start: u64,
+        count: u32,
+    ) -> Option<(Box<Heap>, std::sync::Arc<host::HostHeap>)> {
+        let heap = Box::new(Heap {
+            object: Object::new(&FUNCTIONS),
+            desc: HeapDesc {
+                kind: 0,
+                count,
+                flags: SHADER_VISIBLE,
+                nodes: 0,
+            },
+            start,
+            memory: None,
+            host: Default::default(),
+            pending: Default::default(),
+            written: None,
+        });
+        let mut owned = std::sync::Arc::new(host::HostHeap::new(false, count)?);
+        std::sync::Arc::get_mut(&mut owned)
+            .expect("new host heap")
+            .bind_title(&*heap as *const Heap as usize);
+        heap.host.set(Some(owned.clone())).ok().unwrap();
+        Some((heap, owned))
+    }
+
     #[test]
     fn audit_range_matches_individual_with_aliases() {
         let memory = [0u64; 16];
@@ -2578,5 +2607,166 @@ mod audit_regressions {
         let expected = take();
         mirror_range(start, 3, 32);
         assert_eq!(take(), expected);
+    }
+
+    #[test]
+    fn registered_mirroring_does_not_reacquire_registry_while_writer_waits() {
+        let records = [0u32; 8];
+        let Some((heap, host)) = heap_with_host(records.as_ptr() as u64, 1) else {
+            return;
+        };
+        let at = &*heap as *const Heap as usize;
+        SHADER_HEAPS
+            .write()
+            .unwrap()
+            .push((records.as_ptr() as u64, records.as_ptr() as u64 + 32, at));
+        let heap = std::mem::ManuallyDrop::new(heap);
+        let (acquired_tx, acquired_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let worker_host = host.clone();
+        let handle = records.as_ptr() as u64;
+        std::thread::spawn(move || {
+            let registry = SHADER_HEAPS.read().unwrap();
+            acquired_tx.send(()).unwrap();
+            go_rx.recv().unwrap();
+            worker_host.mirror_registered(0, handle, false);
+            drop(registry);
+            done_tx.send(()).unwrap();
+        });
+        acquired_rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        let (writer_tx, writer_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            writer_tx.send(()).unwrap();
+            let _registry = SHADER_HEAPS.write().unwrap();
+        });
+        writer_rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        go_tx.send(()).unwrap();
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("registered mirror recursively acquired SHADER_HEAPS");
+        drop(std::mem::ManuallyDrop::into_inner(heap));
+    }
+
+    #[test]
+    fn refresh_owner_rejects_destroyed_and_reused_title_heaps() {
+        use std::mem::MaybeUninit;
+
+        let mut storage = MaybeUninit::<Heap>::uninit();
+        let at = storage.as_mut_ptr();
+        let records = [0u32; 8];
+        // SAFETY: storage is exclusively initialized and manually dropped below.
+        unsafe {
+            std::ptr::write(
+                at,
+                Heap {
+                    object: Object::new(&FUNCTIONS),
+                    desc: HeapDesc {
+                        kind: 0,
+                        count: 1,
+                        flags: SHADER_VISIBLE,
+                        nodes: 0,
+                    },
+                    start: records.as_ptr() as u64,
+                    memory: None,
+                    host: Default::default(),
+                    pending: Default::default(),
+                    written: None,
+                },
+            );
+        }
+        let Some(old_host) = host::HostHeap::new(false, 1) else {
+            // SAFETY: initialized above.
+            unsafe { std::ptr::drop_in_place(at) };
+            return;
+        };
+        let mut old_host = std::sync::Arc::new(old_host);
+        std::sync::Arc::get_mut(&mut old_host).unwrap().bind_title(at as usize);
+        // SAFETY: at is initialized.
+        unsafe { &*at }
+            .host
+            .set(Some(old_host.clone()))
+            .ok()
+            .unwrap();
+        SHADER_HEAPS.write().unwrap().push((
+            records.as_ptr() as u64,
+            records.as_ptr() as u64 + 32,
+            at as usize,
+        ));
+        let Some(device) = crate::host::host() else {
+            // SAFETY: initialized title heap.
+            unsafe { std::ptr::drop_in_place(at) };
+            return;
+        };
+        let (buffer, _) = device.upload_buffer(256).expect("constant buffer");
+        // SAFETY: a live upload buffer.
+        let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+        let slot = old_host.dynamic(1).expect("dynamic slot");
+        old_host.constant_at(slot, &buffer, gpu, 64);
+        let descriptor = old_host.descriptor_bytes_test(slot);
+        // SAFETY: initialized title heap; Drop removes its registry entry.
+        unsafe { std::ptr::drop_in_place(at) };
+        assert_eq!(
+            old_host.descriptor_bytes_test(slot),
+            descriptor,
+            "retained owner keeps a written descriptor readable after title release"
+        );
+        assert_eq!(
+            windows::core::Interface::as_raw(
+                &old_host.kept_in_test(slot).expect("descriptor backing")
+            ),
+            windows::core::Interface::as_raw(&buffer)
+        );
+        assert!(
+            with_heap(at as usize, &old_host, |_, _| ()).is_none(),
+            "the owned worker must not read a destroyed title heap"
+        );
+
+        let Some(replacement_host) = host::HostHeap::new(false, 1) else {
+            return;
+        };
+        let mut replacement_host = std::sync::Arc::new(replacement_host);
+        std::sync::Arc::get_mut(&mut replacement_host)
+            .unwrap()
+            .bind_title(at as usize);
+        // SAFETY: storage is uninitialized after the explicit drop.
+        unsafe {
+            std::ptr::write(
+                at,
+                Heap {
+                    object: Object::new(&FUNCTIONS),
+                    desc: HeapDesc {
+                        kind: 0,
+                        count: 1,
+                        flags: SHADER_VISIBLE,
+                        nodes: 0,
+                    },
+                    start: records.as_ptr() as u64,
+                    memory: None,
+                    host: Default::default(),
+                    pending: Default::default(),
+                    written: None,
+                },
+            );
+        }
+        // SAFETY: replacement is initialized.
+        unsafe { &*at }
+            .host
+            .set(Some(replacement_host.clone()))
+            .ok()
+            .unwrap();
+        SHADER_HEAPS.write().unwrap().push((
+            records.as_ptr() as u64,
+            records.as_ptr() as u64 + 32,
+            at as usize,
+        ));
+        assert!(
+            with_heap(at as usize, &old_host, |_, _| ()).is_none(),
+            "an address-reused heap must not match the old owner"
+        );
+        assert!(with_heap(at as usize, &replacement_host, |_, _| ()).is_some());
+        // SAFETY: replacement was initialized and is no longer registered after Drop.
+        unsafe { std::ptr::drop_in_place(at) };
     }
 }

@@ -502,6 +502,14 @@ fn argument_copies(first: &std::sync::Arc<crate::shadow::Shadow>) -> Vec<(u64, I
 }
 
 /// What one title list has set, and what its host list was last given.
+fn heap_cache_key(title: usize, host: u64) -> (usize, u64) {
+    (title, host)
+}
+
+fn fresh_table_cache_key(host: u64, table: u64, count: u32, contents: u64) -> (u64, u64, u32, u64) {
+    (host, table, count, contents)
+}
+
 #[derive(Default)]
 pub(crate) struct State {
     pipeline: usize,
@@ -558,14 +566,14 @@ pub(crate) struct State {
     host_pipeline: usize,
     /// Graphics, compute.
     host_roots: [usize; 2],
-    host_heaps: [usize; 2],
+    host_heaps: [(usize, u64); 2],
     host_heaps_set: bool,
     /// Tables made afresh in this list: (table, slot count, contents) → first
     /// dynamic slot.
-    fresh_tables: std::collections::HashMap<(u64, u32, u64), FreshTable, std::hash::BuildHasherDefault<crate::host::AddressHash>>,
-    /// The dynamic slots the list holds: title heap, host heap id, first,
+    fresh_tables: std::collections::HashMap<(u64, u64, u32, u64), FreshTable, std::hash::BuildHasherDefault<crate::host::AddressHash>>,
+    /// The dynamic slots the list holds: original host owner, host heap id, first,
     /// count; given back when the list has run, is reset or released.
-    dynamic: Vec<(usize, u64, u32, u32)>,
+    dynamic: Vec<(std::sync::Weak<crate::descriptor::host::HostHeap>, u64, u32, u32)>,
     /// Root SRVs bound as one-view tables in this list: (title heap, title
     /// address; 0 for none) → dynamic slot, and the host copy the slot
     /// shows: later draws of the list bring that one up to date, whatever
@@ -1233,7 +1241,12 @@ const OTHERS: usize = 1;
 /// The pass over the buffer views of `heap` that shaders pick by index
 /// ([`State::heap_buffers`]): their host slots are made, and the host copies
 /// they show are to be refreshed.
-fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::host::HostHeap, frame: u64) -> Vec<crate::host::aside::Refresh> {
+fn heap_buffer_pass(
+    heap: &crate::descriptor::Heap,
+    host: &crate::descriptor::host::HostHeap,
+    frame: u64,
+    registered: bool,
+) -> Vec<crate::host::aside::Refresh> {
     let started = std::time::Instant::now();
     // Per host heap: the host copy and range each slot's buffer view
     // reads, kept from pass to pass. Only the slots written since the
@@ -1282,7 +1295,12 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
         if host.copied_tabled(index, frame) {
             return None;
         }
-        let view = host.mirror(index, heap.handle(index)?, true)?;
+        let handle = heap.handle(index)?;
+        let view = if registered {
+            host.mirror_registered(index, handle, true)
+        } else {
+            host.mirror(index, handle, true)
+        }?;
         // The copy the slot shows (`buffer_copy`), not the one the
         // view's range alone would find.
         let (shadow, address, len) = crate::descriptor::host::buffer_copy(&view)?;
@@ -1433,7 +1451,7 @@ impl State {
         self.ambient_tables.clear();
         self.host_pipeline = 0;
         self.host_roots = [0; 2];
-        self.host_heaps = [0; 2];
+        self.host_heaps = [(0, 0); 2];
         self.host_heaps_set = false;
         self.fresh_tables.clear();
         self.root_srv_slots.clear();
@@ -1715,7 +1733,7 @@ impl State {
     pub(crate) fn replay(&mut self, list: &HostList) {
         self.host_pipeline = 0;
         self.host_roots = [0; 2];
-        self.host_heaps = [0; 2];
+        self.host_heaps = [(0, 0); 2];
         self.host_heaps_set = false;
         if self.topology_set {
             self.set_topology(list, self.topology);
@@ -2020,15 +2038,30 @@ impl State {
         }
         // Heaps first: a root signature with directly indexed heaps must be
         // set after them, with both a view heap and a sampler heap bound.
-        if !self.host_heaps_set || self.host_heaps != self.heaps {
+        let mut binding = [(0, 0); 2];
+        let mut resolved: [Option<std::sync::Arc<crate::descriptor::host::HostHeap>>; 2] =
+            [None, None];
+        for (i, &h) in self.heaps.iter().enumerate() {
+            if h == 0 {
+                continue;
+            }
+            let title_heap = crate::descriptor::heap(h as This);
+            if let Some(host_heap) = title_heap.host() {
+                binding[i] = heap_cache_key(h, host_heap.id());
+                resolved[i] = Some(host_heap.clone());
+            } else {
+                binding[i] = heap_cache_key(h, 0);
+            }
+        }
+        if !self.host_heaps_set || self.host_heaps != binding {
             let mut view_heap: Option<ID3D12DescriptorHeap> = None;
             let mut sampler_heap: Option<ID3D12DescriptorHeap> = None;
-            for &h in &self.heaps {
+            for (i, &h) in self.heaps.iter().enumerate() {
                 if h == 0 {
                     continue;
                 }
                 let title_heap = crate::descriptor::heap(h as This);
-                if let Some(host_heap) = title_heap.host() {
+                if let Some(host_heap) = resolved[i].as_ref() {
                     list.keep_heap(host_heap);
                     if title_heap.samplers() {
                         sampler_heap = Some(host_heap.heap.clone());
@@ -2056,7 +2089,7 @@ impl State {
                 // SAFETY: an open list and shader-visible heaps.
                 unsafe { l.SetDescriptorHeaps(&heaps) };
             }
-            self.host_heaps = self.heaps;
+            self.host_heaps = binding;
             self.host_heaps_set = true;
             self.host_roots = [0; 2];
         }
@@ -2368,7 +2401,7 @@ impl State {
             0 => None,
             h => Some(crate::descriptor::heap(h as This)),
         };
-        let Some((heap, host)) = heap.and_then(|h| Some((h, h.host()?))) else {
+        let Some(host) = heap.and_then(|h| h.host()) else {
             once!("a root UAV without a bound view heap: the draw is dropped");
             return false;
         };
@@ -2386,7 +2419,8 @@ impl State {
             }) else {
                 return false;
             };
-            self.dynamic.push((std::ptr::from_ref(heap) as usize, host.id(), index, 1));
+            self.dynamic
+                .push((std::sync::Arc::downgrade(host), host.id(), index, 1));
             if let Some((a, s)) = &shadow {
                 // SAFETY: a live buffer.
                 let base = unsafe { s.buffer.GetGPUVirtualAddress() };
@@ -2436,7 +2470,7 @@ impl State {
             0 => None,
             h => Some(crate::descriptor::heap(h as This)),
         };
-        let Some((heap, host)) = heap.and_then(|h| Some((h, h.host()?))) else {
+        let Some(host) = heap.and_then(|h| h.host()) else {
             once!("a root SRV without a bound view heap: the draw is dropped");
             return false;
         };
@@ -2462,7 +2496,8 @@ impl State {
             }) else {
                 return false;
             };
-            self.dynamic.push((std::ptr::from_ref(heap) as usize, host.id(), index, 1));
+            self.dynamic
+                .push((std::sync::Arc::downgrade(host), host.id(), index, 1));
             match &shadow {
                 Some((a, s)) => {
                     // SAFETY: a live buffer.
@@ -2546,17 +2581,19 @@ impl State {
         let mut stage = crate::timeline::span("the heap pass: begun, or done here");
         if crate::host::aside::on() {
             let at = std::ptr::from_ref(heap) as usize;
+            let expected = host.clone();
             list.refreshes_coming(move || {
-                crate::descriptor::with_heap(at, host, |heap, host| {
+                crate::descriptor::with_heap(at, &expected, |heap, host| {
                     // The list retains the original stride buffer. A newly
                     // allocated heap at the same CPU address has another one.
-                    (host.strides_gpu() == Some(gpu)).then(|| heap_buffer_pass(heap, host, frame))
+                    (host.strides_gpu() == Some(gpu))
+                        .then(|| heap_buffer_pass(heap, host, frame, true))
                 })
                     .flatten()
                     .unwrap_or_default()
             });
         } else {
-            for (shadow, from, to) in heap_buffer_pass(heap, host, frame) {
+            for (shadow, from, to) in heap_buffer_pass(heap, host, frame, false) {
                 shadow.refresh(list, from, to - from);
             }
         }
@@ -4722,7 +4759,7 @@ impl State {
                     // SAFETY: a descriptor slot in title memory.
                     h.add(unsafe { (at as *const [u32; 3]).read_unaligned() });
                 }
-                (table, n, h.0)
+                fresh_table_cache_key(host.id(), table, n, h.0)
             };
             // Who reads of it, and as what, as far as [`readable`] goes by it.
             let reader = ReadyReader {
@@ -4784,7 +4821,7 @@ impl State {
             };
             self.fresh_tables.insert(key, FreshTable { first, epoch: 0, ready: Vec::new() });
             self.dynamic
-                .push((std::ptr::from_ref(heap) as usize, host.id(), first, n));
+                .push((std::sync::Arc::downgrade(host), host.id(), first, n));
             // The title's own slots of this table: what the draw reads of
             // them it brings up to date here, in the dynamic slots.
             let title_first = heap.index(table).filter(|first| first + n <= host.count());
@@ -4883,7 +4920,7 @@ impl State {
                             host.make_null_into(index, &mut batch);
                             continue;
                         };
-                        let slot = (std::sync::Arc::downgrade(host), index);
+                        let slot = (host.clone(), index);
                         list.keep_heap(host);
                         list.defer_constants(to, address as *const u8, size as usize, slot);
                         host.constant_at_into(index, &buffer, gpu, size, &mut batch);
@@ -6379,7 +6416,16 @@ mod tests {
 
 #[cfg(test)]
 mod record_hash_tests {
-    use super::{Few, RecordHash};
+    use super::{Few, RecordHash, fresh_table_cache_key, heap_cache_key};
+
+    #[test]
+    fn cache_keys_include_host_heap_identity() {
+        assert_ne!(heap_cache_key(0x1000, 7), heap_cache_key(0x1000, 8));
+        assert_ne!(
+            fresh_table_cache_key(7, 0x2000, 4, 9),
+            fresh_table_cache_key(8, 0x2000, 4, 9)
+        );
+    }
 
     #[test]
     fn a_few_things_are_kept_in_order_however_many() {
