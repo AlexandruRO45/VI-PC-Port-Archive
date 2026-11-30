@@ -2460,6 +2460,19 @@
       "test_tier": 3,
       "testing_hint": "Verify that after the whole form is ready, split compute indirect dispatches issue a single whole-form ExecuteIndirect, and that the frame rate recovers versus main. Check warm-run whole-form loading too."
     },
+    "3530:91bc77189fad61c85d09436efd0706c88b645162": {
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated: mbcnt_folded and write_lane_folded bodies and the rest of the 8-file change are not visible for review",
+        "Folded lane recipes derive from GPL-3.0-or-later code (VIctory-NVIDIA) while the header says 'written anew'; provenance needs confirmation",
+        "Thread mapping assumes a 1-D folded host group, relying on an unverified NVIDIA 16x2 tiling claim (#1243)"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Confirm no output change for existing programs: exec-cache and own-bit keys now include `bank` (0 by default), and `fold` stays unset. Unit-test the folded thread mapping and EXEC partial-wave masks."
+    },
     "431:940f7cb7341c80a4bf493163962d1c0c2a0ee506": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
