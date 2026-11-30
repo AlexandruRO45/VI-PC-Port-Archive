@@ -6,13 +6,28 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use victory_game::{sgd5, shaderpack};
 use victory_shader::gfx10::{self, Instruction};
 use victory_shader::{Container, DxilProgram, FourCC, HwStage, ShaderError, native_programs};
 
 /// Files above this size are skipped (read whole into memory for now).
 pub(crate) const MAX_FILE: u64 = 2 << 30;
+
+/// Resolve scan roots before walking so a missing input cannot look like an empty scan.
+pub(crate) fn scan_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
+    let paths = crate::default_paths(paths)?;
+    for path in &paths {
+        let metadata = std::fs::metadata(path)
+            .with_context(|| format!("reading shader input {}", path.display()))?;
+        anyhow::ensure!(
+            metadata.is_dir() || metadata.is_file(),
+            "shader input {} is neither a regular file nor a directory",
+            path.display()
+        );
+    }
+    Ok(paths)
+}
 
 /// A shader container in a file: as is, or packed in an SGD5 record.
 pub(crate) enum Source<'a> {
@@ -391,6 +406,15 @@ fn list_effects(path: &std::path::Path, data: &[u8]) {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn missing_shader_root_is_reported() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("no-such-shader-test-input");
+    let err = scan_paths(vec![path.clone()]).unwrap_err();
+    assert!(err.to_string().contains(&path.display().to_string()));
+    assert!(scan_paths(vec![PathBuf::from(env!("CARGO_MANIFEST_DIR"))]).is_ok());
 }
 
 fn format_instruction(i: &Instruction, wave64: bool) -> String {

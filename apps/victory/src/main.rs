@@ -167,14 +167,14 @@ fn main() -> Result<()> {
             verbose,
             disasm,
             effects,
-        } => shader::run(paths, verbose || disasm, disasm, effects),
+        } => shader::run(shader::scan_paths(paths)?, verbose || disasm, disasm, effects),
         Command::Translate {
             paths,
             jobs,
             pipelines,
             cache: true,
             ..
-        } => translate::warm(paths, jobs.map(NonZeroUsize::get), pipelines),
+        } => translate::warm(shader::scan_paths(paths)?, jobs.map(NonZeroUsize::get), pipelines),
         Command::Translate {
             paths,
             validate,
@@ -183,7 +183,7 @@ fn main() -> Result<()> {
             jobs,
             cache: false,
         } => translate::run(
-            paths,
+            shader::scan_paths(paths)?,
             validate,
             pipelines,
             list,
