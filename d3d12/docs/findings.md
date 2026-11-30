@@ -858,6 +858,16 @@ Picture faults found on the way:
   is black or a parameter blacks it. To tell which: the same start with the stretch in DLSS's place and the upscale
   probe (`xstretch`, `LEONIDA_UPSCALE_PROBE=1`): lit there means DLSS's numbers (pre-exposure, exposure), black means
   the title's colour on that path. The default Series X path (the title's own upscaler) is not affected.
+  Followed up (2026-11-30): with the stretch the world is black as with DLSS (d155), so not DLSS's numbers. Nor the
+  colour input: no target of the title lies in its memory (a test build that would read through one found none,
+  d174), and saved at the end of a frame (`LEONIDA_DUMP_TARGETS`, every 2560x1440 target of two frames, d175) it holds
+  the lit world, HDR, as the title renders it. With every 3840x2160 target of a frame asked for (d194) none was saved:
+  in that frame the title renders to and writes no texture of the output's size, and the upscale's output is written
+  by our pass alone. What the title reads the world from after the upscale is still to be found; one lead is the
+  size: its upscaler was made for its shipped 1280x720 to 1920x1080 while the output is 3840x2160 here, so a later
+  pass that reads that memory through a texture of its own of another size would find title memory nobody wrote
+  (black), and the alias lookup asks for the same size. The frame's op list (`frame-<n>-ops.txt`) stops after
+  2,641 operations, before the lighting and post-processing, so it cannot show those passes as it is.
 - **The G-buffer's velocity target holds the camera's motion** (checked 2026-11-29 on the slow turn's dump of
   2026-11-29, `slowdmp`: the format-34 target of the pass frame generation tags, mid-turn): the wall, the floor and
   the trees, none of which move, carry motion, strongest at the nearest surfaces. So frame generation on Series X
