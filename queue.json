@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T18:28:08Z",
+  "generated_at": "2026-11-30T18:34:03Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 528,
-    "needing_tests": 217,
-    "ready_to_merge": 25,
-    "llm_cached": 217,
+    "needing_tests": 216,
+    "ready_to_merge": 26,
+    "llm_cached": 216,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -974,34 +974,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1303,
-      "title": "PE loader: decode the AVX masked stores a Rosetta 2 fault cannot resume",
-      "url": "https://github.com/xcl-dev/xcl/pull/1303",
-      "author": "Lucasyudi",
-      "base": "main",
-      "head_sha": "b558ec333047102add1ba3c5ec38c594cd25c087",
-      "updated_at": "2026-11-30T18:25:50Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "saintwolf"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the instruction_lengths and decodes_the_masked_stores unit tests. Check that insn_len matches a reference disassembler on sample x86-64 code and that decode returns None for truncated or non-store input.",
-      "red_flags": [
-        "Diff is cut off inside decode(); the remainder of the decoder and the two unit tests are not visible in the provided diff",
-        "insn_len is a hand-written opcode table with many special cases; coverage depends on the included unit test vectors",
-        "No runtime caller in this PR, so the decoder's output is not exercised outside its own tests"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1296,
       "title": "Recompiler: 16-bit compares read their low halves whatever op_sel says (#1293)",
       "url": "https://github.com/xcl-dev/xcl/pull/1296",
@@ -1231,7 +1203,7 @@
       "author": "throny",
       "base": "main",
       "head_sha": "cd0a6883ee53540e1743b75778c93b1c9aca1cca",
-      "updated_at": "2026-11-30T18:05:34Z",
+      "updated_at": "2026-11-30T18:30:51Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -6613,6 +6585,16 @@
       "checked_by": [
         "Blelle",
         "Pipodi"
+      ]
+    },
+    {
+      "number": 1303,
+      "title": "PE loader: decode the AVX masked stores a Rosetta 2 fault cannot resume",
+      "url": "https://github.com/xcl-dev/xcl/pull/1303",
+      "head_sha": "b558ec333047102add1ba3c5ec38c594cd25c087",
+      "checked_by": [
+        "coolpersonnn",
+        "saintwolf"
       ]
     },
     {

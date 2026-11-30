@@ -376,17 +376,6 @@
       "test_tier": 1,
       "testing_hint": "Run gpu_cmp_16_ignores_op_sel in wave32 and wave64 and confirm existing v_cmp_class_f16 op_sel tests still pass. Compare results against gfx1036 hardware for op_sel variants on f16, u16 and i16 compares."
     },
-    "1303:b558ec333047102add1ba3c5ec38c594cd25c087": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is cut off inside decode(); the remainder of the decoder and the two unit tests are not visible in the provided diff",
-        "insn_len is a hand-written opcode table with many special cases; coverage depends on the included unit test vectors",
-        "No runtime caller in this PR, so the decoder's output is not exercised outside its own tests"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the instruction_lengths and decodes_the_masked_stores unit tests. Check that insn_len matches a reference disassembler on sample x86-64 code and that decode returns None for truncated or non-store input."
-    },
     "1306:5b4069cdf0c1bb53886dca234ff9ef6888638fa2": {
       "gpu_targets": [
         "nvidia",
