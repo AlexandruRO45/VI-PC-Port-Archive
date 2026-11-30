@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T01:27:11Z",
+  "generated_at": "2026-11-30T01:28:49Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 396,
-    "needing_tests": 183,
+    "gate_passing_candidates": 400,
+    "needing_tests": 184,
     "ready_to_merge": 7,
-    "llm_cached": 183,
-    "llm_calls_this_run": 6
+    "llm_cached": 184,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -917,7 +917,7 @@
       "author": "b3IKK",
       "base": "main",
       "head_sha": "d7ced4d6ad1913c0b28280dc287755eac9e3b41c",
-      "updated_at": "2026-11-28T13:55:08Z",
+      "updated_at": "2026-11-30T01:26:33Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1096,7 +1096,7 @@
       "author": "emirduran707",
       "base": "main",
       "head_sha": "e41e10546fcaa10beeb84f906b442884d24d83b4",
-      "updated_at": "2026-11-28T07:18:18Z",
+      "updated_at": "2026-11-30T01:26:08Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -4604,6 +4604,37 @@
         "Diff is truncated at compile_here, so the whole-program compile path and linked-shader changes are not fully reviewable",
         "Multi-step directory rename, stale-bundle and index-file publish logic is race-prone and needs concurrent-writer testing",
         "Debug dir forces whole-program compilation, changing shader compile behavior when enabled"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2551,
+      "title": "Shaders: --precompile --pipelines also builds a split program's whole form",
+      "url": "https://github.com/xcl-dev/xcl/pull/2551",
+      "author": "DTsordas",
+      "base": "main",
+      "head_sha": "3567b2efdc94617de71e50be77e107991a6bd41c",
+      "updated_at": "2026-11-27T15:03:36Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run xcl shaders --precompile --pipelines on a split compute program and confirm a whole-form .chain.pso is written beside the pieces. Then confirm a warm run loads all blobs from the driver cache.",
+      "red_flags": [
+        "e2e test assumes exactly one whole-form blob by computing pieces as blobs - 1, which breaks if the count of whole forms changes",
+        "Corrupt-blob recovery test indexes files[0] without guaranteeing it is a piece rather than the whole form"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

@@ -686,6 +686,19 @@
       "test_tier": 3,
       "testing_hint": "Verify that an occlusion query around a skipped ExecuteIndirect (pending pipeline, two-pass, root-changing) reads as visible, while a Dispatch-signature ExecuteIndirect does not. Run the new unit test and a rendering smo"
     },
+    "2551:3567b2efdc94617de71e50be77e107991a6bd41c": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "e2e test assumes exactly one whole-form blob by computing pieces as blobs - 1, which breaks if the count of whole forms changes",
+        "Corrupt-blob recovery test indexes files[0] without guaranteeing it is a piece rather than the whole form"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Run xcl shaders --precompile --pipelines on a split compute program and confirm a whole-form .chain.pso is written beside the pieces. Then confirm a warm run loads all blobs from the driver cache."
+    },
     "2553:b8b9044b3fbbd83caf291d42be5029a8eb06a4aa": {
       "gpu_targets": [
         "nvidia",
