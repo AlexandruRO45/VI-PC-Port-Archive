@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T11:09:31Z",
+  "generated_at": "2026-11-30T11:11:12Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 468,
-    "needing_tests": 203,
+    "needing_tests": 204,
     "ready_to_merge": 7,
-    "llm_cached": 203,
-    "llm_calls_this_run": 0
+    "llm_cached": 204,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1001,6 +1001,41 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3517,
+      "title": "Memory: the 16-window layout keeps 4 runtime sparse windows",
+      "url": "https://github.com/xcl-dev/xcl/pull/3517",
+      "author": "CharlyRien",
+      "base": "main",
+      "head_sha": "0b4283d147b7bd5f93a9cc3d83433cdcdef9762f",
+      "updated_at": "2026-11-30T11:08:31Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:memory",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_UMA_WINDOWS=16, confirm windows 0..3 are sparse and the coherent window is 4. Check XCL_SPARSE_WINDOWS=3 and =8 apply, and that 4- and 8-window layouts still use 3.",
+      "red_flags": [
+        "Diff is truncated mid-sentence in the runtime_sparse_windows description, so the full change cannot be verified",
+        "New test returns via skip_test when the coherent window is not 3, which can hide a regression as a skip",
+        "Comment says 3.5 GB reservation while the summary cites 3.39 GB; XCL_SPARSE_WINDOWS=8 on small layouts may leave no room for coherent or vie"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
