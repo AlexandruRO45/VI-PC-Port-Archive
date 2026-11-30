@@ -2367,6 +2367,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn spilled_table_addresses_use_the_guest_wave_width() {
+        let layout = [param(Table, 8, 1), param(Table, 9, 1)];
+        // s8 writes table 0 first, then s9 writes table 1. Aliasing lanes
+        // retain the second write; distinct lanes keep their own table.
+        for (first, second, read, table32, table64) in [
+            (0, 32, 0, 1, 0),
+            (31, 63, 31, 1, 0),
+            (0, 64, 0, 1, 1),
+            (31, 63, 63, 1, 1),
+            (0, 32, 32, 1, 1),
+        ] {
+            let words = [
+                0xD761_0000,
+                (128 + first) << 9 | 8, // v_writelane_b32 v0, s8, first
+                0xD761_0000,
+                (128 + second) << 9 | 9, // v_writelane_b32 v0, s9, second
+                0xD760_0002,
+                (128 + read) << 9 | 256, // v_readlane_b32 s2, v0, read
+                0xBE83_0380, // s_mov_b32 s3, 0
+                0xF40C_0001,
+                0xFA00_0020, // s_load_dwordx8 s[0:7], s[2:3], 0x20
+                S_ENDPGM,
+            ];
+            let code: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+            for (wave64, table) in [(false, table32), (true, table64)] {
+                let p = crate::ir::build(&code, wave64, 256).unwrap();
+                // Trace the VGPR writes directly, without the structurer's spill information.
+                let r = track(&p, &layout, HwStage::Ps, None).unwrap();
+                assert_eq!(
+                    r.scalar,
+                    [((0, 4), at(table, 0x20))],
+                    "wave64={wave64}, writes={first},{second}, read={read}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn descriptors_joined_by_control_flow_are_traced_per_edge() {
         let r = track_words(
             &[
