@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T18:05:00Z",
+  "generated_at": "2026-11-30T18:07:04Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 529,
-    "needing_tests": 218,
-    "ready_to_merge": 25,
-    "llm_cached": 218,
+    "needing_tests": 217,
+    "ready_to_merge": 26,
+    "llm_cached": 217,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -920,6 +920,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2623,
+      "title": "XGameRuntime: forward every IID of a forwarding class through its own clone (#2399)",
+      "url": "https://github.com/xcl-dev/xcl/pull/2623",
+      "author": "kotekompotek",
+      "base": "main",
+      "head_sha": "41e715e5d39fc51ecd0c2227efbf232b67686294",
+      "updated_at": "2026-11-30T18:05:13Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "saintwolf"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the xgameruntime unit tests, including a_forwarding_class_answers_with_a_per_iid_clone. Confirm repeat queries for the same IID return the same clone and that the shared Obj's pc stays empty.",
+      "red_flags": [
+        "Every known IID on forwarding classes now takes the per-IID clone path, a broad behavior change beyond the XGameUi case tested",
+        "New test covers only XGameUi, so other forwarding classes and the multi-IID layout() case are unexercised",
+        "Per-IID clones are created under the alias-map lock on each first query, adding lock contention and retained allocations"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1555,
       "title": "Console CPU instructions: enforce mandatory prefix precedence for CLWB and RDPID",
       "url": "https://github.com/xcl-dev/xcl/pull/1555",
@@ -941,38 +971,6 @@
       "disagrees": false,
       "testing_hint": "Run the xcl unit tests, especially decodes_the_console_only_instructions, and confirm CLWB and RDPID still decode for valid encodings while the conflicting-prefix #UD cases return None.",
       "red_flags": [],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1384,
-      "title": "D3D12.X: clamp translated sampler LOD bias",
-      "url": "https://github.com/xcl-dev/xcl/pull/1384",
-      "author": "hajduzsolt",
-      "base": "main",
-      "head_sha": "e15ddb2dffdbf54df8944d2b71fa78165861686b",
-      "updated_at": "2026-11-30T17:58:44Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "saintwolf"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the sampler descriptor unit tests, including sampler_lod_bias_stays_within_d3d12_limits. Confirm extreme and adjacent raw LOD bias values clamp to D3D12 limits for both ordinary and comparison samplers.",
-      "red_flags": [
-        "Expected values are hand-computed fixed-point literals compared with exact float equality",
-        "No runtime sampling verification; the change only checks the descriptor output"
-      ],
       "triaged_by": "claude-haiku-5-5"
     },
     {
@@ -1234,7 +1232,7 @@
       "author": "lucsoft",
       "base": "main",
       "head_sha": "6060772137151bb3ec5994f90ef8d02f2bb24f2b",
-      "updated_at": "2026-11-30T17:30:28Z",
+      "updated_at": "2026-11-30T18:05:14Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4487,34 +4485,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2623,
-      "title": "XGameRuntime: forward every IID of a forwarding class through its own clone (#2399)",
-      "url": "https://github.com/xcl-dev/xcl/pull/2623",
-      "author": "kotekompotek",
-      "base": "main",
-      "head_sha": "41e715e5d39fc51ecd0c2227efbf232b67686294",
-      "updated_at": "2026-11-30T17:58:45Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the xgameruntime unit tests, including a_forwarding_class_answers_with_a_per_iid_clone. Confirm repeat queries for the same IID return the same clone and that the shared Obj's pc stays empty.",
-      "red_flags": [
-        "Every known IID on forwarding classes now takes the per-IID clone path, a broad behavior change beyond the XGameUi case tested",
-        "New test covers only XGameUi, so other forwarding classes and the multi-IID layout() case are unexercised",
-        "Per-IID clones are created under the alias-map lock on each first query, adding lock contention and retained allocations"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2620,
       "title": "Tests: f32 VOP1 math and bit scans against the CPU on random inputs",
       "url": "https://github.com/xcl-dev/xcl/pull/2620",
@@ -6651,6 +6621,16 @@
       "checked_by": [
         "BBareth",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 1384,
+      "title": "D3D12.X: clamp translated sampler LOD bias",
+      "url": "https://github.com/xcl-dev/xcl/pull/1384",
+      "head_sha": "e15ddb2dffdbf54df8944d2b71fa78165861686b",
+      "checked_by": [
+        "coolpersonnn",
+        "saintwolf"
       ]
     },
     {

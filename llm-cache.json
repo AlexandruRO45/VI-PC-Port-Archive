@@ -411,19 +411,6 @@
       "test_tier": 2,
       "testing_hint": "Delete a game file through the overlay, then force a failing CreateFileW/A/2 (e.g. sharing violation). Confirm the original stays hidden and OPEN_ALWAYS/CREATE_ALWAYS still report ERROR_ALREADY_EXISTS on success."
     },
-    "1384:e15ddb2dffdbf54df8944d2b71fa78165861686b": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Expected values are hand-computed fixed-point literals compared with exact float equality",
-        "No runtime sampling verification; the change only checks the descriptor output"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the sampler descriptor unit tests, including sampler_lod_bias_stays_within_d3d12_limits. Confirm extreme and adjacent raw LOD bias values clamp to D3D12 limits for both ordinary and comparison samplers."
-    },
     "1397:1e920a01147c135577d1e6dae3b185f5d72de5c6": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
