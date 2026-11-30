@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T19:45:46Z",
+  "generated_at": "2026-11-30T19:47:47Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 535,
-    "needing_tests": 206,
-    "ready_to_merge": 29,
-    "llm_cached": 206,
+    "needing_tests": 205,
+    "ready_to_merge": 30,
+    "llm_cached": 205,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -943,33 +943,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2957,
-      "title": "XGameRuntime: separate XUser COM lookup ID namespaces",
-      "url": "https://github.com/xcl-dev/xcl/pull/2957",
-      "author": "kotekompotek",
-      "base": "main",
-      "head_sha": "5c883c1149df5b45cccd78790b56fd3e6ee1faad",
-      "updated_at": "2026-11-30T19:41:24Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:docs-ci",
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the xcl unit tests, especially xuser_lookup_slots_keep_id_namespaces_separate. Confirm slot 10 accepts only the local ID, slot 12 accepts only the XUID, and XUserAddByIdWithUiAsync still resolves via find_user.",
-      "red_flags": [],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2791,
       "title": "Tests: add AMD vs NVIDIA D3D12 tiling, budget, and pipeline memory parity suite",
       "url": "https://github.com/xcl-dev/xcl/pull/2791",
@@ -1223,7 +1196,7 @@
       "author": "throny",
       "base": "main",
       "head_sha": "6597afd4e076419018f4b29d5756c1d64eae00f6",
-      "updated_at": "2026-11-30T19:16:26Z",
+      "updated_at": "2026-11-30T19:44:40Z",
       "goal": false,
       "gpu_targets": [
         "nvidia"
@@ -6478,6 +6451,16 @@
       "checked_by": [
         "saintwolf",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 2957,
+      "title": "XGameRuntime: separate XUser COM lookup ID namespaces",
+      "url": "https://github.com/xcl-dev/xcl/pull/2957",
+      "head_sha": "5c883c1149df5b45cccd78790b56fd3e6ee1faad",
+      "checked_by": [
+        "BBareth",
+        "coolpersonnn"
       ]
     },
     {
