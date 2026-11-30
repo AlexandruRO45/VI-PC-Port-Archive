@@ -590,6 +590,7 @@ class FeatureScanAtomicOutputTests(unittest.TestCase):
             preexec_fn=self.fail_file_writes if fail_writes else None,
         )
 
+    @unittest.skipIf(os.name == "nt", "preexec_fn, which these two cases need, is POSIX-only")
     def test_failed_write_keeps_existing_report(self):
         with tempfile.TemporaryDirectory() as root:
             shaders = self.make_shaders(root)
@@ -604,6 +605,7 @@ class FeatureScanAtomicOutputTests(unittest.TestCase):
             with open(report, "rb") as stream:
                 self.assertEqual(stream.read(), original)
 
+    @unittest.skipIf(os.name == "nt", "preexec_fn, which these two cases need, is POSIX-only")
     def test_failed_write_leaves_no_temporary_file(self):
         with tempfile.TemporaryDirectory() as root:
             shaders = self.make_shaders(root)
