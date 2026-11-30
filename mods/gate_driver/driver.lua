@@ -75,11 +75,14 @@ function M:step()
   if self.state == "boot" then
     if frame >= self.cfg.boot_frames and now >= self.cfg.boot_seconds then self.state = "menus" end
   elseif self.state == "menus" then
-    if self:position() then
-      self.state = "probe"
-    elseif not self.release_at and (self.press_frame == nil or frame >= self.press_frame + 3)
-        and (self.last_press == nil or now - self.last_press >= self.cfg.press_every) then
+    local may_press = not self.release_at and (self.press_frame == nil or frame >= self.press_frame + 3)
+        and (self.last_press == nil or now - self.last_press >= self.cfg.press_every)
+    if self:position() and not self.want_press then
+      -- Once Enter is up: a probe holding W would cut its press short.
+      if not self.release_at then self.state = "probe" end
+    elseif may_press then
       self:press(now, frame)
+      self.want_press = false
     end
   elseif self.state == "probe" then
     if not self.probe then
@@ -107,10 +110,10 @@ function M:step()
       -- The title placed the player itself (a load, a cutscene): no screen to press through, show control again.
       self:say("PROBE", string.format("t=%.1f", now), string.format("moved=%.1f", moved), "placed")
     else
-      -- A screen still wants a press: one, then show control again.
+      -- A screen may still want a press: one, at the menus' pace (press_every, frames moving on), then show
+      -- control again.
       self:say("PROBE", string.format("t=%.1f", now), string.format("moved=%.1f", moved), "still")
-      self.state = "menus"
-      self:press(now, frame)
+      self.state, self.want_press = "menus", true
     end
   else
     if self.state == "roam" and (self.roam_until == nil or now >= self.roam_until) then

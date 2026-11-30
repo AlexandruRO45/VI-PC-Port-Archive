@@ -198,7 +198,10 @@ ships disabled: a run enables a copy of it in a mods folder of its own (`LEONIDA
   position is known. A start that takes minutes to compile pipelines does not throw its presses away.
 - **Control.** Holding W for 3 s must move the player at least 1 m and at most 30 m. More is the title placing the
   player itself (a load, a cutscene), not a walk: it tries again (`GATE PROBE ... placed`). Less is a screen that
-  still waits: it presses once more (`GATE PROBE ... still`) and tries again.
+  still waits (`GATE PROBE ... still`): it presses once more, at the menus' pace, and tries again.
+- **Limits.** In `idle`, a mark at 0.0 m does not tell a player standing still from one the title holds (a cutscene
+  can start after control and hold the player); `roam` shows it. With a cold pipeline cache the world can take
+  minutes, and the player can stay held: `GATE CONTROL` then comes late, or `GATE FAIL no control` at 900 s.
 - **Then.** `idle` (the default) stands still, for measuring. `roam` walks a fixed loop: W, with short J and L turns
   (the stand-in pad's right stick turns the camera).
 - **Its log lines.** Through `leonida.log`, the log is also its heartbeat:

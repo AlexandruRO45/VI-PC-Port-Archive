@@ -1168,6 +1168,14 @@ fn the_gate_driver_fails_without_a_position_or_without_control() {
         log.iter().any(|l| l.starts_with("GATE FAIL no control")),
         "{log:?}"
     );
+    // A probe that shows no move asks for a press at the menus' pace, not right away: one every 25 s.
+    let presses: Vec<f64> = log
+        .iter()
+        .filter(|l| l.starts_with("GATE PRESS"))
+        .map(|l| seconds_of(l))
+        .collect();
+    assert!(presses.len() <= 9, "{log:?}");
+    assert!(presses.windows(2).all(|w| w[1] - w[0] >= 24.9), "{log:?}");
 }
 
 #[test]
