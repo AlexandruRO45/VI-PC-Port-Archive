@@ -329,7 +329,7 @@ pub(crate) fn track_copy(start: usize, len: usize, views: bool) -> Option<Tracke
 }
 
 fn track_as(start: usize, len: usize, views: bool, copy: bool) -> Option<Tracked> {
-    if len == 0 {
+    if len == 0 || crate::switch::on("VICTORY_NO_WATCH_GUARDS") {
         return None;
     }
     let end = start + len;

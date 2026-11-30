@@ -6,11 +6,17 @@
 mod census;
 mod inspect;
 mod prebuild;
+#[cfg(windows)]
+mod private_heap;
 mod run;
 mod shader;
 mod translate;
 
 use std::num::NonZeroUsize;
+#[cfg(windows)]
+#[global_allocator]
+static ALLOC: private_heap::PrivateHeap = private_heap::PrivateHeap;
+
 use std::path::PathBuf;
 
 use anyhow::Result;
