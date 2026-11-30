@@ -722,19 +722,6 @@
       "test_tier": 3,
       "testing_hint": "With XCL_SHADER_DEBUG_DIR set, confirm each DXC shader bundle holds the DXIL, PDB, HLSL and manifest with pdb_fnv64. Swap a PDB or remove the hash and confirm a rebuild; run verify_shader_dump.py and its test."
     },
-    "2565:97376ee13636653cf6d1853dd330fe0290285cab": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The GPU parity check silently returns early when wave32 is unsupported, so CI without wave32 covers only the DXIL validation and disassembly",
-        "The measured-impact section of the description is truncated mid-sentence, so the claimed 573-program sweep results cannot be verified from t"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run valu_carry_ops_avoid_i64_and_match_gpu, then the recompiler suite. On a wave32 device, confirm the 32 boundary cases match for all three opcodes, including the carry/borrow-out masks."
-    },
     "2566:7f108b8d0378be39cfa6b546d87c5fe465743056": {
       "gpu_targets": [
         "nvidia",
@@ -1088,17 +1075,6 @@
       "test_tier": 3,
       "testing_hint": "Build a compute PSO through a console stream desc with a FLAGS subobject and confirm the driver receives the nonzero Flags value. Also confirm that existing driver cache entries still resolve after the cache key change."
     },
-    "2702:d4baa281541c058cda6cd4553d5c0f9f26249918": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated; the Bits::put u128 widening and the BC6H/BC7 anchor bitmask changes cannot be reviewed.",
-        "Bits::put uses a 64-bit mask before widening; verify shifts of 64 or more cannot occur.",
-        "pairs() zips against as_chunks_mut and silently truncates on length mismatch; no assertion guards the input length."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Confirm decompressed output is bit-identical to the previous implementation for BCPack BC1, BC3, BC4, BC5, BC6H, and BC7 blocks, including the zigzag and index-residual edge cases."
-    },
     "2766:2e146f94038bb19b1acaab3a4313feceea39d513": {
       "gpu_targets": [
         "nvidia",
@@ -1282,20 +1258,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the launcher with a relative XCL_DATA_ROOT from a directory other than the game folder. Confirm boot.json stores an absolute data_dir and the host starts past configuration loading."
-    },
-    "3101:284cda778a5c030f5f324b2e9c5c9c4f1da11f3a": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-line in warm_replay.rs; the checkpoint, discard_since, accepted() signature, and v2-index rejection logic are not visi",
-        "Test references warm_replay::capture_for_test, which is not in the shown diff, so compilation cannot be confirmed.",
-        "Receipt deferral depends on the new Pass enum and file stamps; stale or incomplete index revalidation paths need exercising."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify a two-pass mesh recipe is deferred only when both its mesh and compute receipts exist and match, and that a failed heap-window attempt's receipts are dropped before the switch-form retry."
     },
     "3146:559bf786ffd0982a76a0975e9f163e94cf2430ba": {
       "gpu_targets": [

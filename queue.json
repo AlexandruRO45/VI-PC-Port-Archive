@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T20:06:50Z",
+  "generated_at": "2026-11-30T20:12:12Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 535,
-    "needing_tests": 201,
+    "gate_passing_candidates": 534,
+    "needing_tests": 198,
     "ready_to_merge": 33,
-    "llm_cached": 201,
+    "llm_cached": 198,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -491,38 +491,6 @@
         "Diff is truncated; the new int_minmax_tests body and its assertions cannot be fully reviewed",
         "simplify_op now returns early for every dx.op.call, skipping any other Call simplifications that previously ran",
         "Range analysis changes emitted code for all shaders using i32 min/max, so regressions would appear broadly in rendering"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2565,
-      "title": "Recompiler: lower 32-bit VALU add/sub with carry without i64 in direct DXIL",
-      "url": "https://github.com/xcl-dev/xcl/pull/2565",
-      "author": "ramon-victor",
-      "base": "main",
-      "head_sha": "97376ee13636653cf6d1853dd330fe0290285cab",
-      "updated_at": "2026-11-28T13:24:13Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": true,
-      "testing_hint": "Run valu_carry_ops_avoid_i64_and_match_gpu, then the recompiler suite. On a wave32 device, confirm the 32 boundary cases match for all three opcodes, including the carry/borrow-out masks.",
-      "red_flags": [
-        "The GPU parity check silently returns early when wave32 is unsupported, so CI without wave32 covers only the DXIL validation and disassembly",
-        "The measured-impact section of the description is truncated mid-sentence, so the claimed 573-program sweep results cannot be verified from t"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3374,39 +3342,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3101,
-      "title": "Shaders: verify native two-pass recipe receipts",
-      "url": "https://github.com/xcl-dev/xcl/pull/3101",
-      "author": "thehollowedone",
-      "base": "main",
-      "head_sha": "284cda778a5c030f5f324b2e9c5c9c4f1da11f3a",
-      "updated_at": "2026-11-30T16:54:52Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify a two-pass mesh recipe is deferred only when both its mesh and compute receipts exist and match, and that a failed heap-window attempt's receipts are dropped before the switch-form retry.",
-      "red_flags": [
-        "Diff is truncated mid-line in warm_replay.rs; the checkpoint, discard_since, accepted() signature, and v2-index rejection logic are not visi",
-        "Test references warm_replay::capture_for_test, which is not in the shown diff, so compilation cannot be confirmed.",
-        "Receipt deferral depends on the new Pass enum and file stamps; stale or incomplete index revalidation paths need exercising."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3083,
       "title": "Launcher: resolve relative XCL_DATA_ROOT before starting the host",
       "url": "https://github.com/xcl-dev/xcl/pull/3083",
@@ -3776,34 +3711,6 @@
         "Test code is taken from another contributor's PR; verify licensing and provenance before merging",
         "Hardcoded fixture counts (32_775 insts, 16_385 rpo, 120 reloads) are brittle to unrelated analysis changes",
         "Env-gated benchmark and DXIL baseline comparison paths are not exercised by default CI"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2702,
-      "title": "BCPack: replace bit-packing loops with compile-time LUTs and precomputed masks in victory",
-      "url": "https://github.com/xcl-dev/xcl/pull/2702",
-      "author": "Decodere",
-      "base": "main",
-      "head_sha": "d4baa281541c058cda6cd4553d5c0f9f26249918",
-      "updated_at": "2026-11-26T07:14:03Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:directstorage"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm decompressed output is bit-identical to the previous implementation for BCPack BC1, BC3, BC4, BC5, BC6H, and BC7 blocks, including the zigzag and index-residual edge cases.",
-      "red_flags": [
-        "Diff is truncated; the Bits::put u128 widening and the BC6H/BC7 anchor bitmask changes cannot be reviewed.",
-        "Bits::put uses a 64-bit mask before widening; verify shifts of 64 or more cannot occur.",
-        "pairs() zips against as_chunks_mut and silently truncates on length mismatch; no assertion guards the input length."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
