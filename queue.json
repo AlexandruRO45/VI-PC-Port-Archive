@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T21:53:20Z",
+  "generated_at": "2026-11-30T21:59:14Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 533,
-    "needing_tests": 201,
+    "gate_passing_candidates": 532,
+    "needing_tests": 200,
     "ready_to_merge": 33,
-    "llm_cached": 201,
-    "llm_calls_this_run": 3
+    "llm_cached": 200,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -852,7 +852,7 @@
       "author": "BBareth",
       "base": "main",
       "head_sha": "58815f7c3f3c0e17df5cb70f80b33c9ac9a6a319",
-      "updated_at": "2026-11-30T21:09:45Z",
+      "updated_at": "2026-11-30T21:51:48Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1248,37 +1248,6 @@
         "Steady targets are never retired, so every live small render target keeps a recheck entry and adds whole-content hashing up to 512 KiB every",
         "stream_fingerprint copies the full texture via read_committed before hashing, adding allocation and copy cost not bounded by the per-frame b",
         "The diff is truncated before the new test body ends, so the test's assertions and the budget-deferral path cannot be fully verified from the"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3536,
-      "title": "D3D12.X: compile the indirect guard with DXC, and guard split chains",
-      "url": "https://github.com/xcl-dev/xcl/pull/3536",
-      "author": "lucsoft",
-      "base": "main",
-      "head_sha": "6060772137151bb3ec5994f90ef8d02f2bb24f2b",
-      "updated_at": "2026-11-30T21:49:35Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify the guard program compiles with DXC cs_6_0 and that split-compute ExecuteIndirect runs the guard before the chain, with counts clamped and the checked buffer returned to UNORDERED_ACCESS. Confirm the world-load ha",
-      "red_flags": [
-        "If DXC fails, the D3DCompile fallback can also fail. check() then returns None and the raw counts reach the GPU unguarded, with only a log l",
-        "Tests now skip when no DXC is found, so under-covered environments can pass without exercising the guard or its state transitions.",
-        "The PR description's hang evidence is truncated mid-sentence, so the causal claim is not fully supported in the text provided."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

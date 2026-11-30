@@ -2271,20 +2271,6 @@
       "test_tier": 3,
       "testing_hint": "Run the new wave32 liveness/taint unit test and the existing ps_masks tests, then confirm wave32 pixel shaders on wave32 NVIDIA hardware render correctly and wave64 output is unchanged. Re-test the reported world FPS dro"
     },
-    "3536:6060772137151bb3ec5994f90ef8d02f2bb24f2b": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "If DXC fails, the D3DCompile fallback can also fail. check() then returns None and the raw counts reach the GPU unguarded, with only a log l",
-        "Tests now skip when no DXC is found, so under-covered environments can pass without exercising the guard or its state transitions.",
-        "The PR description's hang evidence is truncated mid-sentence, so the causal claim is not fully supported in the text provided."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify the guard program compiles with DXC cs_6_0 and that split-compute ExecuteIndirect runs the guard before the chain, with counts clamped and the checked buffer returned to UNORDERED_ACCESS. Confirm the world-load ha"
-    },
     "3537:cd0a6883ee53540e1743b75778c93b1c9aca1cca": {
       "gpu_targets": [
         "nvidia",
