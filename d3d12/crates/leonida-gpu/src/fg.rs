@@ -691,6 +691,22 @@ pub(crate) fn start(device: &ID3D12Device, factory: IDXGIFactory2) -> IDXGIFacto
     unsafe { IDXGIFactory2::from_raw(raw) }
 }
 
+/// The native swap chain behind Streamline's proxy `proxy`, if frame generation started (`crate::shown`
+/// hooks its presents); `None` without Streamline or when `proxy` is not one of its proxies.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn native_swap_chain(proxy: &windows::Win32::Graphics::Dxgi::IDXGISwapChain3) -> Option<windows::Win32::Graphics::Dxgi::IDXGISwapChain3> {
+    use windows::Win32::Graphics::Dxgi::{IDXGISwapChain, IDXGISwapChain3};
+    let fg = STATE.get()?.as_ref()?;
+    // SAFETY: a live swap chain; SL gives back an added reference to the native one, or fails.
+    let raw = unsafe { fg.sl.get_native_interface(proxy.as_raw()) }.ok()?;
+    if raw.is_null() {
+        return None;
+    }
+    // SAFETY: SL's added reference, now ours; asked for the interface the caller needs.
+    let base = unsafe { IDXGISwapChain::from_raw(raw) };
+    base.cast::<IDXGISwapChain3>().ok()
+}
+
 /// What the last DLSS upscale read: the frame's numbers and its depth and motion vectors (title
 /// resources, whose host copies and states are looked up at the present).
 struct Latest {
