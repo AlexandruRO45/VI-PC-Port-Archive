@@ -43,6 +43,12 @@ use crate::streamline as sl;
 /// Frames to generate per rendered frame (1 = 2x .. 5 = 6x), 0: off, as `LEONIDA_FRAME_GEN`
 /// says now (the F1 menu changes it while running).
 fn wanted_now() -> u32 {
+    // Leonida: by turns, for what generation costs a rendered frame (`LEONIDA_AB=<s>,LEONIDA_FG_TURNS`, diagnostics
+    // builds): off in the phases the switch is off, as the F1 menu turns it off (its resources kept).
+    #[cfg(feature = "diagnostics")]
+    if crate::ab::pick("LEONIDA_FG_TURNS") == Some(false) {
+        return 0;
+    }
     std::env::var("LEONIDA_FRAME_GEN").ok().and_then(|v| v.trim().parse::<u32>().ok()).map_or(0, |n| n.clamp(1, 6) - 1)
 }
 
