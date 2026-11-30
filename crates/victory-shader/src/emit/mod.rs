@@ -100,6 +100,7 @@ mod permlane_tests;
 mod probe_tests;
 #[cfg(all(test, windows))]
 mod raw_load_tests;
+pub mod loop_cap;
 pub mod loop_probe;
 pub mod ray_probe;
 mod rect;
@@ -894,6 +895,7 @@ fn emit_program(
         early_depth,
         loop_probe::applies_to(c.bytes),
         loop_probe::tag_of(c.bytes),
+        loop_cap::cap_for(c.bytes),
     )?;
     let wave_size = l.wave_size;
     let shader = HostShader {

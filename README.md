@@ -37,6 +37,7 @@ Settings go after the mode, or in `run.conf`:
 | `VICTORY_FULLSCREEN=1` | Borderless full screen |
 | `VICTORY_FULLSCREEN_RES=2560x1440` | Its size, if not the screen's |
 | `VICTORY_BVH_BUILDER=0` | No ray tracing |
+| `VICTORY_LOOP_CAPS=a1b20bc47e3c9597=512` | Lower loop limit for named shaders (RT traversal lanes stuck on bad nodes) |
 | `VICTORY_FSR_4K=performance` | FSR 4 to 4K, after `./setup.sh fsr4` |
 | `MUTE=1` | No sound |
 

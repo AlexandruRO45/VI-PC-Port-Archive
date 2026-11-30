@@ -251,7 +251,7 @@ impl LowerIndex {
 
 #[cfg(test)]
 pub(crate) fn lower(parts: &Parts) -> Result<Lowered, ShaderError> {
-    lower_with_exits(parts, false, false, false, false, false, false, None)
+    lower_with_exits(parts, false, false, false, false, false, false, None, None)
 }
 
 pub(super) fn lower_with_exits(
@@ -263,6 +263,7 @@ pub(super) fn lower_with_exits(
     early_depth: bool,
     loop_probe: bool,
     fault_tag: Option<u32>,
+    loop_cap: Option<u32>,
 ) -> Result<Lowered, ShaderError> {
     lower_mode(
         parts,
@@ -274,6 +275,7 @@ pub(super) fn lower_with_exits(
         early_depth,
         loop_probe,
         fault_tag,
+        loop_cap,
     )
 }
 
@@ -304,7 +306,7 @@ fn counted_in_threads(parts: &Parts) -> bool {
 /// bc3cd4b0, which does so for two of the programs by their digests).
 #[cfg(test)]
 pub(super) fn lower_counted(parts: &Parts, counted: bool) -> Result<Lowered, ShaderError> {
-    lower_mode(parts, counted, false, false, false, false, false, false, None)
+    lower_mode(parts, counted, false, false, false, false, false, false, None, None)
 }
 
 fn lower_mode(
@@ -317,6 +319,7 @@ fn lower_mode(
     early_depth: bool,
     loop_probe: bool,
     fault_tag: Option<u32>,
+    loop_cap: Option<u32>,
 ) -> Result<Lowered, ShaderError> {
     let idx = LowerIndex::build(parts);
     let mut bad = HashMap::new();
@@ -326,6 +329,7 @@ fn lower_mode(
         lower.ray_probe = ray_probe;
         lower.loop_probe = loop_probe;
         lower.fault_tag = fault_tag;
+        lower.loop_cap = loop_cap;
         lower.sick = sick && lower.s.pixel;
         if early_depth {
             lower.s.flags |= flags::EARLY_DEPTH_STENCIL;
@@ -696,6 +700,8 @@ struct Lower<'a> {
     ray_probe: bool,
     loop_probe: bool,
     fault_tag: Option<u32>,
+    /// This program's own limit (`loop_cap.rs`, `VICTORY_LOOP_CAPS`).
+    loop_cap: Option<u32>,
     sick: bool,
     sick_marks: HashMap<u8, V>,
 }
@@ -2663,6 +2669,7 @@ impl<'a> Lower<'a> {
             ray_probe: false,
             loop_probe: false,
             fault_tag: None,
+            loop_cap: None,
             sick: false,
             sick_marks: HashMap::new(),
         }
@@ -18331,6 +18338,11 @@ impl<'a> Lower<'a> {
         // 14-25 frames in, in a minimap or shadow mesh draw; with every
         // loop cut at 64 it ran 90 frames. Raise them again once shaders
         // stop reading data that is not there yet.)
+        if let Some(cap) = self.loop_cap
+            && super::loop_limit() == LOOP_LIMIT
+        {
+            return cap;
+        }
         match super::loop_limit() {
             LOOP_LIMIT if self.s.pixel => 1 << 7,
             LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => 1 << 8,
