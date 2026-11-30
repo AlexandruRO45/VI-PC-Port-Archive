@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T19:19:44Z",
+  "generated_at": "2026-11-30T19:21:39Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 534,
-    "needing_tests": 207,
+    "gate_passing_candidates": 533,
+    "needing_tests": 205,
     "ready_to_merge": 27,
-    "llm_cached": 207,
+    "llm_cached": 205,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -3540,7 +3540,7 @@
       "author": "kotekompotek",
       "base": "main",
       "head_sha": "5c883c1149df5b45cccd78790b56fd3e6ee1faad",
-      "updated_at": "2026-11-27T10:56:37Z",
+      "updated_at": "2026-11-30T19:20:38Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -5270,30 +5270,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1700,
-      "title": "util: a negative return spec past i64::MIN is refused, not flipped positive",
-      "url": "https://github.com/xcl-dev/xcl/pull/1700",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "b509a70707bff971ca7e12e3560d4d0c5ccdf51d",
-      "updated_at": "2026-11-26T16:08:46Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the xcl unit tests, including the new a_negative_return_spec_is_not_wrapped_around_i64_min. Confirm that -1, i64::MIN, and whole u64 specs still parse, and that stubdb.toml and init_db return overrides still load.",
-      "red_flags": [
-        "Out-of-range negative return specs in data/stubdb.toml or init_db overrides would now return None; confirm no existing entry relies on the o"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1616,
       "title": "Recompiler: invalidate SGPR state on S_MOVRELSD_2_B32 in upper_lanes",
       "url": "https://github.com/xcl-dev/xcl/pull/1616",
@@ -5352,44 +5328,13 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1473,
-      "title": "Recompiler: implement S_QUADMASK_B32 and S_QUADMASK_B64",
-      "url": "https://github.com/xcl-dev/xcl/pull/1473",
-      "author": "hajduzsolt",
-      "base": "main",
-      "head_sha": "be1fa02b4d90d43cdcd9ad5dfb3d32e2c5e9973e",
-      "updated_at": "2026-11-26T16:08:06Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scalar_quadmask_b32_and_b64 and gpu_scalar_quadmask. Confirm the b32 result is an 8-bit quad mask, the b64 result packs low and high masks into the low dword with the high dword zero, and SCC is set only when the mas",
-      "red_flags": [
-        "gpu_scalar_quadmask is gated on gpu_ready() and targets one specific AMD GPU, so it may be skipped in CI and gives no NVIDIA coverage",
-        "No wave32/wave64 semantics or GCN/RDNA reference is given for S_QUADMASK behavior"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1433,
       "title": "VFS: validate CreateFile2 parameters before reading flags",
       "url": "https://github.com/xcl-dev/xcl/pull/1433",
       "author": "hajduzsolt",
       "base": "main",
       "head_sha": "f1a5aa3dcab19ee12f71e95e83f562ad2eae441d",
-      "updated_at": "2026-11-30T19:18:57Z",
+      "updated_at": "2026-11-30T19:19:10Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -6208,7 +6153,7 @@
       "author": "Michael-Glaser",
       "base": "main",
       "head_sha": "40f90f7b09fcad72ebcc4822b77b8f521e3049a7",
-      "updated_at": "2026-11-27T12:01:38Z",
+      "updated_at": "2026-11-30T19:20:39Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
