@@ -2029,6 +2029,7 @@ impl State {
                 }
                 let title_heap = crate::descriptor::heap(h as This);
                 if let Some(host_heap) = title_heap.host() {
+                    list.keep_heap(host_heap);
                     if title_heap.samplers() {
                         sampler_heap = Some(host_heap.heap.clone());
                     } else {
@@ -2371,7 +2372,7 @@ impl State {
             once!("a root UAV without a bound view heap: the draw is dropped");
             return false;
         };
-        let key = (std::ptr::from_ref(heap) as usize, address.unwrap_or(0));
+        let key = (host.id() as usize, address.unwrap_or(0));
         let index = if let Some(&(index, ref shadow)) = self.root_uav_slots.get(&key) {
             if let Some((a, s)) = address.zip(shadow.as_ref()) {
                 ready(a, s);
@@ -2385,7 +2386,7 @@ impl State {
             }) else {
                 return false;
             };
-            self.dynamic.push((key.0, host.id(), index, 1));
+            self.dynamic.push((std::ptr::from_ref(heap) as usize, host.id(), index, 1));
             if let Some((a, s)) = &shadow {
                 // SAFETY: a live buffer.
                 let base = unsafe { s.buffer.GetGPUVirtualAddress() };
@@ -2442,7 +2443,7 @@ impl State {
         // A view that begins early is another view than one that does not
         // (title addresses stay below bit 63).
         let key = (
-            std::ptr::from_ref(heap) as usize,
+            host.id() as usize,
             address.unwrap_or(0) | u64::from(biased) << 63,
         );
         let index = if let Some(&(index, ref shadow)) = self.root_srv_slots.get(&key) {
@@ -2461,7 +2462,7 @@ impl State {
             }) else {
                 return false;
             };
-            self.dynamic.push((key.0, host.id(), index, 1));
+            self.dynamic.push((std::ptr::from_ref(heap) as usize, host.id(), index, 1));
             match &shadow {
                 Some((a, s)) => {
                     // SAFETY: a live buffer.
@@ -2546,10 +2547,10 @@ impl State {
         if crate::host::aside::on() {
             let at = std::ptr::from_ref(heap) as usize;
             list.refreshes_coming(move || {
-                crate::descriptor::with_heap(at, |heap| {
+                crate::descriptor::with_heap(at, host, |heap, host| {
                     // The list retains the original stride buffer. A newly
                     // allocated heap at the same CPU address has another one.
-                    heap.host().filter(|h| h.strides_gpu() == Some(gpu)).map(|h| heap_buffer_pass(heap, h, frame))
+                    (host.strides_gpu() == Some(gpu)).then(|| heap_buffer_pass(heap, host, frame))
                 })
                     .flatten()
                     .unwrap_or_default()
@@ -4884,7 +4885,8 @@ impl State {
                             host.make_null_into(index, &mut batch);
                             continue;
                         };
-                        let slot = (std::ptr::from_ref(heap) as usize, index);
+                        let slot = (std::sync::Arc::downgrade(host), index);
+                        list.keep_heap(host);
                         list.defer_constants(to, address as *const u8, size as usize, slot);
                         host.constant_at_into(index, &buffer, gpu, size, &mut batch);
                     }

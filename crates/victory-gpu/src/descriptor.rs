@@ -111,7 +111,7 @@ pub(crate) struct Heap {
     /// descriptor order when a draw first uses them (decision 0007, step
     /// 3); slots written before wait in `pending`.
     #[cfg(windows)]
-    host: std::sync::OnceLock<Option<host::HostHeap>>,
+    host: std::sync::OnceLock<Option<std::sync::Arc<host::HostHeap>>>,
     #[cfg(windows)]
     pending: std::sync::Mutex<Vec<u32>>,
     /// Changed pages of a placed shader-visible heap. Some titles copy
@@ -135,7 +135,7 @@ impl Heap {
     /// Made late because a host view heap the size of the title's
     /// costs over 100 MB of commit, which its boot needs for its page pool.
     #[cfg(windows)]
-    pub(crate) fn host(&self) -> Option<&host::HostHeap> {
+    pub(crate) fn host(&self) -> Option<&std::sync::Arc<host::HostHeap>> {
         if let Some(h) = self.host.get() {
             return h.as_ref();
         }
@@ -149,9 +149,11 @@ impl Heap {
         self.host
             .get_or_init(|| {
                 let step = u64::from(increment(self.desc.kind)?);
-                let mut h = host::HostHeap::new(self.samplers(), self.desc.count)?;
+                let mut h = std::sync::Arc::new(host::HostHeap::new(self.samplers(), self.desc.count)?);
                 {
-                    let mut batch = host::QueueFlusher::new_unpublished(&mut h);
+                    let mut batch = host::QueueFlusher::new_unpublished(
+                        std::sync::Arc::get_mut(&mut h).expect("new host heap has one owner"),
+                    );
                     for i in pending.drain(..) {
                         batch.mirror(i, self.start + u64::from(i) * step, false);
                     }
@@ -970,10 +972,16 @@ pub(crate) fn lent_heap() -> Option<usize> {
 /// `f` of the title heap at `heap`, if that heap still exists; it stays
 /// until `f` is done.
 #[cfg(windows)]
-pub(crate) fn with_heap<T>(heap: usize, f: impl FnOnce(&Heap) -> T) -> Option<T> {
+pub(crate) fn with_heap<T>(
+    heap: usize,
+    expected: &std::sync::Arc<host::HostHeap>,
+    f: impl FnOnce(&Heap, &host::HostHeap) -> T,
+) -> Option<T> {
     let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
     // SAFETY: registered heaps are live (removed when dropped).
-    heaps.iter().any(|&(_, _, h)| h == heap).then(|| f(unsafe { &*(heap as *const Heap) }))
+    let heap = heaps.iter().any(|&(_, _, h)| h == heap).then(|| unsafe { &*(heap as *const Heap) })?;
+    let host = heap.host.get()?.as_ref()?;
+    std::sync::Arc::ptr_eq(host, expected).then(|| f(heap, host))
 }
 
 /// Gives back a batch of dynamic slot ranges under a single `SHADER_HEAPS`
@@ -1004,7 +1012,7 @@ pub(crate) fn release_dynamic_batch(items: impl IntoIterator<Item = (usize, u64,
             } else {
                 None
             };
-            current = Some((heap, id, host));
+            current = Some((heap, id, host.map(|host| &**host)));
         }
         if matches!(current, Some((_, _, Some(_)))) {
             batch.push((first, n));
@@ -1058,14 +1066,20 @@ pub(crate) fn constant_slots(
     if slots.is_empty() {
         return;
     }
+
     let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
     let resolve = |heap: usize| -> Option<&host::HostHeap> {
         if heaps.iter().any(|&(_, _, id)| id == heap) {
             // SAFETY: registered heaps are live (removed when dropped).
-            unsafe { &*(heap as *const Heap) }.host.get().and_then(|o| o.as_ref())
+            return unsafe { &*(heap as *const Heap) }
+                .host
+                .get()
+                .and_then(|o| o.as_ref())
+                .map(|host| &**host)
         } else {
             None
         }
+
     };
     let mut cached: Option<(usize, Option<&host::HostHeap>)> = None;
     let mut batch: Vec<(u32, u64, u32)> = Vec::with_capacity(slots.len());
@@ -1096,6 +1110,36 @@ pub(crate) fn constant_slots(
     {
         host.constant_at_batch(buffer, &batch);
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn constant_slots_owned(
+    buffer: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    slots: &[(std::sync::Weak<host::HostHeap>, u32, u64, u32)],
+) {
+    let mut current: Option<std::sync::Arc<host::HostHeap>> = None;
+    let mut batch = Vec::new();
+    let flush = |current: &Option<std::sync::Arc<host::HostHeap>>, batch: &mut Vec<(u32, u64, u32)>| {
+        if let Some(host) = current {
+            if !batch.is_empty() {
+                host.constant_at_batch(buffer, batch);
+            }
+        }
+        batch.clear();
+    };
+    for (heap, index, gpu, size) in slots {
+        let Some(host) = heap.upgrade() else {
+            flush(&current, &mut batch);
+            current = None;
+            continue;
+        };
+        if current.as_ref().map_or(true, |current| !std::sync::Arc::ptr_eq(current, &host)) {
+            flush(&current, &mut batch);
+            current = Some(host);
+        }
+        batch.push((*index, *gpu, *size));
+    }
+    flush(&current, &mut batch);
 }
 
 #[cfg(windows)]

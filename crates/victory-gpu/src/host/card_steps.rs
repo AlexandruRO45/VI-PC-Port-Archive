@@ -309,7 +309,7 @@ fn lay_out(places: &mut [Place], gap: usize) -> Vec<Span> {
 pub(super) enum FillTo {
     /// A descriptor slot that shows the fill's memory, and nothing else does
     /// (title heap, slot): it is made to show our buffer instead.
-    Slot(usize, u32),
+    Slot(std::sync::Weak<crate::descriptor::host::HostHeap>, u32),
     /// A buffer the card can write, filled from its beginning.
     Buffer(ID3D12Resource),
 }
@@ -772,7 +772,7 @@ enum To {
     /// A host copy, and the title address.
     Copy(Arc<Shadow>, usize),
     /// A descriptor slot (title heap, slot).
-    Slot(usize, u32),
+    Slot(std::sync::Weak<crate::descriptor::host::HostHeap>, u32),
     /// A buffer's beginning.
     Buffer(ID3D12Resource),
 }
@@ -875,7 +875,7 @@ pub(super) struct Taken {
 /// made a view of the bytes the list copies into the buffer between
 /// ([`Own`]) for them (heap, index, address, bytes).
 pub(super) struct Slots {
-    ops: Vec<(usize, u32, u64, u32)>,
+    ops: Vec<(std::sync::Weak<crate::descriptor::host::HostHeap>, u32, u64, u32)>,
     between: ID3D12Resource,
     parts: usize,
 }
@@ -895,10 +895,12 @@ impl Slots {
     pub(super) fn write(self) {
         let Slots { ops, between, parts } = self;
         crate::land::each_view(true, parts, &|part| {
-            for &(heap, index, gpu, len) in &ops {
+            for &(ref heap, index, gpu, len) in &ops {
                 if index as usize / 4 % parts == part {
                     // (A heap that is gone: nothing can read the slot.)
-                    crate::descriptor::constant_slot(heap, index, &between, gpu, len);
+                    if let Some(heap) = heap.upgrade() {
+                        heap.constant_at(index, &between, gpu, len);
+                    }
                 }
             }
         });
@@ -1156,8 +1158,8 @@ impl Host {
             Some(Slots {
                 ops: ops
                     .iter()
-                    .filter_map(|op| match op.to {
-                        To::Slot(heap, index) => Some((heap, index, gpu + op.at, op.len as u32)),
+                    .filter_map(|op| match &op.to {
+                        To::Slot(heap, index) => Some((heap.clone(), *index, gpu + op.at, op.len as u32)),
                         _ => None,
                     })
                     .collect(),
@@ -1172,16 +1174,16 @@ impl Host {
                 let mut batch = Vec::with_capacity(ops.len());
                 for op in &ops {
                     if let To::Slot(heap, index) = &op.to {
-                        batch.push((*heap, *index, gpu + op.at, op.len as u32));
+                        batch.push((heap.clone(), *index, gpu + op.at, op.len as u32));
                     }
                 }
-                crate::descriptor::constant_slots(&own.between, &batch);
+                crate::descriptor::constant_slots_owned(&own.between, &batch);
             } else {
-                let mut buckets: Vec<Vec<(usize, u32, u64, u32)>> =
+                let mut buckets: Vec<Vec<(std::sync::Weak<crate::descriptor::host::HostHeap>, u32, u64, u32)>> =
                     (0..parts).map(|_| Vec::with_capacity(ops.len() / parts + 16)).collect();
                 for op in &ops {
                     if let To::Slot(heap, index) = &op.to {
-                        buckets[*index as usize / 4 % parts].push((*heap, *index, gpu + op.at, op.len as u32));
+                        buckets[*index as usize / 4 % parts].push((heap.clone(), *index, gpu + op.at, op.len as u32));
                     }
                 }
                 let jobs: Vec<Box<dyn FnOnce() + Send>> = buckets
@@ -1189,7 +1191,7 @@ impl Host {
                     .filter(|b| !b.is_empty())
                     .map(|bucket| {
                         let between = own.between.clone();
-                        Box::new(move || crate::descriptor::constant_slots(&between, &bucket)) as Box<dyn FnOnce() + Send>
+                        Box::new(move || crate::descriptor::constant_slots_owned(&between, &bucket)) as Box<dyn FnOnce() + Send>
                     })
                     .collect();
                 crate::shadow::wide_run(jobs);

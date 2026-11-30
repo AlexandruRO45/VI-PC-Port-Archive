@@ -2913,6 +2913,8 @@ struct Deferred {
     /// descriptor heaps): the title may release its objects before it
     /// submits the list.
     kept: Vec<windows::core::IUnknown>,
+    /// Host descriptor heaps used by this list, retained through its fence.
+    heaps: std::collections::HashMap<u64, std::sync::Arc<crate::descriptor::host::HostHeap>>,
     /// The pipelines [`HostList::bind_pipeline`] kept, by address.
     bound: std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddressHash>>,
     /// Buffer ranges refreshed since the last title copy (host copy,
@@ -8575,8 +8577,19 @@ impl HostList {
 
     /// As [`HostList::defer_fill`], for upload memory that only `slot` (a
     /// title heap's address, and the slot) shows.
-    pub(crate) fn defer_constants(&self, dst: *mut u8, src: *const u8, len: usize, slot: (usize, u32)) {
-        self.deferred()
+    pub(crate) fn defer_constants(
+        &self,
+        dst: *mut u8,
+        src: *const u8,
+        len: usize,
+        slot: (std::sync::Weak<crate::descriptor::host::HostHeap>, u32),
+    ) {
+        let mut deferred = self.deferred();
+        let Some(heap) = slot.0.upgrade() else {
+            return;
+        };
+        deferred.heaps.entry(heap.id()).or_insert_with(|| heap.clone());
+        deferred
             .copies
             .push(Step::Fill(dst as usize, src as usize, len, Some(card_steps::FillTo::Slot(slot.0, slot.1))));
     }
@@ -8948,6 +8961,13 @@ impl HostList {
         if let Ok(object) = object.cast::<windows::core::IUnknown>() {
             self.deferred().kept.push(object);
         }
+    }
+
+    pub(crate) fn keep_heap(&self, heap: &std::sync::Arc<crate::descriptor::host::HostHeap>) {
+        self.deferred()
+            .heaps
+            .entry(heap.id())
+            .or_insert_with(|| heap.clone());
     }
 
     /// Whether this is the first time since the reset that the list asks
