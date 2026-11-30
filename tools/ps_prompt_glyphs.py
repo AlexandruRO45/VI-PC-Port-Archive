@@ -215,8 +215,9 @@ def stroke(points, width, closed=False, miter=2.2):
 # ---------------------------------------------------------------- shape characters
 
 
-def contour_bytes(contours, color):
-    """The DefineShape3 body after the id (bounds, one solid fill, the contours)."""
+def contour_bytes(contours, color, compact=False):
+    """The DefineShape3 body after the id (bounds, one solid fill, the contours). `compact` writes a level or
+    upright edge as the short record SWF has for it and leaves out an edge of no length."""
     xs, ys = [], []
     rounded = []
     for start, segs in contours:
@@ -249,6 +250,17 @@ def contour_bytes(contours, color):
             if s[0] == "L":
                 (nx, ny) = s[1]
                 dx, dy = nx - x, ny - y
+                if compact and (dx == 0 or dy == 0):
+                    if dx or dy:
+                        n = max(sbits(dx or dy), 2)
+                        b.ub(1, 1)
+                        b.ub(1, 1)
+                        b.ub(n - 2, 4)
+                        b.ub(0, 1)  # not a general line
+                        b.ub(1 if dx == 0 else 0, 1)  # upright, or level
+                        b.sb(dx or dy, n)
+                    x, y = nx, ny
+                    continue
                 n = max(sbits(dx, dy), 2)
                 b.ub(1, 1)
                 b.ub(1, 1)
@@ -273,10 +285,11 @@ def contour_bytes(contours, color):
 
 
 class Movie:
-    def __init__(self):
+    def __init__(self, compact=False):
         self.shapes = {}  # key -> (id, body)
         self.order = []
         self.next_id = 1
+        self.compact = compact  # see `contour_bytes`
 
     def shape(self, contours, color):
         """Returns (character id, tx, ty): the shape is stored relative to its own top left."""
@@ -289,7 +302,7 @@ class Movie:
                          [(s[0],) + tuple((round(p[0]) - ox, round(p[1]) - oy) for p in s[1:]) for s in segs]))
         key = (repr(norm), tuple(color))
         if key not in self.shapes:
-            body = struct.pack("<H", self.next_id) + contour_bytes(norm, color)
+            body = struct.pack("<H", self.next_id) + contour_bytes(norm, color, self.compact)
             self.shapes[key] = (self.next_id, body)
             self.order.append(key)
             self.next_id += 1
@@ -372,7 +385,42 @@ def tri(g, cx, cy, w, h, direction, color):
     g.poly(pts, color)
 
 
+MONO = False
+
+
+def draw_dpad_mono(g, lit):
+    """The mono look: a solid white cross, the pressed arms marked by black arrows pointing out."""
+    arm = 24.0
+    lo, hi = 32 - arm / 2, 32 + arm / 2
+    g.poly([(lo, 0), (hi, 0), (hi, lo), (64, lo), (64, hi), (hi, hi), (hi, 64), (lo, 64), (lo, hi), (0, hi),
+            (0, lo), (lo, lo)], RIM)
+    arms = {"up": ["up"], "down": ["down"], "left": ["left"], "right": ["right"], "idle": [],
+            "all": ["up", "down", "left", "right"], "updown": ["up", "down"], "leftright": ["left", "right"]}[lit]
+    at = {"up": (32, 11), "down": (32, 53), "left": (11, 32), "right": (53, 32)}
+    for d in arms:
+        tri(g, at[d][0], at[d][1], 14, 10, d, INK)
+
+
+DIM = (103, 103, 103, 255)  # the Xbox d-pad's unpressed grey
+WHITE = (255, 255, 255, 255)
+
+
+def draw_dpad_ps(g, lit):
+    """The DualSense d-pad: four separate arrow keys pointing at the middle, the pressed ones white, the rest grey
+    (all white when none or all are meant)."""
+    arms = {"up": ["up"], "down": ["down"], "left": ["left"], "right": ["right"], "idle": [],
+            "all": ["up", "down", "left", "right"], "updown": ["up", "down"], "leftright": ["left", "right"]}[lit]
+    up = [(22.5, 1.5), (41.5, 1.5), (41.5, 18), (32, 26.5), (22.5, 18)]
+    turn = {"up": lambda x, y: (x, y), "down": lambda x, y: (64 - x, 64 - y),
+            "left": lambda x, y: (y, 64 - x), "right": lambda x, y: (64 - y, x)}
+    for d in ("up", "down", "left", "right"):
+        color = WHITE if (not arms or d in arms) else DIM
+        g.poly([turn[d](x, y) for x, y in up], color)
+
+
 def draw_dpad(g, lit):
+    if MONO:
+        return draw_dpad_ps(g, lit)
     arm = 24.0
     lo, hi = 32 - arm / 2, 32 + arm / 2
     cross = lambda inset: [
@@ -497,7 +545,8 @@ def draw_touchpad(g):
 def build_sprite(movie, n):
     g = Glyph(movie)
     x0, y0, x1, y1 = BOUNDS.get(n, (0, 0, BOX, BOX))
-    g.items.append(movie.shape([poly_contour(clockwise([(x0, y0), (x1, y0), (x1, y1), (x0, y1)]))], CLEAR))
+    if not MONO:  # mono: no see-through box behind the glyph (a highlight's colour change showed it as a black halo)
+        g.items.append(movie.shape([poly_contour(clockwise([(x0, y0), (x1, y0), (x1, y1), (x0, y1)]))], CLEAR))
     if n in DPAD:
         draw_dpad(g, DPAD[n])
     elif n in (12, 13, 14, 15, 17, 18, 19):
@@ -671,10 +720,11 @@ def exports_of(tags):
     return found
 
 
-def build_over(base):
+def build_over(base, build_sprite=build_sprite, movie=None):
     """The title's own movie `base` with each exported sprite's drawing swapped for ours: same character ids, so its
     ExportAssets, SymbolClass and DoABC tags (the ActionScript) stay exactly as they are; its shapes are dropped and
-    ours take their place before the first sprite. Padded to the length of `base`."""
+    ours take their place before the first sprite. Padded to the length of `base`. Another set of drawings
+    (tools/pc_prompt_glyphs.py) passes its own `build_sprite(movie, n)` and `Movie`."""
     if base[:3] not in (b"GFX", b"FWS"):
         raise ValueError("not an uncompressed movie")
     tags, start = read_tags(base)
@@ -682,7 +732,7 @@ def build_over(base):
     unknown = sorted(n for n in ids.values() if n not in GLYPHS)
     if unknown or not ids:
         raise ValueError("the movie's exports are not the ones this tool draws: %s" % (unknown or "none found"))
-    movie = Movie()
+    movie = movie or Movie()
     movie.next_id = 1 + max(struct.unpack_from("<H", body, 0)[0] for code, body in tags if code in (2, 22, 32, 39, 83))
     sprites = {cid: sprite_tag(cid, build_sprite(movie, n)) for cid, n in ids.items()}
     out, placed = [], False
@@ -714,8 +764,9 @@ def read_archive_movie(path, offset=0x117D7000, size=28148):
     return data
 
 
-def build():
-    movie = Movie()
+def build(build_sprite=build_sprite, movie=None):
+    """The standalone movie: our drawings (or another set's, as in `build_over`) and our own ActionScript block."""
+    movie = movie or Movie()
     sprites = []  # (n, character id placeholder, glyph)
     for n in sorted(GLYPHS):
         sprites.append((n, build_sprite(movie, n)))
@@ -754,6 +805,15 @@ def selftest():
     print("ok: %d bytes, %d zlib bytes" % (len(data), len(zlib.compress(data, 9))))
 
 
+def mono():
+    """White fill, black ink: every symbol in one black on a plain white disc or key, as the title's Xbox glyphs."""
+    global PANEL, RIM, INK, GREY, LIT, BLUE, RED, PINK, GREEN, MONO
+    MONO = True
+    white, black = (255, 255, 255, 255), (0, 0, 0, 255)
+    PANEL = RIM = GREY = white
+    INK = LIT = BLUE = RED = PINK = GREEN = black
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--out", help="write the uncompressed movie (GFX header + tags) here")
@@ -763,7 +823,11 @@ def main(argv):
     ap.add_argument("--from-archive", help="build over the title's own movie in this data.rpf (see above)")
     ap.add_argument("--base", help="build over this inflated movie file instead of the archive")
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--mono", action="store_true",
+                    help="the Xbox glyphs' look: white discs and keys, black symbols and letters")
     args = ap.parse_args(argv)
+    if args.mono:
+        mono()
     if args.selftest:
         selftest()
     if args.from_archive or args.base:
@@ -793,4 +857,5 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="replace")
     main(sys.argv[1:])
