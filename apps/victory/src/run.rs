@@ -374,6 +374,10 @@ pub fn run(
     victory_hle::runtime::set_title_dll_loader(Box::new(move |file| {
         late.load(file, show).map_err(|e| format!("{e:#}"))
     }));
+    // Mods that hook the title and need its mapped image: they were
+    // loaded by `load_mods`; tell each one that exports `victory_on_title_mapped`, before any
+    // title code runs.
+    notify_mods_title_mapped(image.base(), image.info().size_of_image as u64, exe);
     // SAFETY: imports are bound; from here on we run title code.
     let main = unsafe { Arc::new(image).spawn_main(dlls)? };
     let code = main
@@ -381,6 +385,69 @@ pub fn run(
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
     println!("title exited with {code}");
     Ok(())
+}
+
+/// Calls `victory_on_title_mapped(&TitleInfo)` in every DLL of `%LOCALAPPDATA%\victory\mods` that
+/// exports it (the DLLs are already loaded by `load_mods`). A mod without the export, or one that
+/// returns nonzero, is logged and skipped; the title runs on.
+#[cfg(windows)]
+fn notify_mods_title_mapped(base: usize, size: u64, exe: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[repr(C)]
+    struct TitleInfo {
+        struct_size: u32,
+        version: u32,
+        image_base: *mut core::ffi::c_void,
+        image_size: u64,
+        exe_path: *const u16,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleW(name: *const u16) -> *mut core::ffi::c_void;
+        fn GetProcAddress(module: *mut core::ffi::c_void, name: *const u8) -> *mut core::ffi::c_void;
+    }
+    let Some(dir) = std::env::var_os("LOCALAPPDATA")
+        .map(|d| std::path::PathBuf::from(d).join("victory").join("mods"))
+    else {
+        return;
+    };
+    let Ok(listed) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    let mut dlls: Vec<std::path::PathBuf> = listed
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dll")))
+        .collect();
+    dlls.sort();
+    // An absolute path, so a mod can find files beside the title's exe. Kept for the whole run.
+    let exe_abs = std::path::absolute(exe).unwrap_or_else(|_| exe.to_path_buf());
+    let exe_w: &'static [u16] = Vec::leak(exe_abs.as_os_str().encode_wide().chain([0]).collect());
+    for dll in dlls {
+        let path_w: Vec<u16> = dll.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: a NUL-terminated path; the call only looks up a module that is already loaded.
+        let module = unsafe { GetModuleHandleW(path_w.as_ptr()) };
+        if module.is_null() {
+            continue; // did not load; `load_mods` said so
+        }
+        // SAFETY: a NUL-terminated name and a loaded module.
+        let entry = unsafe { GetProcAddress(module, c"victory_on_title_mapped".as_ptr().cast()) };
+        if entry.is_null() {
+            continue;
+        }
+        let info = TitleInfo {
+            struct_size: size_of::<TitleInfo>() as u32,
+            version: 1,
+            image_base: base as *mut _,
+            image_size: size,
+            exe_path: exe_w.as_ptr(),
+        };
+        // SAFETY: the export's documented signature; `info` outlives the call.
+        let entry: unsafe extern "C" fn(*const TitleInfo) -> i32 = unsafe { std::mem::transmute(entry) };
+        let rc = unsafe { entry(&info) };
+        println!("Mod {} told of the mapped title: returned {rc}.", dll.display());
+    }
 }
 
 /// The debugging aids (README): scheduled stack dumps, watched values and
