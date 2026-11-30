@@ -51,6 +51,9 @@ pub const SLOT_FAULTS: u8 = 253;
 /// Root SRV of guest buffer and acceleration-structure addresses by view-heap
 /// slot. The header gives the number of slots, entry zero is the null value.
 pub const SLOT_VIEW_ADDRESSES: u8 = 252;
+/// Root UAV (in compute) / root SRV (in fallback VS) for the scratch buffer
+/// used by the mesh-shader compute-to-draw fallback on non-12_2 GPUs.
+pub const SLOT_MESH_FALLBACK: u8 = 251;
 /// Entries of the [`SLOT_MEMORY`] directory: title addresses below 128 GiB.
 pub const MEMORY_PAGES: u32 = 1 << 21;
 /// Dwords of the [`SLOT_FAULTS`] buffer.
@@ -157,6 +160,8 @@ pub(crate) struct Shader {
     pub prims: Vec<SigElement>,
     /// A mesh shader (`threads` is its thread-group size).
     pub mesh: Option<Mesh>,
+    /// Emit a mesh shader as a compute shader writing to [`SLOT_MESH_FALLBACK`].
+    pub mesh_fallback: bool,
     /// A geometry shader (the rectangle stage, `rect.rs`); `pixel` is false.
     pub geometry: Option<Geometry>,
     /// Dwords of user data the shader reads (0: no user-data buffer).
@@ -271,6 +276,7 @@ impl Shader {
             outputs: Vec::new(),
             prims: Vec::new(),
             mesh: None,
+            mesh_fallback: false,
             geometry: None,
             user_data: 0,
             samplers: 0,
@@ -740,7 +746,8 @@ impl Shader {
             self.m.named_md("dx.resources", vec![r]);
         }
 
-        let graphics = self.threads.is_none() || self.mesh.is_some();
+        let is_mesh_stage = self.mesh.is_some() && !self.mesh_fallback;
+        let graphics = self.threads.is_none() || is_mesh_stage;
         if graphics {
             // shortcut: every output is declared to depend on every input; the
             // exact sets need a dependence pass. Drivers read this state.
@@ -753,7 +760,7 @@ impl Shader {
             let (ni, no) = (scalars(&self.inputs), scalars(&self.outputs));
             let mut view = vec![ni, no];
             // Mesh shaders have no inputs: then the primitive outputs' count.
-            if self.mesh.is_some() {
+            if is_mesh_stage {
                 view.push(scalars(&self.prims));
             }
             for _ in 0..ni {
@@ -810,7 +817,7 @@ impl Shader {
         if let Some(threads) = self.threads {
             let t = threads.map(|n| Some(i32c(&mut self, n)));
             let t = self.m.md_node(t.to_vec());
-            match self.mesh {
+            match self.mesh.filter(|_| !self.mesh_fallback) {
                 // Mesh state (tag 9): threads, maximum vertices and
                 // primitives, topology, payload bytes.
                 Some(mesh) => {
@@ -855,7 +862,7 @@ impl Shader {
         self.m.named_md("dx.valver", vec![version]);
         // Program kinds: 0 pixel, 1 vertex, 2 geometry, 5 compute, 13 mesh.
         let (name, kind) = match (self.threads, self.pixel) {
-            _ if self.mesh.is_some() => ("ms", 13u32),
+            _ if is_mesh_stage => ("ms", 13u32),
             _ if self.geometry.is_some() => ("gs", 2),
             (Some(_), _) => ("cs", 5u32),
             (None, true) => ("ps", 0),
@@ -909,20 +916,33 @@ impl Shader {
             features |= 0x1000_0000;
         }
         let sfi0 = features.to_le_bytes();
-        let isg1 = container::signature(&self.inputs, true);
-        let osg1 = container::signature(&self.outputs, false);
+        let isg1 = container::signature(if is_mesh_stage || self.threads.is_none() { &self.inputs } else { &[] }, true);
+        let osg1 = container::signature(if is_mesh_stage || self.threads.is_none() { &self.outputs } else { &[] }, false);
         let flag = if self.pixel {
             self.outputs.iter().any(|o| (17..=19).contains(&o.kind))
         } else {
             self.outputs.iter().any(|o| o.kind == 3)
         };
+        let empty: [SigElement; 0] = [];
         let psv0 = container::psv(&Psv {
             stage: kind as u8,
             flag: flag && self.threads.is_none(),
-            inputs: &self.inputs,
-            outputs: &self.outputs,
-            prims: &self.prims,
-            mesh: self.mesh.map(|m| (m, self.lds_dwords * 4)),
+            inputs: if is_mesh_stage || self.threads.is_none() {
+                &self.inputs
+            } else {
+                &empty
+            },
+            outputs: if is_mesh_stage || self.threads.is_none() {
+                &self.outputs
+            } else {
+                &empty
+            },
+            prims: if is_mesh_stage { &self.prims } else { &empty },
+            mesh: if is_mesh_stage {
+                self.mesh.map(|m| (m, self.lds_dwords * 4))
+            } else {
+                None
+            },
             geometry: self.geometry.map(|g| g.max_vertices),
             bindings: &bindings,
             threads: self.threads.unwrap_or_default(),
@@ -932,7 +952,7 @@ impl Shader {
         let psg1 = container::signature(&self.prims, false);
         let mut parts: Vec<(&[u8; 4], &[u8])> =
             vec![(b"SFI0", &sfi0), (b"ISG1", &isg1), (b"OSG1", &osg1)];
-        if self.mesh.is_some() {
+        if is_mesh_stage {
             parts.push((b"PSG1", &psg1));
         }
         parts.extend([(b"PSV0", &psv0[..]), (b"HASH", &hash), (b"DXIL", &dxil)]);

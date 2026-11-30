@@ -2759,29 +2759,170 @@ impl State {
         self.window = None;
         #[cfg(feature = "diagnostics")]
         self.trace("mesh", x, 0);
+        let fallback = crate::pipeline::host_pipeline(self.pipeline as This)
+            .is_some_and(|p| p.mesh_fallback.is_some());
         let ran = mesh_test() != 1
             && mesh_kept(self.pipeline)
-            && self.prepare_for(list, false, true)
-            && match list.list.cast::<ID3D12GraphicsCommandList6>() {
-                Ok(l6) => {
-                    #[cfg(feature = "diagnostics")]
-                    list.note_op(|| self.op_text(format!("mesh {x}"), false));
-                    self.mesh_scissor(list, true);
-                    // SAFETY: an open list with everything set.
-                    unsafe { l6.DispatchMesh(x, 1, 1) };
-                    self.mesh_scissor(list, false);
-                    #[cfg(feature = "diagnostics")]
-                    self.dump_after(list);
-                    DRAWN.fetch_add(1, Ordering::Relaxed);
-                    true
-                }
-                Err(_) => false,
+            && if fallback {
+                self.dispatch_mesh_fallback(list, x)
+            } else {
+                self.prepare_for(list, false, true)
+                    && match list.list.cast::<ID3D12GraphicsCommandList6>() {
+                        Ok(l6) => {
+                            #[cfg(feature = "diagnostics")]
+                            list.note_op(|| self.op_text(format!("mesh {x}"), false));
+                            self.mesh_scissor(list, true);
+                            // SAFETY: an open list with everything set.
+                            unsafe { l6.DispatchMesh(x, 1, 1) };
+                            self.mesh_scissor(list, false);
+                            #[cfg(feature = "diagnostics")]
+                            self.dump_after(list);
+                            DRAWN.fetch_add(1, Ordering::Relaxed);
+                            true
+                        }
+                        Err(_) => false,
+                    }
             };
         if !ran {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
         }
+    }
+
+    fn dispatch_mesh_fallback(&mut self, list: &HostList, x: u32) -> bool {
+        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+            return false;
+        };
+        let Some(fb) = p.mesh_fallback.as_ref() else {
+            return false;
+        };
+        if x == 0 {
+            DRAWN.fetch_add(1, Ordering::Relaxed);
+            return true;
+        }
+        let Some(host) = crate::host::host() else {
+            return false;
+        };
+        let bytes = (u64::from(x) * u64::from(fb.group_bytes)).max(256);
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: bytes,
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..Default::default()
+        };
+        let heap = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_DEFAULT,
+            ..Default::default()
+        };
+        let mut scratch: Option<ID3D12Resource> = None;
+        // SAFETY: valid heap/resource descriptors for a scratch UAV buffer.
+        if unsafe {
+            host.device.CreateCommittedResource(
+                &heap,
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                None,
+                &mut scratch,
+            )
+        }
+        .is_err()
+        {
+            return false;
+        }
+        let Some(scratch) = scratch else {
+            return false;
+        };
+        list.keep(&scratch);
+        let l = &list.list;
+        if self.host_heaps != self.heaps {
+            let heaps: Vec<Option<ID3D12DescriptorHeap>> = self
+                .heaps
+                .iter()
+                .filter(|&&h| h != 0)
+                .filter_map(|&h| crate::descriptor::heap(h as This).host())
+                .map(|h| Some(h.heap.clone()))
+                .collect();
+            heaps.iter().flatten().for_each(|h| list.keep(h));
+            // SAFETY: open list and shader-visible descriptor heaps.
+            unsafe { l.SetDescriptorHeaps(&heaps) };
+            self.host_heaps = self.heaps;
+            self.host_roots = [0; 2];
+        }
+        // SAFETY: open list with live compute root signature and PSO.
+        unsafe {
+            l.SetComputeRootSignature(&fb.cs_root);
+            l.SetPipelineState(&fb.cs_pso);
+        }
+        self.host_roots[1] = 0;
+        self.host_pipeline = 0;
+        list.keep(&fb.cs_root);
+        list.keep(&fb.cs_pso);
+
+        if let Some((param, dwords)) = fb.cs_stage.user_data {
+            let t = fb.cs_stage.translated();
+            let made = self.tables(list, &t.used, &t.host.root_indexed_views, false);
+            if made.iter().any(|m| m.1 == u32::MAX) {
+                return false;
+            }
+            let mut values = vec![0u32; dwords as usize];
+            for u in &t.host.user_data {
+                if let RootType::Other(kind) = u.root {
+                    values[u.index as usize] = self.host_word(false, kind, u.slot, u.dword, None);
+                    continue;
+                }
+                let fresh = made
+                    .iter()
+                    .find(|m| m.0 == u.slot && u.root == RootType::Table);
+                values[u.index as usize] = match fresh {
+                    Some(&(_, offset)) => offset,
+                    None => self.user_value(false, u.slot, u.root, u.dword),
+                };
+            }
+            // SAFETY: root constants fit the declared `dwords`.
+            unsafe {
+                l.SetComputeRoot32BitConstants(param, dwords, values.as_ptr().cast(), 0);
+            }
+        }
+        // SAFETY: `scratch` is kept alive on `list` in UAV state.
+        let va = unsafe { scratch.GetGPUVirtualAddress() };
+        // SAFETY: open list; `cs_uav_param` is a root UAV descriptor.
+        unsafe {
+            l.SetComputeRootUnorderedAccessView(fb.cs_uav_param, va);
+            l.Dispatch(x, 1, 1);
+            l.ResourceBarrier(&[crate::host::transition(
+                &scratch,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            )]);
+        }
+        if !self.prepare_for(list, false, true) {
+            return false;
+        }
+        // SAFETY: open list with graphics PSO/root signature prepared above.
+        unsafe {
+            l.IASetPrimitiveTopology(
+                windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
+            );
+            l.SetGraphicsRootShaderResourceView(fb.vs_srv_param, va);
+        }
+        self.mesh_scissor(list, true);
+        // SAFETY: open list; vertex count matches `x * max_primitives * 3`.
+        unsafe { l.DrawInstanced(x * fb.max_primitives * 3, 1, 0, 0) };
+        self.mesh_scissor(list, false);
+        #[cfg(feature = "diagnostics")]
+        self.dump_after(list);
+        DRAWN.fetch_add(1, Ordering::Relaxed);
+        true
     }
 
     /// The walls trace (`crate::host::walls_trace`): one log line per

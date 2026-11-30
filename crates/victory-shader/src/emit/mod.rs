@@ -93,6 +93,7 @@ mod intersect_tests;
 #[cfg(all(windows, any(test, feature = "host")))]
 pub mod host;
 mod lower;
+mod mesh_fallback;
 mod own_bits;
 mod rect;
 mod sampler;
@@ -116,11 +117,13 @@ pub use bitcode::census;
 pub use sampler::StaticSampler;
 pub use lower::{host_max_wave, set_host_max_wave};
 
+pub use mesh_fallback::{MeshFallback, emit_mesh_fallback, mesh_fallback_vs};
 pub use rect::rect_list_gs;
 pub use shader::{
-    MEMORY_FAULTS, MEMORY_PAGES, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES,
-    SLOT_STRIDES_COUNT, SLOT_VIEW_ADDRESSES, USER_DATA_SPACE, USER_GROUP_BASE, USER_MEMORY_BASE, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
-    USER_VIEW_RECORDS, USER_DISPATCH_THREADS_X, set_view_heap_limit, view_heap_limit,
+    MEMORY_FAULTS, MEMORY_PAGES, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY,
+    SLOT_MESH_FALLBACK, SLOT_STRIDES, SLOT_STRIDES_COUNT, SLOT_VIEW_ADDRESSES, USER_DATA_SPACE,
+    USER_DISPATCH_THREADS_X, USER_GROUP_BASE, USER_MEMORY_BASE, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
+    USER_VIEW_RECORDS, set_view_heap_limit, view_heap_limit,
 };
 
 /// The loop limit without an override: 2^20.
@@ -360,7 +363,16 @@ pub struct UserData {
 
 /// Translates the vertex, pixel, compute or mesh program of a console
 /// shader container.
-pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
+struct ParsedProgram<'a> {
+    c: Container<'a>,
+    native: NativeProgram,
+    p: ir::Program,
+    st: structure::Structured,
+    io: io::Io,
+    res: resource::Resources,
+}
+
+fn parse_for_translate(container: &[u8]) -> Result<ParsedProgram<'_>, ShaderError> {
     let c = Container::parse(container)?;
     let dxil = c
         .part(FourCC::DXIL)
@@ -384,7 +396,40 @@ pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
     let res = resource::track(&p, &native.layout, native.stage, st.as_ref().ok())?;
     let io = io::raise(&p, &native)?;
     let st = st?;
-    emit(&c, &native, &p, &st, &io, &res)
+    Ok(ParsedProgram {
+        c,
+        native,
+        p,
+        st,
+        io,
+        res,
+    })
+}
+
+pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
+    let parsed = parse_for_translate(container)?;
+    emit(
+        &parsed.c,
+        &parsed.native,
+        &parsed.p,
+        &parsed.st,
+        &parsed.io,
+        &parsed.res,
+    )
+}
+
+/// Translates a console mesh shader into a compute fallback (`cs_6_6`) for
+/// GPUs without hardware mesh shader support.
+pub fn translate_mesh_fallback(container: &[u8]) -> Result<MeshFallback, ShaderError> {
+    let parsed = parse_for_translate(container)?;
+    emit_mesh_fallback(
+        &parsed.c,
+        &parsed.native,
+        &parsed.p,
+        &parsed.st,
+        &parsed.io,
+        &parsed.res,
+    )
 }
 
 /// The RT-off renderer can use a diffuse light floor in the tiled material pass.

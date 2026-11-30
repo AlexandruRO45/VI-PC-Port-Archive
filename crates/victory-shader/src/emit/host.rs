@@ -876,7 +876,33 @@ impl Host {
                         at.ptr += (index * size) as u64;
                         list.SetGraphicsRootDescriptorTable(*param, at);
                     }
-                    Root::View { .. } | Root::Uav(_) => return Err("root views in a draw".into()),
+                    Root::View { srv, data } => {
+                        let bytes = (data.len().max(1) * 4).next_multiple_of(256) as u64;
+                        let b = make(
+                            D3D12_HEAP_TYPE_UPLOAD,
+                            &buf_desc(bytes),
+                            D3D12_RESOURCE_STATE_GENERIC_READ,
+                            None,
+                        )?;
+                        if !data.is_empty() {
+                            let mut p = std::ptr::null_mut();
+                            b.Map(0, None, Some(&mut p)).map_err(err)?;
+                            std::ptr::copy_nonoverlapping(
+                                data.as_ptr().cast::<u8>(),
+                                p.cast::<u8>(),
+                                data.len() * 4,
+                            );
+                            b.Unmap(0, None);
+                        }
+                        let va = b.GetGPUVirtualAddress();
+                        if *srv {
+                            list.SetGraphicsRootShaderResourceView(*param, va);
+                        } else {
+                            list.SetGraphicsRootConstantBufferView(*param, va);
+                        }
+                        keep.push(b);
+                    }
+                    Root::Uav(_) => return Err("root UAVs in a draw".into()),
                 }
             }
             list.OMSetRenderTargets(1, Some(&rtv), false, None);

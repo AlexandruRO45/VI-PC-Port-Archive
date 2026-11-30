@@ -162,6 +162,7 @@ pub(crate) struct Translated {
     /// Whether the shader's code can store to buffer memory ([`stores`]);
     /// true when its code is not known.
     pub(crate) stores: bool,
+    pub(crate) mesh_fallback: Option<victory_shader::emit::MeshFallback>,
 }
 
 #[cfg(windows)]
@@ -224,6 +225,12 @@ fn translate(container: &[u8]) -> Result<Translated, String> {
         victory_shader::native::StageIo::Cs(cs) if cs.threads.iter().all(|&n| n > 0) => Some(cs.threads),
         _ => None,
     });
+    let is_mesh = programs.iter().any(|p| p.stage == HwStage::Ms);
+    let mesh_fallback = if is_mesh && !crate::host::host().is_some_and(|h| h.mesh_shaders()) {
+        victory_shader::emit::translate_mesh_fallback(container).ok()
+    } else {
+        None
+    };
     let used = programs
         .into_iter()
         .find(|p| {
@@ -234,7 +241,13 @@ fn translate(container: &[u8]) -> Result<Translated, String> {
         })
         .map(|p| p.used)
         .unwrap_or_default();
-    Ok(Translated { host, compute_threads, used, stores })
+    Ok(Translated {
+        host,
+        compute_threads,
+        used,
+        stores,
+        mesh_fallback,
+    })
 }
 
 /// The compute pipelines of the console's ray-tracing structure builder

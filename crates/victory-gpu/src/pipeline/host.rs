@@ -344,6 +344,16 @@ impl Stage {
     }
 }
 
+pub(crate) struct MeshFallbackPipeline {
+    pub(crate) cs_pso: ID3D12PipelineState,
+    pub(crate) cs_root: ID3D12RootSignature,
+    pub(crate) cs_stage: Stage,
+    pub(crate) cs_uav_param: u32,
+    pub(crate) vs_srv_param: u32,
+    pub(crate) group_bytes: u32,
+    pub(crate) max_primitives: u32,
+}
+
 pub(crate) struct HostPipeline {
     /// A compute pipeline (else graphics).
     pub(crate) compute: bool,
@@ -360,6 +370,8 @@ pub(crate) struct HostPipeline {
     /// (`victory_shader::emit::rect_list_gs`): its rectangle draws go out
     /// as the title gives them, three vertices a rectangle.
     pub(crate) rects: bool,
+    /// Compute-to-draw fallback when the host GPU lacks hardware mesh shaders.
+    pub(crate) mesh_fallback: Option<MeshFallbackPipeline>,
     /// Its shaders, for reports of slow submissions.
     pub(crate) name: String,
     /// Its depth, stencil, cull and blend state in short, for the frame
@@ -414,8 +426,13 @@ impl HostPipeline {
             stages.extend(find("pixel").map(|ps| (ps, D3D12_SHADER_VISIBILITY_PIXEL)));
             stages
         };
-        if mesh.is_some() && !host()?.mesh_shaders() {
-            return refuse("the host GPU has no mesh shaders (or no shader model 6.6)", shaders);
+        if let Some(ms) = mesh
+            && !host()?.mesh_shaders()
+        {
+            let Some(g) = g else {
+                return refuse("graphics state not kept (plain description)", shaders);
+            };
+            return build_mesh_fallback_pipeline(host()?, ms, find("pixel"), g, shaders);
         }
         for (s, _) in &stages {
             s.translated()?;
@@ -477,10 +494,12 @@ impl HostPipeline {
                     // address and its fault notes.
                     let ours = if uav {
                         slot == victory_shader::emit::SLOT_FAULTS
+                            || slot == victory_shader::emit::SLOT_MESH_FALLBACK
                     } else {
                         slot == victory_shader::emit::SLOT_STRIDES
                             || slot == victory_shader::emit::SLOT_MEMORY
                             || slot == victory_shader::emit::SLOT_VIEW_ADDRESSES
+                            || slot == victory_shader::emit::SLOT_MESH_FALLBACK
                     };
                     if (uav || kind == D3D12_ROOT_PARAMETER_TYPE_SRV) && !ours && bounded_root_srvs() {
                         // A one-view table: the view's size bounds the
@@ -598,6 +617,7 @@ impl HostPipeline {
                 slots: 0,
                 inputs: Vec::new(),
                 rects: false,
+                mesh_fallback: None,
                 state: String::new(),
             });
         }
@@ -651,6 +671,7 @@ impl HostPipeline {
                 slots: 0,
                 inputs: Vec::new(),
                 rects: false,
+                mesh_fallback: None,
                 state: String::new(),
             });
         }
@@ -767,6 +788,7 @@ impl HostPipeline {
             slots: g.slots(),
             inputs: g.elements(),
             rects: rect_gs.is_some(),
+            mesh_fallback: None,
             state: {
                 let (d, r, b) = (&g.depth, &g.rasterizer, &g.blend.RenderTarget[0]);
                 let face = |f: &D3D12_DEPTH_STENCILOP_DESC| {
@@ -797,6 +819,265 @@ impl HostPipeline {
             },
         })
     }
+}
+
+fn build_root_bindings(
+    device: &ID3D12Device,
+    stages: &[(&Arc<Shader>, &victory_shader::emit::HostShader, D3D12_SHADER_VISIBILITY)],
+    compute: bool,
+) -> Option<(ID3D12RootSignature, Vec<u8>, Vec<Stage>, Option<u32>, Option<u32>)> {
+    let mut params: Vec<D3D12_ROOT_PARAMETER1> = Vec::new();
+    let mut ranges: Vec<Box<D3D12_DESCRIPTOR_RANGE1>> = Vec::new();
+    let mut samplers = Vec::new();
+    let mut bound = Vec::new();
+    let mut mesh_srv_param = None;
+    let mut mesh_uav_param = None;
+
+    for &(shader, t, visibility) in stages {
+        let mut stage = Stage {
+            shader: shader.clone(),
+            user_data: None,
+            root_cbvs: Vec::new(),
+            root_srvs: Vec::new(),
+            root_uavs: Vec::new(),
+        };
+        let dwords = t.user_data_dwords();
+        if dwords > 0 {
+            stage.user_data = Some((params.len() as u32, dwords));
+            params.push(D3D12_ROOT_PARAMETER1 {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+                Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                    Constants: D3D12_ROOT_CONSTANTS {
+                        ShaderRegister: 0,
+                        RegisterSpace: USER_DATA_SPACE,
+                        Num32BitValues: dwords,
+                    },
+                },
+                ShaderVisibility: visibility,
+            });
+        }
+        for (slots, kind, out) in [
+            (&t.root_cbvs, D3D12_ROOT_PARAMETER_TYPE_CBV, &mut stage.root_cbvs),
+            (&t.root_srvs, D3D12_ROOT_PARAMETER_TYPE_SRV, &mut stage.root_srvs),
+            (&t.root_uavs, D3D12_ROOT_PARAMETER_TYPE_UAV, &mut stage.root_uavs),
+        ] {
+            for &slot in slots {
+                let uav = kind == D3D12_ROOT_PARAMETER_TYPE_UAV;
+                if slot == victory_shader::emit::SLOT_MESH_FALLBACK {
+                    let idx = params.len() as u32;
+                    if uav {
+                        mesh_uav_param = Some(idx);
+                    } else {
+                        mesh_srv_param = Some(idx);
+                    }
+                    params.push(D3D12_ROOT_PARAMETER1 {
+                        ParameterType: kind,
+                        Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                            Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                                ShaderRegister: u32::from(slot),
+                                RegisterSpace: ROOT_CBV_SPACE,
+                                Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+                            },
+                        },
+                        ShaderVisibility: visibility,
+                    });
+                    continue;
+                }
+                let ours = if uav {
+                    slot == victory_shader::emit::SLOT_FAULTS
+                } else {
+                    slot == victory_shader::emit::SLOT_STRIDES
+                        || slot == victory_shader::emit::SLOT_MEMORY
+                        || slot == victory_shader::emit::SLOT_VIEW_ADDRESSES
+                };
+                if (uav || kind == D3D12_ROOT_PARAMETER_TYPE_SRV) && !ours && bounded_root_srvs() {
+                    ranges.push(Box::new(D3D12_DESCRIPTOR_RANGE1 {
+                        RangeType: if uav {
+                            D3D12_DESCRIPTOR_RANGE_TYPE_UAV
+                        } else {
+                            D3D12_DESCRIPTOR_RANGE_TYPE_SRV
+                        },
+                        NumDescriptors: 1,
+                        BaseShaderRegister: u32::from(slot),
+                        RegisterSpace: ROOT_CBV_SPACE,
+                        Flags: D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE
+                            | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
+                        OffsetInDescriptorsFromTableStart: 0,
+                    }));
+                    let range: *const D3D12_DESCRIPTOR_RANGE1 = &**ranges.last()?;
+                    out.push((slot, params.len() as u32));
+                    params.push(D3D12_ROOT_PARAMETER1 {
+                        ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+                        Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                            DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE1 {
+                                NumDescriptorRanges: 1,
+                                pDescriptorRanges: range,
+                            },
+                        },
+                        ShaderVisibility: visibility,
+                    });
+                    continue;
+                }
+                out.push((slot, params.len() as u32));
+                params.push(D3D12_ROOT_PARAMETER1 {
+                    ParameterType: kind,
+                    Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                        Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                            ShaderRegister: u32::from(slot),
+                            RegisterSpace: ROOT_CBV_SPACE,
+                            Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+                        },
+                    },
+                    ShaderVisibility: visibility,
+                });
+            }
+        }
+        for (n, s) in t.static_samplers.iter().enumerate() {
+            samplers.push(D3D12_STATIC_SAMPLER_DESC {
+                Filter: D3D12_FILTER(s.filter as i32),
+                AddressU: D3D12_TEXTURE_ADDRESS_MODE(s.address[0] as i32),
+                AddressV: D3D12_TEXTURE_ADDRESS_MODE(s.address[1] as i32),
+                AddressW: D3D12_TEXTURE_ADDRESS_MODE(s.address[2] as i32),
+                MipLODBias: s.mip_lod_bias,
+                MaxAnisotropy: s.max_anisotropy,
+                ComparisonFunc: D3D12_COMPARISON_FUNC(s.comparison as i32),
+                BorderColor: D3D12_STATIC_BORDER_COLOR(s.border as i32),
+                MinLOD: s.min_lod,
+                MaxLOD: s.max_lod,
+                ShaderRegister: n as u32,
+                RegisterSpace: SAMPLER_SPACE,
+                ShaderVisibility: visibility,
+            });
+        }
+        bound.push(stage);
+    }
+    let (root, blob) = root_signature(device, &params, &samplers, compute).ok()?;
+    Some((root, blob, bound, mesh_srv_param, mesh_uav_param))
+}
+
+fn build_mesh_fallback_pipeline(
+    host: &crate::host::Host,
+    ms: &Arc<Shader>,
+    ps: Option<&Arc<Shader>>,
+    g: &GraphicsState,
+    shaders: &[Arc<Shader>],
+) -> Option<HostPipeline> {
+    let fb = match ms.translated()?.mesh_fallback.as_ref() {
+        Some(fb) => fb,
+        None => return refuse("the host GPU has no mesh shaders (fallback unavailable)", shaders),
+    };
+    let (cs_root, cs_blob, mut cs_stages, _, cs_uav_param) = build_root_bindings(
+        &host.device,
+        &[(ms, &fb.compute, D3D12_SHADER_VISIBILITY_ALL)],
+        true,
+    )?;
+    let cs_uav_param = cs_uav_param?;
+    let cs_stage = cs_stages.pop()?;
+    let cs_code = D3D12_SHADER_BYTECODE {
+        pShaderBytecode: fb.compute.dxil.as_ptr().cast(),
+        BytecodeLength: fb.compute.dxil.len(),
+    };
+    let cs_desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+        // SAFETY: borrowed pointer the description never releases.
+        pRootSignature: unsafe { std::mem::transmute_copy(&cs_root) },
+        CS: cs_code,
+        ..Default::default()
+    };
+    let cs_name = super::library::name("mesh fallback cs", &cs_blob, &[&fb.compute.dxil], "");
+    let cs_pso = super::library::pipeline(
+        &cs_name,
+        // SAFETY: description points at live data.
+        |library, name| unsafe { library.LoadComputePipeline(name, &cs_desc) },
+        // SAFETY: as above.
+        || unsafe { host.device.CreateComputePipelineState(&cs_desc) },
+    )
+    .ok()?;
+
+    let ps_dxil = ps.and_then(|s| s.translated()).map(|t| &t.host.dxil[..]);
+    let vs_dxil = victory_shader::emit::mesh_fallback_vs(fb, ps_dxil).ok()?;
+    let vs_host = victory_shader::emit::HostShader {
+        stage: victory_shader::HwStage::Vs,
+        dxil: vs_dxil.clone(),
+        user_data: Vec::new(),
+        samplers: Vec::new(),
+        static_samplers: Vec::new(),
+        root_cbvs: Vec::new(),
+        root_srvs: vec![victory_shader::emit::SLOT_MESH_FALLBACK],
+        root_uavs: Vec::new(),
+        written_root_uavs: Vec::new(),
+        writes_guest_memory: false,
+        root_indexed_views: Vec::new(),
+    };
+    let mut gfx_in = vec![(ms, &vs_host, D3D12_SHADER_VISIBILITY_VERTEX)];
+    if let Some(ps) = ps {
+        gfx_in.push((ps, &ps.translated()?.host, D3D12_SHADER_VISIBILITY_PIXEL));
+    }
+    let (gfx_root, gfx_blob, mut gfx_stages, vs_srv_param, _) =
+        build_root_bindings(&host.device, &gfx_in, false)?;
+    let vs_srv_param = vs_srv_param?;
+    // Keep only pixel stage in `gfx_stages` for `draw::bind` if present, or
+    // both (VS has no user_data/cbvs/srvs left since SLOT_MESH_FALLBACK was stripped).
+    let _ = &mut gfx_stages;
+    let ps_code = ps_dxil.map_or(D3D12_SHADER_BYTECODE::default(), |b| D3D12_SHADER_BYTECODE {
+        pShaderBytecode: b.as_ptr().cast(),
+        BytecodeLength: b.len(),
+    });
+    let gfx_desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+        // SAFETY: borrowed pointer the description never releases.
+        pRootSignature: unsafe { std::mem::transmute_copy(&gfx_root) },
+        VS: D3D12_SHADER_BYTECODE {
+            pShaderBytecode: vs_dxil.as_ptr().cast(),
+            BytecodeLength: vs_dxil.len(),
+        },
+        PS: ps_code,
+        BlendState: g.blend,
+        SampleMask: g.sample_mask,
+        RasterizerState: g.rasterizer,
+        DepthStencilState: g.depth,
+        PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
+        NumRenderTargets: g.targets.NumRenderTargets,
+        RTVFormats: g.targets.RTFormats,
+        DSVFormat: g.depth_format,
+        SampleDesc: g.samples,
+        ..Default::default()
+    };
+    let state = g.describe();
+    let gfx_name = super::library::name(
+        "mesh fallback gfx",
+        &gfx_blob,
+        &[&vs_dxil, ps_dxil.unwrap_or(&[])],
+        &state,
+    );
+    let gfx_pso = super::library::pipeline(
+        &gfx_name,
+        // SAFETY: description points at live data.
+        |library, name| unsafe { library.LoadGraphicsPipeline(name, &gfx_desc) },
+        // SAFETY: as above.
+        || unsafe { host.device.CreateGraphicsPipelineState(&gfx_desc) },
+    )
+    .ok()?;
+    tracing::info!(?shaders, "host mesh fallback pipeline (compute + vs)");
+    Some(HostPipeline {
+        compute: false,
+        mesh: true,
+        pso: gfx_pso,
+        root: gfx_root,
+        stages: gfx_stages,
+        name: format!("{shaders:?}"),
+        slots: 0,
+        inputs: Vec::new(),
+        rects: false,
+        mesh_fallback: Some(MeshFallbackPipeline {
+            cs_pso,
+            cs_root,
+            cs_stage,
+            cs_uav_param,
+            vs_srv_param,
+            group_bytes: fb.group_bytes(),
+            max_primitives: fb.max_primitives,
+        }),
+        state: String::new(),
+    })
 }
 
 /// A stream subobject: its type, then its description, pointer-aligned.

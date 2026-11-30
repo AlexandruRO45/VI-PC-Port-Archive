@@ -75,6 +75,9 @@ pub(crate) struct Lowered {
     /// Whether the program uses wave operations.
     #[cfg(test)]
     pub wave_ops: bool,
+    pub mesh_outputs: Vec<SigElement>,
+    pub mesh_prims: Vec<SigElement>,
+    pub mesh: Option<super::shader::Mesh>,
 }
 
 pub(crate) struct Parts<'a> {
@@ -107,6 +110,80 @@ pub(super) fn lower_with_thread_limit(parts: &Parts, partial: bool) -> Result<Lo
 }
 
 pub(super) const ALBEDO_DWORD: u32 = 584;
+
+pub(super) struct MeshFallbackLowered {
+    pub lowered: Lowered,
+    pub outputs: Vec<SigElement>,
+    pub prims: Vec<SigElement>,
+    pub max_vertices: u32,
+    pub max_primitives: u32,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct MeshFallbackLayout {
+    pub v_stride: u32,
+    pub p_stride: u32,
+    pub v_offset: u32,
+    pub p_offset: u32,
+    pub group_bytes: u32,
+}
+
+pub(super) fn mesh_fallback_layout(
+    max_vertices: u32,
+    max_primitives: u32,
+    n_outputs: usize,
+    n_prims: usize,
+) -> MeshFallbackLayout {
+    let v_stride = (n_outputs as u32) * 16;
+    let p_stride = (n_prims as u32) * 16;
+    let v_offset = max_primitives * 12;
+    let p_offset = v_offset + max_vertices * v_stride;
+    let group_bytes = p_offset + max_primitives * p_stride;
+    MeshFallbackLayout {
+        v_stride,
+        p_stride,
+        v_offset,
+        p_offset,
+        group_bytes,
+    }
+}
+
+pub(super) fn lower_mesh_fallback(
+    parts: &Parts,
+    uint_srvs: &'static [(u8, u32, u32)],
+) -> Result<MeshFallbackLowered, ShaderError> {
+    let mut bad = HashMap::new();
+    loop {
+        let mut lower = Lower::new(parts, &bad, false, uint_srvs);
+        lower.s.mesh_fallback = true;
+        match lower.run(false) {
+            Ok(mut lowered) => {
+                let mesh = lowered.mesh.ok_or(ShaderError::Unsupported {
+                    offset: 0,
+                    what: "not a mesh shader",
+                })?;
+                let outputs = std::mem::take(&mut lowered.mesh_outputs);
+                let prims = std::mem::take(&mut lowered.mesh_prims);
+                return Ok(MeshFallbackLowered {
+                    lowered,
+                    outputs,
+                    prims,
+                    max_vertices: mesh.max_vertices,
+                    max_primitives: mesh.max_primitives,
+                });
+            }
+            Err(Stop::Retry(v, why)) => {
+                if bad.insert(v, why).is_some() {
+                    return Err(ShaderError::Unsupported {
+                        offset: 0,
+                        what: "a phi that does not settle",
+                    });
+                }
+            }
+            Err(Stop::Fail(e)) => return Err(e),
+        }
+    }
+}
 
 pub(super) fn lower_program(
     parts: &Parts, partial: bool, uint_srvs: &'static [(u8, u32, u32)],
@@ -2288,6 +2365,17 @@ impl<'a> Lower<'a> {
         let root_uavs = self.s.root_uavs.iter().map(|r| r.0).collect();
         let cmp_samplers = self.s.cmp_samplers;
         let wave_size = self.s.wave_size;
+        let mesh = self.s.mesh;
+        let mesh_outputs = if self.s.mesh_fallback {
+            self.s.outputs.clone()
+        } else {
+            Vec::new()
+        };
+        let mesh_prims = if self.s.mesh_fallback {
+            self.s.prims.clone()
+        } else {
+            Vec::new()
+        };
         Ok(Lowered {
             wave_size,
             cmp_samplers,
@@ -2303,6 +2391,9 @@ impl<'a> Lower<'a> {
             dxil: self.s.finish(),
             user_data,
             samplers: self.samplers,
+            mesh_outputs,
+            mesh_prims,
+            mesh,
         })
     }
 
@@ -4322,8 +4413,10 @@ impl<'a> Lower<'a> {
             self.s.m.i32(mesh.max_vertices),
             self.s.m.i32(mesh.max_primitives),
         );
-        self.s
-            .op(e, "setMeshOutputCounts", Attr::NoUnwind, void, 168, &[v, p]);
+        if !self.s.mesh_fallback {
+            self.s
+                .op(e, "setMeshOutputCounts", Attr::NoUnwind, void, 168, &[v, p]);
+        }
         let flat = self.mesh_thread();
         let z = self.s.m.i32(0);
         // Every primitive of the declared count starts culled, also those
@@ -4342,17 +4435,52 @@ impl<'a> Lower<'a> {
             let guard = ((pass + 1) * threads > mesh.max_primitives)
                 .then(|| self.s.m.cmp(self.cur, pred::IULT, index, p));
             let at = self.begin_guarded(guard);
-            self.s.op(
-                self.cur,
-                "emitIndices",
-                Attr::NoUnwind,
-                void,
-                169,
-                &[index, z, z, z],
-            );
+            if self.s.mesh_fallback {
+                let c = self.cur;
+                let base = self.mesh_group_base(c, mesh);
+                let k12 = self.s.m.i32(12);
+                let off = self.s.m.bin(c, Bin::Mul, index, k12);
+                let byte = self.s.m.bin(c, Bin::Add, base, off);
+                let buf = self.s.root_uav_handle(super::shader::SLOT_MESH_FALLBACK);
+                let iu = self.s.m.undef(self.s.t.i32);
+                let mask = self.s.m.i8(0b0111);
+                let align = self.s.m.i32(4);
+                self.s.op(
+                    c,
+                    "rawBufferStore.i32",
+                    Attr::NoUnwind,
+                    void,
+                    140,
+                    &[buf, byte, iu, z, z, z, iu, mask, align],
+                );
+            } else {
+                self.s.op(
+                    self.cur,
+                    "emitIndices",
+                    Attr::NoUnwind,
+                    void,
+                    169,
+                    &[index, z, z, z],
+                );
+            }
             self.end_guarded(at, &[]);
         }
         Ok(())
+    }
+
+    fn mesh_group_base(&mut self, block: usize, mesh: super::shader::Mesh) -> V {
+        let layout = mesh_fallback_layout(
+            mesh.max_vertices,
+            mesh.max_primitives,
+            self.s.outputs.len(),
+            self.s.prims.len(),
+        );
+        let z = self.s.m.i32(0);
+        let gid = self
+            .s
+            .op(block, "groupId.i32", Attr::ReadNone, self.s.t.i32, 94, &[z]);
+        let stride = self.s.m.i32(layout.group_bytes);
+        self.s.m.bin(block, Bin::Mul, gid, stride)
     }
 
     /// Mesh: the thread's index in the group, which is its vertex and
@@ -11019,6 +11147,49 @@ impl<'a> Lower<'a> {
                 let fill = self.s.m.bin(c, Bin::Mul, base, level);
                 x = self.s.op(c, "binary.f32", Attr::ReadNone, self.s.t.f32, 35, &[x, fill]);
             }
+            if mesh && self.s.mesh_fallback {
+                let c = self.cur;
+                let m = self.s.mesh.expect("mesh");
+                let layout = mesh_fallback_layout(
+                    m.max_vertices,
+                    m.max_primitives,
+                    self.s.outputs.len(),
+                    self.s.prims.len(),
+                );
+                let base = self.mesh_group_base(c, m);
+                let flat = self.mesh_thread();
+                let (section_off, elem_stride) = if primitive {
+                    (layout.p_offset, layout.p_stride)
+                } else {
+                    (layout.v_offset, layout.v_stride)
+                };
+                let sec = self.s.m.i32(section_off);
+                let est = self.s.m.i32(elem_stride);
+                let elem_off = self.s.m.bin(c, Bin::Mul, flat, est);
+                let attr_off = self.s.m.i32((id as u32) * 16 + u32::from(col) * 4);
+                let off1 = self.s.m.bin(c, Bin::Add, base, sec);
+                let off2 = self.s.m.bin(c, Bin::Add, off1, elem_off);
+                let byte = self.s.m.bin(c, Bin::Add, off2, attr_off);
+                let val = if suffix == ".f32" {
+                    self.as_int(x)
+                } else {
+                    x
+                };
+                let buf = self.s.root_uav_handle(super::shader::SLOT_MESH_FALLBACK);
+                let iu = self.s.m.undef(self.s.t.i32);
+                let mask = self.s.m.i8(1);
+                let align = self.s.m.i32(4);
+                let void = self.s.t.void;
+                self.s.op(
+                    c,
+                    "rawBufferStore.i32",
+                    Attr::NoUnwind,
+                    void,
+                    140,
+                    &[buf, byte, iu, val, iu, iu, iu, mask, align],
+                );
+                continue;
+            }
             let mut args = vec![
                 self.s.m.i32(id as u32),
                 self.s.m.i32(0),
@@ -11089,13 +11260,35 @@ impl<'a> Lower<'a> {
             }
             *slot = i;
         }
-        let mut args = vec![flat];
-        for i in indices {
-            args.push(self.s.m.select(c, culled, z, i));
+        if self.s.mesh_fallback {
+            let m = self.s.mesh.expect("mesh");
+            let base = self.mesh_group_base(c, m);
+            let k12 = self.s.m.i32(12);
+            let off = self.s.m.bin(c, Bin::Mul, flat, k12);
+            let byte = self.s.m.bin(c, Bin::Add, base, off);
+            let [i0, i1, i2] = indices.map(|i| self.s.m.select(c, culled, z, i));
+            let buf = self.s.root_uav_handle(super::shader::SLOT_MESH_FALLBACK);
+            let iu = self.s.m.undef(self.s.t.i32);
+            let mask = self.s.m.i8(0b0111);
+            let align = self.s.m.i32(4);
+            let void = self.s.t.void;
+            self.s.op(
+                c,
+                "rawBufferStore.i32",
+                Attr::NoUnwind,
+                void,
+                140,
+                &[buf, byte, iu, i0, i1, i2, iu, mask, align],
+            );
+        } else {
+            let mut args = vec![flat];
+            for i in indices {
+                args.push(self.s.m.select(c, culled, z, i));
+            }
+            let void = self.s.t.void;
+            self.s
+                .op(c, "emitIndices", Attr::NoUnwind, void, 169, &args);
         }
-        let void = self.s.t.void;
-        self.s
-            .op(c, "emitIndices", Attr::NoUnwind, void, 169, &args);
         self.end_guarded(at, &[]);
         Ok(())
     }
