@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T09:32:27Z",
+  "generated_at": "2026-11-30T09:37:49Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 445,
     "needing_tests": 195,
     "ready_to_merge": 2,
     "llm_cached": 195,
-    "llm_calls_this_run": 4
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -713,6 +713,38 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3513,
+      "title": "Tests: name the trailing VGPRs in the D16 resinfo kernel test",
+      "url": "https://github.com/xcl-dev/xcl/pull/3513",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "466b75c54d3e28b3895c491b1ccef43b38f2db4d",
+      "updated_at": "2026-11-30T09:36:16Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "tiagonleal"
+      ],
+      "disagrees": false,
+      "testing_hint": "On an RDNA2 GPU, run gpu_direct_image_get_resinfo_d16 and confirm it passes, with the left value no longer 0 for the 2D D16 resinfo case. Confirm the other resinfo tests still pass.",
+      "red_flags": [
+        "Comment cites rdna2::vgpr_uses but the description cites mimg_vgpr_uses (rdna2.rs:613); the reference should be made consistent.",
+        "Self-moves only mask the symptom: the test no longer checks that a D16 resinfo writes exactly two VGPRs, and a four-VGPR write would also pa"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3368,
       "title": "Recompiler: read shader rodata on sub-dword global/flat loads in HLSL and Direct DXIL",
       "url": "https://github.com/xcl-dev/xcl/pull/3368",
@@ -906,36 +938,6 @@
         "Check covers only the start RVA of each write; an 8-byte IAT slot or pointer-sized TLS index ending past size_of_image is not rejected.",
         "TLS va_to_rva failure is reported as BadRva(0), discarding the actual AddressOfIndex value and hindering diagnosis.",
         "The final boundary test is truncated in the diff, so its assertions cannot be verified from the provided text."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3513,
-      "title": "Tests: name the trailing VGPRs in the D16 resinfo kernel test",
-      "url": "https://github.com/xcl-dev/xcl/pull/3513",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "466b75c54d3e28b3895c491b1ccef43b38f2db4d",
-      "updated_at": "2026-11-30T09:23:21Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "On an RDNA2 GPU, run gpu_direct_image_get_resinfo_d16 and confirm it passes, with the left value no longer 0 for the 2D D16 resinfo case. Confirm the other resinfo tests still pass.",
-      "red_flags": [
-        "Comment cites rdna2::vgpr_uses but the description cites mimg_vgpr_uses (rdna2.rs:613); the reference should be made consistent.",
-        "Self-moves only mask the symptom: the test no longer checks that a D16 resinfo writes exactly two VGPRs, and a four-VGPR write would also pa"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
