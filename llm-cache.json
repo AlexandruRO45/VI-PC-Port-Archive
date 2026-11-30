@@ -1810,6 +1810,20 @@
       "test_tier": 3,
       "testing_hint": "Verify mesh-producer and GS compute passes still load from translated/v2 and driver caches on a cold start, and that PS static samplers bind correctly at register 0 with mismatched VS sampler counts."
     },
+    "3499:e8a366641a3eb2c1e14afcc5da539271f807d859": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated; bind.rs and real.rs changes cannot be fully reviewed",
+        "list_x.rs is named in the summary but absent from the changed-files list",
+        "Static command-signature cache holds COM references indefinitely with no eviction"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify indirect split compute dispatches match direct dispatch output across multiple slab/round counts and groups values, including the chain command signature being reused for the same root signature."
+    },
     "350:3d8246e1e756bf1d9bfedeedffc415bd7c246664": {
       "gpu_targets": [
         "nvidia",
