@@ -923,29 +923,33 @@ pub(crate) fn copy_back_marks(withheld: &[(Arc<Shadow>, usize, usize)], memory_w
     let _timed = crate::watch::Timed(std::time::Instant::now(), crate::copystat::C::MarkedUs);
     marked.sort_unstable();
     marked.dedup();
-    let page_of = |m: &Marks, n: u32| {
-        let (&base, copy) = m.owners.range(..=n).next_back()?;
-        let copy = copy.upgrade()?;
-        let k = n - base;
-        (k < pages(copy.start, copy.len)).then(|| {
-            let page = (((copy.start >> 16) + u64::from(k)) << 16) as usize;
-            (copy, page)
+    // A Shadow's destructor takes MARKS. Capture weak identities under the
+    // lock, then validate and use their strong references outside it.
+    let pages_of = |bits: Vec<u32>| {
+        let owners: Vec<_> = {
+            let m = marks();
+            bits.into_iter().filter_map(|n| {
+                let (&base, owner) = m.owners.range(..=n).next_back()?;
+                Some((owner.clone(), n - base))
+            }).collect()
+        };
+        owners.into_iter().filter_map(|(owner, k)| {
+            let copy = owner.upgrade()?;
+            (k < pages(copy.start, copy.len)).then(|| {
+                let page = (((copy.start >> 16) + u64::from(k)) << 16) as usize;
+                (copy, page)
+            })
         })
     };
-    // Held back: dropped from the copies (`crate::memory::drop_withheld`).
     if !held.is_empty() {
-        let m = marks();
-        for (_, page) in held.into_iter().filter_map(|n| page_of(&m, n)) {
+        for (_, page) in pages_of(held) {
             crate::memory::drop_withheld(page, PAGE);
         }
     }
     if marked.is_empty() {
         return;
     }
-    let pages: Vec<(Arc<Shadow>, usize)> = {
-        let m = marks();
-        marked.iter().filter_map(|&n| page_of(&m, n)).collect()
-    };
+    let pages = pages_of(marked);
     for (copy, page) in pages {
         if withheld
             .iter()
