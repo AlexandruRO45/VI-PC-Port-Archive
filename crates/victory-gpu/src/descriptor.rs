@@ -103,6 +103,8 @@ struct Placement {
 #[repr(C)]
 pub(crate) struct Heap {
     object: Object,
+    #[cfg(windows)]
+    id: u64,
     desc: HeapDesc,
     /// The first descriptor: in `memory`, or in the title's own memory.
     pub(crate) start: u64,
@@ -126,6 +128,11 @@ pub(crate) fn heap<'a>(this: This) -> &'a Heap {
 }
 
 impl Heap {
+    #[cfg(windows)]
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
     /// Whether this is a sampler heap.
     pub(crate) fn samplers(&self) -> bool {
         self.desc.kind == SAMPLERS
@@ -196,6 +203,12 @@ const SHADER_VISIBLE: u32 = 1;
 /// Held shared while a heap found here is used (by every thread that writes
 /// descriptors, and by [`sync_heaps`]), alone only where heaps come and go.
 static SHADER_HEAPS: std::sync::RwLock<Vec<(u64, u64, usize)>> = std::sync::RwLock::new(Vec::new());
+
+#[cfg(windows)]
+fn next_heap_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
 
 /// Diagnostics: where in the title's big view heaps slots hold a view of ours: per heap its
 /// slots, how many hold one, how many of those by each 65,536 slots, and how many lie at or
@@ -750,7 +763,7 @@ pub(crate) fn sync_heaps() {
         let began = std::time::Instant::now();
         crate::land::each_view(true, make.len().div_ceil(records_a_job), &|n| {
             for &index in make.chunks(records_a_job).nth(n).unwrap_or_default() {
-                host.mirror(index, start + u64::from(index) * step, false);
+                host.mirror_registered(index, start + u64::from(index) * step, false);
             }
         });
         spent[2] += since(began);
@@ -960,7 +973,7 @@ fn changed_slots(
 /// The biggest there is. `VICTORY_LENT_HEAP=0`: none, such a dispatch is
 /// dropped, as before.
 #[cfg(windows)]
-pub(crate) fn lent_heap() -> Option<usize> {
+pub(crate) fn lent_heap() -> Option<(usize, u64)> {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if !*ON.get_or_init(|| std::env::var_os("VICTORY_LENT_HEAP").is_none_or(|v| v != "0")) {
         return None;
@@ -972,7 +985,7 @@ pub(crate) fn lent_heap() -> Option<usize> {
         .map(|&(_, _, h)| (h, unsafe { &*(h as *const Heap) }))
         .filter(|(_, heap)| !heap.samplers() && matches!(heap.host.get(), Some(Some(_))))
         .max_by_key(|(_, heap)| heap.desc.count)
-        .map(|(h, _)| h)
+        .map(|(h, heap)| (h, heap.id()))
 }
 
 /// `f` of the title heap at `heap`, if that heap still exists; it stays
@@ -1793,7 +1806,7 @@ pub(crate) fn make_waiting() {
                 _ => false,
             };
             if same && let Some(Some(host)) = heap.host.get() {
-                host.mirror(index, handle, true);
+                host.mirror_registered(index, handle, true);
             }
         }
     }
@@ -2159,6 +2172,8 @@ pub(crate) extern "system" fn create_heap(
     let visible = desc.flags & SHADER_VISIBLE != 0 && matches!(desc.kind, VIEWS_KIND | SAMPLERS);
     let heap = Box::new(Heap {
         object: Object::new(&FUNCTIONS),
+        #[cfg(windows)]
+        id: next_heap_id(),
         desc,
         start,
         memory,
@@ -2541,12 +2556,10 @@ mod tests {
 mod audit_regressions {
     use super::*;
 
-    fn heap_with_host(
-        start: u64,
-        count: u32,
-    ) -> Option<(Box<Heap>, std::sync::Arc<host::HostHeap>)> {
-        let heap = Box::new(Heap {
+    fn test_heap(start: u64, count: u32) -> Heap {
+        Heap {
             object: Object::new(&FUNCTIONS),
+            id: next_heap_id(),
             desc: HeapDesc {
                 kind: 0,
                 count,
@@ -2558,13 +2571,23 @@ mod audit_regressions {
             host: Default::default(),
             pending: Default::default(),
             written: None,
-        });
-        let mut owned = std::sync::Arc::new(host::HostHeap::new(false, count)?);
-        std::sync::Arc::get_mut(&mut owned)
-            .expect("new host heap")
-            .bind_title(&*heap as *const Heap as usize);
-        heap.host.set(Some(owned.clone())).ok().unwrap();
-        Some((heap, owned))
+        }
+    }
+
+    fn register_test_heap(heap: &Heap) {
+        SHADER_HEAPS.write().unwrap().push((
+            heap.start,
+            heap.start + u64::from(heap.desc.count) * 32,
+            std::ptr::from_ref(heap) as usize,
+        ));
+    }
+
+    fn attach_test_owner(heap: &Heap) -> std::sync::Arc<host::HostHeap> {
+        let mut owner = host::HostHeap::new(false, heap.desc.count).expect("test descriptor heap");
+        owner.bind_title(std::ptr::from_ref(heap) as usize);
+        let owner = std::sync::Arc::new(owner);
+        heap.host.set(Some(owner.clone())).ok().unwrap();
+        owner
     }
 
     #[test]
@@ -2574,6 +2597,7 @@ mod audit_regressions {
         let register = |start, count| {
             let h = Box::new(Heap {
                 object: Object::new(&FUNCTIONS),
+                id: next_heap_id(),
                 desc: HeapDesc {
                     kind: 0,
                     count,
@@ -2610,23 +2634,38 @@ mod audit_regressions {
     }
 
     #[test]
+    fn indirect_merge_rebinds_when_title_heap_address_is_reused() {
+        let mut heap = Box::new(test_heap(0, 1));
+        let mut state = crate::draw::State::default();
+        let this = std::ptr::from_ref(&*heap).cast();
+        state.set_heaps(&[this]);
+        let before = state.rebinds();
+        state.set_heaps(&[this]);
+        assert_eq!(state.rebinds(), before);
+
+        *heap = test_heap(0, 1);
+        state.set_heaps(&[std::ptr::from_ref(&*heap).cast()]);
+        assert_ne!(state.rebinds(), before, "indirect merge must split at the new heap");
+    }
+
+    #[test]
     fn registered_mirroring_does_not_reacquire_registry_while_writer_waits() {
-        let records = [0u32; 8];
-        let Some((heap, host)) = heap_with_host(records.as_ptr() as u64, 1) else {
+        let records = Box::new([0u32; 8]);
+        if crate::host::host().is_none() {
+            eprintln!("skipping registry locking test: no D3D12 device");
             return;
-        };
-        let at = &*heap as *const Heap as usize;
-        SHADER_HEAPS
-            .write()
-            .unwrap()
-            .push((records.as_ptr() as u64, records.as_ptr() as u64 + 32, at));
+        }
+        let heap = Box::new(test_heap(records.as_ptr() as u64, 1));
+        let host = attach_test_owner(&heap);
+        register_test_heap(&heap);
+        let records = std::mem::ManuallyDrop::new(records);
         let heap = std::mem::ManuallyDrop::new(heap);
         let (acquired_tx, acquired_rx) = std::sync::mpsc::channel();
         let (go_tx, go_rx) = std::sync::mpsc::channel();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let worker_host = host.clone();
         let handle = records.as_ptr() as u64;
-        std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             let registry = SHADER_HEAPS.read().unwrap();
             acquired_tx.send(()).unwrap();
             go_rx.recv().unwrap();
@@ -2636,137 +2675,78 @@ mod audit_regressions {
         });
         acquired_rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
         let (writer_tx, writer_rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let writer = std::thread::spawn(move || {
             writer_tx.send(()).unwrap();
             let _registry = SHADER_HEAPS.write().unwrap();
         });
         writer_rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while SHADER_HEAPS.try_read().is_ok() {
+            assert!(std::time::Instant::now() < limit, "registry writer did not queue");
+            std::thread::yield_now();
+        }
         go_tx.send(()).unwrap();
         done_rx
             .recv_timeout(std::time::Duration::from_secs(2))
             .expect("registered mirror recursively acquired SHADER_HEAPS");
+        worker.join().unwrap();
+        writer.join().unwrap();
         drop(std::mem::ManuallyDrop::into_inner(heap));
+        drop(std::mem::ManuallyDrop::into_inner(records));
+    }
+
+    #[test]
+    fn make_waiting_mirrors_the_current_registered_record() {
+        if crate::host::host().is_none() {
+            eprintln!("skipping waiting mirror test: no D3D12 device");
+            return;
+        }
+        let [index, generation] = words_for(View::Shader(0, None));
+        let records = [VIEW_TAG, index, generation, 0, 0, 0, 0, 0];
+        let handle = records.as_ptr() as u64;
+        let heap = Box::new(test_heap(handle, 1));
+        let host = attach_test_owner(&heap);
+        register_test_heap(&heap);
+
+        WAITING.lock().unwrap().entry(0).or_default().push(handle);
+        texture_made(0);
+        assert!(!host.made(0));
+        make_waiting();
+        assert!(host.made(0));
     }
 
     #[test]
     fn refresh_owner_rejects_destroyed_and_reused_title_heaps() {
-        use std::mem::MaybeUninit;
+        use crate::host::descriptor_heap_tests::{read_constants, upload_constants};
 
-        let mut storage = MaybeUninit::<Heap>::uninit();
-        let at = storage.as_mut_ptr();
-        let records = [0u32; 8];
-        // SAFETY: storage is exclusively initialized and manually dropped below.
-        unsafe {
-            std::ptr::write(
-                at,
-                Heap {
-                    object: Object::new(&FUNCTIONS),
-                    desc: HeapDesc {
-                        kind: 0,
-                        count: 1,
-                        flags: SHADER_VISIBLE,
-                        nodes: 0,
-                    },
-                    start: records.as_ptr() as u64,
-                    memory: None,
-                    host: Default::default(),
-                    pending: Default::default(),
-                    written: None,
-                },
-            );
-        }
-        let Some(old_host) = host::HostHeap::new(false, 1) else {
-            // SAFETY: initialized above.
-            unsafe { std::ptr::drop_in_place(at) };
-            return;
-        };
-        let mut old_host = std::sync::Arc::new(old_host);
-        std::sync::Arc::get_mut(&mut old_host).unwrap().bind_title(at as usize);
-        // SAFETY: at is initialized.
-        unsafe { &*at }
-            .host
-            .set(Some(old_host.clone()))
-            .ok()
-            .unwrap();
-        SHADER_HEAPS.write().unwrap().push((
-            records.as_ptr() as u64,
-            records.as_ptr() as u64 + 32,
-            at as usize,
-        ));
         let Some(device) = crate::host::host() else {
-            // SAFETY: initialized title heap.
-            unsafe { std::ptr::drop_in_place(at) };
+            eprintln!("skipping refresh owner test: no D3D12 device");
             return;
         };
-        let (buffer, _) = device.upload_buffer(256).expect("constant buffer");
+        const VALUE: u32 = 0xa1b2_c3d4;
+        let records = [0u32; 8];
+        let start = records.as_ptr() as u64;
+        let mut heap = Box::new(test_heap(start, 1));
+        let at = std::ptr::from_ref(&*heap) as usize;
+        let old_host = attach_test_owner(&heap);
+        register_test_heap(&heap);
+        let buffer = upload_constants(device, &[VALUE]);
         // SAFETY: a live upload buffer.
         let gpu = unsafe { buffer.GetGPUVirtualAddress() };
         let slot = old_host.dynamic(1).expect("dynamic slot");
         old_host.constant_at(slot, &buffer, gpu, 64);
-        let descriptor = old_host.descriptor_bytes_test(slot);
-        // SAFETY: initialized title heap; Drop removes its registry entry.
-        unsafe { std::ptr::drop_in_place(at) };
-        assert_eq!(
-            old_host.descriptor_bytes_test(slot),
-            descriptor,
-            "retained owner keeps a written descriptor readable after title release"
-        );
-        assert_eq!(
-            windows::core::Interface::as_raw(
-                &old_host.kept_in_test(slot).expect("descriptor backing")
-            ),
-            windows::core::Interface::as_raw(&buffer)
-        );
-        assert!(
-            with_heap(at as usize, &old_host, |_, _| ()).is_none(),
-            "the owned worker must not read a destroyed title heap"
-        );
 
-        let Some(replacement_host) = host::HostHeap::new(false, 1) else {
-            return;
-        };
-        let mut replacement_host = std::sync::Arc::new(replacement_host);
-        std::sync::Arc::get_mut(&mut replacement_host)
-            .unwrap()
-            .bind_title(at as usize);
-        // SAFETY: storage is uninitialized after the explicit drop.
-        unsafe {
-            std::ptr::write(
-                at,
-                Heap {
-                    object: Object::new(&FUNCTIONS),
-                    desc: HeapDesc {
-                        kind: 0,
-                        count: 1,
-                        flags: SHADER_VISIBLE,
-                        nodes: 0,
-                    },
-                    start: records.as_ptr() as u64,
-                    memory: None,
-                    host: Default::default(),
-                    pending: Default::default(),
-                    written: None,
-                },
-            );
-        }
-        // SAFETY: replacement is initialized.
-        unsafe { &*at }
-            .host
-            .set(Some(replacement_host.clone()))
-            .ok()
-            .unwrap();
-        SHADER_HEAPS.write().unwrap().push((
-            records.as_ptr() as u64,
-            records.as_ptr() as u64 + 32,
-            at as usize,
-        ));
+        // Drops the registered title heap in place before initializing its replacement.
+        *heap = test_heap(start, 1);
+        assert!(with_heap(at, &old_host, |_, _| ()).is_none());
+        assert_eq!(read_constants(device, &[(&old_host, slot)]), [VALUE]);
+
+        let replacement_host = attach_test_owner(&heap);
+        register_test_heap(&heap);
         assert!(
-            with_heap(at as usize, &old_host, |_, _| ()).is_none(),
+            with_heap(at, &old_host, |_, _| ()).is_none(),
             "an address-reused heap must not match the old owner"
         );
-        assert!(with_heap(at as usize, &replacement_host, |_, _| ()).is_some());
-        // SAFETY: replacement was initialized and is no longer registered after Drop.
-        unsafe { std::ptr::drop_in_place(at) };
+        assert!(with_heap(at, &replacement_host, |_, _| ()).is_some());
     }
 }

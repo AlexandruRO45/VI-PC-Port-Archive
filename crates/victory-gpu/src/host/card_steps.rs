@@ -1320,55 +1320,45 @@ mod tests {
 
     #[test]
     fn split_slots_retain_distinct_heap_owners_until_written() {
-        use windows::core::Interface;
+        use crate::host::descriptor_heap_tests::{read_constants, upload_constants};
 
         let Some(device) = crate::host::host() else {
+            eprintln!("skipping split descriptor readback: no D3D12 device");
             return;
         };
-        let (Some(a), Some(b)) = (
-            crate::descriptor::host::HostHeap::new(false, 4),
-            crate::descriptor::host::HostHeap::new(false, 4),
-        ) else {
-            return;
-        };
-        let a = std::sync::Arc::new(a);
-        let b = std::sync::Arc::new(b);
-        let (between, _) = device.upload_buffer(512).expect("slot source buffer");
+        let a = Arc::new(crate::descriptor::host::HostHeap::new(false, 5).expect("first heap"));
+        let b = Arc::new(crate::descriptor::host::HostHeap::new(false, 5).expect("second heap"));
+        let expected = [0x1234_5678, 0xabcd_ef01, 0xfeed_dcba];
+        let between = upload_constants(device, &[0, expected[0], expected[1], expected[2]]);
         // SAFETY: a live upload buffer.
         let gpu = unsafe { between.GetGPUVirtualAddress() };
-        let a_weak = std::sync::Arc::downgrade(&a);
-        let b_weak = std::sync::Arc::downgrade(&b);
+        // All three slots start with the sentinel CBV. Missing a write reads zero.
+        for (heap, index) in [(&a, 0), (&b, 0), (&b, 4)] {
+            heap.constant_at(index, &between, gpu, 64);
+        }
+        let a_weak = Arc::downgrade(&a);
+        let b_weak = Arc::downgrade(&b);
         let slots = Slots {
             ops: vec![
-                (a.clone(), 0, gpu, 64),
-                (b.clone(), 0, gpu + 256, 64),
+                (a.clone(), 0, gpu + 256, 64),
+                (b.clone(), 0, gpu + 512, 64),
+                (b.clone(), 4, gpu + 768, 64),
             ],
             between: between.clone(),
             parts: 2,
         };
         drop(a);
         drop(b);
-        assert!(a_weak.upgrade().is_some());
-        assert!(b_weak.upgrade().is_some());
-        let a_result = slots.ops[0].0.clone();
-        let b_result = slots.ops[1].0.clone();
+        let a = a_weak.upgrade().expect("queued operation retains the first heap");
+        let b = b_weak.upgrade().expect("queued operation retains the second heap");
 
         slots.write();
 
         assert_eq!(
-            a_result.kept_in_test(0).unwrap().as_raw(),
-            between.as_raw()
+            read_constants(device, &[(&a, 0), (&b, 0), (&b, 4)]),
+            expected,
+            "each split-sender CBV must resolve to its own input value"
         );
-        assert_eq!(
-            b_result.kept_in_test(0).unwrap().as_raw(),
-            between.as_raw()
-        );
-        assert_ne!(
-            a_result.descriptor_bytes_test(0),
-            b_result.descriptor_bytes_test(0),
-            "split sender must write each heap's own GPU address"
-        );
-        assert_ne!(a_weak.as_ptr(), b_weak.as_ptr());
     }
 
     fn place(from: usize, src: usize, len: usize, level: u32, slot: bool) -> Place {

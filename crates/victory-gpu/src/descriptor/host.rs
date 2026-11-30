@@ -634,17 +634,19 @@ fn restore_pending_list_flip_state(item: PendingListFlip) {
 }
 
 fn push_live_flip(flip: Flip) {
-    let push = |flip: Flip| {
-        let mut flips = FLIPS.lock().unwrap_or_else(|e| e.into_inner());
-        if flip.owner.upgrade().is_some() {
-            flips.push(flip);
-        }
-    };
     if flip.title == 0 {
-        push(flip);
+        enqueue_flip(flip);
     } else {
         let (title, id) = (flip.title, flip.heap_id);
-        let _ = super::with_heap_id(title, id, |_, _| push(flip));
+        let _ = super::with_heap_id(title, id, |_, _| enqueue_flip(flip));
+    }
+}
+
+/// The caller holds the title registry guard, or the host heap has no title.
+fn enqueue_flip(flip: Flip) {
+    let mut flips = FLIPS.lock().unwrap_or_else(|e| e.into_inner());
+    if flip.owner.upgrade().is_some() {
+        flips.push(flip);
     }
 }
 
@@ -2584,32 +2586,24 @@ impl HostHeap {
         flip.heap_id == self.id && std::sync::Weak::ptr_eq(&flip.owner, &self.weak_owner())
     }
 
-    fn record_key(&self, handle: u64) -> u64 {
+    /// Keep the title record live. When both are needed, the registry is
+    /// taken before the slot lock in `made`.
+    fn with_live_records<T>(&self, f: impl FnOnce() -> T) -> Option<T> {
         if self.title == 0 {
-            return record_key(handle);
+            return Some(f());
         }
-        super::with_heap_id(self.title, self.id, |_, _| record_key(handle)).unwrap_or(0)
+        super::with_heap_id(self.title, self.id, |_, _| f())
     }
 
-    fn checked_view_at_slot(&self, handle: u64) -> Option<Option<(View, u64)>> {
-        let read = || {
-            let key = record_key(handle);
-            let view = (key != 0)
-                .then(|| view_at(key as u32, (key >> 32) as u32))
-                .flatten();
-            view.map(|view| (view, key))
-        };
-        if self.title == 0 {
-            return Some(read());
-        }
-        super::with_heap_id(self.title, self.id, |_, _| read())
+    fn record_key(&self, handle: u64) -> u64 {
+        self.with_live_records(|| record_key(handle)).unwrap_or(0)
     }
 
     fn view_at_slot(&self, handle: u64) -> Option<(View, u64)> {
-        self.checked_view_at_slot(handle).flatten()
+        self.with_live_records(|| Self::read_view_at_slot(handle)).flatten()
     }
 
-    fn view_at_registered_slot(&self, handle: u64) -> Option<(View, u64)> {
+    fn read_view_at_slot(handle: u64) -> Option<(View, u64)> {
         let key = record_key(handle);
         let view = (key != 0)
             .then(|| view_at(key as u32, (key >> 32) as u32))
@@ -3545,12 +3539,17 @@ impl HostHeap {
         if index >= self.count || key == 0 {
             return false;
         }
+        self.with_live_records(|| self.publish_uploaded_slot_registered(index, handle, key))
+            .unwrap_or(false)
+    }
+
+    fn publish_uploaded_slot_registered(&self, index: u32, handle: u64, key: u64) -> bool {
         let (published, stale) = {
             let _made = self.made.lock(index);
             if self.made.get(index) == Some(key) {
                 return false;
             }
-            if self.record_key(handle) != key {
+            if record_key(handle) != key {
                 return false;
             }
             let Some(view) = view_at(key as u32, (key >> 32) as u32) else {
@@ -3575,7 +3574,6 @@ impl HostHeap {
     /// Makes the slots whose new view's upload has run
     /// ([`HostHeap::texture_slot_flip`]); returns how many.
     pub(crate) fn texture_slots_flip(&self) -> usize {
-        use std::sync::atomic::Ordering::Relaxed;
         let finished = crate::host::submissions().1;
         let ready: Vec<Flip> = {
             let mut flips = FLIPS.lock().unwrap_or_else(|e| e.into_inner());
@@ -3597,6 +3595,14 @@ impl HostHeap {
                 }
             }
         }
+        if ready.is_empty() {
+            return 0;
+        }
+        self.with_live_records(|| self.apply_ready_flips(ready)).unwrap_or(0)
+    }
+
+    fn apply_ready_flips(&self, ready: Vec<Flip>) -> usize {
+        use std::sync::atomic::Ordering::Relaxed;
         let mut flipped = 0;
         let mut late_flipped = 0;
         for f in ready {
@@ -3612,7 +3618,7 @@ impl HostHeap {
             let view = view_at(f.key as u32, (f.key >> 32) as u32);
             let there = shown != 0 || f.late.is_some();
             let (true, true, Some(view)) = (
-                f.key != 0 && self.record_key(f.handle) == f.key,
+                f.key != 0 && record_key(f.handle) == f.key,
                 there,
                 view,
             ) else {
@@ -4338,17 +4344,6 @@ impl HostHeap {
         self.kept.get(index as usize)?.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    #[cfg(test)]
-    pub(crate) fn kept_in_test(&self, index: u32) -> Option<ID3D12Resource> {
-        self.kept_in(index)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn descriptor_bytes_test(&self, index: u32) -> [u8; 32] {
-        // SAFETY: a host descriptor slot in the live heap.
-        unsafe { (self.cpu(index).ptr as *const [u8; 32]).read_unaligned() }
-    }
-
     /// Makes slot `index` (a dynamic one) a raw buffer view of `len` bytes
     /// of `buffer` from byte `offset` (a multiple of 16): a root SRV with a
     /// size, whose reads past it return zeros instead of reaching whatever
@@ -4682,7 +4677,7 @@ impl HostHeap {
     /// views are made only for draws (`for_draw`), which also copy their
     /// data: a host copy of a buffer is made on first use.
     pub(crate) fn mirror(&self, index: u32, handle: u64, for_draw: bool) -> Option<View> {
-        self.mirror_inner(index, handle, for_draw, false, None)
+        self.with_live_records(|| self.mirror_registered(index, handle, for_draw)).flatten()
     }
 
     /// Mirrors while the caller holds the descriptor registry read lock.
@@ -4692,7 +4687,7 @@ impl HostHeap {
         handle: u64,
         for_draw: bool,
     ) -> Option<View> {
-        self.mirror_inner(index, handle, for_draw, true, None)
+        self.mirror_inner(index, handle, for_draw, None)
     }
 
     /// As [`HostHeap::mirror`], buffering [`TextureQueue`] `WRITE` updates into
@@ -4704,7 +4699,7 @@ impl HostHeap {
         for_draw: bool,
         batch: &mut QueueBatch,
     ) -> Option<View> {
-        self.mirror_inner(index, handle, for_draw, false, Some(batch))
+        self.with_live_records(|| self.mirror_inner(index, handle, for_draw, Some(batch))).flatten()
     }
 
     fn mirror_inner(
@@ -4712,7 +4707,6 @@ impl HostHeap {
         index: u32,
         handle: u64,
         for_draw: bool,
-        registered: bool,
         batch: Option<&mut QueueBatch>,
     ) -> Option<View> {
         if index >= self.count {
@@ -4729,12 +4723,7 @@ impl HostHeap {
             }
             return None;
         }
-        let record = if registered {
-            Some(self.view_at_registered_slot(handle))
-        } else {
-            self.checked_view_at_slot(handle)
-        };
-        let record = record?;
+        let record = Self::read_view_at_slot(handle);
         let key = record.as_ref().map_or(0, |&(_, key)| key);
         // Made from this record, and nothing has changed it: most of the
         // asks, from five recording threads, behind one lock while another
@@ -4856,7 +4845,7 @@ impl HostHeap {
                     key,
                     late,
                 };
-                push_live_flip(flip);
+                enqueue_flip(flip);
                 NEW_LATER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 drop(held);
                 self.unmake_stale(index, stale);
@@ -8544,6 +8533,7 @@ mod audit_regressions {
         let start = records.as_ptr() as u64;
         let heap = Box::new(Heap {
             object: Object::new(&FUNCTIONS),
+            id: crate::descriptor::next_heap_id(),
             desc: HeapDesc {
                 kind: 0,
                 count: 8,

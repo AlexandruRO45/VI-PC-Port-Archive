@@ -568,6 +568,8 @@ pub(crate) struct State {
     host_roots: [usize; 2],
     host_heaps: [(usize, u64); 2],
     host_heaps_set: bool,
+    /// Title heap identities, used before indirect execution can skip bind.
+    heap_ids: [u64; 2],
     /// Tables made afresh in this list: (table, slot count, contents) → first
     /// dynamic slot.
     fresh_tables: std::collections::HashMap<(u64, u64, u32, u64), FreshTable, std::hash::BuildHasherDefault<crate::host::AddressHash>>,
@@ -1240,12 +1242,11 @@ const OTHERS: usize = 1;
 
 /// The pass over the buffer views of `heap` that shaders pick by index
 /// ([`State::heap_buffers`]): their host slots are made, and the host copies
-/// they show are to be refreshed.
+/// they show are to be refreshed. The caller holds the registry read guard.
 fn heap_buffer_pass(
     heap: &crate::descriptor::Heap,
     host: &crate::descriptor::host::HostHeap,
     frame: u64,
-    registered: bool,
 ) -> Vec<crate::host::aside::Refresh> {
     let started = std::time::Instant::now();
     // Per host heap: the host copy and range each slot's buffer view
@@ -1296,11 +1297,7 @@ fn heap_buffer_pass(
             return None;
         }
         let handle = heap.handle(index)?;
-        let view = if registered {
-            host.mirror_registered(index, handle, true)
-        } else {
-            host.mirror(index, handle, true)
-        }?;
+        let view = host.mirror_registered(index, handle, true)?;
         // The copy the slot shows (`buffer_copy`), not the one the
         // view's range alone would find.
         let (shadow, address, len) = crate::descriptor::host::buffer_copy(&view)?;
@@ -1424,6 +1421,7 @@ impl State {
         }
         self.pipeline = pipeline as usize;
         self.heaps = [0; 2];
+        self.heap_ids = [0; 2];
         self.graphics.clear();
         self.compute.clear();
         self.vertex = Default::default();
@@ -1487,14 +1485,17 @@ impl State {
     }
 
     pub(crate) fn set_heaps(&mut self, heaps: &[This]) {
-        let was = std::mem::take(&mut self.heaps);
+        self.heaps = [0; 2];
+        let was = std::mem::take(&mut self.heap_ids);
         for &h in heaps {
             if !h.is_null() {
-                let samplers = crate::descriptor::heap(h).samplers();
-                self.heaps[usize::from(samplers)] = h as usize;
+                let heap = crate::descriptor::heap(h);
+                let slot = usize::from(heap.samplers());
+                self.heaps[slot] = h as usize;
+                self.heap_ids[slot] = heap.id();
             }
         }
-        self.rebound(OTHERS, was != self.heaps);
+        self.rebound(OTHERS, was != self.heap_ids);
     }
 
     /// The title changed (`changed`) what the next draw or dispatch binds:
@@ -2031,10 +2032,11 @@ impl State {
         // host itself puts into heap slots.
         if self.heaps[0] == 0
             && p.stages.iter().any(|s| !s.root_uavs.is_empty() || !s.root_srvs.is_empty())
-            && let Some(heap) = crate::descriptor::lent_heap()
+            && let Some((heap, id)) = crate::descriptor::lent_heap()
         {
             once!("a dispatch without a view heap that needs one gets the title's");
             self.heaps[0] = heap;
+            self.heap_ids[0] = id;
         }
         // Heaps first: a root signature with directly indexed heaps must be
         // set after them, with both a view heap and a sampler heap bound.
@@ -2579,21 +2581,22 @@ impl State {
         }
         let started = std::time::Instant::now();
         let mut stage = crate::timeline::span("the heap pass: begun, or done here");
+        let at = std::ptr::from_ref(heap) as usize;
         if crate::host::aside::on() {
-            let at = std::ptr::from_ref(heap) as usize;
             let expected = host.clone();
             list.refreshes_coming(move || {
                 crate::descriptor::with_heap(at, &expected, |heap, host| {
                     // The list retains the original stride buffer. A newly
                     // allocated heap at the same CPU address has another one.
                     (host.strides_gpu() == Some(gpu))
-                        .then(|| heap_buffer_pass(heap, host, frame, true))
+                        .then(|| heap_buffer_pass(heap, host, frame))
                 })
                     .flatten()
                     .unwrap_or_default()
             });
         } else {
-            for (shadow, from, to) in heap_buffer_pass(heap, host, frame, false) {
+            let refreshes = crate::descriptor::with_heap(at, host, |heap, host| heap_buffer_pass(heap, host, frame));
+            for (shadow, from, to) in refreshes.into_iter().flatten() {
                 shadow.refresh(list, from, to - from);
             }
         }

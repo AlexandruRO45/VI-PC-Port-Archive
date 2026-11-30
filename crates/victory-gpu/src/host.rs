@@ -12538,32 +12538,7 @@ mod list_upload_tests {
 }
 
 #[cfg(test)]
-mod descriptor_heap_lifetime_tests {
-    use super::*;
-
-    #[test]
-    fn list_keeps_descriptor_owner_through_its_fence_then_releases_on_reset() {
-        let Some(heap) = crate::descriptor::host::HostHeap::new(false, 4) else {
-            return;
-        };
-        let heap = std::sync::Arc::new(heap);
-        let weak = std::sync::Arc::downgrade(&heap);
-        let mut deferred = Deferred::default();
-        deferred.heaps.insert(heap.id(), heap.clone());
-        drop(heap);
-        assert!(
-            weak.upgrade().is_some(),
-            "the fence's list retains the descriptor owner"
-        );
-
-        drop(deferred);
-
-        assert!(
-            weak.upgrade().is_none(),
-            "reset releases the descriptor owner after the fence"
-        );
-    }
-}
+pub(crate) mod descriptor_heap_tests;
 
 #[cfg(test)]
 mod refresh_tests {
