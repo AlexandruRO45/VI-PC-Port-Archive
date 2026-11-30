@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T02:16:39Z",
+  "generated_at": "2026-11-30T02:18:56Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 399,
-    "needing_tests": 169,
-    "ready_to_merge": 15,
-    "llm_cached": 169,
+    "gate_passing_candidates": 398,
+    "needing_tests": 167,
+    "ready_to_merge": 16,
+    "llm_cached": 167,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -689,35 +689,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2197,
-      "title": "Tests: expand pls_quota integration tests for disk free space and file attributes hooks",
-      "url": "https://github.com/xcl-dev/xcl/pull/2197",
-      "author": "heditrigui",
-      "base": "main",
-      "head_sha": "e616da2a45613f51e1833d27fcfbb296330a300e",
-      "updated_at": "2026-11-30T02:12:43Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the pls_quota integration test and confirm the new disk-space and file-attribute assertions pass, including ANSI/wide parity and the 123 B and 456 B size checks on the mounted fixtures.",
-      "red_flags": [
-        "existing.bin and nested.bin fixture creation is not in this diff; the hardcoded 123 and 456 byte sizes depend on it",
-        "GetDiskFreeSpaceW/A assertions depend on the host volume and cannot be checked for specific values"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2167,
       "title": "Tests: expand low_va integration tests for PE header and directory invariants",
       "url": "https://github.com/xcl-dev/xcl/pull/2167",
@@ -994,38 +965,6 @@
         "The vop3_source_and_output_modifiers test is truncated: its body is empty after the comment, so the file as shown will not compile.",
         "exp_text_matches_llvm reads tests/data/llvm-amdgpu/gfx10_exp.txt, which is not in the changed-file list; the test fails if the corpus is mis",
         "The diff adds VOP3/VOP3P modifier formatting beyond the stated EXP/VINTRP scope, widening review and regression surface."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 687,
-      "title": "Shaders: xcl disasm prints VOP3 / VOP3P source and output modifiers (#664)",
-      "url": "https://github.com/xcl-dev/xcl/pull/687",
-      "author": "milas6669",
-      "base": "main",
-      "head_sha": "ae103e776e5c765f04a5276add86354980be0433",
-      "updated_at": "2026-11-28T16:48:33Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run xcl unit tests for VOP3/VOP3P modifier formatting and the LLVM gfx10 corpus comparison, confirming zero differences. Check that disassembly output changes don't cause unexpected DXIL cache misses.",
-      "red_flags": [
-        "Test module diff is cut off mid-expression, so the corpus comparison body is not fully reviewable",
-        "Disassembly text is embedded in translated HLSL comments, so output changes invalidate DXIL cache entries",
-        "Corpus test depends on external tests/data/llvm-amdgpu files and a heuristic word filter that skips W64 lines"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5255,6 +5194,16 @@
       "title": "Recompiler: VOP3 abs / neg on the shift-add and align ops act on the sign bit",
       "url": "https://github.com/xcl-dev/xcl/pull/2058",
       "head_sha": "30457b210086c924df4be115feaded0128cfcc2e",
+      "checked_by": [
+        "relativespace2K",
+        "throny"
+      ]
+    },
+    {
+      "number": 2197,
+      "title": "Tests: expand pls_quota integration tests for disk free space and file attributes hooks",
+      "url": "https://github.com/xcl-dev/xcl/pull/2197",
+      "head_sha": "e616da2a45613f51e1833d27fcfbb296330a300e",
       "checked_by": [
         "relativespace2K",
         "throny"

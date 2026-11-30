@@ -394,16 +394,6 @@
       "test_tier": 1,
       "testing_hint": "Verify that v_cvt_f16_f32, v_mul_f16 and v_pk_mul_f16 translate through the per-lane form with round-to-nearest-even, and that sub-f16-denormal inputs to v_cvt_f16_f32 produce the expected result rather than 0."
     },
-    "2197:e616da2a45613f51e1833d27fcfbb296330a300e": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "existing.bin and nested.bin fixture creation is not in this diff; the hardcoded 123 and 456 byte sizes depend on it",
-        "GetDiskFreeSpaceW/A assertions depend on the host volume and cannot be checked for specific values"
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run the pls_quota integration test and confirm the new disk-space and file-attribute assertions pass, including ANSI/wide parity and the 123 B and 456 B size checks on the mounted fixtures."
-    },
     "2228:f3f292295195d96f3e245733562145cf4a7b2475": {
       "gpu_targets": [
         "amd"
@@ -1993,19 +1983,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the xcl crate unit tests, focusing on clwb_single_step_keeps_code_and_normal_faults_still_patch. Confirm TF-set visits leave the 4/5/6-byte CLWB bytes unchanged, and that TF-clear visits still NOP-patch and restore P"
-    },
-    "687:ae103e776e5c765f04a5276add86354980be0433": {
-      "gpu_targets": [
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test module diff is cut off mid-expression, so the corpus comparison body is not fully reviewable",
-        "Disassembly text is embedded in translated HLSL comments, so output changes invalidate DXIL cache entries",
-        "Corpus test depends on external tests/data/llvm-amdgpu files and a heuristic word filter that skips W64 lines"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run xcl unit tests for VOP3/VOP3P modifier formatting and the LLVM gfx10 corpus comparison, confirming zero differences. Check that disassembly output changes don't cause unexpected DXIL cache misses."
     },
     "706:a8561bdaf770bb03bf8c88ec866a948b6fe259d6": {
       "gpu_targets": [
