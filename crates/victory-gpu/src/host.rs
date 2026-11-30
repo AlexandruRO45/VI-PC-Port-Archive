@@ -2307,8 +2307,6 @@ impl HostList {
                 &Step::Copy(dst, src, len) => {
                     let mut started = std::time::Instant::now();
                     #[cfg(feature = "diagnostics")]
-                    let _timed = crate::watch::Timed(started, C::StepCopyUs);
-                    #[cfg(feature = "diagnostics")]
                     {
                         add(C::Copies, 1);
                         add(C::CopyBytes, len as u64);
@@ -2316,6 +2314,8 @@ impl HostList {
                     batch.title_written();
                     // The flush counted its own time; the copy starts here.
                     started = std::time::Instant::now();
+                    #[cfg(feature = "diagnostics")]
+                    let _timed = crate::watch::Timed(started, C::StepCopyUs);
                     copy_mapped(dst as *mut u8, src as *const u8, len, true);
                     PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
                     len
@@ -2323,8 +2323,6 @@ impl HostList {
                 &Step::Fill(dst, src, len) => {
                     let mut started = std::time::Instant::now();
                     #[cfg(feature = "diagnostics")]
-                    let _timed = crate::watch::Timed(started, C::StepCopyUs);
-                    #[cfg(feature = "diagnostics")]
                     {
                         add(C::Copies, 1);
                         add(C::CopyBytes, len as u64);
@@ -2332,6 +2330,8 @@ impl HostList {
                     batch.title_written();
                     // The flush counted its own time; the copy starts here.
                     started = std::time::Instant::now();
+                    #[cfg(feature = "diagnostics")]
+                    let _timed = crate::watch::Timed(started, C::StepCopyUs);
                     copy_mapped(dst as *mut u8, src as *const u8, len, false);
                     PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
                     len
