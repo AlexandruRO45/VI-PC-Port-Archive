@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T03:19:34Z",
+  "generated_at": "2026-11-30T03:21:22Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 376,
@@ -85,7 +85,7 @@
       "author": "oni-swr",
       "base": "main",
       "head_sha": "a8683ef45d1a38e0200558e6666ec965476e5e6b",
-      "updated_at": "2026-11-30T03:16:17Z",
+      "updated_at": "2026-11-30T03:19:02Z",
       "goal": true,
       "gpu_targets": [
         "amd"
@@ -4105,7 +4105,7 @@
       "author": "b3IKK",
       "base": "main",
       "head_sha": "82b7cb3eb85843afd79c3961014e21dd70a7c6e5",
-      "updated_at": "2026-11-30T03:13:21Z",
+      "updated_at": "2026-11-30T03:19:25Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
