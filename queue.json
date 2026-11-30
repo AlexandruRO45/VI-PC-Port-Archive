@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T09:55:52Z",
+  "generated_at": "2026-11-30T09:58:30Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 449,
-    "needing_tests": 196,
-    "ready_to_merge": 4,
-    "llm_cached": 196,
+    "needing_tests": 195,
+    "ready_to_merge": 5,
+    "llm_cached": 195,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -75,40 +75,6 @@
         "Test file diff is truncated, so the full batching assertions could not be reviewed",
         "may_use_lds pre-scan heuristic (DS op classification, GDS check) gates batching; a miss could expand XCL_X_SLOT into LDS",
         "Single first_lane(exec) call is shared across the batch; correctness depends on no batched instruction writing EXEC"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1542,
-      "title": "Recompiler: keep BVH box intersection loops rolled",
-      "url": "https://github.com/xcl-dev/xcl/pull/1542",
-      "author": "coolpersonnn",
-      "base": "main",
-      "head_sha": "f6147f38d3a488f32d286f513dd48b8588469e4f",
-      "updated_at": "2026-11-30T09:39:30Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm the emitted BVH intersect HLSL contains a single [loop] over k, that it compiles with DXC at -O0 and optimized settings, and that box16/box32 child results, tmax clipping, and sorted order match on GPU.",
-      "red_flags": [
-        "The GPU test returns silently when gpu_ready() is false, so it can pass without running.",
-        "Only -O0 compilation is exercised, but the stated motivation concerns optimized DXC inlining, which is not covered.",
-        "The unit test string-matches the exact emitted loop header, which makes it brittle to formatting changes."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5915,6 +5881,16 @@
       "checked_by": [
         "throny",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 1542,
+      "title": "Recompiler: keep BVH box intersection loops rolled",
+      "url": "https://github.com/xcl-dev/xcl/pull/1542",
+      "head_sha": "f6147f38d3a488f32d286f513dd48b8588469e4f",
+      "checked_by": [
+        "BBareth",
+        "Elytes"
       ]
     },
     {

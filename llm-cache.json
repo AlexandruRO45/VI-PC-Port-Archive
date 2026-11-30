@@ -470,20 +470,6 @@
       "test_tier": 1,
       "testing_hint": "Confirm parse_opus_head accepts a header with stream+coupled totaling 255 and returns None for totals of 256 and 510. Check that the existing mono/stereo/surround roundtrip test still passes."
     },
-    "1542:f6147f38d3a488f32d286f513dd48b8588469e4f": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The GPU test returns silently when gpu_ready() is false, so it can pass without running.",
-        "Only -O0 compilation is exercised, but the stated motivation concerns optimized DXC inlining, which is not covered.",
-        "The unit test string-matches the exact emitted loop header, which makes it brittle to formatting changes."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Confirm the emitted BVH intersect HLSL contains a single [loop] over k, that it compiles with DXC at -O0 and optimized settings, and that box16/box32 child results, tmax clipping, and sorted order match on GPU."
-    },
     "1555:f27e63dee989771062f075a7ce85fe9e0e9239b7": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
