@@ -674,6 +674,20 @@
       "test_tier": 0,
       "testing_hint": "Confirm XCL_PSO_DISK_CACHE=0 is a real setting that disables cached driver blobs, and that the Wine/NVIDIA steps and linked #2003 comparison runs match the README text."
     },
+    "2127:0e84e7406356f8b7d6d60021a81d014a7c77d06b": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Changes the default DXC/PSO worker count for all Wine users on both vendors, based on one CPU and Wine version plus a single NVIDIA OOM repo",
+        "Description is truncated mid-sentence in the rationale for choosing 4 over 2",
+        "Test case with 1 core asserts 0 while compile_threads clamps to 1; the test only covers the helper, not the clamp or env override"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Under Wine with XCL_DXC_THREADS unset, confirm compile_threads() returns 4 on a machine with more than 5 cores and logs the cap; confirm XCL_DXC_THREADS overrides it and that native runs keep cores minus one."
+    },
     "2134:5ea738c9377b677733621fa33e85f11f386b962c": {
       "gpu_targets": [
         "amd"
