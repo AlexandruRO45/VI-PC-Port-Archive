@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T15:10:43Z",
+  "generated_at": "2026-11-30T15:12:42Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 503,
-    "needing_tests": 213,
+    "gate_passing_candidates": 504,
+    "needing_tests": 214,
     "ready_to_merge": 19,
-    "llm_cached": 213,
+    "llm_cached": 214,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -1090,6 +1090,35 @@
         "Diff is truncated: mbcnt_folded and write_lane_folded bodies and the rest of the 8-file change are not visible for review",
         "Folded lane recipes derive from GPL-3.0-or-later code (VIctory-NVIDIA) while the header says 'written anew'; provenance needs confirmation",
         "Thread mapping assumes a 1-D folded host group, relying on an unverified NVIDIA 16x2 tiling claim (#1243)"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3529,
+      "title": "Recompiler: half context and second VGPR bank for folded wave64 (no behaviour change)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3529",
+      "author": "throny",
+      "base": "main",
+      "head_sha": "cc606cc1254765ec08fc2a89a09ac7e7bea42cd2",
+      "updated_at": "2026-11-30T14:59:48Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the half_tests suite and confirm wave32 and wave64 containers stay byte-identical with set_half(0). Check that VAR_VGPR_HI (512..768) doesn't collide with lower_mem::VAR_TMP or other variable ranges.",
+      "red_flags": [
+        "Diff is truncated; the half_0 test body and remaining hunks could not be fully reviewed.",
+        "VAR_VGPR_HI range (512..768) is asserted to be free below VAR_TMP; the collision check is not visible in the diff."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

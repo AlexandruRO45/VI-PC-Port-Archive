@@ -2474,6 +2474,18 @@
       "test_tier": 3,
       "testing_hint": "Verify that after the whole form is ready, split compute indirect dispatches issue a single whole-form ExecuteIndirect, and that the frame rate recovers versus main. Check warm-run whole-form loading too."
     },
+    "3529:cc606cc1254765ec08fc2a89a09ac7e7bea42cd2": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated; the half_0 test body and remaining hunks could not be fully reviewed.",
+        "VAR_VGPR_HI range (512..768) is asserted to be free below VAR_TMP; the collision check is not visible in the diff."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the half_tests suite and confirm wave32 and wave64 containers stay byte-identical with set_half(0). Check that VAR_VGPR_HI (512..768) doesn't collide with lower_mem::VAR_TMP or other variable ranges."
+    },
     "3530:91bc77189fad61c85d09436efd0706c88b645162": {
       "gpu_targets": [
         "nvidia"
