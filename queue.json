@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T18:50:38Z",
+  "generated_at": "2026-11-30T18:52:20Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 529,
-    "needing_tests": 205,
+    "gate_passing_candidates": 533,
+    "needing_tests": 208,
     "ready_to_merge": 27,
-    "llm_cached": 205,
-    "llm_calls_this_run": 1
+    "llm_cached": 208,
+    "llm_calls_this_run": 3
   },
   "items": [
     {
@@ -3135,6 +3135,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3206,
+      "title": "D3D12.X: keep descriptor heap binding lists inline",
+      "url": "https://github.com/xcl-dev/xcl/pull/3206",
+      "author": "mokkamokacaffe",
+      "base": "main",
+      "head_sha": "53c5db79986b4f56f96fc4340da1666f79cc36c2",
+      "updated_at": "2026-11-29T19:06:59Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify SetDescriptorHeaps ordering and COM reference counts for view/sampler heap combinations, including missing-heap supplementation. Confirm a 60s smoke run completes without leaks or heap-binding regressions.",
+      "red_flags": [
+        "Draft PR with workspace failures and incomplete e2e tests still under review",
+        "Test asserts overflow.capacity()==0, which is an implementation detail and may be fragile",
+        "Push's overflow branch moves inline entries with mem::take, so the ownership path needs careful review"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3193,
       "title": "Tests: verify the finest timer request without timing Sleep",
       "url": "https://github.com/xcl-dev/xcl/pull/3193",
@@ -3283,6 +3314,34 @@
         "Diff is truncated mid-line in warm_replay.rs; the checkpoint, discard_since, accepted() signature, and v2-index rejection logic are not visi",
         "Test references warm_replay::capture_for_test, which is not in the shown diff, so compilation cannot be confirmed.",
         "Receipt deferral depends on the new Pass enum and file stamps; stale or incomplete index revalidation paths need exercising."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3083,
+      "title": "Launcher: resolve relative XCL_DATA_ROOT before starting the host",
+      "url": "https://github.com/xcl-dev/xcl/pull/3083",
+      "author": "Gevroska",
+      "base": "main",
+      "head_sha": "36c542ad28609c694381b0fb0d2e332281f63efb",
+      "updated_at": "2026-11-28T02:08:03Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the launcher with a relative XCL_DATA_ROOT from a directory other than the game folder. Confirm boot.json stores an absolute data_dir and the host starts past configuration loading.",
+      "red_flags": [
+        "std::path::absolute requires Rust 1.79 or later; confirm the crate's MSRV allows it.",
+        "The e2e test's expected data path depends on the working directory and on how `root` and `data` are defined; confirm they resolve as the tes"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3530,6 +3589,37 @@
         "view_heap_capacity previously panicked when device creation failed; it now skips in permissive mode, which can hide a real failure",
         "Import line is over-long and the adapter/factory handling in probe_device is dense and unformatted",
         "Probes are opt-in and ignored by default, so CI coverage of the new selection path is unlikely without a manual run"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2875,
+      "title": "Tests: report skipped GPU comparisons in DXIL fuzzing",
+      "url": "https://github.com/xcl-dev/xcl/pull/2875",
+      "author": "andrewDoing",
+      "base": "main",
+      "head_sha": "7876a7f6994fb3a9d613dc8e8004decfd3229af8",
+      "updated_at": "2026-11-29T15:59:45Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the DXIL fuzz batch on an adapter without wave32 and on one with it. Confirm CPU validation still runs, and that the skip is reported (or fails under strict GPU-required mode) only when GPU comparisons are missing.",
+      "red_flags": [
+        "Err(_) from wave32_supported() now maps to 'no GPU' skip; runner errors unrelated to adapter absence would be reported the same way",
+        "Skip is emitted after the loop, so behavior under strict GPU-required mode needs confirmation that it fails rather than passing silently"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
