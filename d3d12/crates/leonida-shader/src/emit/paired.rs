@@ -43,7 +43,11 @@ fn paired_subdword(name: &str) -> Option<(u32, &str)> {
     ok.then_some((bits, base))
 }
 
-/// The LDS operations the paired form lowers ([`Lower::paired_lds`]).
+/// The LDS operations the paired form lowers ([`Lower::paired_lds`]): dword and multi-dword
+/// reads and writes (in pairs too, the `st64` ones 64 elements apart), sub-dword reads and
+/// atomic-masked writes ([`paired_subdword`]), the atomics of [`paired_rmw`] (with or without
+/// `_rtn`), and `ds_cmpst_rtn_b32` (the decal heap's relocations: a slot counter and a
+/// compare-and-store loop; after voidopcode/vilocity add4873).
 pub(in super::super) fn supports_paired_lds(name: &str) -> bool {
     matches!(
         name,
@@ -63,8 +67,9 @@ pub(in super::super) fn supports_paired_lds(name: &str) -> bool {
             | "ds_write2_b64"
             | "ds_write2st64_b32"
             | "ds_write2st64_b64"
+            | "ds_cmpst_rtn_b32"
     ) || paired_subdword(name).is_some()
-        || paired_rmw(name).is_some()
+        || paired_rmw(&name.replace("_rtn", "")).is_some()
 }
 
 /// The LDS atomics without a returned value the paired form takes: each lane's is a host
@@ -216,8 +221,25 @@ impl<'a> Lower<'a> {
             }
             return Ok(());
         }
-        if let Some(op) = paired_rmw(name) {
+        let rmw = paired_rmw(&name.replace("_rtn", ""));
+        let cmpst = name == "ds_cmpst_rtn_b32";
+        if cmpst || rmw.is_some() {
+            let back = name.contains("_rtn");
+            let dst_reg = if back {
+                let Some(Operand::Vector { reg, .. }) = *dst else {
+                    return Err("an LDS result");
+                };
+                Some(reg)
+            } else {
+                None
+            };
             let value = self.vgprs(inst, data.first().ok_or("an LDS atomic")?, 1)?[0];
+            // (the compare-and-store: compared with data0, data1 stored)
+            let new = if cmpst {
+                Some(self.vgprs(inst, data.get(1).ok_or("an LDS compare-and-store")?, 1)?[0])
+            } else {
+                None
+            };
             let c = self.cur;
             let off = self.s.m.i32(offset);
             let at = self.s.m.bin(c, Bin::Add, address, off);
@@ -229,8 +251,22 @@ impl<'a> Lower<'a> {
             let join = self.begin_guarded(Some(on));
             let lds = self.s.lds();
             let ptr = self.s.m.element(self.cur, lds, index);
-            self.s.m.atomic(self.cur, op, ptr, value);
-            self.end_guarded(join, &[]);
+            let old = match (new, rmw) {
+                (Some(new), _) => self.s.m.cmpxchg(self.cur, ptr, value, new),
+                // (a subtract is a compare-exchange loop: `Lower::lds_subtrahend`)
+                (None, Some(op)) => match self.lds_subtrahend(op, value) {
+                    Some(x) => self.lds_int_sub(ptr, x),
+                    None => self.s.m.atomic(self.cur, op, ptr, value),
+                },
+                (None, None) => unreachable!(),
+            };
+            if let Some(reg) = dst_reg {
+                let zero = self.s.m.i32(0);
+                let result = self.end_guarded(join, &[(old, zero)])[0];
+                self.write(inst, Reg::V(reg), result, guard);
+            } else {
+                self.end_guarded(join, &[]);
+            }
             return Ok(());
         }
         let width: u32 = match name.rsplit('_').next() {
@@ -395,7 +431,18 @@ impl<'a> Lower<'a> {
         if accesses_lds(inst) {
             let write = !name.starts_with("ds_read");
             if write || self.lds_last != Some(false) {
-                self.group_sync(self.cur);
+                if self.halves.is_some() {
+                    // A group of several host waves (`emit::barriers_on_every_way`): a group
+                    // barrier here would meet another wave's at another place (the decal heap's
+                    // relocations walk the heap each wave in its own loop), and the host wave is
+                    // the whole console wave, every branch the wave's. A fence of the group's
+                    // memory alone keeps the host compiler from moving the access past another
+                    // lane's, or keeping an LDS dword in a register (after vilocity add4873).
+                    let (fence, void) = (self.s.m.i32(8), self.s.t.void);
+                    self.s.op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[fence]);
+                } else {
+                    self.group_sync(self.cur);
+                }
             }
             self.lds_last = Some(write);
         }

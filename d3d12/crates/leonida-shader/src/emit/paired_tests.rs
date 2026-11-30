@@ -187,14 +187,47 @@ fn the_lds_operations_the_paired_form_takes() {
     assert!(lower::supports_paired_lds("ds_add_u32"));
     assert!(lower::supports_paired_lds("ds_or_b32"));
     assert!(lower::supports_paired_lds("ds_read2_b32"));
+    // (the decal heap's relocations: pairs 64 dwords apart, a counter and a compare-and-store
+    // with the old value back; plus wide b64..b128 and sub-dword accesses)
+    assert!(lower::supports_paired_lds("ds_read2st64_b32"));
+    assert!(lower::supports_paired_lds("ds_write2st64_b32"));
+    assert!(lower::supports_paired_lds("ds_read2st64_b64"));
+    assert!(lower::supports_paired_lds("ds_write2st64_b64"));
     assert!(lower::supports_paired_lds("ds_read_b64"));
     assert!(lower::supports_paired_lds("ds_write_b128"));
-    assert!(lower::supports_paired_lds("ds_write2st64_b32"));
     assert!(lower::supports_paired_lds("ds_write_b16"));
     assert!(lower::supports_paired_lds("ds_read_i8_d16_hi"));
-    assert!(!lower::supports_paired_lds("ds_add_rtn_u32"));
-    assert!(!lower::supports_paired_lds("ds_add_f32"));
+    assert!(lower::supports_paired_lds("ds_add_rtn_u32"));
+    assert!(lower::supports_paired_lds("ds_sub_rtn_u32"));
+    assert!(lower::supports_paired_lds("ds_cmpst_rtn_b32"));
     assert!(!lower::supports_paired_lds("ds_cmpst_b32"));
+    assert!(!lower::supports_paired_lds("ds_add_f32"));
+    assert!(!lower::supports_paired_lds("ds_add_rtn_f32"));
+}
+
+/// Two console waves (128 threads) whose way branches on a root constant: with the group's
+/// barrier where both ways meet again, every wave passes it once and the paired form takes the
+/// program (`emit::barriers_on_every_way`, the decal heap's relocations); with the barrier inside
+/// one way, a wave that went the other way would never meet it, and the form is refused.
+#[test]
+fn a_barrier_every_way_passes_lets_several_waves_pair() {
+    // s_cmp_eq_u32 s0, 0; s_cbranch_scc1 over the next dword
+    let (cmp, skip) = (0xBF00_0000 | 6 << 16 | k(0) << 8, sopp(5, 1));
+    let (set, barrier, end) = (vop1(1, 1, k(1)), sopp(10, 0), sopp(1, 0));
+    let try_paired = |body: &[u32]| {
+        let native = program(body, 128, false);
+        let p = crate::spill::build(&native).expect("build");
+        let bytes = dxbc::build(&[]);
+        let c = dxbc::Container::parse(&bytes).expect("container");
+        let was = lower::TEST_HOST_WAVE.replace(Some(32));
+        let shader = super::paired(&c, &native, &p, false);
+        lower::TEST_HOST_WAVE.set(was);
+        shader.map(|(_, wave)| wave)
+    };
+    // the barrier after the join: on every way to the end
+    assert_eq!(try_paired(&[cmp, skip, set, barrier, end]).ok(), Some(Some(32)));
+    // the barrier on one way only
+    assert!(try_paired(&[cmp, skip, barrier, set, end]).is_err());
 }
 
 /// One console wave of 64 threads. Lane t goes round a loop `(t & s0) + 1` times, adding
@@ -735,8 +768,8 @@ fn a_program_named_takes_the_paired_form_first() {
         (shader.dxil, super::TEST_PAIRED_TAKEN.get() - taken)
     };
     let none = super::FormsFor::default();
-    let named = super::FormsFor { paired_first: true, wide: false };
-    let wide = super::FormsFor { paired_first: false, wide: true };
+    let named = super::FormsFor { paired_first: true, ..Default::default() };
+    let wide = super::FormsFor { wide: true, ..Default::default() };
     let (default, taken) = emit(PairedLanes::BeforeWide, none);
     assert_eq!(taken, 0);
     let (first, taken) = emit(PairedLanes::First, none);
@@ -1371,6 +1404,42 @@ fn paired_lds_wide_strided_and_subdword_accesses_across_halves() {
             })
             .collect();
         assert_eq!(out, want, "{label} ds_write_b128 / ds_read_b96 / ds_read_b128 / 2st64_b64");
+    }
+
+    // 7) `ds_sub_rtn_u32` (0x21, CAS loop) & `ds_cmpst_rtn_b32` (0x30) + OOB return 0.
+    let mut rtn_words = vec![
+        vop2(0x1A, 1, k(2), 0), // v1 = 4 * t
+        vop2(0x25, 2, LIT, 0),
+        10_000, // v2 = 10_000 + t
+    ];
+    rtn_words.extend(ds_raw(0x0D, 0, 1, 2, 0, 0, 0)); // ds_write_b32 v1, v2
+    rtn_words.extend([
+        vop2(0x1D, 3, k(32), 0), // v3 = p = t ^ 32
+        vop2(0x1A, 4, k(2), 3),  // v4 = 4 * p
+        vop2(0x25, 5, LIT, 0),
+        100, // v5 = 100 + t
+    ]);
+    rtn_words.extend(ds_raw(0x21, 6, 4, 5, 0, 0, 0)); // ds_sub_rtn_u32 v6, v4, v5
+    rtn_words.extend([
+        vop2(0x25, 8, LIT, 3),
+        100,                     // v8 = 100 + p
+        vop2(0x26, 7, v(2), 8),  // v7 = (10_000 + t) - (100 + p)
+        vop2(0x25, 9, LIT, 0),
+        0x7700,                  // v9 = 0x7700 + t
+    ]);
+    rtn_words.extend(ds_raw(0x30, 10, 1, 7, 9, 0, 0)); // ds_cmpst_rtn_b32 v10, v1, v7, v9
+    rtn_words.extend(ds_raw(0x21, 11, 1, 5, 0, 0, 2)); // OOB ds_sub_rtn_u32 (+512 B) -> 0
+    rtn_words.extend(ds_raw(0x36, 12, 4, 0, 0, 0, 0)); // ds_read_b32 v12, v4
+    rtn_words.extend(stores([6, 10, 11, 12]));
+    let rtn_shader = paired(&program(&rtn_words, 64, true));
+    for (label, out) in on_hosts(&rtn_shader, [0, 0], 256, [1, 1, 1]) {
+        let want: Vec<u32> = (0..64u32)
+            .flat_map(|t| {
+                let p = t ^ 32;
+                [10_000 + p, (10_000 + t) - (100 + p), 0, 0x7700 + p]
+            })
+            .collect();
+        assert_eq!(out, want, "{label} ds_sub_rtn_u32 / ds_cmpst_rtn_b32");
     }
 }
 
