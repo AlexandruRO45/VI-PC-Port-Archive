@@ -3812,7 +3812,117 @@ mod alias_cast_tests {
         out
     }
 
-    fn compile_cs(hlsl: &str) -> (ID3D12RootSignature, ID3D12PipelineState) {
+    #[derive(Clone, Copy)]
+    enum RootSlot {
+        SrvTable,
+        UavTable,
+        SrvUavTable,
+        Uav(u32),
+        Const(u32, u32),
+    }
+
+    fn serialize_root(
+        device: &ID3D12Device,
+        slots: &[RootSlot],
+        point_sampler: bool,
+    ) -> ID3D12RootSignature {
+        let range = |kind, base, offset| D3D12_DESCRIPTOR_RANGE {
+            RangeType: kind,
+            NumDescriptors: 1,
+            BaseShaderRegister: base,
+            RegisterSpace: 0,
+            OffsetInDescriptorsFromTableStart: offset,
+        };
+        let r_srv = [range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0, 0)];
+        let r_uav = [range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 0, 0)];
+        let r_srv_uav = [
+            range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0, 0),
+            range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 0, 1),
+        ];
+        let table = |ranges: &[D3D12_DESCRIPTOR_RANGE]| D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
+                    NumDescriptorRanges: ranges.len() as u32,
+                    pDescriptorRanges: ranges.as_ptr(),
+                },
+            },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+        };
+        let params: Vec<D3D12_ROOT_PARAMETER> = slots
+            .iter()
+            .map(|&slot| match slot {
+                RootSlot::SrvTable => table(&r_srv),
+                RootSlot::UavTable => table(&r_uav),
+                RootSlot::SrvUavTable => table(&r_srv_uav),
+                RootSlot::Uav(reg) => D3D12_ROOT_PARAMETER {
+                    ParameterType: D3D12_ROOT_PARAMETER_TYPE_UAV,
+                    Anonymous: D3D12_ROOT_PARAMETER_0 {
+                        Descriptor: D3D12_ROOT_DESCRIPTOR { ShaderRegister: reg, RegisterSpace: 0 },
+                    },
+                    ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+                },
+                RootSlot::Const(reg, count) => D3D12_ROOT_PARAMETER {
+                    ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+                    Anonymous: D3D12_ROOT_PARAMETER_0 {
+                        Constants: D3D12_ROOT_CONSTANTS {
+                            ShaderRegister: reg,
+                            RegisterSpace: 0,
+                            Num32BitValues: count,
+                        },
+                    },
+                    ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+                },
+            })
+            .collect();
+        let sampler = D3D12_STATIC_SAMPLER_DESC {
+            Filter: D3D12_FILTER_MIN_MAG_MIP_POINT,
+            AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+            AddressV: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+            AddressW: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+            MaxLOD: f32::MAX,
+            ShaderRegister: 0,
+            RegisterSpace: 0,
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+            ..Default::default()
+        };
+        let desc = D3D12_ROOT_SIGNATURE_DESC {
+            NumParameters: params.len() as u32,
+            pParameters: params.as_ptr(),
+            NumStaticSamplers: u32::from(point_sampler),
+            pStaticSamplers: if point_sampler { &sampler } else { std::ptr::null() },
+            Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
+        };
+        let (mut blob, mut err): (Option<ID3DBlob>, Option<ID3DBlob>) = (None, None);
+        // SAFETY: `params`, descriptor-range slices, and `sampler` live through serialization;
+        // `blob` owns the serialized root-signature bytes while passed to `CreateRootSignature`.
+        unsafe {
+            if let Err(e) = D3D12SerializeRootSignature(
+                &desc,
+                D3D_ROOT_SIGNATURE_VERSION_1,
+                &mut blob,
+                Some(&mut err),
+            ) {
+                let msg = err.map_or_else(String::new, |b| {
+                    String::from_utf8_lossy(std::slice::from_raw_parts(
+                        b.GetBufferPointer().cast::<u8>(),
+                        b.GetBufferSize(),
+                    ))
+                    .into_owned()
+                });
+                panic!("D3D12SerializeRootSignature failed ({e}): {msg}");
+            }
+            let blob = blob.unwrap();
+            let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
+            device.CreateRootSignature(0, bytes).unwrap()
+        }
+    }
+
+    fn compile_cs(
+        hlsl: &str,
+        slots: &[RootSlot],
+        point_sampler: bool,
+    ) -> (ID3D12RootSignature, ID3D12PipelineState) {
         let host = crate::host::host().unwrap();
         let (mut code, mut errors): (Option<ID3DBlob>, Option<ID3DBlob>) = (None, None);
         // SAFETY: valid HLSL slice and entry/target strings.
@@ -3842,10 +3952,10 @@ mod alias_cast_tests {
             panic!("D3DCompile failed ({e}): {msg}");
         }
         let code = code.unwrap();
-        // SAFETY: compiled blob contains embedded root signature (`[RootSignature(RS)]`).
+        let root = serialize_root(&host.device, slots, point_sampler);
+        // SAFETY: explicit `root` and live `code` bytecode outlive PSO creation.
         unsafe {
             let bytes = std::slice::from_raw_parts(code.GetBufferPointer().cast::<u8>(), code.GetBufferSize());
-            let root: ID3D12RootSignature = host.device.CreateRootSignature(0, bytes).unwrap();
             let pso: ID3D12PipelineState = host
                 .device
                 .CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
@@ -3899,29 +4009,32 @@ mod alias_cast_tests {
 
         // 1. 2D R32_UINT & R32_SINT + DXGI_FORMAT_UNKNOWN (0) view format: compare cast=true vs cast=false.
         let write_2d_u = compile_cs(
-            "#define RS \"DescriptorTable(UAV(u0)), RootConstants(num32BitConstants=1, b0)\"\n\
-             RWTexture2D<uint> u : register(u0);\n\
+            "RWTexture2D<uint> u : register(u0);\n\
              cbuffer C : register(b0) { uint packed_val; };\n\
-             [RootSignature(RS)][numthreads(4, 4, 1)]\n\
+             [numthreads(4, 4, 1)]\n\
              void main(uint3 id : SV_DispatchThreadID) { u[id.xy] = packed_val; }",
+            &[RootSlot::UavTable, RootSlot::Const(0, 1)],
+            false,
         );
         let write_2d_s = compile_cs(
-            "#define RS \"DescriptorTable(UAV(u0)), RootConstants(num32BitConstants=1, b0)\"\n\
-             RWTexture2D<int> u : register(u0);\n\
+            "RWTexture2D<int> u : register(u0);\n\
              cbuffer C : register(b0) { uint packed_val; };\n\
-             [RootSignature(RS)][numthreads(4, 4, 1)]\n\
+             [numthreads(4, 4, 1)]\n\
              void main(uint3 id : SV_DispatchThreadID) { u[id.xy] = asint(packed_val); }",
+            &[RootSlot::UavTable, RootSlot::Const(0, 1)],
+            false,
         );
         let read_2d = compile_cs(
-            "#define RS \"DescriptorTable(SRV(t0)), UAV(u0), RootConstants(num32BitConstants=1, b0)\"\n\
-             Texture2D<float3> t : register(t0);\n\
+            "Texture2D<float3> t : register(t0);\n\
              RWByteAddressBuffer o : register(u0);\n\
              cbuffer C : register(b0) { uint mip_level; };\n\
-             [RootSignature(RS)][numthreads(1, 1, 1)]\n\
+             [numthreads(1, 1, 1)]\n\
              void main(uint3 id : SV_DispatchThreadID) {\n\
                  float3 v = t.Load(int3(1, 1, mip_level));\n\
                  o.Store3(mip_level * 12, asuint(v));\n\
              }",
+            &[RootSlot::SrvTable, RootSlot::Uav(0), RootSlot::Const(0, 1)],
+            false,
         );
 
         for (src_fmt, srv_fmt, writer) in [
@@ -4052,24 +4165,26 @@ mod alias_cast_tests {
         {
             let _guard = CastFlagGuard::set(Some(true), Some(true));
             let write_arr = compile_cs(
-                "#define RS \"DescriptorTable(UAV(u0))\"\n\
-                 RWTexture2DArray<uint> u : register(u0);\n\
-                 [RootSignature(RS)][numthreads(4, 4, 1)]\n\
+                "RWTexture2DArray<uint> u : register(u0);\n\
+                 [numthreads(4, 4, 1)]\n\
                  void main(uint3 id : SV_DispatchThreadID) {\n\
                      uint face = id.z;\n\
                      u[id] = (24u << 27) | (face * 10u + 1u) | ((face * 5u + 2u) << 9) | ((face + 3u) << 18);\n\
                  }",
+                &[RootSlot::UavTable],
+                false,
             );
             let read_cube = compile_cs(
-                "#define RS \"DescriptorTable(SRV(t0)), UAV(u0), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_POINT)\"\n\
-                 TextureCube<float3> t : register(t0);\n\
+                "TextureCube<float3> t : register(t0);\n\
                  SamplerState s : register(s0);\n\
                  RWByteAddressBuffer o : register(u0);\n\
-                 [RootSignature(RS)][numthreads(1, 1, 1)]\n\
+                 [numthreads(1, 1, 1)]\n\
                  void main(uint3 id : SV_DispatchThreadID) {\n\
                      float3 dirs[6] = { float3(1,0,0), float3(-1,0,0), float3(0,1,0), float3(0,-1,0), float3(0,0,1), float3(0,0,-1) };\n\
                      [unroll] for (uint f = 0; f < 6; ++f) { o.Store3(f * 12, asuint(t.SampleLevel(s, dirs[f], 0))); }\n\
                  }",
+                &[RootSlot::SrvTable, RootSlot::Uav(0)],
+                true,
             );
             let addr = alloc_title_pages(512 << 10);
             let source = make_source_at(addr, &tex_words(3, 16, 16, 6, 1, 42, 4));
@@ -4112,21 +4227,23 @@ mod alias_cast_tests {
 
             // 3D Volume (`Dimension = 4`, `SRV_DIMENSION_TEXTURE3D = 8`, `UAV_DIMENSION_TEXTURE3D = 8`)
             let write_3d = compile_cs(
-                "#define RS \"DescriptorTable(UAV(u0))\"\n\
-                 RWTexture3D<uint> u : register(u0);\n\
-                 [RootSignature(RS)][numthreads(4, 4, 4)]\n\
+                "RWTexture3D<uint> u : register(u0);\n\
+                 [numthreads(4, 4, 4)]\n\
                  void main(uint3 id : SV_DispatchThreadID) {\n\
                      u[id] = (24u << 27) | (id.x + 10u) | ((id.y + 20u) << 9) | ((id.z + 30u) << 18);\n\
                  }",
+                &[RootSlot::UavTable],
+                false,
             );
             let read_3d = compile_cs(
-                "#define RS \"DescriptorTable(SRV(t0)), UAV(u0)\"\n\
-                 Texture3D<float3> t : register(t0);\n\
+                "Texture3D<float3> t : register(t0);\n\
                  RWByteAddressBuffer o : register(u0);\n\
-                 [RootSignature(RS)][numthreads(1, 1, 1)]\n\
+                 [numthreads(1, 1, 1)]\n\
                  void main(uint3 id : SV_DispatchThreadID) {\n\
                      o.Store3(0, asuint(t.Load(int4(3, 5, 7, 0))));\n\
                  }",
+                &[RootSlot::SrvTable, RootSlot::Uav(0)],
+                false,
             );
             let addr3d = alloc_title_pages(512 << 10);
             let source3d = make_source_at(addr3d, &tex_words(4, 8, 8, 8, 1, 42, 4));
@@ -4182,18 +4299,20 @@ mod alias_cast_tests {
         let (out_buf, out_ptr) = host.shared_buffer(256).unwrap();
         let out_gpu = unsafe { out_buf.GetGPUVirtualAddress() };
         let write_cs = compile_cs(
-            "#define RS \"DescriptorTable(UAV(u0)), RootConstants(num32BitConstants=1, b0)\"\n\
-             RWTexture2D<uint> u : register(u0);\n\
+            "RWTexture2D<uint> u : register(u0);\n\
              cbuffer C : register(b0) { uint packed_val; };\n\
-             [RootSignature(RS)][numthreads(4, 4, 1)]\n\
+             [numthreads(4, 4, 1)]\n\
              void main(uint3 id : SV_DispatchThreadID) { u[id.xy] = packed_val; }",
+            &[RootSlot::UavTable, RootSlot::Const(0, 1)],
+            false,
         );
         let read_cs = compile_cs(
-            "#define RS \"DescriptorTable(SRV(t0)), UAV(u0)\"\n\
-             Texture2D<float3> t : register(t0);\n\
+            "Texture2D<float3> t : register(t0);\n\
              RWByteAddressBuffer o : register(u0);\n\
-             [RootSignature(RS)][numthreads(1, 1, 1)]\n\
+             [numthreads(1, 1, 1)]\n\
              void main(uint3 id : SV_DispatchThreadID) { o.Store3(0, asuint(t.Load(int3(0, 0, 0)))); }",
+            &[RootSlot::SrvTable, RootSlot::Uav(0)],
+            false,
         );
 
         let addr = alloc_title_pages(256 << 10);
@@ -4295,17 +4414,17 @@ mod alias_cast_tests {
         let out_gpu = unsafe { out_buf.GetGPUVirtualAddress() };
 
         let seed_cs = compile_cs(
-            "#define RS \"DescriptorTable(UAV(u0)), RootConstants(num32BitConstants=1, b0)\"\n\
-             RWTexture2D<uint> u : register(u0);\n\
+            "RWTexture2D<uint> u : register(u0);\n\
              cbuffer C : register(b0) { uint packed_val; };\n\
-             [RootSignature(RS)][numthreads(4, 4, 1)]\n\
+             [numthreads(4, 4, 1)]\n\
              void main(uint3 id : SV_DispatchThreadID) { u[id.xy] = packed_val; }",
+            &[RootSlot::UavTable, RootSlot::Const(0, 1)],
+            false,
         );
         let downsample_cs = compile_cs(
-            "#define RS \"DescriptorTable(SRV(t0), UAV(u0))\"\n\
-             Texture2D<float3> src : register(t0);\n\
+            "Texture2D<float3> src : register(t0);\n\
              RWTexture2D<uint> dst : register(u0);\n\
-             [RootSignature(RS)][numthreads(2, 2, 1)]\n\
+             [numthreads(2, 2, 1)]\n\
              void main(uint3 id : SV_DispatchThreadID) {\n\
                  float3 c = src.Load(int3(id.xy * 2, 0)) * 2.0;\n\
                  uint r = (uint)round(c.r);\n\
@@ -4313,13 +4432,16 @@ mod alias_cast_tests {
                  uint b = (uint)round(c.b);\n\
                  dst[id.xy] = (24u << 27) | r | (g << 9) | (b << 18);\n\
              }",
+            &[RootSlot::SrvUavTable],
+            false,
         );
         let read_mip1_cs = compile_cs(
-            "#define RS \"DescriptorTable(SRV(t0)), UAV(u0)\"\n\
-             Texture2D<float3> t : register(t0);\n\
+            "Texture2D<float3> t : register(t0);\n\
              RWByteAddressBuffer o : register(u0);\n\
-             [RootSignature(RS)][numthreads(1, 1, 1)]\n\
+             [numthreads(1, 1, 1)]\n\
              void main(uint3 id : SV_DispatchThreadID) { o.Store3(0, asuint(t.Load(int3(0, 0, 1)))); }",
+            &[RootSlot::SrvTable, RootSlot::Uav(0)],
+            false,
         );
 
         let addr = alloc_title_pages(256 << 10);
@@ -4476,19 +4598,21 @@ mod alias_cast_tests {
         let (out_buf, out_ptr) = host.shared_buffer(256).unwrap();
         let out_gpu = unsafe { out_buf.GetGPUVirtualAddress() };
         let write_cs = compile_cs(
-            "#define RS \"DescriptorTable(UAV(u0)), RootConstants(num32BitConstants=1, b0)\"\n\
-             RWTexture2D<uint> u : register(u0);\n\
+            "RWTexture2D<uint> u : register(u0);\n\
              cbuffer C : register(b0) { uint packed_val; };\n\
-             [RootSignature(RS)][numthreads(4, 4, 1)]\n\
+             [numthreads(4, 4, 1)]\n\
              void main(uint3 id : SV_DispatchThreadID) { u[id.xy] = packed_val; }",
+            &[RootSlot::UavTable, RootSlot::Const(0, 1)],
+            false,
         );
         let read_cs = compile_cs(
-            "#define RS \"DescriptorTable(SRV(t0)), UAV(u0), RootConstants(num32BitConstants=1, b0)\"\n\
-             Texture2D<float3> t : register(t0);\n\
+            "Texture2D<float3> t : register(t0);\n\
              RWByteAddressBuffer o : register(u0);\n\
              cbuffer C : register(b0) { uint byte_off; };\n\
-             [RootSignature(RS)][numthreads(1, 1, 1)]\n\
+             [numthreads(1, 1, 1)]\n\
              void main(uint3 id : SV_DispatchThreadID) { o.Store3(byte_off, asuint(t.Load(int3(0, 0, 0)))); }",
+            &[RootSlot::SrvTable, RootSlot::Uav(0), RootSlot::Const(0, 1)],
+            false,
         );
 
         let uav_slots = host_heap.dynamic(2).unwrap();
@@ -4687,33 +4811,37 @@ mod alias_cast_tests {
         let qbuf = host.read_back_buffer(16).unwrap();
 
         let write_cs = compile_cs(
-            "#define RS \"DescriptorTable(UAV(u0)), RootConstants(num32BitConstants=1, b0)\"\n\
-             RWTexture2D<uint> u : register(u0);\n\
+            "RWTexture2D<uint> u : register(u0);\n\
              cbuffer C : register(b0) { uint v; };\n\
-             [RootSignature(RS)][numthreads(8, 8, 1)]\n\
+             [numthreads(8, 8, 1)]\n\
              void main(uint3 id : SV_DispatchThreadID) { u[id.xy] = v; }",
+            &[RootSlot::UavTable, RootSlot::Const(0, 1)],
+            false,
         );
         let read_cs = compile_cs(
-            "#define RS \"DescriptorTable(SRV(t0)), UAV(u0)\"\n\
-             Texture2D<float3> t : register(t0);\n\
+            "Texture2D<float3> t : register(t0);\n\
              RWByteAddressBuffer o : register(u0);\n\
-             [RootSignature(RS)][numthreads(1, 1, 1)]\n\
+             [numthreads(1, 1, 1)]\n\
              void main(uint3 id : SV_DispatchThreadID) { o.Store3(0, asuint(t.Load(int3(0, 0, 0)))); }",
+            &[RootSlot::SrvTable, RootSlot::Uav(0)],
+            false,
         );
         let write_cube_cs = compile_cs(
-            "#define RS \"DescriptorTable(UAV(u0)), RootConstants(num32BitConstants=1, b0)\"\n\
-             RWTexture2DArray<uint> u : register(u0);\n\
+            "RWTexture2DArray<uint> u : register(u0);\n\
              cbuffer C : register(b0) { uint v; };\n\
-             [RootSignature(RS)][numthreads(8, 8, 1)]\n\
+             [numthreads(8, 8, 1)]\n\
              void main(uint3 id : SV_DispatchThreadID) { u[id] = v; }",
+            &[RootSlot::UavTable, RootSlot::Const(0, 1)],
+            false,
         );
         let read_cube_cs = compile_cs(
-            "#define RS \"DescriptorTable(SRV(t0)), UAV(u0), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_POINT)\"\n\
-             TextureCube<float3> t : register(t0);\n\
+            "TextureCube<float3> t : register(t0);\n\
              SamplerState s : register(s0);\n\
              RWByteAddressBuffer o : register(u0);\n\
-             [RootSignature(RS)][numthreads(1, 1, 1)]\n\
+             [numthreads(1, 1, 1)]\n\
              void main(uint3 id : SV_DispatchThreadID) { o.Store3(0, asuint(t.SampleLevel(s, float3(1, 0, 0), 0))); }",
+            &[RootSlot::SrvTable, RootSlot::Uav(0)],
+            true,
         );
 
         // 59 views matching findings.md:764-775 (~390 MiB across 86 reads/frame):
@@ -4970,63 +5098,69 @@ mod alias_cast_tests {
         let out_gpu = unsafe { out_buf.GetGPUVirtualAddress() };
 
         let write_2d = compile_cs(
-            "#define RS \"DescriptorTable(UAV(u0)), RootConstants(num32BitConstants=1, b0)\"\n\
-             RWTexture2D<uint> u : register(u0);\n\
+            "RWTexture2D<uint> u : register(u0);\n\
              cbuffer C : register(b0) { uint packed_val; };\n\
-             [RootSignature(RS)][numthreads(4, 4, 1)]\n\
+             [numthreads(4, 4, 1)]\n\
              void main(uint3 id : SV_DispatchThreadID) { u[id.xy] = packed_val; }",
+            &[RootSlot::UavTable, RootSlot::Const(0, 1)],
+            false,
         );
         let read_2d = compile_cs(
-            "#define RS \"DescriptorTable(SRV(t0)), UAV(u0), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_POINT)\"\n\
-             Texture2D<float3> t : register(t0);\n\
+            "Texture2D<float3> t : register(t0);\n\
              SamplerState s : register(s0);\n\
              RWByteAddressBuffer o : register(u0);\n\
-             [RootSignature(RS)][numthreads(1, 1, 1)]\n\
+             [numthreads(1, 1, 1)]\n\
              void main(uint3 id : SV_DispatchThreadID) {\n\
                  o.Store3(0, asuint(t.SampleLevel(s, float2(0.5, 0.5), 0.0)));\n\
                  o.Store3(12, asuint(t.SampleLevel(s, float2(0.5, 0.5), 1.0)));\n\
              }",
+            &[RootSlot::SrvTable, RootSlot::Uav(0)],
+            true,
         );
         let write_arr = compile_cs(
-            "#define RS \"DescriptorTable(UAV(u0)), RootConstants(num32BitConstants=1, b0)\"\n\
-             RWTexture2DArray<uint> u : register(u0);\n\
+            "RWTexture2DArray<uint> u : register(u0);\n\
              cbuffer C : register(b0) { uint bias; };\n\
-             [RootSignature(RS)][numthreads(4, 4, 1)]\n\
+             [numthreads(4, 4, 1)]\n\
              void main(uint3 id : SV_DispatchThreadID) {\n\
                  uint s = id.z;\n\
                  u[id] = (24u << 27) | (bias + s * 11u) | ((bias + s * 7u + 3u) << 9) | ((bias + s * 5u + 9u) << 18);\n\
              }",
+            &[RootSlot::UavTable, RootSlot::Const(0, 1)],
+            false,
         );
         let read_arr = compile_cs(
-            "#define RS \"DescriptorTable(SRV(t0)), UAV(u0), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_POINT)\"\n\
-             Texture2DArray<float3> t : register(t0);\n\
+            "Texture2DArray<float3> t : register(t0);\n\
              SamplerState s : register(s0);\n\
              RWByteAddressBuffer o : register(u0);\n\
-             [RootSignature(RS)][numthreads(1, 1, 1)]\n\
+             [numthreads(1, 1, 1)]\n\
              void main(uint3 id : SV_DispatchThreadID) {\n\
                  [unroll] for (uint k = 0; k < 3; ++k) {\n\
                      o.Store3(k * 12, asuint(t.SampleLevel(s, float3(0.5, 0.5, k), 0.0)));\n\
                  }\n\
              }",
+            &[RootSlot::SrvTable, RootSlot::Uav(0)],
+            true,
         );
         let write_3d = compile_cs(
-            "#define RS \"DescriptorTable(UAV(u0)), RootConstants(num32BitConstants=1, b0)\"\n\
-             RWTexture3D<uint> u : register(u0);\n\
+            "RWTexture3D<uint> u : register(u0);\n\
              cbuffer C : register(b0) { uint bias; };\n\
-             [RootSignature(RS)][numthreads(4, 4, 4)]\n\
+             [numthreads(4, 4, 4)]\n\
              void main(uint3 id : SV_DispatchThreadID) {\n\
                  u[id] = (24u << 27) | (bias + id.x) | ((bias + id.y + 10u) << 9) | ((bias + id.z + 20u) << 18);\n\
              }",
+            &[RootSlot::UavTable, RootSlot::Const(0, 1)],
+            false,
         );
         let read_3d = compile_cs(
-            "#define RS \"DescriptorTable(SRV(t0)), UAV(u0), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_POINT)\"\n\
-             Texture3D<float3> t : register(t0);\n\
+            "Texture3D<float3> t : register(t0);\n\
              SamplerState s : register(s0);\n\
              RWByteAddressBuffer o : register(u0);\n\
-             [RootSignature(RS)][numthreads(1, 1, 1)]\n\
+             [numthreads(1, 1, 1)]\n\
              void main(uint3 id : SV_DispatchThreadID) {\n\
                  o.Store3(0, asuint(t.SampleLevel(s, float3(2.5 / 8.0, 3.5 / 8.0, 1.5 / 4.0), 0.0)));\n\
              }",
+            &[RootSlot::SrvTable, RootSlot::Uav(0)],
+            true,
         );
 
         // Exercise both runtime paths: `CreateCommittedResource3` (`placed_pool == false`) and
@@ -5352,18 +5486,20 @@ mod alias_cast_tests {
         let out_gpu = unsafe { out_buf.GetGPUVirtualAddress() };
 
         let write_cs = compile_cs(
-            "#define RS \"DescriptorTable(UAV(u0)), RootConstants(num32BitConstants=1, b0)\"\n\
-             RWTexture2D<uint> u : register(u0);\n\
+            "RWTexture2D<uint> u : register(u0);\n\
              cbuffer C : register(b0) { uint packed_val; };\n\
-             [RootSignature(RS)][numthreads(4, 4, 1)]\n\
+             [numthreads(4, 4, 1)]\n\
              void main(uint3 id : SV_DispatchThreadID) { u[id.xy] = packed_val; }",
+            &[RootSlot::UavTable, RootSlot::Const(0, 1)],
+            false,
         );
         let read_cs = compile_cs(
-            "#define RS \"DescriptorTable(SRV(t0)), UAV(u0)\"\n\
-             Texture2D<float3> t : register(t0);\n\
+            "Texture2D<float3> t : register(t0);\n\
              RWByteAddressBuffer o : register(u0);\n\
-             [RootSignature(RS)][numthreads(1, 1, 1)]\n\
+             [numthreads(1, 1, 1)]\n\
              void main(uint3 id : SV_DispatchThreadID) { o.Store3(0, asuint(t.Load(int3(0, 0, 0)))); }",
+            &[RootSlot::SrvTable, RootSlot::Uav(0)],
+            false,
         );
 
         let addr = alloc_title_pages(256 << 10);
