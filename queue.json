@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T15:36:53Z",
+  "generated_at": "2026-11-30T15:40:11Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 505,
-    "needing_tests": 211,
-    "ready_to_merge": 23,
-    "llm_cached": 211,
+    "needing_tests": 210,
+    "ready_to_merge": 24,
+    "llm_cached": 210,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -785,38 +785,6 @@
         "Adds an extra SYNC_GRAPH lock acquisition on every CPU-blocking wait, on the submit path",
         "Report counters are swapped separately, so a report can split counts across intervals under concurrent waits",
         "Report is only emitted after a subsequent CPU wait, so counts can be delayed indefinitely on idle submit paths"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2814,
-      "title": "Direct DXIL: reject directed f32 rounding on ENC_VINTRP interpolation",
-      "url": "https://github.com/xcl-dev/xcl/pull/2814",
-      "author": "safesearch77",
-      "base": "main",
-      "head_sha": "15e88d74df3ae653a6cda85fa0538acbe2554731",
-      "updated_at": "2026-11-30T15:29:51Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "saintwolf"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the round_tests unit tests, confirming V_INTERP_P1/P2_F32 are rejected under directed f32 rounding in both ENC_VINTRP and ENC_VOP3 for wave32 and wave64, and that default rounding and V_INTERP_MOV_F32 still translate",
-      "red_flags": [
-        "The check now runs for all encodings in Lw::inst, so other paths that previously relied on the Lw::valu ordering could change behavior; veri",
-        "The PR text is truncated mid-list in the positive-controls description, and the test's vintrp helper maps VSRC through an unclear match, so "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6555,6 +6523,16 @@
       "head_sha": "509709e747cd70d43cb77a1890ec0571c086520a",
       "checked_by": [
         "moombathepilot",
+        "tiagonleal"
+      ]
+    },
+    {
+      "number": 2814,
+      "title": "Direct DXIL: reject directed f32 rounding on ENC_VINTRP interpolation",
+      "url": "https://github.com/xcl-dev/xcl/pull/2814",
+      "head_sha": "15e88d74df3ae653a6cda85fa0538acbe2554731",
+      "checked_by": [
+        "saintwolf",
         "tiagonleal"
       ]
     },

@@ -1332,18 +1332,6 @@
       "test_tier": 2,
       "testing_hint": "Run with XCL_ADAPTER set to each vendor's adapter and confirm the adapter, tier, and DXGI budget output is reported, and that WARP or no-GPU hosts skip cleanly. Check the tiling and memory snapshots are plausible."
     },
-    "2814:15e88d74df3ae653a6cda85fa0538acbe2554731": {
-      "gpu_targets": [
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The check now runs for all encodings in Lw::inst, so other paths that previously relied on the Lw::valu ordering could change behavior; veri",
-        "The PR text is truncated mid-list in the positive-controls description, and the test's vintrp helper maps VSRC through an unclear match, so "
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the round_tests unit tests, confirming V_INTERP_P1/P2_F32 are rejected under directed f32 rounding in both ENC_VINTRP and ENC_VOP3 for wave32 and wave64, and that default rounding and V_INTERP_MOV_F32 still translate"
-    },
     "2858:c3467c18e0cccebd224e0ee3c260d3fa3bead52f": {
       "gpu_targets": [
         "nvidia",
