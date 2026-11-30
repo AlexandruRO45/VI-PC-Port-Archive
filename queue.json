@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T01:32:44Z",
+  "generated_at": "2026-11-30T01:34:17Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 401,
-    "needing_tests": 183,
-    "ready_to_merge": 9,
-    "llm_cached": 183,
+    "needing_tests": 182,
+    "ready_to_merge": 10,
+    "llm_cached": 182,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1057,36 +1057,6 @@
         "The XMA voice test returns early with a skip message when no audio device exists, so it can pass without exercising anything.",
         "The clamp change to 64 applies to every caller of pcm16_for_rate, not only the XMA branch; other channel-count paths may be affected.",
         "The 64-channel limit and Windows acceptance behavior come from one machine's observation and are asserted in code comments as fact."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1192,
-      "title": "XGameSave: GetContainerInfo of a container with no saved data succeeds",
-      "url": "https://github.com/xcl-dev/xcl/pull/1192",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "e41e10546fcaa10beeb84f906b442884d24d83b4",
-      "updated_at": "2026-11-30T01:26:08Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify GetContainerInfo returns S_OK without calling the callback for a never-used or never-submitted name, and E_GS_INVALID_CONTAINER_NAME for empty or 257+ char names. Confirm E_FAIL when the provider root or a contain",
-      "red_flags": [
-        "Removes public constant E_GS_CONTAINER_NOT_FOUND; confirm no other workspace crate references it.",
-        "I/O error to E_FAIL change also affects XGameSaveEnumerateContainerInfo and ...ByName, beyond the GetContainerInfo fix in the title.",
-        "Test for provider root uses a struct literal with a fake magic value and the current executable path, which couples the test to internal lay"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5557,6 +5527,16 @@
       "head_sha": "3c325a9080790815bae0e79349ac24d93f2bb52b",
       "checked_by": [
         "KOLESNiii",
+        "throny"
+      ]
+    },
+    {
+      "number": 1192,
+      "title": "XGameSave: GetContainerInfo of a container with no saved data succeeds",
+      "url": "https://github.com/xcl-dev/xcl/pull/1192",
+      "head_sha": "e41e10546fcaa10beeb84f906b442884d24d83b4",
+      "checked_by": [
+        "saintwolf",
         "throny"
       ]
     },
