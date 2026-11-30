@@ -36,11 +36,19 @@ param(
     [switch]$NoPrepare,
     [hashtable]$More = @{},
     [string]$Language,
+    [ValidateRange(0, 2147483647)][int]$PrecompileJobs,
+    [ValidateSet('all', 'used')][string]$PipelineScope,
     [Parameter(Mandatory, ParameterSetName = 'Help')][switch]$Help
 )
 if (-not $Language) { $Language = $More['VICTORY_MENU_LANGUAGE'] }
 . (Join-Path $PSScriptRoot 'locale.ps1') -Language $Language
 if ($Help) { Write-Output (Get-FoxhoundText 'script.play_help'); return }
+if (-not $PSBoundParameters.ContainsKey('PrecompileJobs')) {
+    $savedJobs = 0
+    if ([int]::TryParse((Get-FoxhoundSetting 'precompile_jobs'), [Globalization.NumberStyles]::None,
+        [Globalization.CultureInfo]::InvariantCulture, [ref]$savedJobs)) { $PrecompileJobs = $savedJobs }
+}
+if (-not $PipelineScope) { $PipelineScope = Get-FoxhoundSetting 'pipeline_scope' }
 $repo = Split-Path $PSScriptRoot -Parent
 $settings = @{
     # Submission and copy machinery
@@ -115,6 +123,10 @@ foreach ($k in $settings.Keys) { Set-Item "Env:$k" $settings[$k] }
 
 $logs = Join-Path $env:LOCALAPPDATA 'victory\logs'; New-Item -ItemType Directory -Force $logs | Out-Null
 if (-not $NoPrepare) {
+    $workers = @()
+    if ($PrecompileJobs -gt 0) { $workers = @('--jobs', [string]$PrecompileJobs) }
+    $scope = @()
+    if ($PipelineScope -eq 'used') { $scope = @('--used') }
     # The tools cannot ask the card as a run does: NVIDIA and Intel cards run waves of 32 lanes, AMD cards the
     # console's 64 (no setting). With several cards the run uses the fast one, which an NVIDIA card is taken to be.
     $cards = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object Name)
@@ -128,15 +140,16 @@ if (-not $NoPrepare) {
         $stampFile = Join-Path $env:LOCALAPPDATA "victory\prepared-$Build.txt"
         if ((Get-Content $stampFile -Raw -ErrorAction SilentlyContinue) -ne $stamp) {
             Write-Host (Get-FoxhoundText 'script.translating_shaders')
-            Invoke-FoxhoundNative $victory @('shaders', (Split-Path -Parent $Exe)) 2>&1 | ForEach-Object {
+            Invoke-FoxhoundNative $victory (@('shaders', (Split-Path -Parent $Exe)) + $workers) 2>&1 | ForEach-Object {
                 $line = "$_"
                 if ($line -match '^\d+ shaders in the cache') { Write-Host "  $line" }
                 elseif ($line -notmatch '^\d{4}-\d\d-\d\dT') { $line }
             } | Select-Object -Last 3
             if ($LASTEXITCODE -eq 0) { [IO.File]::WriteAllText($stampFile, $stamp) }
         }
-        Write-Host (Get-FoxhoundText 'script.compiling_pipelines')
-        Invoke-FoxhoundNative $victory @('warm') 2>&1 | ForEach-Object {
+        $message = if ($PipelineScope -eq 'used') { 'script.compiling_used' } else { 'script.compiling_pipelines' }
+        Write-Host (Get-FoxhoundText $message)
+        Invoke-FoxhoundNative $victory (@('warm') + $workers + $scope) 2>&1 | ForEach-Object {
             $line = "$_"
             if ($line -match '^\d+ of \d+') { Write-Host "  $line" }
             elseif ($line -notmatch '^\d{4}-\d\d-\d\dT') { $line }

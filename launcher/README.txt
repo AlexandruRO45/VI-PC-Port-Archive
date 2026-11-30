@@ -73,6 +73,8 @@ VRAM limit       The most video memory the layer plans with. Auto = what
 Texture loading  All detail loaded (12 GB or more) / detail on demand.
 Frame rate       The title's own 30 fps / a 60 fps target (experimental).
 Process priority Normal / above normal / high.
+Precompile workers  Automatic, or enter a worker count for both phases.
+Pipeline precompile scope  All known pipelines, or only those used before.
 Further switches One NAME=value a line; see the repository's README.
 
 Where things are
