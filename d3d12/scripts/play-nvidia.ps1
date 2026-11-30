@@ -242,6 +242,12 @@ $settings = @{
     # (In the same run LEONIDA_REFRESH_NEXT, the next submission's front spans refreshed early by helpers, found
     # ~24 spans and no bytes to copy and cost +1.2 ms (+-0.7); LEONIDA_WIDE_SPIN=30 -0.6 (+-1.8). Both left off.)
     LEONIDA_COPY_SCOPED = '1'
+    # Leonida: the list ahead of each frame recorded by two threads (above: left off on the RX 6800). Series X, RTX
+    # 4060 Ti, Ryzen 5 7600X, standing (2026-11-30, runs whab1 and whab2, LEONIDA_AB in turns of 4 s with three other
+    # helper switches, 77 world phases each): the frame -0.22 (+-0.29) and -0.73 (+-0.39) ms median, -0.65 (+-0.40) and
+    # -0.66 (+-0.46) mean. The wider views' and records' pools did nothing there, half the processors refreshing copies
+    # made the frame slower (+0.84 and +1.24 ms): left as they are.
+    LEONIDA_AHEAD_SPLIT = '1'
     # Leonida: the light stand-in stays on while the rays are off (below). Off, with every ray missing, shade went
     # black and the sky white (run n1, 453 frames); on, the same view is lit as on the console. What the title left
     # is kept up to 2 times the estimate (ambient.rs).
