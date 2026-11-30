@@ -1279,7 +1279,20 @@ impl<'a> Lower<'a> {
         let p = self.x.p;
         let order = crate::ir::reverse_postorder(&p.blocks);
         let lds_fences = if self.need_lds_barriers {
-            plan_lds_fences(p, &self.uniform).map_err(Stop::Fail)?
+            let tid = |c: u8| {
+                self.x
+                    .io
+                    .inputs
+                    .iter()
+                    .find(|i| i.1 == Input::ThreadIdInGroup(c))
+                    .map(|i| i.0)
+            };
+            let threads = match self.x.native.io {
+                StageIo::Cs(cs) => cs.threads,
+                _ => [1, 1, 1],
+            };
+            plan_lds_fences(p, &self.uniform, [tid(0), tid(1), tid(2)], threads)
+                .map_err(Stop::Fail)?
         } else {
             LdsFences::default()
         };

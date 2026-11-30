@@ -649,10 +649,21 @@ fn divergent_early_return_taints_subsequent_blocks() {
 
 // Synthetic LDS ordering patterns. With a join, the writer and reader are
 // separate EXEC-masked regions; without one, both accesses stay divergent.
-fn lds_region_program(divergent_write: bool, join_between: bool, delay: bool) -> NativeProgram {
+fn lds_region_program(
+    divergent_write: bool,
+    join_between: bool,
+    delay: bool,
+    per_thread: bool,
+) -> NativeProgram {
     let mut code = vec![
         v_mov_b32(3, inline_u(7)),
-        v_lshlrev_b32(2, inline_u(2), 0),
+        if per_thread {
+            // One 4-byte LDS slot per thread: lanes never share an address.
+            v_lshlrev_b32(2, inline_u(2), 0)
+        } else {
+            // Every lane reads and writes dword 0.
+            v_mov_b32(2, inline_u(0))
+        },
         v_add_nc_u32(4, inline_u(7), 0),
     ];
     let mut writer_branch = None;
@@ -696,13 +707,24 @@ fn lds_region_program(divergent_write: bool, join_between: bool, delay: bool) ->
 }
 
 #[test]
-fn divergent_lds_without_a_uniform_fence_is_rejected() {
-    let prog = lds_region_program(true, false, false);
+fn divergent_lds_to_a_per_thread_slot_is_allowed() {
+    let prog = lds_region_program(true, false, false, true);
+    assert!(emit_cs(&prog, Wave64Mode::Native).is_ok());
+    for mode in [Wave64Mode::Wave32, Wave64Mode::Emulate] {
+        emit_cs(&prog, mode).unwrap_or_else(|e| {
+            panic!("a per-thread LDS slot needs no fence in {mode:?}: {e}")
+        });
+    }
+}
+
+#[test]
+fn divergent_lds_to_one_shared_address_is_refused() {
+    let prog = lds_region_program(true, false, false, false);
     assert!(emit_cs(&prog, Wave64Mode::Native).is_ok());
     for mode in [Wave64Mode::Wave32, Wave64Mode::Emulate] {
         let err = match emit_cs(&prog, mode) {
             Err(err) => err,
-            Ok(_) => panic!("expected an unfenceable LDS access to be refused in {mode:?}"),
+            Ok(_) => panic!("expected a shared LDS address to be refused in {mode:?}"),
         };
         assert!(
             matches!(err, ShaderError::Unsupported { what, .. }
@@ -715,13 +737,14 @@ fn divergent_lds_without_a_uniform_fence_is_rejected() {
 #[test]
 fn lds_regions_fence_at_uniform_joins_and_exits() {
     for (divergent_write, delay) in [(false, false), (true, false), (true, true)] {
-        let prog = lds_region_program(divergent_write, true, delay);
+        let prog = lds_region_program(divergent_write, true, delay, true);
         let p = ir::build(&prog.patched_code(), prog.wave64, prog.vgprs).unwrap();
         let st = structure::structure(&p).unwrap();
         let res = resource::track(&p, &prog.layout, prog.stage, Some(&st)).unwrap();
         let io = io::raise(&p, &prog).unwrap();
         let (uniform, _) = super::lower::compute_uniformity(&p, &st, &res, &io.inputs);
-        let fences = super::lower::plan_lds_fences(&p, &uniform).unwrap();
+        let fences =
+        super::lower::plan_lds_fences(&p, &uniform, [None; 3], [64, 1, 1]).unwrap();
         let writer = p
             .blocks
             .iter()
@@ -804,7 +827,8 @@ fn guarded_lds_in_a_uniform_block_stays_fenceable() {
     }
     let (uniform, _) = super::lower::compute_uniformity(&p, &st, &res, &io.inputs);
     assert_eq!(uniform, [true]);
-    let fences = super::lower::plan_lds_fences(&p, &uniform).unwrap();
+    let fences =
+        super::lower::plan_lds_fences(&p, &uniform, [None; 3], [64, 1, 1]).unwrap();
     assert!(fences.leave.contains(&0));
     for mode in [Wave64Mode::Wave32, Wave64Mode::Emulate] {
         assert!(emit_cs(&prog, mode).is_ok());
@@ -849,12 +873,18 @@ fn lds_in_opposite_divergent_arms_cannot_share_a_fence() {
         block(vec![0], vec![reader], crate::ir::Exit::Jump(3)),
         block(vec![1, 2], vec![], crate::ir::Exit::End),
     ];
-    assert!(super::lower::plan_lds_fences(&p, &[true, false, false, true]).is_err());
+    assert!(
+        super::lower::plan_lds_fences(&p, &[true, false, false, true], [None; 3], [64, 1, 1])
+            .is_err()
+    );
     // If the writer returns, the reader's suffix is no longer reached by
     // the whole group; it must not get a group-sync barrier there either.
     p.blocks[1].exit = crate::ir::Exit::End;
     p.blocks[3].preds = vec![2];
-    assert!(super::lower::plan_lds_fences(&p, &[true, false, false, false]).is_err());
+    assert!(
+        super::lower::plan_lds_fences(&p, &[true, false, false, false], [None; 3], [64, 1, 1])
+            .is_err()
+    );
 }
 
 #[test]
@@ -886,7 +916,7 @@ fn divergent_multiple_lds_reads_without_writes_succeed() {
 
     // <= 32 threads in Wave32 fits inside one native 32-lane wave, so even a
     // divergent write + read succeeds on Wave32 while Emulate rejects it.
-    let mut small = lds_region_program(true, false, false);
+    let mut small = lds_region_program(true, false, false, false);
     small.io = StageIo::Cs(ComputeIo {
         rsrc2: match small.io {
             StageIo::Cs(c) => c.rsrc2,
@@ -1235,17 +1265,17 @@ mod gpu {
         for (name, prog, expected) in [
             (
                 "delayed writer then divergent reader",
-                lds_region_program(true, true, true),
+                lds_region_program(true, true, true, true),
                 &delayed,
             ),
             (
                 "divergent writer then divergent reader",
-                lds_region_program(true, true, false),
+                lds_region_program(true, true, false, true),
                 &plain,
             ),
             (
                 "uniform writer then divergent reader",
-                lds_region_program(false, true, false),
+                lds_region_program(false, true, false, true),
                 &plain,
             ),
             ("same-block EXEC guards", guarded_lds_program(), &plain),

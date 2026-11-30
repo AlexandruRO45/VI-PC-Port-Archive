@@ -298,8 +298,337 @@ pub(in crate::emit) struct LdsFences {
     pub(in crate::emit) leave: HashSet<usize>,
 }
 
-pub(in crate::emit) fn plan_lds_fences(p: &Program, uniform: &[bool]) -> Result<LdsFences, ShaderError> {
+/// An LDS address as `t0*x + t1*y + t2*z` over the group's thread ids. The
+/// constant and uniform terms are left out: they move every thread's address
+/// alike, so they cannot make two threads' slots overlap.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Aff {
+    t: [i64; 3],
+}
+
+impl Aff {
+    fn tid(c: usize) -> Self {
+        let mut t = [0; 3];
+        t[c] = 1;
+        Self { t }
+    }
+
+    fn add(self, o: Self) -> Option<Self> {
+        Some(Self {
+            t: [
+                self.t[0].checked_add(o.t[0])?,
+                self.t[1].checked_add(o.t[1])?,
+                self.t[2].checked_add(o.t[2])?,
+            ],
+        })
+    }
+
+    fn sub(self, o: Self) -> Option<Self> {
+        Some(Self {
+            t: [
+                self.t[0].checked_sub(o.t[0])?,
+                self.t[1].checked_sub(o.t[1])?,
+                self.t[2].checked_sub(o.t[2])?,
+            ],
+        })
+    }
+
+    fn shift(self, sh: i64) -> Option<Self> {
+        if !(0..31).contains(&sh) {
+            return None;
+        }
+        let m = 1i64 << sh;
+        Some(Self {
+            t: [
+                self.t[0].checked_mul(m)?,
+                self.t[1].checked_mul(m)?,
+                self.t[2].checked_mul(m)?,
+            ],
+        })
+    }
+
+    fn scale(self, k: i64) -> Option<Self> {
+        Some(Self {
+            t: [
+                self.t[0].checked_mul(k)?,
+                self.t[1].checked_mul(k)?,
+                self.t[2].checked_mul(k)?,
+            ],
+        })
+    }
+}
+
+/// The flat thread id's coefficient of `a` in bytes, or `None` when `a` is
+/// not a linear function of the flat thread id `x + tx*(y + ty*z)`. Ids of a
+/// dimension with one thread are always 0 and their coefficient is ignored.
+fn flat_coeff(a: Aff, threads: [u32; 3]) -> Option<i64> {
+    if threads.contains(&0) {
+        return None;
+    }
+    let mut stride = 1i64;
+    let mut k: Option<i64> = None;
+    for (c, &n) in threads.iter().enumerate() {
+        let n = i64::from(n);
+        if n > 1 {
+            let coeff = match k {
+                Some(k) => k,
+                None => {
+                    if a.t[c] % stride != 0 {
+                        return None;
+                    }
+                    a.t[c] / stride
+                }
+            };
+            if a.t[c] != coeff.checked_mul(stride)? {
+                return None;
+            }
+            k = Some(coeff);
+        }
+        stride = stride.checked_mul(n)?;
+    }
+    let k = k?;
+    (k != 0 && k.unsigned_abs() <= 2048).then_some(k)
+}
+
+/// The bytes one LDS access touches, static offsets included. The lowering's
+/// pair offsets are element indices scaled by the element size, as in
+/// [`super::Lower`]'s `pair`.
+fn lds_span(inst: &Inst) -> Option<u32> {
+    let &Fields::Ds { offset0, offset1, .. } = &inst.fields else {
+        return None;
+    };
+    let name = inst.name();
+    let w: u32 = match name.rsplit('_').next() {
+        Some("b64") => 2,
+        Some("b96") => 3,
+        Some("b128") => 4,
+        _ => 1,
+    };
+    if name.starts_with("ds_read2") || name.starts_with("ds_write2") {
+        let scale = 4 * w * if name.contains("st64") { 64 } else { 1 };
+        let a = u32::from(offset0) * scale;
+        let b = u32::from(offset1) * scale;
+        Some(a.abs_diff(b) + 4 * w)
+    } else {
+        Some(4 * w)
+    }
+}
+
+/// The thread ids and value definitions needed to read an LDS address.
+struct Addrs<'a> {
+    p: &'a Program,
+    tids: [Option<Value>; 3],
+    def: HashMap<Value, (usize, usize)>,
+    phi: HashMap<Value, (usize, usize)>,
+    input: HashMap<Value, Reg>,
+}
+
+impl<'a> Addrs<'a> {
+    fn new(p: &'a Program, tids: [Option<Value>; 3]) -> Self {
+        let mut def = HashMap::new();
+        let mut phi = HashMap::new();
+        for (b, block) in p.blocks.iter().enumerate() {
+            for (i, inst) in block.insts.iter().enumerate() {
+                for &(_, v) in &inst.writes {
+                    def.entry(v).or_insert((b, i));
+                }
+            }
+            for (i, p) in block.phis.iter().enumerate() {
+                phi.entry(p.value).or_insert((b, i));
+            }
+        }
+        let input = p.inputs.iter().map(|&(r, v)| (v, r)).collect();
+        Self { p, tids, def, phi, input }
+    }
+
+    fn eval(&self, v: Value, seen: &mut HashSet<Value>) -> Option<Aff> {
+        if let Some(c) = self.tids.iter().position(|t| *t == Some(v)) {
+            return Some(Aff::tid(c));
+        }
+        if let Some(&reg) = self.input.get(&v) {
+            return match reg {
+                // VCC and EXEC are lane masks, not uniform values.
+                Reg::S(106 | 107 | 126 | 127) => None,
+                Reg::S(_) | Reg::Scc => Some(Aff { t: [0; 3] }),
+                Reg::V(_) => None,
+            };
+        }
+        if !seen.insert(v) {
+            return None;
+        }
+        let out = if let Some(&(b, i)) = self.phi.get(&v) {
+            let phi = &self.p.blocks[b].phis[i];
+            let mut out: Option<Aff> = None;
+            for &a in &phi.args {
+                let x = self.eval(a, seen)?;
+                if out.is_some_and(|o| o.t != x.t) {
+                    return None;
+                }
+                out = Some(x);
+            }
+            out
+        } else {
+            let &(b, i) = self.def.get(&v)?;
+            let inst = &self.p.blocks[b].insts[i];
+            self.inst(inst, v, seen)
+        };
+        seen.remove(&v);
+        out
+    }
+
+    fn operand(&self, inst: &Inst, op: &Operand, seen: &mut HashSet<Value>) -> Option<Aff> {
+        match *op {
+            Operand::Vector { reg, .. } => {
+                let v = inst.read(Reg::V(reg))?;
+                self.eval(v, seen)
+            }
+            Operand::Scalar { .. }
+            | Operand::Const(_)
+            | Operand::Literal(_)
+            | Operand::Attr { .. } => Some(Aff { t: [0; 3] }),
+        }
+    }
+
+    fn constant(op: &Operand) -> Option<i64> {
+        match *op {
+            Operand::Const(code) => match code {
+                128..=192 => Some(i64::from(code) - 128),
+                193..=208 => Some(-(i64::from(code) - 192)),
+                _ => None,
+            },
+            Operand::Literal(n) => Some(i64::from(n)),
+            _ => None,
+        }
+    }
+
+    fn inst(&self, inst: &Inst, v: Value, seen: &mut HashSet<Value>) -> Option<Aff> {
+        let reg = inst.writes.iter().find(|(_, x)| *x == v)?.0;
+        if !matches!(reg, Reg::V(_)) {
+            // Scalar arithmetic is uniform.
+            return Some(Aff { t: [0; 3] });
+        }
+        let Fields::Valu(val) = &inst.fields else {
+            return None;
+        };
+        if val.sdwa.is_some()
+            || val.dpp.is_some()
+            || val.opsel != 0
+            || val.opsel_hi != 0
+            || val.neg != 0
+            || val.abs != 0
+            || val.clamp
+            || val.omod != 0
+        {
+            return None;
+        }
+        let a = |s: &Self, seen: &mut HashSet<Value>| {
+            s.operand(inst, val.src.first()?, seen)
+        };
+        match inst.name() {
+            "v_mov_b32" => a(self, seen),
+            "v_add_nc_u32" | "v_add_u32" | "v_add_co_u32" | "v_addc_co_u32" => {
+                a(self, seen)?.add(self.operand(inst, val.src.get(1)?, seen)?)
+            }
+            "v_sub_nc_u32" | "v_sub_u32" | "v_sub_co_u32" => {
+                a(self, seen)?.sub(self.operand(inst, val.src.get(1)?, seen)?)
+            }
+            "v_add3_u32" => a(self, seen)?
+                .add(self.operand(inst, val.src.get(1)?, seen)?)?
+                .add(self.operand(inst, val.src.get(2)?, seen)?),
+            "v_lshlrev_b32" => {
+                let sh = Self::constant(val.src.first()?)?;
+                self.operand(inst, val.src.get(1)?, seen)?.shift(sh)
+            }
+            "v_lshl_add_u32" => {
+                let sh = Self::constant(val.src.get(1)?)?;
+                a(self, seen)?
+                    .shift(sh)?
+                    .add(self.operand(inst, val.src.get(2)?, seen)?)
+            }
+            "v_mul_u32_u24" | "v_mul_lo_u32" => {
+                if let Some(k) = val.src.first().and_then(Self::constant) {
+                    self.operand(inst, val.src.get(1)?, seen)?.scale(k)
+                } else if let Some(k) = val.src.get(1).and_then(Self::constant) {
+                    a(self, seen)?.scale(k)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The LDS accesses of `b` and its non-uniform predecessors, the region an
+/// unfenced divergent access can be conflicted with.
+fn lds_region<'a>(p: &'a Program, uniform: &[bool], b: usize) -> Vec<(usize, &'a Inst)> {
+    let mut blocks = vec![b];
+    let mut seen = HashSet::new();
+    seen.insert(b);
+    let mut at = 0;
+    while at < blocks.len() {
+        let cur = blocks[at];
+        at += 1;
+        for &q in &p.blocks[cur].preds {
+            if !uniform[q] && seen.insert(q) {
+                blocks.push(q);
+            }
+        }
+    }
+    let mut insts = Vec::new();
+    for q in blocks {
+        for inst in &p.blocks[q].insts {
+            if matches!(inst.fields, Fields::Ds { .. }) && inst.name() != "ds_swizzle_b32" {
+                insts.push((q, inst));
+            }
+        }
+    }
+    insts
+}
+
+/// Whether every LDS access in `insts` goes to a slot of its own thread, so
+/// the two host halves cannot touch each other's.
+fn thread_disjoint(addrs: &Addrs, insts: &[(usize, &Inst)], threads: [u32; 3]) -> bool {
+    for &(_, inst) in insts {
+        // A permute reads another lane's data by design; its own address being
+        // per-thread says nothing about that.
+        if inst.name().contains("permute") {
+            return false;
+        }
+        let &Fields::Ds {
+            addr: Some(Operand::Vector { reg, .. }),
+            ..
+        } = &inst.fields
+        else {
+            return false;
+        };
+        let Some(v) = inst.read(Reg::V(reg)) else {
+            return false;
+        };
+        let Some(a) = addrs.eval(v, &mut HashSet::new()) else {
+            return false;
+        };
+        let Some(k) = flat_coeff(a, threads) else {
+            return false;
+        };
+        let Some(span) = lds_span(inst) else {
+            return false;
+        };
+        if k.unsigned_abs() < u64::from(span) {
+            return false;
+        }
+    }
+    true
+}
+
+pub(in crate::emit) fn plan_lds_fences(
+    p: &Program,
+    uniform: &[bool],
+    tids: [Option<Value>; 3],
+    threads: [u32; 3],
+) -> Result<LdsFences, ShaderError> {
     let order = crate::ir::reverse_postorder(&p.blocks);
+    let addrs = Addrs::new(p, tids);
     let memory = |i: &Inst| matches!(i.fields, Fields::Ds { .. }) && i.name() != "ds_swizzle_b32";
     let is_write = |i: &Inst| !i.name().starts_with("ds_read");
     let has_memory: Vec<bool> = p
@@ -336,19 +665,23 @@ pub(in crate::emit) fn plan_lds_fences(p: &Program, uniform: &[bool]) -> Result<
         let mut seen = vec![false; p.blocks.len()];
         let mut saw_read = false;
         let mut saw_write = false;
+        let mut region: Vec<(usize, &Inst)> = Vec::new();
         while let Some(b) = stack.pop() {
             if uniform[b] || seen[b] {
                 continue;
             }
             seen[b] = true;
             for inst in p.blocks[b].insts.iter().filter(|i| memory(i)) {
+                region.push((b, inst));
                 if is_write(inst) {
-                    if saw_write || saw_read {
+                    if (saw_write || saw_read)
+                        && !thread_disjoint(&addrs, &region, threads)
+                    {
                         return Err(fail(inst));
                     }
                     saw_write = true;
                 } else {
-                    if saw_write {
+                    if saw_write && !thread_disjoint(&addrs, &region, threads) {
                         return Err(fail(inst));
                     }
                     saw_read = true;
@@ -398,13 +731,14 @@ pub(in crate::emit) fn plan_lds_fences(p: &Program, uniform: &[bool]) -> Result<
             let mut prev_read = in_read;
             let mut prev_write = in_write;
             for inst in p.blocks[b].insts.iter().filter(|i| memory(i)) {
+                let disjoint = || thread_disjoint(&addrs, &lds_region(p, uniform, b), threads);
                 if is_write(inst) {
-                    if prev_write || prev_read {
+                    if (prev_write || prev_read) && !disjoint() {
                         return Err(fail(inst));
                     }
                     prev_write = true;
                 } else {
-                    if prev_write {
+                    if prev_write && !disjoint() {
                         return Err(fail(inst));
                     }
                     prev_read = true;
