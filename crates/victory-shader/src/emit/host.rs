@@ -168,21 +168,34 @@ fn on_software_adapter(device: &ID3D12Device) -> bool {
 fn hardware_adapter(factory: &IDXGIFactory4) -> windows::core::Result<IDXGIAdapter1> {
     // SAFETY: plain DXGI adapter enumeration.
     unsafe {
+        let mut best: Option<(usize, IDXGIAdapter1)> = None;
+
         for index in 0.. {
             let Ok(adapter) = factory.EnumAdapters1(index) else {
                 break;
             };
+
             let desc = adapter.GetDesc1()?;
-            let software = desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0;
-            if !software && desc.DedicatedVideoMemory > 0 {
-                return Ok(adapter);
+            let software =
+                desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0;
+
+            if software || desc.DedicatedVideoMemory == 0 {
+                continue;
+            }
+
+            match &best {
+                Some((memory, _)) if *memory >= desc.DedicatedVideoMemory => {}
+                _ => best = Some((desc.DedicatedVideoMemory, adapter)),
             }
         }
+
+        best.map(|(_, adapter)| adapter).ok_or_else(|| {
+            windows::core::Error::new(
+                windows::Win32::Foundation::E_FAIL,
+                "no hardware adapter",
+            )
+        })
     }
-    Err(windows::core::Error::new(
-        windows::Win32::Foundation::E_FAIL,
-        "no hardware adapter",
-    ))
 }
 
 /// Serializes WARP (`d3d10warp.dll`) operations across threads: concurrent
@@ -1395,6 +1408,7 @@ pub fn view_strides(views: &[View]) -> Vec<u32> {
         .iter()
         .map(|v| match *v {
             View::Buffer { stride: Stride::Raw, .. } | View::RawUav(_) => 4,
+            View::Buffer { stride: Stride::RawWithStride(n), .. } => n,
             View::Buffer { stride: Stride::Typed, .. } => 16,
             View::Buffer { stride: Stride::Structured(n), .. } => n,
             View::Buffer { stride: Stride::Format(f, n), .. } | View::TypedUav(f, _, n) => n | kind(f),
@@ -1409,6 +1423,7 @@ pub fn view_strides(views: &[View]) -> Vec<u32> {
 #[derive(Clone, Copy)]
 pub enum Stride {
     Raw,
+    RawWithStride(u32),
     /// RGBA32F elements.
     Typed,
     /// Structured, elements of this many bytes.
@@ -1816,6 +1831,7 @@ impl Host {
                                 0,
                                 D3D12_BUFFER_SRV_FLAG_RAW,
                             ),
+                            Stride::RawWithStride(_) => (DXGI_FORMAT_R32_TYPELESS, data.len(), 0, D3D12_BUFFER_SRV_FLAG_RAW),
                             Stride::Typed => (
                                 DXGI_FORMAT_R32G32B32A32_FLOAT,
                                 data.len() / 4,
