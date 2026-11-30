@@ -1736,6 +1736,20 @@
       "test_tier": 3,
       "testing_hint": "Verify that a rejected prepared pipeline library keeps the real renderer active with runtime PSO creation on normal launch, and that XCL_PREPARE_CACHE_ONLY=1 exits with 0x7C1_0003 before guest entry."
     },
+    "3500:f0e8c1ad5abe80ba616df7a2d050703525bc1ac3": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Mask exchange batching and elision change split wave64 synchronization; a wrong elision could corrupt lane masks silently",
+        "Rodata skip keys only on presence of S_GETPC_B64; constant data reached by other means would be dropped",
+        "Five independent IR passes bundled in one 800+ line PR; the combined interaction is harder to validate than each alone"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Compare compute and mesh shader output with and without XCL_X64_ALL_MASKS set, on wave32 and split wave64 paths. Confirm shaders using s_getpc_b64 still emit rodata probes and sampler waterfall lookups resolve correctly."
+    },
     "350:3d8246e1e756bf1d9bfedeedffc415bd7c246664": {
       "gpu_targets": [
         "nvidia",
