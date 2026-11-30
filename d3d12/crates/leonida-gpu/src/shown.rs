@@ -13,7 +13,7 @@
 //! How: the native swap chain's `Present` and `Present1` (slots 8 and 22 of its table) are
 //! replaced by functions of ours. Right before the real call, the buffer about to be shown is
 //! copied into a read-back buffer by a list of ours on the queue the swap chain presents on
-//! (`GetDevice` of a Direct3D 12 swap chain gives that queue), so the copy runs after whatever the
+//! (its `GetDevice`, or the queue the presenter made it with), so the copy runs after whatever the
 //! presenter queued for that buffer and before the present itself. A thread of ours waits for the
 //! copy and writes the file. Eight copies may be in the air; a present that finds none free is not
 //! saved (counted in the log).
@@ -49,6 +49,9 @@ struct Slot {
 }
 
 struct Hook {
+    /// The queue the presenter made the swap chain with (Streamline's native swap chain gives none
+    /// through `GetDevice`).
+    queue: ID3D12CommandQueue,
     fence: ID3D12Fence,
     sent: AtomicU64,
     slots: Mutex<Vec<Slot>>,
@@ -94,7 +97,7 @@ fn originals(this: *mut core::ffi::c_void) -> Option<(usize, usize)> {
 
 /// After the presenter's swap chain is made: hooks the native swap chain's presents (the one
 /// behind Streamline's proxy when frame generation started, else `swap_chain` itself).
-pub(crate) fn install(swap_chain: &IDXGISwapChain3, device: &ID3D12Device) {
+pub(crate) fn install(swap_chain: &IDXGISwapChain3, device: &ID3D12Device, queue: &ID3D12CommandQueue) {
     if !wanted() || HOOK.get().is_some() {
         return;
     }
@@ -105,7 +108,7 @@ pub(crate) fn install(swap_chain: &IDXGISwapChain3, device: &ID3D12Device) {
             Err(_) => return,
         },
     };
-    let Some(hook) = make_hook(device) else {
+    let Some(hook) = make_hook(device, queue) else {
         tracing::warn!("shown frames: no fence or lists; not captured (LEONIDA_CAPTURE_SHOWN)");
         return;
     };
@@ -182,7 +185,7 @@ pub(crate) fn install(swap_chain: &IDXGISwapChain3, device: &ID3D12Device) {
     drop(held);
     drop(native);
 }
-fn make_hook(device: &ID3D12Device) -> Option<Hook> {
+fn make_hook(device: &ID3D12Device, queue: &ID3D12CommandQueue) -> Option<Hook> {
     // SAFETY: plain object creation.
     unsafe {
         let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).ok()?;
@@ -200,7 +203,7 @@ fn make_hook(device: &ID3D12Device) -> Option<Hook> {
             .name("leonida-shown".into())
             .spawn(move || saver(receive, device))
             .ok()?;
-        Some(Hook { fence, sent: AtomicU64::new(0), slots: Mutex::new(slots), jobs: Mutex::new(send) })
+        Some(Hook { queue: queue.clone(), fence, sent: AtomicU64::new(0), slots: Mutex::new(slots), jobs: Mutex::new(send) })
     }
 }
 
@@ -288,10 +291,8 @@ fn copy_shown(this: *mut core::ffi::c_void, flags: u32) {
             missed("GetBuffer failed");
             return;
         };
-        let Ok(queue) = chain.GetDevice::<ID3D12CommandQueue>() else {
-            missed("GetDevice gave no command queue");
-            return;
-        };
+        // The queue it presents on, where it says; else the one the presenter made it with.
+        let queue = chain.GetDevice::<ID3D12CommandQueue>().unwrap_or_else(|_| hook.queue.clone());
         (buffer, queue)
     };
     // SAFETY: plain queries of live objects.
