@@ -496,6 +496,18 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests, including the new a_negative_return_spec_is_not_wrapped_around_i64_min. Confirm that -1, i64::MIN, and whole u64 specs still parse, and that stubdb.toml and init_db return overrides still load."
     },
+    "1763:0f257d19e5b3950ebf00b61090ab78d25fc45ea4": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The main.rs diff is cut off mid-statement (`l.text.split_whitespace().next().un`), so the remaining tests cannot be reviewed.",
+        "Divergent-if and loop offsets are hand-computed from byte lengths; a wrong SOPP offset would only surface as a translation failure or a wron"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run the compile_bench tests (CPU only) and confirm all 7 pass, including the 24 knob combinations translating with structured control flow on and off. Check that the disassembly counts match the requested knobs."
+    },
     "1764:f5a93c3696aa6075f67a516fb989e3c8a9f8183d": {
       "gpu_targets": [
         "nvidia",
