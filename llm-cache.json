@@ -2490,16 +2490,6 @@
       "test_tier": 1,
       "testing_hint": "Run the recompiler unit suite, including split_wave64_readlane_batching_rules, and confirm batched v_readfirstlane/v_readlane results match the unbatched path across SGPR/EXEC dependencies and the per-wave slot cap."
     },
-    "973:03d39a1b2b9799ad51530d05561810ff29c4dd58": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "WM_EXITSIZEMOVE now returns None, so the cursor is no longer re-held after a move loop ends; this may conflict with the claim that dragging ",
-        "The WM_ACTIVATE hold path skips the GetForegroundWindow check, which changes when activation can capture the cursor."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Verify that clicking the title bar of an inactive XCL window leaves the cursor visible and unclamped, and that a client-area click or Alt+Tab still captures it. Check the cursor state after a title-bar drag ends."
-    },
     "974:5b2d568992cce45124d58d0396dcecea595072d1": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",

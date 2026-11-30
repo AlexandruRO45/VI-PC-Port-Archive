@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T11:11:12Z",
+  "generated_at": "2026-11-30T11:12:43Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 468,
-    "needing_tests": 204,
-    "ready_to_merge": 7,
-    "llm_cached": 204,
-    "llm_calls_this_run": 1
+    "needing_tests": 203,
+    "ready_to_merge": 8,
+    "llm_cached": 203,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -943,35 +943,6 @@
       "red_flags": [
         "WM_EXITSIZEMOVE no longer re-holds the cursor (cursor_hold returns None); the old code re-held it when focused, and the test asserts the new",
         "The attach path's GetForegroundWindow call is untested; the new test only covers the attach_activation mapping and cursor_hold."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 973,
-      "title": "kbm: leave the cursor free after a click on the title bar",
-      "url": "https://github.com/xcl-dev/xcl/pull/973",
-      "author": "b4rightnow",
-      "base": "main",
-      "head_sha": "03d39a1b2b9799ad51530d05561810ff29c4dd58",
-      "updated_at": "2026-11-30T09:46:11Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that clicking the title bar of an inactive XCL window leaves the cursor visible and unclamped, and that a client-area click or Alt+Tab still captures it. Check the cursor state after a title-bar drag ends.",
-      "red_flags": [
-        "WM_EXITSIZEMOVE now returns None, so the cursor is no longer re-held after a move loop ends; this may conflict with the claim that dragging ",
-        "The WM_ACTIVATE hold path skips the GetForegroundWindow check, which changes when activation can capture the cursor."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6173,6 +6144,16 @@
       "checked_by": [
         "throny",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 973,
+      "title": "kbm: leave the cursor free after a click on the title bar",
+      "url": "https://github.com/xcl-dev/xcl/pull/973",
+      "head_sha": "03d39a1b2b9799ad51530d05561810ff29c4dd58",
+      "checked_by": [
+        "BBareth",
+        "Elytes"
       ]
     },
     {
