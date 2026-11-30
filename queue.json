@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T23:12:51Z",
+  "generated_at": "2026-11-30T23:14:46Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 536,
-    "needing_tests": 202,
-    "ready_to_merge": 37,
-    "llm_cached": 202,
-    "llm_calls_this_run": 0
+    "gate_passing_candidates": 537,
+    "needing_tests": 206,
+    "ready_to_merge": 34,
+    "llm_cached": 206,
+    "llm_calls_this_run": 4
   },
   "items": [
     {
@@ -3319,6 +3319,91 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3193,
+      "title": "Tests: verify the finest timer request without timing Sleep",
+      "url": "https://github.com/xcl-dev/xcl/pull/3193",
+      "author": "gefydev",
+      "base": "main",
+      "head_sha": "4070c4efb91cb985ca83419ad1a19bb6792ca708",
+      "updated_at": "2026-11-30T23:11:38Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the kernelx unit tests and confirm fine_timer_requests_the_finest_supported_period passes. Check that request_finest_timer returns None on query failure or zero finest period, and passes the finest value to set.",
+      "red_flags": [
+        "The Sleep-based runtime timing check is removed, so nothing verifies the resolution change takes effect on a real system",
+        "On set failure the helper returns now=0, so the info log reports 0.00 ms for the new resolution"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3190,
+      "title": "Tests: alloc_pool checks for STATE held by the caller, not by a parallel test",
+      "url": "https://github.com/xcl-dev/xcl/pull/3190",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "353546c6bb26a05d777600fa1ce21b516379db0f",
+      "updated_at": "2026-11-30T23:11:37Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the alloc_pool test module under parallel load and confirm the three named tests pass. Confirm the helper still returns false when the calling thread holds STATE.",
+      "red_flags": [
+        "Helper busy-waits up to 10s per call; a caller-held STATE makes each check cost the full timeout before failing",
+        "Fixed 10s spin-wait in the transferred-owner test adds latency and relies on yield-based polling for correctness"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3183,
+      "title": "Tests: serialise the stale-blob pipeline test with library builds",
+      "url": "https://github.com/xcl-dev/xcl/pull/3183",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "c3d1bd7d554ade974f47981d17d1160d3c3a250d",
+      "updated_at": "2026-11-30T23:11:38Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 0,
+      "areas": [
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xcl lib test binary repeatedly with the library-build tests in parallel. Confirm the stale-blob test's pipeline count stays at the expected value and that the test does not deadlock on BUILD_TEST.",
+      "red_flags": [
+        "Lock-coverage claim rests on a manual audit of callers, not an automated check",
+        "Possible deadlock if the test path re-acquires BUILD_TEST through a nested make or store call"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3146,
       "title": "Frame clock: XCL_FRAME_PERIOD=1 holds an origin while the period's frames are unflipped",
       "url": "https://github.com/xcl-dev/xcl/pull/3146",
@@ -5573,6 +5658,34 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1219,
+      "title": "XAudio2: refuse invalid decoded buffers before they reach the decoder",
+      "url": "https://github.com/xcl-dev/xcl/pull/1219",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "4a01d21172b965e323d98e4e2bf12342a8bea836",
+      "updated_at": "2026-11-30T23:11:40Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm that a refused submit (LoopCount 300, or a 65th buffer while 64 are queued) returns XAUDIO2_E_INVALID_CALL and leaves the XMA decoder state unchanged, so the resubmitted buffer decodes identically to a fresh deco",
+      "red_flags": [
+        "Test waits up to 3 seconds on real audio playback timing for a buffer to end, which may be flaky on slow or headless audio backends.",
+        "Vtable slot indices (19 for Start, 12 for SetVolume) are hardcoded magic numbers instead of named constants.",
+        "GetState is now called on every submit before the decoder runs, adding a per-buffer cross-API call on the hot path."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1218,
       "title": "kernelx: the title's LoadLibrary of a system DLL takes its own reference",
       "url": "https://github.com/xcl-dev/xcl/pull/1218",
@@ -6215,16 +6328,6 @@
       ]
     },
     {
-      "number": 1339,
-      "title": "D3D12.X: force MipLevels=1 and skip mip arithmetic for MSAA descriptors in image_d3d12",
-      "url": "https://github.com/xcl-dev/xcl/pull/1339",
-      "head_sha": "ad9c154d7734be7d78d8ea00a2cbe455f9246077",
-      "checked_by": [
-        "BBareth",
-        "tiagonleal"
-      ]
-    },
-    {
       "number": 1384,
       "title": "D3D12.X: clamp translated sampler LOD bias",
       "url": "https://github.com/xcl-dev/xcl/pull/1384",
@@ -6232,16 +6335,6 @@
       "checked_by": [
         "coolpersonnn",
         "saintwolf"
-      ]
-    },
-    {
-      "number": 1403,
-      "title": "TLS: clamp carrier template size before rounding to prevent u64/u32 overflow",
-      "url": "https://github.com/xcl-dev/xcl/pull/1403",
-      "head_sha": "ce99e53ac3ed43c7e74d445f949ecf856ade445b",
-      "checked_by": [
-        "BBareth",
-        "tiagonleal"
       ]
     },
     {
@@ -6269,16 +6362,6 @@
       "title": "XAudio2: reject invalid XMA stream channel counts",
       "url": "https://github.com/xcl-dev/xcl/pull/1446",
       "head_sha": "a7f5d8be9b4d131f801ca3716d9843363f4df875",
-      "checked_by": [
-        "BBareth",
-        "tiagonleal"
-      ]
-    },
-    {
-      "number": 1451,
-      "title": "XAudio2: bound Opus stream count before allocation",
-      "url": "https://github.com/xcl-dev/xcl/pull/1451",
-      "head_sha": "58b4e7568ad94ff3217826846b62e72d7b705e50",
       "checked_by": [
         "BBareth",
         "tiagonleal"
