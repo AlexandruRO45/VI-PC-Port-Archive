@@ -63,6 +63,7 @@ fn cull_mask_cfg() -> u32 {
             | match face_mode() {
                 Face::All => FACE_ALL,
                 Face::Mirror => FACE_MIRROR,
+                Face::DecodePlain => FACE_PLAIN,
                 _ => 0,
             }
     })
@@ -73,31 +74,54 @@ fn cull_mask_cfg() -> u32 {
 /// matrix turns space over (a negative determinant).
 const FACE_ALL: u32 = 0x200;
 const FACE_MIRROR: u32 = 0x400;
+/// ... or that of the instances of BLASes with no decoded geometry.
+const FACE_PLAIN: u32 = 0x800;
 
-/// Which triangle face the hardware calls front, against the title's
-/// (`VICTORY_NATIVE_RT_FACE`; host only, the translations stay as they are).
-/// Unset or `decode` (the default since r413): the triangles of the console's
-/// compressed streams with their second and third vertex swapped
-/// (`decode.hlsl`): in the bit order of the stream their faces came out the
-/// wrong way round, and the GI's inside tests darkened probes on whole walls.
-/// `0`: the stream's bit order (as before); `all` (with the default order)
-/// every instance's winding turned over; `mirror` that of the instances with a
-/// negative determinant. The normals pass reads the decoded indices, so the
-/// reflections' normals turn with the faces.
+/// How the console's compressed geometry is given to DXR, and which face the
+/// hardware calls front (`VICTORY_NATIVE_RT_FACE`; host only, the translations
+/// stay as they are). Always (but under `0`): the quantized vertices in the
+/// console's object space (the header's bias, scale and swizzle as a geometry
+/// transform, [`super::geometry::dequantize`]; swizzle 0 is a mirror). Unset or
+/// `decode` (the default): every compressed triangle's second and third vertex
+/// swapped, unless bit 15 of the vertex stride (the console builder's flag for
+/// the other winding) says otherwise; against the hardware's front face the
+/// stream's order is the other way round (house r424/r425). `stream`: the
+/// stream's order, the other winding only with bit 15 (as
+/// `XboxBvhBuilder.dll::LoadTriangles` takes it). `0`: the UNORM16 words without the header and the stream's order
+/// for every geometry (before 4a8eec34). `all` / `mirror` / `decode+plain`
+/// (experiments, on the default): `TRIANGLE_FRONT_COUNTERCLOCKWISE` turned over
+/// for every instance / those with a negative determinant / those whose BLAS
+/// has no decoded geometry. The normals pass reads the decoded indices and the
+/// transform, so the reflections' normals turn with the faces.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Face {
     Title,
+    Stream,
     All,
     Mirror,
     Decode,
+    DecodePlain,
+}
+
+/// Whether a compressed geometry's triangles go to DXR with the second and
+/// third vertex swapped: its stride's flag (`flip`), turned over once more under
+/// `VICTORY_NATIVE_RT_FACE=decode`; never under `0`.
+pub(crate) fn swap_winding(flip: bool) -> bool {
+    match face_mode() {
+        Face::Title => false,
+        Face::Decode => !flip,
+        _ => flip,
+    }
 }
 
 pub(crate) fn face_mode() -> Face {
     static MODE: OnceLock<Face> = OnceLock::new();
     *MODE.get_or_init(|| match std::env::var("VICTORY_NATIVE_RT_FACE").as_deref() {
         Ok("0") => Face::Title,
+        Ok("stream") => Face::Stream,
         Ok("all") => Face::All,
         Ok("mirror") => Face::Mirror,
+        Ok("decode+plain") => Face::DecodePlain,
         _ => Face::Decode,
     })
 }
@@ -199,7 +223,8 @@ impl Table {
                 .map(|n| (h as usize + n) & (SLOTS - 1))
                 .find(|&i| words[i] == [0; 4])
                 .ok_or("BLAS hash probe limit")?;
-            let gpu = entry.storage.gpu;
+            // (bit 0, free in a 256-byte aligned address: a plain BLAS, [`Entry::plain`])
+            let gpu = entry.storage.gpu | u64::from(entry.plain);
             words[i] = [lo, hi, gpu as u32, (gpu >> 32) as u32];
             if let (Some(word), Some(slice)) = (slices.get_mut(i), &entry.normals) {
                 *word = slice.at;

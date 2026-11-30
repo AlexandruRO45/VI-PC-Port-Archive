@@ -15,7 +15,7 @@ RWByteAddressBuffer dst : register(u0);
 RWByteAddressBuffer report : register(u1);
 
 uint load16(uint at) {
-    // (bit 8 of `shift`: the second and third vertex swapped, the default; VICTORY_NATIVE_RT_FACE)
+    // (bit 8 of `shift`: the second and third vertex swapped; `commands::swap_winding`)
     uint a = (shift & 3u) + at;
     uint w = src.Load(a & ~3u);
     return (a & 2u) != 0u ? (w >> 16u) : (w & 0xffffu);

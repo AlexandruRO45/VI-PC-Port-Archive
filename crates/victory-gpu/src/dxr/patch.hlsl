@@ -43,6 +43,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
 #ifdef NORMALS
         uint slice = 0xffffffffu;
 #endif
+        bool plain = false;
         if (any(guest)) {
             uint2 key = uint2((guest.x >> 8u) | (guest.y << 24u), guest.y >> 8u);
             uint slot = hash_key(key.x, key.y) & 65535u;
@@ -52,7 +53,9 @@ void main(uint3 tid : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
                     uint4 item = table.Load4(pos * 16u);
                     if (!any(item.xy)) break;
                     if (all(item.xy == key)) {
-                        last.zw = item.zw;
+                        // (bit 0 of the address: a BLAS with no decoded geometry)
+                        plain = (item.z & 1u) != 0u;
+                        last.zw = uint2(item.z & ~1u, item.w);
 #ifdef NORMALS
                         slice = table.Load(65536u * 16u + pos * 4u);
 #endif
@@ -80,13 +83,14 @@ void main(uint3 tid : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         }
         // VICTORY_NATIVE_RT_FACE=all|mirror: TRIANGLE_FRONT_COUNTERCLOCKWISE turned over
         // for every instance (0x200) or for those whose matrix has a negative determinant (0x400).
-        uint face = cull_mask_cfg & 0x600u;
+        uint face = cull_mask_cfg & 0xe00u;
         if (face != 0u) {
             float3 r0 = asfloat(instances.Load3(at));
             float3 r1 = asfloat(instances.Load3(at + 16u));
             float3 r2 = asfloat(instances.Load3(at + 32u));
             bool mirrored = dot(r0, cross(r1, r2)) < 0.0;
-            if ((face & 0x200u) != 0u || (mirrored && (face & 0x400u) != 0u)) {
+            if ((face & 0x200u) != 0u || (mirrored && (face & 0x400u) != 0u)
+                || (plain && (face & 0x800u) != 0u)) {
                 last.y ^= 0x02000000u;
             }
         }

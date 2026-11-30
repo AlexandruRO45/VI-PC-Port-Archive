@@ -265,6 +265,11 @@ struct Entry {
     /// triangles' normals; a compacted copy shares its source's), a TLAS's
     /// instance table (also held by its buffer). `None`: there is none.
     normals: Option<Arc<normals::PoolSlice>>,
+    /// A BLAS none of whose geometries was decoded from the console's
+    /// compressed streams (`VICTORY_NATIVE_RT_FACE=decode+plain` turns the
+    /// winding of its instances over; marked in bit 0 of the address table's
+    /// BLAS address for `patch.hlsl`).
+    plain: bool,
 }
 struct Observation {
     key: u64,
@@ -326,6 +331,9 @@ struct Stats {
     build_flags: BTreeMap<(&'static str, u32), u64>,
     /// Geometries of the BLASes built, by their flags (opaque, no duplicate any-hit).
     geometry_flags: BTreeMap<i32, u64>,
+    /// BLAS builds by class, whether a geometry was decoded from a compressed
+    /// stream, and the first geometry's index format as the title gave it.
+    build_paths: BTreeMap<(&'static str, bool, i32), u64>,
     /// Instances of the top levels built (all of them; the most in one since the
     /// last log line).
     tlas_instances: u64,
@@ -658,7 +666,8 @@ impl Engine {
             dynamic_blas=s.dynamic, static_blas=s.static_blas,refits=s.refits,tlas=s.tlas,tlas_reused=s.tlas_reused,blas_batched=s.blas_batched,compacted=s.compacted+s.auto_compacted, auto_compacted=s.auto_compacted, auto_refused=s.auto_refused,
             missing_blas=s.missing_blas,stale_tlas=s.stale,
             clamped_blas=s.clamped_blas, clamped_tris=s.clamped_tris, clamped_degenerate=s.clamped_degenerate,
-            decoded_blas=s.decoded_blas, decoded_tris=s.decoded_tris, decode_rejected=s.decode_rejected, empty_tlas_fallbacks=EMPTY_TLAS_FALLBACKS.load(Relaxed), pending_batches=self.pending.len(), reasons=?s.reasons, build_flags=?s.build_flags, geometry_flags=?s.geometry_flags, tlas_instances=s.tlas_instances, tlas_instances_most=s.tlas_instances_most,
+            decoded_blas=s.decoded_blas, decoded_tris=s.decoded_tris, decode_rejected=s.decode_rejected, empty_tlas_fallbacks=EMPTY_TLAS_FALLBACKS.load(Relaxed), pending_batches=self.pending.len(), reasons=?s.reasons, build_flags=?s.build_flags, geometry_flags=?s.geometry_flags, build_paths=?s.build_paths,
+            compressed=?*geometry::COMPRESSED.lock().unwrap_or_else(|e| e.into_inner()), tlas_instances=s.tlas_instances, tlas_instances_most=s.tlas_instances_most,
             slab_mb=memory::slab_bytes()>>20, local_bytes=local, non_local_bytes=other, budget_bytes=budget,
             limit_bytes=memory::limit(u64::MAX,budget), local_peak_bytes=local_peak,
             own_mb=memory::own_local()>>20, cap_mb=self.mem.cap>>20, blas_entries=c.blas_entries, blas_live_mb=c.blas_live>>20,
@@ -1222,6 +1231,7 @@ impl Engine {
             deps: Mutex::new(None),
             pins,
             normals: None,
+            plain: false,
         }))
     }
 
@@ -1323,6 +1333,30 @@ impl Engine {
         };
         let base = unsafe { buf.GetGPUVirtualAddress() };
         let report = unsafe { f.cmd.report.GetGPUVirtualAddress() };
+        // The quantized geometries' transforms ([`geometry::dequantize`]): 48
+        // bytes each in an upload buffer the flight keeps.
+        let transforms: Vec<[f32; 12]> = work
+            .iter()
+            .filter_map(|w| match &w.input {
+                Ok(Native::Blas(_, ex)) => Some(ex.iter().filter_map(|e| e.transform)),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        let matrices = if transforms.is_empty() {
+            None
+        } else {
+            let bytes: Vec<u8> = transforms.iter().flatten().flat_map(|f| f.to_le_bytes()).collect();
+            match commands::upload(&mut self.mem, &bytes) {
+                Ok(m) => {
+                    let gpu = unsafe { m.GetGPUVirtualAddress() };
+                    f.resources.push(m);
+                    Some(gpu)
+                }
+                Err(_) => return out,
+            }
+        };
+        let mut matrix = 0u64;
         // SAFETY: a pooled or new buffer, COMMON (decayed) at the start of the list.
         unsafe {
             f.cmd.list.ResourceBarrier(&[crate::host::transition(
@@ -1347,6 +1381,10 @@ impl Engine {
                     pass.record(&f.cmd.list, e, base + at, report + roff + if e.decode { 12 } else { 8 });
                     // (a triangle geometry: the expansion came from one)
                     geoms[e.geom].Anonymous.Triangles.IndexBuffer = base + at;
+                    if let (Some(gpu), Some(_)) = (matrices, e.transform) {
+                        geoms[e.geom].Anonymous.Triangles.Transform3x4 = gpu + 48 * matrix;
+                        matrix += 1;
+                    }
                     at += size(e);
                     if e.decode {
                         self.stats.decoded_tris += u64::from(e.tris);
@@ -1431,10 +1469,13 @@ impl Engine {
             "dynamic"
         };
         *self.stats.build_flags.entry((class, raw as u32 & 0x1f)).or_default() += 1;
-        if let Native::Blas(g, _) = native {
+        if let Native::Blas(g, ex) = native {
             for d in g.iter() {
                 *self.stats.geometry_flags.entry(d.Flags.0).or_default() += 1;
             }
+            let decoded = ex.iter().any(|e| e.decode);
+            let index = g.first().map_or(0, |d| unsafe { d.Anonymous.Triangles.IndexFormat.0 });
+            *self.stats.build_paths.entry((class, decoded, index)).or_default() += 1;
         }
         if flags.0 & 12 == 12 {
             return Err("conflicting AS build preferences");
@@ -1576,6 +1617,9 @@ impl Engine {
             if let Some(m) = Arc::get_mut(&mut entry) {
                 m.normals = slice;
             }
+        }
+        if let (Native::Blas(_, ex), Some(m)) = (native, Arc::get_mut(&mut entry)) {
+            m.plain = !ex.iter().any(|e| e.decode);
         }
         let report = unsafe { f.cmd.report.GetGPUVirtualAddress() } + off;
         // Complete all fallible allocations before recording any GPU commands.
@@ -1791,6 +1835,7 @@ impl Engine {
             // copied TLAS gets no instance table: its descriptors read "none".)
             if !s.top {
                 m.normals = s.normals.clone();
+                m.plain = s.plain;
             }
         }
         if s.top

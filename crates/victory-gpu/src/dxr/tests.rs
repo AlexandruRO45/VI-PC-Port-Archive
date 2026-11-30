@@ -1247,6 +1247,7 @@ fn typeless_expansions_bind_an_aligned_source() {
             vertices: 3,
             len: 0,
             decode: false,
+            transform: None,
         }]
     );
     let (_, ex) = build_for(DXGI_FORMAT_R32_TYPELESS, 0x20_0004, 3, clamp, None).unwrap();
@@ -1276,6 +1277,8 @@ fn typeless_expansions_bind_an_aligned_source() {
             vertices: 3,
             len: 12 + 16 + 8 + 8,
             decode: true,
+            // (the test's memory answers every read with the stream's header)
+            transform: ex[0].transform,
         }]
     );
     let (t, ex) = build_for(DXGI_FORMAT_R16_TYPELESS, 0x20_0000, 6, idx, None).unwrap();
@@ -2425,4 +2428,36 @@ fn dxr_hit_normals_on_hardware() {
     unsafe { h.device.GetDeviceRemovedReason() }.unwrap();
     h.check_debug_errors().unwrap();
     eprintln!("hit normals on hardware: slices of 3 BLASes (+ rebuild, reuse, copy) match the reference, {traced} ray hits looked up, debug-layer errors 0");
+}
+
+/// The quantized vertex's transform ([`geometry::dequantize`]) gives, from the
+/// UNORM16 words the build reads, the position `XboxBvhBuilder.dll` decodes
+/// (bias + scale * q, swizzled), to the precision of the dropped low byte.
+#[test]
+fn quantized_vertices_dequantize_as_the_console() {
+    let (bias, scale) = ([-0.79785156f32, -0.40625, -0.16015625], [5.1339164e-8f32, 4.842878e-8, 2.4438277e-6]);
+    for swizzle in 0..3u32 {
+        let m = geometry::dequantize(bias, swizzle, scale).unwrap();
+        for (w0, w1) in [(0x1234_5678u32, 0x9abc_def0u32), (0xffff_ff00, 0xffff_ffff), (0, 0)] {
+            let (q0, q1, q2) = (w0 >> 8, ((w1 & 0xffff) << 8) | (w0 & 0xff), w1 >> 16);
+            let abc = [
+                bias[0] + scale[0] * q0 as f32,
+                bias[1] + scale[1] * q1 as f32,
+                bias[2] + scale[2] * q2 as f32,
+            ];
+            let want = match swizzle {
+                0 => [abc[2], abc[1], abc[0]],
+                1 => [abc[1], abc[2], abc[0]],
+                _ => abc,
+            };
+            let u = [(w0 >> 16) as f32 / 65535.0, (w1 & 0xffff) as f32 / 65535.0, (w1 >> 16) as f32 / 65535.0];
+            for r in 0..3 {
+                let got = m[r * 4] * u[0] + m[r * 4 + 1] * u[1] + m[r * 4 + 2] * u[2] + m[r * 4 + 3];
+                // (the low byte of q0 and q1 is not read: at most 128 steps off)
+                assert!((got - want[r]).abs() < 1e-5, "swizzle {swizzle} row {r}: {got} for {}", want[r]);
+            }
+        }
+    }
+    assert!(geometry::dequantize(bias, 3, scale).is_none());
+    assert!(geometry::dequantize(bias, 1, [0.0, 1.0, 1.0]).is_none());
 }

@@ -2,6 +2,16 @@ use super::capture::{Build, Checked, Geometry, Inputs, Op};
 use crate::host::HostList;
 use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
 
+/// The compressed geometries seen (`VICTORY_NATIVE_RT_DECODE`), by the title's
+/// vertex stride (bit 15: the console builder's winding flag) and the word at
+/// `vertex buffer - 0x14` (the quantization header's swizzle; `u32::MAX`: not
+/// readable), for the totals line.
+pub(crate) static COMPRESSED: std::sync::Mutex<std::collections::BTreeMap<(u64, u32), u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// The first compressed geometries' quantization headers (bias, swizzle, scale),
+/// logged once each.
+static HEADERS_LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// A typeless index stream that a GPU pass turns into R32 triangles in the
 /// sidecar's own buffer before the build (`Native::Blas`), every triangle
 /// checked: one that fails becomes (0, 0, 0), degenerate and never hit, so no
@@ -11,7 +21,7 @@ use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
 ///   `len` bytes of it bound at `src + shift`.
 /// - else (`VICTORY_NATIVE_RT_TYPELESS_AS_UINT=1`, refuted experiment): plain
 ///   R16/R32 indices (`clamp.hlsl`), `wide` for R32.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Expand {
     pub geom: usize,
     /// 4-byte aligned host GPU address at or below the stream's first byte.
@@ -22,6 +32,55 @@ pub(super) struct Expand {
     pub vertices: u32,
     pub len: u32,
     pub decode: bool,
+    /// A quantized geometry's object space (`VICTORY_NATIVE_RT_DECODE=1`): the
+    /// 3x4 matrix (rows) from the UNORM16 words the build reads to the
+    /// console's positions ([`dequantize`]), the title's own transform folded
+    /// in; written where the build reads it by `Engine::expand`.
+    pub transform: Option<[f32; 12]>,
+}
+
+/// The console's quantized vertex (`XboxBvhBuilder.dll::LoadTriangles`, read in
+/// trustno1's VIctory `hwrt.rs` c71899d9): 8 bytes, `q0` bits 8-31 of the first
+/// dword, `q1` its bits 0-7 under the second dword's low half, `q2` that
+/// dword's high half; a header at `vertex buffer - 0x20`: `bias.xyz`, `swizzle`,
+/// `scale.xyz`; `a = bias.x + scale.x * q0` (b, c alike), the position
+/// `[c, b, a]` for swizzle 0 (a mirror), `[b, c, a]` for 1, `[a, b, c]` else.
+/// The build reads words 1-3 as UNORM16 (`u = (q0 >> 8, q1 >> 8, q2) / 65535`),
+/// so the position is an affine map of `u`: its 3x4 matrix, rows (the half of
+/// the dropped low byte added). `None`: no such header.
+pub(super) fn dequantize(bias: [f32; 3], swizzle: u32, scale: [f32; 3]) -> Option<[f32; 12]> {
+    // (a header: finite bias, a positive normal scale per axis, swizzle 0-2)
+    if swizzle > 2 || !bias.iter().all(|f| f.is_finite()) || !scale.iter().all(|f| f.is_normal() && *f > 0.0) {
+        return None;
+    }
+    let span = [65535.0 * 256.0, 65535.0 * 256.0, 65535.0f64];
+    let half = [128.0, 128.0, 0.0f64];
+    let pick: [usize; 3] = match swizzle {
+        0 => [2, 1, 0],
+        1 => [1, 2, 0],
+        _ => [0, 1, 2],
+    };
+    let mut m = [0.0f32; 12];
+    for (row, &k) in pick.iter().enumerate() {
+        m[row * 4 + k] = (f64::from(scale[k]) * span[k]) as f32;
+        m[row * 4 + 3] = (f64::from(bias[k]) + f64::from(scale[k]) * half[k]) as f32;
+    }
+    Some(m)
+}
+
+/// `a * b` of two 3x4 row matrices (affine maps; `b` first).
+pub(super) fn compose(a: &[f32; 12], b: &[f32; 12]) -> [f32; 12] {
+    let mut m = [0.0f32; 12];
+    for r in 0..3 {
+        for c in 0..4 {
+            let mut v = if c == 3 { a[r * 4 + 3] } else { 0.0 };
+            for k in 0..3 {
+                v += a[r * 4 + k] * b[k * 4 + c];
+            }
+            m[r * 4 + c] = v;
+        }
+    }
+    m
 }
 
 /// `VICTORY_NATIVE_RT_TYPELESS_AS_UINT=1`: experiment, see [`Expand`].
@@ -280,16 +339,57 @@ fn geometry(
             let compressed = opts.decode != Decode::Off
                 && raw_idx_fmt == DXGI_FORMAT_R16_TYPELESS
                 && t.index_count > 0;
-            // The compressed geometry's 8-byte vertex: x, y, z as UNORM16 in
-            // its last three words (`Decode::Full`).
+            if compressed {
+                let va = t.vertex_buffer_va;
+                let bias = va.checked_sub(0x20).and_then(&mut *peek);
+                let rest = va.checked_sub(0x14).and_then(&mut *peek);
+                let scale = va.checked_sub(0x10).and_then(&mut *peek);
+                let swizzle = rest.map_or(u32::MAX, |r| r[0]);
+                *COMPRESSED
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .entry((t.vertex_buffer_stride, swizzle))
+                    .or_default() += 1;
+                if HEADERS_LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 24 {
+                    let f = |w: Option<[u32; 3]>| w.map(|w| w.map(f32::from_bits));
+                    tracing::info!(target: "victory_gpu::host",
+                        stride = format_args!("{:#x}", t.vertex_buffer_stride),
+                        vertex_format = t.vertex_format,
+                        vertices = t.vertex_count,
+                        bias = ?f(bias), swizzle, scale = ?f(scale),
+                        "native RT compressed geometry: the words before its vertices");
+                }
+            }
+            // The compressed geometry's 8-byte quantized vertex (`Decode::Full`):
+            // the build reads words 1-3 as UNORM16, and a 3x4 transform from the
+            // header before the vertices ([`dequantize`]) gives the console's
+            // positions. Bit 15 of the stride: the console builder's flag for
+            // the other winding (the stride is its low 15 bits).
             let mut vskip = 0;
+            let mut stride = t.vertex_buffer_stride;
+            let mut flip = false;
+            let mut quantized = None;
             if compressed
                 && opts.decode == Decode::Full
                 && vf == DXGI_FORMAT_R32G32_FLOAT
-                && t.vertex_buffer_stride == 8
+                && stride & 0x7fff == 8
             {
+                flip = stride & 0x8000 != 0;
+                stride &= 0x7fff;
                 vf = DXGI_FORMAT_R16G16B16A16_UNORM;
                 vskip = 2;
+                let va = t.vertex_buffer_va;
+                if super::commands::face_mode() != super::commands::Face::Title {
+                    let mut words = |at: u64| va.checked_sub(at).and_then(&mut *peek);
+                    let (b, r, s) = (words(0x20), words(0x14), words(0x10));
+                    quantized = match (b, r, s) {
+                        (Some(b), Some(r), Some(s)) => {
+                            dequantize(b.map(f32::from_bits), r[0], s.map(f32::from_bits))
+                        }
+                        _ => None,
+                    };
+                    // (unreadable or not finite: the UNORM16 words as they are, as before)
+                }
             }
             let (bytes, align) = match vf {
                 DXGI_FORMAT_R32G32B32_FLOAT => (12, 4),
@@ -305,12 +405,12 @@ fn geometry(
                 DXGI_FORMAT_R10G10B10A2_UNORM => (4, 4),
                 _ => return Err("unsupported DXR vertex format"),
             };
-            if t.vertex_buffer_stride % align != 0 {
+            if stride % align != 0 {
                 return Err("invalid vertex stride");
             }
             let vb = addr(
                 t.vertex_buffer_va + vskip,
-                span(u64::from(t.vertex_count), t.vertex_buffer_stride, bytes)?,
+                span(u64::from(t.vertex_count), stride, bytes)?,
                 align,
             )?;
             // On Xbox Series X (`XboxBvhBuilder.dll`), `DXGI_FORMAT_R16_TYPELESS` (53)
@@ -357,13 +457,13 @@ fn geometry(
                         clamp = Some(Expand {
                             geom: 0,
                             src,
-                            shift: shift as u32
-                                | if super::commands::face_mode() == super::commands::Face::Title { 0 } else { 0x100 },
+                            shift: shift as u32 | if super::commands::swap_winding(flip) { 0x100 } else { 0 },
                             wide: false,
                             tris,
                             vertices: t.vertex_count,
                             len: u32::try_from(len).map_err(|_| "compressed stream too long")?,
                             decode: true,
+                            transform: None,
                         });
                         (DXGI_FORMAT_R32_UINT, 0, n, n)
                     }
@@ -389,6 +489,7 @@ fn geometry(
                             vertices: t.vertex_count,
                             len: 0,
                             decode: false,
+                            transform: None,
                         });
                         (DXGI_FORMAT_R32_UINT, 0, n, n)
                     }
@@ -405,6 +506,25 @@ fn geometry(
             } else {
                 addr(t.transform3x4, 48, 16)?
             };
+            // A quantized geometry's matrix, after the title's transform if any
+            // (read from title memory as the header is).
+            if let Some(q) = quantized {
+                let m = if t.transform3x4 == 0 {
+                    q
+                } else {
+                    let mut title = [0.0f32; 12];
+                    for k in 0..4 {
+                        let w = peek(t.transform3x4 + 12 * k as u64).ok_or("geometry transform unreadable")?;
+                        for (j, v) in w.iter().enumerate() {
+                            title[k * 3 + j] = f32::from_bits(*v);
+                        }
+                    }
+                    compose(&title, &q)
+                };
+                if let Some(e) = clamp.as_mut() {
+                    e.transform = Some(m);
+                }
+            }
             let triangles = D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
                 Transform3x4: transform,
                 IndexFormat: fmt,
@@ -414,7 +534,7 @@ fn geometry(
                 IndexBuffer: ib,
                 VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE {
                     StartAddress: vb,
-                    StrideInBytes: t.vertex_buffer_stride,
+                    StrideInBytes: stride,
                 },
             };
             (
