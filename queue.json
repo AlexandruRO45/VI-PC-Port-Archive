@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T01:50:44Z",
+  "generated_at": "2026-11-30T01:54:52Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 399,
-    "needing_tests": 179,
-    "ready_to_merge": 6,
-    "llm_cached": 179,
+    "needing_tests": 177,
+    "ready_to_merge": 8,
+    "llm_cached": 177,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -911,36 +911,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1728,
-      "title": "XAudio2: retain incomplete XMA frame continuations",
-      "url": "https://github.com/xcl-dev/xcl/pull/1728",
-      "author": "hajduzsolt",
-      "base": "main",
-      "head_sha": "b4484bc80226370d4aa0efb075150861374315f4",
-      "updated_at": "2026-11-30T01:49:40Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the XMA2 unit tests, including the new incomplete_continuation_remains_buffered_for_the_next_packet test, and confirm existing continuation and packet-loss tests still pass. Check that a partial frame is not decoded ",
-      "red_flags": [
-        "Summary cites a GPU smoke run on RX 9070 XT, which does not exercise the CPU-side XMA decode path",
-        "Touches the same continuation code as #1460; merge coordination is needed",
-        "Regression test asserts only internal bit counters and reservoir position, not decoded output samples"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1682,
       "title": "PE loader: an executable loaded as a library does not run its entry point",
       "url": "https://github.com/xcl-dev/xcl/pull/1682",
@@ -1027,36 +997,6 @@
       "red_flags": [
         "The unit test uses a hand-written mock of WinHttpQueryOption, so real WinHTTP behavior for long URLs is not exercised.",
         "The buffer grows to whatever length WinHTTP reports with no upper bound."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1287,
-      "title": "XAudio2: an XMA voice keeps the decoder's channels beyond 8",
-      "url": "https://github.com/xcl-dev/xcl/pull/1287",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "fe5b1f3b81b1ef64242c7ad1a8ef5f075b68d74a",
-      "updated_at": "2026-11-30T01:49:37Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the pcm16 and XMA voice unit tests; confirm a 10-channel XMA2 voice reports 10 PCM16 channels and an undecodable buffer submits. Check that the voice test actually runs on a device.",
-      "red_flags": [
-        "The XMA voice test returns early with a skip message when no audio device exists, so it can pass without exercising anything.",
-        "The clamp change to 64 applies to every caller of pcm16_for_rate, not only the XMA branch; other channel-count paths may be affected.",
-        "The 64-channel limit and Windows acceptance behavior come from one machine's observation and are asserted in code comments as fact."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5435,6 +5375,16 @@
       ]
     },
     {
+      "number": 1287,
+      "title": "XAudio2: an XMA voice keeps the decoder's channels beyond 8",
+      "url": "https://github.com/xcl-dev/xcl/pull/1287",
+      "head_sha": "fe5b1f3b81b1ef64242c7ad1a8ef5f075b68d74a",
+      "checked_by": [
+        "jsalzy",
+        "throny"
+      ]
+    },
+    {
       "number": 1387,
       "title": "Recompiler: decode RDNA2 instructions without hashing or scratch Vecs",
       "url": "https://github.com/xcl-dev/xcl/pull/1387",
@@ -5461,6 +5411,17 @@
       "head_sha": "bb6f91b58e8d9942abe80a3ff4f88f218e447581",
       "checked_by": [
         "fromthemoonx",
+        "throny"
+      ]
+    },
+    {
+      "number": 1728,
+      "title": "XAudio2: retain incomplete XMA frame continuations",
+      "url": "https://github.com/xcl-dev/xcl/pull/1728",
+      "head_sha": "b4484bc80226370d4aa0efb075150861374315f4",
+      "checked_by": [
+        "relativespace2K",
+        "saintwolf",
         "throny"
       ]
     },
