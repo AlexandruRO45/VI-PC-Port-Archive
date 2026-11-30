@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T23:05:09Z",
+  "generated_at": "2026-11-30T23:07:54Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 537,
@@ -941,6 +941,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3472,
+      "title": "Tests: recording-memory tests leave no fake allocator backing behind",
+      "url": "https://github.com/xcl-dev/xcl/pull/3472",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "be8bce2d03a0d5ec485ed28ac236601f0d25f7fa",
+      "updated_at": "2026-11-30T23:05:25Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "AAsobu"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the xcl lib tests for list_x, alloc_pool, and bind, including the recording-memory and reset tests, and confirm no misaligned-pointer abort (0xc0000409) occurs when a later test reuses the stack address.",
+      "red_flags": [
+        "drop_synthetic_for_test removes backings without releasing them, which could hide real leaks rather than fix the cleanup path",
+        "bind.rs change adds a helper call outside the scope described in the summary",
+        "PR description is truncated mid-sentence at the alloc_pool.rs item"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3323,
       "title": "D3D12.X: count Wait32/64BitValueX waits made on the CPU, by reason",
       "url": "https://github.com/xcl-dev/xcl/pull/3323",
@@ -1686,35 +1717,6 @@
         "Removes the guard that kept split wave64 programs with spin exchanges whole; these now become multi-piece chains, a correctness risk across ",
         "Combines a large rebase of multiple upstream commits with new mesh-producer splitting in one PR, making review and bisecting harder.",
         "Diff is truncated, so the full module/split.rs barrier and dispatch_chain.rs runtime changes could not be fully reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3472,
-      "title": "Tests: recording-memory tests leave no fake allocator backing behind",
-      "url": "https://github.com/xcl-dev/xcl/pull/3472",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "be8bce2d03a0d5ec485ed28ac236601f0d25f7fa",
-      "updated_at": "2026-11-30T04:41:45Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the xcl lib tests for list_x, alloc_pool, and bind, including the recording-memory and reset tests, and confirm no misaligned-pointer abort (0xc0000409) occurs when a later test reuses the stack address.",
-      "red_flags": [
-        "drop_synthetic_for_test removes backings without releasing them, which could hide real leaks rather than fix the cleanup path",
-        "bind.rs change adds a helper call outside the scope described in the summary",
-        "PR description is truncated mid-sentence at the alloc_pool.rs item"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
