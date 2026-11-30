@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T00:07:15Z",
+  "generated_at": "2026-11-30T00:08:34Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 380,
-    "needing_tests": 173,
-    "ready_to_merge": 4,
-    "llm_cached": 173,
+    "needing_tests": 172,
+    "ready_to_merge": 5,
+    "llm_cached": 172,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1024,35 +1024,6 @@
       "red_flags": [
         "The new test infers the entry point was skipped only from a 0 return value; it does not assert the call count directly",
         "Gating on m.is_dll also changes behavior for any non-DLL image that reaches init_dll; confirm no main-image path depends on this call"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1681,
-      "title": "XGameRuntime: XTaskQueueIsEmpty counts delayed callbacks not yet due",
-      "url": "https://github.com/xcl-dev/xcl/pull/1681",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "c53eed33ef1625568c739ca854e4eb34db8d1775",
-      "updated_at": "2026-11-30T00:01:17Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm XTaskQueueIsEmpty returns false on the work port while a delayed callback is pending and true on the completion port, and true again after termination cancels it. Check that a repeated IsEmpty call during a timer",
-      "red_flags": [
-        "XTaskQueueIsEmpty now locks the timer heap on every call; if the timer thread holds that lock while invoking callbacks, a callback calling I",
-        "The lock-order claim (timer, then items, then state) depends on no other path taking the timer lock while holding items or state; this is as"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5272,6 +5243,16 @@
       "checked_by": [
         "oni-swr",
         "thehollowedone"
+      ]
+    },
+    {
+      "number": 1681,
+      "title": "XGameRuntime: XTaskQueueIsEmpty counts delayed callbacks not yet due",
+      "url": "https://github.com/xcl-dev/xcl/pull/1681",
+      "head_sha": "c53eed33ef1625568c739ca854e4eb34db8d1775",
+      "checked_by": [
+        "fromthemoonx",
+        "throny"
       ]
     },
     {

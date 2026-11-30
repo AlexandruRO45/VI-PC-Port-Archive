@@ -214,16 +214,6 @@
       "test_tier": 2,
       "testing_hint": "Run the lazy_file_io tests on Windows: ReadFileEx into a reserved lazy page should complete with data, WriteFile from one should succeed, and scatter/gather with an invalid segment pointer should return the kernel error "
     },
-    "1681:c53eed33ef1625568c739ca854e4eb34db8d1775": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "XTaskQueueIsEmpty now locks the timer heap on every call; if the timer thread holds that lock while invoking callbacks, a callback calling I",
-        "The lock-order claim (timer, then items, then state) depends on no other path taking the timer lock while holding items or state; this is as"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Confirm XTaskQueueIsEmpty returns false on the work port while a delayed callback is pending and true on the completion port, and true again after termination cancels it. Check that a repeated IsEmpty call during a timer"
-    },
     "1682:c8a426675198493f21015fcd06567ff61a7847d6": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
