@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T17:54:04Z",
+  "generated_at": "2026-11-30T17:55:31Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 529,
@@ -719,6 +719,38 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 803,
+      "title": "Recompiler: v_swaprel_b32 indexes the destination with M0[25:16]",
+      "url": "https://github.com/xcl-dev/xcl/pull/803",
+      "author": "upipibi",
+      "base": "main",
+      "head_sha": "4db1a2a4a3d03b3f5eb559670c1f584fbbdd055c",
+      "updated_at": "2026-11-30T17:54:09Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "saintwolf"
+      ],
+      "disagrees": true,
+      "testing_hint": "Run the recompiler unit tests, including v_swaprel_b32_uses_the_m0_relative_switch and gpu_v_swaprel_b32. Confirm m0=(2<<16)|3 swaps v7 and v13 with v5 untouched, and that bits outside M0[25:16] and M0[9:0] are ignored.",
+      "red_flags": [
+        "Low index field uses M0[9:0] while the ISA doc table prints M0[7:0]; the PR picks the opcode-table reading, so the spec disagreement is unre",
+        "DXC validation of the emitted HLSL runs only if the dxc location is found, so it can be silently skipped."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 350,
       "title": "Recompiler: comparison samples use their supplied pixel gradients",
       "url": "https://github.com/xcl-dev/xcl/pull/350",
@@ -1132,38 +1164,6 @@
         "Diff is truncated mid-expression in div_f64 (`&& `), so the test helper may not compile as shown.",
         "div_d depends on approximate driver f64 division and a comment cites RADV wave64 lowering, so results may vary across drivers.",
         "v_div_scale_f64 leaves operands unscaled, so correctness relies on the div_d fallback for many ranges; these paths need dedicated coverage."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 803,
-      "title": "Recompiler: v_swaprel_b32 indexes the destination with M0[25:16]",
-      "url": "https://github.com/xcl-dev/xcl/pull/803",
-      "author": "upipibi",
-      "base": "main",
-      "head_sha": "4db1a2a4a3d03b3f5eb559670c1f584fbbdd055c",
-      "updated_at": "2026-11-30T17:31:06Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "saintwolf"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the recompiler unit tests, including v_swaprel_b32_uses_the_m0_relative_switch and gpu_v_swaprel_b32. Confirm m0=(2<<16)|3 swaps v7 and v13 with v5 untouched, and that bits outside M0[25:16] and M0[9:0] are ignored.",
-      "red_flags": [
-        "Low index field uses M0[9:0] while the ISA doc table prints M0[7:0]; the PR picks the opcode-table reading, so the spec disagreement is unre",
-        "DXC validation of the emitted HLSL runs only if the dxc location is found, so it can be silently skipped."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
