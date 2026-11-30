@@ -1370,6 +1370,20 @@
       "test_tier": 2,
       "testing_hint": "Force a device removal with XCL_DRED unset, with XCL_DRED=pagefault, and with XCL_DRED=1. Check the new DRED log lines: VA 0 with no allocations, state 0 (unknown), the page-fault HRESULT, and the breadcrumb messages."
     },
+    "3120:33866d56362b63332661c9318236b8b778f26d27": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "README says the seed happens once, but an empty Series S manifest is re-copied on every launch while the shared file has entries.",
+        "Seeding copies the shared file with no locking, so a concurrent writer could leave a partial copy.",
+        "The diff is truncated in the test section, so the header_only and gfx seeding test coverage could not be fully reviewed."
+      ],
+      "test_tier": 2,
+      "testing_hint": "On a Series S profile with only shared manifests, confirm the -lockhart files are seeded once and later runs keep their own entries. Confirm Series X still reads the shared files unchanged."
+    },
     "3128:2df9e9d7aa6d9c5ec08170ca33a3d1f6ca0643c4": {
       "gpu_targets": [
         "nvidia",
