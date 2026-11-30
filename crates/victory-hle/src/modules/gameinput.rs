@@ -1274,12 +1274,23 @@ mod host {
     /// 0.2 s that long after input starts, with or without focus. A key is a
     /// letter, a digit, or `Enter`, `Esc`, `Tab`, `Back`, `Up`, `Down`,
     /// `Left`, `Right` (the stand-in pad's table maps them to buttons).
-    #[cfg(feature = "diagnostics")]
-    fn scripted() -> Vec<u8> {
-        static SCRIPT: LazyLock<(Instant, Vec<(Duration, u8)>)> = LazyLock::new(|| {
-            let list = std::env::var("VICTORY_KEYS").unwrap_or_default();
-            let keys = list.split(',').filter_map(|entry| {
+    /// `<key>@<milliseconds>` changes the hold; `<key>*<count>` repeats it
+    /// every 0.5 s.
+    #[cfg(any(test, feature = "diagnostics"))]
+    pub(crate) fn scripted_events(list: &str) -> Vec<(Duration, Duration, u8)> {
+        const DEFAULT_HOLD: Duration = Duration::from_millis(200);
+        const REPEAT_EVERY: Duration = Duration::from_millis(500);
+        list.split(',')
+            .filter_map(|entry| {
                 let (at, key) = entry.split_once(':')?;
+                let (key, repeats) = match key.split_once('*') {
+                    Some((key, repeats)) => (key, repeats.trim().parse::<u32>().ok()?),
+                    None => (key, 1),
+                };
+                let (key, hold) = match key.split_once('@') {
+                    Some((key, hold)) => (key, Duration::from_millis(hold.trim().parse().ok()?)),
+                    None => (key, DEFAULT_HOLD),
+                };
                 let vk = match key.trim() {
                     "Enter" => 0x0D,
                     "Esc" => 0x1B,
@@ -1294,18 +1305,28 @@ mod host {
                     }
                     _ => return None,
                 };
-                Some((
-                    Duration::try_from_secs_f64(at.trim().parse().ok()?).ok()?,
-                    vk,
-                ))
-            });
-            (Instant::now(), keys.collect())
+                let at = Duration::try_from_secs_f64(at.trim().parse().ok()?).ok()?;
+                Some(
+                    (0..repeats)
+                        .map(|repeat| (at + REPEAT_EVERY * repeat, hold, vk))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .flatten()
+            .collect()
+    }
+
+    #[cfg(feature = "diagnostics")]
+    fn scripted() -> Vec<u8> {
+        static SCRIPT: LazyLock<(Instant, Vec<(Duration, Duration, u8)>)> = LazyLock::new(|| {
+            let list = std::env::var("VICTORY_KEYS").unwrap_or_default();
+            (Instant::now(), scripted_events(&list))
         });
         let (start, keys) = &*SCRIPT;
         let now = start.elapsed();
         keys.iter()
-            .filter(|&&(at, _)| (at..at + Duration::from_millis(200)).contains(&now))
-            .map(|&(_, vk)| vk)
+            .filter(|&&(at, hold, _)| (at..at + hold).contains(&now))
+            .map(|&(_, _, vk)| vk)
             .collect()
     }
 
@@ -1884,5 +1905,24 @@ mod tests {
         let back = current(hub, GAMEPAD_KIND, FALLBACK).unwrap();
         assert_eq!(pad(back).buttons, A);
         release(back);
+    }
+
+    #[test]
+    fn scripted_entries_can_be_held_and_repeated() {
+        assert_eq!(
+            host::scripted_events("30:Enter,35:Down@8000,40:K@250*3"),
+            [
+                (Duration::from_secs(30), Duration::from_millis(200), 0x0D),
+                (Duration::from_secs(35), Duration::from_secs(8), 0x28),
+                (Duration::from_secs(40), Duration::from_millis(250), b'K'),
+                (
+                    Duration::from_millis(40_500),
+                    Duration::from_millis(250),
+                    b'K',
+                ),
+                (Duration::from_secs(41), Duration::from_millis(250), b'K',),
+            ]
+        );
+        assert!(host::scripted_events("bad,1:Long,2:X@abc,3:Y*nope").is_empty());
     }
 }
