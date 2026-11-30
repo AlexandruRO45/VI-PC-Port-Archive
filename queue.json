@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T02:21:56Z",
+  "generated_at": "2026-11-30T02:23:16Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 395,
-    "needing_tests": 167,
-    "ready_to_merge": 17,
-    "llm_cached": 167,
+    "needing_tests": 166,
+    "ready_to_merge": 18,
+    "llm_cached": 166,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -685,36 +685,6 @@
         "Per-draw index-range cache trusts the mirror write count; a stale range is possible if title memory changes without a mirror write",
         "Unsafe ReadProcessMemory path with a fallback that depends on copy_committed_pages behaving correctly for freed or protected pages",
         "Description is truncated mid-sentence (\"an indexed draw who\", \"Befo\"), so the full intended behavior cannot be verified from the text"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2167,
-      "title": "Tests: expand low_va integration tests for PE header and directory invariants",
-      "url": "https://github.com/xcl-dev/xcl/pull/2167",
-      "author": "heditrigui",
-      "base": "main",
-      "head_sha": "fa26aa785d51878afc6b95087fefd5253c0d58af",
-      "updated_at": "2026-11-30T02:18:14Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the low_va integration tests and confirm xcl.exe reports x64 machine type, LARGE_ADDRESS_AWARE, CUI subsystem, and non-empty TLS and exception directories. Confirm the xcl::pe API used compiles.",
-      "red_flags": [
-        "Second test depends on an xcl::pe API (Pe::parse, Layout, dir, DIR_TLS, DIR_EXCEPTION) that is not shown in the diff; verify it exists",
-        "Raw-offset parsing duplicates the logic of the Pe-based test; the two tests could diverge",
-        "Requires a fresh xcl build; the TLS and exception directory assertions fail if the linker config changes"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5204,6 +5174,16 @@
       "title": "Recompiler: VOP3 abs / neg on the shift-add and align ops act on the sign bit",
       "url": "https://github.com/xcl-dev/xcl/pull/2058",
       "head_sha": "30457b210086c924df4be115feaded0128cfcc2e",
+      "checked_by": [
+        "relativespace2K",
+        "throny"
+      ]
+    },
+    {
+      "number": 2167,
+      "title": "Tests: expand low_va integration tests for PE header and directory invariants",
+      "url": "https://github.com/xcl-dev/xcl/pull/2167",
+      "head_sha": "fa26aa785d51878afc6b95087fefd5253c0d58af",
       "checked_by": [
         "relativespace2K",
         "throny"
