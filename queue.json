@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T22:39:30Z",
+  "generated_at": "2026-11-30T22:41:02Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 532,
-    "needing_tests": 202,
-    "ready_to_merge": 33,
-    "llm_cached": 202,
+    "needing_tests": 201,
+    "ready_to_merge": 34,
+    "llm_cached": 201,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -970,39 +970,6 @@
       "red_flags": [
         "The page_owners log output is not asserted by any test; only held_pages is checked directly.",
         "Pages in group_tiles and used/used_extra are summed without deduplication, so overlap between them would inflate the count; the PR does not "
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3281,
-      "title": "D3D12.X: XCL_PAIR_PAGES=1 caps a texture in a live one's memory to its pages",
-      "url": "https://github.com/xcl-dev/xcl/pull/3281",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "ddd5c6ca38d13495dfbe80d49f9f410edd35ad69",
-      "updated_at": "2026-11-30T20:17:07Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "With XCL_PAIR_PAGES=1, check that a sampled view placed over a live GPU-written target keeps its data after a later texture is placed at its offset. With the switch off, behaviour should match main.",
-      "red_flags": [
-        "current() takes the Registry lock; a caller holding the PAGES lock could deadlock, so the lock-order assumption needs checking",
-        "Overlaps #3094 (XCL_ALIAS_COPY) as an alternative fix; the combined behaviour with both enabled is untested"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6399,6 +6366,16 @@
       "checked_by": [
         "BBareth",
         "coolpersonnn"
+      ]
+    },
+    {
+      "number": 3281,
+      "title": "D3D12.X: XCL_PAIR_PAGES=1 caps a texture in a live one's memory to its pages",
+      "url": "https://github.com/xcl-dev/xcl/pull/3281",
+      "head_sha": "ddd5c6ca38d13495dfbe80d49f9f410edd35ad69",
+      "checked_by": [
+        "BBareth",
+        "saintwolf"
       ]
     },
     {

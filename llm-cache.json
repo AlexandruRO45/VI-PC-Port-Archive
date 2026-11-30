@@ -1572,19 +1572,6 @@
       "test_tier": 2,
       "testing_hint": "Verify CreateDepthStencilView with NULL desc and with DXGI_FORMAT_UNKNOWN on MSAA, 1D, and array typeless depth buffers succeeds without device removal, and that D16_UNORM over R24G8_TYPELESS maps to D24."
     },
-    "3281:ddd5c6ca38d13495dfbe80d49f9f410edd35ad69": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "current() takes the Registry lock; a caller holding the PAGES lock could deadlock, so the lock-order assumption needs checking",
-        "Overlaps #3094 (XCL_ALIAS_COPY) as an alternative fix; the combined behaviour with both enabled is untested"
-      ],
-      "test_tier": 2,
-      "testing_hint": "With XCL_PAIR_PAGES=1, check that a sampled view placed over a live GPU-written target keeps its data after a later texture is placed at its offset. With the switch off, behaviour should match main."
-    },
     "3282:475a5325cb58454390f8c98aa5b4283b6d970cf8": {
       "gpu_targets": [
         "nvidia",
