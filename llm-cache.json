@@ -549,6 +549,16 @@
       "test_tier": 0,
       "testing_hint": "Confirm the 7 CPU-only generator tests pass, including the 24 knob combinations translating with structured control flow on and off. Check that the generated RDNA2 disassembly matches the knobs."
     },
+    "1781:dbdc480262a0c12df0e9e0598bb8759fc1f79a08": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The new test silently passes without sparse-page support, so it may give no coverage on CI adapters lacking that feature",
+        "page_home is now called for all pages before any home_again; confirm page_home has no side effects that depend on ordering"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Confirm a multi-page physical read or write that fails on a later page leaves earlier sparse homes uncommitted, and that successful multi-page transfers behave as before. The new test returns early without sparse-page su"
+    },
     "1827:cea3f4fa1ae79e7a956cea6394c0495d1e9f2cfe": {
       "gpu_targets": [
         "nvidia",

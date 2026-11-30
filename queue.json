@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T14:14:06Z",
+  "generated_at": "2026-11-30T14:23:15Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 495,
-    "needing_tests": 212,
+    "gate_passing_candidates": 496,
+    "needing_tests": 213,
     "ready_to_merge": 14,
-    "llm_cached": 212,
+    "llm_cached": 213,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -296,6 +296,33 @@
         "refused pipelines falls back to 0 when report.json is absent, not n/a as the summary states",
         "refused count is the length of translation_errors, not a dedicated counter; its meaning depends on report.json structure",
         "the new test's check() assertion uses an arbitrary path and a lambda, so it does not verify the counter values"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1781,
+      "title": "kernelx: a failed physical page read or write commits no earlier home",
+      "url": "https://github.com/xcl-dev/xcl/pull/1781",
+      "author": "Luislariosss",
+      "base": "main",
+      "head_sha": "dbdc480262a0c12df0e9e0598bb8759fc1f79a08",
+      "updated_at": "2026-11-30T14:20:37Z",
+      "goal": true,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm a multi-page physical read or write that fails on a later page leaves earlier sparse homes uncommitted, and that successful multi-page transfers behave as before. The new test returns early without sparse-page su",
+      "red_flags": [
+        "The new test silently passes without sparse-page support, so it may give no coverage on CI adapters lacking that feature",
+        "page_home is now called for all pages before any home_again; confirm page_home has no side effects that depend on ordering"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -628,7 +655,7 @@
       "author": "b3IKK",
       "base": "main",
       "head_sha": "0003178b8c8bd642a8916b4687e8698a5afe99cc",
-      "updated_at": "2026-11-30T13:31:38Z",
+      "updated_at": "2026-11-30T14:20:22Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
