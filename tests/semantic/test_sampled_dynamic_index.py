@@ -47,12 +47,29 @@ def uniform_descriptor_predicate(value, definitions):
 class SampledDynamicIndex(unittest.TestCase):
     def check_accesses(self, asm, sampled_bindings, storage_bindings=()):
         bindings = {var: int(binding) for var, binding in re.findall(r"OpDecorate (%\w+) Binding (\d+)", asm)}
-        lookups = set(re.findall(r"(%\w+) = OpFunctionCall %uint %desc_lookup_fn ", asm))
+        lookups = set(re.findall(r"(%\w+) = OpFunctionCall %\w+ %desc_lookup_fn ", asm))
         broadcasts = re.findall(r"(%\w+) = OpGroupNonUniformBroadcastFirst %uint %\w+ (%\w+)", asm)
         # a wave32 pixel shader in a 64-lane subgroup takes its own half's first lane with a shuffle (design.md,
         # "Execution model": shuffle sources keep the current half)
         broadcasts += re.findall(r"(%\w+) = OpGroupNonUniformShuffle %uint %\w+ (%\w+) %\w+", asm)
         lookup_indices = lookups | {result for result, source in broadcasts if source in lookups}
+        # The index a chain uses is that value, or the array's fallback chosen by the T# dimension check
+        # (an OpSelect against 0): follow the extracts and selects the probe's result feeds.
+        for _ in range(4):
+            more = {res for res, source in re.findall(
+                r"(%\w+) = Op(?:CompositeExtract %uint|GroupNonUniformBroadcastFirst %uint %\w+|"
+                r"GroupNonUniformShuffle %uint %\w+) (%\w+)", asm) if source in lookup_indices}
+            more |= {res for res, true_value, false_value in re.findall(
+                r"(%\w+) = OpSelect %uint %\w+ (%\w+) (%\w+)", asm)
+                if true_value in lookup_indices and false_value == "%c0"}
+            # These T#s come from user SGPRs, not a heap slot, so they are looked up, and the index word of their
+            # dword 6 wins where it carries the tag (docs/design.md, "Bindless index in the T#"): an OpPhi of the
+            # word and the lookup's index, which runs only without the word.
+            more |= {res for res, probed in re.findall(
+                r"(%\w+) = OpPhi %uint %\w+ %\w+ (%\w+) %\w+", asm) if probed in lookup_indices}
+            if more <= lookup_indices:
+                break
+            lookup_indices |= more
         definitions = dict(re.findall(r"^\s*(%\w+) = (Op[^\n]+)$", asm, re.M))
         zero = {var for var, op in definitions.items() if op == "OpConstant %uint 0"}
         # An unsupported tagged storage view selects the null descriptor. Only a uniform
@@ -79,12 +96,20 @@ class SampledDynamicIndex(unittest.TestCase):
 
     def test_sample_with_literal_sampler_still_indexes_both_arrays_dynamically(self):
         fixture = Path(__file__).with_name("fixtures") / "sampled_dynamic_index.asm"
-        asm = support.translate_lines("ps_dynamic_index", fixture.read_text(encoding="utf-8").splitlines())
+        lines = fixture.read_text(encoding="utf-8").splitlines()
+        asm = support.translate_lines("ps_dynamic_index", lines)
         self.check_accesses(asm, (0, 1))
         self.assertIn("OpSampledImage", asm)
         self.assertIn("OpImageSampleExplicitLod", asm)
+        # Bilinear literal S# (word2 = 0x14500000) is float-only (Item 3B.6), so dead uint/sint aliases are elided.
+        for signedness in (1, 2):
+            self.assertNotIn(f"%itx{signedness}_0", asm)
+        # Point-filtered literal S# (word2 = 0) retains UINT/SINT aliases of binding 0, still dynamically indexed.
+        point_lines = [ln.replace("0x14500000", "0x0") for ln in lines]
+        asm_point = support.translate_lines("ps_dynamic_index_pt", point_lines)
+        self.check_accesses(asm_point, (0, 1))
         for signedness in (1, 2):  # UINT/SINT alias the same sampled binding as the float view.
-            self.assertRegex(asm, rf"OpAccessChain %_ptr_UC_itx{signedness}_0 %itx{signedness}_0 ")
+            self.assertRegex(asm_point, rf"OpAccessChain %_ptr_UC_itx{signedness}_0 %itx{signedness}_0 ")
 
     def test_fetch_and_query_paths(self):
         for op, dim, coords, sampler, expected_op, bindings in (
