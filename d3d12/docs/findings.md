@@ -1357,3 +1357,31 @@ tour that made its pipelines): the card 49.8 -> 51.5 ms a frame, the indirect dr
 1.17 (114 -> 125 draws a frame), 89a622617919c92a 1.43 -> 1.44, 321d411b20a35ef9 0.48 -> 0.47. No gain on this
 card: the primitive stage that takes every slot costs NVIDIA less than the counts' barrier and group-shared word
 cost the programs. Left off. (The tour with it on, d157, drew as without.)
+
+## Where the translator's time goes (2026-11-30)
+
+`leonida translate <shaders.rpf>` with `LEONIDA_HOST_RDNA=1` over the whole archive (26,084 programs, 40.6 million
+IR instructions; 14,247 vertex and pixel, 2,682 compute, 8,765 mesh), `--release` at `497bdd039`, Ryzen 7 7800X3D
+with 16 threads: 65 s of wall clock and 890 s of CPU. Per stage, from timers around each call in a scratch build
+(not kept; CPU seconds summed over the threads): console decode 3, `spill::build` 98, `structure::structure` 330,
+`resource::track` 11, `io::raise` 9, `emit::emit` 521 (lowering proper 297, `Module::optimise` 196, the rest of the
+container 19).
+
+- **Structure is the stage that does not scale with size.** Its 330 s are 0.4 µs an instruction in a program of up to
+  1,000 instructions and 28 µs in the 720 programs of 10,000 to 30,000 (313 s of the 330, 2,682 compute programs
+  holding 320). `spill::build` (2.3 to 2.6 µs) and `optimise` (4 to 5 µs) stay linear; lowering goes from 2.6 to 14 µs
+  an instruction, with 18 programs over a second in `emit`: 13 pixel programs of 6,200 to 8,500 instructions (2.0 to
+  2.9 s each, in lowering proper) and 5 compute programs of 20,000 and more.
+- **Inside `structure_wide_host`** (28,146 rounds in all, 2 at most for one program): `masks_in_order` 145 s,
+  `finish` 114 s, `paths` 58 s, `check_joins` 12 s. The BDD behind them made 2.9 billion `ite` entries (42 % memo
+  hits), 504 million nodes over the 28,146 rounds, a memo of up to 2.8 million entries and 1.2 million nodes in one
+  program: about 110 ns an entry, the cost of a miss in a table of that size.
+- **`Bools::given` was 97 s of `finish`'s 114** (1.52 million calls, 5.4 million support variables, 10.7 million
+  `implies`, each a conjunction of the known condition with one atom built to compare with 0). It is now the
+  restriction of the function by the literals the condition forces (`Bools::forced`, one pass over the condition's
+  nodes, kept for the later calls on it), the same function: the DXIL of all 25,689 emitted programs (15,799 distinct)
+  hashes the same before and after in every run (5 runs of the old build, 4 of the new, 0 differences). Wall clock,
+  three alternating pairs: 65.2, 65.1 and 65.1 s -> 59.4, 59.5 and 61.6 s; CPU (user and kernel) 890, 894 and 889 s ->
+  818, 820 and 821 s.
+- Left: the `ite` itself (`masks_in_order`, `paths`, `finish`: 232 s), lowering of the compute programs (167 s) and
+  `spill::build` (98 s).
