@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T03:46:31Z",
+  "generated_at": "2026-11-30T03:50:48Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 386,
-    "needing_tests": 160,
+    "gate_passing_candidates": 387,
+    "needing_tests": 161,
     "ready_to_merge": 2,
-    "llm_cached": 160,
+    "llm_cached": 161,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -3739,6 +3739,37 @@
       "red_flags": [
         "sin/cos use a loose absolute tolerance (4e-3), so small precision or formula regressions in those ops may not be caught",
         "Lanes with denormal inputs or expected results are skipped, so denormal handling is not covered by this test"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2571,
+      "title": "Recompiler: direct PS compares skip the per-quad mask where no helper bit is read",
+      "url": "https://github.com/xcl-dev/xcl/pull/2571",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "c1686b62c9cc40c9032c13e4f7422e905d80cad4",
+      "updated_at": "2026-11-30T03:49:22Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Render pixel shaders with derivatives, discards and helper-lane-dependent compares on both wave32 and wave64, and confirm output matches the pre-change path. Check DXIL size drops.",
+      "red_flags": [
+        "The ps_masks.rs analysis is truncated in the diff, so the form-selection logic cannot be reviewed here.",
+        "The refusal list for the ballot form is cut off mid-sentence, leaving its completeness unverified.",
+        "The VOPC-only test now expects 0 quad reads instead of 4, so the forms decision needs runtime validation."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

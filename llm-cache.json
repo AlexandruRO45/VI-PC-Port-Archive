@@ -551,6 +551,20 @@
       "test_tier": 3,
       "testing_hint": "Verify DXIL min/max folding preserves shader output on clamp-heavy RDNA2 shaders (med3 and pack-saturate paths) across signed and unsigned cases, and that the emitted DXIL validates without changed rendering."
     },
+    "2571:c1686b62c9cc40c9032c13e4f7422e905d80cad4": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The ps_masks.rs analysis is truncated in the diff, so the form-selection logic cannot be reviewed here.",
+        "The refusal list for the ballot form is cut off mid-sentence, leaving its completeness unverified.",
+        "The VOPC-only test now expects 0 quad reads instead of 4, so the forms decision needs runtime validation."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Render pixel shaders with derivatives, discards and helper-lane-dependent compares on both wave32 and wave64, and confirm output matches the pre-change path. Check DXIL size drops."
+    },
     "2620:6acae83ad18727740cfbf2602ce0a10fbc3d8d73": {
       "gpu_targets": [
         "nvidia",
