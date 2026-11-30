@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T12:43:24Z",
+  "generated_at": "2026-11-30T12:46:09Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 474,
-    "needing_tests": 206,
+    "gate_passing_candidates": 476,
+    "needing_tests": 207,
     "ready_to_merge": 10,
-    "llm_cached": 206,
-    "llm_calls_this_run": 0
+    "llm_cached": 207,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1127,6 +1127,38 @@
         "Description and new file doc comment are truncated mid-sentence (CROP section cut off), so documented behavior is incomplete.",
         "Hooks are added to every direct, indirect and dispatch path; the claimed unset cost of one atomic load needs verification on the draw hot pa",
         "Readback buffers of up to 64 MiB plus 256 MiB of crops are kept until process end, and copies insert RT to COPY_SOURCE transitions that coul"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3505,
+      "title": "D3D12.X: pipelines not built yet share the copies of equal shaders",
+      "url": "https://github.com/xcl-dev/xcl/pull/3505",
+      "author": "ArtuArtaza",
+      "base": "main",
+      "head_sha": "12713ec6a4f0f87320f7ee7206d64796ec69421f",
+      "updated_at": "2026-11-30T12:43:01Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run owned_descriptions_share_the_copies_of_equal_shaders and the pool memory test, then check that graphics, compute, and stream pipelines build and render correctly with the shared shader copies.",
+      "red_flags": [
+        "The pool test depends on OS page state via VirtualQuery and retries up to 8 times, so it may be flaky or platform-sensitive.",
+        "The compute build key changed from shaders_key to shader_set_key, which may invalidate existing persisted cache keys.",
+        "Shared Arc<Vec<u8>> copies are now reached from the async PSO build path, so cross-thread lifetime and locking behavior needs review."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

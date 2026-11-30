@@ -2298,6 +2298,20 @@
       "test_tier": 0,
       "testing_hint": "Run the xcl lib tests for list_x, alloc_pool, and bind, including the recording-memory and reset tests, and confirm no misaligned-pointer abort (0xc0000409) occurs when a later test reuses the stack address."
     },
+    "3505:12713ec6a4f0f87320f7ee7206d64796ec69421f": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The pool test depends on OS page state via VirtualQuery and retries up to 8 times, so it may be flaky or platform-sensitive.",
+        "The compute build key changed from shaders_key to shader_set_key, which may invalidate existing persisted cache keys.",
+        "Shared Arc<Vec<u8>> copies are now reached from the async PSO build path, so cross-thread lifetime and locking behavior needs review."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Run owned_descriptions_share_the_copies_of_equal_shaders and the pool memory test, then check that graphics, compute, and stream pipelines build and render correctly with the shared shader copies."
+    },
     "3509:895239041462ab51c15be990cbd63dd0838e5dac": {
       "gpu_targets": [
         "nvidia",
