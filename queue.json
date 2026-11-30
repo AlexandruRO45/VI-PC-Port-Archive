@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T01:19:29Z",
+  "generated_at": "2026-11-30T01:20:52Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 390,
-    "needing_tests": 177,
+    "gate_passing_candidates": 391,
+    "needing_tests": 178,
     "ready_to_merge": 7,
     "llm_cached": 177,
     "llm_calls_this_run": 0
@@ -167,6 +167,40 @@
         "refused pipelines falls back to 0 when report.json is absent, not n/a as the summary states",
         "refused count is the length of translation_errors, not a dedicated counter; its meaning depends on report.json structure",
         "the new test's check() assertion uses an arbitrary path and a lambda, so it does not verify the counter values"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1826,
+      "title": "Shaders: xcl pipelines --shard k/n splits the journal over processes",
+      "url": "https://github.com/xcl-dev/xcl/pull/1826",
+      "author": "VolenNakov",
+      "base": "main",
+      "head_sha": "275ce3d2e4d3b1c424b6c0baa522ffc76cec1d29",
+      "updated_at": "2026-11-29T12:18:22Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:memory",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run one title session with XCL_PSO_JOURNAL on, then `xcl pipelines --shard k/n` with 1 and 4 shards; confirm the same cache entries result and no torn or duplicated journal frames appear.",
+      "red_flags": [
+        "Journal open may truncate a file with a mismatched magic (set_len(0)) while another process could be reading it",
+        "Diff excerpt is cut off mid-file; the pipelines.rs sharding logic and the journal's append and locking paths are not fully visible",
+        "Concurrent reader (xcl pipelines --watch) against a live writer has no visible guard beyond torn-frame trimming at open"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
