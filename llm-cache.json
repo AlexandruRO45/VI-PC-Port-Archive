@@ -376,17 +376,6 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests, including the new createfile2_flags test. Confirm CreateFile2 with valid extended parameters still honors dwFileFlags, and that null, short, or unreadable params pass through to the original witho"
     },
-    "1446:a7f5d8be9b4d131f801ca3716d9843363f4df875": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "MAX_CHANNELS_PER_STREAM is used but not defined in the diff; confirm it exists and equals 2",
-        "Test asserts Xma1 [2,1] is accepted, but the diff does not show Xma1 stream-layout rules, so that expectation is unverified",
-        "PR description is duplicated and garbled, with the 'What is in it' section repeated"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the xcl xma2 unit tests and confirm Decoder::new rejects streams with 0 or more than 2 channels while still accepting a valid XMA1 mixed-stream layout such as [2, 1]."
-    },
     "1448:51f9a05ab846e2a0888295aa58c0b35c2a719ae0": {
       "gpu_targets": [
         "nvidia",
@@ -400,36 +389,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify that compact and normal recompiler outputs render identically on large (20k+ instruction) shaders, and that PSO creation succeeds on both NVIDIA and AMD. Confirm XCL_COMPACT_CS and XCL_COMPACT_NEST change the warm"
-    },
-    "1451:58b4e7568ad94ff3217826846b62e72d7b705e50": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Expected output [0],[0] for a 3-byte packet assumes zero-length self-delimited frames parse this way; confirm against the parser.",
-        "Description has a duplicated 'What is in it' heading, which suggests an unedited template."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Verify that impossible Opus multistream counts (zero, more than the packet can hold, usize::MAX) return None before allocation, and that a two-stream packet of three bytes splits into the expected two streams."
-    },
-    "1458:afaca49b5ca96c66a590b67bc8e5eeb88db941d0": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test sets channel-count byte to 255 with a mapping family that may not be valid for that count; verify the test is exercising the intended p",
-        "Summary text duplicates the 'What is in it' heading"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Confirm parse_opus_head accepts a header with stream+coupled totaling 255 and returns None for totals of 256 and 510. Check that the existing mono/stereo/surround roundtrip test still passes."
-    },
-    "1470:7fa09f37b99fc8feef6a063f4f4d07cbb50b73cb": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "No test covers alignments above 0x1000 that cannot fit in the remaining APU window; those cases should return E_OUTOFMEMORY.",
-        "Only one alignment value (0x20000) is exercised; non-power-of-two and zero alignments are not tested."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the acphal unit tests, including apu_alloc_honors_alignment_for_apu_address. Confirm that ApuAlloc returns APU addresses aligned to the requested value (e.g. 0x20000) after a smaller prior allocation."
     },
     "1473:be1fa02b4d90d43cdcd9ad5dfb3d32e2c5e9973e": {
       "gpu_targets": [

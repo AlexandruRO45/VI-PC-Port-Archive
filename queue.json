@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T14:23:15Z",
+  "generated_at": "2026-11-30T14:29:25Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 496,
-    "needing_tests": 213,
-    "ready_to_merge": 14,
-    "llm_cached": 213,
-    "llm_calls_this_run": 1
+    "needing_tests": 209,
+    "ready_to_merge": 18,
+    "llm_cached": 209,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -929,123 +929,6 @@
       "disagrees": false,
       "testing_hint": "Run the xcl unit tests, especially decodes_the_console_only_instructions, and confirm CLWB and RDPID still decode for valid encodings while the conflicting-prefix #UD cases return None.",
       "red_flags": [],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1470,
-      "title": "XAudio2: honor requested alignment for 32-bit APU addresses in ApuAlloc",
-      "url": "https://github.com/xcl-dev/xcl/pull/1470",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "7fa09f37b99fc8feef6a063f4f4d07cbb50b73cb",
-      "updated_at": "2026-11-30T14:11:28Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the acphal unit tests, including apu_alloc_honors_alignment_for_apu_address. Confirm that ApuAlloc returns APU addresses aligned to the requested value (e.g. 0x20000) after a smaller prior allocation.",
-      "red_flags": [
-        "No test covers alignments above 0x1000 that cannot fit in the remaining APU window; those cases should return E_OUTOFMEMORY.",
-        "Only one alignment value (0x20000) is exercised; non-power-of-two and zero alignments are not tested."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1458,
-      "title": "XAudio2: validate Opus decoded channel limit",
-      "url": "https://github.com/xcl-dev/xcl/pull/1458",
-      "author": "hajduzsolt",
-      "base": "main",
-      "head_sha": "afaca49b5ca96c66a590b67bc8e5eeb88db941d0",
-      "updated_at": "2026-11-30T14:11:26Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm parse_opus_head accepts a header with stream+coupled totaling 255 and returns None for totals of 256 and 510. Check that the existing mono/stereo/surround roundtrip test still passes.",
-      "red_flags": [
-        "Test sets channel-count byte to 255 with a mapping family that may not be valid for that count; verify the test is exercising the intended p",
-        "Summary text duplicates the 'What is in it' heading"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1451,
-      "title": "XAudio2: bound Opus stream count before allocation",
-      "url": "https://github.com/xcl-dev/xcl/pull/1451",
-      "author": "hajduzsolt",
-      "base": "main",
-      "head_sha": "58b4e7568ad94ff3217826846b62e72d7b705e50",
-      "updated_at": "2026-11-30T14:11:23Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that impossible Opus multistream counts (zero, more than the packet can hold, usize::MAX) return None before allocation, and that a two-stream packet of three bytes splits into the expected two streams.",
-      "red_flags": [
-        "Expected output [0],[0] for a 3-byte packet assumes zero-length self-delimited frames parse this way; confirm against the parser.",
-        "Description has a duplicated 'What is in it' heading, which suggests an unedited template."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1446,
-      "title": "XAudio2: reject invalid XMA stream channel counts",
-      "url": "https://github.com/xcl-dev/xcl/pull/1446",
-      "author": "hajduzsolt",
-      "base": "main",
-      "head_sha": "a7f5d8be9b4d131f801ca3716d9843363f4df875",
-      "updated_at": "2026-11-30T14:11:20Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the xcl xma2 unit tests and confirm Decoder::new rejects streams with 0 or more than 2 channels while still accepting a valid XMA1 mixed-stream layout such as [2, 1].",
-      "red_flags": [
-        "MAX_CHANNELS_PER_STREAM is used but not defined in the diff; confirm it exists and equals 2",
-        "Test asserts Xma1 [2,1] is accepted, but the diff does not show Xma1 stream-layout rules, so that expectation is unverified",
-        "PR description is duplicated and garbled, with the 'What is in it' section repeated"
-      ],
       "triaged_by": "claude-haiku-5-5"
     },
     {
@@ -6491,6 +6374,46 @@
       "title": "TLS: clamp carrier template size before rounding to prevent u64/u32 overflow",
       "url": "https://github.com/xcl-dev/xcl/pull/1403",
       "head_sha": "ce99e53ac3ed43c7e74d445f949ecf856ade445b",
+      "checked_by": [
+        "BBareth",
+        "tiagonleal"
+      ]
+    },
+    {
+      "number": 1446,
+      "title": "XAudio2: reject invalid XMA stream channel counts",
+      "url": "https://github.com/xcl-dev/xcl/pull/1446",
+      "head_sha": "a7f5d8be9b4d131f801ca3716d9843363f4df875",
+      "checked_by": [
+        "BBareth",
+        "tiagonleal"
+      ]
+    },
+    {
+      "number": 1451,
+      "title": "XAudio2: bound Opus stream count before allocation",
+      "url": "https://github.com/xcl-dev/xcl/pull/1451",
+      "head_sha": "58b4e7568ad94ff3217826846b62e72d7b705e50",
+      "checked_by": [
+        "BBareth",
+        "tiagonleal"
+      ]
+    },
+    {
+      "number": 1458,
+      "title": "XAudio2: validate Opus decoded channel limit",
+      "url": "https://github.com/xcl-dev/xcl/pull/1458",
+      "head_sha": "afaca49b5ca96c66a590b67bc8e5eeb88db941d0",
+      "checked_by": [
+        "BBareth",
+        "tiagonleal"
+      ]
+    },
+    {
+      "number": 1470,
+      "title": "XAudio2: honor requested alignment for 32-bit APU addresses in ApuAlloc",
+      "url": "https://github.com/xcl-dev/xcl/pull/1470",
+      "head_sha": "7fa09f37b99fc8feef6a063f4f4d07cbb50b73cb",
       "checked_by": [
         "BBareth",
         "tiagonleal"
