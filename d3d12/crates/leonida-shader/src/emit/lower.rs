@@ -141,6 +141,8 @@ thread_local! {
     pub(super) static TEST_NAN_SCRUB: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
     /// A test's choice for [`nan_scrub_holds_infinity`], for its thread only.
     pub(super) static TEST_NAN_SCRUB_INF: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// A test's choice for [`nan_scrub_stores_keep_infinity`], for its thread only.
+    pub(super) static TEST_NAN_SCRUB_STORE_INF: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// Whether the scrub (`LEONIDA_NAN_SCRUB`) holds an infinity at the largest finite half-float
@@ -153,6 +155,27 @@ fn nan_scrub_holds_infinity() -> bool {
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("LEONIDA_NAN_SCRUB_INF").is_none_or(|v| v != "0"))
+}
+
+/// Whether the floats an image store writes keep an infinity, as on the console, while the
+/// scrub (`LEONIDA_NAN_SCRUB`) still makes NaN 0 there (on; `LEONIDA_NAN_SCRUB_STORE_INF=0`:
+/// as the colours, held at 65504 with its sign or 0 by [`nan_scrub_holds_infinity`], as
+/// before). The colours a pixel program writes are held as before. See
+/// `Lower::scrub_nan_stored`.
+///
+/// After voidopcode/vilocity 767369a: the water's plain transmission volumetrics
+/// (6871d6e4b3ac9a10, a10179ab7eda0dc3, both run here) store an infinity for "nothing there"
+/// along a ray, toward the sun no surface; held at 65504 it was a surface 65 km off, the light
+/// went through that much volume and none was left: a black disc where the sun is. An image
+/// store is no way to an R9G9B9E5 target either (the title packs that format as integers in
+/// its compute programs), so an infinity stored is not one the tonemap meets as a colour.
+fn nan_scrub_stores_keep_infinity() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_NAN_SCRUB_STORE_INF.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LEONIDA_NAN_SCRUB_STORE_INF").is_none_or(|v| v != "0"))
 }
 
 /// The bits of 65504.0, the largest finite 16-bit float.
@@ -12816,14 +12839,14 @@ impl<'a> Lower<'a> {
                     let f = self
                         .s
                         .op(self.cur, "legacyF16ToF32", Attr::ReadNone, f32t, 131, &[x]);
-                    // LOCAL: `LEONIDA_NAN_SCRUB=1` (see `scrub_nan`): a 16-bit float.
-                    self.scrub_nan(f)
+                    // LOCAL: `LEONIDA_NAN_SCRUB=1` (see `scrub_nan_stored`): a 16-bit float.
+                    self.scrub_nan_stored(f)
                 } else {
                     // LOCAL: `LEONIDA_NAN_SCRUB=1`: a float the program computed, or 32 bits
                     // that may be an integer's (`scrub_nan_bits`).
                     let known = self.floats.contains_key(&v);
                     let f = self.float_of(v)?;
-                    if known { self.scrub_nan(f) } else { self.scrub_nan_bits(f) }
+                    if known { self.scrub_nan_stored(f) } else { self.scrub_nan_bits(f) }
                 });
             }
             let h = self.handle(site, src, false, props)?;
@@ -14066,6 +14089,18 @@ impl<'a> Lower<'a> {
         self.s.m.select(c, nan, zero, x)
     }
 
+    /// [`Self::scrub_nan`] of a float an image store writes: NaN is 0, an infinity stays one
+    /// ([`nan_scrub_stores_keep_infinity`]; off: held as a colour is).
+    fn scrub_nan_stored(&mut self, f: V) -> V {
+        if !nan_scrub() || !nan_scrub_stores_keep_infinity() {
+            return self.scrub_nan(f);
+        }
+        let c = self.cur;
+        let nan = self.s.m.cmp(c, pred::UNO, f, f);
+        let zero = self.s.m.f32(0);
+        self.s.m.select(c, nan, zero, f)
+    }
+
     /// A colour a pixel program writes, held to [-65024, 65024] ([`hdr_clamp`]). The title
     /// renders light into R9G9B9E5 targets, which clamp at 65408 on the console; the host has
     /// no such target and gives it a 16-bit float one (`leonida-gpu` `resource.rs`), where a
@@ -14098,9 +14133,10 @@ impl<'a> Lower<'a> {
     /// numbers): made 0, a mask with every bit set comes out empty. So only the bits a GPU's
     /// arithmetic gives for "no number" and for an infinity are taken: 0x7FFFFFFF (NVIDIA,
     /// measured on this tree's test host: every NaN its float operations make or pass on),
-    /// 0x7FC00000 of either sign (AMD, x86), and the two infinities (held at 65504 with
-    /// their sign, as `scrub_nan` holds them; 0 with `LEONIDA_NAN_SCRUB_INF=0`).
-    /// `LEONIDA_NAN_SCRUB=2`: every NaN and infinity, as before this was told apart.
+    /// 0x7FC00000 of either sign (AMD, x86); the two infinities are kept, as an image store's
+    /// float keeps them ([`nan_scrub_stores_keep_infinity`]; off: held at 65504 with their
+    /// sign, as `scrub_nan` holds them, or 0 with `LEONIDA_NAN_SCRUB_INF=0`).
+    /// `LEONIDA_NAN_SCRUB=2`: every NaN, as before this was told apart.
     // shortcut: an integer that is one of those five patterns is still made 0, and a NaN
     // with other bits (negated last, or loaded and stored without arithmetic) is stored.
     // Exact needs the view's format: the host could mark texture views of integer formats
@@ -14108,7 +14144,7 @@ impl<'a> Lower<'a> {
     fn scrub_nan_bits(&mut self, f: V) -> V {
         match nan_scrub_mode() {
             0 => return f,
-            2 => return self.scrub_nan(f),
+            2 => return self.scrub_nan_stored(f),
             _ => {}
         }
         let c = self.cur;
@@ -14116,10 +14152,14 @@ impl<'a> Lower<'a> {
         let mag = self.s.m.i32(0x7FFF_FFFF);
         let abs = self.s.m.bin(c, Bin::And, bits, mag);
         let (inf, quiet, ones) = (self.s.m.i32(0x7F80_0000), self.s.m.i32(0x7FC0_0000), self.s.m.i32(0x7FFF_FFFF));
-        let is_inf = self.s.m.cmp(c, pred::EQ, abs, inf);
         let is_quiet = self.s.m.cmp(c, pred::EQ, abs, quiet);
         let is_ones = self.s.m.cmp(c, pred::EQ, bits, ones);
         let zero = self.s.m.f32(0);
+        if nan_scrub_stores_keep_infinity() {
+            let nan = self.s.m.bin(c, Bin::Or, is_quiet, is_ones);
+            return self.s.m.select(c, nan, zero, f);
+        }
+        let is_inf = self.s.m.cmp(c, pred::EQ, abs, inf);
         if !nan_scrub_holds_infinity() {
             let bad = self.s.m.bin(c, Bin::Or, is_inf, is_quiet);
             let bad = self.s.m.bin(c, Bin::Or, bad, is_ones);
