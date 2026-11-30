@@ -14,6 +14,34 @@ const ago = (iso) => {
   return `${Math.round(s / 86400)}d ago`;
 };
 
+/* ---------- Tabs: Site (this file and pinned-editor.js) and Lab (lab-tab.js) ----------
+   Plain and synchronous, before anything waits on Supabase, so the Lab tab works when Supabase doesn't.
+   The choice is kept in localStorage, not the URL: Supabase's sign-in link comes back with its token in
+   the URL's hash. lab-tab.js hears a 'db-tab' event when its tab is shown. */
+const TAB_KEY = 'pw-dashboard-tab';
+const tabs = [...document.querySelectorAll('[role="tab"][data-tab]')];
+function showTab(name, focus = false) {
+  for (const t of tabs) {
+    const on = t.dataset.tab === name;
+    t.setAttribute('aria-selected', String(on));
+    t.tabIndex = on ? 0 : -1;
+    document.getElementById(t.getAttribute('aria-controls')).hidden = !on;
+    if (on && focus) t.focus();
+  }
+  try { localStorage.setItem(TAB_KEY, name); } catch { /* private mode */ }
+  window.dispatchEvent(new CustomEvent('db-tab', { detail: name }));
+}
+tabs.forEach((t, i) => {
+  t.addEventListener('click', () => showTab(t.dataset.tab));
+  t.addEventListener('keydown', (ev) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[ev.key];
+    if (step) { ev.preventDefault(); showTab(tabs[(i + step + tabs.length) % tabs.length].dataset.tab, true); }
+  });
+});
+let savedTab = 'site';
+try { savedTab = localStorage.getItem(TAB_KEY) === 'lab' ? 'lab' : 'site'; } catch { /* private mode */ }
+if (savedTab !== 'site') showTab(savedTab);
+
 let sb;
 
 async function main() {

@@ -52,6 +52,8 @@
         <a href="#watchlist" data-i18n="nav.watchlist">Watchlist</a>
         <a href="#toolkit" data-i18n="nav.toolkit">Toolkit</a>
         <a href="#method" data-i18n="nav.scoring">Scoring</a>
+        <!-- The Lab is a page of its own, so its tab wears the Lab's colours. -->
+        <a class="nav-lab" href="lab/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 3h5M10.5 3v6.1L5 18.2A1.9 1.9 0 0 0 6.6 21h10.8a1.9 1.9 0 0 0 1.6-2.8L13.5 9.1V3"/><path d="M7.6 14.5h8.8"/><circle cx="10.4" cy="17.4" r=".9"/><circle cx="13.8" cy="16.6" r=".6"/></svg><span data-i18n="nav.lab">Lab</span></a>
       </nav>
       <span class="nav-updated" id="nav-updated" data-i18n="common.loading">Loading…</span>
     </div>
@@ -145,6 +147,12 @@
                 <span data-i18n="hero.starGh">Star on GitHub</span>
                 <svg class="star" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 .8l2.2 4.6 5 .7-3.6 3.5.9 5L8 12.2 3.5 14.6l.9-5L.8 6.1l5-.7z"/></svg>
               </a>
+              <!-- Invite to the PortWatch Lab server on Fluxer (opens #welcome, no expiry; checked 2026-11-29).
+                   The mark is Fluxer's own, from fluxer.com's logo. -->
+              <a class="join-fx" href="https://fluxer.gg/OnlxqoHf" target="_blank" rel="noopener">
+                <svg viewBox="0 0 512 512" aria-hidden="true"><path d="M256 0c141.385 0 256 114.615 256 256S397.385 512 256 512 0 397.385 0 256 114.615 0 256 0Zm-68.47 266.057c-15.543 0-30.324 3.505-44.343 10.514-13.866 7.01-25.143 18.21-33.828 33.6-5.616 10.129-9.318 22.403-11.1061 36.822-1.6543 13.341 9.5761 24.207 23.0181 24.207 13.778 0 24.065-11.574 27.402-24.941 1.891-7.579 4.939-13.589 9.142-18.03 8.076-8.534 18.286-12.8 30.629-12.8 8.229 0 15.772 2.057 22.629 6.171 6.857 3.962 15.771 10.743 26.742 20.343 16.762 14.781 31.544 25.524 44.344 32.228 12.8 6.553 26.971 9.829 42.514 9.829 15.543 0 30.324-3.505 44.343-10.514 14.019-7.01 25.371-18.21 34.057-33.6 5.738-10.168 9.448-22.497 11.129-36.987 1.543-13.302-9.704-24.042-23.096-24.042-13.863.001-24.202 11.704-27.888 25.07-1.797 6.515-4.512 12.025-8.145 16.53-7.619 9.448-18.057 14.172-31.314 14.172-8.229 0-15.696-1.982-22.4-5.943-6.553-4.115-15.543-10.972-26.972-20.572-16.914-14.171-31.772-24.685-44.572-31.543-12.647-7.009-26.742-10.514-42.285-10.514Zm0-138.057c-15.543 0-30.324 3.505-44.343 10.514-13.866 7.01-25.143 18.21-33.828 33.6-5.616 10.129-9.318 22.403-11.1061 36.821-1.6544 13.341 9.5761 24.207 23.0181 24.208 13.778 0 24.065-11.574 27.402-24.941 1.891-7.579 4.939-13.589 9.142-18.031 8.076-8.533 18.286-12.8 30.629-12.8 8.229 0 15.772 2.058 22.629 6.172 6.857 3.962 15.771 10.743 26.742 20.343 16.762 14.781 31.544 25.524 44.344 32.228 12.8 6.553 26.971 9.829 42.514 9.829 15.543 0 30.324-3.505 44.343-10.514 14.019-7.01 25.371-18.21 34.057-33.6 5.738-10.168 9.448-22.497 11.129-36.987 1.543-13.303-9.704-24.042-23.096-24.042-13.863 0-24.202 11.704-27.888 25.07-1.797 6.515-4.512 12.025-8.145 16.53-7.619 9.448-18.057 14.171-31.314 14.171-8.229 0-15.696-1.981-22.4-5.942-6.553-4.115-15.543-10.972-26.972-20.572-16.914-14.171-31.772-24.686-44.572-31.543C217.168 131.505 203.073 128 187.53 128Z"/></svg>
+                <span data-i18n="hero.joinFx">Join our Fluxer</span>
+              </a>
             </div>
           </div>
           <h1 data-i18n="hero.title">Does GTA VI run on&nbsp;PC&nbsp;yet?</h1>
@@ -209,6 +217,9 @@
         </div>
         <div class="ov-history" id="ov-history" hidden></div>
       </div>
+      <!-- PortWatch Lab (experimental): the community-tested trial score from data/community.json, shown under the
+           main bar while it's tested. It doesn't change the main bar or the race (LAB.md). Filled by renderLabBar in app.js. -->
+      <div class="lab-bar card" id="lab-bar" hidden></div>
       <!-- Teams tracked on their own goals (teamBars in data/tracker.json), outside the race and the headline. Each card starts collapsed. -->
       <div class="team-bars" id="team-bars" hidden></div>
     </section>

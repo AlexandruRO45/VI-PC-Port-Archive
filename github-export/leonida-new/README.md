@@ -1,15 +1,15 @@
 # Leonida Continued GitHub export
 
-Issues, pull requests and comments from `ubiquitarianism/leonida`, exported from the GitHub REST API on 2026-11-29.
+Issues, pull requests and comments from `ubiquitarianism/leonida`, exported from the GitHub REST API on 2026-11-30.
 
 Each file in `data/` is gzipped JSON Lines: one API object per line, unchanged.
 
 | File | Contents | Items |
 |---|---|---|
-| `issues_and_prs.jsonl.gz` | every issue and PR (title, body, labels, state, author) | 619 |
-| `pulls.jsonl.gz` | PR details (head and base branch, merge state) | 2,553 |
-| `issue_comments.jsonl.gz` | conversation comments on issues and PRs | 13,573 |
-| `review_comments.jsonl.gz` | inline code-review comments | 147 |
+| `issues_and_prs.jsonl.gz` | every issue and PR (title, body, labels, state, author) | 620 |
+| `pulls.jsonl.gz` | PR details (head and base branch, merge state) | 2,580 |
+| `issue_comments.jsonl.gz` | conversation comments on issues and PRs | 13,807 |
+| `review_comments.jsonl.gz` | inline code-review comments | 148 |
 | `labels.jsonl.gz` | labels | 12 |
 
 Not included: PR approval reviews and images attached to comments (only their links).

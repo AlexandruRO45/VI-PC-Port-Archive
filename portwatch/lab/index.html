@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PortWatch Lab: test GTA VI PC builds and score them together</title>
+  <meta name="description" content="Community testing for GTA VI PC builds: report how a build runs on your PC at 1440p upscaled to 4K, and the Lab works out a fair score from everyone's reports.">
+  <link rel="canonical" href="https://portwatch-vi.xyz/lab/">
+  <link rel="icon" href="../assets/img/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../assets/css/lab.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="lab-top">
+    <a class="brand" href="../">PortWatch <b>Lab</b></a>
+    <nav>
+      <a href="#builds" data-nav="builds">Builds</a>
+      <a href="#report" data-nav="report">Report a test</a>
+      <a href="#specs" data-nav="specs">My PC</a>
+      <a href="#nominate" data-nav="nominate">Nominate</a>
+      <a href="#me" data-nav="me">Me</a>
+    </nav>
+  </header>
+
+  <div id="signin" class="notice hidden"></div>
+  <div id="flash" class="notice hidden" role="status"></div>
+
+  <section id="view-builds" class="view">
+    <h1>Builds being tested</h1>
+    <p class="lede">Every number here comes from testers' reports, weighted by evidence and by how reliable each tester has been. These are <b>trial scores</b>: they don't change PortWatch's main progress bar while the Lab collects data.</p>
+    <div id="builds-list"><p class="muted">Loading…</p></div>
+  </section>
+
+  <section id="view-report" class="view hidden">
+    <h1>Report a test</h1>
+    <div class="notice danger" id="rule-box">
+      <h3 style="margin-top:0">The one rule: 1440p upscaled to 4K, no frame generation</h3>
+      <p id="rule-text"></p>
+      <p class="small muted">Everyone renders at 1440p and outputs 4K, so every report compares like with like. Reports with frame generation are refused, and hidden frame generation or a lower upscaling preset shows up: it makes a card look 1.5 to 3 times faster than every other card like it, and that tester's reports stop counting.</p>
+      <details id="shot-help" class="shot-help">
+        <summary><b>No 4K screen?</b> How to play and take screenshots at 4K on a 1440p or 1080p screen</summary>
+        <ol>
+          <li><b>Turn on driver supersampling</b>, so your PC can output 4K and shrink it to fit your screen. That's allowed: it scales down, not up.
+            <ul>
+              <li><b>NVIDIA:</b> NVIDIA App → Graphics → Global settings → DSR - Factors (or NVIDIA Control Panel → Manage 3D settings → DSR - Factors). On a 1440p screen tick <b>2.25x DL</b> (<b>2.25x</b> on GTX cards); on a 1080p screen tick <b>4.00x</b>. Both give 3840×2160.</li>
+              <li><b>AMD:</b> AMD Software → Gaming → Display → turn on <b>Virtual Super Resolution</b>.</li>
+              <li><b>Intel Arc:</b> Intel's driver has no setting like this as far as we know, so Arc cards need a 4K screen.</li>
+            </ul></li>
+          <li><b>Set the game to 3840×2160</b> with DLSS or FSR on Quality, or XeSS on Ultra Quality. If the game only offers your screen's size, set Windows to 3840×2160 first (Settings → System → Display → Display resolution) and start the game again.</li>
+          <li><b>Take the screenshot in the world with your fps overlay showing</b>, using Steam (F12), the NVIDIA overlay (Alt+F1), AMD Software (Ctrl+Shift+I) or Xbox Game Bar (Win+Alt+PrtScn). They all save the whole 3840×2160 frame. Check the file is 3840×2160 before you post it.</li>
+          <li><b>Post it in #evidence</b>: the bot reacts ✅ to a 4K image. Then right-click your message → Copy message link, and paste the link into this form.</li>
+        </ol>
+        <p class="small muted" style="margin-bottom:0">Play the whole test like this, not just the screenshot: the frame rate at a 4K output is what the Lab measures.</p>
+      </details>
+    </div>
+    <form id="report-form" novalidate>
+      <div class="choices"><label><input type="checkbox" name="native1440" required> <b>I followed the rule above for this whole test.</b> The form unlocks once this is ticked.</label></div>
+      <fieldset id="report-body" disabled>
+        <legend>What you tested</legend>
+        <div class="row">
+          <label>Build <select name="build" required></select></label>
+          <label>PC <select name="rig" required></select><small><a href="#specs">Add or change a PC</a></small></label>
+          <label>Version <input name="version" maxlength="60" placeholder="commit or release, e.g. a1b2c3d"><small>Optional, helps when a build changes fast</small></label>
+        </div>
+        <h3>Upscaler, from 1440p to 4K</h3>
+        <div class="choices" id="upscaler"></div>
+        <h3>Ray tracing</h3>
+        <div class="choices" id="rt"></div>
+        <p class="small muted">Either is fine. On and off are scored separately and never averaged together; a build shows whichever scores higher, labelled. Only ray tracing on can reach full parity with the Series X.</p>
+        <h3>How far did it get on your PC?</h3>
+        <div class="choices" id="reached"></div>
+        <div class="row">
+          <label>Minutes played <input name="minutes" type="number" min="1" max="1440" required></label>
+          <label>Crashes in that time <input name="crashes" type="number" min="0" max="200" value="0" required><small>Shown on the build's card; not scored</small></label>
+        </div>
+
+        <div id="world-only">
+          <h3>Frame rate, in the world</h3>
+          <p class="small muted">Read it from an overlay (MSI Afterburner with RTSS, AMD Adrenalin, the NVIDIA app or Steam's) after a few minutes of normal play, not in a loading screen or a menu.</p>
+          <div class="row">
+            <label>Average fps <input name="fpsAvg" type="number" step="0.1" min="0.1" max="300"></label>
+            <label>Lowest fps <input name="fpsLow" type="number" step="0.1" min="0" max="300"></label>
+            <label>Highest fps <input name="fpsMax" type="number" step="0.1" min="0" max="300"></label>
+          </div>
+          <label>Frame-time log (optional, counts 4×) <input name="log" type="file" accept=".csv,.json,.txt"><small>PresentMon, CapFrameX or OCAT, at least a minute of play. It's read in your browser; only the numbers are sent.</small></label>
+          <p id="log-out" class="small"></p>
+
+          <h3>Memory, at 1440p upscaled to 4K</h3>
+          <div class="row">
+            <label>Video memory used (GB) <input name="vramUsed" type="number" step="0.1" min="0" max="48"></label>
+            <label>RAM used by the game (GB) <input name="ramUsed" type="number" step="0.5" min="0" max="256"></label>
+          </div>
+          <div class="choices">
+            <label><input type="checkbox" name="vramOut"> My card ran out of video memory (heavy stutter, textures vanishing, an out-of-memory warning)</label>
+            <label><input type="checkbox" name="ramOut"> My RAM was full (the PC slowed down, Windows paged to disk)</label>
+          </div>
+
+          <h3>Graphical fidelity, compared with the Series X version</h3>
+          <div class="choices" id="picture"></div>
+          <p class="small muted">Then each part of the picture. Pick "Not sure" rather than guessing.</p>
+          <div class="feat" id="features"></div>
+        </div>
+
+        <h3>Evidence (optional, makes your report count more)</h3>
+        <label>Link to your screenshot in #evidence <input name="screenshot" placeholder="right-click your message → Copy message link"><small>A 4K (about 3840×2160; windowed is fine) screenshot in the world with your fps overlay showing. It backs your report up. No 4K screen? Open "No 4K screen?" at the top of this form.</small></label>
+        <label>Anything else <textarea name="note" rows="2" maxlength="500"></textarea></label>
+        <ul class="issues" id="report-issues"></ul>
+        <p><button class="btn primary" type="submit">Send report</button></p>
+      </fieldset>
+    </form>
+  </section>
+
+  <section id="view-specs" class="view hidden">
+    <h1>My PC</h1>
+    <p class="lede">Your specs are saved once and attached to every report, so the Lab can compare a 4090 with a 3060 fairly. You can add up to 3 PCs. Once a PC has reports, its specs are locked; add an upgraded PC under a new name.</p>
+    <div id="rigs"></div>
+    <form id="rig-form" class="card">
+      <h3 style="margin-top:0">Add a PC</h3>
+      <label>Fill in from DxDiag (optional) <input type="file" name="dxdiag" accept=".txt"><small>Win+R, type dxdiag, "Save All Information". Read in your browser only; nothing from the file is uploaded.</small></label>
+      <div class="row">
+        <label>Name <input name="label" maxlength="30" value="My PC"></label>
+        <label>Graphics card <select name="gpu" required></select></label>
+        <label>Processor <select name="cpu" required></select></label>
+        <label>RAM <select name="ram" required></select></label>
+        <label>System <select name="os"><option>Windows 11</option><option>Windows 10</option><option>Linux</option><option>Other</option></select></label>
+      </div>
+      <p class="small muted">Card not listed? Pick the closest one and say which in your reports' notes; we add cards as people ask.</p>
+      <button class="btn primary" type="submit">Save PC</button>
+    </form>
+  </section>
+
+  <section id="view-nominate" class="view hidden">
+    <h1>Nominate a build</h1>
+    <p class="lede">Trusted Testers (3 builds tested) can put a build forward. It opens for testing once Trusted Testers give it 5 endorsement points (Veterans count double). Builds already on PortWatch open straight away.</p>
+    <div class="notice"><b>Public source only.</b> Give the build's GitHub repository. Never post or ask for download links, game files or executables, here or in the server: they get deleted, and copies of builds are a common way to spread malware.</div>
+    <form id="nominate-form" class="card">
+      <div class="row">
+        <label>GitHub repository <input name="repo" required placeholder="owner/name"></label>
+        <label>Game process name <input name="exeName" maxlength="60" placeholder="optional, for frame-time logs"></label>
+      </div>
+      <label>Why should it be tested? <textarea name="reason" rows="3" required minlength="20" maxlength="500"></textarea></label>
+      <p><button class="btn primary" type="submit">Nominate</button></p>
+    </form>
+  </section>
+
+  <section id="view-me" class="view hidden">
+    <h1>Me</h1>
+    <div id="me-box"><p class="muted">Loading…</p></div>
+  </section>
+</div>
+<script type="module" src="../assets/js/lab-app.js"></script>
+</body>
+</html>

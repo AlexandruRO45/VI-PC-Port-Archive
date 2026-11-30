@@ -16,6 +16,7 @@
   <script src="../assets/js/theme.js"></script>
   <script type="module" src="dashboard.js"></script>
   <script type="module" src="pinned-editor.js"></script>
+  <script type="module" src="lab-tab.js"></script>
 </head>
 <body>
   <header class="nav is-scrolled">
@@ -28,6 +29,12 @@
   </header>
 
   <main class="wrap db">
+    <nav class="db-tabs" role="tablist" aria-label="Dashboard">
+      <button type="button" role="tab" id="tab-site" aria-controls="panel-site" aria-selected="true" data-tab="site">Site</button>
+      <button type="button" role="tab" id="tab-lab" aria-controls="panel-lab" aria-selected="false" data-tab="lab" tabindex="-1">Lab</button>
+    </nav>
+
+    <div id="panel-site" role="tabpanel" aria-labelledby="tab-site">
     <!-- Works without the Supabase sign-in: publishing commits data/pinned.json through GitHub (pinned-editor.js). -->
     <section class="card db-panel db-pin" aria-labelledby="pin-editor-title">
       <h3 id="pin-editor-title">Pinned message <span id="pin-state" class="db-pill">…</span></h3>
@@ -120,6 +127,50 @@
         <div class="card db-panel"><h3>Live activity</h3><ol id="feed" class="db-feed"></ol></div>
       </div>
     </section>
+    </div>
+
+    <!-- PortWatch Lab (lab-tab.js): reads the Lab API with the Lab admin token, not the Supabase sign-in. -->
+    <div id="panel-lab" class="db-lab" role="tabpanel" aria-labelledby="tab-lab" hidden>
+      <details class="card db-panel db-pin-token db-lab-token" id="lab-token-box">
+        <summary>Lab admin token: <span id="lab-token-state">not set</span></summary>
+        <p class="fine">Paste <b>LAB_ADMIN_TOKEN</b> (the same one the GitHub Action uses). It's kept in this browser on this PC and sent only to portwatch-vi.xyz/api/lab.</p>
+        <form id="lab-token-form" class="db-pin-tokenrow">
+          <input type="password" id="lab-token" placeholder="LAB_ADMIN_TOKEN" autocomplete="off" spellcheck="false">
+          <button type="submit" class="gh-link">Save token</button>
+          <button type="button" class="toggle" id="lab-token-forget" hidden>Forget</button>
+        </form>
+      </details>
+
+      <section id="lab-app" hidden>
+        <div class="db-lab-bar">
+          <span class="fine" id="lab-status" aria-live="polite"></span>
+          <span class="fine" id="lab-queue"></span>
+          <button type="button" class="toggle" id="lab-refresh">Refresh</button>
+        </div>
+        <div class="db-tiles" id="lab-tiles"></div>
+
+        <div class="card db-panel db-wide">
+          <h3>Warnings <span id="lab-warn-count" class="db-pill">0</span></h3>
+          <div id="lab-warnings"></div>
+        </div>
+
+        <div class="card db-panel db-wide"><h3>Open builds</h3><div id="lab-builds"></div></div>
+
+        <div class="db-grid">
+          <div class="card db-panel"><h3>Testers by level</h3><div id="lab-levels"></div></div>
+          <div class="card db-panel"><h3>New testers per day · 30 days</h3><div id="lab-joined" class="db-chart2"></div></div>
+          <div class="card db-panel"><h3>Reports per day by build · 30 days</h3><div id="lab-perday-build" class="db-chart2"></div></div>
+          <div class="card db-panel"><h3>Reports per day by RT mode · 30 days</h3><div id="lab-perday-rt" class="db-chart2"></div></div>
+        </div>
+
+        <div class="card db-panel db-wide"><h3>Top testers</h3><div id="lab-top"></div></div>
+        <div class="card db-panel db-wide">
+          <h3>Recent reports</h3>
+          <p class="fine">With names. Flagged reports are tinted red, testers marked untrusted orange.</p>
+          <div id="lab-recent"></div>
+        </div>
+      </section>
+    </div>
   </main>
 </body>
 </html>

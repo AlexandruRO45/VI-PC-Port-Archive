@@ -40,3 +40,85 @@
 .db-feed li { display: flex; gap: 8px; color: var(--ink-2); }
 .db-feed time { color: var(--faint); font-variant-numeric: tabular-nums; flex: none; }
 @media (max-width: 900px) { .db-tiles { grid-template-columns: repeat(3, 1fr); } .db-grid { grid-template-columns: 1fr; } }
+
+/* Tabs: Site and Lab */
+.db-tabs { display: flex; gap: 6px; margin: 0 0 14px; border-bottom: 1px solid var(--line); }
+.db-tabs [role="tab"] { font: 700 14px var(--body); padding: 9px 16px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none; color: var(--muted); cursor: pointer; }
+.db-tabs [role="tab"][aria-selected="true"] { color: var(--ink); border-bottom-color: var(--violet); }
+.db-tabs [role="tab"]:focus-visible { outline: 2px solid var(--violet); outline-offset: -2px; border-radius: 8px 8px 0 0; }
+
+/* Lab tab (lab-tab.js). Builds take the categorical slots in a fixed order; one series uses slot 1. */
+.db-lab {
+  --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a; --series-4: #eda100;
+  --series-5: #e87ba4; --series-6: #008300; --series-7: #6250d6; --series-8: #e34948;
+  --viz-track: #cde2fb; --viz-axis: #c3c2b7; --ev-0: #86b6ef; --ev-1: #3987e5; --ev-2: #1c5cab; --ev-3: #0d366b;
+  --st-bad: #d03b3b; --st-warn: #b7791f;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .db-lab {
+    --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #c98500;
+    --series-5: #d55181; --series-6: #0ca30c; --series-7: #9085e9; --series-8: #e66767;
+    --viz-track: #184f95; --viz-axis: #383835; --ev-0: #184f95; --ev-1: #2a78d6; --ev-2: #5598e7; --ev-3: #9ec5f4;
+    --st-bad: #ff8a8e; --st-warn: #ffcf70;
+  }
+}
+:root[data-theme="dark"] .db-lab {
+  --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #c98500;
+  --series-5: #d55181; --series-6: #0ca30c; --series-7: #9085e9; --series-8: #e66767;
+  --viz-track: #184f95; --viz-axis: #383835; --ev-0: #184f95; --ev-1: #2a78d6; --ev-2: #5598e7; --ev-3: #9ec5f4;
+  --st-bad: #ff8a8e; --st-warn: #ffcf70;
+}
+.db-lab-token { margin: 0 0 14px; padding: 14px 20px; border-top: 1px solid var(--line); }
+.db-lab-token[open] summary { margin-bottom: 8px; }
+.db-lab-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.db-lab-bar .fine { margin: 0; }
+.db-lab-bar .toggle { margin-left: auto; }
+#lab-app.is-loading .db-tiles, #lab-app.is-loading .card { opacity: .55; transition: opacity .2s; }
+.db-lab .db-pill.is-zero { background: var(--soft-2); color: var(--muted); }
+.db-chart2 { min-width: 0; }
+.db-svg { display: block; max-width: 100%; height: auto; margin-top: 6px; overflow: visible; }
+.db-gridline { stroke: var(--line); stroke-width: 1; }
+.db-base { stroke: var(--viz-axis); stroke-width: 1; }
+.db-tick { fill: var(--muted); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.db-hit { outline: none; }
+.db-hit:hover > :not(rect[fill="transparent"]), .db-hit:focus > :not(rect[fill="transparent"]) { filter: brightness(1.15); }
+.db-hit:focus-visible rect[fill="transparent"] { stroke: var(--ink); stroke-width: 1; }
+.db-s1 { fill: var(--series-1); background: var(--series-1); } .db-s2 { fill: var(--series-2); background: var(--series-2); }
+.db-s3 { fill: var(--series-3); background: var(--series-3); } .db-s4 { fill: var(--series-4); background: var(--series-4); }
+.db-s5 { fill: var(--series-5); background: var(--series-5); } .db-s6 { fill: var(--series-6); background: var(--series-6); }
+.db-s7 { fill: var(--series-7); background: var(--series-7); } .db-s8 { fill: var(--series-8); background: var(--series-8); }
+.db-e0 { background: var(--ev-0); } .db-e1 { background: var(--ev-1); } .db-e2 { background: var(--ev-2); } .db-e3 { background: var(--ev-3); }
+.db-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 4px 0 0; font-size: 12.5px; color: var(--ink-2); }
+.db-key { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+.db-tableview summary { margin-top: 6px; font-size: 12px; color: var(--muted); cursor: pointer; }
+.db-meters { display: grid; gap: 7px; margin-top: 10px; }
+.db-meter { display: grid; grid-template-columns: minmax(90px, 34%) minmax(40px, 1fr) 3.5ch; gap: 10px; align-items: center; font-size: 13px; }
+.db-meter b { text-align: right; font-variant-numeric: tabular-nums; }
+.db-track { display: block; height: 10px; border-radius: 999px; background: var(--viz-track); overflow: hidden; }
+.db-track i { display: block; height: 100%; border-radius: 999px; background: var(--series-1); }
+.db-scroll { overflow-x: auto; margin-top: 8px; }
+.db-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.db-table th, .db-table td { text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.db-table th { color: var(--muted); font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; white-space: nowrap; }
+.db-table .num { text-align: right; white-space: nowrap; }
+.db-table small { font-size: 11.5px; }
+.db-table tr.is-flagged td { background: color-mix(in srgb, var(--st-bad) 10%, transparent); }
+.db-table tr.is-untrusted td { background: color-mix(in srgb, var(--st-warn) 12%, transparent); }
+.db-table tr.db-noterow td { border-bottom-color: var(--line); padding-top: 0; color: var(--ink-2); }
+.db-recent tr:has(+ .db-noterow) td { border-bottom: 0; }
+.db-evcell { min-width: 140px; }
+.db-seg { display: inline-flex; gap: 2px; width: 90px; height: 8px; vertical-align: middle; margin-right: 6px; }
+.db-seg i { display: block; min-width: 3px; }
+.db-seg i:first-child { border-radius: 999px 0 0 999px; } .db-seg i:last-child { border-radius: 0 999px 999px 0; } .db-seg i:only-child { border-radius: 999px; }
+.db-tag { display: inline-block; margin-left: 4px; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; border: 1px solid var(--line); color: var(--ink-2); white-space: nowrap; }
+.db-tag.is-bad { color: var(--st-bad); border-color: color-mix(in srgb, var(--st-bad) 45%, var(--line)); }
+.db-tag.is-warn { color: var(--st-warn); border-color: color-mix(in srgb, var(--st-warn) 45%, var(--line)); }
+.db-tag.is-staff { color: var(--fg-violet, var(--violet)); }
+.db-bad { color: var(--st-bad); }
+.db-warnings { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+.db-warnings li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: start; padding: 10px 12px; border-radius: 12px; background: var(--alert-bg); font-size: 13.5px; }
+.db-warn-icon { color: var(--st-warn); font-weight: 800; }
+.db-warnings time { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.db-tip { position: fixed; z-index: 50; max-width: 300px; padding: 7px 10px; border-radius: 10px; background: var(--ink); color: var(--bg); font-size: 12.5px; line-height: 1.35; pointer-events: none; box-shadow: 0 6px 20px rgba(0, 0, 0, .2); }
+.db-tip b { display: block; font-size: 14px; font-variant-numeric: tabular-nums; }
+.db-tip span { opacity: .8; }

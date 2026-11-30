@@ -143,6 +143,13 @@ h1, h2, h3, h4 { font-family: var(--display); letter-spacing: -.02em; margin: 0;
 .nav-links a { text-decoration: none; color: var(--ink-2); font-weight: 500; font-size: 14px; padding: 7px 12px; border-radius: 999px; transition: background .15s; }
 .nav-links a:hover { background: var(--soft); }
 .nav-links .nav-warn { color: var(--red); }
+/* PortWatch Lab tab: a separate page, so it wears the Lab's teal-to-violet gradient (--lab-grad, set with
+   the Lab bar's styles) instead of looking like another section of this one. */
+.nav-links .nav-lab { display: inline-flex; align-items: center; gap: 6px; margin-left: 4px; padding: 6px 13px 6px 10px; color: #fff; font-weight: 700; background: var(--lab-grad); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .22); transition: filter .15s, box-shadow .15s; }
+.nav-links .nav-lab svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.nav-links .nav-lab circle { fill: currentColor; stroke: none; }
+.nav-links .nav-lab:hover { background: var(--lab-grad); filter: brightness(1.08) saturate(1.1); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .4); }
+.nav-links .nav-lab:focus-visible { outline: 2px solid var(--lab-ink); outline-offset: 2px; }
 .nav-updated { margin-left: auto; font-size: 13px; color: var(--muted); display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
 /* Theme setting (built by assets/js/theme.js) */
 .theme-pick { position: relative; margin-left: auto; flex: none; }
@@ -219,8 +226,8 @@ html:not([lang="en"]) .nav-links a { padding-inline: 9px; }
 .watching { margin: 0; padding: 4px 12px; border: 1px solid rgba(255, 255, 255, .3); border-radius: 999px; background: rgba(255, 255, 255, .12); color: #fff; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .watching[hidden] { display: none; }
 .hero-ctas { display: flex; flex-wrap: wrap; gap: 10px; }
-.follow-x, .star-gh { display: inline-flex; align-items: center; gap: 10px; padding: 3px 18px 3px 3px; border: 2px solid transparent; border-radius: 999px; color: #fff; font-size: 14.5px; font-weight: 700; line-height: 1; text-decoration: none; white-space: nowrap; transition: transform .15s, border-color .15s, box-shadow .15s; }
-.follow-x svg, .star-gh svg { width: 30px; height: 30px; flex: none; }
+.follow-x, .star-gh, .join-fx { display: inline-flex; align-items: center; gap: 10px; padding: 3px 18px 3px 3px; border: 2px solid transparent; border-radius: 999px; color: #fff; font-size: 14.5px; font-weight: 700; line-height: 1; text-decoration: none; white-space: nowrap; transition: transform .15s, border-color .15s, box-shadow .15s; }
+.follow-x svg, .star-gh svg, .join-fx svg { width: 30px; height: 30px; flex: none; }
 .follow-x { background: linear-gradient(#000, #000) padding-box, var(--grad) border-box; box-shadow: 0 6px 22px rgba(255, 46, 126, .4); }
 .follow-x svg { padding: 6px; border-radius: 50%; background: #fff; fill: #000; }
 .follow-x:hover { box-shadow: 0 10px 30px rgba(255, 46, 126, .65); }
@@ -228,13 +235,18 @@ html:not([lang="en"]) .nav-links a { padding-inline: 9px; }
 .star-gh svg { fill: #fff; }
 .star-gh .star { width: 15px; height: 15px; fill: var(--gold); }
 .star-gh:hover { border-color: var(--gold); box-shadow: 0 6px 22px rgba(255, 194, 77, .4); }
-.follow-x:hover, .star-gh:hover { transform: translateY(-2px); }
-.follow-x:active, .star-gh:active { transform: none; }
-.follow-x:focus-visible, .star-gh:focus-visible { outline: 3px solid #fff; outline-offset: 3px; border-radius: 999px; }
+/* Fluxer's own indigo (#4641d9, fluxer.com's theme colour). Its mark is already a disc, drawn white here
+   so the two waves show the indigo through, like the logo sitting in the X pill's white disc. */
+.join-fx { border-color: rgba(255, 255, 255, .35); background: #4641d9; box-shadow: 0 6px 22px rgba(70, 65, 217, .45); }
+.join-fx svg { fill: #fff; }
+.join-fx:hover { border-color: #fff; box-shadow: 0 10px 30px rgba(70, 65, 217, .7); }
+.follow-x:hover, .star-gh:hover, .join-fx:hover { transform: translateY(-2px); }
+.follow-x:active, .star-gh:active, .join-fx:active { transform: none; }
+.follow-x:focus-visible, .star-gh:focus-visible, .join-fx:focus-visible { outline: 3px solid #fff; outline-offset: 3px; border-radius: 999px; }
 @media (max-width: 520px) {
   .hero-ctas { gap: 8px; }
-  .follow-x, .star-gh { gap: 7px; padding-right: 11px; font-size: 13.5px; }
-  .follow-x svg, .star-gh svg:not(.star) { width: 28px; height: 28px; }
+  .follow-x, .star-gh, .join-fx { gap: 7px; padding-right: 11px; font-size: 13.5px; }
+  .follow-x svg, .star-gh svg:not(.star), .join-fx svg { width: 28px; height: 28px; }
 }
 .live-dot { width: 9px; height: 9px; border-radius: 50%; background: #ff4d8d; box-shadow: 0 0 0 0 rgba(255, 77, 141, .7); animation: pulse 2s infinite; }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(255, 77, 141, .65); } 70% { box-shadow: 0 0 0 10px rgba(255, 77, 141, 0); } 100% { box-shadow: 0 0 0 0 rgba(255, 77, 141, 0); } }
@@ -369,6 +381,16 @@ html:not([lang="en"]) .nav-links a { padding-inline: 9px; }
 .pin-cta-btn b { font-size: 14.5px; font-weight: 800; letter-spacing: -.01em; }
 .pin-cta-btn small { font-size: 12px; font-weight: 600; color: #6a6185; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pin-cta-btn svg { width: 22px; height: 22px; flex: none; padding: 4px; border-radius: 50%; background: var(--grad); fill: none; stroke: #fff; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; box-sizing: border-box; }
+/* A call-out that links to Fluxer wears Fluxer's indigo (#4641d9) and mark (pinned.js), like the hero pill.
+   The mark is a white disc whose waves show the button's indigo through. */
+.pin-cta-fluxer { background: linear-gradient(135deg, rgba(70, 65, 217, .62), rgba(122, 92, 255, .34)); border-color: rgba(170, 166, 255, .55); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16), 0 8px 26px rgba(70, 65, 217, .38); }
+.pin-cta-fluxer .pin-cta-title { color: #dcdaff; }
+.pin-cta-fluxer .pin-cta-title svg { filter: drop-shadow(0 0 6px rgba(150, 145, 255, .7)); }
+.pin-cta-fluxer .pin-cta-btn { background: #4641d9; color: #fff; border: 1px solid rgba(255, 255, 255, .28); box-shadow: 0 6px 18px rgba(70, 65, 217, .55); }
+.pin-cta-fluxer .pin-cta-btn:hover { box-shadow: 0 10px 26px rgba(70, 65, 217, .75); }
+.pin-cta-fluxer .pin-cta-btn small { color: rgba(255, 255, 255, .74); }
+.pin-cta-fluxer .pin-cta-btn svg:not(.pin-cta-mark) { background: #fff; stroke: #4641d9; }
+.pin-cta-btn .pin-cta-mark { width: 30px; height: 30px; padding: 0; border-radius: 50%; background: none; fill: #fff; stroke: none; }
 @media (prefers-reduced-motion: reduce) { .pin-cta-btn { transition: none; } .pin-cta-btn:hover { transform: none; } }
 @keyframes pin-in { from { opacity: 0; transform: translateY(10px); } }
 
@@ -473,6 +495,53 @@ html:not([lang="en"]) .nav-links a { padding-inline: 9px; }
 :root { --wl-grad: linear-gradient(90deg, #ffd43b 0%, #ffad1f 50%, #ff7417 100%); --wl-text: linear-gradient(90deg, #df9500, #f0600a); --fg-wl: #a45200; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --wl-text: linear-gradient(90deg, #ffd43b, #ff8f2a); --fg-wl: #ffb45c; } }
 :root[data-theme="dark"] { --wl-text: linear-gradient(90deg, #ffd43b, #ff8f2a); --fg-wl: #ffb45c; }
+/* ---------- PortWatch Lab (experimental) bar ----------
+   A smaller second bar under the main one, in its own teal-to-violet colours so it never reads as the main
+   number. While no build has a Lab score it shows a moving striped track ("collecting data"). */
+:root { --lab-grad: linear-gradient(90deg, #00c2a8 0%, #2f8cff 55%, #7a5cff 100%); --lab-ink: #0b7d70; --lab-tint: rgba(0, 194, 168, .07); --lab-tint-2: rgba(47, 140, 255, .07); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --lab-ink: #4fe0cb; --lab-tint: rgba(0, 194, 168, .1); --lab-tint-2: rgba(47, 140, 255, .1); } }
+:root[data-theme="dark"] { --lab-ink: #4fe0cb; --lab-tint: rgba(0, 194, 168, .1); --lab-tint-2: rgba(47, 140, 255, .1); }
+.lab-bar { position: relative; margin-top: 14px; padding: 18px 24px 16px; border-radius: 24px; overflow: hidden; background: radial-gradient(120% 140% at 0% 0%, var(--lab-tint), transparent 55%), radial-gradient(120% 140% at 100% 100%, var(--lab-tint-2), transparent 55%), var(--surface); animation: rise .6s ease both; }
+.lab-bar[hidden] { display: none; }
+.lab-bar::before { content: ""; position: absolute; inset: 0 0 auto; height: 3px; background: var(--lab-grad); }
+.lab-head { display: grid; grid-template-columns: 42px minmax(0, 1fr) auto; align-items: center; gap: 14px; }
+.lab-icon { width: 42px; height: 42px; border-radius: 13px; display: grid; place-items: center; background: var(--lab-grad); box-shadow: 0 6px 18px rgba(47, 140, 255, .3); }
+.lab-icon svg { width: 24px; height: 24px; fill: none; stroke: #fff; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.lab-icon circle { fill: #fff; stroke: none; }
+.lab-title { min-width: 0; }
+.lab-kicker { margin: 0 0 1px; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; font-size: 11.5px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--lab-ink); }
+.lab-chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px 2px 8px; border-radius: 999px; border: 1px dashed currentColor; font-size: 10.5px; letter-spacing: .06em; }
+.lab-chip i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: lab-blink 1.6s ease-in-out infinite; }
+@keyframes lab-blink { 50% { opacity: .25; } }
+.lab-name { margin: 0; font-family: var(--display); font-size: 19px; font-weight: 800; letter-spacing: -.02em; line-height: 1.2; }
+.lab-score { font-family: var(--display); font-size: 40px; font-weight: 900; line-height: 1; letter-spacing: -.04em; font-variant-numeric: tabular-nums; background: var(--lab-grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.lab-score small { font-size: .5em; letter-spacing: 0; }
+.lab-score.is-empty { color: var(--faint); background: none; -webkit-background-clip: border-box; background-clip: border-box; }
+.lab-track { margin-top: 14px; height: 14px; }
+.lab-track .bar-fill { background: var(--lab-grad); }
+.lab-track.is-empty { background: repeating-linear-gradient(-45deg, var(--soft-2) 0 9px, var(--soft) 9px 18px); background-size: 25.46px 25.46px; animation: lab-stripes 1.1s linear infinite; }
+@keyframes lab-stripes { to { background-position: 25.46px 0; } }
+.lab-meta { margin: 9px 0 0; font-size: 13.5px; color: var(--muted); }
+.lab-meta a { color: var(--ink); font-weight: 650; text-decoration: none; border-bottom: 1.5px solid rgba(47, 140, 255, .4); }
+.lab-meta a:hover { border-bottom-color: #2f8cff; }
+.lab-rt { display: inline-block; padding: 0 7px; border-radius: 999px; background: var(--soft-2); font-size: 11.5px; font-weight: 700; color: var(--ink-2); }
+.lab-foot { margin: 10px 0 0; padding-top: 10px; border-top: 1px dashed var(--line); display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; font-size: 12.5px; color: var(--muted); }
+.lab-rule { font-weight: 700; color: var(--ink-2); }
+.lab-links { margin-left: auto; display: inline-flex; gap: 14px; align-items: center; }
+.lab-links a { color: var(--lab-ink); font-weight: 700; text-decoration: none; }
+.lab-links a:hover { text-decoration: underline; }
+.lab-cta { padding: 5px 12px; border-radius: 999px; background: var(--lab-grad); color: #fff !important; box-shadow: 0 4px 14px rgba(47, 140, 255, .28); }
+.lab-cta:hover { text-decoration: none !important; filter: brightness(1.06); }
+@media (max-width: 640px) {
+  .lab-bar { padding: 16px 16px 14px; }
+  .lab-head { grid-template-columns: 36px minmax(0, 1fr) auto; gap: 10px; }
+  .lab-icon { width: 36px; height: 36px; border-radius: 11px; }
+  .lab-name { font-size: 16px; }
+  .lab-score { font-size: 32px; }
+  .lab-links { margin-left: 0; }
+}
+@media (prefers-reduced-motion: reduce) { .lab-track.is-empty, .lab-chip i, .lab-bar { animation: none; } }
+
 .team-bars { display: grid; gap: 12px; margin-top: 14px; }
 .team-bars[hidden] { display: none; }
 .team { position: relative; overflow: hidden; border-radius: var(--radius); }
@@ -777,6 +846,28 @@ a.tag-proof:hover { text-decoration: underline; }
 .cover-Legal { background: linear-gradient(135deg, #1b1446, #7a5cff); }
 .cover-Safety { background: linear-gradient(135deg, #0f4c45, #16a36a 55%, #ffc24d); }
 .cover-Leak { background: linear-gradient(135deg, #4b2386, #ff2e7e); }
+/* One-time PortWatch Lab introduction (showLabIntro in app.js): slides in at the bottom right, once per browser. */
+.lab-intro { position: fixed; right: 20px; bottom: 20px; z-index: 70; width: min(372px, calc(100vw - 32px)); padding: 18px 18px 16px; border-radius: 22px; overflow: hidden; background: radial-gradient(120% 140% at 0% 0%, var(--lab-tint), transparent 55%), radial-gradient(120% 140% at 100% 100%, var(--lab-tint-2), transparent 55%), var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow-lg), 0 18px 50px rgba(47, 140, 255, .22); opacity: 0; transform: translateY(18px) scale(.98); transition: opacity .35s ease, transform .4s cubic-bezier(.2, .8, .2, 1); }
+.lab-intro::before { content: ""; position: absolute; inset: 0 0 auto; height: 3px; background: var(--lab-grad); }
+.lab-intro.is-in { opacity: 1; transform: none; }
+.lab-intro-head { display: flex; align-items: center; gap: 12px; margin: 0 34px 12px 0; }
+.lab-intro .lab-icon { flex: none; width: 40px; height: 40px; border-radius: 12px; }
+.lab-intro-kicker { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 9px; font-size: 11.5px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--lab-ink); }
+.lab-intro-new { padding: 2px 8px; border-radius: 999px; background: var(--lab-grad); color: #fff; font-size: 10px; letter-spacing: .06em; box-shadow: 0 3px 10px rgba(47, 140, 255, .3); }
+.lab-intro h2 { margin: 0 0 6px; font-family: var(--display); font-size: 22px; font-weight: 900; line-height: 1.15; letter-spacing: -.03em; color: var(--ink); }
+.lab-intro-text { margin: 0 0 15px; font-size: 14px; line-height: 1.5; color: var(--ink-2); }
+.lab-intro-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.lab-intro-try { display: inline-flex; align-items: center; gap: 6px; padding: 9px 16px; border-radius: 999px; background: var(--lab-grad); color: #fff; font-size: 14px; font-weight: 800; text-decoration: none; box-shadow: 0 6px 18px rgba(47, 140, 255, .32); transition: transform .15s, box-shadow .15s; }
+.lab-intro-try:hover { transform: translateY(-1px); box-shadow: 0 10px 24px rgba(47, 140, 255, .45); }
+.lab-intro-read { color: var(--lab-ink); font-size: 14px; font-weight: 700; text-decoration: none; }
+.lab-intro-read:hover { text-decoration: underline; text-underline-offset: 3px; }
+.lab-intro a:focus-visible, .lab-intro-close:focus-visible { outline: 2px solid var(--lab-ink); outline-offset: 3px; }
+.lab-intro-close { position: absolute; top: 12px; right: 12px; width: 30px; height: 30px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%; background: var(--soft); color: var(--ink-2); cursor: pointer; transition: background .15s; }
+.lab-intro-close:hover { background: var(--soft-2); color: var(--ink); }
+.lab-intro-close svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; }
+@media (max-width: 520px) { .lab-intro { left: 12px; right: 12px; bottom: 12px; width: auto; } .lab-intro h2 { font-size: 20px; } }
+@media (prefers-reduced-motion: reduce) { .lab-intro { transform: none; transition: opacity .2s; } .lab-intro-try { transition: none; } .lab-intro-try:hover { transform: none; } }
+.cover-Lab { background: radial-gradient(90% 90% at 85% 10%, rgba(255, 255, 255, .18), transparent 60%), linear-gradient(135deg, #00a892 0%, #2f8cff 55%, #7a5cff 100%); }
 
 .reader { width: min(760px, calc(100% - 24px)); max-height: calc(100vh - 48px); padding: 0; border: 0; border-radius: 26px; box-shadow: 0 40px 120px rgba(10, 8, 30, .35); overflow: auto; background: var(--surface); color: var(--ink); }
 .reader::backdrop { background: rgba(14, 12, 30, .55); backdrop-filter: blur(4px); }
@@ -969,7 +1060,14 @@ a.tag { text-decoration: none; }
   .reader-inner { padding: 20px 20px 26px; }
 }
 @media (max-width: 760px) {
-  .nav-links { display: none; }
+  /* Phones lose the section tabs but keep the Lab tab, the one way into the Lab from the top. The row's
+     28px gaps would leave it no room next to the language and theme buttons, so they tighten here. */
+  .nav-inner { gap: 12px; }
+  .nav-links { flex: none; margin-left: 0; }
+  .nav-links a:not(.nav-lab) { display: none; }
+  .nav-links .nav-lab { gap: 5px; padding: 5px 11px 5px 8px; font-size: 13px; }
+  .nav-links .nav-lab svg { width: 15px; height: 15px; }
+  .lang-pick ~ .theme-pick, .nav-updated ~ .theme-pick { margin-left: -4px; }
   .hero { margin: 6px 6px 0; border-radius: 22px; }
   .overall { padding: 22px 18px; }
   .ov-stats { grid-template-columns: repeat(2, 1fr); width: 100%; }

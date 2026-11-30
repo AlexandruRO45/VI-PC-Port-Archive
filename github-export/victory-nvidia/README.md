@@ -1,14 +1,14 @@
 # VIctory-NVIDIA GitHub export
 
-Issues, pull requests and comments from `trustno1-coder/VIctory-NVIDIA`, exported from the GitHub REST API on 2026-11-29.
+Issues, pull requests and comments from `trustno1-coder/VIctory-NVIDIA`, exported from the GitHub REST API on 2026-11-30.
 
 Each file in `data/` is gzipped JSON Lines: one API object per line, unchanged.
 
 | File | Contents | Items |
 |---|---|---|
-| `issues_and_prs.jsonl.gz` | every issue and PR (title, body, labels, state, author) | 1,516 |
-| `pulls.jsonl.gz` | PR details (head and base branch, merge state) | 1,499 |
-| `issue_comments.jsonl.gz` | conversation comments on issues and PRs | 6,596 |
+| `issues_and_prs.jsonl.gz` | every issue and PR (title, body, labels, state, author) | 1,700 |
+| `pulls.jsonl.gz` | PR details (head and base branch, merge state) | 1,604 |
+| `issue_comments.jsonl.gz` | conversation comments on issues and PRs | 7,249 |
 | `review_comments.jsonl.gz` | inline code-review comments | 26 |
 | `labels.jsonl.gz` | labels | 50 |
 

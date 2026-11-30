@@ -27,13 +27,27 @@ BUILD = ROOT / "build"
 BASE_SUITES = ("cpu", "xmem", "xapu", "xgameruntime", "xcrdapi", "graphics", "graphics-abi", "guest-frame", "present", "lanes", "lanes-selftest", "lanes-shader-cache", "lanes-raster-tables", "lanes-compute-root", "lanes-compute-root-recovery", "lanes-compute-root-srv", "lanes-large-dispatch", "lanes-late-pipeline", "lanes-bindless-compute", "lanes-compute-heap-stride", "lanes-benchmark",
                "cpu-benchmark", "d3d12-exports", "d3d12-features", "d3d12-indirect", "d3d12-queries", "d3d12-queues", "d3d12-tables",
                "d3d12-heaps", "d3d12-placement", "d3d12-copy-resource", "d3d12-draw", "d3d12-stream", "d3d12-frame-events",
-               "d3d12-guids", "d3d12-signatures", "xg-provider")
+               "d3d12-guids", "d3d12-signatures", "xg-provider", "lanes-descriptor-tail")
 OPTIONAL_PROVIDERS = {"dxc-utils": "dxc-utils/dxcompiler.dll", "xg": "xg/xg_xs.dll"}
 SUITES = (*BASE_SUITES, "d3d12-mesh", *OPTIONAL_PROVIDERS)
+# Suites that stage binaries `build.py` produces: the target that rebuilds them,
+# the files it writes and the sources it compiles. An incremental check builds
+# none of this, so verify refuses a binary that its sources outdate rather than
+# gating either an old provider or an old guest. `runtime/xg` holds that crate
+# and the guests it links, so its folder speaks for both.
+BUILT_SUITES = {
+    "xg-provider": ("xg",
+                    ("xg-provider/xg_xs.dll", "xg-provider/xg-dcc.exe", "xg-provider/xg-library.exe",
+                     "xg-provider/xg-texture.exe"),
+                    ("runtime/xg", "runtime/xg-layout", "build.py", "Cargo.lock")),
+    "dxc-utils": ("dxc-utils",
+                  ("dxc-utils/dxcompiler_xs.dll", "dxc-utils/dxc-utils.exe", "dxc-utils/xdxr-link.exe"),
+                  ("runtime/dxc", "build.py", "Cargo.lock")),
+}
 # The scenarios of `lanes.exe --selftest`, one gate each.
 LANES_SCENARIOS = ("labels", "cross-queue", "cross-queue-late", "compute-frame", "skipped-command", "copy-memory", "shared-texture",
                    "indirect-dispatch", "gpu-indirect-dispatch", "gpu-indirect-order", "mesh-signature",
-                   "dispatch-wait", "direct-copy-wait", "texture-readback", "texture-publication",
+                   "dispatch-wait", "direct-copy-wait", "texture-readback", "texture-publication", "xg-texture",
                    "ray-tracing-builder", "ray-tracing-guest-memory", "ray-tracing-packed-update", "ray-tracing-index-range", "ray-tracing-rehydrate",
                    "ray-tracing-refused-structure", "ray-tracing-reserved-scratch",
                    "thread-dimensions",
@@ -265,7 +279,7 @@ def guid_receipt(imports, provider):
 def lanes_imports(pe):
     """Check the title boundary, including imports that are resolved on first use."""
     modules = sorted({entry["module"].lower() for key in ("imports", "delay_imports") for entry in pe[key]})
-    providers = {"d3d12_xs.dll", "gameinput.dll", "xmem.dll"}
+    providers = {"d3d12_xs.dll", "gameinput.dll", "xg_xs.dll", "xmem.dll"}
     unexpected = [name for name in modules if name not in providers and not (
         name.startswith(("api-ms-win-core-", "api-ms-win-crt-")) and name.endswith(".dll"))]
     if unexpected:
@@ -714,6 +728,49 @@ def lanes_compute_root_srv(host, check, gpu_args, pci, memory_symbols):
                                  root_srv_shader(), slots=3)
 
 
+def lanes_descriptor_tail(host, check, gpu_args, pci, memory_symbols):
+    """Consume exact shader spans, preserving labels and later work after invalid accesses."""
+    from examples.lanes.shader_fixture import descriptor_tail_shader
+    for scenario in ("descriptor-tail", "descriptor-tail-original", "descriptor-tail-stream"):
+        original = scenario != "descriptor-tail"
+        programs = ((descriptor_tail_shader(), descriptor_tail_shader(0x20, 4), descriptor_tail_shader(0xe0, 10))
+                    if original else (descriptor_tail_shader(), descriptor_tail_shader(0x20)))
+        # The slot-7 poison must fail validation, not unrelated pin exhaustion.
+        lanes_reflected_compute_root(host, check, gpu_args, pci, memory_symbols, scenario,
+                                     programs, slots=1, heap_limit="16" if original else "4",
+                                     rooted=scenario != "descriptor-tail-stream")
+    from examples.lanes.raster_fixture import pixel, vertex
+    sources = {hashlib.sha256(code).hexdigest() for code in (vertex(), pixel())}
+    names = ("TUXBOX_LOG", "WINEDEBUG", "TUXBOX_SHADER_SESSION", "TUXBOX_DESCRIPTOR_HEAP_LIMIT", "TUXBOX_NULL_PIPELINES")
+    saved = {name: host.env.get(name) for name in names}
+    host.env.update(TUXBOX_LOG="1", WINEDEBUG="-all,+debugstr", TUXBOX_NULL_PIPELINES="0",
+                    TUXBOX_DESCRIPTOR_HEAP_LIMIT="4")
+    host.env.pop("TUXBOX_SHADER_SESSION", None)
+    try:
+        for scenario in ("descriptor-tail-raster", "descriptor-tail-raster-original"):
+            messages = []
+            def keys(messages=messages):
+                return {m[1] for line in messages if (m := re.match(r"Compiled Xbox shader ([0-9a-f]{64})", line))}
+            def receipt(output, keys=keys):
+                if not keys() or keys() & sources:
+                    return "expected root-aware raster translations"
+                if "substituted null " in output:
+                    return "raster tail used a stand-in"
+                if "created raster pipeline with 3 reflected FSSM descriptor slots" not in output:
+                    return "the raster consumer lost its three-slot footprint"
+                return None
+            check(f"lanes-{scenario}", "lanes/lanes.exe", ["--selftest", scenario, *gpu_args, "--report"],
+                  rf"lanes-selftest PASS pci={pci} scenario={scenario} passed=1",
+                  providers={"lanes/xmem.dll": memory_symbols, "lanes/GameInput.dll": ("#1",),
+                             "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
+                  config="lanes/MicrosoftGame.config", device_factory="xbox", log_check=receipt,
+                  around=lambda runner, messages=messages, keys=keys: worker_session(runner, messages, lambda: sources | keys()))
+    finally:
+        for name, value in saved.items():
+            if value is None: host.env.pop(name, None)
+            else: host.env[name] = value
+
+
 def lanes_compute_heap_stride(host, check, gpu_args, pci, memory_symbols):
     """Dispatch the root-less console compute program that reads a structured buffer by thread number.
 
@@ -770,9 +827,10 @@ def lanes_compute_heap_stride(host, check, gpu_args, pci, memory_symbols):
 
 
 def lanes_reflected_compute_root(host, check, gpu_args, pci, memory_symbols, scenario, program, *, slots,
-                                 heap_limit=None):
+                                 heap_limit=None, rooted=True):
     """Run a scenario whose program must be translated against a root the provider reflects."""
-    rootless = {hashlib.sha256(program).hexdigest()}
+    programs = (program,) if isinstance(program, bytes) else program
+    rootless = {hashlib.sha256(data).hexdigest() for data in programs}
     messages = []
 
     def requested(prefix):
@@ -780,8 +838,10 @@ def lanes_reflected_compute_root(host, check, gpu_args, pci, memory_symbols, sce
 
     def expect_root_translations(output):
         compiled, refused = requested("Compiled Xbox shader "), requested("Xbox shader ")
-        if (compiled | refused) & rootless:
+        if rooted and (compiled | refused) & rootless:
             return f"the worker translated a program without its root: {messages}"
+        if not rooted and not rootless.issubset(compiled):
+            return f"the worker did not translate each original-root stream program: {messages}"
         if not compiled:
             return f"the worker translated no program against the two-table root: {messages}"
         if "substituted null compute pipeline" in output:
@@ -853,14 +913,15 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     sampler heap back through a waterfall loop, after an if/else copied it into
     vector registers; the sampled value is its position's w.
     """
-    from examples.lanes.raster_fixture import (constants_pixel, heap_stride_pixel, heap_stride_vertex, mesh, mesh_sampler_pixel, pixel,
+    from examples.lanes.raster_fixture import (constants_pixel, descriptor_gap_pixel, heap_stride_pixel, heap_stride_vertex, mesh, mesh_sampler_pixel, pixel,
                                                rootless_sampler_pixel, sampler_pixel, sampler_waterfall_vertex, vertex)
     from functools import partial
     from examples.lanes.spill_fixture import pixel as spill_pixel
 
     rootless = {hashlib.sha256(data).hexdigest()
                 for data in (vertex(), pixel(), constants_pixel(), sampler_pixel(), mesh_sampler_pixel(), rootless_sampler_pixel(),
-                             spill_pixel(), heap_stride_vertex(), heap_stride_pixel(), sampler_waterfall_vertex())}
+                             spill_pixel(), heap_stride_vertex(), heap_stride_pixel(), sampler_waterfall_vertex(),
+                             mesh(table=True), descriptor_gap_pixel())}
     mesh_key = hashlib.sha256(mesh()).hexdigest()
 
     def compiled(messages):
@@ -923,7 +984,8 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     try:
         for scenario, slots in (("raster-tables", 3), ("raster-table-constants", 3), ("lane-spill-interp", None), ("raster-samplers", RASTER_SAMPLER_SLOTS),
                                 ("mesh-samplers", MESH_SAMPLER_SLOTS), ("mesh-sampler-single", MESH_SAMPLER_SLOTS),
-                                ("mesh-sampler-rootless", MESH_SAMPLER_SLOTS), ("raster-heap-stride", None),
+                                ("mesh-sampler-rootless", MESH_SAMPLER_SLOTS), ("mesh-descriptor-empty", 1),
+                                ("mesh-descriptor-sparse", 4), ("raster-heap-stride", None),
                                 ("raster-sampler-waterfall", None)):
             if scenario in ("raster-heap-stride", "raster-table-constants"):
                 # Exercise stride-table and reflected-table binding with a paged heap.
@@ -951,12 +1013,49 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
                 host.env[name] = value
 
 
+def newest(paths):
+    """The newest file under `paths`, with its modification time in nanoseconds."""
+    found = None
+    for path in paths:
+        files = [path] if path.is_file() else [candidate for candidate in path.rglob("*") if candidate.is_file()]
+        for candidate in files:
+            changed = candidate.stat().st_mtime_ns
+            if found is None or changed > found[1]:
+                found = (candidate, changed)
+    if found is None:
+        raise ValueError(f"No source files under {', '.join(str(path) for path in paths)}")
+    return found
+
+
+def stale(binary, inputs):
+    """The newest input `binary` predates, or None when it is missing or current."""
+    newest_input, changed = newest(inputs)
+    if not binary.is_file():
+        return None  # stage() reports the missing fixture.
+    return newest_input if binary.stat().st_mtime_ns < changed else None
+
+
+def stale_build(suite):
+    """Why the binaries `suite` stages predate their sources, or None."""
+    target, binaries, inputs = BUILT_SUITES[suite]
+    for relative in binaries:
+        binary = BUILD / relative
+        newer = stale(binary, [ROOT / path for path in inputs])
+        if newer is not None:
+            return (f"the {suite} suite is not built for these sources: {binary} is older than {newer}; "
+                    f"run python build.py {target}")
+    return None
+
+
 def verify(host, output, adapter, selected=None, samples=1):
     if adapter and not re.fullmatch(r"[0-9a-fA-F]{4}:[0-9a-fA-F]{4}", adapter):
         raise ValueError("Adapter must be a PCI vendor:device pair in hexadecimal")
     if not selected:
         selected = (*BASE_SUITES, *(suite for suite, provider in OPTIONAL_PROVIDERS.items()
                                    if (BUILD / provider).is_file()))
+    for suite in BUILT_SUITES:
+        if suite in selected and (problem := stale_build(suite)):
+            raise ValueError(problem)
     cases = []
     builds = {}
     present_display = None
@@ -1025,6 +1124,8 @@ def verify(host, output, adapter, selected=None, samples=1):
                         stage(dependency, folder)
                     if config:
                         stage(config, folder)
+                        # Lanes lays out textures with XG in its self-test.
+                        stage("lanes/xg_xs.dll", folder)
                         exe = launch_target(folder, "Lanes")
                     else:
                         exe = launch_target(exe, None)
@@ -1143,7 +1244,7 @@ def verify(host, output, adapter, selected=None, samples=1):
                   providers={"xapu/xapu.dll": ("XApuConnect", "XApuEnqueueCommand", "XApuDequeueResult")})
         if "xcrdapi" in selected:
             check("xcrdapi", "xcrdapi/xcrdapi-read.exe", [],
-                  r"raw=16 zlib=16 guards=2 errors=2 cancellation=2 bc1=4 bc7=2 pages=3 autosubmit=64 PASS",
+                  r"xcrd=21 raw=16 zlib=16 guards=2 errors=2 cancellation=2 bc1=4 bc7=2 pages=3 autosubmit=64 PASS",
                   providers={"xcrdapi/xcrdapi.dll": ("DStorageGetFactory",)},
                   dependencies=("xmem-smoke/xmem.dll",))
         if "xmem" in selected:
@@ -1180,11 +1281,11 @@ def verify(host, output, adapter, selected=None, samples=1):
                   providers={"xmem-smoke/xmem.dll": ("XMemVirtualQuery",)})
             check("xmem-default", "xmem-smoke/xmem-smoke.exe", ["--report"],
                   re.escape("xmem-default: PASS (allocator pairs 1/6 and 2/7, ordinary and 64 KiB allocations, "
-                            "host working set v2, virtual reserve/commit)"),
+                            "title ledger working set, virtual reserve/commit)"),
                   providers={"xmem-smoke/xmem.dll": (*memory_symbols, "XMemAlloc", "XMemFree",
                                                      "XMemGetWorkingSetStatistics", "XMemVirtualAlloc")})
             check("xmem-partitions", "xmem-smoke/xmem-partitions.exe", ["--report"],
-                  r"xmem-partitions PASS stable_cpu_pfns=2 budget_reduced=1 ids=2 native_handles=[0-2]",
+                  r"xmem-partitions PASS stable_cpu_pfns=2 budget_stable=1 ids=2 native_handles=[0-2]",
                   providers={"xmem-smoke/xmem.dll": ("XMemGetPartitionHandleAndId",
                              "XMemGetPhysicalMemoryLayout", "XMemTransferMemory")})
             check("xmem-pages", "xmem-smoke/xmem-smoke.exe", ["--pages", "--report"],
@@ -1391,6 +1492,8 @@ def verify(host, output, adapter, selected=None, samples=1):
             lanes_compute_root_recovery(host, check, gpu_args, pci, memory_symbols)
         if "lanes-compute-root-srv" in selected and host.backend == "proton":
             lanes_compute_root_srv(host, check, gpu_args, pci, memory_symbols)
+        if "lanes-descriptor-tail" in selected and host.backend == "proton":
+            lanes_descriptor_tail(host, check, gpu_args, pci, memory_symbols)
         if "lanes-large-dispatch" in selected and host.backend == "proton":
             lanes_large_dispatch(host, check, gpu_args, pci, memory_symbols)
         if "lanes-late-pipeline" in selected and host.backend == "proton":
@@ -1420,6 +1523,9 @@ def verify(host, output, adapter, selected=None, samples=1):
               "host": platform.system(), "os_release": platform.release(), "cpu": cpu_model(),
               "machine": platform.machine(), "backend": host.backend,
               "provider": host.version, "binaries_sha256": builds, "checks": cases}
+    # The commit the binaries were built from, so attached results can be matched to a pull request.
+    from .check import source_state
+    report["source"] = source_state()
     if present_display:
         report["present_display"] = present_display
     if skipped:
@@ -1539,6 +1645,13 @@ GATE_LABELS = {
     "lanes-mesh-sampler-rootless": "Literal samplers in mesh pipelines whose root has no static samplers",
     "lanes-compute-root-recovery": "Partially reflected compute root with an appended descriptor range and paging",
     "lanes-compute-root-srv": "A console compute program under three tables and a root SRV that stores where the title's root declares an SRV",
+    "lanes-descriptor-tail": "Exact rewritten compute-table spans, heap tails, pipeline changes and replay; invalid consumers preserve queue labels and later valid work",
+    "lanes-descriptor-tail-original": "The same under an unchanged root, including an unconsumed poisoned descriptor and a truly invalid consumer",
+    "lanes-descriptor-tail-stream": "The same through compute pipeline streams",
+    "lanes-descriptor-tail-raster": "A rewritten raster table's consumed prefix at the heap tail",
+    "lanes-descriptor-tail-raster-original": "The same with a corroborated already-matching raster root",
+    "lanes-mesh-descriptor-empty": "A mesh-rewritten table's resource-free final pixel stage does not materialize poisoned mirror records",
+    "lanes-mesh-descriptor-sparse": "A mesh-rewritten table's final pixel stage materializes only its actual sparse mirror accesses",
     "lanes-large-dispatch": "A console compute program dispatched with more than 65,535 groups in a dimension, split with its group IDs intact",
     "lanes-late-pipeline": "A console compute program whose driver compile misses the pipeline deadline runs once the finished compile replaces its stand-in",
     "lanes-compute-heap-stride": "A root-less console compute program reads a structured buffer by thread number, through the paged stride table",

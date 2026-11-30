@@ -2,7 +2,7 @@
 
 TuxBox is licensed under the Apache License 2.0. A contribution in a pull request is licensed under the same terms. Third-party materials keep their own terms. [License](LICENSE) · [Third-party notices](docs/REFERENCES.md#shader-compiler-attribution)
 
-Open pull requests against `main`. [Source layout](docs/SOURCE_LAYOUT.md) explains where code goes. If you use an AI coding agent, point it at [AGENTS.md](AGENTS.md).
+Open pull requests against `main`. [Source layout](docs/SOURCE_LAYOUT.md) explains where code goes. If you use an AI coding agent, point it at [AGENTS.md](AGENTS.md), and give it the [Rust skill](https://github.com/leonardomso/rust-skills) AGENTS.md names (`npx skills add leonardomso/rust-skills`), so its Rust follows the same rules as everyone else's.
 
 ## Before you open a pull request
 
@@ -18,7 +18,7 @@ The current focus is listed in the tracking issue. Pull requests outside it are 
 
 ## Prepare a checkout
 
-Use Python 3.10 or newer and Rust 1.95 or newer. CI uses Python 3.10 and 3.12 and Rust 1.95.0. From the repository root, install the Python dependency and the Windows target used by the D3D12 typecheck:
+Use Python 3.10 or newer and Rust 1.95 or newer. CI uses Python 3.10 and 3.12 and Rust 1.95.0. From the repository root, install the Python dependency and the Windows target used by the Windows typecheck:
 
 ```sh
 python -m pip install -r requirements.txt
@@ -26,6 +26,8 @@ rustup target add x86_64-pc-windows-msvc
 ```
 
 Building Lanes or a provider needs the desktop compiler and Proton setup in the [Lanes build requirements](examples/lanes/README.md#build-requirements).
+
+The GameInput provider is compiled against [`runtime/gameinput/console_abi.h`](runtime/gameinput/console_abi.h), which declares the record and the interface tables TuxBox serves. Every size and offset is pinned by a `static_assert`, so nothing outside this repository is needed for the build and the layout cannot drift silently.
 
 ## Test what your change touches
 
@@ -35,7 +37,7 @@ A change is merged when the checks relevant to it pass. You don't have to run su
 python tuxbox.py check --no-gpu
 ```
 
-A change to anything that runs on the GPU also needs the matching GPU checks, with [Lanes](examples/lanes/README.md), the project's own test game, where it applies:
+A change to anything that runs on the GPU also needs the matching GPU checks, with [Lanes](examples/lanes/README.md), the project's own test game, where it applies. `python tuxbox.py check --changed` runs the ones this table asks for, from the files your branch changes against `origin/main`, and the full check when a file isn't covered here:
 
 | What changed | GPU checks to run | Cards |
 | --- | --- | --- |
@@ -43,7 +45,7 @@ A change to anything that runs on the GPU also needs the matching GPU checks, wi
 | `tools/shader-compiler/` | [Translator checks](tools/check_translator_gpu.py) and the `lanes-shader-cache`, `lanes-raster-tables`, `lanes-compute-root`, `lanes-compute-root-recovery` and `lanes-bindless-compute` suites | AMD and NVIDIA |
 | Launcher shader translation (`runtime_shaders.py`, `shader_prep.py`, `dxil_store.py`, `persistent_dxc.py`) | The same Lanes suites | AMD and NVIDIA |
 | `runtime/d3d12/` | The `lanes`, `lanes-*`, `d3d12-*`, `guest-frame` and `present` suites for what you changed, and the [D3D12 regression controls](tools/check_d3d12_regressions.py) | AMD and NVIDIA |
-| `runtime/dxbc/` | Both of the rows for the translator and `runtime/d3d12/` | AMD and NVIDIA |
+| `runtime/dxbc/` | Both of the rows for the translator and `runtime/d3d12/`. The DXBC tests build their own console-format containers, which `check --no-gpu` covers | AMD and NVIDIA |
 | `runtime/xmem/` | `xmem`, `lanes-selftest` and the buffer cases of the D3D12 controls | AMD and NVIDIA |
 | `runtime/xg*/` | `xg`, `xg-provider` and `d3d12-placement` | AMD and NVIDIA |
 | Another provider under `runtime/` | That provider's suite, such as `xapu`, `xgameruntime` or `xcrdapi` | Any |
@@ -86,7 +88,7 @@ A change to what the translator emits for 64-lane programs also shows in a [reco
 
 With the same options it runs the [shader translator checks](tools/check_translator_gpu.py): synthetic console programs translated, run on the GPU and compared word for word with a reference model. They also need `llvm-mc` from LLVM. When you add or fix an instruction, add it to one of these checks. The [shader harness](docs/SHADER_HARNESS.md) compares a translator change with `main` over recorded shaders, runs these checks on each card and lists instructions that no check covers.
 
-Put the commands you ran, their results, and your GPU, driver and backend in the pull request. Pass `--backend`, `--proton`, `--prefix` or `--adapter` as for `tuxbox.py run`. Results are saved in `build/check/results.json`.
+Put the commands you ran, their results, and your GPU, driver and backend in the pull request. Pass `--backend`, `--proton`, `--prefix` or `--adapter` as for `tuxbox.py run`. Results are saved in `build/check/results.json`, with the commit they were built from. The check ends with an `Evidence:` line naming that commit, whether the tree had uncommitted changes, the card, and how many checks passed; paste it into the pull request for each card, from a run on the pull request's head commit.
 
 If your change adds or fixes behaviour, add or extend a Lanes scenario that fails without it. If it cannot be exercised from Lanes, say why in the pull request.
 
@@ -112,11 +114,13 @@ python -m unittest discover -s tests -q
 cargo test --locked --target x86_64-unknown-linux-gnu --manifest-path tools/shader-compiler/Cargo.toml
 cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-dxbc --features native-bindings
 cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-xg-layout
+cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-xg
 cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-xcrdapi-codec
-cargo check --locked --target x86_64-pc-windows-msvc -p tuxbox-d3d12
+cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-acphal
+cargo check --locked --target x86_64-pc-windows-msvc --workspace --tests
 ```
 
-The D3D12 command typechecks the Windows provider. The Python tests check that `docs/progress.svg` and `docs/RESULTS.md` match the recorded evidence, and that [`docs/INSTRUCTIONS.md`](docs/SHADER_HARNESS.md#the-instruction-inventory) matches the translator's record of each instruction.
+The last command typechecks every crate and its tests for Windows, where most providers are built. The Python tests check that `docs/progress.svg` and `docs/RESULTS.md` match the recorded evidence, and that [`docs/INSTRUCTIONS.md`](docs/SHADER_HARNESS.md#the-instruction-inventory) matches the translator's record of each instruction.
 
 ## Evidence
 

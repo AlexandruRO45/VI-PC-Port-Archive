@@ -787,10 +787,14 @@ void mixed_lane_scenario(ID3D12Device* device) {
 // A root with two SRV tables (t0, space0; t0 to t3, space1) and one root
 // constant (b500), optionally with static samplers, for the console raster programs.
 ComPtr<ID3D12RootSignature> two_table_root(ID3D12Device* device, const D3D12_STATIC_SAMPLER_DESC* samplers,
-                                           UINT count = 1) {
+                                            UINT count = 1, bool original = false, UINT table_entries = 4) {
     D3D12_DESCRIPTOR_RANGE1 ranges[]{
         {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0},
-        {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4, 0, 1, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0}};
+        {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, table_entries, 0, 1, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0}};
+    if (original) {
+        ranges[1].BaseShaderRegister = 1;
+        ranges[1].RegisterSpace = 2; // Physical slot 2 already names the pixel program's t3.
+    }
     D3D12_ROOT_PARAMETER1 params[3]{};
     for (UINT i = 0; i < 2; ++i) {
         params[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -970,14 +974,15 @@ void lane_spill_interp(ID3D12Device* device) {
 // build the root the program was compiled against (`raster_fixture.py`) and
 // draw with it; under the title's root the pipeline becomes a stand-in and the
 // target keeps its clear value.
-void raster_tables(ID3D12Device* device) {
-    auto root = two_table_root(device, nullptr);
+void raster_tables_with(ID3D12Device* device, bool tail = false, bool original = false) {
+    auto root = two_table_root(device, nullptr, 1, original);
 
     // Sixteen raw views. Table 0 starts at view 0 and table 1 at view 8, so the
     // program's descriptor is view 10. Every other view holds a decoy naming it.
     constexpr UINT views = 16, view_bytes = 256, side = 16;
     std::vector<UINT> words(views * view_bytes / 4);
-    for (UINT i = 0; i < views; ++i) words[i * view_bytes / 4] = i == 10 ? raster_expected : raster_decoy | i;
+    const UINT wanted = tail ? views - 1 : 10;
+    for (UINT i = 0; i < views; ++i) words[i * view_bytes / 4] = i == wanted ? raster_expected : raster_decoy | i;
     auto data = buffer(device, D3D12_HEAP_TYPE_UPLOAD, words.size() * 4, D3D12_RESOURCE_STATE_GENERIC_READ);
     compute_fixture::upload(data.Get(), words.data(), words.size() * 4);
     D3D12_DESCRIPTOR_HEAP_DESC view_desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, views,
@@ -996,7 +1001,7 @@ void raster_tables(ID3D12Device* device) {
     }
 
     const auto texels = draw_console_raster(device, root.Get(), {raster_pixel, sizeof(raster_pixel)},
-                                            DXGI_FORMAT_R32_UINT, view_heap.Get(), {0, 8});
+                                            DXGI_FORMAT_R32_UINT, view_heap.Get(), {0, tail ? views - 3 : 8});
     for (UINT i = 0; i < texels.size(); ++i) {
         const UINT found = texels[i], x = i % side, y = i / side;
         if (found == raster_expected) continue;
@@ -1004,14 +1009,18 @@ void raster_tables(ID3D12Device* device) {
         if (!found)
             std::snprintf(message, sizeof(message), "texel %u,%u is 0: a stand-in pipeline or a skipped draw", x, y);
         else if ((found & ~0xffu) == raster_decoy)
-            std::snprintf(message, sizeof(message), "texel %u,%u read view %u, not table 1 slot 2 (view 10)", x, y,
-                          found & 0xffu);
+            std::snprintf(message, sizeof(message), "texel %u,%u read view %u, not table 1 slot 2 (view %u)", x, y,
+                          found & 0xffu, wanted);
         else
             std::snprintf(message, sizeof(message), "texel %u,%u: expected %#x, found %#x", x, y,
                           raster_expected, found);
         throw std::runtime_error(message);
     }
 }
+
+void raster_tables(ID3D12Device* device) { raster_tables_with(device); }
+void descriptor_tail_raster(ID3D12Device* device) { raster_tables_with(device, true); }
+void descriptor_tail_raster_original(ID3D12Device* device) { raster_tables_with(device, true, true); }
 
 // One ordinary SRV table followed by four b500 constants. The descriptor's
 // physical slot names t3 space2, not the root's t2 space1, so the root must be
@@ -1590,6 +1599,9 @@ void compute_root(ID3D12Device* device) {
 
 // Two stores under a two-table root the provider reflects only in part, with
 // descriptor paging active (`shader_fixture.py`).
+#include "descriptor_tail.h"
+#include "mesh_descriptor_gaps.h"
+
 void compute_root_recovery(ID3D12Device* device) {
     D3D12_DESCRIPTOR_RANGE1 ranges[]{
         {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0},
@@ -2434,6 +2446,148 @@ void texture_readback(ID3D12Device* device) {
     direct.finish("texture readback");
     if (std::memcmp(result.base, expected.data(), bytes))
         throw std::runtime_error("texture readback differs from the uploaded texels");
+}
+
+// The XG texture computer, declared from its ABI as `runtime/xg/guest.cpp` does.
+namespace xg {
+struct Desc {
+    UINT dimension;
+    UINT64 alignment, width;
+    UINT height;
+    UINT16 slices, mips;
+    DXGI_FORMAT format;
+    UINT samples, quality, layout, flags;
+};
+static_assert(sizeof(Desc) == 56 && offsetof(Desc, width) == 16 && offsetof(Desc, layout) == 44);
+struct Layout {
+    UINT64 bytes, alignment;
+    UINT mips, planes;
+    BYTE plane[4][0x6c8];
+    BYTE tail[8];
+};
+static_assert(sizeof(Layout) == 0x1b40 && offsetof(Layout, plane) == 0x18);
+struct Computer;
+struct Methods {
+    ULONG (WINAPI* add_ref)(Computer*);
+    ULONG (WINAPI* release)(Computer*);
+    HRESULT (WINAPI* get_layout)(Computer*, Layout*);
+    void* other[3];
+    UINT64 (WINAPI* element_offset)(Computer*, UINT, UINT, UINT64, UINT, UINT, UINT, UINT*);
+};
+struct Computer { const Methods* methods; };
+}  // namespace xg
+extern "C" __declspec(dllimport) HRESULT WINAPI XGCreateTextureComputer(const xg::Desc*, xg::Computer**);
+
+// A title lays out a texture with XG, writes its texels into title memory at
+// the addresses XG gives, and places the texture there. The GPU must then see
+// every texel where the title put it. A layout that XG and the placed texture
+// disagree on (size, tiling, mip tail) shows up as wrong texels.
+void xg_texture(ID3D12Device* device) {
+    struct Case {
+        UINT width, height;
+        UINT16 mips;
+        UINT layout;
+    };
+    // Odd sizes, a full chain down to 1x1 (packed tail mips) and both linear
+    // and tiled layouts.
+    constexpr Case cases[]{{200, 120, 3, 0x105}, {64, 64, 7, 0x105}, {37, 13, 1, 0x100}};
+    char message[256];
+    for (const Case& test : cases) {
+        xg::Desc desc{};
+        desc.dimension = 3;  // Texture2D
+        desc.width = test.width;
+        desc.height = test.height;
+        desc.slices = 1;
+        desc.mips = test.mips;
+        desc.format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.samples = 1;
+        desc.layout = test.layout;
+        xg::Computer* computer = nullptr;
+        check(XGCreateTextureComputer(&desc, &computer), "XGCreateTextureComputer");
+        auto layout = std::make_unique<xg::Layout>();
+        check(computer->methods->get_layout(computer, layout.get()), "XG layout");
+        if (layout->alignment == 0 || layout->alignment > 65536 || (layout->alignment & (layout->alignment - 1)))
+            throw std::runtime_error("XG gave an alignment title memory cannot meet");
+        Memory image((layout->bytes + 65535) & ~UINT64(65535));
+        std::memset(image.base, 0, layout->bytes);
+        auto texel = [&](UINT mip, UINT x, UINT y) { return (mip << 24) ^ (y * 2654435761u) ^ (x * 40503u) ^ test.layout; };
+        for (UINT mip = 0; mip < test.mips; ++mip) {
+            const UINT w = std::max(test.width >> mip, 1u), h = std::max(test.height >> mip, 1u);
+            for (UINT y = 0; y < h; ++y)
+                for (UINT x = 0; x < w; ++x) {
+                    UINT bit = 0;
+                    const UINT64 at = computer->methods->element_offset(computer, 0, mip, x, y, 0, 0, &bit);
+                    if (at > layout->bytes - 4 || bit) {
+                        std::snprintf(message, sizeof(message), "XG address of texel (%u, %u) of mip %u: %#llx", x, y,
+                                      mip, static_cast<unsigned long long>(at));
+                        throw std::runtime_error(message);
+                    }
+                    const UINT value = texel(mip, x, y);
+                    std::memcpy(image.base + at, &value, 4);
+                }
+        }
+        computer->methods->release(computer);
+
+        D3D12_RESOURCE_DESC texture_desc{};
+        texture_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        texture_desc.Width = test.width;
+        texture_desc.Height = test.height;
+        texture_desc.DepthOrArraySize = 1;
+        texture_desc.MipLevels = test.mips;
+        texture_desc.SampleDesc.Count = 1;
+        texture_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        texture_desc.Layout = static_cast<D3D12_TEXTURE_LAYOUT>(test.layout);
+        ComPtr<ID3D12Resource> texture;
+        check(method<Place>(device, device_place)(device, image.address(), &texture_desc, D3D12_RESOURCE_STATE_COMMON,
+                                                  nullptr, IID_PPV_ARGS(&texture)), "place the XG texture");
+
+        // Copy every mip out as linear rows and compare.
+        std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(test.mips);
+        UINT64 total = 0;
+        for (UINT mip = 0; mip < test.mips; ++mip) {
+            const UINT w = std::max(test.width >> mip, 1u), h = std::max(test.height >> mip, 1u);
+            footprints[mip].Offset = total;
+            footprints[mip].Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, w, h, 1, (w * 4 + 255) & ~255u};
+            total = (total + UINT64(footprints[mip].Footprint.RowPitch) * h + 511) & ~UINT64(511);
+        }
+        auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, total, D3D12_RESOURCE_STATE_COPY_DEST);
+        Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
+        compute_fixture::transition(direct.list.Get(), texture.Get(), D3D12_RESOURCE_STATE_COMMON,
+                                    D3D12_RESOURCE_STATE_COPY_SOURCE);
+        for (UINT mip = 0; mip < test.mips; ++mip) {
+            D3D12_TEXTURE_COPY_LOCATION target{}, source{};
+            source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            source.pResource = texture.Get();
+            source.SubresourceIndex = mip;
+            target.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            target.pResource = readback.Get();
+            target.PlacedFootprint = footprints[mip];
+            method<frame_abi::Copy>(direct.list.Get(), slot_copy_texture)(direct.list.Get(), &target, 0, 0, 0,
+                                                                          &source, nullptr, 0);
+        }
+        direct.submit();
+        direct.finish("XG texture copy");
+        void* mapped = nullptr;
+        D3D12_RANGE range{0, static_cast<SIZE_T>(total)};
+        check(readback->Map(0, &range, &mapped), "map the readback");
+        const BYTE* rows = static_cast<const BYTE*>(mapped);
+        for (UINT mip = 0; mip < test.mips; ++mip) {
+            const auto& f = footprints[mip];
+            for (UINT y = 0; y < f.Footprint.Height; ++y)
+                for (UINT x = 0; x < f.Footprint.Width; ++x) {
+                    UINT found;
+                    std::memcpy(&found, rows + f.Offset + UINT64(y) * f.Footprint.RowPitch + x * 4, 4);
+                    if (found != texel(mip, x, y)) {
+                        readback->Unmap(0, nullptr);
+                        std::snprintf(message, sizeof(message),
+                                      "%ux%u layout %#x mip %u texel (%u, %u): expected %#x, found %#x", test.width,
+                                      test.height, test.layout, mip, x, y, texel(mip, x, y), found);
+                        throw std::runtime_error(message);
+                    }
+                }
+        }
+        readback->Unmap(0, nullptr);
+    }
 }
 
 // `count` timed calls, in microseconds, sorted.
@@ -5369,6 +5523,7 @@ constexpr Scenario scenarios[] = {
     {L"dispatch-wait", dispatch_wait},
     {L"texture-readback", texture_readback},
     {L"texture-publication", texture_publication},
+    {L"xg-texture", xg_texture},
     {L"ray-tracing-builder", ray_tracing_builder},
     {L"ray-tracing-guest-memory", ray_tracing_guest_memory},
     {L"ray-tracing-packed-update", ray_tracing_packed_update},
@@ -5393,6 +5548,13 @@ constexpr Scenario scenarios[] = {
     {L"mesh-sampler-rootless", mesh_sampler_rootless},
     {L"compute-root-recovery", compute_root_recovery},
     {L"compute-root-srv", compute_root_srv},
+    {L"descriptor-tail", descriptor_tail},
+    {L"descriptor-tail-original", descriptor_tail_original},
+    {L"descriptor-tail-stream", descriptor_tail_stream},
+    {L"descriptor-tail-raster", descriptor_tail_raster},
+    {L"descriptor-tail-raster-original", descriptor_tail_raster_original},
+    {L"mesh-descriptor-empty", mesh_descriptor_empty},
+    {L"mesh-descriptor-sparse", mesh_descriptor_sparse},
     {L"bindless-compute", bindless_compute},
     {L"bindless-sampler", bindless_sampler},
     {L"bindless-sampler-only", bindless_sampler_only},
@@ -5460,14 +5622,15 @@ const wchar_t* const selftest_scenarios[] = {L"labels",            L"cross-queue
                                              L"skipped-command",   L"copy-memory",      L"direct-copy-wait", L"shared-texture", L"shared-view",
                                              L"indirect-dispatch", L"gpu-indirect-dispatch", L"gpu-indirect-order",
                                              L"mesh-signature", L"mesh-signature-none",
-                                             L"dispatch-wait", L"texture-readback", L"texture-publication",
+                                             L"dispatch-wait", L"texture-readback", L"texture-publication", L"xg-texture",
                                              L"ray-tracing-builder", L"ray-tracing-guest-memory", L"ray-tracing-packed-update", L"ray-tracing-index-range",
                                              L"ray-tracing-rehydrate", L"ray-tracing-refused-structure", L"ray-tracing-reserved-scratch",
                                              L"thread-dimensions", L"descriptor-reclaim", L"unwritten-descriptors",
                                              L"xbox-shader", L"wave64-shader", L"mixed-lane",
                                              L"raster-tables", L"raster-table-constants", L"lane-spill-interp", L"wave-alloc", L"raster-samplers", L"compute-root",
-                                             L"mesh-samplers", L"mesh-sampler-single", L"mesh-sampler-rootless",
-                                             L"compute-root-recovery", L"compute-root-srv", L"bindless-compute",
+                                              L"mesh-samplers", L"mesh-sampler-single", L"mesh-sampler-rootless",
+                                              L"mesh-descriptor-empty", L"mesh-descriptor-sparse",
+                                              L"compute-root-recovery", L"compute-root-srv", L"descriptor-tail", L"descriptor-tail-original", L"descriptor-tail-stream", L"descriptor-tail-raster", L"descriptor-tail-raster-original", L"bindless-compute",
                                              L"bindless-sampler", L"bindless-sampler-only", L"bindless-heap-read", L"bindless-texture-store",
                                              L"bindless-table-store", L"bindless-heap-slot", L"bindless-table-compare",
                                              L"bindless-table-select", L"bindless-table-compute",
@@ -5491,7 +5654,7 @@ std::string run_selftest(const wchar_t* requested, const wchar_t* adapter) {
         // mesh-signature-none needs a host profile without mesh shaders.
         if (all && (!std::wcscmp(scenario.name, L"mesh-signature-none") || !std::wcscmp(scenario.name, L"wave64-shader") || !std::wcscmp(scenario.name, L"mixed-lane") || !std::wcscmp(scenario.name, L"raster-heap-stride") || !std::wcscmp(scenario.name, L"large-dispatch") || !std::wcscmp(scenario.name, L"compute-heap-stride") || !std::wcscmp(scenario.name, L"late-pipeline") || !std::wcscmp(scenario.name, L"raster-sampler-waterfall") || !std::wcsncmp(scenario.name, L"mesh-sampler", 12) || !std::wcsncmp(scenario.name, L"bindless-", 9)))
             continue;
-        if (all && !std::wcscmp(scenario.name, L"raster-table-constants")) continue;
+        if (all && (!std::wcscmp(scenario.name, L"raster-table-constants") || !std::wcsncmp(scenario.name, L"descriptor-tail", 15) || !std::wcsncmp(scenario.name, L"mesh-descriptor-", 16))) continue;
         const auto name = narrow(scenario.name);
         try {
             auto device = create_scarlett_device(adapter, pci);

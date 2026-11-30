@@ -467,8 +467,7 @@ pub(super) unsafe extern "system" fn execute_bundle(list: &List, bundle: *mut c_
     }
     // A bundle reads the tables bound on the calling list. It holds no
     // label writes (`adopt_bundle` refuses waits), so skipping it is safe.
-    if state.bindings.has_refused_table::<false>() {
-        Recording::skip("bundle: a bound descriptor table was refused", E_INVALIDARG);
+    if state.bindings.has_tables::<false>() && !state.consume_tables::<false>("bundle") {
         return;
     }
     if let Err(error) = adopt_bundle(&mut state, &bundle_state) {
@@ -499,7 +498,9 @@ pub(super) unsafe extern "system" fn set_marker(
     }
     if let Err(error) = event_data(data, size) {
         state.error = error;
+        return;
     }
+    super::markers::note(core::ptr::from_ref(list).addr(), super::markers::EVENT_SET_MARKER, data, size);
 }
 
 pub(super) unsafe extern "system" fn begin_event(
@@ -514,12 +515,15 @@ pub(super) unsafe extern "system" fn begin_event(
     }
     if let Err(error) = event_data(data, size) {
         state.error = error;
+        return;
     }
+    super::markers::note(core::ptr::from_ref(list).addr(), super::markers::EVENT_BEGIN, data, size);
 }
 
 pub(super) unsafe extern "system" fn end_event(list: &List) {
     let mut state = recording(list);
     let _ = state.prepare_state();
+    super::markers::note(core::ptr::from_ref(list).addr(), super::markers::EVENT_END, core::ptr::null(), 0);
 }
 
 #[cfg(test)]

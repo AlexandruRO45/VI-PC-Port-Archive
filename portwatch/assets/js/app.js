@@ -2,7 +2,7 @@ import { MILESTONES, GROUNDWORK, STABILITY, TRACKS, scoreEffort, overall, counts
 import { getLiveViewers, trackView } from './backend.js';
 import { coverHtml, articlePath, newsTime, byNewest } from './news-shared.js';
 import { fillPinned } from './pinned.js';
-import { initI18n, t, tr, locale } from './i18n.js';
+import { initI18n, t, tr, tn, locale } from './i18n.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -72,6 +72,9 @@ async function main() {
   // The pinned message is optional: it loads alongside and never holds up or breaks the page.
   const pinned = fetch(`data/pinned.json?ts=${Math.floor(Date.now() / 6e4)}`, { cache: 'no-cache' })
     .then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  // The PortWatch Lab's trial scores, for the small experimental bar. Optional in the same way.
+  const community = fetch(`data/community.json?ts=${Math.floor(Date.now() / 6e4)}`, { cache: 'no-cache' })
+    .then((r) => (r.ok ? r.json() : null)).catch(() => null);
   // Translations load alongside the data; initI18n never throws and falls back to English.
   const [res] = await Promise.all([
     fetch(`data/tracker.json?ts=${Math.floor(Date.now() / 6e4)}`, { cache: 'no-cache' }),
@@ -86,11 +89,13 @@ async function main() {
   startCountdown(data.exe || {});
   pinned.then((p) => fillPinned($('#pinned'), p, { ago, when: (iso) => new Date(iso).toLocaleString(locale()) }));
   renderOverall(data);
+  community.then(renderLabBar);
   renderTeamBars(data.teamBars || []);
   renderChanges(data.changes || []);
   renderFilterChips();
   renderRace();
   renderNews(data.news || []);
+  showLabIntro(data.news || []);
   renderWatchlist(data);
   renderTools(data.tools || []);
   renderMethod();
@@ -333,6 +338,96 @@ const partValue = (part) => Math.max(0, Math.min(1, hasTarget(part) ? (+part.cur
 function teamScore(parts) {
   const total = parts.reduce((s, p) => s + weightOf(p), 0);
   return total ? (parts.reduce((s, p) => s + partValue(p) * weightOf(p), 0) / total) * 100 : 0;
+}
+
+/* ---------- PortWatch Lab (experimental) ---------- */
+// A smaller bar under the main one: the best community-tested trial score (data/community.json, written by the
+// Lab's scoring run). It's on trial, so it never feeds the main bar or the race. With no scored build yet it
+// shows a "collecting data" track instead of a number.
+const FLASK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 3h5M10.5 3v6.1L5 18.2A1.9 1.9 0 0 0 6.6 21h10.8a1.9 1.9 0 0 0 1.6-2.8L13.5 9.1V3"/><path d="M7.6 14.5h8.8"/><circle cx="10.4" cy="17.4" r=".9"/><circle cx="13.8" cy="16.6" r=".6"/></svg>';
+
+// A one-time card introducing the PortWatch Lab (owner's request, 2026-11-29). It slides in at the bottom
+// right, once per browser: closing it, pressing Escape or following either link stores LAB_INTRO_KEY in
+// localStorage and it never shows again. Without localStorage it would show on every visit, so it doesn't
+// show at all. "Read the announcement" opens the launch article in the page's reader when it's listed.
+const LAB_INTRO_KEY = 'pw-lab-intro';
+const LAB_INTRO_ARTICLE = '2026-11-29-portwatch-lab';
+function showLabIntro(news) {
+  try { if (localStorage.getItem(LAB_INTRO_KEY)) return; } catch { return; }
+  const seen = () => { try { localStorage.setItem(LAB_INTRO_KEY, '1'); } catch { /* shown once more at worst */ } };
+  const article = news.find((n) => n.id === LAB_INTRO_ARTICLE);
+  const page = article ? articlePath(article) : null;
+  const box = document.createElement('aside');
+  box.className = 'lab-intro';
+  box.setAttribute('aria-labelledby', 'lab-intro-title');
+  box.innerHTML = `
+    <button type="button" class="lab-intro-close" aria-label="${esc(t('labIntro.close'))}" title="${esc(t('labIntro.close'))}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    <div class="lab-intro-head">
+      <span class="lab-icon">${FLASK}</span>
+      <p class="lab-intro-kicker"><span class="lab-intro-new">${esc(t('labIntro.new'))}</span>${esc(t('labIntro.kicker'))}</p>
+    </div>
+    <h2 id="lab-intro-title">${esc(t('labIntro.title'))}</h2>
+    <p class="lab-intro-text">${esc(t('labIntro.text'))}</p>
+    <div class="lab-intro-actions">
+      <a class="lab-intro-try" href="lab/">${esc(t('labIntro.try'))} <span aria-hidden="true">→</span></a>
+      ${page ? `<a class="lab-intro-read" href="${esc(page)}">${esc(t('labIntro.read'))}</a>` : ''}
+    </div>`;
+  const onKey = (ev) => { if (ev.key === 'Escape') close(); };
+  const close = () => {
+    seen();
+    document.removeEventListener('keydown', onKey);
+    box.classList.remove('is-in');
+    setTimeout(() => box.remove(), 400);
+  };
+  box.querySelector('.lab-intro-close').addEventListener('click', close);
+  box.querySelector('.lab-intro-try').addEventListener('click', seen);
+  box.querySelector('.lab-intro-read')?.addEventListener('click', (ev) => {
+    const story = document.querySelector(`#news-list [data-story="${LAB_INTRO_ARTICLE}"]`);
+    if (!story || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) { seen(); return; } // new tab: let the link work
+    ev.preventDefault();
+    close();
+    story.click();
+  });
+  setTimeout(() => {
+    document.body.append(box);
+    document.addEventListener('keydown', onKey);
+    requestAnimationFrame(() => requestAnimationFrame(() => box.classList.add('is-in')));
+  }, 1500);
+}
+
+function renderLabBar(c) {
+  const box = $('#lab-bar');
+  const scored = Object.entries(c?.builds || {})
+    .filter(([, b]) => Number.isFinite(b.lab?.score) && b.testers > 0)
+    .sort(([, a], [, b]) => b.lab.score - a.lab.score || b.testers - a.testers);
+  const [id, top] = scored[0] || [];
+  const score = top ? top.lab.score : null;
+  const testers = c?.totals?.testers ?? scored.reduce((n, [, b]) => Math.max(n, b.testers), 0);
+  // The Lab's ladder is the site's squeezed into 0-30% (lab-engine.js LADDER_SHARE): its ticks sit at 0.6 × the main bar's.
+  const ticks = MILESTONES.slice(1, -1).map((m) => `<i style="left:${m.at * 0.6}%"></i>`).join('');
+  const meta = top
+    ? `${esc(t('lab.leader'))} <a href="lab/#builds">${esc(top.name || id)}</a>${top.rt ? ` <span class="lab-rt">${esc(t('lab.rt', { mode: t(top.rt === 'on' ? 'lab.rtOn' : 'lab.rtOff') }))}</span>` : ''} · ${esc(tn('lab.testers', testers))} · ${esc(tn('lab.builds', scored.length))}`
+    : esc(t('lab.empty'));
+  box.innerHTML = `
+    <div class="lab-head">
+      <span class="lab-icon">${FLASK}</span>
+      <div class="lab-title">
+        <p class="lab-kicker">${esc(t('lab.kicker'))} <span class="lab-chip"><i aria-hidden="true"></i>${esc(t('lab.badge'))}</span></p>
+        <p class="lab-name">${esc(t('lab.title'))}</p>
+      </div>
+      <div class="lab-score${top ? '' : ' is-empty'}">${top ? `${pct(score)}<small>%</small>` : '<span>–</span>'}</div>
+    </div>
+    <div class="bar-track lab-track${top ? '' : ' is-empty'}" role="progressbar" aria-valuemin="0" aria-valuemax="100" ${top ? `aria-valuenow="${Math.round(score)}"` : 'aria-busy="true"'} aria-label="${esc(t('lab.barLabel'))}">
+      ${top ? `<div class="bar-fill" data-width="${score}"></div>` : ''}<div class="bar-ticks">${ticks}</div>
+    </div>
+    <p class="lab-meta">${meta}</p>
+    <p class="lab-foot">
+      <span class="lab-rule">${esc(t('lab.rule'))}</span>
+      <span class="lab-note">${esc(t('lab.note'))}</span>
+      <span class="lab-links"><a class="lab-cta" href="lab/">${esc(t('lab.join'))} <span aria-hidden="true">→</span></a></span>
+    </p>`;
+  box.hidden = false;
+  observeBars();
 }
 
 function renderTeamBars(teams) {
@@ -755,9 +850,9 @@ function renderNews(news) {
         <p class="dek">${esc(n.dek)}</p>
         <div class="article">${(n.body || []).map((p) => `<p>${esc(p)}</p>`).join('')}</div>
         <div class="sources">
-          <h4>${esc(t('news.sources'))}</h4>
+          <h4>${esc(t(n.by === 'announcement' ? 'news.links' : 'news.sources'))}</h4>
           <ul>${(n.sources || []).map((s) => `<li><a href="${esc(safeLink(s.url))}" ${s.url?.startsWith('#') ? '' : 'target="_blank" rel="noopener"'}>${esc(s.outlet)}: ${esc(s.title)}</a></li>`).join('')}</ul>
-          <p class="fine">${n.image?.credit ? `${esc(t('news.image'))} <a href="${esc(safeHttp(n.image.link || n.image.url))}" target="_blank" rel="noopener">${esc(n.image.credit)}</a>. ` : ''}${esc(n.by === 'claude' ? t('news.byClaude') : n.by === 'report' ? t('news.byReport') : t('news.byPortWatch'))}${page ? ` <a href="${esc(page)}">${esc(t('news.link'))}</a>` : ''}</p>
+          <p class="fine">${n.image?.credit ? `${esc(t('news.image'))} <a href="${esc(safeHttp(n.image.link || n.image.url))}" target="_blank" rel="noopener">${esc(n.image.credit)}</a>. ` : ''}${esc(n.by === 'claude' ? t('news.byClaude') : n.by === 'report' ? t('news.byReport') : n.by === 'announcement' ? t('news.byAnnouncement') : t('news.byPortWatch'))}${page ? ` <a href="${esc(page)}">${esc(t('news.link'))}</a>` : ''}</p>
         </div>
       </div>`;
     dlg.showModal();

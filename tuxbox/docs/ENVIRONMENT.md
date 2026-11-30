@@ -59,6 +59,7 @@ The launcher sets these for a Proton or Wine launch. A value you set yourself is
 | `TUXBOX_TRACE_PIPELINE_REQUESTS` | `0` | With diagnostic logging enabled, also log start and completion of short slot-62 compute pipeline attempts, including the selected shader cache request key and byte size |
 | `TUXBOX_PIPELINE_DEADLINE` | `20` | Seconds, whole or fractional, before a large compile gets an empty stand-in, which the finished compile later replaces; `0` waits |
 | `TUXBOX_RESIDENT_PIPELINES` | `4096` | Graphics pipeline streams kept resident. Later ones are compiled, so the driver caches them, then released and rebuilt at their first bind, which saves host memory. `all` keeps every one |
+| `TUXBOX_STREAM_PSO_CACHE_LIMIT` | `65536` | Maximum graphics and mesh pipeline streams kept in the in-process deduplication cache (up to `65536`; `0` turns deduplication off) |
 | `TUXBOX_LAZY_TEXTURES` | on | Placed textures get graphics memory when GPU work first uses them; `0` gives each its memory when it is created |
 | `TUXBOX_VRAM_RESERVE_MIB` | `1536` | Video memory that sampled placed textures leave free; past it a texture gets system memory at first use. `off` keeps every texture on the card. Needs `TUXBOX_LAZY_TEXTURES` |
 | `TUXBOX_PARTIAL_MIPS` | on | A sampled 2D placed texture that the next texture starts inside gets memory only for the mips ending before it; `0` gives every texture its whole chain. Needs `TUXBOX_LAZY_TEXTURES` |
@@ -96,8 +97,8 @@ The launcher sets these for a Proton or Wine launch. A value you set yourself is
 | `TUXBOX_XMEM_PRIVATE_VIEWS` | `1` backs XMem physical pages with private memory again. A second mapping of a page is then promoted on its first access, which fails while a host import holds the page (#456); in exchange the pages keep XMem's write watch |
 | `TUXBOX_REQUIRE_BUFFER_IMPORT` | `1` fails instead of falling back when memory can't be imported |
 | `TUXBOX_RUNTIME_SERVICES` | `0`, or a list such as `XUser,XGame`, limits the Xbox runtime services |
-| `TUXBOX_RUNTIME_PROBE` | `1` also exposes the unidentified runtime class |
-| `TUXBOX_PACKAGED` | `1` reports a packaged process |
+| `TUXBOX_RUNTIME_PROBE` | `1` serves every runtime class even when `TUXBOX_RUNTIME_SERVICES` withholds it |
+| `TUXBOX_PACKAGED` | `1` reports a packaged process, which the launcher sets for a launch whose executable is inside a package; `0` reports an unpackaged one, for bisecting the packaged path |
 | `TUXBOX_SURVEY` | `1` continues past recoverable failures to report several in one launch |
 
 ## Diagnostics
@@ -111,7 +112,7 @@ All are off by default. Capture variables write the game's data to disk, so don'
 | `TUXBOX_TRACE_SHADERS` | Shader cache lookups |
 | `TUXBOX_TRACE_PRESENT` | Presented frames and writes to display resources |
 | `TUXBOX_TRACE_RASTER_DRAWS`, `TUXBOX_TRACE_RASTER_ROOTS`, `TUXBOX_TRACE_RASTER_INPUTS` | Draws, their roots and inputs |
-| `TUXBOX_TRACE_GPU_FAULT` | Draws and dispatches the GPU had not finished when the device was lost, by pipeline (`1`) |
+| `TUXBOX_TRACE_GPU_FAULT` | Draws and dispatches the GPU had not finished when the device was lost, by pipeline and by the innermost PIX marker the title set around them (`1`) |
 | `TUXBOX_TRACE_RAYTRACING` | Acceleration structures and ray pipelines |
 | `TUXBOX_TRACE_STENCIL` | Stencil export routing |
 | `TUXBOX_TRACE_HEAP_IMPORTS`, `TUXBOX_TRACE_BUFFER_BACKING` | How guest memory reaches the GPU |
@@ -131,6 +132,8 @@ All are off by default. Capture variables write the game's data to disk, so don'
 ## Build and test tools
 
 `TUXBOX_XSHADER` selects the shader compiler for launcher preparation and `DXC` selects the DirectX Shader Compiler. A launch never builds the translator: it uses this binary when set, otherwise the one the build produced, and refuses with a message when there is none. `python build.py all` compiles it from the sources. `TUXBOX_XSHADER_COVERAGE` names a file to which the compiler appends the instructions of every program it emits; the [shader harness](SHADER_HARNESS.md) sets it for its GPU checks. `TUXBOX_BLESS_PROFILES`, `TUXBOX_ORACLE_*`, `TUXBOX_TEST_*` and the probe and replay variables in `tools/` belong to individual checks. `TUXBOX_PROVIDER`, `TUXBOX_SHADER_SESSION` and `TUXBOX_WINE_*` are internal; don't set them.
+
+No variable selects the GameInput declaration. The provider and its guests compile against [`runtime/gameinput/console_abi.h`](../runtime/gameinput/console_abi.h), which this repository publishes.
 
 
 Cold shader requests that translate to identical HLSL and the same target

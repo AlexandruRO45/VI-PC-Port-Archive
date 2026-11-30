@@ -1091,6 +1091,29 @@ the card's own 55 ms.
   The list ahead of each frame
   (its passes over the heap's views, 8 to 10 ms) held the line 0.1 to 0.6 ms a frame in a plain run and 5 to 9 ms
   in the sampled ones: the sampling's own.
+- **Six list threads, not eight.** The eight threads that translate the title's lists stood idle 39 % of their time
+  (profile `list-d58`) while the title's threads waited for a core on the frame's chain (3.2 ms a frame "woken, not
+  running yet", timeline d59). Two of the eight parked by turns of 4 s (`LEONIDA_THIN_PARK`), standing, two runs:
+  the frame's median -0.83 +-0.16 ms (run d69) and -0.94 +-0.52 (d73), the submitting thread -0.49 +-0.12 and
+  -0.74 +-0.62, the card's busy time -0.76 +-0.20 and -0.07 +-0.44. The launcher starts six
+  (`LEONIDA_THIN_THREADS=6`); four against six is not measured yet.
+- **Open: the title's stores that change nothing.** The handler of the title's faults is entered 2,400 to 2,950
+  times a frame, 26 to 51 ms of the title's threads' time (run d69), and only some 360 of them open a guarded
+  block. The rest are single stores done beside the guards (`LEONIDA_STORE_BESIDE`): over that run 3.2 million
+  done, 10.8 million left out because the memory already held what was stored, 0.1 million not understood, some
+  2,000 a frame. One place in the title's code made 3.7 million of the left-out ones and changed memory 30 times.
+  The loader can rewrite such places at the start so that they read before they write and do not fault when nothing
+  would change (`leonida-loader/src/write_sites.rs`, `LEONIDA_WRITE_SITES=<file>`: a run notes the places, the next
+  start rewrites them), but the launcher does not set it. To be measured: a start that notes the places, then
+  starts with them rewritten against starts without, and a check that the notes are only applied to the same
+  executable they were taken from.
+- **Open: the copies behind aliased views could go.** The title reads R32_UINT textures its compute programs write
+  through R9G9B9E5 views it places over them, and the host copies the texels into a texture of the view's format
+  through a buffer (`texture::alias`; 1.0 ms of a timing run's frame for the 2560x1440 one, about 1.6 ms with the
+  others). Driver 616.64 says it casts formats relaxed (`RelaxedFormatCastingSupported`), and makes an R32_UINT
+  texture castable to R9G9B9E5_SHAREDEXP (checked 2026-11-29): the view could read the source itself. Castable
+  formats come only with the creation calls that take an initial barrier layout (`CreateCommittedResource3`,
+  `CreatePlacedResource2`), while the runtime keeps legacy states for every texture: to be done with that in mind.
 - **The card's time is the title's programs.** Of a timing run's heaviest commands (run d39) the title's programs are
   47.2 ms a frame and ours 4.6 (the batches' clamp 2.6, the aliased views' copies 1.6). So the translated programs'
   own cost is what the card's half of the frame waits for. Two exact rewrites from trustno1-coder/VIctory-NVIDIA

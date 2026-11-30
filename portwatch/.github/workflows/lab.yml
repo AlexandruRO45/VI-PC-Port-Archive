@@ -1,0 +1,60 @@
+name: Lab scoring
+
+# Turns PortWatch Lab reports into trial scores (data/community.json) every hour, at :47 so it doesn't
+# overlap the scout's :17. Does nothing until the LAB_ADMIN_TOKEN secret exists (see LAB.md).
+# It never touches data/tracker.json: the site's progress bar is unchanged while the Lab is on trial.
+on:
+  schedule:
+    - cron: '47 * * * *' # every hour at :47; a quiet hour writes nothing, so it makes no commit or deploy
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: lab
+  cancel-in-progress: false
+
+jobs:
+  score:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      changed: ${{ steps.commit.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Score the reports
+        run: node scripts/lab-aggregate.mjs
+        env:
+          LAB_ADMIN_TOKEN: ${{ secrets.LAB_ADMIN_TOKEN }}
+          LAB_WEBHOOK_RESULTS: ${{ secrets.LAB_WEBHOOK_RESULTS }}
+          LAB_WEBHOOK_STAFF: ${{ secrets.LAB_WEBHOOK_STAFF }}
+
+      - name: Commit the trial scores
+        id: commit
+        run: |
+          git config user.name "portwatch-lab[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/community.json
+          if git diff --cached --quiet; then
+            echo "No changes."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            git commit -m "lab: trial scores $(date -u '+%F %H:%M') UTC"
+            git pull --rebase --autostash origin "${GITHUB_REF_NAME}"
+            git push
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  deploy:
+    needs: score
+    if: needs.score.outputs.changed == 'true'
+    uses: ./.github/workflows/pages.yml
+    secrets: inherit

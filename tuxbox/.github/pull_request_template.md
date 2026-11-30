@@ -10,6 +10,11 @@ Run the [checks relevant to this change](../CONTRIBUTING.md#test-what-your-chang
 
 GPU, driver and backend:
 
+The `Evidence:` line `tuxbox.py check` prints last, one per card (it names the commit it tested; run it on this pull request's head):
+
+```text
+```
+
 Commands run and their results:
 
 ```text
@@ -17,7 +22,7 @@ Commands run and their results:
 
 ## Checks
 
-CI runs the Python unit tests, the shader compiler, DXBC, and XG layout tests, and a Windows typecheck of `tuxbox-d3d12`.
+CI runs the Python unit tests, the shader compiler, DXBC, and XG layout tests, and a Windows typecheck of every crate.
 
 If this pull request changes evidence JSON, regenerate the results table and the progress map and include both files:
 

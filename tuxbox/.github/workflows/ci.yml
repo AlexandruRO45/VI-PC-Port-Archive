@@ -3,7 +3,10 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    # `batch/*` lets a maintainer run CI on several PRs combined before any of
+    # them reaches main: each PR's own run only saw main as it was then.
+    branches: [main, "batch/**"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -54,9 +57,57 @@ jobs:
         run: cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-dxbc --features native-bindings
       - name: XG layout tests
         run: cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-xg-layout
+      - name: XG entry point tests
+        run: cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-xg
       - name: Storage codec tests
         run: cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-xcrdapi-codec
+      - name: ACP HAL tests
+        run: cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-acphal
       - name: Shader compiler tests
         run: cargo test --locked --target x86_64-unknown-linux-gnu --manifest-path tools/shader-compiler/Cargo.toml
-      - name: D3D12 Windows typecheck
-        run: cargo check --locked --target x86_64-pc-windows-msvc -p tuxbox-d3d12
+      # Most providers only build for Windows, so their Linux tests can't run
+      # here; typechecking every crate and its tests still catches a PR that
+      # stops one of them compiling.
+      - name: Windows typecheck of every crate
+        run: cargo check --locked --target x86_64-pc-windows-msvc --workspace --tests
+
+  translator:
+    # The Python tests that run translated shaders, and Lanes' console programs
+    # compiled with the runtime's own DXC flags (tools/check_runtime_dxc.py):
+    # without a translator and a Linux DXC, those tests skip.
+    name: Translator through DXC
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> build/cargo"
+      - name: Microsoft DXC for Linux
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The release the launcher is tested with; Arch's DXC aborts on every shader.
+          gh release download v1.9.2609 -R microsoft/DirectXShaderCompiler -p 'linux_dxc_*.tar.gz' -D "$RUNNER_TEMP"
+          mkdir "$RUNNER_TEMP/dxc"
+          tar -xzf "$RUNNER_TEMP"/linux_dxc_*.tar.gz -C "$RUNNER_TEMP/dxc"
+          "$RUNNER_TEMP/dxc/bin/dxc" --version
+          echo "DXC=$RUNNER_TEMP/dxc/bin/dxc" >> "$GITHUB_ENV"
+      - name: Build the translator
+        run: |
+          cargo build --release --locked --target x86_64-unknown-linux-gnu --manifest-path tools/shader-compiler/Cargo.toml --bin xshader
+          echo "TUXBOX_XSHADER=$PWD/build/cargo/x86_64-unknown-linux-gnu/release/xshader" >> "$GITHUB_ENV"
+      - name: Python tests with the translator and DXC
+        run: python -m unittest discover -s tests -q
+      - name: Synthetic shaders through the runtime's DXC flags
+        run: python tools/check_runtime_dxc.py

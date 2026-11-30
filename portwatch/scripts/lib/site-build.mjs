@@ -160,6 +160,7 @@ function articlePage(n, others) {
     : '';
   const byline = n.by === 'claude' ? 'Written automatically by Claude from the linked sources.'
     : n.by === 'report' ? 'Reported by PortWatch; not yet confirmed by a public source.'
+    : n.by === 'announcement' ? 'An announcement from PortWatch about the site itself.'
     : 'Written by PortWatch from the linked sources.';
   const more = others.slice(0, 6);
   const main = `    <nav class="crumbs" aria-label="Breadcrumb"><a href="../">PortWatch VI</a><span aria-hidden="true">/</span><a href="./">News</a></nav>
@@ -173,7 +174,7 @@ function articlePage(n, others) {
           ${(n.body || []).map((p) => `<p>${esc(p)}</p>`).join('\n          ')}
         </div>
         <div class="sources">
-          <h2>Sources</h2>
+          <h2>${n.by === 'announcement' ? 'Links' : 'Sources'}</h2>
           <ul>${(n.sources || []).map(sourceItem).join('')}</ul>
           <p class="fine">${credit}${byline}</p>
         </div>

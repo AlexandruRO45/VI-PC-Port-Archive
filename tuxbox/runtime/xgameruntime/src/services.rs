@@ -1,13 +1,15 @@
 //! Offline platform services for a single local console user.
 //!
-//! Slot numbers follow the GDK header order observed in the title's wrappers
-//! (see evidence/matrix-awakens/runtime-wrappers.csv and the runtime probe).
+//! Slot numbers come from the interfaces the console wrappers ask for, not from
+//! the header order: undocumented methods sit between the documented ones (see
+//! evidence/matrix-awakens/runtime-wrappers.csv and the runtime probe).
 //! Only behaviour a title can observe offline is modelled: one signed-in adult
 //! user with every privilege, a fully installed package, a local storage
 //! folder, no network connectivity and an SDR display.
 use super::{INVALID, OK, Object, POINTER, queue};
 use std::collections::HashMap;
-use std::ffi::c_void;
+use std::ffi::{CStr, CString, c_void};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 const E_PENDING: i32 = 0x8000000Au32 as i32;
@@ -16,6 +18,10 @@ const INSUFFICIENT_BUFFER: i32 = 0x8007007au32 as i32;
 const USER_ID: u64 = 0x0009_0000_0000_1001;
 const LOCAL_ID: u64 = 1;
 
+/// Serializes the tests that set the process environment.
+#[cfg(test)]
+pub(super) static TEST_ENV_LOCK: Mutex<()> = Mutex::new(());
+
 /// The single local user. A user handle is the address of this value.
 #[repr(C)]
 struct User {
@@ -23,11 +29,11 @@ struct User {
 }
 static USER: User = User { magic: 0x5458_4255_5345_5221 };
 
-fn user_handle() -> *mut c_void {
+pub(super) fn user_handle() -> *mut c_void {
     core::ptr::from_ref(&USER).cast_mut().cast()
 }
 
-fn is_user(handle: *mut c_void) -> bool {
+pub(super) fn is_user(handle: *mut c_void) -> bool {
     handle == user_handle()
 }
 
@@ -40,6 +46,8 @@ pub(super) enum Payload {
     Empty,
     User,
     SaveProvider,
+    Mount,
+    StoreLicense,
 }
 
 struct Operation {
@@ -317,21 +325,36 @@ pub(super) unsafe extern "system" fn game_title_id(_: &Object, out: *mut u32) ->
 // ---------------------------------------------------------------------------
 // XPackage (class af406016)
 
-fn package_name() -> String {
-    let config = std::env::current_exe().ok()
+fn game_config() -> String {
+    std::env::current_exe().ok()
         .and_then(|exe| std::fs::read_to_string(exe.with_file_name("MicrosoftGame.Config")).ok())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+fn package_name_in(config: &str) -> String {
     config.split_once("<Identity Name=\"")
         .and_then(|(_, rest)| rest.split_once('"'))
         .map_or_else(|| format!("{:08X}", title_id()), |(name, _)| name.to_owned())
+}
+
+fn package_name() -> String {
+    package_name_in(&game_config())
+}
+
+/// `XPACKAGE_IDENTIFIER_MAX_LENGTH`: 32 characters and a terminator.
+const PACKAGE_IDENTIFIER_MAX_LENGTH: usize = 33;
+
+fn package_identifier_bytes(name: &str) -> Vec<u8> {
+    let mut bytes = name.as_bytes().to_vec();
+    bytes.truncate(PACKAGE_IDENTIFIER_MAX_LENGTH - 1);
+    bytes
 }
 
 /// XPackageGetCurrentProcessPackageIdentifier(size, buffer).
 pub(super) unsafe extern "system" fn package_identifier(_: &Object, size: usize, buffer: *mut u8) -> i32 {
     super::report(format_args!("called package_identifier"));
     if buffer.is_null() { return POINTER; }
-    let mut name = package_name().into_bytes();
-    name.truncate(32);
+    let name = package_identifier_bytes(&package_name());
     if size <= name.len() { return INSUFFICIENT_BUFFER; }
     unsafe {
         core::ptr::copy_nonoverlapping(name.as_ptr(), buffer, name.len());
@@ -341,9 +364,22 @@ pub(super) unsafe extern "system" fn package_identifier(_: &Object, size: usize,
 }
 /// XPackageIsPackagedProcess.
 pub(super) extern "system" fn package_is_packaged(_: &Object) -> bool {
-    super::report(format_args!("called package_is_packaged"));
-    // TUXBOX_PACKAGED=1 reports a packaged process (bisecting the packaged path).
+    super::report(format_args!("called package_is_packaged: {}", packaged_process()));
+    packaged_process()
+}
+/// Whether this process has an installation identity, which is what
+/// XPackageIsPackagedProcess reports. The launcher sets TUXBOX_PACKAGED for a
+/// launch whose executable resolves inside a package root, and a value set by
+/// hand wins, so a title can also be run down the loose-file path on purpose.
+fn packaged_process() -> bool {
     std::env::var_os("TUXBOX_PACKAGED").is_some_and(|v| v == "1")
+}
+
+/// Whether the launcher attached the package at the drive root. It records this
+/// only after it takes the drive over, so a mount can hand out `G:\` only when
+/// that path really is the package.
+fn package_drive_mounted() -> bool {
+    std::env::var_os("TUXBOX_WINE_PACKAGE_DRIVE").is_some_and(|path| !path.is_empty())
 }
 // Installation monitors report a complete, launchable package. Their
 // notifications run on the queue named at creation.
@@ -446,6 +482,115 @@ pub(super) extern "system" fn package_enumerate(
     OK
 }
 
+// ---------------------------------------------------------------------------
+// Mounts. XPackageGetMountPath*, XPackageCloseMountHandle, the asynchronous
+// package mount and the persistent local storage mount all share one handle
+// table. A handle is a table key, so a closed or foreign handle is refused
+// rather than dereferenced, and closing one twice does nothing.
+
+/// Installed content is the package the launcher attaches at the drive root.
+const PACKAGE_MOUNT_PATH: &str = "G:\\";
+
+struct Mount {
+    path: CString,
+}
+
+static MOUNTS: LazyLock<Mutex<HashMap<usize, Mount>>> = LazyLock::new(Default::default);
+static NEXT_MOUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0x4D4F_0010);
+
+fn open_mount(path: &str) -> *mut c_void {
+    let Ok(path) = CString::new(path) else { return core::ptr::null_mut() };
+    let key = NEXT_MOUNT.fetch_add(0x10, std::sync::atomic::Ordering::Relaxed);
+    MOUNTS.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Mount { path });
+    key as *mut c_void
+}
+
+fn mounted_path(handle: *const c_void) -> Option<CString> {
+    if handle.is_null() {
+        return None;
+    }
+    MOUNTS.lock().unwrap_or_else(|e| e.into_inner()).get(&(handle as usize)).map(|mount| mount.path.clone())
+}
+
+/// A package identifier the title passes, as text.
+unsafe fn identifier_text(identifier: *const u8) -> Option<String> {
+    if identifier.is_null() {
+        return None;
+    }
+    unsafe { core::ffi::CStr::from_ptr(identifier.cast()) }.to_str().ok().map(str::to_owned)
+}
+
+fn is_this_package(identifier: &str) -> bool {
+    identifier.eq_ignore_ascii_case(&package_name())
+}
+
+/// XPackageMountWithUiAsync(identifier, async). Offline the only content that
+/// can be mounted is the running package, and only once the launcher has put it
+/// on the drive root; any other identifier, or a package that is not attached,
+/// names content this process cannot open.
+pub(super) unsafe extern "system" fn package_mount(
+    _: &Object, identifier: *const u8, block: *mut c_void,
+) -> i32 {
+    super::report(format_args!("called package_mount"));
+    if block.is_null() { return INVALID; }
+    let status = match unsafe { identifier_text(identifier) } {
+        Some(name) if is_this_package(&name) && package_drive_mounted() => OK,
+        Some(_) => {
+            super::report(format_args!("package_mount refused: the package is not on the drive root"));
+            NOT_FOUND
+        }
+        None => {
+            super::report(format_args!("package_mount refused: no identifier"));
+            NOT_FOUND
+        }
+    };
+    unsafe { complete(block, status, 0, Payload::Mount) }
+}
+
+/// XPackageMountWithUiResult(async, mount*).
+pub(super) unsafe extern "system" fn package_mount_result(
+    _: &Object, block: *mut c_void, out: *mut *mut c_void,
+) -> i32 {
+    if out.is_null() { return POINTER; }
+    match take(block) {
+        Ok(Payload::Mount) => {
+            let handle = open_mount(PACKAGE_MOUNT_PATH);
+            if handle.is_null() { return INVALID; }
+            unsafe { out.write(handle) };
+            OK
+        }
+        Ok(_) => INVALID,
+        Err(status) => status,
+    }
+}
+
+/// XPackageGetMountPathSize(mount, pathSize*). The size includes the terminator.
+pub(super) unsafe extern "system" fn mount_path_size(_: &Object, handle: *const c_void, out: *mut usize) -> i32 {
+    if out.is_null() { return POINTER; }
+    let Some(path) = mounted_path(handle) else { return INVALID };
+    unsafe { out.write(path.as_bytes_with_nul().len()) };
+    OK
+}
+
+/// XPackageGetMountPath(mount, pathSize, path).
+pub(super) unsafe extern "system" fn mount_path(
+    _: &Object, handle: *const c_void, size: usize, out: *mut u8,
+) -> i32 {
+    let Some(path) = mounted_path(handle) else { return INVALID };
+    if out.is_null() { return POINTER; }
+    let needed = path.as_bytes_with_nul().len();
+    if size < needed { return INSUFFICIENT_BUFFER; }
+    unsafe { core::ptr::copy_nonoverlapping(path.as_ptr().cast::<u8>(), out, needed) };
+    OK
+}
+
+/// XPackageCloseMountHandle(mount). A stale handle is not an error.
+pub(super) extern "system" fn close_mount(_: &Object, handle: *const c_void) {
+    if !handle.is_null() {
+        MOUNTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&(handle as usize));
+    }
+}
+
 fn gamertag_bytes(component: u32) -> Option<&'static [u8]> {
     match component {
         0 | 1 | 3 => Some(b"TuxBox\0"),
@@ -507,7 +652,7 @@ pub(super) unsafe extern "system" fn system_app_device_id(_: &Object, size: usiz
 // ---------------------------------------------------------------------------
 // XPersistentLocalStorage (class f4faf4d4)
 
-fn storage_path() -> String {
+pub(super) fn storage_path() -> String {
     let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| "C:\\users\\Public".into());
     let path = format!("{base}\\TuxBox\\PersistentLocalStorage\\{:08X}\\", title_id());
     let _ = std::fs::create_dir_all(&path);
@@ -557,6 +702,26 @@ pub(super) unsafe extern "system" fn storage_get_space_info(_: &Object, out: *mu
             total_bytes: TOTAL,
         });
     }
+    OK
+}
+
+/// XPersistentLocalStorageMountForPackage(identifier, mount*): the folder the
+/// path calls above report, handed back as the same handle the package mount
+/// produces so XPackageGetMountPath* can read it.
+pub(super) unsafe extern "system" fn storage_mount(
+    _: &Object, identifier: *const u8, out: *mut *mut c_void,
+) -> i32 {
+    if out.is_null() { return POINTER; }
+    let Some(name) = (unsafe { identifier_text(identifier) }) else { return NOT_FOUND };
+    if !is_this_package(&name) {
+        super::report(format_args!("storage_mount refused {name:?}: no persistent storage"));
+        return NOT_FOUND;
+    }
+    let path = storage_path();
+    let handle = open_mount(&path);
+    if handle.is_null() { return INVALID; }
+    unsafe { out.write(handle) };
+    super::report(format_args!("persistent local storage mounted at {path}"));
     OK
 }
 
@@ -611,6 +776,8 @@ pub(super) unsafe extern "system" fn save_initialize(
 ) -> i32 {
     if out.is_null() { return POINTER; }
     if !is_user(user) { return INVALID; }
+    let choice = super::save::use_containers();
+    if choice != OK { return choice; }
     super::report(format_args!("game save provider at {}", save_root()));
     unsafe { out.write(&raw const SAVE_PROVIDER) };
     OK
@@ -620,6 +787,8 @@ pub(super) unsafe extern "system" fn save_initialize_async(
     _: &Object, user: *mut c_void, _scid: *const u8, _sync_on_demand: bool, block: *mut c_void,
 ) -> i32 {
     if !is_user(user) { return INVALID; }
+    let choice = super::save::use_containers();
+    if choice != OK { return choice; }
     super::report(format_args!("game save provider (async) at {}", save_root()));
     unsafe { complete(block, OK, 0, Payload::SaveProvider) }
 }
@@ -636,6 +805,224 @@ pub(super) unsafe extern "system" fn save_initialize_result(_: &Object, block: *
     }
 }
 pub(super) extern "system" fn save_close_provider(_: &Object, _provider: *const u8) {}
+
+// ---------------------------------------------------------------------------
+// XStore (class 0dd112ac). Offline there is no store backend, so only calls
+// with a local answer are served, at the slots of XStoreCreateContext (3),
+// XStoreCloseContextHandle (4), XStoreQueryGameLicenseAsync (28),
+// XStoreQueryGameLicenseResult (29) and XStoreQueryPackageIdentifier (65).
+// Products, purchases, entitlements and add-ons have no local source and stay
+// on the probe, which names the slot the title asks for.
+
+static STORE_CONTEXT: u8 = 0;
+
+fn store_context() -> *mut c_void {
+    core::ptr::from_ref(&STORE_CONTEXT).cast_mut().cast()
+}
+
+/// XStoreCreateContext(user, context*). A store handle is the address of the
+/// static context. `user` is optional for PC titles and ignored here, so a null
+/// handle and this runtime's local user both work; a foreign handle is refused
+/// rather than dereferenced.
+pub(super) unsafe extern "system" fn store_create_context(
+    _: &Object, user: *mut c_void, out: *mut *mut c_void,
+) -> i32 {
+    if out.is_null() { return POINTER; }
+    if !user.is_null() && !is_user(user) { return INVALID; }
+    unsafe { out.write(store_context()) };
+    OK
+}
+/// XStoreCloseContextHandle(context): the context lives in this DLL.
+pub(super) extern "system" fn store_close_context(_: &Object, _context: *mut c_void) {}
+
+/// `XStoreGameLicense` (XStore.h): skuStoreId[18], four bool, the trial
+/// counter, trialUniqueId[64], then time_t. 104 bytes, as the 26100 header.
+#[repr(C)]
+struct StoreGameLicense {
+    sku_store_id: [u8; 18],
+    is_active: bool,
+    is_trial_owned_by_this_user: bool,
+    is_disc_license: bool,
+    is_trial: bool,
+    trial_time_remaining_in_seconds: u32,
+    trial_unique_id: [u8; 64],
+    expiration_date: i64,
+}
+const _: () = assert!(
+    size_of::<StoreGameLicense>() == 104
+        && core::mem::offset_of!(StoreGameLicense, is_active) == 18
+        && core::mem::offset_of!(StoreGameLicense, is_trial_owned_by_this_user) == 19
+        && core::mem::offset_of!(StoreGameLicense, is_disc_license) == 20
+        && core::mem::offset_of!(StoreGameLicense, is_trial) == 21
+        && core::mem::offset_of!(StoreGameLicense, trial_time_remaining_in_seconds) == 24
+        && core::mem::offset_of!(StoreGameLicense, trial_unique_id) == 28
+        && core::mem::offset_of!(StoreGameLicense, expiration_date) == 96
+);
+
+/// The licence of the package this process runs from: active, never a trial,
+/// and without a SKU, purchase or expiry claim. A disc licence cannot be told
+/// apart from a digital one offline, so isDiscLicense stays false.
+fn local_game_license() -> StoreGameLicense {
+    StoreGameLicense {
+        sku_store_id: [0; 18],
+        is_active: true,
+        is_trial_owned_by_this_user: false,
+        is_disc_license: false,
+        is_trial: false,
+        trial_time_remaining_in_seconds: 0,
+        trial_unique_id: [0; 64],
+        expiration_date: 0,
+    }
+}
+
+/// XStoreQueryGameLicenseAsync(context, async).
+pub(super) unsafe extern "system" fn store_game_license_async(
+    _: &Object, context: *mut c_void, block: *mut c_void,
+) -> i32 {
+    if context != store_context() { return INVALID; }
+    unsafe { complete(block, OK, size_of::<StoreGameLicense>(), Payload::StoreLicense) }
+}
+/// XStoreQueryGameLicenseResult(async, license*).
+pub(super) unsafe extern "system" fn store_game_license_result(
+    _: &Object, block: *mut c_void, out: *mut u8,
+) -> i32 {
+    if out.is_null() { return POINTER; }
+    match take(block) {
+        Ok(Payload::StoreLicense) => {
+            unsafe { out.cast::<StoreGameLicense>().write_unaligned(local_game_license()) };
+            OK
+        }
+        Ok(_) => INVALID,
+        Err(status) => status,
+    }
+}
+
+fn store_id_in(config: &str) -> Option<&str> {
+    config.split_once("<StoreId>")
+        .and_then(|(_, rest)| rest.split_once('<'))
+        .map(|(id, _)| id.trim())
+        .filter(|id| !id.is_empty())
+}
+
+/// The package identifier when `requested` names the package this process runs
+/// from. Only that package is installed here, so any other Store ID (DLC, or
+/// another title) has no package to name, which the 26100 ABI reports as
+/// E_INVALIDARG. Matching without case is TuxBox's choice, not a documented
+/// platform rule.
+fn package_identifier_for(requested: &str, config: &str) -> Option<String> {
+    let store_id = store_id_in(config)?;
+    store_id.eq_ignore_ascii_case(requested).then(|| package_name_in(config))
+}
+
+/// XStoreQueryPackageIdentifier(storeId, size, packageIdentifier). `size` is in
+/// characters and must hold `XPACKAGE_IDENTIFIER_MAX_LENGTH`.
+pub(super) unsafe extern "system" fn store_package_identifier(
+    _: &Object, store_id: *const u8, size: usize, buffer: *mut u8,
+) -> i32 {
+    if store_id.is_null() || buffer.is_null() { return POINTER; }
+    if size < PACKAGE_IDENTIFIER_MAX_LENGTH { return INVALID; }
+    let requested = unsafe { CStr::from_ptr(store_id.cast()) }.to_string_lossy();
+    let Some(identifier) = package_identifier_for(&requested, &game_config()) else {
+        super::report(format_args!(
+            "XStoreQueryPackageIdentifier({requested}): no installed package has that Store ID"
+        ));
+        return INVALID;
+    };
+    let bytes = package_identifier_bytes(&identifier);
+    unsafe {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer, bytes.len());
+        buffer.add(bytes.len()).write(0);
+    }
+    super::report(format_args!("XStoreQueryPackageIdentifier({requested}) = {identifier}"));
+    OK
+}
+
+// ---------------------------------------------------------------------------
+// XAccessibility (class 3e241977): closed captions and high contrast, at the
+// slots of XClosedCaptionGetProperties (3), XClosedCaptionSetEnabled (4) and
+// XHighContrastGetMode (5). Speech is a console feature with no host backing
+// here and stays on the probe, so the log still names the slot a title asks
+// for; the first is XSpeechToTextSetPositionHint (6).
+
+/// XClosedCaptionProperties (XAccessibility.h): three XColor (a 4-byte
+/// {A,R,G,B} union whose uint32 value is little-endian, so A is the low byte),
+/// two uint32 enums, the scale, then Enabled. 28 bytes.
+#[repr(C)]
+struct ClosedCaptionProperties {
+    background_color: u32,
+    font_color: u32,
+    window_color: u32,
+    font_edge_attribute: u32,
+    font_style: u32,
+    font_scale: f32,
+    enabled: bool,
+}
+const _: () = assert!(
+    size_of::<ClosedCaptionProperties>() == 28
+        && core::mem::offset_of!(ClosedCaptionProperties, font_color) == 4
+        && core::mem::offset_of!(ClosedCaptionProperties, window_color) == 8
+        && core::mem::offset_of!(ClosedCaptionProperties, font_edge_attribute) == 12
+        && core::mem::offset_of!(ClosedCaptionProperties, font_style) == 16
+        && core::mem::offset_of!(ClosedCaptionProperties, font_scale) == 20
+        && core::mem::offset_of!(ClosedCaptionProperties, enabled) == 24
+);
+
+const CAPTION_BACKGROUND: u32 = 0x0000_00FF; // {A,R,G,B}: A=0xff, R=G=B=0, opaque black
+const CAPTION_FONT: u32 = 0xFFFF_FFFF; // opaque white
+
+/// The title's own flag (XClosedCaptionSetEnabled). TuxBox supplies no host
+/// caption service, so it starts off and never claims a caption device.
+static CAPTIONS_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// XClosedCaptionGetProperties(properties*). The 26100 contract requires an
+/// error while captions are off; TuxBox answers S_OK with Enabled false so a
+/// title can see the class and its own flag.
+///
+/// ponytail: TuxBox draws no caption overlay and reads no host caption
+/// settings, so there is no separate "enabled" state to return. The ceiling is
+/// a title that believes captions are on whenever this call succeeds; the fix
+/// is a host caption service that is already on when a title asks.
+pub(super) unsafe extern "system" fn captions_get_properties(_: &Object, out: *mut u8) -> i32 {
+    if out.is_null() { return POINTER; }
+    unsafe {
+        out.cast::<ClosedCaptionProperties>().write_unaligned(ClosedCaptionProperties {
+            background_color: CAPTION_BACKGROUND,
+            font_color: CAPTION_FONT,
+            window_color: CAPTION_BACKGROUND,
+            font_edge_attribute: 0, // XClosedCaptionFontEdgeAttribute::Default
+            font_style: 0, // XClosedCaptionFontStyle::Default
+            font_scale: 1.0,
+            enabled: CAPTIONS_ENABLED.load(Ordering::Relaxed),
+        });
+    }
+    OK
+}
+/// XClosedCaptionSetEnabled(enabled).
+pub(super) extern "system" fn captions_set_enabled(_: &Object, enabled: bool) -> i32 {
+    CAPTIONS_ENABLED.store(enabled, Ordering::Relaxed);
+    OK
+}
+/// XHighContrastGetMode(mode*): `XHighContrastMode::Off`. The process has no
+/// host high-contrast setting to read, so it reports none.
+pub(super) unsafe extern "system" fn high_contrast_mode(_: &Object, out: *mut u32) -> i32 {
+    if out.is_null() { return POINTER; }
+    unsafe { out.write(0) };
+    OK
+}
+
+// ---------------------------------------------------------------------------
+// XGameRuntimeFeature (class 8836fe87)
+
+/// XGameRuntimeIsFeatureAvailable(feature). True for the 26100 feature values
+/// whose area this runtime serves: XAccessibility (0), XAsync (2), XDisplay
+/// (4), XGame (5), XGameSave (7), XNetworking (10), XPackage (11),
+/// XPersistentLocalStorage (12), XSystem (15), XTaskQueue (16), XThread (17)
+/// and XUser (18). XStore (14) is false: its context and local licence work,
+/// but products, purchases and entitlements do not exist offline, and a title
+/// must not enter a store flow on that answer.
+pub(super) extern "system" fn game_runtime_feature_available(_: &Object, feature: u32) -> bool {
+    matches!(feature, 0 | 2 | 4 | 5 | 7 | 10 | 11 | 12 | 15 | 16 | 17 | 18)
+}
 
 #[cfg(test)]
 #[path = "tests/services.rs"]

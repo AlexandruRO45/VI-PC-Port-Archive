@@ -1,0 +1,81 @@
+{
+  "about": "PortWatch Lab server layout. fluxer/setup-server.ps1 creates or updates these roles and channels in an existing Fluxer server, by name, and can be re-run safely. Roles are cumulative: a Veteran also holds Tester and Trusted Tester, so each channel names only the lowest level that may use it. 'view' and 'send' take everyone, tester, trusted, veteran, lead or staff; send 'none' makes a channel read-only (staff and the bot can still post). Permission names follow docs.fluxer.com/http-api/permissions.",
+  "everyone": ["VIEW_CHANNEL", "READ_MESSAGE_HISTORY", "SEND_MESSAGES"],
+  "roles": [
+    { "key": "staff", "name": "Lab Staff", "color": 15879757, "hoist": true, "permissions": ["KICK_MEMBERS", "BAN_MEMBERS", "MANAGE_MESSAGES", "MODERATE_MEMBERS", "VIEW_AUDIT_LOG", "MANAGE_NICKNAMES", "MANAGE_THREADS", "PIN_MESSAGES", "BYPASS_SLOWMODE", "MUTE_MEMBERS", "MOVE_MEMBERS", "EMBED_LINKS", "ATTACH_FILES", "ADD_REACTIONS", "USE_EXTERNAL_EMOJIS", "CONNECT", "SPEAK", "USE_VAD"] },
+    { "key": "bot", "name": "Lab Bot", "color": 8019199, "hoist": false, "permissions": ["MANAGE_MESSAGES", "MODERATE_MEMBERS", "EMBED_LINKS", "ATTACH_FILES", "ADD_REACTIONS", "READ_MESSAGE_HISTORY", "CONNECT", "SPEAK", "STREAM", "USE_VAD", "PRIORITY_SPEAKER"] },
+    { "key": "stage", "name": "Stage Speaker", "color": 16742981, "hoist": false, "permissions": [] },
+    { "key": "lead", "name": "Lab Lead", "color": 16761421, "hoist": true, "level": 4, "permissions": ["CREATE_INSTANT_INVITE", "CREATE_PUBLIC_THREADS", "PIN_MESSAGES"] },
+    { "key": "veteran", "name": "Veteran Tester", "color": 16723582, "hoist": true, "level": 3, "permissions": ["USE_EXTERNAL_EMOJIS", "USE_EXTERNAL_STICKERS", "CONNECT", "SPEAK", "USE_VAD", "STREAM", "CHANGE_NICKNAME"] },
+    { "key": "trusted", "name": "Trusted Tester", "color": 8019199, "hoist": true, "level": 2, "permissions": ["ATTACH_FILES", "EMBED_LINKS"] },
+    { "key": "tester", "name": "Tester", "color": 1483626, "hoist": false, "level": 1, "permissions": ["ADD_REACTIONS", "SEND_MESSAGES_IN_THREADS"] }
+  ],
+  "categories": [
+    {
+      "name": "START HERE",
+      "channels": [
+        { "name": "welcome", "view": "everyone", "send": "none", "topic": "What the Lab is and how to start: portwatch-vi.xyz/lab",
+          "post": "**Welcome to the PortWatch Lab.**\nThis is where GTA VI PC builds get scored by the people who run them. You test a build on your PC, report how it ran, and the Lab works out a fair number from everyone's reports, so no single person decides a build's score.\n\n**Start here**\n1. Log in with Fluxer at https://portwatch-vi.xyz/lab/ and add your PC's specs. That gives you the **Tester** role.\n2. Pick a build in #now-testing, play it, and send a report from the Lab page (or type `!report` here).\n3. Read #rules first. The testing rule is strict, and it's what makes the numbers comparable.\n\nType `!help` for commands." },
+        { "name": "rules", "view": "everyone", "send": "none", "topic": "Server rules and the testing rule",
+          "post": "**The testing rule**\nTest at **1440p upscaled to 4K**: a **3840×2160 output**, rendered at 2560×1440 with **DLSS or FSR on Quality**, **XeSS on Ultra Quality**, or the game's own upscaler at a **67% render scale**. No extra driver upscaling (RSR, NIS). **No frame generation** of any kind: no DLSS Frame Generation, FSR Frame Generation, AFMF, Smooth Motion or Lossless Scaling. Reports that break this are refused. Hidden frame generation or a lower upscaling preset shows up anyway, because it makes your card look far faster than every other card like it, and then your reports stop counting.\n\n**Ray tracing** can be on or off; the report asks which. RT on and RT off are scored as separate modes and never averaged together, so a 3 fps ray-traced run never drags down the same build without it. Each build shows whichever mode scores higher, labelled. RT off can never reach full parity: the Series X has ray-traced lighting.\n\n**Server rules**\n1. No download links, game files, keys or executables, ever. Builds are never shared here. Copies of builds are a common way to spread malware: only build from the original public repositories.\n2. No invites to other servers, no link shorteners, no selling anything.\n3. Report what you saw. Made-up reports don't move the scores (the Lab compares every report with what others on similar PCs see), and they cost you your level.\n4. Be decent. Harassment, slurs or doxxing mean a ban.\n5. Staff decisions on builds and reports are final; ask in #lab-help if something looks wrong." },
+        { "name": "announcements", "view": "everyone", "send": "none", "topic": "News from PortWatch" },
+        { "name": "how-scoring-works", "view": "everyone", "send": "none", "topic": "How reports become a score",
+          "post": "**How a score is worked out**\nGetting in is worth 30%: exe runs 6, first frame 12, main menu 18, in the world 24, **Playable 30**. The other 70 points are how well it plays: **frame rate 40%** (average fps ÷ 30 on a reference PC), **graphical fidelity 40%** (how close it looks to the Series X) and **memory use 20%** (video memory and RAM needed at 1440p upscaled to 4K). Fidelity counts in full from 20 fps and proportionally less below: a perfect picture at 3 fps isn't the Series X experience.\n\n• Every report is weighted: time in the server (new accounts count less for their first 2 days), evidence (a 4K screenshot counts 2.5×, a frame-time log 4×) and how reliable your past reports were.\n• Frame rates are put on one reference PC, adjusting for each tester's card and processor, so a 4090 and a 3060 can be compared.\n• Each number is a robust average, so a group of wild or fake reports can't drag it far.\n• Testers whose reports keep landing far from everyone else's lose weight.\n• A step like \"Playable\" only counts once several testers confirm it, with evidence.\n\nTrial scores are shown in the Lab while it collects data; they don't change PortWatch's main progress bar yet." }
+      ]
+    },
+    {
+      "name": "THE LAB",
+      "channels": [
+        { "name": "now-testing", "view": "everyone", "send": "none", "webhook": "LAB_WEBHOOK_TESTING", "topic": "Builds open for testing. Report at portwatch-vi.xyz/lab" },
+        { "name": "nominations", "view": "everyone", "send": "none", "webhook": "LAB_WEBHOOK_NOMINATIONS", "topic": "New nominations. Trusted Testers endorse them in the Lab." },
+        { "name": "results", "view": "everyone", "send": "none", "webhook": "LAB_WEBHOOK_RESULTS", "topic": "Score changes after each scoring run" },
+        { "name": "evidence", "view": "everyone", "send": "tester", "attach": "tester", "slowmode": 30, "topic": "Screenshots only: 4K (3840×2160), in the world, fps overlay showing. No 4K screen? Type !4k in #bot-commands. Then Copy message link into your report. One every 30 s." },
+        { "name": "lab-help", "view": "everyone", "send": "tester", "slowmode": 20, "topic": "Questions about the Lab, reports or scores. Read #how-scoring-works first." },
+        { "name": "suggestions", "view": "everyone", "send": "tester", "slowmode": 300, "topic": "Ideas for the Lab or the server. One message every 5 minutes, so make it count." }
+      ]
+    },
+    {
+      "name": "COMMUNITY",
+      "channels": [
+        { "name": "general", "view": "everyone", "send": "everyone", "slowmode": 30, "topic": "Talk about GTA VI on PC. No download links. One message every 30 s: at this size, faster turns into a wall." },
+        { "name": "general-fast", "view": "everyone", "send": "tester", "slowmode": 0, "topic": "General chat with no slowmode. Everyone can read; Testers and up can talk. No download links." },
+        { "name": "español", "view": "everyone", "send": "everyone", "slowmode": 20, "topic": "GTA VI en PC, en español. Sin enlaces de descarga." },
+        { "name": "português", "view": "everyone", "send": "everyone", "slowmode": 20, "topic": "GTA VI no PC, em português. Sem links de download." },
+        { "name": "bot-commands", "view": "everyone", "send": "everyone", "slowmode": 10, "topic": "!help, !builds, !me, !report. The bot only answers here and in DMs." },
+        { "name": "build-talk", "view": "everyone", "send": "tester", "slowmode": 15, "topic": "Settings, fixes and results for the builds being tested" },
+        { "name": "off-topic", "view": "everyone", "send": "tester", "slowmode": 20 },
+        { "name": "media", "view": "everyone", "send": "trusted", "slowmode": 60, "topic": "Screenshots, clips and GIFs (Trusted Testers and up). One post a minute." }
+      ]
+    },
+    {
+      "name": "VOICE",
+      "channels": [
+        { "name": "Stage", "type": "voice", "stage": true, "limit": 0 },
+        { "name": "Open Voice", "type": "voice", "view": "everyone", "send": "tester", "limit": 0 },
+        { "name": "General", "type": "voice", "view": "everyone", "send": "tester", "limit": 50 },
+        { "name": "Hangout", "type": "voice", "view": "everyone", "send": "tester", "limit": 25 },
+        { "name": "Testing Room 1", "type": "voice", "view": "everyone", "send": "tester", "limit": 10 },
+        { "name": "Testing Room 2", "type": "voice", "view": "everyone", "send": "tester", "limit": 10 },
+        { "name": "Testing Room 3", "type": "voice", "view": "everyone", "send": "tester", "limit": 10 }
+      ]
+    },
+    {
+      "name": "TESTER LOUNGES",
+      "channels": [
+        { "name": "trusted-lounge", "view": "everyone", "send": "trusted", "slowmode": 5, "topic": "Everyone can read; Trusted Testers and up can talk. Test 3 builds to join in." },
+        { "name": "veterans", "view": "everyone", "send": "veteran", "slowmode": 3, "topic": "Everyone can read; Veteran Testers and up can talk." },
+        { "name": "veteran-voice", "type": "voice", "view": "everyone", "send": "veteran", "limit": 25 },
+        { "name": "lab-leads", "view": "everyone", "send": "lead", "slowmode": 3, "topic": "Everyone can read; Lab Leads, the most reliable testers, can talk." }
+      ]
+    },
+    {
+      "name": "STAFF",
+      "channels": [
+        { "name": "mod-log", "view": "staff", "send": "none", "topic": "What the bot removed, and why" },
+        { "name": "staff-chat", "view": "staff", "send": "staff" },
+        { "name": "owner-desk", "view": "staff", "send": "none", "webhook": "LAB_WEBHOOK_STAFF", "topic": "Flags from the scoring run: brigades, held builds, big score moves" },
+        { "name": "Staff Voice", "type": "voice", "view": "staff", "send": "staff", "limit": 15 }
+      ]
+    }
+  ]
+}
