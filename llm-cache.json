@@ -332,19 +332,6 @@
       "test_tier": 1,
       "testing_hint": "Confirm mount_with_ui_async returns E_INVALIDARG for a null block and E_ABORT for a terminated queue without changing LIVE_MOUNTS, and that a normal mount still returns a usable handle that closes cleanly."
     },
-    "1256:23d1aa8dfa38db7f468991d2850db0dfacbe79c7": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The timestamp path records a fixed 8-byte range, and the test covers only the Write32BitValueX path, not Write64 or timestamps.",
-        "The PR description is truncated mid-sentence (\"writes a he\"), and it states it does not claim to fix the reported stop."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify that a Wait32/64BitValueX on an address written earlier in the same list (via Write32BitValueX into title memory or a timestamp) is no longer polled before submit. Run the new unit test and a smoke run for wait ti"
-    },
     "1258:ba00224055aeb359476ad614ad5ec971d360836f": {
       "gpu_targets": [
         "amd"
@@ -1368,6 +1355,20 @@
       ],
       "test_tier": 2,
       "testing_hint": "Force a device removal with XCL_DRED unset, with XCL_DRED=pagefault, and with XCL_DRED=1. Check the new DRED log lines: VA 0 with no allocations, state 0 (unknown), the page-fault HRESULT, and the breadcrumb messages."
+    },
+    "3128:2df9e9d7aa6d9c5ec08170ca33a3d1f6ca0643c4": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Batch ring of 16384 blocks is reused; a recording resubmitted after its block is recycled may have its pass read another batch's counts.",
+        "Batch-end rule depends on hardcoded console slot numbers (21, 23, 47, 48 and a long test list); fragile across layouts.",
+        "Draws inside a batch can write UAVs that later checks read, yet ExecuteIndirect is allowed mid-batch; the no-stale-count claim needs verific"
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_INDIRECT_GUARD_BATCH=1, confirm rendered output and draw counts match the default path, and that batches end on barriers and other memory-writing calls. Check that dispatch and compare-mode checks are unchanged."
     },
     "313:40f90f7b09fcad72ebcc4822b77b8f521e3049a7": {
       "gpu_targets": [

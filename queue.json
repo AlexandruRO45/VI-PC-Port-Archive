@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T09:50:13Z",
+  "generated_at": "2026-11-30T09:54:26Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 448,
+    "gate_passing_candidates": 449,
     "needing_tests": 196,
     "ready_to_merge": 4,
     "llm_cached": 196,
@@ -333,36 +333,6 @@
         "Stacked on unmerged #1316 with rebased commits; the diff against main is over 800 lines and hard to review in isolation",
         "Compact table size limit (8192 words) is justified by one driver's observed E_OUTOFMEMORY, so it may not generalize across GPUs",
         "Description is truncated mid-sentence and the diff is cut off, so the full translate_as and backend changes could not be reviewed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1256,
-      "title": "D3D12.X: a wait after a write into title memory in the same list is met by that write",
-      "url": "https://github.com/xcl-dev/xcl/pull/1256",
-      "author": "upipibi",
-      "base": "main",
-      "head_sha": "23d1aa8dfa38db7f468991d2850db0dfacbe79c7",
-      "updated_at": "2026-11-30T09:46:52Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that a Wait32/64BitValueX on an address written earlier in the same list (via Write32BitValueX into title memory or a timestamp) is no longer polled before submit. Run the new unit test and a smoke run for wait ti",
-      "red_flags": [
-        "The timestamp path records a fixed 8-byte range, and the test covers only the Write32BitValueX path, not Write64 or timestamps.",
-        "The PR description is truncated mid-sentence (\"writes a he\"), and it states it does not claim to fix the reported stop."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -847,6 +817,98 @@
         "Adds windows_sys ProcessStatus/Threading imports, but Cargo.toml is not in the changed-files list; the build may fail without a feature/depe",
         "NON_LOCAL query failures are silently mapped to None via .ok(), which can hide real driver errors in the memory report.",
         "Tiling and memory tests are measurement-only in the visible portion; confirm they assert anything rather than only printing numbers."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1555,
+      "title": "Console CPU instructions: enforce mandatory prefix precedence for CLWB and RDPID",
+      "url": "https://github.com/xcl-dev/xcl/pull/1555",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "f27e63dee989771062f075a7ce85fe9e0e9239b7",
+      "updated_at": "2026-11-30T09:46:56Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the xcl unit tests, especially decodes_the_console_only_instructions, and confirm CLWB and RDPID still decode for valid encodings while the conflicting-prefix #UD cases return None.",
+      "red_flags": [],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1230,
+      "title": "Recompiler: align S_LOAD address components before addition",
+      "url": "https://github.com/xcl-dev/xcl/pull/1230",
+      "author": "rison1337",
+      "base": "main",
+      "head_sha": "1a447e60a4138993f3d73332942fbfa9c839097b",
+      "updated_at": "2026-11-30T09:46:56Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:docs-ci",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run gpu_smem_aligns_each_address_component on a GPU host for single- and multi-window cases, then confirm S_LOAD results for misaligned bases and negative immediates match the unchanged-main expectations in a shader smok",
+      "red_flags": [
+        "Changes emitted DXIL for every S_LOAD path, so generated shader output shifts broadly, not just the misaligned case",
+        "Regression test covers only one and two memory windows and hardcodes SGPR indices and window layout"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1194,
+      "title": "Recompiler: sign-extend D16 IMAGE_STORE lanes for SINT textures",
+      "url": "https://github.com/xcl-dev/xcl/pull/1194",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "6aa7f058d96adb76a5985646703efff61a01bf5d",
+      "updated_at": "2026-11-30T09:47:00Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run gpu_image_store_d16_sign_extends_sint on a GPU. Confirm R16G16B16A16_SINT stores read back as [-1, -1234, 42, -32768] and the UINT control still stores the raw unsigned halves.",
+      "red_flags": [
+        "Test returns early when gpu_ready() is false, so CI without a GPU silently passes without exercising the fix.",
+        "Nested ternary in the D16 store path is hard to read and should be checked for the float and UINT branches.",
+        "Only one SINT and one UINT format are covered; other integer UAV formats with D16 are not tested."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2688,6 +2750,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3128,
+      "title": "D3D12.X: ExecuteIndirect checks of a run of draws share one pass",
+      "url": "https://github.com/xcl-dev/xcl/pull/3128",
+      "author": "Raul-Paiva",
+      "base": "main",
+      "head_sha": "2df9e9d7aa6d9c5ec08170ca33a3d1f6ca0643c4",
+      "updated_at": "2026-11-30T09:52:58Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_INDIRECT_GUARD_BATCH=1, confirm rendered output and draw counts match the default path, and that batches end on barriers and other memory-writing calls. Check that dispatch and compare-mode checks are unchanged.",
+      "red_flags": [
+        "Batch ring of 16384 blocks is reused; a recording resubmitted after its block is recycled may have its pass read another batch's counts.",
+        "Batch-end rule depends on hardcoded console slot numbers (21, 23, 47, 48 and a long test list); fragile across layouts.",
+        "Draws inside a batch can write UAVs that later checks read, yet ExecuteIndirect is allowed mid-batch; the no-stale-count claim needs verific"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3119,
       "title": "D3D12.X: a removal with no fault recorded is not logged as a fault at VA 0",
       "url": "https://github.com/xcl-dev/xcl/pull/3119",
@@ -4411,28 +4504,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1555,
-      "title": "Console CPU instructions: enforce mandatory prefix precedence for CLWB and RDPID",
-      "url": "https://github.com/xcl-dev/xcl/pull/1555",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "f27e63dee989771062f075a7ce85fe9e0e9239b7",
-      "updated_at": "2026-11-30T09:46:56Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the xcl unit tests, especially decodes_the_console_only_instructions, and confirm CLWB and RDPID still decode for valid encodings while the conflicting-prefix #UD cases return None.",
-      "red_flags": [],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1458,
       "title": "XAudio2: validate Opus decoded channel limit",
       "url": "https://github.com/xcl-dev/xcl/pull/1458",
@@ -4799,38 +4870,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1230,
-      "title": "Recompiler: align S_LOAD address components before addition",
-      "url": "https://github.com/xcl-dev/xcl/pull/1230",
-      "author": "rison1337",
-      "base": "main",
-      "head_sha": "1a447e60a4138993f3d73332942fbfa9c839097b",
-      "updated_at": "2026-11-30T09:46:56Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:docs-ci",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run gpu_smem_aligns_each_address_component on a GPU host for single- and multi-window cases, then confirm S_LOAD results for misaligned bases and negative immediates match the unchanged-main expectations in a shader smok",
-      "red_flags": [
-        "Changes emitted DXIL for every S_LOAD path, so generated shader output shifts broadly, not just the misaligned case",
-        "Regression test covers only one and two memory windows and hardcodes SGPR indices and window layout"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1219,
       "title": "XAudio2: refuse invalid decoded buffers before they reach the decoder",
       "url": "https://github.com/xcl-dev/xcl/pull/1219",
@@ -5108,38 +5147,6 @@
       "red_flags": [
         "tbuffer_ D16 odd-component variants are mentioned in the summary but not covered by the new test",
         "Change affects all odd-component D16 format loads, so regressions could appear in other buffer load paths not exercised here"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1194,
-      "title": "Recompiler: sign-extend D16 IMAGE_STORE lanes for SINT textures",
-      "url": "https://github.com/xcl-dev/xcl/pull/1194",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "6aa7f058d96adb76a5985646703efff61a01bf5d",
-      "updated_at": "2026-11-30T09:47:00Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run gpu_image_store_d16_sign_extends_sint on a GPU. Confirm R16G16B16A16_SINT stores read back as [-1, -1234, 42, -32768] and the UINT control still stores the raw unsigned halves.",
-      "red_flags": [
-        "Test returns early when gpu_ready() is false, so CI without a GPU silently passes without exercising the fix.",
-        "Nested ternary in the D16 store path is hard to read and should be checked for the float and UINT branches.",
-        "Only one SINT and one UINT format are covered; other integer UAV formats with D16 are not tested."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
