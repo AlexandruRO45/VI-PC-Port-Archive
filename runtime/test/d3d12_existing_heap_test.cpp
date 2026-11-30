@@ -3646,6 +3646,169 @@ void print_cases(const std::vector<Case>& cases, const char* who) {
 }
 }  // namespace
 
+// Regression for PR #2566 shadow Copy::read_only loop & geometry_writes/ShadowPages coherence:
+//   1. Non-aliased ShadowPages adopts kProtected on a geometry_writes-armed 64 KiB tile (skipping it on clean passes:
+//      1 query for only the reserved tail instead of 2) while catching writes via fault + re-adoption.
+//   2. set_hot(tile, true) wakes adopted ShadowPages via title_memory_map::changed() so writes without faulting reach
+//      the GPU; cooling + re-arming resumes clean-pass skipping.
+//   3. ShadowPages destruction calls note_external_reopen(), clearing Cell::restore[] on reopened pages.
+//   4. set_hot(peer, true) on an aliased peer bumps Cell::version so already-armed ShadowPages::update_aliased() stops
+//      treating the aliased block as clean and copies writes made through the hot peer.
+int check_shadow_adopts_geometry_guard(ID3D12Device* device) {
+    const char* who = "vulkan slot-133 shadow adopts geometry_writes read-only guard";
+    {
+        constexpr SIZE_T committed = 0x10000;
+        constexpr SIZE_T size = 2 * committed;  // reserved second half forces a shadow buffer instead of a host import
+        auto* pages = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, size, MEM_RESERVE, PAGE_READWRITE));
+        bool acquired = false;
+        bool is_hot = false;
+        const auto tile = reinterpret_cast<std::uintptr_t>(pages);
+        struct Guard {
+            std::uintptr_t tile;
+            std::uint8_t* pages;
+            bool& acquired;
+            bool& is_hot;
+            ~Guard() {
+                if (acquired) {
+                    if (is_hot) leonida::geometry_writes::set_hot(tile, false);
+                    leonida::geometry_writes::release(tile);
+                }
+                if (pages) VirtualFree(pages, 0, MEM_RELEASE);
+            }
+        } guard{tile, pages, acquired, is_hot};
+        EXPECT(pages != nullptr && VirtualAlloc(pages, committed, MEM_COMMIT, PAGE_READWRITE) == pages);
+        std::vector<std::uint8_t> want(size, 0), got;
+        for (SIZE_T i = 0; i < committed; ++i) want[i] = pages[i] = pattern_byte(i, 73);
+        // Arm the committed 64 KiB tile via geometry_writes BEFORE placing the shadow buffer (simulating
+        // TitleTextureCells running ahead of ShadowPages::refresh()).
+        auto* cell = leonida::geometry_writes::acquire(tile);
+        EXPECT(cell != nullptr);
+        acquired = true;
+        EXPECT(leonida::geometry_writes::arm(tile, *cell));
+        EXPECT((protection_of(pages) & 0xff) == PAGE_READONLY);
+        {
+            Ref<ID3D12Resource> buffer;
+            buffer.p = place_shadow(device, pages, size);
+            EXPECT(buffer.p != nullptr);
+            GpuReader reader;
+            if (reader.init(device, size)) return 1;
+            // First submission copies the initial bytes and adopts kProtected on the geometry_writes-guarded tile.
+            EXPECT(reader.read(buffer.p, got) == 0 && first_difference(got, want) == -1);
+            // Second clean submission skips the committed tile (only the reserved second half is queried: 1 query, not 2).
+            EXPECT(reader.read(buffer.p, got) == 0 && first_difference(got, want) == -1);
+            EXPECT(rt::d3d12::title_shadow_refresh_queries(device) == 1);
+            // A write to the shared tile faults through geometry_writes + ShadowPages::reopen_range(), re-arms via
+            // geometry_writes ahead of refresh_shadows(), and reaches the GPU on the next submission.
+            for (SIZE_T i = 0x1000; i < 0x2000; ++i) want[i] = pages[i] = pattern_byte(i, 199);
+            EXPECT(leonida::geometry_writes::arm(tile, *cell));
+            EXPECT(reader.read(buffer.p, got) == 0 && first_difference(got, want) == -1);
+            // After re-adopting kProtected, the following clean submission again skips the committed tile.
+            EXPECT(reader.read(buffer.p, got) == 0 && first_difference(got, want) == -1);
+            EXPECT(rt::d3d12::title_shadow_refresh_queries(device) == 1);
+            // Marking the tile hot reopens it without a write fault and notifies title_memory_map::changed():
+            // adopted ShadowPages must requery and copy writes made while hot.
+            leonida::geometry_writes::set_hot(tile, true);
+            is_hot = true;
+            EXPECT((protection_of(pages) & 0xff) == PAGE_READWRITE);
+            for (SIZE_T i = 0x2000; i < 0x3000; ++i) want[i] = pages[i] = pattern_byte(i, 41);
+            EXPECT(reader.read(buffer.p, got) == 0 && first_difference(got, want) == -1);
+            // Cooling and re-arming returns to clean-pass skipping.
+            leonida::geometry_writes::set_hot(tile, false);
+            is_hot = false;
+            EXPECT(leonida::geometry_writes::arm(tile, *cell));
+            EXPECT((protection_of(pages) & 0xff) == PAGE_READONLY);
+            EXPECT(reader.read(buffer.p, got) == 0 && first_difference(got, want) == -1);
+            EXPECT(reader.read(buffer.p, got) == 0 && first_difference(got, want) == -1);
+            EXPECT(rt::d3d12::title_shadow_refresh_queries(device) == 1);
+        }
+        // ShadowPages destruction reopened the adopted tile and called note_external_reopen(), clearing Cell::restore[].
+        EXPECT((protection_of(pages) & 0xff) == PAGE_READWRITE);
+        std::uint8_t gw[16]{};
+        leonida::geometry_writes::query_pages_guarded(tile, 16, gw);
+        for (std::uint8_t v : gw) EXPECT(v == 0);
+        {
+            std::lock_guard lock(leonida::geometry_writes::state().mutex);
+            for (const DWORD r : cell->restore) EXPECT(r == 0);
+        }
+    }
+    // Aliased-peer set_hot(peer, true): bumping Cell::version invalidates already-armed ShadowPages::update_aliased().
+    {
+        constexpr SIZE_T size = 4 * 0x10000;
+        constexpr UINT64 committed = size / 2, block = 0x10000;
+        HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE | SEC_RESERVE, 0,
+                                            DWORD(size), nullptr);
+        std::uint8_t* a = nullptr;
+        std::uint8_t* b = nullptr;
+        bool aliases_on = false;
+        bool peer_acquired = false;
+        bool peer_hot = false;
+        std::uintptr_t peer_va = 0;
+        struct AliasGuard {
+            HANDLE& section;
+            std::uint8_t*& a;
+            std::uint8_t*& b;
+            bool& aliases_on;
+            bool& peer_acquired;
+            bool& peer_hot;
+            std::uintptr_t& peer_va;
+            ~AliasGuard() {
+                if (peer_acquired) {
+                    if (peer_hot) leonida::geometry_writes::set_hot(peer_va, false);
+                    leonida::geometry_writes::release(peer_va);
+                }
+                if (aliases_on) {
+                    leonida::title_page_aliases::set(g_alias_a + block, false);
+                    leonida::title_page_aliases::set(g_alias_b + block, false);
+                    leonida::geometry_writes::aliases.store(nullptr, std::memory_order_release);
+                }
+                if (a) UnmapViewOfFile(a);
+                if (b) UnmapViewOfFile(b);
+                if (section) CloseHandle(section);
+            }
+        } alias_guard{section, a, b, aliases_on, peer_acquired, peer_hot, peer_va};
+        EXPECT(section != nullptr);
+        a = static_cast<std::uint8_t*>(MapViewOfFile(section, FILE_MAP_ALL_ACCESS, 0, 0, size));
+        b = static_cast<std::uint8_t*>(MapViewOfFile(section, FILE_MAP_ALL_ACCESS, 0, 0, size));
+        EXPECT(a != nullptr && b != nullptr);
+        EXPECT(VirtualAlloc(a, committed, MEM_COMMIT, PAGE_READWRITE) == a);
+        EXPECT(VirtualAlloc(b, committed, MEM_COMMIT, PAGE_READWRITE) == b);
+        g_alias_a = reinterpret_cast<std::uintptr_t>(a);
+        g_alias_b = reinterpret_cast<std::uintptr_t>(b);
+        peer_va = g_alias_b + block;
+        leonida::geometry_writes::aliases.store(&aliases_of_test_views, std::memory_order_release);
+        leonida::title_page_aliases::set(g_alias_a + block, true);
+        leonida::title_page_aliases::set(g_alias_b + block, true);
+        aliases_on = true;
+        {
+            Ref<ID3D12Resource> buffer;
+            buffer.p = place_shadow(device, a, size);
+            EXPECT(buffer.p != nullptr);
+            GpuReader reader;
+            if (reader.init(device, size)) return 1;
+            std::vector<std::uint8_t> want(size, 0), got;
+            for (UINT64 i = 0; i < committed; ++i) want[i] = a[i] = pattern_byte(i, 31);
+            EXPECT(reader.read(buffer.p, got) == 0 && first_difference(got, want) == -1);
+            EXPECT((protection_of(a + block) & 0xff) == PAGE_READONLY);
+            EXPECT((protection_of(b + block) & 0xff) == PAGE_READONLY);
+            // Peer B becomes hot while shadow's aliased block is armed: writes through B must still reach GPU.
+            EXPECT(leonida::geometry_writes::acquire(peer_va) != nullptr);
+            peer_acquired = true;
+            leonida::geometry_writes::set_hot(peer_va, true);
+            peer_hot = true;
+            EXPECT((protection_of(b + block) & 0xff) == PAGE_READWRITE);
+            for (UINT64 i = block + 0x1000; i < block + 0x1800; ++i) want[i] = b[i] = pattern_byte(i, 211);
+            EXPECT(reader.read(buffer.p, got) == 0 && first_difference(got, want) == -1);
+            // Cooling peer B lets ShadowPages re-arm it on the next submission.
+            leonida::geometry_writes::set_hot(peer_va, false);
+            peer_hot = false;
+            EXPECT(reader.read(buffer.p, got) == 0 && first_difference(got, want) == -1);
+            EXPECT((protection_of(b + block) & 0xff) == PAGE_READONLY);
+        }
+    }
+    std::printf("%s: ok\n", who);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     const bool prefix_only = argc == 2 && std::strcmp(argv[1], "--host-prefix-only") == 0;
     const bool async_plane = argc == 2 && std::strcmp(argv[1], "--mapped-plane-async") == 0;
@@ -3757,6 +3920,7 @@ int main(int argc, char** argv) {
             failures += check_mapped_bc_array(staged.p);
         }
         failures += check_written_pages_all(ours.p);
+        failures += check_shadow_adopts_geometry_guard(ours.p);
         {
             // A second device over the same Vulkan device: its shadows are trackers of their own.
             Ref<ID3D12Device> second;

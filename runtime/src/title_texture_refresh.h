@@ -2,11 +2,14 @@
 #include "shadow_keep.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <map>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -413,5 +416,130 @@ inline std::uint32_t effective_min_mip(std::uint32_t first_mip, float min_lod) {
     if (min_lod >= 64.0f) return (std::max)(first_mip, std::uint32_t(64));
     return (std::max)(first_mip, static_cast<std::uint32_t>(std::floor(min_lod)));
 }
+
+// Per-submission streaming upload budget for unmapped first-time streamed textures and partial-mip upgrades.
+// Never defers CPU-mapped textures (e.g. multi-plane video frames that must land together), already-filled dynamic
+// texel updates (from == filled_from), or the first streamed texture of a pass (guaranteeing forward progress for
+// arbitrarily large textures and single-texture tests). Partial-mip upgrades already have valid lower mips clamped via
+// VK_EXT_image_view_min_lod, so they use half the stream budget to coalesce mip-by-mip arrivals across frames.
+class TitleStreamBudget {
+public:
+    explicit TitleStreamBudget(std::uint64_t budget_bytes) noexcept : budget_bytes_(budget_bytes) {}
+
+    bool allow(bool mapped, bool already_filled, bool partial_upgrade, std::uint64_t span) noexcept {
+        if (mapped) return true;
+        if (already_filled && !partial_upgrade) return true;
+        if (!budget_bytes_) return true;
+        const std::uint64_t limit = partial_upgrade ? (budget_bytes_ > 1 ? budget_bytes_ / 2 : 1) : budget_bytes_;
+        if (scheduled_bytes_ > 0 && (span > limit || scheduled_bytes_ > limit - span)) return false;
+        scheduled_bytes_ += span;
+        return true;
+    }
+
+    std::uint64_t scheduled_bytes() const noexcept { return scheduled_bytes_; }
+    std::uint64_t budget_bytes() const noexcept { return budget_bytes_; }
+
+private:
+    std::uint64_t budget_bytes_ = 0;
+    std::uint64_t scheduled_bytes_ = 0;
+};
+
+// Sorts, deduplicates, and coalesces page-aligned addresses into contiguous half-open [lo, hi) runs of `page_size`
+// bytes, emitting each run via `emit(lo, hi)`. Used by xmem::commit_pages_locked() to notify only affected title VAs.
+template<class Alloc, class Emit>
+void coalesce_page_runs(std::vector<std::uintptr_t, Alloc>& pages, std::uintptr_t page_size, Emit&& emit) {
+    if (pages.empty() || !page_size) return;
+    if (pages.size() > 1) {
+        std::sort(pages.begin(), pages.end());
+        pages.erase(std::unique(pages.begin(), pages.end()), pages.end());
+    }
+    constexpr std::uintptr_t kMax = (std::numeric_limits<std::uintptr_t>::max)();
+    for (std::size_t i = 0; i < pages.size();) {
+        const std::uintptr_t lo = pages[i];
+        std::uintptr_t hi = lo <= kMax - page_size ? lo + page_size : kMax;
+        ++i;
+        while (i < pages.size() && pages[i] == hi) {
+            hi = hi <= kMax - page_size ? hi + page_size : kMax;
+            ++i;
+        }
+        if (lo < hi) emit(lo, hi);
+    }
+}
+
+// Lock-free 2-bit-per-page commit/notification tracker for physical-page sections (xmem.cpp).
+// Bit 0 (`kCommitted`): scratch backing is committed in host memory.
+// Bit 1 (`kNotified`): all mapped/table VAs of this page have been notified via title_memory_map::changed(lo, hi).
+// Template Alloc allows xmem.cpp to back the word array from leonida::host_heap so fault-path callers never touch
+// the process heap.
+template<class Alloc = std::allocator<std::uint64_t>>
+class PageCommitBits {
+    using Word = std::atomic<std::uint64_t>;
+    using WordAlloc = typename std::allocator_traits<Alloc>::template rebind_alloc<Word>;
+    using WordTraits = std::allocator_traits<WordAlloc>;
+
+public:
+    PageCommitBits() = default;
+    ~PageCommitBits() { reset(); }
+    PageCommitBits(const PageCommitBits&) = delete;
+    PageCommitBits& operator=(const PageCommitBits&) = delete;
+
+    void init(std::size_t page_count, bool all_committed) {
+        reset();
+        if (!page_count) return;
+        const std::size_t words = (page_count - 1u) / 32u + 1u;
+        WordAlloc alloc;
+        Word* const mem = WordTraits::allocate(alloc, words);
+        const std::uint64_t fill = all_committed ? ~std::uint64_t(0) : std::uint64_t(0);
+        for (std::size_t i = 0; i < words; ++i) WordTraits::construct(alloc, mem + i, fill);
+        words_ = mem;
+        word_count_ = words;
+        page_count_ = page_count;
+    }
+
+    void reset() noexcept {
+        if (!words_) return;
+        WordAlloc alloc;
+        for (std::size_t i = 0; i < word_count_; ++i) WordTraits::destroy(alloc, words_ + i);
+        WordTraits::deallocate(alloc, words_, word_count_);
+        words_ = nullptr;
+        word_count_ = 0;
+        page_count_ = 0;
+    }
+
+    std::size_t size() const noexcept { return page_count_; }
+
+    bool is_committed(std::size_t idx) const noexcept {
+        if (idx >= page_count_) return false;
+        const std::uint64_t mask = std::uint64_t(1) << ((idx & 31u) * 2u);
+        return (words_[idx >> 5].load(std::memory_order_acquire) & mask) != 0;
+    }
+
+    bool is_notified(std::size_t idx) const noexcept {
+        if (idx >= page_count_) return false;
+        const std::uint64_t mask = std::uint64_t(2) << ((idx & 31u) * 2u);
+        return (words_[idx >> 5].load(std::memory_order_acquire) & mask) != 0;
+    }
+
+    // Marks page `idx` committed. Returns true if it transitioned from uncommitted -> committed.
+    bool mark_committed(std::size_t idx) noexcept {
+        if (idx >= page_count_) return false;
+        const std::uint64_t mask = std::uint64_t(1) << ((idx & 31u) * 2u);
+        return (words_[idx >> 5].fetch_or(mask, std::memory_order_acq_rel) & mask) == 0;
+    }
+
+    // Marks page `idx` both committed and notified. Returns true iff `kNotified` transitioned 0 -> 1.
+    bool mark_committed_and_notified(std::size_t idx) noexcept {
+        if (idx >= page_count_) return false;
+        const unsigned shift = static_cast<unsigned>((idx & 31u) * 2u);
+        const std::uint64_t both = std::uint64_t(3) << shift;
+        const std::uint64_t notified = std::uint64_t(2) << shift;
+        return (words_[idx >> 5].fetch_or(both, std::memory_order_acq_rel) & notified) == 0;
+    }
+
+private:
+    Word* words_ = nullptr;
+    std::size_t word_count_ = 0;
+    std::size_t page_count_ = 0;
+};
 
 }  // namespace leonida

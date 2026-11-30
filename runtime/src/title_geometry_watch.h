@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace leonida::geometry_writes {
@@ -336,7 +337,8 @@ inline void release(std::uintptr_t va, bool was_hot = false) {
         }
         // A page reopened here may also be one a slot-133 shadow keeps read-only (both guard the title's geometry):
         // it is writable now with no fault to tell that shadow, which then walks its pages again.
-        if (reopen(va, c)) title_memory_map::changed(va, va + tile_size);
+        const std::uintptr_t tile_end = va <= UINTPTR_MAX - tile_size ? va + tile_size : UINTPTR_MAX;
+        if (reopen(va, c)) title_memory_map::changed(va, tile_end);
         s.cells.erase(it);
         s.count.store(s.cells.size(), std::memory_order_release);
         return;
@@ -487,6 +489,70 @@ inline bool notify(std::uintptr_t begin, std::uintptr_t end, Event event, bool* 
     return opened;
 }
 
+// Queries whether each of `count` consecutive 4 KiB pages starting at `first_page` is currently armed read-only by a
+// live, non-hot Cell in this watch with a ShadowPages-compatible writable base protection (`PAGE_READWRITE` or
+// `PAGE_EXECUTE_READWRITE`, excluding `PAGE_GUARD` and copy-on-write pages). Allocates nothing and holds State::mutex
+// once. Used by ShadowPages::guard_read_only() so pages armed by TitleTextureCells/GeometryViews/TitleMirror adopt
+// kProtected instead of being recopied as Copy::read_only on every submission.
+inline void query_pages_guarded(std::uintptr_t first_page, std::size_t count, std::uint8_t* out) {
+    if (!count) return;
+    auto& s = state();
+    if (!s.count.load(std::memory_order_acquire)) {
+        std::memset(out, 0, count);
+        return;
+    }
+    std::lock_guard lock(s.mutex);
+    auto it = s.cells.lower_bound(first_page & ~(tile_size - 1));
+    for (std::size_t k = 0; k < count; ++k) {
+        const std::uintptr_t p = first_page + k * page_size;
+        if (k > 0 && p < first_page) {
+            std::memset(out + k, 0, count - k);
+            break;
+        }
+        const std::uintptr_t tile = p & ~(tile_size - 1);
+        while (it != s.cells.end() && it->first < tile) ++it;
+        bool guarded = false;
+        if (it != s.cells.end() && it->first == tile && !it->second.hot) {
+            const DWORD r = it->second.restore[(p - tile) / page_size];
+            const DWORD base = r & 0xffu;
+            guarded = !(r & PAGE_GUARD) && (base == PAGE_READWRITE || base == PAGE_EXECUTE_READWRITE);
+        }
+        out[k] = guarded ? 1 : 0;
+    }
+}
+
+// Called when an external guard owner (ShadowPages::reopen_locked) restored write access to [begin, end): clears
+// Cell::restore[] on those sub-pages and armed_map_gen so TitleTextureCells::arm_batch()'s zero-syscall all_armed
+// check never treats now-writable pages as still armed, bumps Cell::version, and queues subscribers without bumping
+// Cell::mapping.
+inline void note_external_reopen(std::uintptr_t begin, std::uintptr_t end) {
+    auto& s = state();
+    if (!s.count.load(std::memory_order_acquire) || end <= begin) return;
+    std::lock_guard lock(s.mutex);
+    auto it = s.cells.lower_bound(begin & ~(tile_size - 1));
+    if (it == s.cells.end() || it->first >= end) return;
+    const auto version = s.serial.load(std::memory_order_relaxed) + 1;
+    for (; it != s.cells.end() && it->first < end; ++it) {
+        auto& cell = it->second;
+        cell.armed_map_gen = Cell::kNoMapGen;
+        for (unsigned i = 0; i < cell.restore.size(); ++i) {
+            const auto p = it->first + i * page_size;
+            if (p < end && p + page_size > begin) cell.restore[i] = 0;
+        }
+        cell.version.store(version, std::memory_order_release);
+        for (WriteQueue* q : s.writers) {
+            std::lock_guard queue_lock(q->mutex);
+            if (q->overflow) continue;
+            if (q->tiles.size() < WriteQueue::kMaxTiles)
+                q->tiles.push_back(it->first);
+            else
+                q->overflow = true, q->tiles.clear();
+            q->pending.store(true, std::memory_order_release);
+        }
+    }
+    s.serial.store(version, std::memory_order_release);
+}
+
 // The tile at `va` is hot for one more owner (`hot`) or one fewer: while any owner holds it hot, its guard is off and
 // it is not armed again, and hot_tiles() lists it for every subscriber. The cell must be acquired.
 inline void set_hot(std::uintptr_t va, bool hot) {
@@ -497,7 +563,14 @@ inline void set_hot(std::uintptr_t va, bool hot) {
     Cell& c = it->second;
     if (hot) {
         if (c.hot++) return;
-        reopen(va, c);
+        // Bump Cell::version so already-armed ShadowPages::update_aliased() blocks see the peer transitioned to hot
+        // and stop treating it as clean (no WriteQueue push needed: subscribers poll hot_tiles()).
+        const auto version = s.serial.load(std::memory_order_relaxed) + 1;
+        c.version.store(version, std::memory_order_release);
+        s.serial.store(version, std::memory_order_release);
+        // A page reopened here may also be one a slot-133 shadow treats as guarded: tell shadows to requery it.
+        const std::uintptr_t tile_end = va <= UINTPTR_MAX - tile_size ? va + tile_size : UINTPTR_MAX;
+        if (reopen(va, c)) title_memory_map::changed(va, tile_end);
         s.hot.push_back(va);
     } else {
         if (!c.hot || --c.hot) return;
@@ -533,16 +606,36 @@ inline void set_hot_batch(const std::uintptr_t* vas, std::size_t count, bool hot
     std::lock_guard lock(s.mutex);
     bool hot_changed = false;
     if (hot) {
+        const auto version = s.serial.load(std::memory_order_relaxed) + 1;
+        std::uintptr_t reopened_lo = 0, reopened_hi = 0;
+        const auto flush_reopened = [&] {
+            if (reopened_lo < reopened_hi) {
+                title_memory_map::changed(reopened_lo, reopened_hi);
+                reopened_lo = reopened_hi = 0;
+            }
+        };
         for (std::size_t i = 0; i < count; ++i) {
             const std::uintptr_t va = vas[i];
             const auto it = s.cells.find(va);
             if (it == s.cells.end()) continue;
             Cell& c = it->second;
             if (c.hot++) continue;
-            reopen(va, c);
+            c.version.store(version, std::memory_order_release);
+            if (reopen(va, c)) {
+                const std::uintptr_t tile_end = va <= UINTPTR_MAX - tile_size ? va + tile_size : UINTPTR_MAX;
+                if (reopened_lo < reopened_hi && va == reopened_hi) {
+                    reopened_hi = tile_end;
+                } else {
+                    flush_reopened();
+                    reopened_lo = va;
+                    reopened_hi = tile_end;
+                }
+            }
             s.hot.push_back(va);
             hot_changed = true;
         }
+        if (hot_changed) s.serial.store(version, std::memory_order_release);
+        flush_reopened();
     } else {
         host_heap::vector<std::uintptr_t> cooled;
         cooled.reserve(count);
@@ -597,15 +690,16 @@ inline void hot_tiles(Out& out) {
 }
 
 // Arm under the same lock as the write-fault path. A kernel destination may only be guarded again after its pin ends.
-// A hot cell is not protected (true: its writes reach every subscriber through hot_tiles()).
-inline bool arm(std::uintptr_t va, Cell& c) {
+// A hot cell is not protected (`allow_hot == true`: returns true because subscribers like TitleTextureWatch poll
+// hot_tiles(); callers that do NOT poll hot_tiles(), such as ShadowPages::update_aliased(), pass `allow_hot = false`).
+inline bool arm(std::uintptr_t va, Cell& c, bool allow_hot = true) {
     auto& s = state();
     // Querying an OVERLAPPED can fault into xmem. Never do it with the watch lock held.
     const auto version = c.version.load(std::memory_order_acquire);
     bool pinned = false;
     kernel_writes::for_each_pin(va, va + tile_size, [&](auto, auto) { pinned = true; });
     std::lock_guard lock(s.mutex);
-    if (c.hot) return true;
+    if (c.hot) return allow_hot;
     if (pinned || version != c.version.load(std::memory_order_relaxed)) return false;
     c.armed_map_gen = Cell::kNoMapGen;
     for (std::size_t i = 0; i < c.restore.size();) {

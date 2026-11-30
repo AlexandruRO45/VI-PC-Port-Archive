@@ -50,6 +50,7 @@
 #include "../src/title_mirror_space.h"
 #include "../src/title_page_watch.h"
 #include "../src/title_geometry_watch.h"
+#include "../src/title_texture_refresh.h"
 #include "../src/title_va_alias.h"
 #include "../src/value_write_sink.h"
 
@@ -453,6 +454,7 @@ struct Section {
     void* scratch;
     bool file_backed;
     std::vector<uint32_t, leonida::host_heap::Allocator<uint32_t>> frames;
+    leonida::PageCommitBits<leonida::host_heap::Allocator<std::uint64_t>> commit_bits;
     Section(HANDLE h, bool use_file = false);
     Section(const Section&) = delete;
     Section& operator=(const Section&) = delete;
@@ -1539,12 +1541,15 @@ PageCommit commit_mapped_page(uintptr_t address, uintptr_t accessed, DWORD& prot
         return PageCommit::not_ours;
     }
     // The fault handler needs the current protection of the accessed host page to decide whether to retry.
+    const size_t page_idx = static_cast<size_t>((it->second.offset + within) / kPhysicalPageSize);
     if (sections_committed() || info.State == MEM_COMMIT) {
+        it->second.section->commit_bits.mark_committed(page_idx);
         protect = info.Protect;
         return PageCommit::committed_before;
     }
     void* const backing = static_cast<uint8_t*>(it->second.section->scratch) + it->second.offset + within;
     if (!VirtualAlloc(backing, kPhysicalPageSize, MEM_COMMIT, PAGE_READWRITE)) return PageCommit::failed;
+    it->second.section->commit_bits.mark_committed(page_idx);
     leonida::geometry_writes::notify(address, address + kPhysicalPageSize, leonida::geometry_writes::Event::mapping);
     leonida::title_memory_map::changed(address, address + kPhysicalPageSize);
     return PageCommit::committed_now;
@@ -2073,6 +2078,7 @@ BOOL WINAPI XMemAllocatePhysicalPages(uint64_t attributes, uint64_t* page_count,
         std::fprintf(stderr, "[rt] xmem: %llu physical pages, scratch view %p size %llu\n",
                      static_cast<unsigned long long>(count), section->scratch, static_cast<unsigned long long>(bytes));
     section->frames.resize(count);
+    section->commit_bits.init(static_cast<std::size_t>(count), use_file || sections_committed());
     for (uint64_t i = 0; i < count; ++i) {
         uint64_t slot;
         if (!g_free_slots.empty()) {
@@ -3338,6 +3344,27 @@ static bool commit_pages_locked(const uint64_t* page_array, size_t count) {
         SetLastError(ERROR_INVALID_PARAMETER);
         return false;
     }
+    const bool all_committed = sections_committed();
+    leonida::host_heap::vector<uintptr_t> notify_vas;
+    struct NotifyCommitRuns {
+        leonida::host_heap::vector<uintptr_t>& vas;
+        ~NotifyCommitRuns() {
+            if (vas.empty()) return;
+            // Notify only the exact title VAs currently mapping these newly-committed physical pages (coalesced into
+            // contiguous runs), never a full-space title_memory_map::changed() that wakes every watched texture and
+            // invalidates every ShadowPages / VirtualQuery cache across the process.
+            leonida::coalesce_page_runs(vas, kPhysicalPageSize, [](std::uintptr_t lo, std::uintptr_t hi) {
+                leonida::geometry_writes::notify(lo, hi, leonida::geometry_writes::Event::mapping);
+                leonida::title_memory_map::changed(lo, hi);
+            });
+        }
+    } notify_guard{notify_vas};
+    const auto collect_page_vas = [&](uint64_t page) {
+        if (const auto mapped = g_page_addresses.find(page); mapped != g_page_addresses.end())
+            for (const uintptr_t va : mapped->second) notify_vas.push_back(va);
+        if (const auto tables = g_page_tables.find(page); tables != g_page_tables.end())
+            for (const uintptr_t va : tables->second) notify_vas.push_back(va);
+    };
     size_t first = 0;
     while (first < count) {
         const auto it = g_pages.find(page_array[first]);
@@ -3345,8 +3372,16 @@ static bool commit_pages_locked(const uint64_t* page_array, size_t count) {
             SetLastError(ERROR_INVALID_PARAMETER);
             return false;
         }
-        if (sections_committed()) {
+        if (all_committed) {
             ++first;  // Already committed, but transfer_physical still needs every page number validated.
+            continue;
+        }
+        Section& sec = *it->second.section;
+        const size_t idx0 = static_cast<size_t>(it->second.offset / kPhysicalPageSize);
+        if (sec.file_backed || sec.commit_bits.is_committed(idx0)) {
+            if (!sec.file_backed && sec.commit_bits.mark_committed_and_notified(idx0))
+                collect_page_vas(page_array[first]);
+            ++first;
             continue;
         }
         size_t last = first + 1;
@@ -3356,12 +3391,16 @@ static bool commit_pages_locked(const uint64_t* page_array, size_t count) {
                 next->second.offset != it->second.offset + (last - first) * kPhysicalPageSize) {
                 break;
             }
+            const size_t next_idx = static_cast<size_t>(next->second.offset / kPhysicalPageSize);
+            if (sec.commit_bits.is_committed(next_idx)) break;
             ++last;
         }
-        void* const backing = static_cast<uint8_t*>(it->second.section->scratch) + it->second.offset;
-        if (!it->second.section->file_backed && !VirtualAlloc(backing, (last - first) * kPhysicalPageSize, MEM_COMMIT, PAGE_READWRITE)) return false;
-        // Committing the scratch backing affects every title alias. Their addresses are unknown here.
-        leonida::title_memory_map::changed();
+        void* const backing = static_cast<uint8_t*>(sec.scratch) + it->second.offset;
+        if (!VirtualAlloc(backing, (last - first) * kPhysicalPageSize, MEM_COMMIT, PAGE_READWRITE)) return false;
+        for (size_t k = first; k < last; ++k) {
+            if (sec.commit_bits.mark_committed_and_notified(idx0 + (k - first)))
+                collect_page_vas(page_array[k]);
+        }
         first = last;
     }
     return true;

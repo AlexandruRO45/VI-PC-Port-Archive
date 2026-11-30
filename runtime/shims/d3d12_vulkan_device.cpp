@@ -1179,7 +1179,11 @@ private:
     }
 
     // Guarded pages [i, j) of a read-only region: pages this tracker protected, and aliased pages whose cells no write
-    // reached, are as the last refresh left them; any other is copied again.
+    // reached, are as the last refresh left them; non-aliased pages already armed read-only by geometry_writes
+    // (TitleTextureCells / GeometryViews / TitleMirror) adopt kProtected after one copy so ShadowPages skips them on
+    // subsequent refreshes instead of recopying them forever as Copy::read_only (shadow_write_fault and
+    // open_shadow_pages reopen the whole 64 KiB tile via ShadowPages::reopen_range, and release()/set_hot() notify
+    // title_memory_map::changed()); any other read-only page is copied again.
     void guard_read_only(std::size_t i0, std::size_t i1, bool streaming) {
         const auto clean_at = [&](std::size_t k) {
             const std::uint8_t s = state_[k];
@@ -1190,12 +1194,44 @@ private:
             const bool clean = clean_at(i);
             std::size_t j = i + 1;
             while (j < i1 && clean_at(j) == clean) ++j;
-            if (!clean && !(!copy_aliased_ && (state_[i] & kAliased))) {
-                for (std::size_t k = i; k < j; ++k) state_[k] &= ~kZero;
-                add_job(i, j, streaming,
-                        state_[i] & kAliased  ? Copy::aliased
-                        : state_[i] & kPinned ? Copy::pinned
-                                              : Copy::read_only);
+            if (!clean) {
+                for (std::size_t p = i; p < j;) {
+                    const std::uint8_t flags = state_[p] & (kAliased | kPinned);
+                    std::size_t q = p + 1;
+                    while (q < j && (state_[q] & (kAliased | kPinned)) == flags) ++q;
+                    if (!copy_aliased_ && (flags & kAliased)) {
+                        p = q;
+                        continue;
+                    }
+                    if (!flags && watch_) {
+                        for (std::size_t chunk = p; chunk < q;) {
+                            constexpr std::size_t kChunk = 64;
+                            const std::size_t n = std::min<std::size_t>(q - chunk, kChunk);
+                            std::uint8_t gw[kChunk];
+                            leonida::geometry_writes::query_pages_guarded(first_ + chunk * kPage, n, gw);
+                            for (std::size_t o = 0; o < n;) {
+                                const bool adopted = gw[o] != 0;
+                                std::size_t o_end = o + 1;
+                                while (o_end < n && (gw[o_end] != 0) == adopted) ++o_end;
+                                for (std::size_t k = chunk + o; k < chunk + o_end; ++k) {
+                                    state_[k] &= ~kZero;
+                                    if (adopted) state_[k] |= kProtected;
+                                }
+                                add_job(chunk + o, chunk + o_end, streaming,
+                                        adopted ? Copy::guarded : Copy::read_only);
+                                o = o_end;
+                            }
+                            chunk += n;
+                        }
+                    } else {
+                        for (std::size_t k = p; k < q; ++k) state_[k] &= ~kZero;
+                        add_job(p, q, streaming,
+                                (flags & kAliased)  ? Copy::aliased
+                                : (flags & kPinned) ? Copy::pinned
+                                                    : Copy::read_only);
+                    }
+                    p = q;
+                }
             }
             i = j;
         }
@@ -1284,8 +1320,9 @@ private:
             // A table page with no host view anywhere (src/title_frames.h) has no other address to guard: its own cell,
             // which every change of its frame moves, is all there is.
             if (!copy_aliased_ || (b.peers.empty() && !leonida::title_frames::backed(va))) continue;
-            b.armed = watch::arm(va, *b.cell);
-            for (const auto& [other, cell] : b.peers) b.armed = watch::arm(other, *cell) && b.armed;
+            // allow_hot = false: ShadowPages does not poll geometry_writes::hot_tiles(), so a hot cell stays unarmed.
+            b.armed = watch::arm(va, *b.cell, false);
+            for (const auto& [other, cell] : b.peers) b.armed = watch::arm(other, *cell, false) && b.armed;
             alias_arms_ += 1 + b.peers.size();
             b.version = version;
         }
@@ -1431,10 +1468,15 @@ private:
     std::size_t copy_changed(const Job& job) {
         std::size_t copied = 0;
         alignas(64) std::uint8_t page[kPage];
-        for (std::size_t at = job.offset, end = job.offset + job.bytes; at < end;) {
-            const std::uintptr_t va = begin_ + at;
-            const std::size_t n = std::min<std::size_t>(end - at, kPage - (va & (kPage - 1)));
-            copy_run(page, reinterpret_cast<const std::uint8_t*>(va), n, job.streaming);
+        const auto copy_page_bytes = [&](std::uintptr_t va, const std::uint8_t* src, std::size_t n, bool streaming) {
+            if (!copy_guarded_host(page, src, n, streaming)) {
+                for (std::size_t off = 0; off < n;) {
+                    const std::size_t in_page = (va + off) & 4095;
+                    const std::size_t m = std::min<std::size_t>(n - off, 4096 - in_page);
+                    if (!copy_guarded_host(page + off, src + off, m, streaming)) std::memset(page + off, 0, m);
+                    off += m;
+                }
+            }
             leonida::shadow_keep::copy_changed(
                 page, va, n, sums_.data(), first_, [&](std::uintptr_t a, std::uintptr_t b, const std::uint8_t* source) {
                     for_each_target(a, b, [&](const Target& t, std::uintptr_t from, std::uintptr_t to) {
@@ -1442,6 +1484,26 @@ private:
                         copied += to - from;
                     });
                 });
+        };
+        const std::uintptr_t job_va = begin_ + job.offset;
+        if (leonida::title_frames::may_hold(job_va, job_va + job.bytes)) {
+            leonida::title_frames::for_each_part(
+                job_va, job.bytes, [&](std::uintptr_t part, std::size_t len, std::uint8_t* frame) {
+                    for (std::size_t off = 0; off < len;) {
+                        const std::uintptr_t va = part + off;
+                        const std::size_t n = std::min<std::size_t>(len - off, kPage - (va & (kPage - 1)));
+                        const auto* src = frame ? (frame + off) : reinterpret_cast<const std::uint8_t*>(va);
+                        copy_page_bytes(va, src, n, job.streaming && !frame);
+                        off += n;
+                    }
+                    return true;
+                });
+            return copied;
+        }
+        for (std::size_t at = job.offset, end = job.offset + job.bytes; at < end;) {
+            const std::uintptr_t va = begin_ + at;
+            const std::size_t n = std::min<std::size_t>(end - at, kPage - (va & (kPage - 1)));
+            copy_page_bytes(va, reinterpret_cast<const std::uint8_t*>(va), n, job.streaming);
             at += n;
         }
         return copied;
@@ -1533,8 +1595,7 @@ private:
                         VirtualProtect(reinterpret_cast<void*>(first_ + i * kPage), (j - i) * kPage, writable, &old))
                     {
                         for (std::size_t k = i; k < j; ++k) state_[k] &= ~kProtected;
-                        leonida::geometry_writes::notify(first_ + i * kPage, first_ + j * kPage,
-                                                        leonida::geometry_writes::Event::write);
+                        leonida::geometry_writes::note_external_reopen(first_ + i * kPage, first_ + j * kPage);
                     }
                     i = j;
                 }
@@ -4104,6 +4165,8 @@ struct DeviceState {
     // defined after TitleTexture.
     std::mutex title_texture_mutex;
     std::map<std::uint64_t, std::shared_ptr<TitleTexture>> title_textures;
+    VkDeviceSize title_partial_bytes = 0;  // image memory of textures filled in part, under title_texture_mutex
+    void clear_partial_budget(TitleTexture& t);
     // Which registered textures may have changed since their last fill (title_texture_watch.h), under
     // title_texture_mutex: their tiles are geometry-watch cells, armed read-only.
     TitleTextureCells texture_cells;
@@ -20417,7 +20480,7 @@ struct TitleTexture {
     std::uint64_t fills = 0;
     unsigned view_mip = 0;                  // minimum effective_min_mip seen across views
     bool view_mip_set = false;
-    bool partial_budget_counted = false;    // backing_bytes currently accounted in title_partial_bytes_
+    bool partial_budget_counted = false;    // backing_bytes currently accounted in state_.title_partial_bytes
     // The last probe: the first mip readable with every smaller one (the mip count: none; only a 2D texture of one
     // slice has other values than 0 and the mip count). memory.pending(): above fill_limit, no use yet.
     unsigned readable_from = 0;
@@ -20425,10 +20488,14 @@ struct TitleTexture {
 
     bool is_write_combined() {
         if (!write_combined_known) {
-            MEMORY_BASIC_INFORMATION region{};
-            write_combined = VirtualQuery(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(cpu)), &region,
-                                          sizeof(region)) &&
-                             (region.Protect & PAGE_WRITECOMBINE) != 0;
+            const auto va = static_cast<std::uintptr_t>(cpu);
+            if (va && leonida::title_frames::may_hold(va, va + 1) && leonida::title_frames::backed(va)) {
+                write_combined = false;
+            } else {
+                MEMORY_BASIC_INFORMATION region{};
+                write_combined = VirtualQuery(reinterpret_cast<const void*>(va), &region, sizeof(region)) &&
+                                 (region.Protect & PAGE_WRITECOMBINE) != 0;
+            }
             write_combined_known = true;
         }
         return write_combined;
@@ -20856,6 +20923,12 @@ void DeviceState::title_texture_unmapped(const void* resource, std::uint64_t add
     }
 }
 
+void DeviceState::clear_partial_budget(TitleTexture& t) {
+    if (!t.partial_budget_counted) return;
+    title_partial_bytes = title_partial_bytes >= t.backing_bytes ? title_partial_bytes - t.backing_bytes : 0;
+    t.partial_budget_counted = false;
+}
+
 void DeviceState::title_texture_gone(const void* resource, std::uint64_t address) {
     if (t_in_title_textures) {  // this thread holds title_texture_mutex
         {
@@ -20867,6 +20940,7 @@ void DeviceState::title_texture_gone(const void* resource, std::uint64_t address
         }
         const auto it = title_textures.find(address);
         if (it != title_textures.end() && it->second->resource == resource) {
+            clear_partial_budget(*it->second);
             it->second->resource = nullptr;
             texture_watch.untrack(address);
         }
@@ -20883,6 +20957,7 @@ void DeviceState::title_texture_gone(const void* resource, std::uint64_t address
     }
     const auto it = title_textures.find(address);
     if (it != title_textures.end() && it->second->resource == resource) {
+        clear_partial_budget(*it->second);
         texture_watch.untrack(address);
         it->second->resource = nullptr;
         title_textures.erase(it);
@@ -23204,6 +23279,7 @@ public:
                 retired_earliest_ns_.store(0, std::memory_order_release);
                 for (auto it = state_.title_textures.begin(); it != state_.title_textures.end();) {
                     if (it->second && it->second->owned) {
+                        state_.clear_partial_budget(*it->second);
                         if (it->second->resource) {
                             owned_release.push_back(it->second->resource);
                             it->second->resource = nullptr;
@@ -23644,6 +23720,7 @@ public:
                 return;
             }
             if (slot && slot->owned) retire_title_texture(*slot);
+            if (slot) state_.clear_partial_budget(*slot);
             state_.index_texture(*entry);
             slot = std::move(entry);
             ++title_stats_.registered;
@@ -23684,11 +23761,7 @@ public:
         entry.gpu_written = true;
         entry.stale = false;
         entry.filled_from = 0;
-        if (entry.partial_budget_counted) {
-            title_partial_bytes_ =
-                title_partial_bytes_ >= entry.backing_bytes ? title_partial_bytes_ - entry.backing_bytes : 0;
-            entry.partial_budget_counted = false;
-        }
+        state_.clear_partial_budget(entry);
         state_.texture_watch.untrack(entry.address);
         // Never publish views on an unbound deferred VkImage (VUID-vkCreateImageView-image-01020): clear any pending
         // partial clamp so prepare() / bind_placed_memory() binds, initializes, and publishes at mip 0, and only
@@ -23766,16 +23839,7 @@ public:
         // A fill this pass makes can retire an image (title_texture_gone while this thread holds the registry): the
         // entry stops naming the resource and is erased by drain_titles_gone after the pass. Entries are looked up by
         // key each time, and one without a resource is passed over.
-        if (partial_mips()) {
-            title_partial_bytes_ = 0;
-            for (const auto& [address, entry] : state_.title_textures) {
-                const bool partial_live =
-                    !entry->gpu_written && entry->resource && entry->backing_bytes &&
-                    ((entry->fills && entry->filled_from) || (!entry->fills && entry->partial_budget_counted));
-                entry->partial_budget_counted = partial_live;
-                if (partial_live) title_partial_bytes_ += entry->backing_bytes;
-            }
-        }
+        // state_.title_partial_bytes is maintained incrementally on back/fill/retire/evict/destroy (no O(N) map walk).
         bool overflow = false;
         auto written = leonida::title_texel_writes::take(overflow);
         stats.written_ranges += written.size();
@@ -23789,17 +23853,14 @@ public:
         stats.map_ranges += title_map_changes_.size();
         stats.map_all += map_all;
         // A mapping change: the textures over it probe their memory again (TextureReadability) and invalidate cached
-        // write_combined status.
+        // write_combined status. Partial-mip upgrades are detected in Stage 2b after the single cached readability
+        // probe (avoiding uncached per-texture VirtualQuery loops here).
         const auto remapped = [&](std::uint64_t key) {
             const auto it = state_.title_textures.find(key);
             if (it != state_.title_textures.end()) {
                 TitleTexture& t = *it->second;
                 t.memory.retry();
                 t.write_combined_known = false;
-                if (partial_mips() && !t.gpu_written && t.layout_known && !t.stale && t.resource &&
-                    !t.layout_guessed && (!t.fills || t.filled_from) &&
-                    title_texture_readable(t) && (!t.fills || t.readable_from < t.filled_from))
-                    t.stale = true;
             }
         };
         // A pure texel write (XG CopyIntoSubresource / DirectStorage / slot-31 copy): do NOT invalidate cached
@@ -23811,10 +23872,6 @@ public:
                 TitleTexture& t = *it->second;
                 if (t.memory.pending() || t.filled_from != 0 || !t.fills) {
                     t.memory.retry();
-                    if (partial_mips() && !t.gpu_written && t.layout_known && !t.stale && t.resource &&
-                        !t.layout_guessed && (!t.fills || t.filled_from) &&
-                        title_texture_readable(t) && (!t.fills || t.readable_from < t.filled_from))
-                        t.stale = true;
                 }
             }
         };
@@ -24227,6 +24284,16 @@ public:
                 }
             }
 
+            // Per-submission budget for unmapped first-time streamed textures and partial-mip upgrades (default 16 MiB;
+            // 0 = unlimited). Mapped textures (video planes) and already-filled dynamic updates are never deferred.
+            static const std::uint64_t stream_budget_bytes = [] {
+                const char* v = std::getenv("LEONIDA_TITLE_STREAM_BUDGET_MB");
+                const std::uint64_t mb = (v && *v) ? std::strtoull(v, nullptr, 10) : 16ull;
+                constexpr std::uint64_t kMaxMb = (std::numeric_limits<std::uint64_t>::max)() >> 20;
+                return mb >= kMaxMb ? (std::numeric_limits<std::uint64_t>::max)() : (mb << 20);
+            }();
+            leonida::TitleStreamBudget stream_budget(stream_budget_bytes);
+
             for (std::size_t idx = 0; idx < title_candidates_.size(); ++idx) {
                 TitleCandidate& cand = title_candidates_[idx];
                 TitleTexture& t = *cand.entry;
@@ -24251,9 +24318,15 @@ public:
                 }
                 const unsigned from = fill_from(t);
                 const std::uint64_t span = fill_bytes(t);
-                if (from && t.unbound_bytes && title_partial_bytes_ + t.unbound_bytes > partial_mips_budget()) {
+                if (from && t.unbound_bytes && state_.title_partial_bytes + t.unbound_bytes > partial_mips_budget()) {
                     ++stats.partial_refused;
                     t.stale = false;
+                    if (have_mirror) title_mirror_checks_[idx].active = false;
+                    continue;
+                }
+                const bool partial_upgrade = t.fills && from < t.filled_from;
+                if (!stream_budget.allow(t.mapped, t.fills != 0, partial_upgrade, span)) {
+                    watch.touch(t.address);
                     if (have_mirror) title_mirror_checks_[idx].active = false;
                     continue;
                 }
@@ -24287,7 +24360,7 @@ public:
                     mc.cpu = t.cpu;
                     mc.gpu = t.address;
                     mc.bytes = span;
-                    mc.written_tiles = (allow_filter && !t.stale) ? &ex.written : nullptr;
+                    mc.written_tiles = (allow_filter && !t.stale && t.fills && !partial_upgrade) ? &ex.written : nullptr;
                     const bool can_tile_cmp = !t.stale && t.fills && !t.gpu_uploaded && from == t.filled_from &&
                                               t.pieces.valid_for(t.cpu, span) && !ex.written.empty() &&
                                               ex.written.size() <= tiles;
@@ -24976,7 +25049,6 @@ private:
     std::uint64_t title_map_generation_ = 0;                       // under title_texture_mutex: the map changes seen
     leonida::TitleWriteRanges title_map_changes_;                  // likewise, scratch
     VkDeviceSize retired_backing_ = 0;
-    VkDeviceSize title_partial_bytes_ = 0;  // likewise: image memory of the textures filled in part, as of this pass
     std::vector<std::pair<std::chrono::steady_clock::time_point, Resource*>> retired_title_textures_;  // likewise
     std::vector<std::uint8_t> title_tiled_, title_linear_;         // scratch, under title_texture_mutex
     std::vector<std::uint64_t> title_columns_;
@@ -25178,6 +25250,7 @@ private:
                 if (reg_addr != address) {
                     const auto reg_it = textures.find(reg_addr);
                     if (reg_it != textures.end() && reg_it->second->resource == owner && !reg_it->second->owned) {
+                        state_.clear_partial_budget(*reg_it->second);
                         state_.texture_watch.untrack(reg_addr);
                         textures.erase(reg_it);
                     }
@@ -25224,6 +25297,7 @@ private:
                     }
                     state_.drop_gpu_owned(evicted->resource);
                 }
+                state_.clear_partial_budget(*evicted);
                 evict_incompatible_gpu_owned_at_base();
                 state_.index_texture(*replacement);
                 static std::atomic<int> evicted_logged{0};
@@ -25442,11 +25516,7 @@ private:
         // a few seconds later, when no submission can still read it. Only while it still holds the address: a
         // slot-133 texture placed there since (register_title_texture retires this entry right after the placement
         // took the address over) keeps it, or every T# naming the address would find no texture.
-        if (t.partial_budget_counted) {
-            title_partial_bytes_ =
-                title_partial_bytes_ >= t.backing_bytes ? title_partial_bytes_ - t.backing_bytes : 0;
-            t.partial_budget_counted = false;
-        }
+        state_.clear_partial_budget(t);
         if (t.resource->image_address()) state_.forget_image_of(t.resource->image_address(), t.resource);
         retired_backing_ += t.resource->image_backing_bytes();
         const auto retired_at = std::chrono::steady_clock::now();
@@ -25506,12 +25576,10 @@ private:
         title_stats_.partial_textures += from && !t.fills;
         title_stats_.partial_upgrades += t.fills && from < t.filled_from;
         if (from && t.backing_bytes && !t.partial_budget_counted) {
-            title_partial_bytes_ += t.backing_bytes;
+            state_.title_partial_bytes += t.backing_bytes;
             t.partial_budget_counted = true;
         } else if (!from && t.partial_budget_counted) {
-            title_partial_bytes_ =
-                title_partial_bytes_ >= t.backing_bytes ? title_partial_bytes_ - t.backing_bytes : 0;
-            t.partial_budget_counted = false;
+            state_.clear_partial_budget(t);
         }
         t.filled_from = from;
     }
@@ -25602,7 +25670,7 @@ private:
                     need_upgrade = true;
                 } else if (!t.fills) {
                     if ((!from || !t.unbound_bytes ||
-                         title_partial_bytes_ + t.unbound_bytes <= partial_mips_budget()) &&
+                         state_.title_partial_bytes + t.unbound_bytes <= partial_mips_budget()) &&
                         back_title_texture(t, nullptr, nullptr, from)) {
                         if (t.resource && t.resource->deferred_stream()) {
                             // On the staged (!host_transfer) path, register_bound_texture() leaves the image in
@@ -25632,7 +25700,7 @@ private:
         if (!title_texture_readable(t)) return 0;
         const unsigned from = fill_from(t);
         const std::uint64_t span = fill_bytes(t);
-        if (from && t.unbound_bytes && title_partial_bytes_ + t.unbound_bytes > partial_mips_budget()) {
+        if (from && t.unbound_bytes && state_.title_partial_bytes + t.unbound_bytes > partial_mips_budget()) {
             ++title_stats_.partial_refused;
             t.stale = false;  // the sweep and its views ask again
             return 0;
@@ -25712,7 +25780,7 @@ private:
         t.mirror_hash_valid = false;
         t.set_resource(t.resource);
         if (publish_from && t.backing_bytes && !t.partial_budget_counted) {
-            title_partial_bytes_ += t.backing_bytes;
+            state_.title_partial_bytes += t.backing_bytes;
             t.partial_budget_counted = true;
         }
         return true;

@@ -1804,7 +1804,10 @@ void test_commit_physical_pages(const PhysicalApi& api) {
     check(!rt::xmem::commit_physical_pages(nullptr, 1), "committing from a null page array fails");
     const uint64_t unknown = 0x1fffff0;
     check(!rt::xmem::commit_physical_pages(&unknown, 1), "committing a page number that was never allocated fails");
+    const auto gen_before_unmapped = leonida::title_memory_map::generation();
     check(rt::xmem::commit_physical_pages(pages, 2), "commit_physical_pages commits two pages that were never mapped");
+    check(leonida::title_memory_map::generation() == gen_before_unmapped,
+          "committing unmapped physical pages does not broadcast title_memory_map::changed()");
 
     auto* const window = static_cast<uint8_t*>(
         api.virtual_alloc(nullptr, kPages * kPage64k, MEM_RESERVE | kXmem64kPages, 0x21, PAGE_READWRITE));
@@ -1821,6 +1824,28 @@ void test_commit_physical_pages(const PhysicalApi& api) {
               "the two committed by number are committed in the window and the third retains its initial state");
         check(read_u32(window, 0) == 0 && read_u32(window + kPage64k, 0) == 0,
               "pages committed by number read as zero");
+        // Committing a mapped physical page notifies only its mapped VA (never a full-space broadcast), and repeating
+        // commit_physical_pages on an already-committed page emits zero title_memory_map changes.
+        const auto gen_before_mapped = leonida::title_memory_map::generation();
+        check(rt::xmem::commit_physical_pages(&pages[2], 1), "commit_physical_pages commits mapped page 2");
+        const auto page2_va = reinterpret_cast<std::uintptr_t>(window + 2 * kPage64k);
+        const std::uintptr_t unrelated_va = page2_va >= 0x1000000 ? page2_va - 0x1000000 : page2_va + 0x1000000;
+        std::uint64_t map_now = 0;
+        bool hit_page2 = false, hit_unrelated = false;
+        const bool ok_p2 = leonida::title_memory_map::changes_since(
+            gen_before_mapped, map_now, page2_va, page2_va + kPage64k,
+            [&](std::uintptr_t from, std::uintptr_t to) { if (from < to) hit_page2 = true; });
+        const bool ok_un = leonida::title_memory_map::changes_since(
+            gen_before_mapped, map_now, unrelated_va, unrelated_va + kPage64k,
+            [&](std::uintptr_t from, std::uintptr_t to) { if (from < to) hit_unrelated = true; });
+        check(ok_p2 && ok_un && !hit_unrelated,
+              "committing a mapped physical page never invalidates unrelated title VAs");
+        if (info[2].State == MEM_RESERVE)
+            check(hit_page2, "committing a newly committed mapped page notifies its exact VA");
+        const auto gen_after_first = leonida::title_memory_map::generation();
+        check(rt::xmem::commit_physical_pages(&pages[2], 1), "repeat commit_physical_pages succeeds");
+        check(leonida::title_memory_map::generation() == gen_after_first,
+              "repeat commit_physical_pages on an already-committed page emits no map change");
         api.map(window, kPages, nullptr);
     }
     check(api.free_pages(kPages, pages) == TRUE, "XMemFreePhysicalPages frees them");

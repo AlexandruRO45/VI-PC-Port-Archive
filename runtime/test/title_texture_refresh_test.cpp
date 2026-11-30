@@ -154,6 +154,110 @@ int main() {
         CHECK(effective_min_mip(100, inf) == 100u);
     }
 
+    // 5. TitleStreamBudget: bounds unmapped first-time streamed bursts and partial-mip upgrades without ever deferring
+    //    mapped textures (video planes), already-filled dynamic updates, or the first streamed texture of a pass.
+    {
+        constexpr std::uint64_t kMiB = 1ull << 20;
+        TitleStreamBudget budget(16 * kMiB);
+
+        // First streamed texture always allowed even if larger than the whole budget (forward progress).
+        CHECK(budget.allow(/*mapped=*/false, /*already_filled=*/false, /*partial_upgrade=*/false, 20 * kMiB));
+        CHECK(budget.scheduled_bytes() == 20 * kMiB);
+        // Second unmapped first-time texture is deferred once budget is exceeded.
+        CHECK(!budget.allow(false, false, false, 1 * kMiB));
+        // Mapped textures and already-filled dynamic updates are NEVER deferred.
+        CHECK(budget.allow(/*mapped=*/true, false, false, 64 * kMiB));
+        CHECK(budget.allow(/*mapped=*/false, /*already_filled=*/true, /*partial_upgrade=*/false, 64 * kMiB));
+        // Overflow-safe check with UINT64_MAX span.
+        CHECK(!budget.allow(false, false, false, UINT64_MAX));
+
+        // Partial-mip upgrades use half the budget (8 MiB) so mip-by-mip arrivals coalesce across frames.
+        TitleStreamBudget partial(16 * kMiB);
+        CHECK(partial.allow(false, true, true, 5 * kMiB));
+        CHECK(partial.allow(false, true, true, 3 * kMiB));  // total 8 MiB == limit
+        CHECK(!partial.allow(false, true, true, 1));        // 8 MiB + 1 > 8 MiB -> deferred
+        // First-time streamed textures still get the remaining 8 MiB of the 16 MiB budget.
+        CHECK(partial.allow(false, false, false, 8 * kMiB));
+        CHECK(!partial.allow(false, false, false, 1));
+
+        // Budget == 1 byte with partial_upgrade == true still clamps limit to 1 (never 0).
+        TitleStreamBudget tiny(1);
+        CHECK(tiny.allow(false, true, true, 1));
+        CHECK(!tiny.allow(false, true, true, 1));
+
+        // Budget == 0 disables budgeting completely.
+        TitleStreamBudget unlimited(0);
+        CHECK(unlimited.allow(false, false, false, 128 * kMiB));
+        CHECK(unlimited.allow(false, false, false, 128 * kMiB));
+        CHECK(unlimited.allow(false, true, true, 128 * kMiB));
+    }
+
+    // 6. coalesce_page_runs: deduplicates, sorts, and merges contiguous 64 KiB page runs without overflowing UINTPTR_MAX.
+    {
+        constexpr std::uintptr_t kPage = 0x10000;
+        std::vector<std::uintptr_t> empty;
+        std::vector<std::pair<std::uintptr_t, std::uintptr_t>> runs;
+        coalesce_page_runs(empty, kPage, [&](std::uintptr_t lo, std::uintptr_t hi) { runs.emplace_back(lo, hi); });
+        CHECK(runs.empty());
+
+        // page_size == 0 emits nothing.
+        std::vector<std::uintptr_t> zero_sz = {0x10000};
+        coalesce_page_runs(zero_sz, 0, [&](std::uintptr_t lo, std::uintptr_t hi) { runs.emplace_back(lo, hi); });
+        CHECK(runs.empty());
+
+        // Single page emits one [lo, lo + page_size) run.
+        std::vector<std::uintptr_t> single = {0x30000};
+        coalesce_page_runs(single, kPage, [&](std::uintptr_t lo, std::uintptr_t hi) { runs.emplace_back(lo, hi); });
+        CHECK(runs.size() == 1 && runs[0] == std::make_pair(std::uintptr_t{0x30000}, std::uintptr_t{0x40000}));
+
+        runs.clear();
+        std::vector<std::uintptr_t> pages = {0x40000, 0x10000, 0x20000, 0x20000, 0x80000, 0x30000};
+        coalesce_page_runs(pages, kPage, [&](std::uintptr_t lo, std::uintptr_t hi) { runs.emplace_back(lo, hi); });
+        CHECK(runs.size() == 2);
+        CHECK(runs[0] == std::make_pair(std::uintptr_t{0x10000}, std::uintptr_t{0x50000}));
+        CHECK(runs[1] == std::make_pair(std::uintptr_t{0x80000}, std::uintptr_t{0x90000}));
+
+        // Near-UINTPTR_MAX clamping without wraparound; UINTPTR_MAX itself never emits an empty [kMax, kMax) run.
+        runs.clear();
+        const std::uintptr_t top = UINTPTR_MAX - 0x4000;
+        std::vector<std::uintptr_t> hi_pages = {top};
+        coalesce_page_runs(hi_pages, kPage, [&](std::uintptr_t lo, std::uintptr_t hi) { runs.emplace_back(lo, hi); });
+        CHECK(runs.size() == 1 && runs[0] == std::make_pair(top, UINTPTR_MAX));
+
+        runs.clear();
+        std::vector<std::uintptr_t> max_page = {UINTPTR_MAX};
+        coalesce_page_runs(max_page, kPage, [&](std::uintptr_t lo, std::uintptr_t hi) { runs.emplace_back(lo, hi); });
+        CHECK(runs.empty());
+    }
+
+    // 7. PageCommitBits: lock-free 2-bit-per-page commit/notify tracker across 64-bit word boundaries.
+    {
+        PageCommitBits<> bits;
+        CHECK(bits.size() == 0 && !bits.is_committed(0) && !bits.mark_committed(0));
+
+        bits.init(105, false);
+        CHECK(bits.size() == 105);
+        for (const std::size_t idx : {std::size_t{0}, std::size_t{31}, std::size_t{32}, std::size_t{63},
+                                      std::size_t{64}, std::size_t{104}}) {
+            CHECK(!bits.is_committed(idx) && !bits.is_notified(idx));
+            CHECK(bits.mark_committed(idx));     // 0 -> 1
+            CHECK(!bits.mark_committed(idx));    // already committed
+            CHECK(bits.is_committed(idx) && !bits.is_notified(idx));
+            CHECK(bits.mark_committed_and_notified(idx));   // notified 0 -> 1 once
+            CHECK(!bits.mark_committed_and_notified(idx));  // repeat does not re-notify
+            CHECK(bits.is_committed(idx) && bits.is_notified(idx));
+        }
+        // Adjacent untouched indices remain clear; out-of-bounds stays safe.
+        CHECK(!bits.is_committed(1) && !bits.is_notified(1));
+        CHECK(!bits.is_committed(105) && !bits.mark_committed_and_notified(105));
+
+        // init(..., true) marks all pages committed & notified up front (file-backed / Wine sections).
+        bits.init(70, true);
+        CHECK(bits.is_committed(0) && bits.is_notified(0));
+        CHECK(bits.is_committed(69) && bits.is_notified(69));
+        CHECK(!bits.mark_committed(69) && !bits.mark_committed_and_notified(69));
+    }
+
     std::printf("title_texture_refresh_test: all checks passed\n");
     return 0;
 }
