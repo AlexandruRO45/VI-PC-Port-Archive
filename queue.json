@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T14:29:25Z",
+  "generated_at": "2026-11-30T14:31:01Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 496,
@@ -1035,7 +1035,7 @@
       "author": "pablogonz12",
       "base": "main",
       "head_sha": "1178e8a37e78cc31c99f2d4e0883c7bebb6e7448",
-      "updated_at": "2026-11-30T13:36:43Z",
+      "updated_at": "2026-11-30T14:28:57Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
