@@ -3613,9 +3613,9 @@ if(TARGET Vulkan::Headers)
       target_compile_definitions(d3d12_skip_compute_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
         LEONIDA_TEST_SKIP_COMPUTE_SPV="${_indirect_count_spv}")
       target_compile_options(d3d12_skip_compute_test PRIVATE /W4 /permissive- /utf-8)
-      add_test(NAME d3d12_skip_compute_unset COMMAND $<TARGET_FILE:d3d12_skip_compute_test>)
-      add_test(NAME d3d12_skip_compute_one COMMAND $<TARGET_FILE:d3d12_skip_compute_test> --skip-one)
-      add_test(NAME d3d12_skip_compute_all COMMAND $<TARGET_FILE:d3d12_skip_compute_test> --skip-all)
+      add_test(NAME d3d12_skip_compute_unset COMMAND d3d12_skip_compute_test)
+      add_test(NAME d3d12_skip_compute_one COMMAND d3d12_skip_compute_test --skip-one)
+      add_test(NAME d3d12_skip_compute_all COMMAND d3d12_skip_compute_test --skip-all)
       set_tests_properties(d3d12_skip_compute_unset d3d12_skip_compute_one d3d12_skip_compute_all
                            PROPERTIES SKIP_RETURN_CODE 77)
     endif()
