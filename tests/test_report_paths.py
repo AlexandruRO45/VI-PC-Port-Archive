@@ -24,7 +24,7 @@ import report_paths  # noqa: E402
 SHARED = ("anim_clips", "anim_index", "awc_manifest", "bink_index", "bvh_index", "gamedata_index", "gamedata_xml",
           "gen_d3d12_stubs", "glb_inspect", "instance_lists", "meshlet_page", "navmesh_decode", "navmesh_index",
           "odrp_7a", "rbf0_index", "rbf0_tree", "restofworld_model_join", "rpf_probe", "rtti_scan", "shader_profile",
-          "skin_streams", "tex_headers", "tile_probe", "ttpf_mips", "vertex_types", "world_index",
+          "skin_streams", "tex_headers", "text_tables", "tile_probe", "ttpf_mips", "vertex_types", "world_index",
           "world_lights_paths", "world_names")
 # Empty: every tool that compares report paths imports report_paths.same_report_path. Do not add to this list;
 # import report_paths instead.
