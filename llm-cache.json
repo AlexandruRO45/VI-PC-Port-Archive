@@ -501,6 +501,19 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests, especially decodes_the_console_only_instructions, and confirm CLWB and RDPID still decode for valid encodings while the conflicting-prefix #UD cases return None."
     },
+    "1601:0003178b8c8bd642a8916b4687e8698a5afe99cc": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "No test covers the positive path where the current Arc is the owner and the entry should still be removed.",
+        "Test relies on unsafe raw COM pointer handling and shared global disk_stores state, so it may interfere with other tests run in parallel."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the new stale_delete_on_destroy_does_not_evict_newer_disk_store test and confirm the shader cache entry written by s3 remains findable after stale s2 is dropped. Also confirm the owning session still clears its disk_"
+    },
     "1616:fd75fde65eef0683e7a15f529f022db282df706a": {
       "gpu_targets": [
         "amd"
@@ -526,6 +539,15 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify that compact-form translation of programs over 20,000 instructions matches the normal form, and that XCL_COMPACT_NEST accepts 0 or a power of two up to 65536 while warning and disabling on other values. Confirm th"
+    },
+    "1700:b509a70707bff971ca7e12e3560d4d0c5ccdf51d": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Out-of-range negative return specs in data/stubdb.toml or init_db overrides would now return None; confirm no existing entry relies on the o"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the xcl unit tests, including the new a_negative_return_spec_is_not_wrapped_around_i64_min. Confirm that -1, i64::MIN, and whole u64 specs still parse, and that stubdb.toml and init_db return overrides still load."
     },
     "1827:cea3f4fa1ae79e7a956cea6394c0495d1e9f2cfe": {
       "gpu_targets": [

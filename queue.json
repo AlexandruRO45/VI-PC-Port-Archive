@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T10:46:38Z",
+  "generated_at": "2026-11-30T10:48:18Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 460,
-    "needing_tests": 200,
+    "gate_passing_candidates": 467,
+    "needing_tests": 203,
     "ready_to_merge": 7,
-    "llm_cached": 200,
-    "llm_calls_this_run": 4
+    "llm_cached": 202,
+    "llm_calls_this_run": 3
   },
   "items": [
     {
@@ -270,6 +270,34 @@
         "Driver limit claim (12,288 words OK, 15,360 fails with E_OUTOFMEMORY on one GPU) is asserted in a comment without a reproducible test"
       ],
       "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1647,
+      "title": "Recompiler: simplify typed buffer component decoding",
+      "url": "https://github.com/xcl-dev/xcl/pull/1647",
+      "author": "coolpersonnn",
+      "base": "main",
+      "head_sha": "f860750d5221a591ed87af431e60ae4c4206a611",
+      "updated_at": "2026-11-26T05:58:11Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [recompiler, tests; NVIDIA/AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
     },
     {
       "number": 1448,
@@ -2695,7 +2723,7 @@
       "author": "Raul-Paiva",
       "base": "main",
       "head_sha": "2a96db1999e7cf0de7f2529f7cb21132e254ac1b",
-      "updated_at": "2026-11-30T09:48:14Z",
+      "updated_at": "2026-11-30T10:45:33Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2758,7 +2786,7 @@
       "author": "Raul-Paiva",
       "base": "main",
       "head_sha": "2df9e9d7aa6d9c5ec08170ca33a3d1f6ca0643c4",
-      "updated_at": "2026-11-30T09:52:58Z",
+      "updated_at": "2026-11-30T10:45:48Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2789,7 +2817,7 @@
       "author": "Raul-Paiva",
       "base": "main",
       "head_sha": "33866d56362b63332661c9318236b8b778f26d27",
-      "updated_at": "2026-11-30T10:08:09Z",
+      "updated_at": "2026-11-30T10:45:28Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2822,7 +2850,7 @@
       "author": "Raul-Paiva",
       "base": "main",
       "head_sha": "e7211ea60ab6a3a7f8660a74ef8cbe08114e3164",
-      "updated_at": "2026-11-30T09:44:00Z",
+      "updated_at": "2026-11-30T10:45:31Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2919,7 +2947,7 @@
       "author": "Raul-Paiva",
       "base": "main",
       "head_sha": "a92173997a3f436f324f481dbf17bfe1b4119595",
-      "updated_at": "2026-11-30T09:57:04Z",
+      "updated_at": "2026-11-30T10:45:37Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3203,7 +3231,7 @@
       "author": "Raul-Paiva",
       "base": "main",
       "head_sha": "ba84c7a033902946204292e178f684e3079d5424",
-      "updated_at": "2026-11-30T10:01:45Z",
+      "updated_at": "2026-11-30T10:45:39Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4601,6 +4629,30 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1700,
+      "title": "util: a negative return spec past i64::MIN is refused, not flipped positive",
+      "url": "https://github.com/xcl-dev/xcl/pull/1700",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "b509a70707bff971ca7e12e3560d4d0c5ccdf51d",
+      "updated_at": "2026-11-26T16:08:46Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xcl unit tests, including the new a_negative_return_spec_is_not_wrapped_around_i64_min. Confirm that -1, i64::MIN, and whole u64 specs still parse, and that stubdb.toml and init_db return overrides still load.",
+      "red_flags": [
+        "Out-of-range negative return specs in data/stubdb.toml or init_db overrides would now return None; confirm no existing entry relies on the o"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1616,
       "title": "Recompiler: invalidate SGPR state on S_MOVRELSD_2_B32 in upper_lanes",
       "url": "https://github.com/xcl-dev/xcl/pull/1616",
@@ -4626,6 +4678,37 @@
       "red_flags": [
         "Only S_MOVRELSD_2_B32 is covered by the new test; S_MOVRELSD_B32 and other S_MOVRELSD variants have no direct coverage.",
         "The starts_with prefix check also matches any future S_MOVRELSD* opcode, which may over-invalidate state without a test to confirm it is int"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1601,
+      "title": "D3D12.X: guard disk_stores removal on ShaderCacheSession SetDeleteOnDestroy",
+      "url": "https://github.com/xcl-dev/xcl/pull/1601",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "0003178b8c8bd642a8916b4687e8698a5afe99cc",
+      "updated_at": "2026-11-26T16:08:23Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new stale_delete_on_destroy_does_not_evict_newer_disk_store test and confirm the shader cache entry written by s3 remains findable after stale s2 is dropped. Also confirm the owning session still clears its disk_",
+      "red_flags": [
+        "No test covers the positive path where the current Arc is the owner and the entry should still be removed.",
+        "Test relies on unsafe raw COM pointer handling and shared global disk_stores state, so it may interfere with other tests run in parallel."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
