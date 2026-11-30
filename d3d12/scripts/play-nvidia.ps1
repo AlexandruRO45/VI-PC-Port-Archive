@@ -743,7 +743,9 @@ if (-not $NoPrecompile) {
         # Leonida: the pipelines made before are not made again (warm-done.txt), so a driver cache emptied since (by
         # hand, or a full one moved aside) left them all to be compiled in the game: a tour at 8.6 frames a second
         # against 11, up to 480 ms a frame waiting for pipelines (runs d76, d96, 2026-11-29). The files the last
-        # precompile wrote are noted; if one of them is gone, every pipeline is made again.
+        # precompile wrote are noted with their sizes; if one of them is gone, or smaller than it was, every pipeline
+        # is made again. (Gone alone did not tell it: the driver makes a file of that name anew, small, before the
+        # precompile looks, and run d256 compiled in the game, frames of up to 5.9 s, 2026-11-30.)
         # (The cache folder: the variable, else `cache_dir` of leonida.toml beside the layer, as the layer reads it.)
         $cacheRoot = $env:LEONIDA_CACHE_DIR
         if (-not $cacheRoot -and (Test-Path $toml) -and ((Get-Content $toml -Raw) -match "(?m)^\s*cache_dir\s*=\s*['""]([^'""]+)['""]")) {
@@ -753,7 +755,12 @@ if (-not $NoPrecompile) {
         $dxNoted = if ($pipelineDir) { Join-Path $pipelineDir 'driver-cache-files.txt' } else { $null }
         $warmArgs = @('warm', '--used')
         if ($dxNoted -and (Test-Path $dxNoted)) {
-            $gone = @(Get-Content $dxNoted | Where-Object { $_ -and -not (Test-Path (Join-Path $dxCache $_)) })
+            # Lines are "<file>" (older launchers) or "<file> <bytes>".
+            $gone = @(Get-Content $dxNoted | Where-Object { $_ } | Where-Object {
+                    $name, $bytes = $_ -split ' ', 2
+                    $file = Get-Item -LiteralPath (Join-Path $dxCache $name) -ErrorAction SilentlyContinue
+                    -not $file -or ($bytes -and $file.Length -lt [int64]$bytes)
+                } | ForEach-Object { ($_ -split ' ', 2)[0] })
             if ($gone.Count) {
                 Write-Host "  NVIDIA's shader cache for this game was emptied ($($gone -join ', ')): its pipelines are made again (minutes)."
                 $warmArgs += '--again'
@@ -762,7 +769,7 @@ if (-not $NoPrecompile) {
         & $leonida @warmArgs | Where-Object { $_ -match 'pipelines known|^\d+ of |made in' } |
             ForEach-Object { Write-Host "  $_" }
         if ($dxNoted -and (Test-Path $pipelineDir)) {
-            $written = @(Get-ChildItem $dxCache -Filter '*.nvph' -ErrorAction SilentlyContinue | Where-Object { $dxBefore[$_.Name] -ne $_.LastWriteTimeUtc } | ForEach-Object { $_.Name })
+            $written = @(Get-ChildItem $dxCache -Filter '*.nvph' -ErrorAction SilentlyContinue | Where-Object { $dxBefore[$_.Name] -ne $_.LastWriteTimeUtc } | ForEach-Object { "$($_.Name) $($_.Length)" })
             if ($written.Count) { $written | Set-Content -Path $dxNoted -Encoding ascii }
         }
         $dxFull = @(Get-ChildItem $dxCache -Filter '*.nvph' -ErrorAction SilentlyContinue | Where-Object {
