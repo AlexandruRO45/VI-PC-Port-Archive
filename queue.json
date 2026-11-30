@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T02:35:43Z",
+  "generated_at": "2026-11-30T02:37:02Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 399,
@@ -695,7 +695,7 @@
       "author": "MacieGx",
       "base": "main",
       "head_sha": "e07d03bf0fc1bcbfac3d369d2f7eeed5eba6afd7",
-      "updated_at": "2026-11-30T02:34:42Z",
+      "updated_at": "2026-11-30T02:34:56Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
