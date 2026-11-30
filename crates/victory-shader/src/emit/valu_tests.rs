@@ -2466,3 +2466,55 @@ fn typed_non_d16_table_load_preserves_integer_bits() {
         }
     }
 }
+
+#[test]
+fn vop3_accumulators_take_their_abs_and_neg_bits() {
+    // v0 = v3 (the accumulator), then VOP3 `op v0, v1, v2, v0` with source
+    // 2's abs and neg bits: 2 * 3 + |-1| or -(-1) is 7, plain or both is 5.
+    // (VOP3 opcode, f16, name): v_fmac_f32, v_mac_f32, v_mac_legacy_f32, v_fmac_f16.
+    let ops = [
+        (0x12B, false, "v_fmac_f32"),
+        (0x11F, false, "v_mac_f32"),
+        (0x106, false, "v_mac_legacy_f32"),
+        (0x136, true, "v_fmac_f16"),
+    ];
+    for (op, f16, name) in ops {
+        let [two, three, minus_one, five, seven] = if f16 {
+            [0x4000, 0x4200, 0xBC00, 0x4500, 0x4700]
+        } else {
+            [
+                0x4000_0000,
+                0x4040_0000,
+                0xBF80_0000,
+                0x40A0_0000,
+                0x40E0_0000,
+            ]
+        };
+        for (abs, neg, want) in [(0, 0, five), (4, 0, seven), (0, 4, seven), (4, 4, five)] {
+            let mut body = vec![vop1(1, 0, vgpr(3))]; // v_mov_b32 v0, v3
+            body.extend_from_slice(&vop3_mod(
+                op,
+                0,
+                vgpr(1),
+                vgpr(2),
+                vgpr(0),
+                abs,
+                neg,
+                0,
+                false,
+            ));
+            let shader = build_valu_cs(&body);
+            run_cases(
+                &shader,
+                &[[two, three, minus_one, 0]],
+                |backend, _, _, got| {
+                    let got = if f16 { got & 0xFFFF } else { got };
+                    assert_eq!(
+                        got, want,
+                        "{backend}: {name} abs={abs} neg={neg}: {got:#x}, want {want:#x}"
+                    );
+                },
+            );
+        }
+    }
+}
