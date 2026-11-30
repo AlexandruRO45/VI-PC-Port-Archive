@@ -1320,6 +1320,24 @@ the card's own 55 ms.
   The list threads' three switches of 2026-11-28 by turns again (d217, d218, `LEONIDA_VIEW_CACHE`,
   `LEONIDA_CONTENT_TABLES`, `LEONIDA_ALIAS_QUICK` together): the frame's median +0.11 +-0.38 and -0.46 +-0.32, +0.12
   +-0.38 and -0.25 +-0.32, -0.17 +-0.44 and +0.30 +-0.36 ms: none moves it, as then; they stay off.
+- **The "black floor for one frame" of the recorded turns was the camera, not the renderer** (runs d220 and d226,
+  2026-11-30). framescan.py flags a cell that is darker than the same cell in the frames before and after it; in a
+  fast turn of the camera (some 150 of 1,280 pixels a frame) a dark wall between a bright window and the bright view
+  past the house's corner crosses such a cell in one frame, which reads as a dip. Seen at full size, every flagged frame
+  looked at (d220 3784 and 3816, d226 2718 and 2911) shows the wall where it should be. The A/B of d226 (no batches
+  against `LEONIDA_INDIRECT_BATCH=4`, 30 sweeps of the camera each way) then has nothing to tell: the phases faced other
+  views, and the darkest one-frame cells of both (pixels of 3 or less, `blackscan.py`) are the black weight plates on
+  the deck moving across the picture. A flash check of turning frames has to follow the picture's motion first.
+- **Frame generation's motion vectors on Series X are in the title's own units** (checked 2026-11-30 from the upscale
+  probe lines of runs d155, d174, d175 and d194, `-SeriesX` with `LEONIDA_FSR_UPSCALER=1`): the title gives its
+  FidelityFX upscale a motion vector scale of [1.0, 1.0] (FidelityFX: the texture's values are pixels of the render
+  size, pointing to where the pixel was in the frame before), no jitter cancellation (flags 0x0), near 10,000 and far
+  0.15. That is what the G-buffer path tags (`fg.rs`, `gbuffer_at_present`: pixels, scale 1/width and 1/height, depth
+  inverted, the same near and far), so a wrong scale or sign is not what makes generated frames ghost. What the path
+  still lacks is the title's reset on a camera cut (always false) and its real field of view (60 degrees given; the
+  probe reads 0.471 rad).
+- **One more launcher: `scripts\play-X-1080-1440p.ps1`** (`-SeriesX -Lowest 1080`): the title's own dynamic resolution
+  between 1080 and 1440 lines, the two heights the owner asked for, about 13% shorter frames than `play-X-1440p.ps1`.
 
 ## Mesh programs on 32-lane waves, and their own output counts (2026-11-28)
 
