@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T03:29:20Z",
+  "generated_at": "2026-11-30T03:30:25Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 384,
-    "needing_tests": 160,
-    "ready_to_merge": 1,
-    "llm_cached": 160,
-    "llm_calls_this_run": 1
+    "needing_tests": 159,
+    "ready_to_merge": 2,
+    "llm_cached": 159,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -720,38 +720,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1319,
-      "title": "D3D12.X: clamp root argument writes to the target parameter's size",
-      "url": "https://github.com/xcl-dev/xcl/pull/1319",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "82b7cb3eb85843afd79c3961014e21dd70a7c6e5",
-      "updated_at": "2026-11-30T03:25:35Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "relativespace2K"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that root constant writes past a parameter's declared count are dropped while adjacent descriptor and table bytes stay intact. Run the new out_of_bounds_root_constants unit test and the D3D12.X smoke test.",
-      "red_flags": [
-        "The new unit test uses a hand-built root signature blob with hardcoded word offsets, so a layout mistake could pass or fail for the wrong re",
-        "Constants count is treated as dwords in close() and as bytes/4 in put_in(); confirm both match the root signature format. Out-of-range write"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 926,
       "title": "Opus: only take MFT output types with the decoder's channel count, cap stream-change retries",
       "url": "https://github.com/xcl-dev/xcl/pull/926",
@@ -788,7 +756,7 @@
       "author": "Longno242",
       "base": "main",
       "head_sha": "6ce1240498cd787448963da24cd8f5e892feb0da",
-      "updated_at": "2026-11-30T03:28:09Z",
+      "updated_at": "2026-11-30T03:28:11Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -4825,6 +4793,16 @@
     }
   ],
   "ready_to_merge": [
+    {
+      "number": 1319,
+      "title": "D3D12.X: clamp root argument writes to the target parameter's size",
+      "url": "https://github.com/xcl-dev/xcl/pull/1319",
+      "head_sha": "82b7cb3eb85843afd79c3961014e21dd70a7c6e5",
+      "checked_by": [
+        "Parakeet-Wheat",
+        "relativespace2K"
+      ]
+    },
     {
       "number": 3356,
       "title": "D3D12.X: leave releases made inside a list Reset to the late-release thread",
