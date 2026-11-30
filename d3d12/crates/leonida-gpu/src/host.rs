@@ -854,10 +854,11 @@ pub(crate) fn removal_context() -> String {
     text
 }
 
-/// What the submitting thread was doing ([`SUBMITTING`]), and how many submissions of ours were sent
+/// What the submitting thread was doing ([`SUBMITTING`]), and how many submissions of ours were started
 /// and not yet seen finished (`in_air`: [`STARTED`] less [`FINISHED`]). With submissions sent ahead the
 /// submitting thread can be preparing the next one while earlier ones may still run, so a device lost
-/// then is told as idle only when that number is 0. (A submission not yet seen finished may have
+/// then is told as idle only when that number is 0. (`STARTED` counts a submission from the start of
+/// its preparation, so the one being prepared is among them; and one not yet seen finished may have
 /// finished already: the count is of what was not observed complete.)
 fn submitting_phase(phase: u64, in_air: u64) -> String {
     let doing = match phase {
@@ -868,8 +869,8 @@ fn submitting_phase(phase: u64, in_air: u64) -> String {
     };
     match in_air {
         0 => format!("{doing} (nothing of ours was running on the card)"),
-        1 => format!("{doing} (1 submission of ours sent and not yet seen finished)"),
-        n => format!("{doing} ({n} submissions of ours sent and not yet seen finished)"),
+        1 => format!("{doing} (1 submission of ours started and not yet seen finished)"),
+        n => format!("{doing} ({n} submissions of ours started and not yet seen finished)"),
     }
 }
 
@@ -13833,14 +13834,14 @@ mod trail {
     }
 
     /// A device lost while the submitting thread is between submissions or preparing the next one is
-    /// told as idle only when none of ours was sent and not yet seen finished: with submissions sent
+    /// told as idle only when none of ours was started and not yet seen finished: with submissions sent
     /// ahead some can still be on the card then.
     #[test]
     fn the_removal_phase_names_submissions_not_yet_seen_finished() {
         use super::submitting_phase;
         assert_eq!(submitting_phase(1, 0), "preparing a submission (nothing of ours was running on the card)");
-        assert_eq!(submitting_phase(1, 1), "preparing a submission (1 submission of ours sent and not yet seen finished)");
-        assert_eq!(submitting_phase(0, 3), "between submissions (3 submissions of ours sent and not yet seen finished)");
+        assert_eq!(submitting_phase(1, 1), "preparing a submission (1 submission of ours started and not yet seen finished)");
+        assert_eq!(submitting_phase(0, 3), "between submissions (3 submissions of ours started and not yet seen finished)");
         assert_eq!(submitting_phase(2, 5), "waiting for the card to run a submission");
         assert_eq!(submitting_phase(3, 0), "copying back what a submission wrote (nothing of ours was running on the card)");
     }
