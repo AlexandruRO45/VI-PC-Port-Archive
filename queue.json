@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T12:13:08Z",
+  "generated_at": "2026-11-30T12:14:43Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 473,
-    "needing_tests": 207,
+    "gate_passing_candidates": 474,
+    "needing_tests": 208,
     "ready_to_merge": 8,
-    "llm_cached": 207,
-    "llm_calls_this_run": 0
+    "llm_cached": 208,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -760,7 +760,7 @@
       "author": "Pipodi",
       "base": "main",
       "head_sha": "dc899d5f7c538a13f58b95c697c44ce2f3481481",
-      "updated_at": "2026-11-30T09:12:41Z",
+      "updated_at": "2026-11-30T12:12:24Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -919,7 +919,7 @@
       "author": "UnkwnDev",
       "base": "main",
       "head_sha": "dbcaee766a1d9e0d9c1f9894c63eaf29dc843046",
-      "updated_at": "2026-11-30T11:47:05Z",
+      "updated_at": "2026-11-30T12:12:27Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1001,6 +1001,39 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3522,
+      "title": "D3D12.X: a ray-tracing build's scratch gets window tiles of its own",
+      "url": "https://github.com/xcl-dev/xcl/pull/3522",
+      "author": "Lakanya",
+      "base": "main",
+      "head_sha": "b46e9e3331f3e05965386fe78d28d26d4fb3ff63",
+      "updated_at": "2026-11-30T12:02:07Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_SPARSE_LAZY=1, confirm a ray-tracing build's destination and scratch ranges get video memory and that BVH results read back non-zero. Confirm behavior is unchanged with the switch off.",
+      "red_flags": [
+        "Prebuild query is called with a null XDXR stream desc, which may give wrong sizes for builds that use stream descriptors.",
+        "SIZES is a global HashMap that is never pruned; a copy may use a stale size after the destination address is reused.",
+        "Scratch and destination ranges are given video memory on every build, which may raise VRAM use; the diff is truncated, so the test coverage "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
