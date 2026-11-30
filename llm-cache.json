@@ -460,6 +460,20 @@
       "test_tier": 0,
       "testing_hint": "Run the low_va integration tests and confirm xcl.exe reports x64 machine type, LARGE_ADDRESS_AWARE, CUI subsystem, and non-empty TLS and exception directories. Confirm the xcl::pe API used compiles."
     },
+    "2182:c3015b19ad82247000fc0831e8cabd53dae1ee03": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "No tests added for the f16 convert/multiply rounding paths or the previously refused programs.",
+        "Removed comment also covered V_CVT_F16_F32 denormal underflow (0 vs. rounding); the PR text only addresses the rounding-mode change and does",
+        "Relies on #1742 already being merged and correct; the change is unverified against it in this diff."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Verify that v_cvt_f16_f32, v_mul_f16 and v_pk_mul_f16 translate through the per-lane form with round-to-nearest-even, and that sub-f16-denormal inputs to v_cvt_f16_f32 produce the expected result rather than 0."
+    },
     "2197:e616da2a45613f51e1833d27fcfbb296330a300e": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -2061,6 +2075,16 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests for EXP and VINTRP text (exp_text_matches_llvm, vintrp_attribute_and_channel) and confirm `xcl disasm` output for the example words. Expect one DXIL cache miss from the HLSL comment change."
+    },
+    "761:ea6fcabc06552e3292d576f912d0bdbf5095a075": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test slices the first two chars of the temp dir as a drive prefix, which breaks if the fixture path is UNC or otherwise not drive-lettered.",
+        "Reference check assumes the host drive root returns ERROR_FILE_NOT_FOUND; access-denied or other host configurations could make the test env"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the xcl unit tests, including find_first_on_mount_root_matches_native_drive_root. Confirm FindFirstFile on G:\\ returns ERROR_FILE_NOT_FOUND and G:\\* still lists the 'data' folder."
     },
     "842:86c32c314c0dfff72500893ed776357ab414e8ed": {
       "gpu_targets": [
