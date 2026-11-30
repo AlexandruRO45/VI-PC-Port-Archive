@@ -1312,6 +1312,14 @@ the card's own 55 ms.
   textures' part the biggest function was the walk over the 25,000 queued slots for the 100 to 470 due (2.6 % of the
   thread's samples, 0.3 % now). The whole list 8.98 -> 7.80 ms, the thread's work 13.8 -> 9.9 % of its samples, the
   line's thread standing for it 5.19 -> 4.94 ms; the frame 71.7 and 72.1 ms (one run each: the card sets it).
+- **A steady frame's chain on 497bdd039** (timelines of run d216, indexed spans and the texture queue by due frame in):
+  at 200 s the title's thread 14.6 ms a frame, our list threads' calls 14.2 ms (long calls 7.9, recording 6.4), threads
+  woken but not running 2.7, the submitting thread 6.3, the list ahead's buffer views 0.4; at 280 s DirectStorage's
+  inflating thread 11.2 ms, the title's Sleeps 10.6, threads woken but not running 8.7, the title's threads, faults
+  looked at 4.4. ExecuteIndirect's calls of 50 us or more 51 ms a frame of the list threads' time in 292 to 309.
+  The list threads' three switches of 2026-11-28 by turns again (d217, d218, `LEONIDA_VIEW_CACHE`,
+  `LEONIDA_CONTENT_TABLES`, `LEONIDA_ALIAS_QUICK` together): the frame's median +0.11 +-0.38 and -0.46 +-0.32, +0.12
+  +-0.38 and -0.25 +-0.32, -0.17 +-0.44 and +0.30 +-0.36 ms: none moves it, as then; they stay off.
 
 ## Mesh programs on 32-lane waves, and their own output counts (2026-11-28)
 
