@@ -742,6 +742,10 @@ fn reaper() -> Option<&'static std::sync::mpsc::Sender<Reaped>> {
                                 drop(objects);
                                 REAPING.fetch_sub(handed, Ordering::Relaxed);
                             }
+                            Reaped::Fronts(fronts) => {
+                                let _reaping = crate::timeline::span("reaper: lists' fronts dropped");
+                                drop(fronts);
+                            }
                         }
                     }
                 })
@@ -752,15 +756,18 @@ fn reaper() -> Option<&'static std::sync::mpsc::Sender<Reaped>> {
 }
 
 /// What goes to the reaper thread ([`reaper`]): landed flights' host lists
-/// ([`land`]), or retired objects whose submissions have run ([`bury`]).
+/// ([`land`]), retired objects whose submissions have run ([`bury`]), or a
+/// submission's lists' fronts once they are joined ([`fronts_let_go`]).
 enum Reaped {
     Lists(Vec<(Vec<crate::list::Detached>, Vec<usize>)>),
     Objects(Vec<(u64, Retired)>),
+    Fronts(Vec<ListFront>),
 }
 
 // SAFETY: the lists have run and nothing else names them; D3D12 objects
 // may be released and reset on any thread (as the line, which held them,
-// and [`Retired`]).
+// and [`Retired`]); lists' fronts are counted references to copies and
+// staging buffers, which any thread lets go of.
 unsafe impl Send for Reaped {}
 
 /// Objects [`retire`] dropped at once (no submission was running) and
@@ -891,6 +898,11 @@ static COPY_BACK: [std::sync::atomic::AtomicU64; 2] =
 /// newer sent; the next send ends that idle stretch.
 static CARD_CLOCK_US: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
+/// Leonida: the card's idle microseconds since the start, as [`CARD_CLOCK_US`]'s first and never
+/// reset: `crate::ab` reads the card's idle and busy time a frame of each phase from it (where the
+/// frame stands at the submitting thread, a change on the card shows there and not in the frame).
+pub(crate) static CARD_IDLE_TOTAL_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Of the thread that holds the submission lock: the microseconds it has
 /// worked so far (preparing, copying back; not its waits for the card), and
 /// since when it works now ([`now_us`] plus one; 0: it does not).
@@ -907,8 +919,8 @@ fn working(on: bool) -> bool {
     since != 0
 }
 
-/// [`WORKING`] as of now: microseconds worked so far.
-fn worked() -> u64 {
+/// [`WORKING`] as of now: microseconds worked so far (also `crate::ab`'s, per phase).
+pub(crate) fn worked() -> u64 {
     let since = WORKING[1].load(Ordering::Relaxed);
     let now = if since != 0 { (now_us() + 1).saturating_sub(since) } else { 0 };
     WORKING[0].load(Ordering::Relaxed) + now
@@ -1616,6 +1628,8 @@ pub(crate) struct HostList {
     /// depends on ([`HostList::changed_something`]); no two lists have the
     /// same.
     epoch: std::sync::atomic::AtomicU64,
+    /// How often the list was reset: what it keeps ([`HostList::keep_once`]) is kept until the next.
+    resets: std::sync::atomic::AtomicU64,
     /// Leonida: the number of the copy of the picture without the interface the list recorded
     /// (`crate::fg::before_target_draw`), 0: none; taken when the list is submitted.
     hudless: std::sync::atomic::AtomicU64,
@@ -1714,17 +1728,13 @@ float4 corner(uint i : SV_VertexID) : SV_Position {
 }
 "#;
 const PLANE_STEPS: &str = r#"
-#define RS "DescriptorTable(SRV(t0), visibility = SHADER_VISIBILITY_PIXEL)"
 Texture2DArray<uint> twin : register(t0);
-[RootSignature(RS)]
 float plane(float4 p : SV_Position) : SV_Depth {
     return float(twin.Load(int4(int2(p.xy), 0, 0))) * asfloat(0x37800080);
 }
 "#;
 const PLANE_FLOATS: &str = r#"
-#define RS "DescriptorTable(SRV(t0), visibility = SHADER_VISIBILITY_PIXEL)"
 Texture2DArray<float> twin : register(t0);
-[RootSignature(RS)]
 float plane(float4 p : SV_Position) : SV_Depth {
     return twin.Load(int4(int2(p.xy), 0, 0));
 }
@@ -1834,10 +1844,28 @@ impl PlanePass {
             pShaderBytecode: bytes.as_ptr().cast(),
             BytecodeLength: bytes.len(),
         };
-        // SAFETY: the root signature is inside the pixel shader; the
-        // description points at live data and never releases its pointer.
+        // Wine's HLSL compiler leaves RootSignature attributes out of the bytecode.
+        let range = D3D12_DESCRIPTOR_RANGE1 {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+            NumDescriptors: 1,
+            BaseShaderRegister: 0,
+            RegisterSpace: 0,
+            Flags: D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE,
+            OffsetInDescriptorsFromTableStart: D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND,
+        };
+        let parameter = D3D12_ROOT_PARAMETER1 {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+            Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE1 {
+                    NumDescriptorRanges: 1,
+                    pDescriptorRanges: &range,
+                },
+            },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+        };
+        // SAFETY: the range, root signature and bytecode live through the calls.
         unsafe {
-            let root: ID3D12RootSignature = device.CreateRootSignature(0, &ps[..])?;
+            let root = plane_root_signature(device, &parameter)?;
             let desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
                 pRootSignature: std::mem::transmute_copy(&root),
                 VS: code(&vs[..]),
@@ -1867,6 +1895,34 @@ impl PlanePass {
             let pipeline: ID3D12PipelineState = device.CreateGraphicsPipelineState(&desc)?;
             Ok((root, pipeline))
         }
+    }
+}
+
+/// Serializes the single root parameter used by the plane pass or its test draw.
+///
+/// # Safety
+/// Any descriptor ranges referenced by the parameter must live through this call.
+pub(crate) unsafe fn plane_root_signature(
+    device: &ID3D12Device,
+    parameter: &D3D12_ROOT_PARAMETER1,
+) -> windows::core::Result<ID3D12RootSignature> {
+    let desc = D3D12_VERSIONED_ROOT_SIGNATURE_DESC {
+        Version: D3D_ROOT_SIGNATURE_VERSION_1_1,
+        Anonymous: D3D12_VERSIONED_ROOT_SIGNATURE_DESC_0 {
+            Desc_1_1: D3D12_ROOT_SIGNATURE_DESC1 {
+                NumParameters: 1,
+                pParameters: parameter,
+                ..Default::default()
+            },
+        },
+    };
+    let mut blob = None;
+    // SAFETY: the description borrows the live parameter and its ranges.
+    unsafe {
+        D3D12SerializeVersionedRootSignature(&desc, &mut blob, None)?;
+        let blob = blob.ok_or_else(windows::core::Error::empty)?;
+        let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
+        device.CreateRootSignature(0, bytes)
     }
 }
 
@@ -2270,6 +2326,9 @@ struct Chunk {
     buffer: ID3D12Resource,
     data: usize,
     gpu: u64,
+    /// Leonida: in the card's own memory, which the CPU maps ([`scratch_card`]); else upload
+    /// memory in the PC's.
+    card: bool,
 }
 
 // SAFETY: a D3D12 resource (free-threaded) and its persistent mapping,
@@ -2350,6 +2409,46 @@ impl<T> Spare<T> {
 
 /// Scratch chunks no list holds.
 static SPARE: Mutex<Spare<Chunk>> = Mutex::new(Spare::new());
+
+/// Leonida: scratch chunks in the card's memory no list holds ([`scratch_card`]), at most
+/// [`SPARE_CARD_MOST`] bytes of them.
+static SPARE_CARD: Mutex<Spare<Chunk>> = Mutex::new(Spare::new());
+
+/// The most bytes of chunks in the card's memory kept while no list holds them (as many as the
+/// submissions' own memory keeps there, `send::kept`).
+const SPARE_CARD_MOST: u64 = 256 << 20;
+
+/// Leonida: whether lists' scratch memory lies in the card's own memory, which the CPU maps and
+/// writes through the bus (`D3D12_HEAP_TYPE_GPU_UPLOAD`, a resizable BAR), instead of upload
+/// memory in the PC's: on where the card's budget is 9 GiB or more at the first ask (cards of 12 GB
+/// and up; it holds some hundreds of MB more of the card's memory, at most [`SPARE_CARD_MOST`] of
+/// them idle), `LEONIDA_SCRATCH_CARD=1` or `0` either way, `LEONIDA_AB` by turns.
+///
+/// What lists put there is read by the card at the head of a draw's work: the constant buffers
+/// of tables made afresh (some 23,000 a frame, 9 MB, `port_cbv.rs`), root constant buffers not on
+/// 256 bytes, the batch pass's job table, expanded vertices. In the PC's memory each first read
+/// of them crosses the bus. The card stood 96 % busy at 72 of its 165 W, and each draw more cost
+/// the frame some 2 us at either resolution (`docs/findings.md`): waiting, not working. The same
+/// bytes go to the same offsets; the CPU only writes this memory (`crate::safecopy` for the
+/// fills), and the list threads that write it have room (they wait 43 % of their time).
+///
+/// Measured (Series X, the title's dynamic resolution from 1080 lines, frame generation off, RTX
+/// 4060 Ti 16 GB on PCIe 4.0 x8, 2026-11-29), in turns of 4 s with three other switches: moving
+/// (133 phases) the card's busy time a frame -1.70 +-0.41 ms; standing (95 phases in 23 views)
+/// -0.92 +-0.44 ms, the frame's median -0.91 +-0.63 and mean -1.47 +-0.65 ms. No fault.
+fn scratch_card(host: &Host) -> bool {
+    const SWITCH: &str = "LEONIDA_SCRATCH_CARD";
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick(SWITCH) {
+        return on;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| match std::env::var(SWITCH).as_deref() {
+        Ok("0") => false,
+        Ok("1") => true,
+        _ => host.video_memory().is_some_and(|[budget, ..]| budget >= 9 << 30),
+    })
+}
 
 /// Whether a list's read-back buffers are kept, when the list is reset, for
 /// the next read backs of their sizes (`LEONIDA_READ_BACK_POOL=0`: each is
@@ -2720,18 +2819,27 @@ fn batch_scratch_line(frames: f64) {
     );
 }
 
-/// A scratch chunk of `size` bytes: one kept ([`SPARE`]) or a new one.
+/// A scratch chunk of `size` bytes: one kept ([`SPARE`], or [`SPARE_CARD`] with
+/// [`scratch_card`]) or a new one.
 fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
+    let card = scratch_card(host) && host.mapped_card_memory();
+    let spare = if card { &SPARE_CARD } else { &SPARE };
     if scratch_pool()
-        && let Some(chunk) = SPARE.lock().unwrap_or_else(|e| e.into_inner()).take(size)
+        && let Some(chunk) = spare.lock().unwrap_or_else(|e| e.into_inner()).take(size)
     {
         ALIVE[3].fetch_sub(1, Ordering::Relaxed);
         ALIVE[4].fetch_sub(size, Ordering::Relaxed);
         ALIVE[5].fetch_add(1, Ordering::Relaxed);
         return Some(chunk);
     }
-    let (buffer, data) = host.upload_buffer(size)?;
-    name(&buffer, || "list scratch".into());
+    // (In the PC's memory after all if the card's could not be had.)
+    let made = if card { host.mapped_card_buffer(size, false) } else { None };
+    let card = made.is_some();
+    let (buffer, data) = match made {
+        Some(made) => made,
+        None => host.upload_buffer(size)?,
+    };
+    name(&buffer, || if card { "list scratch in the card's memory".into() } else { "list scratch".into() });
     ALIVE[1].fetch_add(1, Ordering::Relaxed);
     ALIVE[2].fetch_add(size, Ordering::Relaxed);
     // SAFETY: a live buffer.
@@ -2740,6 +2848,7 @@ fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
         buffer,
         data: data as usize,
         gpu,
+        card,
     })
 }
 
@@ -2753,16 +2862,19 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
     let mut freed = Vec::new();
     {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut spare_card = SPARE_CARD.lock().unwrap_or_else(|e| e.into_inner());
         for (chunk, size) in chunks {
-            let back = if scratch_pool() {
+            let back = if !scratch_pool() {
+                Some(chunk)
+            } else if chunk.card {
+                spare_card.give(chunk, size, SPARE_CARD_MOST)
+            } else {
                 let limit = if keep_freed() && !crate::residency::limited_host_ram() {
                     SPARE_KEPT
                 } else {
                     SPARE_MOST
                 };
                 spare.give(chunk, size, limit)
-            } else {
-                Some(chunk)
             };
             match back {
                 None => {
@@ -3228,6 +3340,9 @@ struct Deferred {
     /// descriptor heaps): the title may release its objects before it
     /// submits the list.
     kept: Vec<windows::core::IUnknown>,
+    /// The resources [`HostList::keep_once`] kept, by address (the standard hash: COM objects' addresses are spread
+    /// badly by [`AddressHash`]).
+    kept_once: std::collections::HashSet<usize>,
     /// The pipelines [`HostList::bind_pipeline`] kept, by address.
     bound: std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddressHash>>,
     /// Buffer ranges refreshed since the last title copy (host copy,
@@ -3278,6 +3393,10 @@ struct Deferred {
     /// indirect arguments; 0 if none. It stays readable until the next
     /// clamp into it ([`HostList::indirect_state`]).
     indirect_readable: usize,
+    /// With [`list_fronts`]: what the list's steps say of its refreshes, made
+    /// when the list is closed ([`Fronts`]); the submission's refreshes in
+    /// front take them out ([`Batch::refresh_front`]).
+    fronts: Option<Box<Fronts>>,
 }
 
 impl Deferred {
@@ -3790,7 +3909,7 @@ mod sync_callers {
 }
 
 /// Why flights were settled ([`LATE_STATS`]' places from 2 on).
-const WHY_SYNC: usize = 2;
+pub(crate) const WHY_SYNC: usize = 2;
 const WHY_CARD_DONE: usize = 3;
 const WHY_VALUE: usize = 4;
 const WHY_STALE: usize = 5;
@@ -4277,9 +4396,14 @@ fn joins_asked() -> (usize, usize) {
     static MOST: OnceLock<(usize, usize)> = OnceLock::new();
     let of = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse::<usize>().ok());
     let (parts, lists) = *MOST.get_or_init(|| (of("LEONIDA_JOIN_PARTS").unwrap_or(1).max(1), of("LEONIDA_JOIN_LISTS").unwrap_or(48).max(1)));
+    // Named in `LEONIDA_AB`: the parts asked for (8 when not asked) against
+    // `LEONIDA_JOIN_PARTS_AB` (1 when not set). ReZOnGithub/VIctory-lap
+    // f2c7109 measured 2 against 8 at -0.87 +-0.18 ms a frame there.
     #[cfg(feature = "diagnostics")]
     if let Some(on) = crate::ab::pick("LEONIDA_JOIN_PARTS") {
-        return (if on { 8 } else { 1 }, lists);
+        static OTHER: OnceLock<usize> = OnceLock::new();
+        let other = *OTHER.get_or_init(|| of("LEONIDA_JOIN_PARTS_AB").unwrap_or(1).max(1));
+        return (if on { if parts > 1 { parts } else { 8 } } else { other }, lists);
     }
     (parts, lists)
 }
@@ -5198,6 +5322,9 @@ mod trainer;
 mod place;
 mod send;
 pub(crate) use send::{goes_as_words, words_under};
+// For the frame line, with `LEONIDA_SEND_TAKE_BESIDE=check` (`crate::copystat`).
+#[cfg(feature = "diagnostics")]
+pub(crate) use send::beside_line as send_beside_line;
 #[cfg(feature = "diagnostics")]
 pub(crate) mod spans;
 mod torn;
@@ -5675,6 +5802,7 @@ impl Host {
                 batch_args: Mutex::default(),
                 coming: Mutex::default(),
                 epoch: std::sync::atomic::AtomicU64::new(next_epoch()),
+                resets: std::sync::atomic::AtomicU64::new(0),
                 hudless: std::sync::atomic::AtomicU64::new(0),
                 gbuffer: Mutex::new(None),
                 gate: std::sync::atomic::AtomicU64::new(0),
@@ -5722,7 +5850,9 @@ impl Host {
         // SAFETY: our queue and the clock's fence.
         let _ = unsafe { self.queue.Signal(&clock.fence, state.0) };
         if let Some((since, worked_then)) = state.1.take() {
-            CARD_CLOCK_US[0].fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
+            let idle = since.elapsed().as_micros() as u64;
+            CARD_CLOCK_US[0].fetch_add(idle, Ordering::Relaxed);
+            CARD_IDLE_TOTAL_US.fetch_add(idle, Ordering::Relaxed);
             CARD_CLOCK_US[1].fetch_add(worked().saturating_sub(worked_then), Ordering::Relaxed);
         }
         drop(state);
@@ -5878,6 +6008,14 @@ impl Host {
                 (|| -> windows::core::Result<()> {
                     allocator.Reset()?;
                     list.Reset(allocator, None)?;
+                    // (`send::take`'s long copies run beside this recording,
+                    // which names offsets only; with the up-copy check they
+                    // are waited for first, as before.)
+                    if let Some(own) = &own
+                        && upcheck::on()
+                    {
+                        own.settle();
+                    }
                     if upcheck::on() {
                         looks = upcheck::record(self, list, &dirty);
                     }
@@ -5955,6 +6093,14 @@ impl Host {
                         for run in runs {
                             card_pass(list, &run, size as u32, 0, 0);
                         }
+                    }
+                    // The bytes the list sends are all there before it can
+                    // run (`send::take_beside`), and before the CPU sides
+                    // they come from are written again (the copies at their
+                    // place behind this, the next submission's refreshes).
+                    if let Some(own) = &own {
+                        let _settling = crate::timeline::span("copies in the card's memory: taken, waited for");
+                        own.settle();
                     }
                     list.Close()?;
                     self.queue.ExecuteCommandLists(&[Some(list.cast()?)]);
@@ -7336,19 +7482,58 @@ impl Host {
                 ranges.extend(batch.spans.iter().filter(|s| s.0.asked_ahead()).map(|s| (s.1, s.2)));
                 ranges
             } else {
-                let mut spans: ByCopy<(usize, usize)> = ByCopy::default();
-                for list in runs {
-                    for step in &list.deferred().copies {
-                        if let Step::Refresh(shadow, address, len) = step
-                            && shadow.asked_ahead()
-                        {
-                            let span = spans
-                                .entry(std::sync::Arc::as_ptr(shadow) as usize)
-                                .or_insert((*address, *address + *len));
-                            *span = (span.0.min(*address), span.1.max(*address + *len));
+                let by_steps = || {
+                    let mut spans: ByCopy<(usize, usize)> = ByCopy::default();
+                    for list in runs {
+                        for step in &list.deferred().copies {
+                            if let Step::Refresh(shadow, address, len) = step
+                                && shadow.asked_ahead()
+                            {
+                                let span = spans
+                                    .entry(std::sync::Arc::as_ptr(shadow) as usize)
+                                    .or_insert((*address, *address + *len));
+                                *span = (span.0.min(*address), span.1.max(*address + *len));
+                            }
                         }
                     }
-                }
+                    spans
+                };
+                // (`list_fronts`: each list's refreshes per copy, found at its
+                // close; `None` if one of the lists has none kept.)
+                // (`check` asks every copy live, so that it compares what the steps give now.)
+                let live = list_fronts() == FrontsMode::Check;
+                let by_fronts = || {
+                    let mut spans: ByCopy<(usize, usize)> = ByCopy::default();
+                    for list in runs {
+                        let deferred = list.deferred();
+                        let fronts = deferred.fronts.as_ref()?;
+                        let copies = fronts.front.shadows.iter().zip(&fronts.asked).zip(&fronts.watched);
+                        for (((_, shadow), (from, to)), watched) in copies {
+                            if if live { shadow.asked_ahead() } else { *watched } {
+                                let span = spans.entry(std::sync::Arc::as_ptr(shadow) as usize).or_insert((*from, *to));
+                                *span = (span.0.min(*from), span.1.max(*to));
+                            }
+                        }
+                    }
+                    Some(spans)
+                };
+                let spans = match list_fronts() {
+                    FrontsMode::Off => by_steps(),
+                    FrontsMode::On => by_fronts().unwrap_or_else(by_steps),
+                    FrontsMode::Check => {
+                        let steps = by_steps();
+                        if let Some(fronts) = by_fronts() {
+                            FRONTS_CHECK[1].fetch_add(1, Ordering::Relaxed);
+                            if fronts.len() != steps.len() || fronts.iter().any(|(k, v)| steps.get(k) != Some(v)) {
+                                let n = FRONTS_CHECK[0].fetch_add(1, Ordering::Relaxed) + 1;
+                                if n <= 8 || n.is_power_of_two() {
+                                    tracing::warn!(n, "a submission's lists' kept spans differ from their steps: what is asked about (LEONIDA_LIST_FRONTS=check)");
+                                }
+                            }
+                        }
+                        steps
+                    }
+                };
                 spans.into_values().collect()
             };
             #[cfg(feature = "diagnostics")]
@@ -8135,6 +8320,14 @@ impl HostList {
         self.batches_common();
         self.card_budget_out();
         self.take_coming();
+        // The steps are all there: what they refresh, found once, here, by
+        // the thread that closes the list ([`list_fronts`]).
+        if list_fronts_kept() {
+            let _fronts = crate::timeline::span("closing a host list: what its steps refresh");
+            let mut deferred = self.deferred();
+            let fronts = fronts_of(&deferred.copies);
+            deferred.fronts = Some(Box::new(fronts));
+        }
         #[cfg(feature = "diagnostics")]
         if let Some((heap, back)) = self.stamps() {
             let count = (self.notes.lock().unwrap_or_else(|e| e.into_inner()).len() as u32).min(STAMPS - 1);
@@ -8149,6 +8342,15 @@ impl HostList {
             fail(format_args!(
                 "a host command list did not close ({e}): a command recorded into it was invalid"
             ));
+        }
+    }
+
+    /// Closes a list nothing was recorded into since its [`HostList::reset`] (`crate::list`'s pool of closed
+    /// lists): the host's `Close` alone, as what [`HostList::close`] does first has nothing to do in it.
+    pub(crate) fn close_empty(&self) {
+        // SAFETY: our list, open and empty.
+        if let Err(e) = unsafe { self.list.Close() } {
+            fail(format_args!("an empty host command list did not close ({e})"));
         }
     }
 
@@ -8178,6 +8380,7 @@ impl HostList {
     /// for).
     pub(crate) fn reset(&self) {
         self.changed_something();
+        self.resets.fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "diagnostics")]
         let started = std::time::Instant::now();
         let _resetting = crate::timeline::span("resetting a host list");
@@ -8489,13 +8692,35 @@ impl HostList {
         let existing = deferred.back_wanted.iter_mut().find(|target| target.owner() == resource as usize);
         let renew = crate::toggled!("LEONIDA_BACK_RENEW");
         match crate::texback::again(existing.as_ref().map(|target| target.fresh()), renew) {
-            crate::texback::Again::Keep => {}
+            crate::texback::Again::Keep => {
+                // (Shaders may write any of its subresources: all go back,
+                // whatever a copy of this list wrote before.)
+                if let Some(entry) = existing {
+                    entry.also(None);
+                }
+            }
             crate::texback::Again::Renew => {
                 if let (Some(entry), Some(target)) = (existing, crate::texback::Target::new(resource)) {
                     *entry = target;
                 }
             }
             crate::texback::Again::Add => deferred.back_wanted.extend(crate::texback::Target::new(resource)),
+        }
+    }
+
+    /// A copy or resolve was recorded into title texture `resource`, one the
+    /// title fills, writing its subresource `sub` (all of them: `None`): the
+    /// list copies what it wrote back into title memory when it closes
+    /// ([`crate::texback`], `LEONIDA_COPY_BACK`).
+    pub(crate) fn texture_copied(&self, resource: crate::object::This, sub: Option<u32>) {
+        if !crate::texback::copies_back() {
+            return;
+        }
+        let mut deferred = self.deferred();
+        if let Some(target) = deferred.back_wanted.iter_mut().find(|target| target.owner() == resource as usize) {
+            target.also(sub);
+        } else if let Some(target) = crate::texback::Target::copied(resource, sub) {
+            deferred.back_wanted.push(target);
         }
     }
 
@@ -9254,6 +9479,22 @@ impl HostList {
         }
     }
 
+    /// [`HostList::keep`] of a resource the list may be asked to keep many times (what its dynamic descriptor slots
+    /// show, `crate::descriptor::host::keep_by_list`): kept the first time. Whether this was the first.
+    /// How often the list was reset (what [`HostList::keep_once`] kept stays kept until this moves).
+    pub(crate) fn resets(&self) -> u64 {
+        self.resets.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn keep_once(&self, resource: &ID3D12Resource) -> bool {
+        let mut deferred = self.deferred();
+        if !deferred.kept_once.insert(resource.as_raw() as usize) {
+            return false;
+        }
+        deferred.kept.push(windows::core::IUnknown::from(resource.clone()));
+        true
+    }
+
     /// Leonida: the list recorded copy `id` of the picture without the interface (`crate::fg`).
     pub(crate) fn mark_hudless(&self, id: u64) {
         self.hudless.store(id, Ordering::Relaxed);
@@ -9420,7 +9661,7 @@ impl HostList {
                         copies += 1;
                     }
                     batch.fill();
-                    batch.title_written();
+                    batch.title_written_at(dst, len);
                     // (After maren-halv/VIctory-DXR dd83629.) A step reads title memory: a copy there that is left out of the copy-back is not any more.
                     crate::shadow::elide::cpu_read(src, len);
                     // Renderer port #7: into a heap's records, the rounds
@@ -9466,7 +9707,7 @@ impl HostList {
                     let titles = !free && p.titles(air);
                     batch.fill();
                     if free || titles {
-                        batch.title_written();
+                        batch.title_written_at(p.dst, p.len);
                     }
                     if titles {
                         static TAKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -10085,6 +10326,19 @@ fn split_line(frames: f64) {
         e[0],
         e[1] / 1e3,
     );
+    let scoped: Vec<f64> = SCOPED.iter().map(|n| n.swap(0, Ordering::Relaxed) as f64 / frames).collect();
+    if copy_scoped() || scoped.iter().any(|&n| n > 0.0) {
+        tracing::info!(
+            "title writes of the steps per frame (LEONIDA_COPY_SCOPED is {}): {:.0} forgot only the copies refreshed ahead that they \
+             touch (a forgetting of all of them not made), {:.0} copies kept, {:.0} forgotten; {:.0} forgot all of them (shown at too \
+             many places)",
+            if copy_scoped() { "on" } else { "off" },
+            scoped[0],
+            scoped[1],
+            scoped[3],
+            scoped[2],
+        );
+    }
     tracing::info!(
         "asking about title memory per frame, all threads: {:.0} kernel askings over {:.0} MB ({:.1} ms, {:.0} pages of 4 KiB found \
          written, {:.0} askings refused); {:.0} questions about holes; view ranges: {:.0} answered by their \
@@ -10247,6 +10501,47 @@ thread_local! {
     static SPARE_BATCH: std::cell::Cell<Option<Batch>> = const { std::cell::Cell::new(None) };
 }
 
+/// Whether a step that writes title memory at a known place (a title's buffer
+/// copy, a copy at its place in a list) forgets only the copies refreshed ahead
+/// of the steps whose range it may change, the bytes at its place and wherever
+/// else the title shows their pages (`LEONIDA_COPY_SCOPED=1`; off by default;
+/// `LEONIDA_AB` can name it). Only with the submission's one asking
+/// (`crate::watch::once`): what a later refresh would find otherwise is what
+/// that asking and the write's own note (`crate::watch::wrote`) say, and for
+/// the copies left alone they say nothing new.
+///
+/// Every such step forgot all of them ([`Batch::title_written`]): the
+/// refreshes behind it were gathered, asked about and flushed again, each
+/// flush a fork and join of the helper threads, for copies whose bytes it
+/// cannot have changed. A step that runs our code ([`Step::Run`]) writes where
+/// is not known, and still forgets all of them.
+fn copy_scoped() -> bool {
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick("LEONIDA_COPY_SCOPED") {
+        return on && crate::watch::once();
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LEONIDA_COPY_SCOPED").is_some_and(|v| v == "1")) && crate::watch::once()
+}
+
+/// Since the last frame-rate line, of steps that wrote title memory with
+/// copies refreshed ahead ([`copy_scoped`]): those that kept some (a forgetting
+/// of all of them not made), the copies kept, those that forgot all of them
+/// as the place was shown at too many others, and the copies forgotten.
+static SCOPED: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// The title memory a write of `[at, at + len)` may change, in order and
+/// joined: those bytes, and every 64 KiB page at another address that shows
+/// one of their pages; `None` if that is more than a few pages (then any).
+fn written_places(at: usize, len: usize) -> Option<Vec<(usize, usize)>> {
+    const MOST: usize = 256;
+    let end = at.checked_add(len)?;
+    let others = crate::inplace::shown_anywhere_else(at, end, MOST)?;
+    let mut places = Vec::with_capacity(1 + others.len());
+    join_ranges(&mut places, std::iter::once((at, end)).chain(others.into_iter().map(|page| (page, page.saturating_add(crate::watch::PAGE)))));
+    Some(places)
+}
+
 /// Whether the copies that a submission's shaders write are brought up to
 /// date together, on several threads, ahead of its steps
 /// (`LEONIDA_REFRESH_AHEAD=0`: each before the step that gives it to them).
@@ -10323,6 +10618,176 @@ fn front_spans(steps: impl Iterator<Item = Touch>) -> Vec<(usize, usize, usize)>
     }
     spans.retain(|s| s.1 < s.2);
     spans
+}
+
+/// What a closed list's steps say of its refreshes, kept with them
+/// ([`list_fronts`]): its part of what a submission refreshes in front
+/// ([`ListFront`]), and per copy the span of all its refreshes, which is what
+/// the submission asks the write watch about.
+#[derive(Default)]
+struct Fronts {
+    front: ListFront,
+    /// The span of all the list's refreshes of each of `front.shadows`, in
+    /// their order.
+    asked: Vec<(usize, usize)>,
+    /// Whether each of `front.shadows` was asked about ahead
+    /// (`Shadow::asked_ahead`) when the list was closed: the submission's
+    /// asking takes it from here instead of asking every copy again (some
+    /// 20,000 a frame, 0.8 ms of the preparing thread in VIctory-lap's
+    /// profile n10). A copy watched only since is asked by its own refresh.
+    /// After ReZOnGithub/VIctory-lap 2a31a14 (GPL-3.0-or-later, as this).
+    watched: Vec<bool>,
+}
+
+/// A list's [`Fronts`], from its steps in one pass: [`list_front`]'s part,
+/// and the spans asked about beside it, with one counted reference per copy.
+fn fronts_of(steps: &[Step]) -> Fronts {
+    let textures = wide_textures();
+    let mut shadows: Vec<(usize, std::sync::Arc<crate::shadow::Shadow>)> = Vec::new();
+    let mut asked: Vec<(usize, usize)> = Vec::new();
+    let mut staged: Vec<std::sync::Arc<crate::texture::Staging>> = Vec::new();
+    let mut at: ByCopy<usize> = ByCopy::default();
+    let mut last = usize::MAX;
+    let touches = steps.iter().filter_map(|step| match step {
+        Step::Refresh(shadow, from, len) => {
+            let key = std::sync::Arc::as_ptr(shadow) as usize;
+            // (Most come several times on end.)
+            let i = if shadows.get(last).is_some_and(|s| s.0 == key) {
+                last
+            } else {
+                *at.entry(key).or_insert_with(|| {
+                    shadows.push((key, shadow.clone()));
+                    asked.push((usize::MAX, 0));
+                    shadows.len() - 1
+                })
+            };
+            last = i;
+            let a = &mut asked[i];
+            *a = (a.0.min(*from), a.1.max(*from + *len));
+            Some(Touch::Refresh(key, *from, *from + *len))
+        }
+        Step::GpuWrite(shadow, ..) => Some(Touch::Write(std::sync::Arc::as_ptr(shadow) as usize)),
+        Step::Texture(staging) if textures => {
+            staged.push(staging.clone());
+            None
+        }
+        _ => None,
+    });
+    let copies = fold_touches(touches);
+    let watched = shadows.iter().map(|(_, shadow)| shadow.asked_ahead()).collect();
+    Fronts { front: ListFront { copies, shadows, textures: staged }, asked, watched }
+}
+
+/// Whether a list's steps are gone through for what they refresh once, when
+/// the list is closed, by the thread that closes it (`LEONIDA_LIST_FRONTS=0`:
+/// by the thread that prepares the submission, for every submission, as
+/// before; `check`: both, compared; `LEONIDA_AB` can turn it on and off while
+/// the title runs).
+///
+/// The submitting thread went over every step of a submission's lists twice
+/// before its first refresh, each time with a table of the copies made anew:
+/// for the spans it asks the write watch about ([`crate::watch::ask_once`])
+/// and for the spans refreshed in front of the steps ([`Batch::refresh_front`],
+/// taking each copy's reference again on the way). Both are sums of what each
+/// list's steps say by themselves ([`Fronts`]), which the thread that closes a
+/// list now finds (with `LEONIDA_THIN`, one of those that translate the
+/// title's lists); the submitting thread joins them. A list run again without
+/// a reset, or named twice by a submission, is gone through by its steps as
+/// before.
+///
+/// Ported from ReZOnGithub/VIctory-lap 0ced255 (GPL-3.0-or-later, as this).
+/// There a frame's lists have some 22,000 steps at the title's boat mission,
+/// gone through for the asking in 0.95 ms a frame (timeline n3) and for the
+/// front in 0.3 and 1.0 ms. `VICTORY_LIST_FRONTS=check` (run sm8, menus to the
+/// boat): 74,637 submissions compared, 0 that differed. A/B run ab_g10: frame
+/// median -0.68 +-0.14 ms, mean -1.01 +-0.33; that thread worked 37.3 -> 35.4
+/// ms a frame. Here (Series X, the title's dynamic resolution from 1080 lines,
+/// RTX 4060 Ti, 2026-11-29): `check` moving, 78,426 compared, 0 that differed;
+/// in turns of 4 s with three other switches, standing (95 phases in 23 views),
+/// the submitting thread worked -0.81 +-0.27 ms a frame, the frame's median
+/// -0.27 +-0.42.
+fn list_fronts() -> FrontsMode {
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick("LEONIDA_LIST_FRONTS") {
+        return if on { FrontsMode::On } else { FrontsMode::Off };
+    }
+    static MODE: OnceLock<FrontsMode> = OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("LEONIDA_LIST_FRONTS").as_deref() {
+        Ok("0") => FrontsMode::Off,
+        Ok("check") => FrontsMode::Check,
+        _ => FrontsMode::On,
+    })
+}
+
+/// What [`list_fronts`] asks for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrontsMode {
+    /// Every submission goes through its lists' steps, as before.
+    Off,
+    /// The lists' [`Fronts`], kept at their close, where every list has them.
+    On,
+    /// Both, compared ([`FRONTS_CHECK`]): the asking goes by the steps, the
+    /// refreshes in front by what was kept.
+    Check,
+}
+
+/// Whether lists keep their [`Fronts`] at their close: [`list_fronts`], or an
+/// A/B run that may come to use them.
+fn list_fronts_kept() -> bool {
+    #[cfg(feature = "diagnostics")]
+    if crate::ab::bit("LEONIDA_LIST_FRONTS").is_some() {
+        return true;
+    }
+    list_fronts() != FrontsMode::Off
+}
+
+/// Since the start: submissions whose [`Fronts`] gave other spans than their
+/// steps (`LEONIDA_LIST_FRONTS=check`; must be 0), and those compared.
+static FRONTS_CHECK: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// For the frame-rate line, with `LEONIDA_LIST_FRONTS=check`.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn fronts_line() -> Option<String> {
+    (list_fronts() == FrontsMode::Check).then(|| {
+        format!(
+            "lists' spans kept at their close against their steps (LEONIDA_LIST_FRONTS=check), since the start: {} comparisons, {} that differed (must be 0)",
+            FRONTS_CHECK[1].load(Ordering::Relaxed),
+            FRONTS_CHECK[0].load(Ordering::Relaxed)
+        )
+    })
+}
+
+/// Whether the lists' [`Fronts`] are joined without a table of their copies
+/// ([`join_fronts`]) and let go of on the reaper thread ([`fronts_let_go`]),
+/// not on the submitting thread (`LEONIDA_FRONTS_LEAN=0`: as before;
+/// `LEONIDA_AB` can turn it on and off while the title runs).
+///
+/// The join made a table of every list's copies, each a counted reference,
+/// only to give the joined spans their copies back. A span's key is the
+/// address of a copy one of the lists refreshes, which that list's `shadows`
+/// holds, so the reference is taken from the key. The lists' fronts, as many
+/// references again, go to the thread that resets landed lists and drops
+/// their steps ([`reaper`]; with `LEONIDA_REAPER=0` they are dropped here, as
+/// before).
+///
+/// Ported from ReZOnGithub/VIctory-lap 91ca3fd (GPL-3.0-or-later, as this),
+/// where the table had some 20,000 entries a frame at the boat, each a counted
+/// reference, and the fronts went to a dropping thread of their own. Measured
+/// there: `VICTORY_LIST_FRONTS=check` (run sm9): 81,162 submissions compared,
+/// 0 that differed. A/B run ab_g11 (boat phases): frame median -0.57 +-0.17
+/// ms, mean -1.27 +-0.37. Here, as [`list_fronts`]'s: the submitting thread
+/// worked -0.68 +-0.27 ms a frame standing, the frame's median -0.66 +-0.43.
+fn fronts_lean() -> bool {
+    crate::toggled!("LEONIDA_FRONTS_LEAN")
+}
+
+/// Lets go of a submission's lists' fronts once they are joined, on the reaper
+/// thread ([`reaper`]; here without one).
+fn fronts_let_go(fronts: Vec<ListFront>) {
+    if let Some(tx) = reaper() {
+        // (Given back, and dropped here, if the thread is gone.)
+        let _ = tx.send(Reaped::Fronts(fronts));
+    }
 }
 
 /// Steps of a submission's lists from which [`Batch::refresh_front`] makes
@@ -10419,8 +10884,10 @@ fn join_keys<'a>(lists: impl Iterator<Item = &'a [(usize, usize, usize, bool)]>,
                 spans.len() - 1
             });
             // What the list refreshes before it writes the copy counts unless
-            // an earlier list of this part gave the copy to shaders.
-            if given[i] != part && from < to {
+            // an earlier list of this part gave the copy to shaders. (A refresh
+            // of no bytes too, as `front_spans` takes it: it widens the span.
+            // A copy only written has none, `usize::MAX, 0`.)
+            if given[i] != part && from <= to {
                 (spans[i].1, spans[i].2) = (spans[i].1.min(from), spans[i].2.max(to));
             }
             if written {
@@ -10432,8 +10899,36 @@ fn join_keys<'a>(lists: impl Iterator<Item = &'a [(usize, usize, usize, bool)]>,
     spans
 }
 
+/// [`join_keys`] of the lists' parts. One list's part is its own join (each
+/// copy is in it once): its spans as they are, no table asked (after
+/// ReZOnGithub/VIctory-lap 9ea4cac, GPL-3.0-or-later, as this).
+fn joined_keys(fronts: &[ListFront], parts: &[usize]) -> Vec<(usize, usize, usize)> {
+    match fronts {
+        [one] => one.copies.iter().filter(|c| c.1 < c.2).map(|c| (c.0, c.1, c.2)).collect(),
+        _ => join_keys(fronts.iter().map(|f| f.copies.as_slice()), parts),
+    }
+}
+
 /// [`join_keys`] of the lists' parts, with their copies.
 fn join_fronts(fronts: &[ListFront], parts: &[usize]) -> Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)> {
+    if fronts_lean() {
+        return joined_keys(fronts, parts)
+            .into_iter()
+            .map(|(key, from, to)| {
+                let at = key as *const crate::shadow::Shadow;
+                // SAFETY: a key with a span is the address of a copy that one
+                // of the lists refreshes (`fold_touches` and `join_keys` make
+                // spans of refreshes only), which that list's `shadows` holds
+                // while `fronts` is borrowed: one more reference to it is
+                // counted, and taken.
+                let shadow = unsafe {
+                    std::sync::Arc::increment_strong_count(at);
+                    std::sync::Arc::from_raw(at)
+                };
+                (shadow, from, to)
+            })
+            .collect();
+    }
     let mut shadows: ByCopy<std::sync::Arc<crate::shadow::Shadow>> = ByCopy::default();
     for front in fronts {
         for (key, shadow) in &front.shadows {
@@ -10448,7 +10943,7 @@ fn join_fronts(fronts: &[ListFront], parts: &[usize]) -> Vec<(std::sync::Arc<cra
 
 #[cfg(test)]
 mod front_tests {
-    use super::{Touch, fold_touches, front_spans, join_keys};
+    use super::{ListFront, Touch, fold_touches, front_spans, join_keys, joined_keys};
 
     /// Random submissions of lists (refreshes and shaders' writes of a few
     /// copies, new parts now and then): each list folded on its own and the
@@ -10479,8 +10974,10 @@ mod front_tests {
                         mine.push(Touch::Write(key));
                         whole.push(Touch::Write(key));
                     } else {
+                        // (Refreshes of no bytes too: `Shadow::refresh` clamps
+                        // a range to the copy's end.)
                         let from = next(100);
-                        let to = from + 1 + next(50);
+                        let to = from + next(51);
                         mine.push(Touch::Refresh(key, from, to));
                         whole.push(Touch::Refresh(key, from, to));
                     }
@@ -10490,6 +10987,10 @@ mod front_tests {
             let want = front_spans(whole.into_iter());
             let got = join_keys(folds.iter().map(|f| f.as_slice()), &parts);
             assert_eq!(got, want, "parts {parts:?}");
+            // And as the lists' kept parts are joined (`joined_keys`): one
+            // list's part as it is, more joined.
+            let fronts: Vec<ListFront> = folds.iter().map(|f| ListFront { copies: f.clone(), ..ListFront::default() }).collect();
+            assert_eq!(joined_keys(&fronts, &parts), want, "lists {lists}, parts {parts:?}");
         }
     }
 }
@@ -10779,6 +11280,40 @@ impl Batch {
         self.textures.clear();
     }
 
+    /// [`Batch::title_written`] before a step that writes title memory
+    /// `[at, at + len)` and nothing else (a title's buffer copy, a copy at its
+    /// place): with [`copy_scoped`] only the copies refreshed ahead whose range
+    /// that write may change are refreshed again by the steps behind it.
+    fn title_written_at(&mut self, at: usize, len: usize) {
+        if !copy_scoped() {
+            self.title_written();
+            return;
+        }
+        self.flush();
+        self.textures.clear();
+        self.forget_ahead(written_places(at, len).as_deref());
+    }
+
+    /// The copies refreshed ahead whose range touches `places` (in order,
+    /// joined) are not any more; all of them if `places` is `None`.
+    fn forget_ahead(&mut self, places: Option<&[(usize, usize)]>) {
+        let Some(places) = places else {
+            if !self.ahead.is_empty() {
+                SCOPED[2].fetch_add(1, Ordering::Relaxed);
+            }
+            self.ahead.clear();
+            return;
+        };
+        if self.ahead.is_empty() {
+            return;
+        }
+        let before = self.ahead.len();
+        self.ahead.retain(|_, &mut (from, to)| !touches(places, from, to));
+        SCOPED[0].fetch_add(1, Ordering::Relaxed);
+        SCOPED[1].fetch_add(self.ahead.len() as u64, Ordering::Relaxed);
+        SCOPED[3].fetch_add((before - self.ahead.len()) as u64, Ordering::Relaxed);
+    }
+
     /// Before the steps of `runs` ([`refresh_front`]), a new part of the
     /// submission beginning at each of `parts`.
     fn refresh_front(&mut self, runs: &[&HostList], parts: &[usize]) {
@@ -10788,6 +11323,57 @@ impl Batch {
         // joined here in order (`list_front`, `join_fronts`): one submission
         // a frame has most of the frame's steps, 3-6 ms of this alone (run
         // guard-4).
+        // `list_fronts`: each list's part, made when it was closed; not if
+        // a list is named twice (its part is taken out of it once).
+        let mode = list_fronts();
+        let kept_fronts: Option<Vec<ListFront>> = (mode != FrontsMode::Off && runs.iter().enumerate().all(|(n, a)| !runs[..n].iter().any(|b| std::ptr::eq(*a, *b))))
+            // (Taken out whole: a list run again without a reset has none
+            // kept then, and is gone through by its steps.)
+            .then(|| runs.iter().map(|list| list.deferred().fronts.take().map(|f| f.front)).collect())
+            .flatten();
+        if let Some(fronts) = kept_fronts {
+            if mode == FrontsMode::Check {
+                // What the steps give, as below, span for span.
+                let mut touches = Vec::new();
+                for (n, list) in runs.iter().enumerate() {
+                    if parts.contains(&n) {
+                        touches.push(Touch::Part);
+                    }
+                    for step in &list.deferred().copies {
+                        match step {
+                            Step::Refresh(shadow, at, len) => touches.push(Touch::Refresh(std::sync::Arc::as_ptr(shadow) as usize, *at, *at + *len)),
+                            Step::GpuWrite(shadow, ..) => touches.push(Touch::Write(std::sync::Arc::as_ptr(shadow) as usize)),
+                            _ => {}
+                        }
+                    }
+                }
+                let by_steps = front_spans(touches.into_iter());
+                let by_fronts = joined_keys(&fronts, parts);
+                FRONTS_CHECK[1].fetch_add(1, Ordering::Relaxed);
+                if by_steps != by_fronts {
+                    let n = FRONTS_CHECK[0].fetch_add(1, Ordering::Relaxed) + 1;
+                    if n <= 8 || n.is_power_of_two() {
+                        tracing::warn!(n, steps = by_steps.len(), kept = by_fronts.len(), "a submission's lists' kept spans differ from their steps: what is refreshed in front (LEONIDA_LIST_FRONTS=check)");
+                    }
+                }
+            }
+            planning.next("refreshes in front: the spans");
+            for front in &fronts {
+                for staging in &front.textures {
+                    if self.texture_due(staging) {
+                        due.push(staging.clone());
+                    }
+                }
+            }
+            let spans = join_fronts(&fronts, parts);
+            if fronts_lean() {
+                // (Some 20,000 counted references a frame there: let go of
+                // beside, `fronts_lean`.)
+                fronts_let_go(fronts);
+            }
+            self.refresh_spans(spans, due, planning);
+            return;
+        }
         let steps: usize = runs.iter().map(|list| list.deferred().copies.len()).sum();
         if crate::watch::port_guard_plan() && runs.len() >= 2 && steps >= WIDE_PLAN_STEPS {
             #[derive(Clone, Copy)]
@@ -11944,6 +12530,38 @@ impl Meter {
                 );
             }
             tracing::info!(
+                "slot writes past the lock of placed texture views (LEONIDA_SPANS_QUICK), since the start: {} of {}; \
+                 notes that left the texture queue's lock alone (LEONIDA_QUEUE_MARKS): {} slot records, {} table reads, \
+                 {} stale views",
+                crate::descriptor::host::SPANS_QUICK[0].load(Ordering::Relaxed),
+                crate::descriptor::host::SPANS_QUICK[0].load(Ordering::Relaxed)
+                    + crate::descriptor::host::SPANS_QUICK[1].load(Ordering::Relaxed),
+                crate::descriptor::host::QUEUE_SPARED[0].load(Ordering::Relaxed),
+                crate::descriptor::host::QUEUE_SPARED[1].load(Ordering::Relaxed),
+                crate::descriptor::host::QUEUE_SPARED[2].load(Ordering::Relaxed)
+            );
+            tracing::info!(
+                "views of table entries this thread had read (LEONIDA_VIEW_CACHE), since the start: {} answered so, {} read \
+                 under the lock; entries of tables read in place found brought up to date in their list \
+                 (LEONIDA_ENTRY_ONCE): {} of {}; placed textures found again with nothing in their memory \
+                 (LEONIDA_ALIAS_QUICK): {} of {}; tables made afresh found again by what they hold \
+                 (LEONIDA_CONTENT_TABLES): {} at their place, {} at another; host lists given to the title's lists \
+                 at their submission closed already (LEONIDA_CLOSED_AHEAD): {}, closed by the line's thread: {}; \
+                 dynamic slots whose resource their list keeps (LEONIDA_KEEP_BY_LIST): {}, {} of them its first",
+                crate::descriptor::VIEW_CACHE_COUNTS[0].load(Ordering::Relaxed),
+                crate::descriptor::VIEW_CACHE_COUNTS[1].load(Ordering::Relaxed),
+                crate::draw::ENTRY_ONCE[1].load(Ordering::Relaxed),
+                crate::draw::ENTRY_ONCE[0].load(Ordering::Relaxed) + crate::draw::ENTRY_ONCE[1].load(Ordering::Relaxed),
+                crate::resource::ALIAS_QUICK[0].load(Ordering::Relaxed),
+                crate::resource::ALIAS_QUICK[0].load(Ordering::Relaxed) + crate::resource::ALIAS_QUICK[1].load(Ordering::Relaxed),
+                crate::draw::CONTENT_TABLES[0].load(Ordering::Relaxed),
+                crate::draw::CONTENT_TABLES[1].load(Ordering::Relaxed),
+                crate::list::CLOSED_TAKEN[0].load(Ordering::Relaxed),
+                crate::list::CLOSED_TAKEN[1].load(Ordering::Relaxed),
+                crate::descriptor::host::KEEP_BY_LIST[0].load(Ordering::Relaxed),
+                crate::descriptor::host::KEEP_BY_LIST[1].load(Ordering::Relaxed)
+            );
+            tracing::info!(
                 "slots of textures made while lists sent before them ran, shown once those had run (LEONIDA_SHOW_NEW_LATER={}), since the start: {}",
                 u8::from(crate::descriptor::host::show_new_later()),
                 crate::descriptor::host::NEW_LATER.load(Ordering::Relaxed)
@@ -12198,6 +12816,8 @@ impl Host {
         if (p.width, p.height, p.format) != (placed.width, placed.height, format) {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
+            // Leonida: FSR 3 frame generation's context goes with the buffers (made again at the next upscale).
+            crate::fsr::resizing();
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain
@@ -12391,6 +13011,9 @@ impl Host {
             // menus are laid over it.
             #[cfg(feature = "diagnostics")]
             let shot = trainer::shot(trainer_work);
+            // (A recorded frame's present time, for the time from a key to the frame that shows it.)
+            #[cfg(feature = "diagnostics")]
+            crate::capture::note_present(frame);
             #[cfg(feature = "diagnostics")]
             let capture = (crate::capture::wanted(frame) || shot.is_some())
                 .then(|| {
@@ -12455,6 +13078,18 @@ impl Host {
                 ));
                 list.ResourceBarrier(&post);
             }
+            // Leonida: FSR 3 frame generation's prepare dispatch and configuration for this present (crate::fsr),
+            // last on the list before `Present`. Series S's base plane is the colour without the interface.
+            let hudless = (composed && whole).then_some((texture, state_u32));
+            crate::fsr::before_present(
+                &self.device,
+                &p.swap_chain,
+                list,
+                [placed.width, placed.height],
+                format,
+                hudless,
+                &|t: &ID3D12Resource| copy.keep(t),
+            );
             copy.close();
             let flown = match slot {
                 Some(i) => {
@@ -12562,9 +13197,14 @@ impl Host {
                 Flags: chain_flags(tearing).0 as u32,
                 ..Default::default()
             };
-            let swap_chain = factory
-                .CreateSwapChainForHwnd(&self.queue, hwnd, &desc, None, None)?
-                .cast::<IDXGISwapChain3>()?;
+            // Leonida: with `LEONIDA_FSR_FRAMEGEN=1` (and no Streamline swap chain), FidelityFX's frame interpolation
+            // swap chain (crate::fsr); as before if it cannot be made.
+            let swap_chain = match crate::fsr::swap_chain(&factory, &self.queue, hwnd, &desc) {
+                Some(swap_chain) => swap_chain,
+                None => factory
+                    .CreateSwapChainForHwnd(&self.queue, hwnd, &desc, None, None)?
+                    .cast::<IDXGISwapChain3>()?,
+            };
             let copy = self.new_list()?;
             copy.close();
             tracing::info!(width, height, format = format.0, "presenting to a window");
@@ -13382,6 +14022,74 @@ mod refresh_tests {
                 assert!(same, "round {round}: {at:#x}+{n:#x} of a copy at {start:#x}; first byte {}", byte(*at));
             }
         }
+    }
+
+    /// `LEONIDA_COPY_SCOPED`: a title write forgets the copies refreshed ahead
+    /// whose range it touches, and keeps the others; a refresh of a kept one is
+    /// not gathered again, one of a forgotten one is. Without a place known,
+    /// all are forgotten.
+    #[test]
+    fn a_scoped_title_write_keeps_the_copies_it_does_not_touch() {
+        let data = memory(4 * PAGE);
+        let region = title(4 * PAGE, false);
+        // SAFETY: inside the test's memory.
+        let copy = |i: usize| Shadow::unbacked((region + i * PAGE) as u64, unsafe { data.add(i * PAGE) }, PAGE as u64, false);
+        let (a, b, c) = (copy(0), copy(1), copy(2));
+        let key = |s: &Arc<Shadow>| Arc::as_ptr(s) as usize;
+        let mut batch = Batch::default();
+        batch.front = true;
+        for s in [&a, &b, &c] {
+            let start = s.span().0 as usize;
+            batch.ahead.insert(key(s), (start, start + PAGE));
+        }
+        // A write of 16 bytes in the middle of b's range.
+        let places = super::written_places(region + PAGE + 100, 16).expect("no views here");
+        batch.forget_ahead(Some(&places));
+        let mut kept: Vec<usize> = batch.ahead.keys().copied().collect();
+        kept.sort_unstable();
+        let mut want = vec![key(&a), key(&c)];
+        want.sort_unstable();
+        assert_eq!(kept, want);
+        // One that ends where a's range begins touches nothing.
+        batch.forget_ahead(Some(&[(region - 16, region)]));
+        assert_eq!(batch.ahead.len(), 2);
+        // Behind the write: a's refresh is known done, b's is gathered.
+        batch.add(&a, region + 10, 100);
+        batch.add(&b, region + PAGE + 10, 100);
+        assert_eq!(batch.refreshes.len(), 1);
+        assert!(Arc::ptr_eq(&batch.refreshes[0].0, &b));
+        batch.refreshes.clear();
+        batch.index.clear();
+        batch.forget_ahead(None);
+        assert!(batch.ahead.is_empty());
+    }
+
+    /// `LEONIDA_COPY_SCOPED`: a page the title shows at two addresses, written
+    /// through one, forgets a copy refreshed ahead at the other.
+    #[test]
+    fn a_scoped_title_write_forgets_copies_of_its_pages_elsewhere() {
+        const LEN: usize = 2 * PAGE;
+        // SAFETY: a section of our own, shown twice.
+        let (one, two) = unsafe {
+            let section = CreateFileMappingW(-1isize as _, std::ptr::null(), PAGE_READWRITE, 0, LEN as u32, std::ptr::null());
+            let one = MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, LEN).Value as usize;
+            let two = MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, LEN).Value as usize;
+            assert!(one != 0 && two != 0);
+            crate::title_memory_section(section as usize, LEN as u64, true);
+            for at in [one, two] {
+                crate::title_memory_remapped(at, LEN);
+                crate::title_memory_view(at, LEN, section as usize, 0);
+            }
+            (one, two)
+        };
+        let places = super::written_places(one + PAGE + 8, 8).expect("two views only");
+        assert!(super::touches(&places, two + PAGE, two + PAGE + 1), "the page at the other view");
+        assert!(!super::touches(&places, two, two + PAGE), "not the other page there");
+        let mut batch = Batch::default();
+        batch.ahead.insert(1, (two + PAGE + 4000, two + PAGE + 5000));
+        batch.ahead.insert(2, (two, two + 100));
+        batch.forget_ahead(Some(&places));
+        assert_eq!(batch.ahead.keys().copied().collect::<Vec<_>>(), [2]);
     }
 
     /// A copy in the card's memory, with the card's side and the sends to it
