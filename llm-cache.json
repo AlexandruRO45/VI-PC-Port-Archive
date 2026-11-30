@@ -163,16 +163,6 @@
       "test_tier": 1,
       "testing_hint": "Run the new vfs_find_ansi integration test and confirm FindFirstFileExA on G:\\data\\* at levels 0 and 1 lists added.txt and original.txt but not deleted.txt. Also check that paths outside the VFS mounts still pass through"
     },
-    "1292:2bf1b58d17601ece270e42b457c4af1a2933bf41": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The unit test uses a hand-written mock of WinHttpQueryOption, so real WinHTTP behavior for long URLs is not exercised.",
-        "The buffer grows to whatever length WinHTTP reports with no upper bound."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the xcl unit tests, including request_url_reads_a_url_of_any_length. On Windows, confirm XNetworkingVerifyServerCertificate succeeds for a request URL of 2048+ characters instead of returning 0x8007007A."
-    },
     "1319:82b7cb3eb85843afd79c3961014e21dd70a7c6e5": {
       "gpu_targets": [
         "nvidia",
@@ -209,15 +199,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the recompiler unit tests, including scalar_memory_register_offset_is_a_read. Confirm SMEM SOFFSET registers (s4, s7) appear in the read set, NULL (125) is excluded, and the destination write set is unchanged."
-    },
-    "1682:c8a426675198493f21015fcd06567ff61a7847d6": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The new test infers the entry point was not called only from its return value of 0; no call counter or side-effect check confirms non-invoca"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the xcl loader unit tests, including the new exe-as-library test. Confirm a real DLL still gets DllMain PROCESS_ATTACH and that an EXE loaded as a library maps once without running its entry point."
     },
     "1802:f2fbd8a1ed21caf4e9af28171af303e835171809": {
       "gpu_targets": [
@@ -298,19 +279,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "On a GPU reporting conservative rasterization NOT_SUPPORTED (RX 580), confirm pipelines requesting it are created without E_INVALIDARG and draw. On a supporting GPU, confirm output and pipeline creation are unchanged."
-    },
-    "2058:30457b210086c924df4be115feaded0128cfcc2e": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "New tests return early when gpu_ready() is false, so they can pass without exercising any GPU path.",
-        "Rule is validated only on gfx1036 and gfx1201 via external measurements; no in-repo oracle data is cited for other integer VOP3 ops left unc"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the two new recompiler tests and confirm abs/neg on src0-2 of v_lshl_add_u32, v_add_lshl_u32, v_alignbit_b32 and v_alignbyte_b32 act on bit 31 in both the emit and DXIL lowering paths."
     },
     "2066:b81d47c33ef0529b6707496ce44de3b43a1d1850": {
       "gpu_targets": [

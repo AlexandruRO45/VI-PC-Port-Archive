@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T02:08:37Z",
+  "generated_at": "2026-11-30T02:09:53Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 397,
-    "needing_tests": 174,
-    "ready_to_merge": 10,
-    "llm_cached": 174,
+    "gate_passing_candidates": 398,
+    "needing_tests": 171,
+    "ready_to_merge": 12,
+    "llm_cached": 171,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -847,39 +847,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2058,
-      "title": "Recompiler: VOP3 abs / neg on the shift-add and align ops act on the sign bit",
-      "url": "https://github.com/xcl-dev/xcl/pull/2058",
-      "author": "upipibi",
-      "base": "main",
-      "head_sha": "30457b210086c924df4be115feaded0128cfcc2e",
-      "updated_at": "2026-11-28T17:10:41Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the two new recompiler tests and confirm abs/neg on src0-2 of v_lshl_add_u32, v_add_lshl_u32, v_alignbit_b32 and v_alignbyte_b32 act on bit 31 in both the emit and DXIL lowering paths.",
-      "red_flags": [
-        "New tests return early when gpu_ready() is false, so they can pass without exercising any GPU path.",
-        "Rule is validated only on gfx1036 and gfx1201 via external measurements; no in-repo oracle data is cited for other integer VOP3 ops left unc"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1872,
       "title": "Tests: isolate the default data folder per process",
       "url": "https://github.com/xcl-dev/xcl/pull/1872",
@@ -907,63 +874,6 @@
         "Name nonce is taken from SystemTime at first data_dir() call, not the process creation time as the summary states.",
         "Staleness uses directory mtime, which may not reflect activity in nested files; PID check is the only real guard.",
         "windows_sys imports rely on a Cargo.toml feature change that is not in the changed-file list."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1682,
-      "title": "PE loader: an executable loaded as a library does not run its entry point",
-      "url": "https://github.com/xcl-dev/xcl/pull/1682",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "c8a426675198493f21015fcd06567ff61a7847d6",
-      "updated_at": "2026-11-30T01:12:03Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the xcl loader unit tests, including the new exe-as-library test. Confirm a real DLL still gets DllMain PROCESS_ATTACH and that an EXE loaded as a library maps once without running its entry point.",
-      "red_flags": [
-        "The new test infers the entry point was not called only from its return value of 0; no call counter or side-effect check confirms non-invoca"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1292,
-      "title": "XGameRuntime: XNetworkingVerifyServerCertificate reads URLs of any length",
-      "url": "https://github.com/xcl-dev/xcl/pull/1292",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "2bf1b58d17601ece270e42b457c4af1a2933bf41",
-      "updated_at": "2026-11-30T02:05:16Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the xcl unit tests, including request_url_reads_a_url_of_any_length. On Windows, confirm XNetworkingVerifyServerCertificate succeeds for a request URL of 2048+ characters instead of returning 0x8007007A.",
-      "red_flags": [
-        "The unit test uses a hand-written mock of WinHttpQueryOption, so real WinHTTP behavior for long URLs is not exercised.",
-        "The buffer grows to whatever length WinHTTP reports with no upper bound."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5302,6 +5212,16 @@
       ]
     },
     {
+      "number": 1292,
+      "title": "XGameRuntime: XNetworkingVerifyServerCertificate reads URLs of any length",
+      "url": "https://github.com/xcl-dev/xcl/pull/1292",
+      "head_sha": "2bf1b58d17601ece270e42b457c4af1a2933bf41",
+      "checked_by": [
+        "relativespace2K",
+        "throny"
+      ]
+    },
+    {
       "number": 1350,
       "title": "Recompiler: a VS's layer and viewport index reach the rasteriser",
       "url": "https://github.com/xcl-dev/xcl/pull/1350",
@@ -5326,6 +5246,16 @@
       "title": "XGameRuntime: XTaskQueueIsEmpty counts delayed callbacks not yet due",
       "url": "https://github.com/xcl-dev/xcl/pull/1681",
       "head_sha": "c53eed33ef1625568c739ca854e4eb34db8d1775",
+      "checked_by": [
+        "fromthemoonx",
+        "throny"
+      ]
+    },
+    {
+      "number": 1682,
+      "title": "PE loader: an executable loaded as a library does not run its entry point",
+      "url": "https://github.com/xcl-dev/xcl/pull/1682",
+      "head_sha": "c8a426675198493f21015fcd06567ff61a7847d6",
       "checked_by": [
         "fromthemoonx",
         "throny"
