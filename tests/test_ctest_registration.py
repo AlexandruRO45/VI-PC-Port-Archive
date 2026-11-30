@@ -17,7 +17,8 @@ SOURCE = Path(os.environ.get("LEONIDA_RUNTIME_TEST_SOURCE",
                              str(ROOT / "runtime" / "test" / "d3d12_indirect_rt_test.cpp")))
 
 # d3d12_clear_test is deliberately run by hand until #521's tie rounding lands.
-NOT_IN_CTEST = {"d3d12_clear_test"}
+# vk_compute_test, vk_sampler_test, and vk_store_test are shader-runner tools invoked by scripts/run_gpu_tests.py.
+NOT_IN_CTEST = {"d3d12_clear_test", "vk_compute_test", "vk_sampler_test", "vk_store_test"}
 # Every runtime/test/*_test.cpp on disk must be wired into runtime/CMakeLists.txt.
 UNWIRED_TEST_SOURCES = set()
 
@@ -103,13 +104,15 @@ def disk_test_sources(runtime_dir):
 
 
 def built_test_executables(text):
-    return {name for name in re.findall(r"add_executable\(\s*([A-Za-z0-9_]+)", strip_cmake_comments(text))
+    expanded = expand_cmake_foreach(strip_cmake_comments(text))
+    return {name for name in re.findall(r"add_executable\(\s*([A-Za-z0-9_]+)", expanded)
             if name.endswith("_test")}
 
 
 def registered_commands(text):
     # add_test may span lines, e.g. add_test(NAME x\n  COMMAND foo_test ...).
-    return set(re.findall(r"add_test\([^)]*?\bCOMMAND\s+\"?([A-Za-z0-9_]+)", strip_cmake_comments(text), re.S))
+    expanded = expand_cmake_foreach(strip_cmake_comments(text))
+    return set(re.findall(r"add_test\([^)]*?\bCOMMAND\s+\"?([A-Za-z0-9_]+)", expanded, re.S))
 
 
 class CTestRegistrationTest(unittest.TestCase):
@@ -123,7 +126,10 @@ class CTestRegistrationTest(unittest.TestCase):
 
     def test_the_exception_is_still_the_only_one(self):
         # An allowlist that grows unnoticed is how this bug happens again.
-        self.assertEqual(NOT_IN_CTEST & built_test_executables(self.cmake), {"d3d12_clear_test"})
+        self.assertEqual(
+            NOT_IN_CTEST & built_test_executables(self.cmake),
+            {"d3d12_clear_test", "vk_compute_test", "vk_sampler_test", "vk_store_test"},
+        )
 
     def test_all_test_sources_on_disk_are_wired_in_cmake(self):
         on_disk = disk_test_sources(ROOT / "runtime")
@@ -169,6 +175,21 @@ class CTestRegistrationTest(unittest.TestCase):
                 disk_test_sources(Path(tmp)) - referenced_test_sources(text),
                 {"test/orphan_test.cpp"},
             )
+
+    def test_foreach_built_test_without_add_test_is_caught(self):
+        text = (
+            "foreach(x IN ITEMS mandy_registration_probe)\n"
+            "  add_executable(${x}_test test/${x}_test.cpp)\n"
+            "endforeach()\n"
+            "foreach(y alpha beta)\n"
+            "  add_executable(${y}_test test/${y}_test.cpp)\n"
+            "  add_test(NAME ${y} COMMAND ${y}_test)\n"
+            "endforeach()\n"
+        )
+        self.assertEqual(
+            built_test_executables(text) - registered_commands(text),
+            {"mandy_registration_probe_test"},
+        )
 
     def test_comments_do_not_build_or_register_tests(self):
         text = (
