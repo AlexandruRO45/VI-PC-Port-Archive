@@ -644,4 +644,3 @@ if __name__ == "__main__":
     print(f"test_feature_scan: {'OK' if ok else 'FAILED'} ({failures} failed check{'s' if failures != 1 else ''}, "
           f"{len(raised)} failed test{'s' if len(raised) != 1 else ''})")
     sys.exit(0 if ok else 1)
-
