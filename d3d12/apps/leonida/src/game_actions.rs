@@ -106,6 +106,10 @@ static BROKEN: AtomicBool = AtomicBool::new(false);
 static WANTED: AtomicI32 = AtomicI32::new(-1);
 static SAMPLE: AtomicBool = AtomicBool::new(false);
 static NEVER_WANTED: AtomicBool = AtomicBool::new(false);
+/// God mode as last asked, and the update it was last given to the title at: kept up (a ped made anew, after a
+/// death or a switch of character, is not invincible).
+static GOD: AtomicBool = AtomicBool::new(false);
+static GOD_AT: AtomicU64 = AtomicU64::new(0);
 static CLOCK_SYNC: AtomicBool = AtomicBool::new(false);
 /// The position a warp holds, and for how many more frames.
 static WARP: Mutex<Option<([f32; 3], u32)>> = Mutex::new(None);
@@ -628,6 +632,8 @@ impl Game {
                 Ok(format!("vehicle {key:#018x} asked of the title's spawn (+{:#x})", spawn - self.base))
             }
             Request::God(on) => {
+                GOD.store(on, Ordering::Relaxed);
+                GOD_AT.store(frame, Ordering::Relaxed);
                 // SAFETY: forwarded from this function's contract; PLAYER_PED_ID takes no arguments.
                 let me = unsafe { self.native(PLAYER_PED_ID, &[]) }?;
                 if me[0] == 0 {
@@ -773,6 +779,12 @@ impl Game {
                 }
             }
         }
+        if GOD.load(Ordering::Relaxed) && frame >= GOD_AT.load(Ordering::Relaxed) + GOD_EVERY {
+            // SAFETY: forwarded from this function's contract.
+            if let Err(why) = unsafe { self.perform(&Request::God(true), frame) } {
+                log(&format!("update {frame}: god mode kept up: {why}"));
+            }
+        }
         if CLOCK_SYNC.load(Ordering::Relaxed) && self.sites.has(CLOCK_SITES) {
             let (hour, minute, second) = local_time();
             if self.clock().is_some_and(|(h, m, _)| (h, m) != (hour, minute)) {
@@ -811,7 +823,11 @@ fn work_waits(frame: u64) -> bool {
         || WARP.try_lock().is_ok_and(|w| w.is_some())
         // What is kept up is looked at twice a second or so.
         || (frame.is_multiple_of(30) && (NEVER_WANTED.load(Ordering::Relaxed) || CLOCK_SYNC.load(Ordering::Relaxed)))
+        || (GOD.load(Ordering::Relaxed) && frame >= GOD_AT.load(Ordering::Relaxed) + GOD_EVERY)
 }
+
+/// How many of the title's updates apart god mode is given to the player again while it is on.
+const GOD_EVERY: u64 = 60;
 
 /// The title's update step calls this in place of its cheat input function.
 extern "win64" fn frame_hook() {
@@ -902,6 +918,13 @@ fn available(id: &str) -> Option<Result<(), String>> {
     let game = GAME.get()?;
     Some(match id {
         "player.heal" => game.ready(CHEAT_SITES, true),
+        "player.god" => game.ready(&[], true).and_then(|()| {
+            [PLAYER_PED_ID, SET_ENTITY_INVINCIBLE]
+                .iter()
+                .all(|&hash| game.natives.find(hash).is_some())
+                .then_some(())
+                .ok_or_else(|| "Not in this executable: the title's natives for it were not found.".to_owned())
+        }),
         id if SPAWNS.contains(&id) => game.ready(CHEAT_SITES, true),
         "player.wanted" | "player.clear_wanted" | "player.never_wanted" => game.ready(WANTED_SITES, true),
         "time.hour" | "time.forward" | "time.back" | "time.system" => game.ready(CLOCK_SITES, false),
@@ -922,6 +945,7 @@ fn value(id: &str) -> Option<Value> {
             Value::Number(f64::from(WANTED.load(Ordering::Relaxed).max(0)))
         }
         "player.never_wanted" => Value::Bool(NEVER_WANTED.load(Ordering::Relaxed)),
+        "player.god" => Value::Bool(GOD.load(Ordering::Relaxed)),
         "time.hour" => Value::Number(f64::from(game.clock().map_or(0, |(hour, _, _)| hour))),
         "time.paused" => {
             let paused = game.at(Site::ClockPaused).and_then(|at| mem::read_vec(at, 1));
@@ -965,6 +989,14 @@ fn apply(id: &str, value: Value) -> Option<Result<Option<String>, String>> {
             asked(Request::Wanted(level), format!("Asked for wanted level {level}."))
         }
         ("player.clear_wanted", _) => asked(Request::Wanted(0), "Asked for the wanted level to be cleared.".into()),
+        ("player.god", Value::Bool(on)) => {
+            // Shown at once; kept up on the title's thread while on.
+            GOD.store(on, Ordering::Relaxed);
+            asked(
+                Request::God(on),
+                if on { "God mode: the title is asked to make the player invincible." } else { "God mode off." }.into(),
+            )
+        }
         ("player.never_wanted", Value::Bool(on)) => {
             NEVER_WANTED.store(on, Ordering::Relaxed);
             Ok(Some(if on { "The wanted level is cleared whenever it rises." } else { "The wanted level is the title's again." }.into()))
