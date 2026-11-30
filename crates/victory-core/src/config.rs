@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
-use crate::policy::ensure_outside_repo;
+use crate::policy::{ensure_outside_repo, resolve};
 
 #[derive(Debug, Default, Clone)]
 pub struct Config {
@@ -95,6 +95,7 @@ impl Config {
         let data_dir = env_path("VICTORY_DATA_DIR")
             .or(file.data_dir)
             .map_or_else(|| default_dir("data"), Ok)?;
+        check_storage_roots(&cache_dir, &data_dir)?;
         Ok(Config {
             game_dir: env_path("VICTORY_GAME_DIR").or(file.game_dir),
             cache_dir,
@@ -120,6 +121,7 @@ impl Config {
 
     /// Returns `<data>/<sub>`, creating it, after checking the asset policy.
     pub fn data_subdir(&self, sub: &str) -> Result<PathBuf> {
+        check_storage_roots(&self.cache_dir, &self.data_dir.join(sub))?;
         subdir(&self.data_dir, sub)
     }
 }
@@ -137,6 +139,18 @@ fn subdir(root: &Path, sub: &str) -> Result<PathBuf> {
     ensure_outside_repo(&dir)?;
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     Ok(dir)
+}
+
+fn check_storage_roots(cache: &Path, data: &Path) -> Result<()> {
+    let cache_path = resolve(cache)?;
+    let data_path = resolve(data)?;
+    anyhow::ensure!(
+        !data_path.starts_with(&cache_path),
+        "persistent data directory {} is inside cache directory {}",
+        data.display(),
+        cache.display(),
+    );
+    Ok(())
 }
 
 /// `%LOCALAPPDATA%/victory/<name>` (elsewhere the XDG or home cache).
@@ -230,9 +244,31 @@ mod tests {
     }
 
     #[test]
+    fn persistent_data_cannot_live_under_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        for data in [cache.clone(), cache.join("saves"), dir.path().join("unused/../cache/saves")] {
+            let paths = FilePaths {
+                cache_dir: Some(cache.clone()),
+                data_dir: Some(data),
+                ..Default::default()
+            };
+            assert!(Config::resolve(paths, None, |_| None).is_err());
+        }
+        let cfg = Config {
+            cache_dir: cache,
+            data_dir: dir.path().join("data"),
+            ..Default::default()
+        };
+        assert!(cfg.data_subdir("saves").is_ok());
+        assert!(cfg.data_subdir("../cache/saves").is_err());
+    }
+
+    #[test]
     fn data_inside_repo_is_refused() {
         let inside = Path::new(env!("CARGO_MANIFEST_DIR")).join("data");
         let cfg = Config {
+            cache_dir: std::env::temp_dir().join("victory-cache-policy-test"),
             data_dir: inside,
             ..Default::default()
         };
