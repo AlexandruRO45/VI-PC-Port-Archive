@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T18:25:04Z",
+  "generated_at": "2026-11-30T18:26:38Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 529,
+    "gate_passing_candidates": 528,
     "needing_tests": 217,
-    "ready_to_merge": 26,
+    "ready_to_merge": 25,
     "llm_cached": 217,
     "llm_calls_this_run": 0
   },
@@ -1075,7 +1075,7 @@
       "author": "Longno242",
       "base": "main",
       "head_sha": "959e7a829f2108ebf93c10e5f924f476df4c5549",
-      "updated_at": "2026-11-30T18:23:33Z",
+      "updated_at": "2026-11-30T18:23:44Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -6762,16 +6762,6 @@
       "head_sha": "15e88d74df3ae653a6cda85fa0538acbe2554731",
       "checked_by": [
         "saintwolf",
-        "tiagonleal"
-      ]
-    },
-    {
-      "number": 3281,
-      "title": "D3D12.X: XCL_PAIR_PAGES=1 caps a texture in a live one's memory to its pages",
-      "url": "https://github.com/xcl-dev/xcl/pull/3281",
-      "head_sha": "dc899d5f7c538a13f58b95c697c44ce2f3481481",
-      "checked_by": [
-        "Elytes",
         "tiagonleal"
       ]
     },
