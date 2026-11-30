@@ -501,6 +501,7 @@ subtitles stay sharp either way. Series S outputs 1920x1080 and Series X
 | `play-S-480p.ps1` | Series S | 853x480 | 0.444 | not yet |
 | `play-X-2160p.ps1` | Series X | 3840x2160 | 1.0 | yes, about 6 fps |
 | `play-X-1440p.ps1` | Series X | 2560x1440 | 0.667 | not yet |
+| `play-X-1080-1440p.ps1` | Series X | 1920x1080 to 2560x1440, picked by the title's own dynamic resolution (`-Lowest 1080`) | 0.5 to 0.667 | not yet (on an RTX 4060 Ti about 13% shorter frames than 1440p: 57.0 and 59.6 ms against 66.0 and 67.9) |
 | `play-X-1080p.ps1` | Series X | 1920x1080 | 0.5 | yes: the `-SeriesX` default, about 7 fps |
 | `play-X-720p.ps1` | Series X | 1280x720 | 0.333 | not yet |
 | `play-X-540p.ps1` | Series X | 960x540 | 0.25 | not yet |

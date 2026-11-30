@@ -679,9 +679,12 @@ mod retired_tests {
     }
 }
 
-/// Objects handed to the reaper thread ([`reaper`]) that it has not dropped
-/// yet: its line is as long as what is handed to it, and what waits there
-/// holds its memory.
+/// What is handed to the reaper thread ([`reaper`]) and not dealt with
+/// yet, one for each retired object ([`bury`]), landed host list ([`land`])
+/// and list's front ([`fronts_let_go`]): its line is as long as what is
+/// handed to it, and what waits there holds its memory (a landed list its
+/// scratch chunks until it is reset). Counting only the objects showed an
+/// empty line while the lists and fronts behind them held gigabytes.
 static REAPING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// For the memory lines: the objects let go that wait for the submissions
@@ -732,9 +735,11 @@ fn reaper() -> Option<&'static std::sync::mpsc::Sender<Reaped>> {
                         match reaped {
                             Reaped::Lists(landed) => {
                                 let _reaping = crate::timeline::span("reaper: landed lists reset and given back");
+                                let handed = landed_count(&landed);
                                 for (lists, order) in landed {
                                     crate::list::recycle(lists, &order);
                                 }
+                                REAPING.fetch_sub(handed, Ordering::Relaxed);
                             }
                             Reaped::Objects(objects) => {
                                 let _reaping = crate::timeline::span("reaper: retired objects dropped");
@@ -744,7 +749,9 @@ fn reaper() -> Option<&'static std::sync::mpsc::Sender<Reaped>> {
                             }
                             Reaped::Fronts(fronts) => {
                                 let _reaping = crate::timeline::span("reaper: lists' fronts dropped");
+                                let handed = fronts.len() as u64;
                                 drop(fronts);
+                                REAPING.fetch_sub(handed, Ordering::Relaxed);
                             }
                         }
                     }
@@ -762,6 +769,11 @@ enum Reaped {
     Lists(Vec<(Vec<crate::list::Detached>, Vec<usize>)>),
     Objects(Vec<(u64, Retired)>),
     Fronts(Vec<ListFront>),
+}
+
+/// The host lists of landed flights, as [`REAPING`] counts them.
+fn landed_count(landed: &[(Vec<crate::list::Detached>, Vec<usize>)]) -> u64 {
+    landed.iter().map(|(lists, _)| lists.len() as u64).sum()
 }
 
 // SAFETY: the lists have run and nothing else names them; D3D12 objects
@@ -4830,11 +4842,21 @@ fn land() {
     // On the reaper thread ([`reaper`]): the lists have run; nothing else
     // holds them.
     let landed = match reaper() {
-        Some(tx) => match tx.send(Reaped::Lists(landed)) {
-            Ok(()) => return,
-            Err(std::sync::mpsc::SendError(Reaped::Lists(landed))) => landed,
-            Err(_) => return,
-        },
+        Some(tx) => {
+            let handed = landed_count(&landed);
+            REAPING.fetch_add(handed, Ordering::Relaxed);
+            match tx.send(Reaped::Lists(landed)) {
+                Ok(()) => return,
+                Err(std::sync::mpsc::SendError(Reaped::Lists(landed))) => {
+                    REAPING.fetch_sub(handed, Ordering::Relaxed);
+                    landed
+                }
+                Err(_) => {
+                    REAPING.fetch_sub(handed, Ordering::Relaxed);
+                    return;
+                }
+            }
+        }
         None => landed,
     };
     for (lists, order) in landed {
@@ -10785,8 +10807,12 @@ fn fronts_lean() -> bool {
 /// thread ([`reaper`]; here without one).
 fn fronts_let_go(fronts: Vec<ListFront>) {
     if let Some(tx) = reaper() {
+        let handed = fronts.len() as u64;
+        REAPING.fetch_add(handed, Ordering::Relaxed);
         // (Given back, and dropped here, if the thread is gone.)
-        let _ = tx.send(Reaped::Fronts(fronts));
+        if tx.send(Reaped::Fronts(fronts)).is_err() {
+            REAPING.fetch_sub(handed, Ordering::Relaxed);
+        }
     }
 }
 
@@ -13303,6 +13329,9 @@ impl Host {
                     .CreateSwapChainForHwnd(&self.queue, hwnd, &desc, None, None)?
                     .cast::<IDXGISwapChain3>()?,
             };
+            // Leonida: with `LEONIDA_CAPTURE_SHOWN=1`, what the swap chain shows is saved too (generated frames).
+            #[cfg(feature = "diagnostics")]
+            crate::shown::install(&swap_chain, &self.device, &self.queue);
             let copy = self.new_list()?;
             copy.close();
             tracing::info!(width, height, format = format.0, "presenting to a window");
