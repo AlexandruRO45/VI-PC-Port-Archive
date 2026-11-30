@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T19:21:39Z",
+  "generated_at": "2026-11-30T19:25:57Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 533,
-    "needing_tests": 205,
+    "gate_passing_candidates": 534,
+    "needing_tests": 207,
     "ready_to_merge": 27,
-    "llm_cached": 205,
-    "llm_calls_this_run": 0
+    "llm_cached": 206,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -2676,7 +2676,7 @@
       "author": "Pipodi",
       "base": "main",
       "head_sha": "ddd5c6ca38d13495dfbe80d49f9f410edd35ad69",
-      "updated_at": "2026-11-30T18:26:47Z",
+      "updated_at": "2026-11-30T19:20:47Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3540,7 +3540,7 @@
       "author": "kotekompotek",
       "base": "main",
       "head_sha": "5c883c1149df5b45cccd78790b56fd3e6ee1faad",
-      "updated_at": "2026-11-30T19:20:38Z",
+      "updated_at": "2026-11-30T19:20:54Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -5270,13 +5270,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1700,
+      "title": "util: a negative return spec past i64::MIN is refused, not flipped positive",
+      "url": "https://github.com/xcl-dev/xcl/pull/1700",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "b509a70707bff971ca7e12e3560d4d0c5ccdf51d",
+      "updated_at": "2026-11-30T19:20:52Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the util unit tests and confirm parse_ret(\"-1\") still gives u64::MAX, i64::MIN itself is accepted, and any negative below i64::MIN returns None. Hex and whole-u64 specs should be unchanged.",
+      "red_flags": [
+        "Callers of parse_ret that treat None as 'no override' may now silently ignore an out-of-range negative spec instead of reporting an error; c"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1616,
       "title": "Recompiler: invalidate SGPR state on S_MOVRELSD_2_B32 in upper_lanes",
       "url": "https://github.com/xcl-dev/xcl/pull/1616",
       "author": "OtavioTadeu",
       "base": "main",
       "head_sha": "fd75fde65eef0683e7a15f529f022db282df706a",
-      "updated_at": "2026-11-28T08:00:11Z",
+      "updated_at": "2026-11-30T19:20:54Z",
       "goal": false,
       "gpu_targets": [
         "amd"
@@ -5326,6 +5350,33 @@
         "Swizzle mode selection depends on AMD-style XG mode constants; verify the expected values against the reference table"
       ],
       "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1473,
+      "title": "Recompiler: implement S_QUADMASK_B32 and S_QUADMASK_B64",
+      "url": "https://github.com/xcl-dev/xcl/pull/1473",
+      "author": "hajduzsolt",
+      "base": "main",
+      "head_sha": "be1fa02b4d90d43cdcd9ad5dfb3d32e2c5e9973e",
+      "updated_at": "2026-11-30T19:20:49Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler, tests; AMD]",
+      "red_flags": [],
+      "triaged_by": "deterministic"
     },
     {
       "number": 1433,
@@ -6153,7 +6204,7 @@
       "author": "Michael-Glaser",
       "base": "main",
       "head_sha": "40f90f7b09fcad72ebcc4822b77b8f521e3049a7",
-      "updated_at": "2026-11-30T19:20:39Z",
+      "updated_at": "2026-11-30T19:20:57Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
