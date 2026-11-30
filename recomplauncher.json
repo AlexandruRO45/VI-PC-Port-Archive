@@ -1,0 +1,25 @@
+{
+  "$schema": "https://raw.githubusercontent.com/elripalda/RecompLauncher-SDK/main/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Foxhound",
+  "repo": "readmet3xt-lab/foxhound",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your own dump of Grand Theft Auto VI for Xbox Series (build v1.0.2.1): the folder with game_scarlett_master.exe in it. Nothing is copied or moved.",
+      "formats": [{ "type": "folder" }],
+      "check": { "file": "game_scarlett_master.exe" }
+    }
+  ],
+  "start": {
+    "program": ["Foxhound.exe"],
+    "args": ["--game", "{input:game}"]
+  },
+  "saves": ["{local}/victory/data/7952987A/saves"],
+  "folders": {
+    "logs": [
+      { "path": "{local}/foxhound/logs" },
+      { "path": "{local}/victory/logs" }
+    ]
+  }
+}
