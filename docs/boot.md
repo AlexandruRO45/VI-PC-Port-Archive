@@ -90,8 +90,8 @@ fresh name or delete the old one. `LEONIDA_D3D12=vulkan` selects the Vulkan-back
 traces command lists, resources and pipelines; without it the layer uses the Windows D3D12 device, and the
 `[d3d12-trace]` lines are only what the Xbox-ABI proxy forwards (device creation, queue, fence and allocator
 calls), which `boot_trace.py` summarizes without complaint. A run on the Vulkan device prints
-`[rt] d3d12: Vulkan device: <name>`; check the log for it (a runtime built without the Vulkan headers accepts the
-variable and stays on the Windows device). Keep the traces out of the repository: they can quote whatever the game prints.
+`[rt] d3d12: Vulkan device: <name>`; check the log for it (a runtime built without the Vulkan headers stays on the Windows
+device and says so in one `[rt] d3d12_xs: LEONIDA_D3D12=vulkan is set, but ...` line). Keep the traces out of the repository: they can quote whatever the game prints.
 
 Useful switches:
 
@@ -109,6 +109,10 @@ Useful switches:
   read when the trace opens.
   Diagnostic only: a correct run reaches none, so each skipped address is a finding, not a fix. A failed guest file
   open is always traced as `file_open_failed` (path, error, caller) when `--trace` is on.
+* `LEONIDA_SKIP_ASSERTS=N` steps over up to N int3 in guest code, with or without `--trace`, and prints each one
+  as `[rt] LEONIDA_SKIP_ASSERTS: int3 at <module>+0x... stepped over (k of N)`; the next one after N ends the run as
+  before. An int3 in a host module is never stepped over. The same caveat: each skipped address is a finding
+  ([runtime/README.md](../runtime/README.md), "Guest asserts").
 * `LEONIDA_STUB_PIPELINES=1` creates a pipeline whose translated shader is missing (no shader library, or no entry
   for its program) as a stub instead of failing `CreateGraphicsPipelineState` / `CreateComputePipelineState`.
   A graphics pipeline with a vertex stage (MVP-GPU-04) is a real Vulkan pipeline built from the built-in stages in
