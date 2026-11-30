@@ -1202,6 +1202,20 @@ the card's own 55 ms.
   +-0.32 and -0.46 +-0.32 ms, the submitting thread -0.06 +-0.30 and -0.29 +-0.31. The frame here waits for the
   submitting thread (0.0 ms on the card in the frame line), so the card's 1.3 ms shows only once that thread is
   quicker. Kept on.
+- **Where the submitting thread's time goes, sampled (2026-11-30, the merged build 31439e0b4, standing, Series X,
+  frame generation; `LEONIDA_PROFILE` every 4 ms from 200 to 260 s, runs d180 and d181).** The submitting thread is
+  busy 68% of its samples and waits 32%. Of its waits, 53% are in `queue::ahead_of_frame` (the list ahead of each
+  frame: the views' pool looking at the heap's slots), about 12 ms of a frame of some 80; 20% in `Host::submit`
+  helping the wide pool refresh copies and waiting for its last jobs; 5% in a descriptor drop; 2% for landing jobs.
+  Its work (inclusive): `Host::submit` 66%, `ahead_of_frame` 25%, the wide refreshes 13%, `stale_under_flights` 7%,
+  the write watch 6%, the driver 6-7%, `merge_under_writes` 6%, the present 6%. Meanwhile our helper pools stand
+  idle: landing 97.8% of their samples waiting, records (9 threads) 99.7%, the wide pool 94.6%, picked textures
+  99.9%, the heap sync 95%; the six list threads are busy 76%, of it the tables (`State::tables` 6.3% self,
+  `descriptor::view_at` 5.3%, the per-recording views 4.0%). So the frame stands on one thread waiting for pools
+  that are mostly asleep: main's wider pools and the list ahead split in two (`whab1`/`whab2` by turns) are the
+  first thing to measure, and the views made by a list thread kept past its recording (the VIctory team's table
+  view memo with epochs, through kylepelham/El1xr) the next, once epochs are kept for every change of a texture's or
+  a buffer's host copy.
 - **After a translator change the world waits for the pipelines the warm did not make.** Standing and touring with
   chain30's build (new translations): pipelines not made within their 10 s wait (`LEONIDA_PIPELINE_WAIT_MS=10000`,
   each waited for once) were 10 in the second run (d173), 55 in the third (d154) and none in the fifth and sixth
