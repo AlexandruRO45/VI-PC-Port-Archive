@@ -1898,6 +1898,32 @@ mod tests {
         assert_eq!(d_explicit.DepthFunc, D3D12_COMPARISON_FUNC_GREATER_EQUAL);
     }
 
+    fn device_supports_depth_bounds_sm60(device: &ID3D12Device) -> bool {
+        let mut opts2 = D3D12_FEATURE_DATA_D3D12_OPTIONS2::default();
+        let mut model = D3D12_FEATURE_DATA_SHADER_MODEL {
+            HighestShaderModel: D3D_SHADER_MODEL_6_0,
+        };
+        // SAFETY: queries `D3D12_FEATURE_D3D12_OPTIONS2` and `D3D12_FEATURE_SHADER_MODEL`.
+        let ok = unsafe {
+            device
+                .CheckFeatureSupport(
+                    D3D12_FEATURE_D3D12_OPTIONS2,
+                    (&raw mut opts2).cast(),
+                    size_of_val(&opts2) as u32,
+                )
+                .is_ok()
+                && device
+                    .CheckFeatureSupport(
+                        D3D12_FEATURE_SHADER_MODEL,
+                        (&raw mut model).cast(),
+                        size_of_val(&model) as u32,
+                    )
+                    .is_ok()
+        };
+        ok && opts2.DepthBoundsTestSupported.as_bool()
+            && model.HighestShaderModel.0 >= D3D_SHADER_MODEL_6_0.0
+    }
+
     #[test]
     fn depth_bounds_without_depth_test_filters_on_warp_and_in_parallel() {
         use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
@@ -1907,45 +1933,11 @@ mod tests {
             eprintln!("no PC dxc.exe; skipped");
             return;
         };
-        let Ok(warp_adapter) = crate::host::warp_adapter() else {
-            eprintln!("no WARP adapter; skipped");
-            return;
-        };
-        let mut warp_dev: Option<ID3D12Device> = None;
-        // SAFETY: creates a standalone WARP device for software depth-bounds verification.
-        if unsafe {
-            D3D12CreateDevice(
-                &warp_adapter,
-                windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0,
-                &mut warp_dev,
-            )
-        }
-        .is_err()
-        {
-            return;
-        }
-        let warp_dev = warp_dev.unwrap();
-        let mut opts2 = D3D12_FEATURE_DATA_D3D12_OPTIONS2::default();
-        // SAFETY: queries `D3D12_FEATURE_D3D12_OPTIONS2` into `opts2`.
-        let warp_supports_bounds = unsafe {
-            warp_dev
-                .CheckFeatureSupport(
-                    D3D12_FEATURE_D3D12_OPTIONS2,
-                    (&raw mut opts2).cast(),
-                    size_of_val(&opts2) as u32,
-                )
-                .is_ok()
-        } && opts2.DepthBoundsTestSupported.as_bool();
-        if !warp_supports_bounds {
-            eprintln!("WARP adapter lacks depth bounds support; skipped");
-            return;
-        }
-
         let dir = tempfile::tempdir().unwrap();
-        let vs = compile(&dxc, dir.path(), VS, "vs_6_5");
-        let ps = compile(&dxc, dir.path(), PS, "ps_6_5");
+        let vs = compile(&dxc, dir.path(), VS, "vs_6_0");
+        let ps = compile(&dxc, dir.path(), PS, "ps_6_0");
 
-        let check_device = |device: &ID3D12Device, label: &'static str| {
+        let run_parallel_depth_bounds_check = |device: &ID3D12Device, label: &'static str| {
             let Ok((root, _)) = root_signature(device, &[], &[], false) else {
                 eprintln!("{label}: root signature unavailable; skipped");
                 return;
@@ -2260,11 +2252,39 @@ mod tests {
             });
         };
 
-        check_device(&warp_dev, "warp");
+        let mut tested_luid = None;
+        if let Ok(warp_adapter) = crate::host::warp_adapter() {
+            let mut warp_dev: Option<ID3D12Device> = None;
+            // SAFETY: creates a standalone WARP device for software depth-bounds verification.
+            if unsafe {
+                D3D12CreateDevice(
+                    &warp_adapter,
+                    windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0,
+                    &mut warp_dev,
+                )
+            }
+            .is_ok()
+                && let Some(warp_dev) = warp_dev
+                && device_supports_depth_bounds_sm60(&warp_dev)
+            {
+                // SAFETY: `GetAdapterLuid` is a plain query on a live device.
+                let luid = unsafe { warp_dev.GetAdapterLuid() };
+                tested_luid = Some((luid.HighPart, luid.LowPart));
+                run_parallel_depth_bounds_check(&warp_dev, "warp");
+            } else {
+                eprintln!("WARP adapter lacks SM 6.0 depth-bounds support; skipped WARP pass");
+            }
+        } else {
+            eprintln!("no WARP adapter; skipped WARP pass");
+        }
         if let Some(host) = host()
-            && host.depth_bounds()
+            && device_supports_depth_bounds_sm60(&host.device)
         {
-            check_device(&host.device, "host");
+            // SAFETY: `GetAdapterLuid` is a plain query on a live device.
+            let luid = unsafe { host.device.GetAdapterLuid() };
+            if tested_luid != Some((luid.HighPart, luid.LowPart)) {
+                run_parallel_depth_bounds_check(&host.device, "host");
+            }
         }
     }
 
