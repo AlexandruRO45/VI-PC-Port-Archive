@@ -1339,6 +1339,50 @@ the card's own 55 ms.
 - **One more launcher: `scripts\play-X-1080-1440p.ps1`** (`-SeriesX -Lowest 1080`): the title's own dynamic resolution
   between 1080 and 1440 lines, the two heights the owner asked for, about 13% shorter frames than `play-X-1440p.ps1`.
 
+### What frame generation shows (2026-11-30, recorded runs d227 to d232)
+
+The capture at our present saves the frames the title renders; with DLSS Frame Generation the screen also shows one
+DLSS-G makes between each two, presented by Streamline on the native swap chain behind its proxy. With
+`LEONIDA_CAPTURE_SHOWN=1` (diagnostics, `crate::shown`) the native swap chain's `Present` and `Present1` are hooked
+and every buffer it presents is saved too (`shown-<n>.png`, `shown-times.txt`). Streamline's native swap chain gives
+no queue through `GetDevice`, so the copy goes on the presenter's queue; in the recorded sweeps every shown frame is
+either a rendered one (mean grey difference 0.05 to 0.3 of 255 against its own rendered frame) or one between two
+(20 to 34 against both), in strict turns. The series tools `shownpair.py`, `shownphases.py`, `shownstrip.py` and
+`madequality.py` sort, count and draw them.
+
+- **Generated frames across a menu were made along vectors that do not join the two pictures.** A present with no
+  G-buffer pass of its own (the pause menu, the map, a loading screen) tagged the last frame's depth and motion
+  vectors with `reset` false, and so did the first present after such ones. In the pause menu, opened and closed four
+  times from the waterside save, the frame made while the menu's panel slides in shows the world warped under it and
+  the button prompts doubled into unreadable text. Such presents are now told as resets
+  (`LEONIDA_FG_RESET_STALE`, on; `0`: as before), and so is a present whose G-buffer pass has other depth or motion
+  textures than the last one. By move, rendered and generated frames shown (runs d230 with, d231 without):
+
+  | move | with resets | without |
+  |---|---|---|
+  | standing | 20 / 21 | 22 / 21 |
+  | camera sweep | 76 / 80 | 75 / 80 |
+  | opening the menu | 71 / 28 | 66 / 63 |
+  | in the menu | 200 / 6 | 201 / 204 |
+  | closing it | 66 / 6 | 75 / 66 |
+  | back in the world | 111 / 120 | 110 / 116 |
+
+  So the world goes on being generated as before, and the menus and their changes no longer are. In a standing and
+  sweeping run (d228) the resets came at the end of loading (31) and in the menus only.
+- **The motion vectors frame generation is given are right.** The G-buffer pass's format-34 target, the one tagged
+  (run d232, `mvdmp`: four frames of a turn dumped as they are, `<name>.bin`), holds pixels of the 2560x1440 target:
+  medians of -21 to -81 over the background as the turn speeds up, up to 458. Every pixel of each frame looked up in
+  the frame before at its position plus m times its vector (`mvwarp.py`): m = +1 fits best in all four (mean grey
+  difference 4.8, 6.2, 6.6 and 6.3 against 12.5 to 15.8 with no motion, 17.8 to 34.3 with m = -1). That is the
+  FidelityFX and DLSS convention (where the pixel was) in the units frame generation is told (`mvecScale` 1/width,
+  1/height).
+- **What ghosts is the gap between rendered frames.** In camera sweeps the background moves some 41 of 320 pixels from
+  one rendered frame to the next (a recorded run renders 8 to 10 frames a second), and the generated frames between
+  show trees and window frames doubled and a smeared band at the leading edge. They follow the motion (nearer the
+  motion midpoint of their neighbours than to their cross-fade in 78% of 55, median distances 12.6 against 17.8), so
+  DLSS-G uses the vectors; it cannot fill a gap of 70 to 120 ms cleanly. The owner's "huge amounts of ghosting" with
+  frame generation on is this: a shorter rendered frame is what makes it smaller.
+
 ## Mesh programs on 32-lane waves, and their own output counts (2026-11-28)
 
 The indirect mesh draws (ExecuteIndirect kind 10) are 26 to 35 ms of a timing run's 53 to 65 ms frame on the
