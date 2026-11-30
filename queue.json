@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T02:28:26Z",
+  "generated_at": "2026-11-30T02:31:38Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 399,
-    "needing_tests": 172,
-    "ready_to_merge": 18,
-    "llm_cached": 172,
-    "llm_calls_this_run": 5
+    "needing_tests": 169,
+    "ready_to_merge": 21,
+    "llm_cached": 169,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -755,40 +755,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2066,
-      "title": "Recompiler: a V# with ADD_TID_ENABLE indexes buffers by lane",
-      "url": "https://github.com/xcl-dev/xcl/pull/2066",
-      "author": "upipibi",
-      "base": "main",
-      "head_sha": "b81d47c33ef0529b6707496ce44de3b43a1d1850",
-      "updated_at": "2026-11-30T02:26:27Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run gpu_buffer_add_tid_indexes_by_lane on a GPU-enabled host (not skipped), then confirm that V#s without ADD_TID_ENABLE and buffer atomics/sub-dword paths still index as before.",
-      "red_flags": [
-        "Test returns early when gpu_ready() is false, so it can pass without executing",
-        "Cited external issues (AnyPS5#21970, #24781) cannot be verified from this diff; the hardware behavior rests on those references",
-        "Emit uses lane_id and lower_mem uses self.lane; their per-lane semantics are not shown in the diff and need confirmation"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1872,
       "title": "Tests: isolate the default data folder per process",
       "url": "https://github.com/xcl-dev/xcl/pull/1872",
@@ -816,36 +782,6 @@
         "Name nonce is taken from SystemTime at first data_dir() call, not the process creation time as the summary states.",
         "Staleness uses directory mtime, which may not reflect activity in nested files; PID check is the only real guard.",
         "windows_sys imports rely on a Cargo.toml feature change that is not in the changed-file list."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1170,
-      "title": "VFS: a `..` in a console path stops at its mount's root",
-      "url": "https://github.com/xcl-dev/xcl/pull/1170",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "dbf5dd9d83624f846accccb6f57a0b34f3eacc3c",
-      "updated_at": "2026-11-30T02:11:11Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the xcl vfs unit tests and the pls_quota test. Confirm `G:\\..\\data\\hello.txt` and `S:\\..\\` resolve inside their mount roots, and that `T:\\..\\..\\escape.bin` stays under the title's temp folder.",
-      "red_flags": [
-        "below_mount splits only on '\\', so '/' segments and '..' in forward-slash console paths are not normalized",
-        "The pls_quota test now checks only the returned total for S:\\..\\, so it would not catch a path that resolves to a different folder with the "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -998,39 +934,6 @@
         "Only the 4-, 5- and 6-byte CLWB forms are covered, with no TF-set coverage for other console-only instruction arms in the same handler.",
         "Overlaps the same handler arm as #321; merge conflicts or a changed patch mechanism could invalidate the TF guard.",
         "Test allocates and registers mapped modules with hardcoded names and relies on Drop cleanup; check for interference when tests run in parall"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 349,
-      "title": "Recompiler: pixel comparison samples apply their LOD bias",
-      "url": "https://github.com/xcl-dev/xcl/pull/349",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "7d1c008da9127bde6076023cd3856a92dbb04c40",
-      "updated_at": "2026-11-30T02:11:14Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that positive and negative LOD bias on comparison samples select the coarser and finer mip per pixel, that zero bias and the min-LOD clamp match control, and that uncovered pixels keep the clear value.",
-      "red_flags": [
-        "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
-        "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5210,6 +5113,16 @@
   ],
   "ready_to_merge": [
     {
+      "number": 349,
+      "title": "Recompiler: pixel comparison samples apply their LOD bias",
+      "url": "https://github.com/xcl-dev/xcl/pull/349",
+      "head_sha": "7d1c008da9127bde6076023cd3856a92dbb04c40",
+      "checked_by": [
+        "johnbf8x",
+        "throny"
+      ]
+    },
+    {
       "number": 706,
       "title": "Shaders: xcl disasm prints EXP targets and VINTRP attributes (#664)",
       "url": "https://github.com/xcl-dev/xcl/pull/706",
@@ -5246,6 +5159,16 @@
       "head_sha": "cc8fbcd64d5aaa3efe11dd937a623082801e7c95",
       "checked_by": [
         "jsalzy",
+        "throny"
+      ]
+    },
+    {
+      "number": 1170,
+      "title": "VFS: a `..` in a console path stops at its mount's root",
+      "url": "https://github.com/xcl-dev/xcl/pull/1170",
+      "head_sha": "dbf5dd9d83624f846accccb6f57a0b34f3eacc3c",
+      "checked_by": [
+        "johnbf8x",
         "throny"
       ]
     },
@@ -5357,6 +5280,16 @@
       "head_sha": "30457b210086c924df4be115feaded0128cfcc2e",
       "checked_by": [
         "relativespace2K",
+        "throny"
+      ]
+    },
+    {
+      "number": 2066,
+      "title": "Recompiler: a V# with ADD_TID_ENABLE indexes buffers by lane",
+      "url": "https://github.com/xcl-dev/xcl/pull/2066",
+      "head_sha": "b81d47c33ef0529b6707496ce44de3b43a1d1850",
+      "checked_by": [
+        "saintwolf",
         "throny"
       ]
     },

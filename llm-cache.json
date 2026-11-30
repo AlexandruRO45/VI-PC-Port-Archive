@@ -31,16 +31,6 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests, including decoded_voice_reports_no_bytes_required_to_the_title. Confirm an XMA voice's pass-start reports 0 bytes and an Opus voice still reports the PCM16 count."
     },
-    "1170:dbf5dd9d83624f846accccb6f57a0b34f3eacc3c": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "below_mount splits only on '\\', so '/' segments and '..' in forward-slash console paths are not normalized",
-        "The pls_quota test now checks only the returned total for S:\\..\\, so it would not catch a path that resolves to a different folder with the "
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the xcl vfs unit tests and the pls_quota test. Confirm `G:\\..\\data\\hello.txt` and `S:\\..\\` resolve inside their mount roots, and that `T:\\..\\..\\escape.bin` stays under the title's temp folder."
-    },
     "1171:a74e3513c2d17c8a27efc1aefe5af9969d990a04": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -268,20 +258,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "On a GPU reporting conservative rasterization NOT_SUPPORTED (RX 580), confirm pipelines requesting it are created without E_INVALIDARG and draw. On a supporting GPU, confirm output and pipeline creation are unchanged."
-    },
-    "2066:b81d47c33ef0529b6707496ce44de3b43a1d1850": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test returns early when gpu_ready() is false, so it can pass without executing",
-        "Cited external issues (AnyPS5#21970, #24781) cannot be verified from this diff; the hardware behavior rests on those references",
-        "Emit uses lane_id and lower_mem uses self.lane; their per-lane semantics are not shown in the diff and need confirmation"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run gpu_buffer_add_tid_indexes_by_lane on a GPU-enabled host (not skipped), then confirm that V#s without ADD_TID_ENABLE and buffer atomics/sub-dword paths still index as before."
     },
     "2070:86e96d09fa03b5e4af76d2f4d159c7f9ad2a7d90": {
       "gpu_targets": [
@@ -1940,19 +1916,6 @@
       ],
       "test_tier": 0,
       "testing_hint": "Run the standin concurrent regression test and confirm the winner stays at refcount 1 after both shells are released, the captured late-release list contains the winner, and all counts reach (0,0,1) after unref."
-    },
-    "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
-        "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify that positive and negative LOD bias on comparison samples select the coarser and finer mip per pixel, that zero bias and the min-LOD clamp match control, and that uncovered pixels keep the clear value."
     },
     "350:3d8246e1e756bf1d9bfedeedffc415bd7c246664": {
       "gpu_targets": [
