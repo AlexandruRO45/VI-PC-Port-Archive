@@ -7172,8 +7172,9 @@ class Gen:
         exact. Without emulation the subgroup's quad ops do it (the invocations of a quad are 4 consecutive subgroup
         invocations; in a fragment shader the 2x2 quad, which on hardware is also 4 consecutive lanes; vertex,
         geometry and mesh shaders shuffle, as quad operations are only guaranteed in fragment and compute stages);
-        emulated, the four lanes' values are read through the exchange buffer. Not handled: an absent invocation in
-        a partial quad (a compute group whose size is not a multiple of 4) gives an undefined value natively."""
+        emulated, the four lanes' values are read through the exchange buffer. In a non-fragment stage a partial quad
+        (a group whose size is not a multiple of 4) is exact too: the lanes' activity is read with
+        OpGroupNonUniformBallot, so absent invocations do not matter."""
         b = self.tmp()
         self.emit(f"{b} = OpSelect %uint {self.tmp_bool_nz(v)} {self.cu(1)} {self.cu(0)}")
         if self.emulate:
