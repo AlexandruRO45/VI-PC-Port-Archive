@@ -11,6 +11,11 @@ pub(crate) static COMPRESSED: std::sync::Mutex<std::collections::BTreeMap<(u64, 
 /// The first compressed geometries' quantization headers (bias, swizzle, scale),
 /// logged once each.
 static HEADERS_LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The uncompressed triangle geometries seen, by the title's vertex format,
+/// vertex stride and index format, for the totals line (house r441: all
+/// R32G32B32_FLOAT, stride 12, R16 indices: the skinned characters among them).
+pub(crate) static PLAIN: std::sync::Mutex<std::collections::BTreeMap<(u32, u64, u32), u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 /// A typeless index stream that a GPU pass turns into R32 triangles in the
 /// sidecar's own buffer before the build (`Native::Blas`), every triangle
@@ -339,6 +344,13 @@ fn geometry(
             let compressed = opts.decode != Decode::Off
                 && raw_idx_fmt == DXGI_FORMAT_R16_TYPELESS
                 && t.index_count > 0;
+            if !compressed {
+                *PLAIN
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .entry((t.vertex_format, t.vertex_buffer_stride, t.index_format))
+                    .or_default() += 1;
+            }
             if compressed {
                 let va = t.vertex_buffer_va;
                 let bias = va.checked_sub(0x20).and_then(&mut *peek);
