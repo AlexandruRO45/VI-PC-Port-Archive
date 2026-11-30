@@ -2017,6 +2017,20 @@
       "test_tier": 0,
       "testing_hint": "Run the concurrent_shell_miss_reuses_winner_and_releases_loser_pipeline test alone and in the full standin suite, repeating several times, to confirm it passes consistently with the expected refcounts (0,0,1)."
     },
+    "3484:1f517a05efdb76b13744ffc1b7a48be3270029b4": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "let_go_taken() is called once without binding its result, so the first capture is discarded and its purpose is unclear",
+        "LET_GO thread-local cleanup runs only if all assertions pass; a failing assert leaves captured state behind",
+        "The test relies on internal late_release routing and calls unref directly on the winner inside an unsafe block"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run the standin concurrent regression test and confirm the winner stays at refcount 1 after both shells are released, the captured late-release list contains the winner, and all counts reach (0,0,1) after unref."
+    },
     "349:7d1c008da9127bde6076023cd3856a92dbb04c40": {
       "gpu_targets": [
         "nvidia",

@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T00:22:06Z",
+  "generated_at": "2026-11-30T00:31:26Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 388,
-    "needing_tests": 177,
+    "gate_passing_candidates": 389,
+    "needing_tests": 178,
     "ready_to_merge": 5,
-    "llm_cached": 177,
-    "llm_calls_this_run": 2
+    "llm_cached": 178,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1483,6 +1483,37 @@
       "red_flags": [
         "Quad-wide QuadReadLaneAt and four unrolled SampleCmp calls may be unsafe under divergent control flow or helper lanes; the emitted code runs",
         "Only ps_6_6 is covered by the new path; behavior on older shader models and the cube-map gradient path is not exercised by the new tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3484,
+      "title": "Tests: account for deferred stand-in pipeline release",
+      "url": "https://github.com/xcl-dev/xcl/pull/3484",
+      "author": "bmjask",
+      "base": "main",
+      "head_sha": "1f517a05efdb76b13744ffc1b7a48be3270029b4",
+      "updated_at": "2026-11-30T00:20:31Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 0,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the standin concurrent regression test and confirm the winner stays at refcount 1 after both shells are released, the captured late-release list contains the winner, and all counts reach (0,0,1) after unref.",
+      "red_flags": [
+        "let_go_taken() is called once without binding its result, so the first capture is discarded and its purpose is unclear",
+        "LET_GO thread-local cleanup runs only if all assertions pass; a failing assert leaves captured state behind",
+        "The test relies on internal late_release routing and calls unref directly on the winner inside an unsafe block"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
