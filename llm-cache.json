@@ -26,20 +26,6 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests, including waitcnt_hwreg_and_sendmsg_operands and llvm_gfx10_waitcnt_hwreg_sendmsg_text, and confirm `xcl disasm` prints waitcnt, hwreg and sendmsg operands in LLVM's named form. Check that values "
     },
-    "1058:dbcaee766a1d9e0d9c1f9894c63eaf29dc843046": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Zero-skip shortcut assumes hash_words(zero chunk) equals ZERO_HASH; if not, dirty detection changes. Needs verification.",
-        "Aligned fast path reads native-endian u64 while the fallback uses from_le_bytes; results differ on big-endian targets.",
-        "Claimed 256-bit vector loads and sync-latency reduction are not evidenced; the fast path is still scalar u64 and no benchmark is included."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify sparse UMA window scanning produces identical dirty-chunk output before and after the change, including all-zero pages, unaligned page slices, and mixed zero/non-zero chunks. Confirm a 60s smoke run shows no regre"
-    },
     "1072:6de9cf7945400f125efe10bf14a5e8f80cde81f2": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -1793,20 +1779,6 @@
       ],
       "test_tier": 2,
       "testing_hint": "Verify CreateDepthStencilView with NULL desc and with DXGI_FORMAT_UNKNOWN on MSAA, 1D, and array typeless depth buffers succeeds without device removal, and that D16_UNORM over R24G8_TYPELESS maps to D24."
-    },
-    "3281:dc899d5f7c538a13f58b95c697c44ce2f3481481": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "vram.rs changes (pair_bytes, place_on_pages, pair_capped_bytes, owned_extent) are listed as changed but not shown in the diff, so the gating",
-        "The final test literal in title_textures.rs is truncated in the diff, so its completeness is unverified",
-        "Overlaps with the alternative #3094 (XCL_ALIAS_COPY) and a trivial conflict with #3179 in placements.rs tests"
-      ],
-      "test_tier": 2,
-      "testing_hint": "With XCL_PAIR_PAGES=1, confirm a 1280x720 R9G9B9E5 view placed over an R32_UINT target reads non-zero after the neighbour texture is placed. With the switch off, confirm placement and unmap behaviour match main."
     },
     "3282:475a5325cb58454390f8c98aa5b4283b6d970cf8": {
       "gpu_targets": [

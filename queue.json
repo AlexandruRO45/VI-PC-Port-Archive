@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T12:26:49Z",
+  "generated_at": "2026-11-30T12:40:12Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 475,
-    "needing_tests": 209,
-    "ready_to_merge": 8,
-    "llm_cached": 209,
-    "llm_calls_this_run": 1
+    "needing_tests": 207,
+    "ready_to_merge": 10,
+    "llm_cached": 207,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -784,40 +784,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3281,
-      "title": "D3D12.X: XCL_PAIR_PAGES=1 caps a texture in a live one's memory to its pages",
-      "url": "https://github.com/xcl-dev/xcl/pull/3281",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "dc899d5f7c538a13f58b95c697c44ce2f3481481",
-      "updated_at": "2026-11-30T12:12:24Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Elytes"
-      ],
-      "disagrees": false,
-      "testing_hint": "With XCL_PAIR_PAGES=1, confirm a 1280x720 R9G9B9E5 view placed over an R32_UINT target reads non-zero after the neighbour texture is placed. With the switch off, confirm placement and unmap behaviour match main.",
-      "red_flags": [
-        "vram.rs changes (pair_bytes, place_on_pages, pair_capped_bytes, owned_extent) are listed as changed but not shown in the diff, so the gating",
-        "The final test literal in title_textures.rs is truncated in the diff, so its completeness is unverified",
-        "Overlaps with the alternative #3094 (XCL_ALIAS_COPY) and a trivial conflict with #3179 in placements.rs tests"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2791,
       "title": "Tests: add AMD vs NVIDIA D3D12 tiling, budget, and pipeline memory parity suite",
       "url": "https://github.com/xcl-dev/xcl/pull/2791",
@@ -939,40 +905,6 @@
         "Test returns early when gpu_ready() is false, so CI without a GPU silently passes without exercising the fix.",
         "Nested ternary in the D16 store path is hard to read and should be checked for the float and UINT branches.",
         "Only one SINT and one UINT format are covered; other integer UAV formats with D16 are not tested."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1058,
-      "title": "d3d12x: accelerate sparse UMA window chunk scanning",
-      "url": "https://github.com/xcl-dev/xcl/pull/1058",
-      "author": "UnkwnDev",
-      "base": "main",
-      "head_sha": "dbcaee766a1d9e0d9c1f9894c63eaf29dc843046",
-      "updated_at": "2026-11-30T12:12:27Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify sparse UMA window scanning produces identical dirty-chunk output before and after the change, including all-zero pages, unaligned page slices, and mixed zero/non-zero chunks. Confirm a 60s smoke run shows no regre",
-      "red_flags": [
-        "Zero-skip shortcut assumes hash_words(zero chunk) equals ZERO_HASH; if not, dirty detection changes. Needs verification.",
-        "Aligned fast path reads native-endian u64 while the fallback uses from_le_bytes; results differ on big-endian targets.",
-        "Claimed 256-bit vector loads and sync-latency reduction are not evidenced; the fast path is still scalar u64 and no benchmark is included."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6340,6 +6272,16 @@
       ]
     },
     {
+      "number": 1058,
+      "title": "d3d12x: accelerate sparse UMA window chunk scanning",
+      "url": "https://github.com/xcl-dev/xcl/pull/1058",
+      "head_sha": "dbcaee766a1d9e0d9c1f9894c63eaf29dc843046",
+      "checked_by": [
+        "BBareth",
+        "tiagonleal"
+      ]
+    },
+    {
       "number": 1062,
       "title": "xcl run: name a title's deliberate write of a tag to address 0 in the crash line",
       "url": "https://github.com/xcl-dev/xcl/pull/1062",
@@ -6376,6 +6318,16 @@
       "head_sha": "509709e747cd70d43cb77a1890ec0571c086520a",
       "checked_by": [
         "moombathepilot",
+        "tiagonleal"
+      ]
+    },
+    {
+      "number": 3281,
+      "title": "D3D12.X: XCL_PAIR_PAGES=1 caps a texture in a live one's memory to its pages",
+      "url": "https://github.com/xcl-dev/xcl/pull/3281",
+      "head_sha": "dc899d5f7c538a13f58b95c697c44ce2f3481481",
+      "checked_by": [
+        "Elytes",
         "tiagonleal"
       ]
     }
