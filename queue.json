@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T22:24:09Z",
+  "generated_at": "2026-11-30T22:30:34Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 534,
-    "needing_tests": 203,
+    "needing_tests": 204,
     "ready_to_merge": 33,
-    "llm_cached": 203,
+    "llm_cached": 204,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -526,6 +526,35 @@
         "Diff is truncated; the D3D12 debug-layer test body cannot be fully reviewed",
         "concrete_srv_format is applied to all companion SRVs, remapping depth formats such as D24_UNORM_S8_UINT to typeless-X variants, which may no",
         "Null UAV fallback now routes through null_uav_desc, changing the format from R32_FLOAT for some dimension paths and needs confirmation"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2041,
+      "title": "hle/acphal: track cumulative XApu enqueued and dequeued totals",
+      "url": "https://github.com/xcl-dev/xcl/pull/2041",
+      "author": "Decodere",
+      "base": "main",
+      "head_sha": "b591ccc73547b072cdf854ebf8e56dfdb0d58b1d",
+      "updated_at": "2026-11-30T22:29:00Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 2,
+      "checked_by": [
+        "brainhay5"
+      ],
+      "disagrees": true,
+      "testing_hint": "Run the xcl unit tests, including the new cumulative-totals and wrap-at-u32::MAX tests. Confirm XApuEnqueueCommand's count is cumulative and XApuGetResultCount's total reports dequeued results, with pending as the return",
+      "red_flags": [
+        "XApuGetResultCount's return value and total out-parameter semantics changed; verify no existing caller relies on the old meaning",
+        "The wrap test writes internal counters directly through the lock, so it depends on the private XApuResults layout"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
