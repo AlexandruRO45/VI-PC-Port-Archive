@@ -1382,6 +1382,26 @@ either a rendered one (mean grey difference 0.05 to 0.3 of 255 against its own r
   motion midpoint of their neighbours than to their cross-fade in 78% of 55, median distances 12.6 against 17.8), so
   DLSS-G uses the vectors; it cannot fill a gap of 70 to 120 ms cleanly. The owner's "huge amounts of ghosting" with
   frame generation on is this: a shorter rendered frame is what makes it smaller.
+- **The rendered frames of a tour hold no one-frame flash.** Every frame of the standard tour recorded (run d233, 511
+  frames) and scanned with `flashscan.py` (each frame aligned to its neighbours by phase correlation and a search of
+  +-12 pixels per cell, then cells that match neither and are 30 darker or brighter than both): 29 frames with 91
+  such cells, all in the turn back, where the camera swings into the player and the title fades him out over a few
+  frames (his head half seen through) and branches and window frames move against the far view. The older
+  `framescan.py` flags every dark thing the camera moves across a cell (the "black floor" above).
+
+### Where the card's time is not (2026-11-30)
+
+- **The card runs at full speed and well under its power.** Sampled every second through a tour (run d234,
+  `nvidia-smi`, the 269 samples at 80 % use or more): graphics clock 2,715 to 2,730 MHz, memory 9,001 MHz (its
+  most), P0 throughout, 101 W median (62 to 105) of its 165 W limit, 54 C, use 99 %, memory controller 37 %; the
+  only clock event reason 0x400. So nothing throttles it and memory bandwidth is not the limit; a card this busy that
+  draws two thirds of its power is waiting inside its work rather than doing much of it.
+- **The waits for every earlier shader write are not what it waits on.** All of them left out by turns of 4 s
+  standing at 1440 lines, no generated frames (run d235, `LEONIDA_AB=4,LEONIDA_BARRIER_WAITS`: the title's barrier
+  groups, 1,080 to 1,124 a frame, and the two of each of the 961 indirect bounds' passes; timing only, shaders may
+  race): the frame's median +1.73 +-0.81 ms with them, means +1.84 +-0.76, the card +1.81 +-0.76, the submitting
+  thread -0.06 +-0.53, of 75 to 115 ms. Some 2,000 waits a frame cost under 2 ms; what is left is the programs' own
+  time, latency more than arithmetic by the power they draw.
 
 ## Mesh programs on 32-lane waves, and their own output counts (2026-11-28)
 
