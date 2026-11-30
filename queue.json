@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T12:59:53Z",
+  "generated_at": "2026-11-30T13:04:26Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 488,
@@ -685,6 +685,40 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3505,
+      "title": "D3D12.X: pipelines not built yet share the copies of equal shaders",
+      "url": "https://github.com/xcl-dev/xcl/pull/3505",
+      "author": "ArtuArtaza",
+      "base": "main",
+      "head_sha": "12713ec6a4f0f87320f7ee7206d64796ec69421f",
+      "updated_at": "2026-11-30T13:02:56Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "saintwolf"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run owned_descriptions_share_the_copies_of_equal_shaders and the pool memory test, then check that graphics, compute, and stream pipelines build and render correctly with the shared shader copies.",
+      "red_flags": [
+        "The pool test depends on OS page state via VirtualQuery and retries up to 8 times, so it may be flaky or platform-sensitive.",
+        "The compute build key changed from shaders_key to shader_set_key, which may invalidate existing persisted cache keys.",
+        "Shared Arc<Vec<u8>> copies are now reached from the async PSO build path, so cross-thread lifetime and locking behavior needs review."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3368,
       "title": "Recompiler: read shader rodata on sub-dword global/flat loads in HLSL and Direct DXIL",
       "url": "https://github.com/xcl-dev/xcl/pull/3368",
@@ -882,7 +916,7 @@
       "author": "b3IKK",
       "base": "main",
       "head_sha": "6aa7f058d96adb76a5985646703efff61a01bf5d",
-      "updated_at": "2026-11-30T09:53:37Z",
+      "updated_at": "2026-11-30T13:00:55Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1128,38 +1162,6 @@
         "Description and new file doc comment are truncated mid-sentence (CROP section cut off), so documented behavior is incomplete.",
         "Hooks are added to every direct, indirect and dispatch path; the claimed unset cost of one atomic load needs verification on the draw hot pa",
         "Readback buffers of up to 64 MiB plus 256 MiB of crops are kept until process end, and copies insert RT to COPY_SOURCE transitions that coul"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3505,
-      "title": "D3D12.X: pipelines not built yet share the copies of equal shaders",
-      "url": "https://github.com/xcl-dev/xcl/pull/3505",
-      "author": "ArtuArtaza",
-      "base": "main",
-      "head_sha": "12713ec6a4f0f87320f7ee7206d64796ec69421f",
-      "updated_at": "2026-11-30T12:57:32Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run owned_descriptions_share_the_copies_of_equal_shaders and the pool memory test, then check that graphics, compute, and stream pipelines build and render correctly with the shared shader copies.",
-      "red_flags": [
-        "The pool test depends on OS page state via VirtualQuery and retries up to 8 times, so it may be flaky or platform-sensitive.",
-        "The compute build key changed from shaders_key to shader_set_key, which may invalidate existing persisted cache keys.",
-        "Shared Arc<Vec<u8>> copies are now reached from the async PSO build path, so cross-thread lifetime and locking behavior needs review."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
