@@ -423,10 +423,14 @@ fn refused() -> std::sync::MutexGuard<'static, (u64, BTreeMap<usize, usize>)> {
     r
 }
 
-/// Whether `[first, last)` was refused already.
+/// Whether `[first, last)` itself was refused already. Not a range inside
+/// one: a merged range refused because it crosses into memory that is not
+/// write-watched says nothing of its pieces, which are asked one by one
+/// next ([`ask_run`]); counted refused, write-watched pieces went to the
+/// guards and their shadows were marked unwatched for good (a review of
+/// trustno1 PR 2776).
 fn was_refused(first: usize, last: usize) -> bool {
-    let r = refused();
-    r.1.range(..=first).next_back().is_some_and(|(&a, &b)| a <= first && last <= b)
+    refused().1.get(&first) == Some(&last)
 }
 
 /// `[first, last)` was refused.
@@ -4110,6 +4114,40 @@ mod tests {
         assert!(last.is_some_and(|last| last > copied), "{last:?} is not after {copied}");
         // SAFETY: our allocation.
         unsafe { VirtualFree(p as *mut _, 0, MEM_RELEASE) };
+    }
+
+    /// A run refused because it reaches past one write-watched reservation
+    /// leaves its pieces to be asked one by one: the write-watched piece is
+    /// answered, not counted refused with the run.
+    #[test]
+    fn a_piece_of_a_refused_run_is_still_asked() {
+        // SAFETY: a fresh write-watched allocation and, right after it if
+        // that address is free, one that is not; both freed at the end.
+        let p = unsafe {
+            VirtualAlloc(std::ptr::null(), 2 * PAGE, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE)
+        } as usize;
+        assert_ne!(p, 0);
+        let q = unsafe { VirtualAlloc((p + 2 * PAGE) as *const _, 2 * PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) }
+            as usize;
+        let _ = writes(p, p + 2 * PAGE, false).expect("watched");
+        // SAFETY: a committed page of ours.
+        unsafe { ((p + PAGE) as *mut u8).write_volatile(7) };
+        // Across two reservations: refused, and each half is one piece.
+        let (mut asked, mut written) = (Vec::new(), Vec::new());
+        ask_run(&[(p / PAGE, p / PAGE + 2), (p / PAGE + 2, p / PAGE + 4)], &mut asked, &mut written);
+        assert!(asked.is_empty(), "{asked:?}");
+        let got = writes(p, p + 2 * PAGE, false);
+        assert!(
+            got.as_ref().is_some_and(|(_, w)| w.iter().any(|&(page, _)| page == p / PAGE + 1)),
+            "the write-watched piece was taken for refused: {got:?}"
+        );
+        // SAFETY: our allocations.
+        unsafe {
+            if q != 0 {
+                VirtualFree(q as *mut _, 0, MEM_RELEASE);
+            }
+            VirtualFree(p as *mut _, 0, MEM_RELEASE);
+        }
     }
 
     /// The runtime maps a view and then tells us; a copy's refresh on another
