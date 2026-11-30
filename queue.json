@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T01:07:09Z",
+  "generated_at": "2026-11-30T01:12:44Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 391,
-    "needing_tests": 179,
-    "ready_to_merge": 5,
-    "llm_cached": 179,
-    "llm_calls_this_run": 1
+    "needing_tests": 178,
+    "ready_to_merge": 6,
+    "llm_cached": 177,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -969,65 +969,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1684,
-      "title": "kernelx: GetThreadName/SetThreadName set the Win32 error of NT failures",
-      "url": "https://github.com/xcl-dev/xcl/pull/1684",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "bb6f91b58e8d9942abe80a3ff4f88f218e447581",
-      "updated_at": "2026-11-30T01:04:45Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run get_thread_name_sizing_truncation_and_errors and confirm a null handle yields ERROR_INVALID_HANDLE from both GetThreadName and SetThreadName. Check that 0x8007xxxx HRESULTs still map to their low word.",
-      "red_flags": [
-        "Branch matches any HRESULT with bit 0x10000000 set, not only confirmed HRESULT_FROM_NT codes, so unrelated values could be routed to RtlNtSt",
-        "Unmapped NT statuses return RtlNtStatusToDosError's fallback (e.g. ERROR_MR_MID_NOT_FOUND) without validation",
-        "Test covers only the null-handle case; no coverage for the access-denied path or the non-NT fallthrough"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1682,
-      "title": "PE loader: an executable loaded as a library does not run its entry point",
-      "url": "https://github.com/xcl-dev/xcl/pull/1682",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "c8a426675198493f21015fcd06567ff61a7847d6",
-      "updated_at": "2026-11-28T14:26:30Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Load an executable image as a library and confirm it maps without running its entry point. Also confirm real DLLs still receive DllMain PROCESS_ATTACH and that a second load returns the same module.",
-      "red_flags": [
-        "The new test infers the entry point was skipped only from a 0 return value; it does not assert the call count directly",
-        "Gating on m.is_dll also changes behavior for any non-DLL image that reaches init_dll; confirm no main-image path depends on this call"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1350,
       "title": "Recompiler: a VS's layer and viewport index reach the rasteriser",
       "url": "https://github.com/xcl-dev/xcl/pull/1350",
@@ -1235,6 +1176,36 @@
       "red_flags": [
         "The test builds DecodedVoiceState by hand, so the matches!(decoder, VoiceDecoder::Xma) derivation in create_decoded_voice is not exercised.",
         "The Opus case relies on Arc::try_unwrap(...).ok().unwrap(), which panics if another reference to the state exists; this is fragile."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1119,
+      "title": "PE loader: thread callbacks wait for a DLL to be initialised",
+      "url": "https://github.com/xcl-dev/xcl/pull/1119",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "df3676101e0a3f03f5ae35575bdbffc39c40d1ce",
+      "updated_at": "2026-11-28T15:17:08Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the xcl loader unit tests, including thread_callbacks_wait_for_a_dll_to_be_initialised. Confirm that a DLL-thread-event callback is not run before initialisation, and that the executable still receives callbacks.",
+      "red_flags": [
+        "Test shares a static CALLS counter that is never reset; ordering or parallel runs of other tests could affect the count",
+        "No test covers the real LoadLibrary race where a thread event overlaps a DLL being mapped",
+        "Test modules use base 0 and entry_rva 0, so DllMain gating is not exercised with a real entry point"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5465,6 +5436,16 @@
       "title": "XGameRuntime: XTaskQueueIsEmpty counts delayed callbacks not yet due",
       "url": "https://github.com/xcl-dev/xcl/pull/1681",
       "head_sha": "c53eed33ef1625568c739ca854e4eb34db8d1775",
+      "checked_by": [
+        "fromthemoonx",
+        "throny"
+      ]
+    },
+    {
+      "number": 1684,
+      "title": "kernelx: GetThreadName/SetThreadName set the Win32 error of NT failures",
+      "url": "https://github.com/xcl-dev/xcl/pull/1684",
+      "head_sha": "bb6f91b58e8d9942abe80a3ff4f88f218e447581",
       "checked_by": [
         "fromthemoonx",
         "throny"
