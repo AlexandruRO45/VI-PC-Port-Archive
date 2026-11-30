@@ -11,7 +11,8 @@
 //! - `LEONIDA_GAME_ACTIONS=1` turns it on (off by default until it has been seen to work in the title).
 //! - `LEONIDA_GAME_ACTIONS_RUN="<s>:<command>;..."` asks for commands that many seconds after the start, for a
 //!   test without the keyboard: `info`, `cheat <n>`, `wanted <n>`, `time <h> [m [s]]`, `hours <+-n>`,
-//!   `pause <0|1>`, `weather <n|name|free>`, `nudge <dx> <dy> <dz> [frames]`.
+//!   `pause <0|1>`, `weather <n|name|free>`, `nudge <dx> <dy> <dz> [frames]`, `spawn <model name|0x key>` (a
+//!   vehicle of any model the title has, made by the spawn its vehicle cheats call).
 //! - `LEONIDA_GAME_ACTIONS_WARP=1` lets a teleport write the ped's position on the title's thread: an
 //!   experiment, the title's own function for moving a ped was not found.
 //!
@@ -62,6 +63,9 @@ pub enum Request {
     /// The ped's position written for so many frames (`LEONIDA_GAME_ACTIONS_WARP=1`). Relative: added to where
     /// the ped is when the request is taken.
     Warp { to: [f32; 3], relative: bool, frames: u32 },
+    /// A vehicle of this model key ([`model_key`]) made by the title's vehicle spawn, as its vehicle cheats make
+    /// theirs (ahead of the player; the vehicle the spawn made before goes, as with the cheats).
+    Spawn(u64),
     /// What the runtime sees of the title, into the log.
     Info,
 }
@@ -109,6 +113,65 @@ pub fn joaat(name: &str) -> u32 {
     h = h.wrapping_add(h << 3);
     h ^= h >> 11;
     h.wrapping_add(h << 15)
+}
+
+/// A model's key in the title: the low 64 bits of MurmurHash3_x64_128 (seed 0) of its ASCII-lower-cased name. The
+/// title's vehicle cheats hand their models' keys so (one of them is a model name's key of this hash, checked against
+/// the 1.0.2.1 executable); the form is kylepelham/El1xr's finding (`modmenu/names.rs`, GPL-3.0). The hash is
+/// Austin Appleby's public-domain algorithm, written here from its definition ([`murmur3_x64_128_low`]).
+pub fn model_key(name: &str) -> u64 {
+    murmur3_x64_128_low(&name.to_ascii_lowercase().into_bytes())
+}
+
+/// The first 64 bits (h1) of MurmurHash3_x64_128 of `data` with seed 0.
+fn murmur3_x64_128_low(data: &[u8]) -> u64 {
+    const C1: u64 = 0x87c3_7b91_1142_53d5;
+    const C2: u64 = 0x4cf5_ad43_2745_937f;
+    fn fmix(mut k: u64) -> u64 {
+        k ^= k >> 33;
+        k = k.wrapping_mul(0xff51_afd7_ed55_8ccd);
+        k ^= k >> 33;
+        k = k.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+        k ^ (k >> 33)
+    }
+    let mix1 = |k: u64| k.wrapping_mul(C1).rotate_left(31).wrapping_mul(C2);
+    let mix2 = |k: u64| k.wrapping_mul(C2).rotate_left(33).wrapping_mul(C1);
+    let (mut h1, mut h2) = (0u64, 0u64);
+    let blocks = data.chunks_exact(16);
+    let tail = blocks.remainder();
+    for block in blocks {
+        let k1 = u64::from_le_bytes(block[..8].try_into().unwrap());
+        let k2 = u64::from_le_bytes(block[8..].try_into().unwrap());
+        h1 ^= mix1(k1);
+        h1 = h1.rotate_left(27).wrapping_add(h2).wrapping_mul(5).wrapping_add(0x52dc_e729);
+        h2 ^= mix2(k2);
+        h2 = h2.rotate_left(31).wrapping_add(h1).wrapping_mul(5).wrapping_add(0x3849_5ab5);
+    }
+    let word = |bytes: &[u8]| bytes.iter().rev().fold(0u64, |v, &b| v << 8 | u64::from(b));
+    if tail.len() > 8 {
+        h2 ^= mix2(word(&tail[8..]));
+    }
+    if !tail.is_empty() {
+        h1 ^= mix1(word(&tail[..tail.len().min(8)]));
+    }
+    h1 ^= data.len() as u64;
+    h2 ^= data.len() as u64;
+    h1 = h1.wrapping_add(h2);
+    h2 = h2.wrapping_add(h1);
+    h1 = fmix(h1);
+    h2 = fmix(h2);
+    h1.wrapping_add(h2)
+}
+
+/// Where a vehicle cheat's handler at `at` calls, if it is one: `sub rsp, 28h; mov rcx, imm64` (the model's key),
+/// then `call rel32` (`code` from `at` on, 19 bytes or more).
+fn spawn_call_target(code: &[u8], at: usize) -> Option<usize> {
+    let code = code.get(..19)?;
+    if code[..6] != [0x48, 0x83, 0xEC, 0x28, 0x48, 0xB9] || code[14] != 0xE8 {
+        return None;
+    }
+    let rel = i32::from_le_bytes(code[15..19].try_into().ok()?);
+    (at + 19).checked_add_signed(rel as isize)
 }
 
 /// The names the menu's weather choices are looked up by in the title's table of weather types (which holds
@@ -192,6 +255,13 @@ fn parse_command(text: &str) -> Result<Command, String> {
             relative: true,
             frames: if rest.len() > 3 { int(3)?.clamp(1, 600) as u32 } else { 30 },
         },
+        "spawn" => {
+            let word = rest.first().ok_or("spawn: a model's name or 0x key")?;
+            Request::Spawn(match word.strip_prefix("0x") {
+                Some(hex) => u64::from_str_radix(hex, 16).map_err(|_| format!("spawn: {word} is not a key"))?,
+                None => model_key(word),
+            })
+        }
         _ => return Err(format!("{name}: not a command")),
     }))
 }
@@ -475,8 +545,44 @@ impl Game {
                 *WARP.lock().unwrap_or_else(|e| e.into_inner()) = Some((to, frames.max(1)));
                 Ok(format!("ped at {here:?}: its position is written as {to:?} for {frames} frames"))
             }
+            Request::Spawn(key) => {
+                self.ped().ok_or("no player")?;
+                let spawn = self.spawn_function()?;
+                let call: unsafe extern "win64" fn(u64) =
+                    // SAFETY: the function the title's vehicle cheats call, taken from their code.
+                    unsafe { std::mem::transmute(spawn) };
+                // SAFETY: what the title's vehicle cheats do on this thread: the spawn with a model's key.
+                unsafe { call(key) };
+                Ok(format!("vehicle {key:#018x} asked of the title's spawn (+{:#x})", spawn - self.base))
+            }
             // SAFETY: forwarded from this function's contract.
             Request::Info => Ok(unsafe { self.info(frame) }),
+        }
+    }
+
+    /// The title's vehicle spawn: the function its vehicle cheats call with their model's key, read from their
+    /// code through the cheat table ([`spawn_call_target`]). Every handler of that form must call the same function,
+    /// inside the image, and there must be two or more of them, or the table is not what it was taken for.
+    fn spawn_function(&self) -> Result<usize, String> {
+        let table = self.at(Site::CheatTable).ok_or("the title's cheat table was not found")?;
+        let mut target = None;
+        let mut seen = 0;
+        for slot in 0..places::CHEATS as usize {
+            let Some(handler) = mem::read_u64(table + slot * 8).map(|v| v as usize) else { continue };
+            if !(self.base..self.base + self.size).contains(&handler) {
+                continue;
+            }
+            let Some(code) = mem::read_vec(handler, 19) else { continue };
+            let Some(to) = spawn_call_target(&code, handler) else { continue };
+            if target.is_some_and(|t| t != to) {
+                return Err("the vehicle cheats call different functions".into());
+            }
+            target = Some(to);
+            seen += 1;
+        }
+        match target {
+            Some(to) if seen >= 2 && (self.base..self.base + self.size).contains(&to) => Ok(to),
+            _ => Err(format!("the title's vehicle spawn was not found ({seen} cheats of its form)")),
         }
     }
 
@@ -882,6 +988,42 @@ fn start(base: usize, info: &leonida_pe::ImageInfo, sites: Sites, hooked: Result
 }
 
 #[cfg(test)]
+mod spawn_tests {
+    use super::{model_key, murmur3_x64_128_low, spawn_call_target};
+
+    #[test]
+    fn model_keys_are_murmur3_x64_128_of_the_lower_cased_name() {
+        // The algorithm's published vectors (seed 0, h1): no tail, a tail of five, two blocks and a tail of 11.
+        assert_eq!(murmur3_x64_128_low(b""), 0);
+        assert_eq!(murmur3_x64_128_low(b"hello"), 0xcbd8_a7b3_41bd_9b02);
+        assert_eq!(murmur3_x64_128_low(b"The quick brown fox jumps over the lazy dog"), 0xe34b_bc7b_bc07_1b6c);
+        // A block and a tail of three.
+        assert_eq!(murmur3_x64_128_low(b"0123456789abcdefXYZ"), 0x99d3_7502_6c4a_901d);
+        assert_eq!(model_key("The quick brown fox jumps over the lazy dog"), 0xbce4_e9fe_e2ad_86b3);
+        assert_eq!(model_key("SANCHEZ"), model_key("sanchez"));
+    }
+
+    #[test]
+    fn a_vehicle_cheat_gives_the_spawn_it_calls() {
+        // sub rsp, 28h; mov rcx, imm64; call rel32 (+0x40), from a handler at 0x1000.
+        let mut code = vec![0x48, 0x83, 0xEC, 0x28, 0x48, 0xB9, 1, 2, 3, 4, 5, 6, 7, 8, 0xE8];
+        code.extend_from_slice(&0x40i32.to_le_bytes());
+        assert_eq!(spawn_call_target(&code, 0x1000), Some(0x1000 + 19 + 0x40));
+        // A call backwards.
+        code[15..19].copy_from_slice(&(-0x200i32).to_le_bytes());
+        assert_eq!(spawn_call_target(&code, 0x1000), Some(0x1000 + 19 - 0x200));
+        // Not the form: another register, a jump in place of the call, or too few bytes.
+        let mut other = code.clone();
+        other[5] = 0xBA;
+        assert_eq!(spawn_call_target(&other, 0x1000), None);
+        let mut jump = code.clone();
+        jump[14] = 0xE9;
+        assert_eq!(spawn_call_target(&jump, 0x1000), None);
+        assert_eq!(spawn_call_target(&code[..18], 0x1000), None);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -958,7 +1100,9 @@ mod tests {
             parse_command("nudge 1 2 3 5000"),
             d(Request::Warp { to: [1.0, 2.0, 3.0], relative: true, frames: 600 })
         );
-        for wrong in ["", "fly", "cheat", "cheat x", "cheat -1", "wanted", "time", "weather", "nudge 1 2", "nudge 1 2 nan"] {
+        assert_eq!(parse_command("spawn Sanchez"), d(Request::Spawn(model_key("sanchez"))));
+        assert_eq!(parse_command("spawn 0x10d3"), d(Request::Spawn(0x10d3)));
+        for wrong in ["", "fly", "cheat", "cheat x", "cheat -1", "wanted", "time", "weather", "nudge 1 2", "nudge 1 2 nan", "spawn", "spawn 0xzz"] {
             assert!(parse_command(wrong).is_err(), "{wrong:?}");
         }
     }
