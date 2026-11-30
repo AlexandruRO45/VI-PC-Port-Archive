@@ -505,10 +505,12 @@ fn wait(p: &Pending, frame: u64) {
     if left.is_zero() {
         return;
     }
+    // Before the promotion: the queue's lock it may wait for is part of this
+    // frame's wait, not on top of it.
+    let started = Instant::now();
     if await_first() {
         promote(p);
     }
-    let started = Instant::now();
     let (lock, done) = &DONE;
     let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
     while p.made.get().is_none() {
