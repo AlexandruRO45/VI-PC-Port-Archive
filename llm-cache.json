@@ -1001,6 +1001,19 @@
       "test_tier": 0,
       "testing_hint": "Confirm that logs/report.prev.json is ignored by git status after a rotation, and that tracked files and the existing report.json ignore rule are unaffected."
     },
+    "2693:ab87bf620d811915898eabfaa185164070d11dd0": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Changes the PSO cache key for stream-created compute PSOs, which may invalidate existing driver cache entries",
+        "Unit test checks only the projected descriptor, not the driver cache key or the dev_create_compute_pso call path"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the new unit test a_compute_stream_keeps_its_flags_subobject and confirm the FLAGS subobject value reaches dev_create_compute_pso for stream-built compute PSOs. Check that the PSO cache key changes as expected."
+    },
     "2694:c4d013199b705fcc6dcff070e2dd687834af0ada": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -2099,6 +2112,20 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests, including find_first_on_mount_root_matches_native_drive_root. Confirm FindFirstFile on G:\\ returns ERROR_FILE_NOT_FOUND and G:\\* still lists the 'data' folder."
+    },
+    "811:204f4b91f12204b0c386e9c1599999d76b428f51": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "SDWA v_cmp without SD writes implicit VCC, but the new test expects no SGPR write, so VCC is not modeled there",
+        "x64_masks::uses is left separate and can diverge from the shared SDWA register-use rules",
+        "Test comment says 'implicit as in the plain form' while the assertion expects no VCC write"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the rdna2 SDWA register-use test and the recompiler tests, including the new compare-destination sampler and mask-reduction cases. Confirm SGPR and VGPR reads and writes match the extension dword."
     },
     "842:86c32c314c0dfff72500893ed776357ab414e8ed": {
       "gpu_targets": [

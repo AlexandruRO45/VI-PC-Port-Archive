@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T00:19:28Z",
+  "generated_at": "2026-11-30T00:22:06Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 386,
-    "needing_tests": 175,
+    "gate_passing_candidates": 388,
+    "needing_tests": 177,
     "ready_to_merge": 5,
-    "llm_cached": 175,
-    "llm_calls_this_run": 1
+    "llm_cached": 177,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -3650,6 +3650,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2693,
+      "title": "D3D12.X: keep the FLAGS subobject of a console compute stream (#2607)",
+      "url": "https://github.com/xcl-dev/xcl/pull/2693",
+      "author": "kotekompotek",
+      "base": "main",
+      "head_sha": "ab87bf620d811915898eabfaa185164070d11dd0",
+      "updated_at": "2026-11-27T02:14:06Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new unit test a_compute_stream_keeps_its_flags_subobject and confirm the FLAGS subobject value reaches dev_create_compute_pso for stream-built compute PSOs. Check that the PSO cache key changes as expected.",
+      "red_flags": [
+        "Changes the PSO cache key for stream-created compute PSOs, which may invalidate existing driver cache entries",
+        "Unit test checks only the projected descriptor, not the driver cache key or the dev_create_compute_pso call path"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2686,
       "title": "Ignore rotated runtime reports",
       "url": "https://github.com/xcl-dev/xcl/pull/2686",
@@ -5217,6 +5247,38 @@
         "Changes f16 rounding for shipped shaders by default, including v_interp_p2_f16 and v_fma_mix*_f16, which alters existing rendered output",
         "Census test asserts only exact ops (add, ldexp, mul); sqrt, rcp, rsq, exp and log are counted but not checked",
         "Default-path behavior depends on the DXIL translator and recompiler both being updated; a divergence between them would reintroduce the fail"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 811,
+      "title": "Recompiler: SDWA register uses come from the extension dword",
+      "url": "https://github.com/xcl-dev/xcl/pull/811",
+      "author": "upipibi",
+      "base": "main",
+      "head_sha": "204f4b91f12204b0c386e9c1599999d76b428f51",
+      "updated_at": "2026-11-29T20:41:18Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the rdna2 SDWA register-use test and the recompiler tests, including the new compare-destination sampler and mask-reduction cases. Confirm SGPR and VGPR reads and writes match the extension dword.",
+      "red_flags": [
+        "SDWA v_cmp without SD writes implicit VCC, but the new test expects no SGPR write, so VCC is not modeled there",
+        "x64_masks::uses is left separate and can diverge from the shared SDWA register-use rules",
+        "Test comment says 'implicit as in the plain form' while the assertion expects no VCC write"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
