@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T17:38:09Z",
+  "generated_at": "2026-11-30T17:39:53Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 521,
     "needing_tests": 217,
     "ready_to_merge": 25,
     "llm_cached": 217,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -853,6 +853,37 @@
         "Adds windows_sys ProcessStatus/Threading imports, but Cargo.toml is not in the changed-files list; the build may fail without a feature/depe",
         "NON_LOCAL query failures are silently mapped to None via .ok(), which can hide real driver errors in the memory report.",
         "Tiling and memory tests are measurement-only in the visible portion; confirm they assert anything rather than only printing numbers."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2722,
+      "title": "Stubs: record R8/R9 argument registers of stub calls in the report",
+      "url": "https://github.com/xcl-dev/xcl/pull/2722",
+      "author": "amazedturnip",
+      "base": "main",
+      "head_sha": "315e3f85e2eb51a490643560fca3e91c52d3c6be",
+      "updated_at": "2026-11-30T17:38:03Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "saintwolf"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm report.json lists first_args/last_args for called stubs with correct first/last R8/R9 values, and that the fields are omitted when no args were recorded. Run the stubs_args_tests module.",
+      "red_flags": [
+        "stub_report now takes r8/r9, which likely requires thunk code changes despite the claim of no thunk-bytes changes",
+        "Global ARGS mutex is taken on every stub call, adding contention on a hot path",
+        "Test-only pause hook lives in production stubs.rs and the ordinal-race logic is complex; the serde test is truncated in the diff"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3594,35 +3625,6 @@
         "Test code is taken from another contributor's PR; verify licensing and provenance before merging",
         "Hardcoded fixture counts (32_775 insts, 16_385 rpo, 120 reloads) are brittle to unrelated analysis changes",
         "Env-gated benchmark and DXIL baseline comparison paths are not exercised by default CI"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2722,
-      "title": "Stubs: record R8/R9 argument registers of stub calls in the report",
-      "url": "https://github.com/xcl-dev/xcl/pull/2722",
-      "author": "amazedturnip",
-      "base": "main",
-      "head_sha": "315e3f85e2eb51a490643560fca3e91c52d3c6be",
-      "updated_at": "2026-11-30T17:35:26Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm report.json lists first_args/last_args for called stubs with correct first/last R8/R9 values, and that the fields are omitted when no args were recorded. Run the stubs_args_tests module.",
-      "red_flags": [
-        "stub_report now takes r8/r9, which likely requires thunk code changes despite the claim of no thunk-bytes changes",
-        "Global ARGS mutex is taken on every stub call, adding contention on a hot path",
-        "Test-only pause hook lives in production stubs.rs and the ordinal-race logic is complex; the serde test is truncated in the diff"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
