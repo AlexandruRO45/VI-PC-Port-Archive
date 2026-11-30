@@ -1418,6 +1418,14 @@ either a rendered one (mean grey difference 0.05 to 0.3 of 255 against its own r
   e30970f1727063fd), and the lists recorded in that frame but submitted with the next one's work about 22 ms (mesh
   draws). So at most some 1.6 ms of the frame could overlap the drawing queue's work: a second host queue is not
   where the card's time is.
+- **Float compares tell a NaN by its bits now (`LEONIDA_NAN_EXACT`, on; after vilocity 598050b).** The title's NaN
+  guards are float compares, which the NVIDIA driver may fold under fast math; a NaN let through spreads in the
+  temporal filters as black blocks. With the change (runs d240 to d242, the same build otherwise): the same 202 of
+  25,687 programs do not translate as before; the first start makes its pipelines in the world (as after every
+  translator change), and in the next two tours no pipeline waits; the card's time a frame 36.5 ms against 36.8 in
+  the tour before the change (d233); the frames' scan shows reflections and leaves in fast turns, no black block.
+  (The 340 to 430 draws a frame "dropped without a host pipeline" in every run, before and after, are the ray
+  tracing structure builder's, left out on purpose while ray tracing is off.)
 
 ## Mesh programs on 32-lane waves, and their own output counts (2026-11-28)
 
