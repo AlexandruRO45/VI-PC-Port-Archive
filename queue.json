@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T13:25:58Z",
+  "generated_at": "2026-11-30T13:32:43Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 489,
-    "needing_tests": 209,
+    "needing_tests": 211,
     "ready_to_merge": 11,
-    "llm_cached": 209,
-    "llm_calls_this_run": 0
+    "llm_cached": 211,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -149,7 +149,7 @@
       "author": "saintwolf",
       "base": "main",
       "head_sha": "5737eb7eea91dec5f8b0050f26c0d2c247a08f13",
-      "updated_at": "2026-11-30T12:12:46Z",
+      "updated_at": "2026-11-30T13:26:41Z",
       "goal": true,
       "gpu_targets": [
         "nvidia"
@@ -559,6 +559,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1601,
+      "title": "D3D12.X: guard disk_stores removal on ShaderCacheSession SetDeleteOnDestroy",
+      "url": "https://github.com/xcl-dev/xcl/pull/1601",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "0003178b8c8bd642a8916b4687e8698a5afe99cc",
+      "updated_at": "2026-11-30T13:15:33Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "thehollowedone"
+      ],
+      "disagrees": true,
+      "testing_hint": "Run the new stale_delete_on_destroy_does_not_evict_newer_disk_store test and confirm the shader cache entry written by s3 remains findable after stale s2 is dropped. Also confirm the owning session still clears its disk_",
+      "red_flags": [
+        "No test covers the positive path where the current Arc is the owner and the entry should still be removed.",
+        "Test relies on unsafe raw COM pointer handling and shared global disk_stores state, so it may interfere with other tests run in parallel."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1264,
       "title": "VFS: hook FindFirstFileExA, which Windows does not send to the W hooks",
       "url": "https://github.com/xcl-dev/xcl/pull/1264",
@@ -815,39 +848,6 @@
         "Adds windows_sys ProcessStatus/Threading imports, but Cargo.toml is not in the changed-files list; the build may fail without a feature/depe",
         "NON_LOCAL query failures are silently mapped to None via .ok(), which can hide real driver errors in the memory report.",
         "Tiling and memory tests are measurement-only in the visible portion; confirm they assert anything rather than only printing numbers."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1601,
-      "title": "D3D12.X: guard disk_stores removal on ShaderCacheSession SetDeleteOnDestroy",
-      "url": "https://github.com/xcl-dev/xcl/pull/1601",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "0003178b8c8bd642a8916b4687e8698a5afe99cc",
-      "updated_at": "2026-11-30T13:15:33Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "thehollowedone"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the new stale_delete_on_destroy_does_not_evict_newer_disk_store test and confirm the shader cache entry written by s3 remains findable after stale s2 is dropped. Also confirm the owning session still clears its disk_",
-      "red_flags": [
-        "No test covers the positive path where the current Arc is the owner and the entry should still be removed.",
-        "Test relies on unsafe raw COM pointer handling and shared global disk_stores state, so it may interfere with other tests run in parallel."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5136,6 +5136,33 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1470,
+      "title": "XAudio2: honor requested alignment for 32-bit APU addresses in ApuAlloc",
+      "url": "https://github.com/xcl-dev/xcl/pull/1470",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "7fa09f37b99fc8feef6a063f4f4d07cbb50b73cb",
+      "updated_at": "2026-11-30T13:24:47Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the acphal unit tests, including apu_alloc_honors_alignment_for_apu_address. Confirm that ApuAlloc returns APU addresses aligned to the requested value (e.g. 0x20000) after a smaller prior allocation.",
+      "red_flags": [
+        "No test covers alignments above 0x1000 that cannot fit in the remaining APU window; those cases should return E_OUTOFMEMORY.",
+        "Only one alignment value (0x20000) is exercised; non-power-of-two and zero alignments are not tested."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1433,
       "title": "VFS: validate CreateFile2 parameters before reading flags",
       "url": "https://github.com/xcl-dev/xcl/pull/1433",
@@ -5170,7 +5197,7 @@
       "author": "b3IKK",
       "base": "main",
       "head_sha": "ce99e53ac3ed43c7e74d445f949ecf856ade445b",
-      "updated_at": "2026-11-30T13:24:33Z",
+      "updated_at": "2026-11-30T13:24:44Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -6182,6 +6209,33 @@
       "red_flags": [
         "Named exports whose index falls past the skipped range are not covered by the new test; verify the names loop handles them",
         "The break stops all later entries; confirm no valid ordinal can follow an overflowing one"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 609,
+      "title": "GameInput: XCL_PRESS_HOLD holds scripted presses longer",
+      "url": "https://github.com/xcl-dev/xcl/pull/609",
+      "author": "pablogonz12",
+      "base": "main",
+      "head_sha": "1178e8a37e78cc31c99f2d4e0883c7bebb6e7448",
+      "updated_at": "2026-11-30T13:24:46Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm default behavior is unchanged without XCL_PRESS_HOLD, then set XCL_PRESS_HOLD=8 and check that a scripted A press is registered by a title with slow frame times. Run the new held() unit test.",
+      "red_flags": [
+        "XCL_PRESS_HOLD accepts 'inf' (parses as f64 and passes h > 0.0), which would hold a button indefinitely",
+        "Hold is read once via OnceLock, so changing the variable mid-run has no effect; this is not documented in the diff"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
