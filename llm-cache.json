@@ -508,16 +508,6 @@
       "test_tier": 0,
       "testing_hint": "Confirm the 7 CPU-only generator tests pass, including the 24 knob combinations translating with structured control flow on and off. Check that the generated RDNA2 disassembly matches the knobs."
     },
-    "1781:dbdc480262a0c12df0e9e0598bb8759fc1f79a08": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The new test silently passes without sparse-page support, so it may give no coverage on CI adapters lacking that feature",
-        "page_home is now called for all pages before any home_again; confirm page_home has no side effects that depend on ordering"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Confirm a multi-page physical read or write that fails on a later page leaves earlier sparse homes uncommitted, and that successful multi-page transfers behave as before. The new test returns early without sparse-page su"
-    },
     "1827:cea3f4fa1ae79e7a956cea6394c0495d1e9f2cfe": {
       "gpu_targets": [
         "nvidia",
@@ -656,6 +646,20 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the upper_lanes unit tests, especially the new NULL-dst EXEC preservation, B32 SAVEEXEC special-source, and MIMG TFE/LWE fifth-VGPR cases. Confirm vgpr_writes doesn't panic on an empty operand list."
+    },
+    "2143:54387a46ad1fa4463ac70b90abf2f2fb52daf046": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "assert_gpu_parity returns early via skip_test when DXC or a GPU is missing, so the tests can pass without executing any comparison",
+        "Expected values in the verify closures are hardcoded and not independently derived from the ISA spec",
+        "Diff is truncated mid-assertion in the final test, so the full file could not be reviewed"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run the three parity tests on a machine with DXC and a GPU. Confirm each wave32, split-wave64, and native-wave64 pass shows bit-exact memory and VGPR parity between direct DXIL and HLSL output."
     },
     "2151:aa825c088e65db380f67a112e0474e56ea841b6a": {
       "gpu_targets": [],
