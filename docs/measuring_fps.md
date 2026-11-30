@@ -64,7 +64,7 @@ A change of code, or a switch that cannot be turned in play, needs separate runs
   stayed in the menu showed 60 throughout (seen once, 2026-11-30).
 - With two runs a side, do not claim a difference smaller than the spread between runs of the same side.
 - `python -I tools/d3d12_ab_compare.py plan --pairs 4` prints such an order; `abba A:<run> B:<run> B:<run> A:<run> ...`
-  reads the runs in that order (folders of `scripts/game-gate.ps1`, docs/game_gate.md, or logs): one value a run (its
+  reads the runs in that order (logs, or the game gate's run folders with their `summary.json`): one value a run (its
   world median frame time), neighbouring pairs, the effect with its standard error and 95 % interval from at least
   4 balanced pairs, and "B faster" or "B slower" only when the interval leaves 0 out and all pairs but one agree.
 

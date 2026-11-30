@@ -5,7 +5,7 @@
     python -I tools/d3d12_ab_compare.py plan --pairs 4 [--switch] [--json]
 
 `abba` compares separate runs given in the order they were run (docs/measuring_fps.md, section 3). A run is a
-folder of scripts/game-gate.ps1 (its summary.json: the median of the presents' frame times in the world, and a run
+folder of the game gate (its summary.json: the median of the presents' frame times in the world, and a run
 whose verdict is not PASS is left out) or a log (the frame lines of tools/d3d12_run_fps.py with 1,000 draws a frame
 or more: the world). Each run gives one value, its median frame time in ms: frames within a run follow each other
 and are not independent samples, so a run is the unit.
