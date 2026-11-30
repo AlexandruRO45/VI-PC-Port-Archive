@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T12:47:55Z",
+  "generated_at": "2026-11-30T12:49:24Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 486,
-    "needing_tests": 210,
+    "gate_passing_candidates": 488,
+    "needing_tests": 211,
     "ready_to_merge": 10,
-    "llm_cached": 210,
-    "llm_calls_this_run": 3
+    "llm_cached": 211,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -3228,6 +3228,31 @@
         "New unsafe code: raw pool indices tagged with a SYS bit, unsafe impl Send for SysPools, and global Mutex state",
         "Lock ordering across SYS_POOLS, HOT, and State fields (pool_heap, cool, take_sys_tile) is not evident and needs checking for deadlock"
       ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2957,
+      "title": "XGameRuntime: separate XUser COM lookup ID namespaces",
+      "url": "https://github.com/xcl-dev/xcl/pull/2957",
+      "author": "kotekompotek",
+      "base": "main",
+      "head_sha": "5c883c1149df5b45cccd78790b56fd3e6ee1faad",
+      "updated_at": "2026-11-27T10:56:37Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:docs-ci",
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xcl unit tests, especially xuser_lookup_slots_keep_id_namespaces_separate. Confirm slot 10 accepts only the local ID, slot 12 accepts only the XUID, and XUserAddByIdWithUiAsync still resolves via find_user.",
+      "red_flags": [],
       "triaged_by": "claude-haiku-5-5"
     },
     {
