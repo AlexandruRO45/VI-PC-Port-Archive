@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T23:31:10Z",
+  "generated_at": "2026-11-30T23:32:50Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 545,
+    "gate_passing_candidates": 544,
     "needing_tests": 213,
-    "ready_to_merge": 33,
+    "ready_to_merge": 32,
     "llm_cached": 213,
     "llm_calls_this_run": 0
   },
@@ -6765,16 +6765,6 @@
       "checked_by": [
         "BBareth",
         "saintwolf"
-      ]
-    },
-    {
-      "number": 3368,
-      "title": "Recompiler: read shader rodata on sub-dword global/flat loads in HLSL and Direct DXIL",
-      "url": "https://github.com/xcl-dev/xcl/pull/3368",
-      "head_sha": "8645f312c3c868b40f25774e3f0055f74db12123",
-      "checked_by": [
-        "saintwolf",
-        "tiagonleal"
       ]
     },
     {
