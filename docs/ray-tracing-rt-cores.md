@@ -53,7 +53,13 @@ emulate that. It does two things instead:
 **Compressed index streams.** Most of the title's geometry gives the builder an R16_TYPELESS "index buffer" that
 is a compressed meshlet stream, not indices. `VICTORY_NATIVE_RT_DECODE=1` expands it on the card
 (`dxr/decode.hlsl`) into R32 indices, every read bounds-checked and every triangle checked (a bad one becomes
-(0, 0, 0) and is counted). Without it those builds are refused (fail closed). The layout, little endian:
+(0, 0, 0) and is counted). Without it those builds are refused (fail closed). The 8-byte vertex that comes with
+most of these streams is 24-24-16 quantized, with a 32-byte header before the vertices (`bias.xyz`, `swizzle`,
+`scale.xyz`; swizzle 0 is a mirror, 1 a rotation of the axes) and the console builder's winding flag in bit 15 of
+the vertex stride (as `XboxBvhBuilder.dll::LoadTriangles` reads them; found in trustno1's VIctory `hwrt.rs`). The
+build reads its words 1-3 as UNORM16 with a geometry `Transform3x4` made from the header, which gives the console's
+positions; without it the meshes were scaled, shifted and permuted, which made both large light and dark patches on
+interior walls and most of the traversal cost in the city. The layout of the stream, little endian:
 
 | at | what |
 |---|---|
@@ -103,7 +109,8 @@ prepare step does that). The screen-space stand-ins (`VICTORY_AMBIENT`, `VICTORY
 | `VICTORY_AMBIENT_RT=<least>[,<most>]` | 1,4 | under native RT the diffuse stand-in keeps the traced light between least and most times its estimate; `0`: no stand-in for it |
 | `VICTORY_BVH_BUILDER=1` | off | the title's own builder runs; the root word is then left as the title has it |
 | `VICTORY_NATIVE_RT_TWO_PASS=0` | on | no two-pass (opaque, then non-opaque) candidate loop |
-| `VICTORY_NATIVE_RT_FBT_TWOPASS=1` | off | the two-pass loop for front/back-tracking traversals too |
+| `VICTORY_NATIVE_RT_FBT_TWOPASS` | checked | front/back-tracking traversals (the probes' "inside geometry" test): unset, two opaque hardware traces (back faces, then front faces up to the back face found), each checked for the face it committed; a lane that got the wrong face (a `TRIANGLE_CULL_DISABLE` instance) runs the candidate loop after all. `0`: the candidate loop for every lane (before); `1`: the two traces unchecked |
+| `VICTORY_NATIVE_RT_FACE` | `decode` | compressed geometry and winding (host only): unset/`decode` the quantized vertices in the console's object space and every compressed triangle's second and third vertex swapped unless bit 15 of the stride says otherwise; `stream` the stream's order; `0` as before (UNORM16 words without the header, the stream's order); `all`, `mirror`, `decode+plain` experiments turning instances' winding over |
 | `VICTORY_NATIVE_RT_REFIT=1`, `_REFIT_PERIOD=<n>` | off, 64 | refit dynamic bottom levels instead of building them again |
 | `VICTORY_DXR_STRICT_TLAS=1` | off | no top level reused in place |
 | `VICTORY_NATIVE_RT_DUMP_INDICES=<dir>[,<n>]` | off | diagnostics: write the first n typeless index streams and their vertices to `<dir>` (layout in `dxr/dump.rs`) |
@@ -155,10 +162,10 @@ In all, 55 of the title's programs have traversals on ray queries. Behind the tr
 
 ## Known gaps
 
-- **Cost.** About half the frame rate in the city and about a third in the house (table above). Not yet broken down
-  by pipeline.
-- **Interiors with the stand-ins off.** The traced diffuse light is right in direction (the window side lit, the far
-  side darker) but shows soft light and dark patches on walls; with the stand-ins on (the default) it is clean.
+- **Cost.** See the PR's table; by pipeline (diagnostics build, `VICTORY_GPU_TIMING=1` with `VICTORY_D3D12_DRED=1`)
+  the traces themselves are the cost, the structures' builds 3-4 ms a frame.
+- **Interiors with the stand-ins off** now show the traced light evenly; the face convention against DXR's front face
+  rests on A/B runs in one house (`VICTORY_NATIVE_RT_FACE`), not on the console's hardware definition.
 - **Not on the RT cores:** `CS_TraceShadowRays_Checkerboard` (its own LDS data may reach the traversal's stack ring;
   proving it cannot is not done), the five computed-index `CS_TraceShadowRays_*` programs (they do not translate with
   RT on or off: a structure's descriptor used only as an address), and the four shared-form `CS_RaytraceVBuffer_*`
