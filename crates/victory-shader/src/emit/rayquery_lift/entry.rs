@@ -33,6 +33,7 @@ pub(crate) fn peel(p: &Program, st: &Structured, res: &Resources, threads: u32) 
     }
     let scalar = res.scalar.iter().copied().collect();
     let a = Analyzer::new(p, st, res, &scalar);
+    let roots = std::cell::RefCell::new(Vec::new());
     let regions = a
         .candidates()
         .into_iter()
@@ -42,9 +43,13 @@ pub(crate) fn peel(p: &Program, st: &Structured, res: &Resources, threads: u32) 
             let (pre, dispatch, root) = super::why(a.root_dispatch(h, &nodes, site), || {
                 format!("loop B{h}@{at:#x}: no root dispatch (null-root / limit gate before the first intersection) to peel")
             })?;
-            super::initial::prefix(&a, (pre, h), dispatch, site.0, root, &nodes, threads)
+            let prefix = super::initial::prefix(&a, (pre, h), dispatch, site.0, root, &nodes, threads)?;
+            // (`root_dispatch` proved it the load of the top level's root word)
+            roots.borrow_mut().push(a.def_inst(root)?.1.machine.offset);
+            Some(prefix)
         })
         .collect::<Vec<_>>();
+    crate::emit::lower::set_root_loads(roots.into_inner());
     if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
         eprintln!("Root dispatch versions: {}", regions.len())
     }

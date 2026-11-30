@@ -131,6 +131,7 @@ fn append_native_rt_key(bytes: &mut Vec<u8>, enabled: bool, get: impl Fn(&str) -
         "VICTORY_NATIVE_RT_FILTER",
         "VICTORY_NATIVE_RT_TWO_PASS",
         "VICTORY_NATIVE_RT_FBT_TWOPASS",
+        "VICTORY_BVH_BUILDER",
     ] {
         bytes.extend_from_slice(name.as_bytes());
         bytes.push(b'=');
@@ -415,6 +416,7 @@ mod tests {
             "VICTORY_NATIVE_RT_FILTER",
             "VICTORY_NATIVE_RT_TWO_PASS",
             "VICTORY_NATIVE_RT_FBT_TWOPASS",
+            "VICTORY_BVH_BUILDER",
         ] {
             assert_eq!(key(false, knob), b"existing key");
             assert!(keys.insert(key(true, knob)), "{knob} aliased another mode");

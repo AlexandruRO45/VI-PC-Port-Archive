@@ -129,7 +129,7 @@ pub use lower::{host_settings, set_host_max_wave, set_host_nvidia, set_host_rdna
 pub use rect::rect_list_gs;
 pub use shader::{
     MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES,
-    SLOT_STRIDES_COUNT, SLOT_TABLE_STRIDES, SLOT_TLAS_0, SLOT_TLAS_1, SLOT_TLAS_2, USER_DATA_SPACE, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, USER_DISPATCH_THREADS_X, USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
+    SLOT_STRIDES_COUNT, SLOT_TABLE_STRIDES, SLOT_TLAS_0, SLOT_TLAS_1, SLOT_TLAS_2, USER_DATA_SPACE, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, USER_DISPATCH_THREADS_X, USER_BVH_EMPTY, USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
     raw_views, set_raw_views, set_view_heap_limit, view_heap_limit,
 };
 
@@ -142,6 +142,28 @@ pub use shader::{
 pub fn native_rt() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_NATIVE_RT").is_some_and(|v| v == "1"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// [`root_word_given`] for the tests of one thread (unset: off).
+    pub(crate) static ROOT_WORD_FOR_TESTS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Under native RT, unless the title's structure builder is asked for
+/// (`VICTORY_BVH_BUILDER=1`): a peeled traversal's load of the top level's
+/// root word (proved by the peel, `lower::set_root_loads`) gives 1 while the
+/// host says the title's structures are not built ([`USER_BVH_EMPTY`]). Only
+/// the title's builder programs write that word; without them no peeled ray
+/// query ever started. Programs that are not lifted have no such load.
+pub fn root_word_given() -> bool {
+    #[cfg(test)]
+    return ROOT_WORD_FOR_TESTS.with(std::cell::Cell::get).unwrap_or(false);
+    #[cfg(not(test))]
+    {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| native_rt() && std::env::var_os("VICTORY_BVH_BUILDER").is_none_or(|v| v != "1"))
+    }
 }
 
 /// `VICTORY_NATIVE_RT_ANYHIT=1`: lift traversals that keep a guest AnyHit body too.
@@ -697,6 +719,7 @@ fn emit_rt(
             eprintln!("{}", rayquery_lift::dump(p));
         }
     }
+    lower::set_root_loads(Vec::new());
     if rt_selected(c)
         && let crate::native::StageIo::Cs(cs) = native.io
         && let Some(q) = rayquery_lift::entry::peel(p, st, res, cs.threads.iter().product())
@@ -710,6 +733,7 @@ fn emit_rt(
             let res = resource::track(&q, &native.layout, native.stage, Some(&st))?;
             emit_once(c, native, &q, &st, &io, &res)
         })();
+        lower::set_root_loads(Vec::new());
         let rays = uses_ray_queries;
         if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
             let what = match &again {

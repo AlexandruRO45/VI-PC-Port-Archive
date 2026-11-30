@@ -106,6 +106,11 @@ pub const USER_ROOT_ADDRESS: u32 = 0x104;
 /// the group's width. Asked for by the structure builder's programs
 /// ([`crate::spill::is_spilled`]).
 pub const USER_DISPATCH_THREADS_X: u32 = 0x106;
+/// (native RT, [`super::root_word_given`]) `RootType::Other` code of a
+/// user-data dword the host sets: nonzero while the title's ray-tracing
+/// structures are not built (the title's structure builder does not run).
+/// A peeled ray query then starts without the title's root word.
+pub const USER_BVH_EMPTY: u32 = 0x108;
 
 /// `ShaderFlags` bits (metadata) and their `SFI0` feature bits.
 pub(crate) mod flags {

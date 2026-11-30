@@ -31,7 +31,7 @@ pub(super) mod intersect;
 #[path = "rayquery_lower.rs"]
 mod rayquery_lower;
 use rayquery_lower::{LiftPlan, RayState};
-pub(super) use rayquery_lower::{rt_label, set_rt_label};
+pub(super) use rayquery_lower::{rt_label, set_root_loads, set_rt_label};
 
 type Why = &'static str;
 
@@ -3767,9 +3767,20 @@ impl<'a> Lower<'a> {
                 139,
                 &[h, byte, iu, mask, align],
             );
+            // (hardware ray tracing) The root word of a structure only the host has built.
+            let rootless = (n == 1 && crate::emit::root_word_given() && rayquery_lower::is_root_load(inst.machine.offset)).then(|| {
+                let flag = self.host_word(RootType::Other(crate::emit::USER_BVH_EMPTY), 0, 0);
+                let zero = self.s.m.i32(0);
+                self.s.m.cmp(self.cur, pred::NE, flag, zero)
+            });
+            let c = self.cur;
             for k in 0..n {
                 let x = self.s.m.extract(c, r, u32::from(k));
-                let x = self.as_int(x);
+                let mut x = self.as_int(x);
+                if let Some(empty) = rootless {
+                    let one = self.s.m.i32(1);
+                    x = self.s.m.select(c, empty, one, x);
+                }
                 self.write(inst, Reg::V(reg + k), x, guard);
             }
             return Ok(());

@@ -42,6 +42,30 @@ pub(in crate::emit) fn set_rt_label(label: String) {
     RT_LABEL.with(|l| *l.borrow_mut() = label);
 }
 
+thread_local! {
+    /// The machine offsets of the loads of a structure's root word (`global_load_dword` of the
+    /// top level's header dword 12) that a root-dispatch peel proved, in the program this
+    /// thread lowers ([`set_root_loads`]).
+    static ROOT_LOADS: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The root-word loads of the program about to be lowered (none: `Vec::new()`).
+///
+/// A peeled traversal keeps the title's gate "the root word is positive" in front of its ray
+/// query. The word lies in the structure's header in title memory, which only the title's
+/// builder programs write; with hardware ray tracing alone they do not run, the word reads 0
+/// and no query was ever started (run r219: every ray of the screen-probe trace ended as a
+/// miss behind the loops). While the host says the title's structures are not built
+/// (`USER_BVH_EMPTY`; [`crate::emit::root_word_given`]) such a load gives 1: the query then runs on the structure the host
+/// bound, an empty one where the title has none.
+pub(in crate::emit) fn set_root_loads(offsets: Vec<usize>) {
+    ROOT_LOADS.with(|l| *l.borrow_mut() = offsets);
+}
+
+pub(in crate::emit) fn is_root_load(offset: usize) -> bool {
+    ROOT_LOADS.with(|l| l.borrow().contains(&offset))
+}
+
 pub(in crate::emit) fn rt_label() -> String {
     RT_LABEL.with(|l| l.borrow().clone())
 }
