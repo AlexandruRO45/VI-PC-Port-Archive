@@ -220,17 +220,6 @@
       "test_tier": 1,
       "testing_hint": "Run the xasync unit tests, including get_result_writes_zero_used_while_pending. Confirm *used is set to 0 on the E_PENDING and negative-status paths, and that the success path is unchanged."
     },
-    "1208:959e7a829f2108ebf93c10e5f924f476df4c5549": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Behavior change: a delay-import parse error that previously only warned is now a hard load failure, which could reject DLLs that loaded befo",
-        "Test hardcodes data directory offsets (0x58 + 0x70 + 13*8) and a fixed temp filename shared across attempts; fragile if header layout or tem",
-        "Unclear whether fail() also unregisters, so the explicit unregister_mapped call may be redundant or mismatched with the normal import-failur"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the new loader unit test and confirm a DLL with a malformed delay-import table fails with a 'delay-import table' error and is not left registered. Also confirm well-formed delay-import DLLs still load."
-    },
     "1212:54ae876d011117193aaf4046a50315439df78ea5": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",

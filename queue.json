@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T18:37:31Z",
+  "generated_at": "2026-11-30T18:41:00Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 529,
-    "needing_tests": 218,
-    "ready_to_merge": 26,
-    "llm_cached": 218,
-    "llm_calls_this_run": 1
+    "needing_tests": 217,
+    "ready_to_merge": 27,
+    "llm_cached": 217,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1037,36 +1037,6 @@
       "red_flags": [
         "Changes emitted DXIL for every S_LOAD path, so generated shader output shifts broadly, not just the misaligned case",
         "Regression test covers only one and two memory windows and hardcodes SGPR indices and window layout"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1208,
-      "title": "PE loader: a broken delay-import table fails the load",
-      "url": "https://github.com/xcl-dev/xcl/pull/1208",
-      "author": "Longno242",
-      "base": "main",
-      "head_sha": "959e7a829f2108ebf93c10e5f924f476df4c5549",
-      "updated_at": "2026-11-30T18:33:48Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "saintwolf"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the new loader unit test and confirm a DLL with a malformed delay-import table fails with a 'delay-import table' error and is not left registered. Also confirm well-formed delay-import DLLs still load.",
-      "red_flags": [
-        "Behavior change: a delay-import parse error that previously only warned is now a hard load failure, which could reject DLLs that loaded befo",
-        "Test hardcodes data directory offsets (0x58 + 0x70 + 13*8) and a fixed temp filename shared across attempts; fragile if header layout or tem",
-        "Unclear whether fail() also unregisters, so the explicit unregister_mapped call may be redundant or mismatched with the normal import-failur"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6647,6 +6617,16 @@
       "checked_by": [
         "Blelle",
         "Pipodi"
+      ]
+    },
+    {
+      "number": 1208,
+      "title": "PE loader: a broken delay-import table fails the load",
+      "url": "https://github.com/xcl-dev/xcl/pull/1208",
+      "head_sha": "959e7a829f2108ebf93c10e5f924f476df4c5549",
+      "checked_by": [
+        "coolpersonnn",
+        "saintwolf"
       ]
     },
     {
