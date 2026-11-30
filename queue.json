@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T04:57:22Z",
+  "generated_at": "2026-11-30T04:58:39Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 400,
-    "needing_tests": 162,
+    "gate_passing_candidates": 399,
+    "needing_tests": 157,
     "ready_to_merge": 2,
-    "llm_cached": 162,
-    "llm_calls_this_run": 5
+    "llm_cached": 157,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -488,36 +488,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2521,
-      "title": "XGameRuntime: refresh blob sizes after replacement (#2421)",
-      "url": "https://github.com/xcl-dev/xcl/pull/2521",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "c5f68eddf00db07ada4c5cddedabddf9c7eff300",
-      "updated_at": "2026-11-30T01:46:32Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "relativespace2K"
-      ],
-      "disagrees": true,
-      "testing_hint": "Run the Windows-only blob_entry_reports_replaced_file_size_from_path test and the blob enumeration tests. Confirm blob sizes reflect the replaced file contents after an atomic write.",
-      "red_flags": [
-        "metadata read errors are silently mapped to size 0 via unwrap_or(0), which can hide failures",
-        "the regression test assumes the DirEntry metadata stays stale after replacement, which is platform-dependent and not guaranteed",
-        "the new test is #[cfg(windows)] only, so non-Windows CI will not exercise the changed path"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2511,
       "title": "D3D12.X: fix null UAV fallback and MSAA/typeless companion SRVs",
       "url": "https://github.com/xcl-dev/xcl/pull/2511",
@@ -902,68 +872,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3500,
-      "title": "Recompiler: direct DXIL CS/MS IR cuts (rodata skip, scalar/flat windows, wave64 mask elision, sampler waterfall)",
-      "url": "https://github.com/xcl-dev/xcl/pull/3500",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "f0e8c1ad5abe80ba616df7a2d050703525bc1ac3",
-      "updated_at": "2026-11-30T04:39:31Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Compare compute and mesh shader output with and without XCL_X64_ALL_MASKS set, on wave32 and split wave64 paths. Confirm shaders using s_getpc_b64 still emit rodata probes and sampler waterfall lookups resolve correctly.",
-      "red_flags": [
-        "Mask exchange batching and elision change split wave64 synchronization; a wrong elision could corrupt lane masks silently",
-        "Rodata skip keys only on presence of S_GETPC_B64; constant data reached by other means would be dropped",
-        "Five independent IR passes bundled in one 800+ line PR; the combined interaction is harder to validate than each alone"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3484,
-      "title": "Tests: account for deferred stand-in pipeline release",
-      "url": "https://github.com/xcl-dev/xcl/pull/3484",
-      "author": "bmjask",
-      "base": "main",
-      "head_sha": "1f517a05efdb76b13744ffc1b7a48be3270029b4",
-      "updated_at": "2026-11-30T00:20:31Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 0,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the concurrent stand-in regression test repeatedly to confirm it passes deterministically. Check that the winner stays at 1 ref until the captured late release, then drops to 0, with the root signature count at 1.",
-      "red_flags": [
-        "Test now depends on the internal late_release deferral mechanism, so it may break if that routing changes.",
-        "The initial let_go_taken() call discards its return value; it only serves to initialize capture state, which is easy to misread."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3472,
       "title": "Tests: recording-memory tests leave no fake allocator backing behind",
       "url": "https://github.com/xcl-dev/xcl/pull/3472",
@@ -989,37 +897,6 @@
         "drop_synthetic_for_test removes backings without releasing them, which could hide real leaks rather than fix the cleanup path",
         "bind.rs change adds a helper call outside the scope described in the summary",
         "PR description is truncated mid-sentence at the alloc_pool.rs item"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3470,
-      "title": "Shaders: fail safe on unknown cache settings",
-      "url": "https://github.com/xcl-dev/xcl/pull/3470",
-      "author": "bmjask",
-      "base": "main",
-      "head_sha": "c2393f82f8f6fa9440f85bfc0a51224a23bc1066",
-      "updated_at": "2026-11-30T00:27:49Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the shaders.rs unit tests and the standin deferred-release test. Confirm known operational XCL_* switches leave the settings key unchanged while unknown XCL_* variables change it.",
-      "red_flags": [
-        "Unknown XCL_* variables now alter the prepared-cache key, so existing caches will miss for any environment with an extra XCL_ variable set.",
-        "standin.rs test edits (discarded let_go_taken() result, new LET_GO cleanup) go beyond the summary's stated scope of a single shaders.rs comm"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2770,37 +2647,6 @@
         "Diff is truncated, so the full change to on_set_pipeline_state and the rest of the list-state sync cannot be fully reviewed.",
         "The on_create_with_backing edit leaves an empty `if` body after removing the state assignment, which is dead code and should be cleaned up.",
         "Changing the DSVFormat of all graphics PSOs to the PC format alters rendering output across every title using format 118, so it needs visual"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2799,
-      "title": "D3D12.X: GPU-only buffers placed outside the memory windows live in them",
-      "url": "https://github.com/xcl-dev/xcl/pull/2799",
-      "author": "MacieGx",
-      "base": "main",
-      "head_sha": "321ada6adef2953aeb0f49720b7f929fee1693a9",
-      "updated_at": "2026-11-30T01:42:18Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that a buffer placed outside the memory windows is readable and writable by shaders through its views and root addresses after first use, and that ranges with committed CPU pages still place as before.",
-      "red_flags": [
-        "Diff is truncated mid-function in place_outside_buffer and the bind.rs description is cut off, so the full change cannot be reviewed.",
-        "outside_buffers_in_use scans up to 64 table slots per draw/dispatch with raw guest-memory reads and a heuristic V# check (d[3] >> 30), which"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

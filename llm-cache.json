@@ -476,17 +476,6 @@
       "test_tier": 2,
       "testing_hint": "Verify null UAV fallbacks for 1D/2D/3D array and MSAA image UAVs and MSAA/typeless companion SRVs create without debug-layer errors or device removal (0x887A0001) on both vendors' drivers."
     },
-    "2521:c5f68eddf00db07ada4c5cddedabddf9c7eff300": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "metadata read errors are silently mapped to size 0 via unwrap_or(0), which can hide failures",
-        "the regression test assumes the DirEntry metadata stays stale after replacement, which is platform-dependent and not guaranteed",
-        "the new test is #[cfg(windows)] only, so non-Windows CI will not exercise the changed path"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the Windows-only blob_entry_reports_replaced_file_size_from_path test and the blob enumeration tests. Confirm blob sizes reflect the replaced file contents after an atomic write."
-    },
     "2533:509709e747cd70d43cb77a1890ec0571c086520a": {
       "gpu_targets": [
         "nvidia",
@@ -958,19 +947,6 @@
       ],
       "test_tier": 2,
       "testing_hint": "Run with XCL_ADAPTER set to each vendor's adapter and confirm the adapter, tier, and DXGI budget output is reported, and that WARP or no-GPU hosts skip cleanly. Check the tiling and memory snapshots are plausible."
-    },
-    "2799:321ada6adef2953aeb0f49720b7f929fee1693a9": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-function in place_outside_buffer and the bind.rs description is cut off, so the full change cannot be reviewed.",
-        "outside_buffers_in_use scans up to 64 table slots per draw/dispatch with raw guest-memory reads and a heuristic V# check (d[3] >> 30), which"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify that a buffer placed outside the memory windows is readable and writable by shaders through its views and root addresses after first use, and that ranges with committed CPU pages still place as before."
     },
     "2858:c3467c18e0cccebd224e0ee3c260d3fa3bead52f": {
       "gpu_targets": [
@@ -1772,19 +1748,6 @@
       "test_tier": 3,
       "testing_hint": "Verify that a rejected prepared pipeline library keeps the real renderer active with runtime PSO creation on normal launch, and that XCL_PREPARE_CACHE_ONLY=1 exits with 0x7C1_0003 before guest entry."
     },
-    "3470:c2393f82f8f6fa9440f85bfc0a51224a23bc1066": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Unknown XCL_* variables now alter the prepared-cache key, so existing caches will miss for any environment with an extra XCL_ variable set.",
-        "standin.rs test edits (discarded let_go_taken() result, new LET_GO cleanup) go beyond the summary's stated scope of a single shaders.rs comm"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the shaders.rs unit tests and the standin deferred-release test. Confirm known operational XCL_* switches leave the settings key unchanged while unknown XCL_* variables change it."
-    },
     "3472:be8bce2d03a0d5ec485ed28ac236601f0d25f7fa": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -1795,33 +1758,6 @@
       ],
       "test_tier": 0,
       "testing_hint": "Run the xcl lib tests for list_x, alloc_pool, and bind, including the recording-memory and reset tests, and confirm no misaligned-pointer abort (0xc0000409) occurs when a later test reuses the stack address."
-    },
-    "3484:1f517a05efdb76b13744ffc1b7a48be3270029b4": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test now depends on the internal late_release deferral mechanism, so it may break if that routing changes.",
-        "The initial let_go_taken() call discards its return value; it only serves to initialize capture state, which is easy to misread."
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run the concurrent stand-in regression test repeatedly to confirm it passes deterministically. Check that the winner stays at 1 ref until the captured late release, then drops to 0, with the root signature count at 1."
-    },
-    "3500:f0e8c1ad5abe80ba616df7a2d050703525bc1ac3": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Mask exchange batching and elision change split wave64 synchronization; a wrong elision could corrupt lane masks silently",
-        "Rodata skip keys only on presence of S_GETPC_B64; constant data reached by other means would be dropped",
-        "Five independent IR passes bundled in one 800+ line PR; the combined interaction is harder to validate than each alone"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Compare compute and mesh shader output with and without XCL_X64_ALL_MASKS set, on wave32 and split wave64 paths. Confirm shaders using s_getpc_b64 still emit rodata probes and sampler waterfall lookups resolve correctly."
     },
     "3504:2bbfff691a7074d617ab171d85e14dc37151c082": {
       "gpu_targets": [
