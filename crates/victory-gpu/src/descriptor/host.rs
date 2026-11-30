@@ -6725,8 +6725,12 @@ mod tests {
         let Some(host) = host() else {
             return; // no host GPU here
         };
-        let memory = vec![0u64; 1 << 13];
-        let start = (memory.as_ptr() as u64).next_multiple_of(4096);
+        // From the start of a 4 MiB window of title memory: whether a view lies on
+        // an element goes by its offset in the window's copy, which an address
+        // merely on 4,096 bytes left to the allocator (at `4096 * j + 8` the view
+        // below at 8 is on a 456-byte element where `j % 57 == 1`).
+        let memory = vec![0u64; 1 << 20];
+        let start = (memory.as_ptr() as u64).next_multiple_of(4 << 20);
         // SAFETY: a plain CPU-side heap of one view.
         let cpu: ID3D12DescriptorHeap = unsafe {
             host.device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
