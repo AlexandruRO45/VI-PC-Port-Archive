@@ -508,6 +508,20 @@
       "test_tier": 0,
       "testing_hint": "Confirm the 7 CPU-only generator tests pass, including the 24 knob combinations translating with structured control flow on and off. Check that the generated RDNA2 disassembly matches the knobs."
     },
+    "1764:f5a93c3696aa6075f67a516fb989e3c8a9f8183d": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-function in set_graphics_root_signature, so the full bind logic and the list_type call sites cannot be fully reviewed.",
+        "retain_root_signature probes raw pointers and vtable entries for readability and non-null slots, a heuristic that is fragile and unsafe.",
+        "list_type calls orig_fn slot 8 and transmutes it without a visible check that 'this' is a valid adopted command list."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that ExecuteIndirect on COMPUTE lists binds only the compute root signature, and that DIRECT/BUNDLE lists bind both. Confirm root signatures stay valid after the title releases its reference."
+    },
     "1827:cea3f4fa1ae79e7a956cea6394c0495d1e9f2cfe": {
       "gpu_targets": [
         "nvidia",

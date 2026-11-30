@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T15:09:13Z",
+  "generated_at": "2026-11-30T15:10:43Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 502,
-    "needing_tests": 212,
+    "gate_passing_candidates": 503,
+    "needing_tests": 213,
     "ready_to_merge": 19,
-    "llm_cached": 212,
+    "llm_cached": 213,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -5119,6 +5119,37 @@
         "graphics_bound returns None on skip before trace_ui_draw; check that callers and pending state stay consistent when a draw is dropped",
         "Per-draw pso_async::resolve and pso_shaders lookups run whenever the variable is set; no test covers the skip path, only the hash parser",
         "Malformed or 0x-prefixed hash entries are silently dropped with no warning, so a typo can look like a no-op bisect step"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1764,
+      "title": "D3D12.X: respect compute lists and retain root signature in execute_i\u2026",
+      "url": "https://github.com/xcl-dev/xcl/pull/1764",
+      "author": "fixgep",
+      "base": "main",
+      "head_sha": "f5a93c3696aa6075f67a516fb989e3c8a9f8183d",
+      "updated_at": "2026-11-30T14:58:48Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that ExecuteIndirect on COMPUTE lists binds only the compute root signature, and that DIRECT/BUNDLE lists bind both. Confirm root signatures stay valid after the title releases its reference.",
+      "red_flags": [
+        "Diff is truncated mid-function in set_graphics_root_signature, so the full bind logic and the list_type call sites cannot be fully reviewed.",
+        "retain_root_signature probes raw pointers and vtable entries for readability and non-null slots, a heuristic that is fragile and unsafe.",
+        "list_type calls orig_fn slot 8 and transmutes it without a visible check that 'this' is a valid adopted command list."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
