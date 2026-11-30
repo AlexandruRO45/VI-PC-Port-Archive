@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T09:45:44Z",
+  "generated_at": "2026-11-30T09:47:22Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 447,
-    "needing_tests": 197,
-    "ready_to_merge": 2,
-    "llm_cached": 197,
-    "llm_calls_this_run": 1
+    "needing_tests": 196,
+    "ready_to_merge": 3,
+    "llm_cached": 196,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -75,38 +75,6 @@
         "Test file diff is truncated, so the full batching assertions could not be reviewed",
         "may_use_lds pre-scan heuristic (DS op classification, GDS check) gates batching; a miss could expand XCL_X_SLOT into LDS",
         "Single first_lane(exec) call is shared across the batch; correctness depends on no batched instruction writing EXEC"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1642,
-      "title": "Recompiler: close nested loop ranges with prefix maxima",
-      "url": "https://github.com/xcl-dev/xcl/pull/1642",
-      "author": "pmilewsskiedu-gif",
-      "base": "main",
-      "head_sha": "15e7f71bb755ed35c1a79f8a3564f028cf5746bd",
-      "updated_at": "2026-11-30T09:42:21Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Elytes"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the xcl recompiler unit tests, including nested_loop_tests, and confirm the fast closure matches the reference oracle on all subsets and seeded random cases. Spot-check a shader with crossing loops.",
-      "red_flags": [
-        "Only test-only oracles cover the new path; no end-to-end shader recompile with nested or crossing loops is shown",
-        "Fenwick prefix-max logic with deferred same-start writes is subtle; correctness rests entirely on the oracle tests"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -912,6 +880,35 @@
         "Per-draw index-range cache trusts the mirror write count; a stale range is possible if title memory changes without a mirror write",
         "Unsafe ReadProcessMemory path with a fallback that depends on copy_committed_pages behaving correctly for freed or protected pages",
         "Description is truncated mid-sentence (\"an indexed draw who\", \"Befo\"), so the full intended behavior cannot be verified from the text"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 973,
+      "title": "kbm: leave the cursor free after a click on the title bar",
+      "url": "https://github.com/xcl-dev/xcl/pull/973",
+      "author": "b4rightnow",
+      "base": "main",
+      "head_sha": "03d39a1b2b9799ad51530d05561810ff29c4dd58",
+      "updated_at": "2026-11-30T09:45:58Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that clicking the title bar of an inactive XCL window leaves the cursor visible and unclamped, and that a client-area click or Alt+Tab still captures it. Check the cursor state after a title-bar drag ends.",
+      "red_flags": [
+        "WM_EXITSIZEMOVE now returns None, so the cursor is no longer re-held after a move loop ends; this may conflict with the claim that dragging ",
+        "The WM_ACTIVATE hold path skips the GetForegroundWindow check, which changes when activation can capture the cursor."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5513,33 +5510,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 973,
-      "title": "kbm: leave the cursor free after a click on the title bar",
-      "url": "https://github.com/xcl-dev/xcl/pull/973",
-      "author": "b4rightnow",
-      "base": "main",
-      "head_sha": "03d39a1b2b9799ad51530d05561810ff29c4dd58",
-      "updated_at": "2026-11-30T09:39:58Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that clicking the title bar of an inactive XCL window leaves the cursor visible and unclamped, and that a client-area click or Alt+Tab still captures it. Check the cursor state after a title-bar drag ends.",
-      "red_flags": [
-        "WM_EXITSIZEMOVE now returns None, so the cursor is no longer re-held after a move loop ends; this may conflict with the claim that dragging ",
-        "The WM_ACTIVATE hold path skips the GetForegroundWindow check, which changes when activation can capture the cursor."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 864,
       "title": "kernelx: implement XMemIsToolsMemAvailable answering false on retail",
       "url": "https://github.com/xcl-dev/xcl/pull/864",
@@ -5939,6 +5909,16 @@
       "checked_by": [
         "throny",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 1642,
+      "title": "Recompiler: close nested loop ranges with prefix maxima",
+      "url": "https://github.com/xcl-dev/xcl/pull/1642",
+      "head_sha": "15e7f71bb755ed35c1a79f8a3564f028cf5746bd",
+      "checked_by": [
+        "BBareth",
+        "Elytes"
       ]
     }
   ]

@@ -504,19 +504,6 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests, especially decodes_the_console_only_instructions, and confirm CLWB and RDPID still decode for valid encodings while the conflicting-prefix #UD cases return None."
     },
-    "1642:15e7f71bb755ed35c1a79f8a3564f028cf5746bd": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Only test-only oracles cover the new path; no end-to-end shader recompile with nested or crossing loops is shown",
-        "Fenwick prefix-max logic with deferred same-start writes is subtle; correctness rests entirely on the oracle tests"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the xcl recompiler unit tests, including nested_loop_tests, and confirm the fast closure matches the reference oracle on all subsets and seeded random cases. Spot-check a shader with crossing loops."
-    },
     "1692:cf6d415843984e9c86eef29220fa2f188bfbcb60": {
       "gpu_targets": [
         "nvidia",
