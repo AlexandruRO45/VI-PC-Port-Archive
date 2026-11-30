@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T08:43:37Z",
+  "generated_at": "2026-11-30T08:45:21Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 444,
-    "needing_tests": 191,
+    "gate_passing_candidates": 446,
+    "needing_tests": 194,
     "ready_to_merge": 5,
-    "llm_cached": 190,
-    "llm_calls_this_run": 1
+    "llm_cached": 194,
+    "llm_calls_this_run": 4
   },
   "items": [
     {
@@ -2037,37 +2037,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3297,
-      "title": "D3D12.X: use null PC buffer UAV for shifted UMA buffers",
-      "url": "https://github.com/xcl-dev/xcl/pull/3297",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "5cd9be1c178887bc370f589c57b21eb7918860e5",
-      "updated_at": "2026-11-29T14:58:50Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that a UAV on a placed buffer with non-zero buffer_delta gets a null PC UAV and publishes 0, while the console slot still receives the exact UMA V# via buffer_view. Check the buffer-dimension null UAV path on both",
-      "red_flags": [
-        "Test diff is truncated mid-function, so the child-process test body and its assertions cannot be reviewed",
-        "Test relies on a test-only helper set_test_buffer_delta and a child-process re-exec pattern; confirm both exist and are portable",
-        "Null UAV for buffer dimension changes from texture fallback; a shader reading via GLOBAL could see unexpected zero data if slot publish orde"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3291,
       "title": "D3D12.X: sanitize reserved and placed resource descriptions and initial states",
       "url": "https://github.com/xcl-dev/xcl/pull/3291",
@@ -3001,7 +2970,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "568d085d0aa08f83e961addf9e57e84ebe859a9b",
-      "updated_at": "2026-11-26T06:17:40Z",
+      "updated_at": "2026-11-30T08:43:21Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3185,7 +3154,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "23c12a4200bfef126cda93c97fd190d9c21df74a",
-      "updated_at": "2026-11-26T06:22:15Z",
+      "updated_at": "2026-11-30T08:43:25Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3298,7 +3267,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "06e6c86d168bcf97f8832151fa12bbad06e10a45",
-      "updated_at": "2026-11-26T06:07:24Z",
+      "updated_at": "2026-11-30T08:43:03Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3689,7 +3658,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "0076516606324eb898d50f29cc7b5f1a06bd4450",
-      "updated_at": "2026-11-26T06:03:11Z",
+      "updated_at": "2026-11-30T08:43:01Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -4702,6 +4671,34 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1237,
+      "title": "XGameRuntime: XNetworking change registrations fire the initial callback",
+      "url": "https://github.com/xcl-dev/xcl/pull/1237",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "e2a4b1d3190260b7a8799b916b5de5f7a5b69ab1",
+      "updated_at": "2026-11-30T08:42:52Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run register_fires_an_initial_callback. Check that each register call fires exactly one callback on the queue with the expected value (port 3074, or a hint with network_initialized), and that a null callback returns E_IN",
+      "red_flags": [
+        "Record ownership is unclear if submit_callback fails after taking the record; the code frees it on any error.",
+        "Under an immediate queue the callback runs inline inside the register call, so a callback that re-enters networking could deadlock or recurs",
+        "Callback pointers are transmuted from raw usize without validation beyond the null check."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1230,
       "title": "Recompiler: align S_LOAD address components before addition",
       "url": "https://github.com/xcl-dev/xcl/pull/1230",
@@ -4734,6 +4731,62 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1219,
+      "title": "XAudio2: refuse invalid decoded buffers before they reach the decoder",
+      "url": "https://github.com/xcl-dev/xcl/pull/1219",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "4a01d21172b965e323d98e4e2bf12342a8bea836",
+      "updated_at": "2026-11-30T08:42:39Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run refused_decoded_submit_leaves_the_decoder_untouched on a machine with an audio device and confirm LoopCount 300 and a 65th queued buffer both return XAUDIO2_E_INVALID_CALL without changing the decoded output of the n",
+      "red_flags": [
+        "The test returns early with only an eprintln when no audio device exists, so it passes without exercising the new checks.",
+        "The test waits up to 3 seconds on wall-clock time for a buffer to finish, which may be flaky on loaded or slow audio hosts.",
+        "The XMA_TEST_LOCK mutex is added only to some tests; other tests that touch global XMA stats or DECODED_VOICES may still race."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1218,
+      "title": "kernelx: the title's LoadLibrary of a system DLL takes its own reference",
+      "url": "https://github.com/xcl-dev/xcl/pull/1218",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "8200da864e6576b8a63d6b33effc2ec441666ff7",
+      "updated_at": "2026-11-30T08:42:37Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that LoadLibrary followed by FreeLibrary on a System32 DLL leaves it loaded for the cached handle, and that a path-qualified LoadLibrary loads that exact file. Check under Wine too.",
+      "red_flags": [
+        "The bare-name test in load_library_impl duplicates the directory check in resolver::system_module and could drift from it.",
+        "GetModuleHandleExW return value is ignored, so a failed reference take would be silent.",
+        "Test depends on dciman32.dll and version.dll being present, and on Wine builtin-DLL behavior that is special-cased."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1216,
       "title": "PE loader: an import name at the top of the address space is an error",
       "url": "https://github.com/xcl-dev/xcl/pull/1216",
@@ -4757,6 +4810,36 @@
       "red_flags": [
         "The overflow error reports the hint RVA (hn) rather than the computed name RVA, which may be unclear in diagnostics.",
         "The new test depends on the directory_at_rva helper mapping a section at the top of the 32-bit address space; a helper change could make it "
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1214,
+      "title": "Recompiler: honour OP_SEL[1] for SRC1 in v_cmp_class_f16",
+      "url": "https://github.com/xcl-dev/xcl/pull/1214",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "b7254898babb4babf1c988ca5ca131e53cd269e5",
+      "updated_at": "2026-11-30T08:42:33Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run gpu_cmp_class_f16_honours_opsel1 in wave32 and wave64 and confirm OP_SEL[1] selects the high half of SRC1 as the class mask. Also run the existing recompiler suite for regressions.",
+      "red_flags": [
+        "Diff changes only the class branch; confirm other f16 compare ops that read SRC1 handle OP_SEL[1] consistently."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
