@@ -709,7 +709,32 @@ pub(crate) fn aside(bytes: usize) -> Option<usize> {
     }
 }
 
+/// `VICTORY_RECORDS_CBV_ASIDE=1`: constant buffers named by a table are copied
+/// aside when the draw or dispatch is recorded, as without records, instead of
+/// read in title memory when the card runs (the title may have written the
+/// next one's constants there by then). The copy is made at once, not at submit.
+pub(crate) fn cbv_aside() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_RECORDS_CBV_ASIDE").is_some_and(|v| v == "1"))
+}
+
 pub(crate) fn copy_aside(list: &crate::host::HostList, from: u64, len: u64) -> Option<u64> {
+    if cbv_aside() && len <= MOST {
+        let len = len.max(4) as usize;
+        let to = aside(len)?;
+        STATS[COPIED].fetch_add(1, Relaxed);
+        STATS[COPIED_BYTES].fetch_add(len as u64, Relaxed);
+        let into = unsafe { std::slice::from_raw_parts_mut(to as *mut u8, len) };
+        if covered(from, len as u64) {
+            // Title memory the card driver's own pools hold: mapped while
+            // the pool lives, so a plain copy (no guarded read per buffer).
+            unsafe { std::ptr::copy_nonoverlapping(from as *const u8, to as *mut u8, len) };
+        } else {
+            crate::host::read_there(from as *const u8, into);
+        }
+        let _ = list;
+        return Some(to as u64);
+    }
     if len > MOST {
         if STATS[LEFT].fetch_add(1, Relaxed) < 16 {
             tracing::warn!(from = format_args!("{from:#x}"), len, "records: title memory outside the card's reach, too long to copy for a draw; it reads nothing");

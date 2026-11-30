@@ -127,6 +127,14 @@ pub(crate) fn snap(list: &HostList, seq: u64, tag: &'static str, ranges: &[(u64,
         let path = p.dir.join(format!("{seq:05}-{tag}-{start:x}-{len:x}.bin"));
         let cpu = p.dir.join(format!("{seq:05}-{tag}cpu-{start:x}-{len:x}.bin"));
         let small = len <= 1 << 16;
+        if small {
+            // What title memory holds now, when the list is recorded: against
+            // what the card read when it ran (`{tag}`) it tells whether the
+            // title wrote there in between.
+            let mut bytes = vec![0u8; len as usize];
+            crate::host::read_there(start as *const u8, &mut bytes);
+            let _ = std::fs::write(p.dir.join(format!("{seq:05}-{tag}rec-{start:x}-{len:x}.bin")), &bytes);
+        }
         list.after_gpu(move || {
             let mut data = std::ptr::null_mut();
             unsafe {

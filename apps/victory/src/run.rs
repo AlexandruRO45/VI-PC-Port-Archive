@@ -81,7 +81,10 @@ pub fn run(
             .with_context(|| format!("loading FSR 4.1 from {}", dir.display()))?;
         // SAFETY: Windows supports setting the environment across threads.
         // No title code has run or queried DXGI yet.
-        unsafe { std::env::set_var("VICTORY_DISPLAY_MODE", "3840x2160") };
+        // With VICTORY_OUTPUT the FSR output is that size instead of 4K
+        // (the render size follows: output times the preset's scale).
+        let (w, h) = victory_loader::resolution::asked_output().unwrap_or((3840, 2160));
+        unsafe { std::env::set_var("VICTORY_DISPLAY_MODE", format!("{w}x{h}")) };
         let cache = cfg.cache_subdir(&format!("images/fsr-{}-4k-sdr", preset.name()))?;
         victory_loader::load(&prepared, &cache)?
     } else {
@@ -246,6 +249,12 @@ pub fn run(
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped and nothing of it has run yet.
         unsafe { victory_loader::resolution::apply_asked(image.base(), size) };
+    } else if execute {
+        // FSR sets the upscaler and its scale; only the output size comes
+        // from VICTORY_OUTPUT (the other switches would fight its patch).
+        let size = image.info().size_of_image as usize;
+        // SAFETY: as above.
+        unsafe { victory_loader::resolution::apply_output_only(image.base(), size) };
     }
     if !execute {
         println!("not executing (pass --execute to start the title)");

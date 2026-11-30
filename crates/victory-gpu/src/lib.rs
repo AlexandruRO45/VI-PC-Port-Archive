@@ -17,6 +17,7 @@
 
 #[cfg(windows)]
 mod ambient;
+mod brlock;
 #[cfg(windows)]
 mod lightprobe;
 #[cfg(windows)]

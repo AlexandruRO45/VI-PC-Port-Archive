@@ -1170,7 +1170,7 @@ struct Views {
 /// table is looked up here, on several recording threads at once in the
 /// world. Readers share it; only a view not seen before (a new table entry
 /// or shape) and a released resource take it alone.
-static VIEWS: std::sync::RwLock<Views> = std::sync::RwLock::new(Views {
+static VIEWS: crate::brlock::BrLock<Views> = crate::brlock::BrLock::new(Views {
     list: Vec::new(),
     index: std::collections::BTreeMap::new(),
     by_resource: std::collections::BTreeMap::new(),
@@ -1439,12 +1439,12 @@ fn shape_see(shape: &Shape, number: u32) {
     });
 }
 
-fn views_read() -> std::sync::RwLockReadGuard<'static, Views> {
-    VIEWS.read().unwrap_or_else(|e| e.into_inner())
+fn views_read() -> crate::brlock::ReadGuard<'static, Views> {
+    VIEWS.read()
 }
 
-fn views_write() -> std::sync::RwLockWriteGuard<'static, Views> {
-    VIEWS.write().unwrap_or_else(|e| e.into_inner())
+fn views_write() -> crate::brlock::WriteGuard<'static, Views> {
+    VIEWS.write()
 }
 
 /// For the memory line: the distinct views kept ([`Views`]), those of them

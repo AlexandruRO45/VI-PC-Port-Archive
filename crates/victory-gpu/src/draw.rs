@@ -2489,7 +2489,9 @@ impl State {
                     if let Some(view) = crate::descriptor::view(at) {
                         table_readable(list, ResourceType::Uav, &view, group.slot, k * 8);
                     }
-                } else if words[3] & UNCOVERED != 0 && !crate::records::reached(at) {
+                } else if (words[3] & UNCOVERED != 0 && !crate::records::reached(at))
+                    || (compute && crate::records::cbv_aside() && kind == Some(ResourceType::Cbv))
+                {
                     uncovered.push(k);
                 }
                 continue;

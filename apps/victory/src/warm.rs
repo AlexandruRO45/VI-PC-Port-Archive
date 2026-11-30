@@ -16,7 +16,7 @@ use victory_hle::known_pipelines as known;
 /// and the translations' memory goes with it.
 const AT_ONCE: usize = 40;
 /// A pipeline that takes longer is taken for one the compiler hangs on.
-const LONGEST: Duration = Duration::from_secs(180);
+const LONGEST: Duration = Duration::from_secs(900);
 
 /// As the runs count one that takes long.
 const SLOW_MS: f64 = 1000.0;

@@ -1,53 +1,85 @@
-# VIctory xmem
+# VIctory xmem (FSR output + BrLock tuned build)
 
-[VIctory](https://github.com/Marvisak/VIctory) on Linux with an AMD card.
-A patched RADV maps the title's memory straight into the GPU, the way the
-console shares it, so nothing is copied back and forth every frame.
+[VIctory](https://github.com/Marvisak/VIctory) on Linux with an AMD card, forked from [lobomfz/VIctory-xmem](https://github.com/lobomfz/VIctory-xmem) (base commit `5a60834`).
+A patched RADV maps the title's memory straight into the GPU, the way the console shares it, so nothing is copied back and forth every frame.
 
 No game files in here. Bring your own dump.
 
-## Status (2026-11-27)
+## What this fork adds
 
-About 44 fps at 1080p (Series X profile, ray tracing off) on the one machine
-tested: Ryzen 9 5950X, 32 GB, RX 9070 XT, Arch, Wine 11.22.
+On top of `lobomfz/VIctory-xmem`:
 
-Broken: the main character's face skin (`VICTORY_RECORDS=0` fixes it, slower).
+- **FSR 4 custom output size (`VICTORY_OUTPUT` + `VICTORY_FSR_4K`)**: allows running FSR 4 Performance at `2560x1440` (720p internal render) instead of being locked to 4K (`3840x2160`), improving CPU/GPU headroom.
+- **Distributed view-table reader-writer lock (`BrLock`)**: replaces `std::sync::RwLock` on `VIEWS` in `victory-gpu` so recording threads do not contend on a single atomic counter.
+- **`VICTORY_RECORDS_CBV_ASIDE=1`** & extended pipeline warm timeout (`900s`).
+- **`play-best.sh`**: ready-to-use launch preset with the best measured stability and visuals (`VICTORY_PORT_HEAP=0`, `VICTORY_TEXTURE_ROOM_PERCENT=85`, `VICTORY_RECORDS=0`, `VICTORY_TEXTURE_NO_WAIT=0`, `VICTORY_FSR_4K=performance`, `VICTORY_OUTPUT=2560x1440`, `VICTORY_RECORDS_SNAPSHOT=1`).
 
-## Run
+Measured on RX 9070 XT + i7-14700F (Linux, Wine + patched RADV): ~36–37 fps avg (intro 36.8–37.0 fps, post-intro 36.4–37.1 fps, max ~49 fps) with clean character faces.
+
+## Quick start (Linux AMD)
+
+### Option A: Use the prebuilt `victory.exe` from GitHub Releases
+
+1. Clone this repository:
+   ```sh
+   git clone https://github.com/Lciarallo/VIctory-xmem.git
+   cd VIctory-xmem
+   ```
+2. Set up the Linux runtime dependencies (Mesa RADV, vkd3d-proton, wineserver, SDK/DLLs, FSR 4):
+   ```sh
+   ./setup.sh sdk dlls mesa vkd3d wine prefix fsr4
+   ```
+3. Download `victory.exe` from the [Releases](https://github.com/Lciarallo/VIctory-xmem/releases) page and place it at:
+   ```sh
+   mkdir -p target/x86_64-pc-windows-msvc/diag
+   mv ~/Downloads/victory.exe target/x86_64-pc-windows-msvc/diag/victory.exe
+   chmod +x target/x86_64-pc-windows-msvc/diag/victory.exe
+   ```
+4. Point to your own game dump and run:
+   ```sh
+   echo 'GAME=/path/to/your/dump' > run.conf
+   ./run.sh shaders
+   ./play-best.sh
+   ```
+
+### Option B: Build everything from source
 
 ```sh
+git clone https://github.com/Lciarallo/VIctory-xmem.git
+cd VIctory-xmem
 ./setup.sh
+./setup.sh fsr4
 echo 'GAME=/path/to/your/dump' > run.conf
 ./run.sh shaders
-./run.sh play
+./play-best.sh
 ```
 
-`setup.sh` fetches and builds Mesa, vkd3d-proton, a wineserver for your Wine,
-the Windows SDK and VIctory itself. It names any tool it misses.
-Saves, caches and logs stay in `local/`.
+`setup.sh` fetches and builds Mesa, vkd3d-proton, a wineserver for your Wine, the Windows SDK and VIctory itself. It names any tool it misses. Saves, caches and logs stay in `local/`.
 
-The first `play` prepares every pipeline from your dump before the game opens:
-several minutes and about 6 GiB of cache. If you interrupt it, run `play` again
-and it resumes.
+The first `play` prepares every pipeline from your dump before the game opens: several minutes and about 6 GiB of cache. If you interrupt it, run `./play-best.sh` again and it resumes.
 
-Settings go after the mode, or in `run.conf`:
+## Options
+
+You can override settings directly when calling `./play-best.sh` or `./run.sh`:
 
 | Setting | Effect |
 |---------|--------|
-| `CONSOLE=series-s` | Series S profile |
-| `VICTORY_OUTPUT=2560x1440` | Render size |
-| `VICTORY_BVH_BUILDER=1` | Ray tracing |
-| `VICTORY_FSR_4K=performance` | FSR 4 to 4K, after `./setup.sh fsr4` |
-| `SAFE=1` | Without the newer, faster paths |
-| `MUTE=1` | No sound |
+| `RT=1` (`VICTORY_BVH_BUILDER=1`) | Enable ray tracing |
+| `CONSOLE=series-s` | Series S profile (default in `play-best.sh`: `series-x`) |
+| `OUT=3840x2160` | 4K FSR output (default in `play-best.sh`: `2560x1440`) |
+| `FSR=0` | Disable FSR 4 upscaler |
+| `ROOM=75` | Lower texture VRAM budget percent (default in `play-best.sh`: `85`) |
+| `GAMESCOPE=0` | Run without `gamescope` |
+| `SAFE=1` (`./run.sh play SAFE=1`) | Without the newer, faster paths |
+| `MUTE=1` (`./run.sh play MUTE=1`) | No sound |
 
 ## Patches
 
-`patches/` holds what changes in Mesa, vkd3d-proton and Wine. Edit under
-`deps/<name>`, rebuild with `./setup.sh <name>`, save with
-`tools/patch.sh <name>`.
+`patches/` holds what changes in Mesa, vkd3d-proton and Wine. Edit under `deps/<name>`, rebuild with `./setup.sh <name>`, save with `tools/patch.sh <name>`.
 
 ## Credits
+
+Forked from [lobomfz/VIctory-xmem](https://github.com/lobomfz/VIctory-xmem).
 
 [VIctory](https://github.com/Marvisak/VIctory) by Marvisak and contributors,
 through [avatarmanz](https://github.com/avatarmanz/VIctory-7900XTX),
