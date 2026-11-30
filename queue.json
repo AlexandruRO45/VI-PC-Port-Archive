@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T14:51:35Z",
+  "generated_at": "2026-11-30T14:53:57Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 502,
     "needing_tests": 211,
     "ready_to_merge": 19,
     "llm_cached": 211,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -368,7 +368,7 @@
       "author": "coolpersonnn",
       "base": "main",
       "head_sha": "f860750d5221a591ed87af431e60ae4c4206a611",
-      "updated_at": "2026-11-30T14:38:13Z",
+      "updated_at": "2026-11-30T14:52:30Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
