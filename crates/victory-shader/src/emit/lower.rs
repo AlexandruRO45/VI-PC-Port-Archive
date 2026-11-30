@@ -3467,7 +3467,9 @@ impl<'a> Lower<'a> {
         if self.x.native.layout.get(a.param)?.root != RootType::ResourceHeap {
             return None;
         }
-        let [(_, lo), (_, hi), ..] = inst.writes.as_slice() else { return None };
+        let [(_, lo), (_, hi), ..] = inst.writes.as_slice() else {
+            return None;
+        };
         let instructions = || self.x.p.blocks.iter().flat_map(|b| &b.insts);
         let masked_high = instructions().filter_map(|i| match &i.fields {
             Fields::Sop { src, .. }
@@ -3479,19 +3481,26 @@ impl<'a> Lower<'a> {
             }
             _ => None,
         });
-        let address = |high| instructions().any(|i| match &i.fields {
-            Fields::Sop { src, .. } if i.name() == "s_lshr_b64" => matches!(src.as_slice(),
-                [Operand::Scalar { code, .. }, Operand::Const(136) | Operand::Literal(8)]
-                    if i.read(Reg::S(*code)) == Some(*lo) && i.read(Reg::S(*code + 1)) == Some(high)),
-            _ => false,
-        });
+        let address = |high| {
+            instructions().any(|i| match &i.fields {
+                Fields::Sop { src, .. } if i.name() == "s_lshr_b64" => matches!(src.as_slice(),
+                    [Operand::Scalar { code, .. }, Operand::Const(136) | Operand::Literal(8)]
+                        if i.read(Reg::S(*code)) == Some(*lo)
+                            && i.read(Reg::S(*code + 1)) == Some(high)),
+                _ => false,
+            })
+        };
         if !masked_high.into_iter().any(address) {
             return None;
         }
 
         let slot = self.heap_index(site, 0, false).ok()?;
         let limit = super::shader::view_heap_limit();
-        let limit = if limit == 0 { SLOT_STRIDES_COUNT } else { limit.min(SLOT_STRIDES_COUNT) };
+        let limit = if limit == 0 {
+            SLOT_STRIDES_COUNT
+        } else {
+            limit.min(SLOT_STRIDES_COUNT)
+        };
         let c = self.cur;
         let (limit, zero) = (self.s.m.i32(limit), self.s.m.i32(0));
         let valid = self.s.m.cmp(c, pred::IULT, slot, limit);
@@ -3923,13 +3932,25 @@ impl<'a> Lower<'a> {
     /// A scalar bitwise mask can be read as data without balloting the result:
     /// its operands already give the complete dwords, including lanes elsewhere.
     fn scalar_mask_dword(&mut self, block: usize, lo: Value, word: Value) -> Option<V> {
-        let inst = self.x.p.blocks[block].insts.iter().find(|i| i.writes.iter().any(|w| w.1 == lo))?;
+        let inst = self.x.p.blocks[block]
+            .insts
+            .iter()
+            .find(|i| i.writes.iter().any(|w| w.1 == lo))?;
         let name = inst.name().strip_prefix("s_")?;
-        let op = name.strip_suffix("_b32").or_else(|| name.strip_suffix("_b64"))?;
-        if !matches!(op, "mov" | "not" | "and" | "or" | "xor" | "andn2" | "orn2" | "nand" | "nor" | "xnor") {
+        let op = name
+            .strip_suffix("_b32")
+            .or_else(|| name.strip_suffix("_b64"))?;
+        if !matches!(
+            op,
+            "mov" | "not" | "and" | "or" | "xor" | "andn2" | "orn2" | "nand" | "nor" | "xnor"
+        ) {
             return None;
         }
-        let at = if block == self.cur_ir { self.cur } else { self.tail[block]? };
+        let at = if block == self.cur_ir {
+            self.cur
+        } else {
+            self.tail[block]?
+        };
         let (saved_block, saved_ir) = (self.cur, self.cur_ir);
         self.cur = at;
         self.cur_ir = block;
@@ -3955,7 +3976,8 @@ impl<'a> Lower<'a> {
         let made = self.def_block.get(&lo).copied();
         let whole = self.exchange.is_some() && !self.local && made.is_none_or(|b| self.all_lanes(b));
         if !self.x.st.active.contains(&lo) && !whole {
-            if self.mask_data == MaskData::Console && !self.local
+            if self.mask_data == MaskData::Console
+                && !self.local
                 && let Some(x) = made.and_then(|b| self.scalar_mask_dword(b, lo, v))
             {
                 return Ok(x);
