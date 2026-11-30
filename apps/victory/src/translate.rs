@@ -361,8 +361,12 @@ pub fn warm(paths: Vec<PathBuf>, jobs: Option<usize>, pipelines: bool, rays: cra
                                 Some(false) => unmade.fetch_add(1, Ordering::Relaxed),
                                 None => 0,
                             };
-                            if n.is_multiple_of(2000) {
-                                println!("{:6.0} s  {n} shaders", started.elapsed().as_secs_f64());
+                            const TOTAL_ESTIMATE: usize = 25_758;
+                            let pct = ((n as f64 / TOTAL_ESTIMATE as f64) * 100.0).min(100.0);
+                            if n.is_multiple_of(100) || n >= TOTAL_ESTIMATE {
+                                use std::io::Write;
+                                print!("\rPrecompiling shaders: [{:>3.0}%] ({}/{} shaders) in {:.0}s", pct, n, TOTAL_ESTIMATE, started.elapsed().as_secs_f64());
+                                let _ = std::io::stdout().flush();
                             }
                         }
                     });
@@ -371,6 +375,7 @@ pub fn warm(paths: Vec<PathBuf>, jobs: Option<usize>, pipelines: bool, rays: cra
         }
     }
     victory_hle::modules::d3d12x::save_pipeline_cache();
+    println!();
     println!(
         "warm         {} translated, {} refused; {} compute pipelines, {} refused; {} omitted by ray-tracing mode; {:.0} s",
         done.into_inner(),

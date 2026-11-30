@@ -114,8 +114,11 @@ fn launcher_options(
 
 pub(super) fn run(warm: bool) -> anyhow::Result<()> {
     let launcher = std::env::current_exe()?;
-    let folder = launcher.parent().context("Launcher folder is missing")?;
-    let runtime = folder.join("victory.exe");
+    let exe_folder = launcher.parent().context("Launcher folder is missing")?;
+    let runtime = exe_folder.join("victory.exe");
+    let folder = std::env::var_os("LOCALAPPDATA")
+        .map(|appdata| PathBuf::from(appdata).join("DexNom Runtime"))
+        .unwrap_or_else(|| exe_folder.to_path_buf());
     let mut args = std::env::args_os().skip(1).peekable();
     let LaunchOptions {
         warp, ray_tracing, static_bvh, console, local_gpu_memory, native_1440p, render_1080p, fsr,
@@ -152,13 +155,31 @@ pub(super) fn run(warm: bool) -> anyhow::Result<()> {
     fs::create_dir_all(&logs)?;
     fs::create_dir_all(&state)?;
     fs::create_dir_all(&cache)?;
-    let _session = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .share_mode(0)
-        .open(state.join("launcher.lock"))
-        .context("Could not lock the launcher state. Check for another DexNom RayTime session.")?;
+    let lock_path = state.join("launcher.lock");
+    let mut session = None;
+    for _ in 0..50 {
+        match OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(&lock_path)
+        {
+            Ok(file) => {
+                session = Some(file);
+                break;
+            }
+            Err(e) if e.raw_os_error() == Some(32) => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(e) => {
+                return Err(e).context("Could not lock the launcher state. Check for another DexNom RayTime session.");
+            }
+        }
+    }
+    let _session = session.ok_or_else(|| {
+        anyhow::anyhow!("Could not lock the launcher state. Check for another DexNom RayTime session.: The process cannot access the file because it is being used by another process. (os error 32)")
+    })?;
     let started = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let action = if warm { "warm" } else { "run" };
     let path = logs.join(format!("{action}-{started}-{}.log", std::process::id()));
