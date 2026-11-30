@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T15:47:56Z",
+  "generated_at": "2026-11-30T15:49:32Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 509,
-    "needing_tests": 213,
+    "gate_passing_candidates": 512,
+    "needing_tests": 215,
     "ready_to_merge": 24,
-    "llm_cached": 213,
-    "llm_calls_this_run": 3
+    "llm_cached": 215,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -729,7 +729,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "49eb78efbd8e4aaac3ce2d750ecc5b026b6ce337",
-      "updated_at": "2026-11-30T15:22:54Z",
+      "updated_at": "2026-11-30T15:46:39Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3348,6 +3348,36 @@
       "disagrees": false,
       "testing_hint": "Run the xcl unit tests, especially xuser_lookup_slots_keep_id_namespaces_separate. Confirm slot 10 accepts only the local ID, slot 12 accepts only the XUID, and XUserAddByIdWithUiAsync still resolves via find_user.",
       "red_flags": [],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2890,
+      "title": "Tests: when the test title does not finish, print why",
+      "url": "https://github.com/xcl-dev/xcl/pull/2890",
+      "author": "Luislariosss",
+      "base": "main",
+      "head_sha": "c6c14a157cc683bd2b8c64d15f83c2eb2f3273b9",
+      "updated_at": "2026-11-27T00:58:19Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 0,
+      "areas": [
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the end-to-end debug-layer test and force a failure (e.g. a missing title or missing log) to confirm the message shows the exit code, stdout, stderr, and the xcl.log tail, with no panic when the log is absent.",
+      "red_flags": [
+        "New `TAIL` const and `tail()` fn are inserted between `use` statements, splitting the import block.",
+        "`unwrap_or_default()` on the log read means a missing xcl.log is silently treated as empty; the failure path depends on later asserts."
+      ],
       "triaged_by": "claude-haiku-5-5"
     },
     {
@@ -6307,6 +6337,33 @@
       "red_flags": [
         "Named exports whose index falls past the skipped range are not covered by the new test; verify the names loop handles them",
         "The break stops all later entries; confirm no valid ordinal can follow an overflowing one"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 644,
+      "title": "VFS: reject CREATE_ALWAYS on original directories (#577)",
+      "url": "https://github.com/xcl-dev/xcl/pull/644",
+      "author": "fladit123",
+      "base": "main",
+      "head_sha": "9c1eb168cd93b59126baea688bb966eb8c92522d",
+      "updated_at": "2026-11-30T13:28:03Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify CREATE_ALWAYS on an un-overlaid game directory fails with ERROR_ACCESS_DENIED (no backup semantics) or ERROR_FILE_EXISTS (backup semantics), creates no overlay entry, and leaves the directory and its files visible",
+      "red_flags": [
+        "The native-Win32 comparison is skipped under Wine, so the error-code mapping is only validated on real Windows.",
+        "Directory-reparse-point handling via symlink_metadata under FILE_FLAG_OPEN_REPARSE_POINT has no dedicated test case."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
