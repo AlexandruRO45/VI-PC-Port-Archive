@@ -129,19 +129,6 @@
       "test_tier": 1,
       "testing_hint": "Run the new convert_i16_to_f32_avx2_matches_scalar_bit_for_bit test on an AVX2 and a non-AVX2 path. Confirm decoded XAudio2 Opus output sample values and non-zero counts are unchanged."
     },
-    "1241:7b7c85359bec868c2b75fe0d078e6973e1c70b4c": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "GPU execution and DXC compile checks are skipped when no GPU or dxc is available, so CI without them only checks HLSL text",
-        "Sub-dword path now evaluates ld_raw unconditionally and the test slices 24 bytes from match offsets without a bounds check"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Verify that every ld_raw in generated HLSL for the five affected load ops is clamped in 1- and 4-window modes. On GPU, confirm OOB lanes read zero and EXEC-masked lanes keep their registers."
-    },
     "1242:7124d1efab59ad2cadbecee8c95a356dfa6188b4": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -199,6 +186,17 @@
       ],
       "test_tier": 2,
       "testing_hint": "Run the lazy_file_io tests on Windows: ReadFileEx into a reserved lazy page should complete with data, WriteFile from one should succeed, and scatter/gather with an invalid segment pointer should return the kernel error "
+    },
+    "1446:a7f5d8be9b4d131f801ca3716d9843363f4df875": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "MAX_CHANNELS_PER_STREAM is used but not defined in the diff; confirm it exists and equals 2",
+        "Test asserts Xma1 [2,1] is accepted, but the diff does not show Xma1 stream-layout rules, so that expectation is unverified",
+        "PR description is duplicated and garbled, with the 'What is in it' section repeated"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the xcl xma2 unit tests and confirm Decoder::new rejects streams with 0 or more than 2 channels while still accepting a valid XMA1 mixed-stream layout such as [2, 1]."
     },
     "1540:a8683ef45d1a38e0200558e6666ec965476e5e6b": {
       "gpu_targets": [
@@ -1928,19 +1926,6 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests and confirm xmem_tools_mem_unavailable_on_retail passes. Check that XMemIsToolsMemAvailable is registered in KERNELX_EXPORTS and resolves when xmem.dll imports it."
     },
-    "900:2817c7c6ee17ba22453da5cd1a7f75cc0f3d0150": {
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Relies on WaveReadLaneFirst(xcl_tid) yielding the hardware wave's base console thread, which depends on the wave's first active lane at entr",
-        "Mesh and compute wave-index changes alter emitted shader code for split wave64 modes, so rendering needs checking beyond unit tests",
-        "Diff for tests.rs is truncated mid-name (gpu_split_wave64_partial_grou...), so the second test's content cannot be reviewed"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify split wave64 compute and mesh HLSL emits the xcl_wb/xcl_cw form and that native wave64/wave32 output is unchanged. Run split_wave64_wave_uniform_half and check a split-wave64 shader renders identically on a 32-lan"
-    },
     "926:8d0176d9b8099092d2c9809bf25630be68e7d7ee": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -1951,20 +1936,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Decode mono, stereo, and multistream Opus streams and confirm output is unchanged. Also confirm that an MFT offering only mismatched channel counts now fails configure_output cleanly instead of accepting the type."
-    },
-    "927:970c05e1f2ab1755fe90091ac9c18ef24d86d1ac": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Mip LOD test tolerance loosened from 0.02 to 0.5, which may hide real sampling regressions",
-        "xcl_x_thread allocation changed from base-aligned increment to a per-wave count; verify index uniqueness",
-        "Diff is truncated; the Intel depth bias probe and WDDM unpinning retry changes are not visible for review"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Run the recompiler GPU test suite on NVIDIA and AMD in wave32 and wave64 modes, confirming fp64 tests skip cleanly without double-precision support and that wave rla and upper-lane results match the CPU reference."
     },
     "944:e22a0a6e781b3080f124fd6832b656fc66ff0820": {
       "gpu_targets": [
