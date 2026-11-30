@@ -636,7 +636,7 @@ namespace Foxhound
                 env["VICTORY_DATA_DIR"] = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "victory", "data-profile" + profile);
                 env["VICTORY_GAMERTAG"] = "Player " + profile;
             }
-            if (s.Get("log", "full") == "warn") env["VICTORY_LOG"] = "warn";
+            env["VICTORY_LOG"] = s.Get("log", "full") == "warn" ? "warn" : "info";
             if (Diag(s)) env["VICTORY_RECORD"] = CaptureDir;
             foreach (string raw in s.Get("extra", "").Split('\n'))
             {
