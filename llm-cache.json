@@ -1,5 +1,18 @@
 {
   "entries": {
+    "1013:6d247e569d3b30e15aa602fa0eaa0d64bbb3e4f2": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff and test bodies are truncated (llvm_gfx10_buffer_text cuts off mid-loop), so the full change cannot be verified from the excerpt",
+        "Intentional deviation from LLVM for LDS loads keeps the data register, so per-line LLVM matching tests will not fully pass for that family",
+        "Flat test reads gfx1030_new.txt and the corpus files are assumed present; missing data would fail the count asserts"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the xcl unit tests llvm_gfx10_ds_text, llvm_gfx10_flat_text, llvm_gfx10_buffer_text and buffer_address_format_and_flags, and confirm the DS, MUBUF/MTBUF and FLAT/GLOBAL/SCRATCH disasm lines match LLVM's output."
+    },
     "1062:0117b92df882ded62dda4060a4f0444499ee4c2d": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -1906,6 +1919,18 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the recompiler unit tests, including v_swaprel_b32_uses_the_m0_relative_switch and gpu_v_swaprel_b32. Confirm m0=(2<<16)|3 swaps v7 and v13 with v5 untouched, and that bits outside M0[25:16] and M0[9:0] are ignored."
+    },
+    "814:343bd2f37c7c30f138372fbc58c637062f55a269": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "GPU execution and DXC compile checks return early when GPU or DXC is unavailable, so they can pass without running on a machine lacking them"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the recompiler unit tests for scalar_quadmask_and_bitreplicate and gpu_scalar_quadmask_and_bitreplicate. Confirm quadmask b32/b64 and bitreplicate results and SCC updates match the expected values in the test."
     },
     "823:66d892164d14eb091f175c2763574d02e348fd2e": {
       "gpu_targets": [

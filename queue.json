@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T06:27:39Z",
+  "generated_at": "2026-11-30T06:29:14Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 410,
-    "needing_tests": 163,
+    "gate_passing_candidates": 412,
+    "needing_tests": 165,
     "ready_to_merge": 3,
-    "llm_cached": 163,
+    "llm_cached": 165,
     "llm_calls_this_run": 2
   },
   "items": [
@@ -4484,6 +4484,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1013,
+      "title": "Shaders: xcl disasm prints DS, buffer and flat operands as LLVM",
+      "url": "https://github.com/xcl-dev/xcl/pull/1013",
+      "author": "upipibi",
+      "base": "main",
+      "head_sha": "6d247e569d3b30e15aa602fa0eaa0d64bbb3e4f2",
+      "updated_at": "2026-11-29T07:41:13Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xcl unit tests llvm_gfx10_ds_text, llvm_gfx10_flat_text, llvm_gfx10_buffer_text and buffer_address_format_and_flags, and confirm the DS, MUBUF/MTBUF and FLAT/GLOBAL/SCRATCH disasm lines match LLVM's output.",
+      "red_flags": [
+        "Diff and test bodies are truncated (llvm_gfx10_buffer_text cuts off mid-loop), so the full change cannot be verified from the excerpt",
+        "Intentional deviation from LLVM for LDS loads keeps the data register, so per-line LLVM matching tests will not fully pass for that family",
+        "Flat test reads gfx1030_new.txt and the corpus files are assumed present; missing data would fail the count asserts"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 974,
       "title": "kbm: the window takes the cursor when it has the focus at attach",
       "url": "https://github.com/xcl-dev/xcl/pull/974",
@@ -4626,6 +4656,36 @@
         "Diff is truncated mid-expression in div_f64 (`&& `), so the test helper may not compile as shown.",
         "div_d depends on approximate driver f64 division and a comment cites RADV wave64 lowering, so results may vary across drivers.",
         "v_div_scale_f64 leaves operands unscaled, so correctness relies on the div_d fallback for many ranges; these paths need dedicated coverage."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 814,
+      "title": "Recompiler: translate s_quadmask_b32/b64 and s_bitreplicate_b64_b32",
+      "url": "https://github.com/xcl-dev/xcl/pull/814",
+      "author": "mastrr9",
+      "base": "main",
+      "head_sha": "343bd2f37c7c30f138372fbc58c637062f55a269",
+      "updated_at": "2026-11-29T20:41:16Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the recompiler unit tests for scalar_quadmask_and_bitreplicate and gpu_scalar_quadmask_and_bitreplicate. Confirm quadmask b32/b64 and bitreplicate results and SCC updates match the expected values in the test.",
+      "red_flags": [
+        "GPU execution and DXC compile checks return early when GPU or DXC is unavailable, so they can pass without running on a machine lacking them"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
