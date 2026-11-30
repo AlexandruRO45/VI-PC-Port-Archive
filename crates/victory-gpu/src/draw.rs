@@ -1673,7 +1673,14 @@ impl State {
         // before its memory had a host copy is only made then.
         let crate::descriptor::host::BufferPass { passes, ranges, .. } = &mut *pass;
         let changed = host.buffer_changes();
-        let slots = if *passes % 16 == 0 {
+        static RESCAN_INTERVAL: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        let interval = *RESCAN_INTERVAL.get_or_init(|| {
+            std::env::var("VICTORY_BUFFER_RESCAN_INTERVAL")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(64)
+        });
+        let slots = if *passes % interval == 0 {
             ranges.clear();
             host.buffer_slots()
         } else {
