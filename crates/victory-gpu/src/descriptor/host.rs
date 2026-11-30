@@ -23,6 +23,8 @@ pub(crate) struct HostHeap {
     /// where the host takes them, else [`MIN_DYNAMIC`].
     dynamic: u32,
     sampler: bool,
+    /// Overflow warning high-water buckets, separately for sync and draw.
+    overflow: [std::sync::atomic::AtomicU32; 2],
     /// The record (view index and generation) each slot was last made from.
     made: Mutex<Vec<u64>>,
     /// The host resource each slot views, held while the slot does: shaders
@@ -123,6 +125,18 @@ fn capped_heap_slots(count: u32, dynamic_budget: u32) -> (u32, u32) {
 fn portable_heap_slots(count: u32, dynamic_budget: u32) -> (u32, u32) {
     let (_, dynamic) = capped_heap_slots(count, dynamic_budget);
     (count.min(PORTABLE_VIEWS - dynamic - 3), dynamic)
+}
+
+fn sync_range(first: u32, last: u32, count: u32) -> std::ops::Range<u32> {
+    first.min(count)..last.min(count)
+}
+
+fn overflow_bucket(index: u32, count: u32) -> u32 {
+    if index < count {
+        0
+    } else {
+        (index - count) / 4096 + 1
+    }
 }
 
 impl HostHeap {
@@ -246,6 +260,10 @@ impl HostHeap {
             count,
             dynamic: extra,
             sampler,
+            overflow: [
+                std::sync::atomic::AtomicU32::new(0),
+                std::sync::atomic::AtomicU32::new(0),
+            ],
             made: Mutex::new(vec![0; count as usize]),
             kept: Mutex::new(vec![None; (count + extra) as usize]),
             next: Mutex::new((0, vec![false; extra as usize])),
@@ -745,6 +763,14 @@ impl HostHeap {
     /// would, with one lock of each kind for them all instead of two per slot
     /// (a world frame looks at ~700,000 slots, run perf3: ~75 ms).
     pub(crate) fn sync_slots(&self, first: u32, last: u32, start: u64, step: u64) {
+        if first < last && last > self.count {
+            self.note_overflow(last - 1, false);
+        }
+        let range = sync_range(first, last, self.count);
+        let (first, last) = (range.start, range.end);
+        if first >= last {
+            return;
+        }
         let at = |i: u32| start + u64::from(i) * step;
         // SAFETY: records in title heap memory the caller found mapped.
         let records: Vec<[u32; 3]> =
@@ -767,23 +793,36 @@ impl HostHeap {
         }
     }
 
+    /// Report overflow in 4096-slot buckets, independently for each heap
+    /// and for synchronization versus draw-time accesses.
+    fn note_overflow(&self, index: u32, for_draw: bool) {
+        use std::sync::atomic::Ordering;
+
+        let bucket = overflow_bucket(index, self.count);
+        if bucket == 0 {
+            return;
+        }
+
+        let highest = &self.overflow[for_draw as usize];
+
+        if highest.fetch_max(bucket, Ordering::Relaxed) < bucket {
+            tracing::warn!(
+                index,
+                count = self.count,
+                for_draw,
+                bucket,
+                "title slot past the host heap"
+            );
+        }
+    }
+
     /// Makes host slot `index` from the record the title has at `handle`
     /// if it changed since, and returns the view recorded there. Buffer
     /// views are made only for draws (`for_draw`), which also copy their
     /// data: a host copy of a buffer is made on first use.
     pub(crate) fn mirror(&self, index: u32, handle: u64, for_draw: bool) -> Option<View> {
         if index >= self.count {
-            // Diagnostic (NVIDIA heap cap): the highest title slot past the
-            // host heap seen so far.
-            static HIGHEST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            if HIGHEST.fetch_max(index, std::sync::atomic::Ordering::Relaxed) < index {
-                tracing::warn!(
-                    index,
-                    count = self.count,
-                    for_draw,
-                    "title slot past the host heap"
-                );
-            }
+            self.note_overflow(index, for_draw);
             return None;
         }
         // SAFETY: the handle is a descriptor slot in title memory.
@@ -1876,6 +1915,30 @@ fn null_view(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn descriptor_overflow_sync_range_is_clipped() {
+        assert_eq!(super::sync_range(0, 64, 128), 0..64);
+        assert_eq!(super::sync_range(96, 160, 128), 96..128);
+        assert_eq!(super::sync_range(128, 160, 128), 128..128);
+        assert_eq!(super::sync_range(160, 200, 128), 128..128);
+        assert_eq!(super::sync_range(0, 0, 128), 0..0);
+        assert_eq!(
+            super::sync_range(900_000, 1_245_184, 934_461),
+            900_000..934_461
+        );
+    }
+
+    #[test]
+    fn descriptor_overflow_logging_is_bucketed() {
+        let count = 934_461;
+        assert_eq!(super::overflow_bucket(count - 1, count), 0);
+        assert_eq!(super::overflow_bucket(count, count), 1);
+        assert_eq!(super::overflow_bucket(count + 1, count), 1);
+        assert_eq!(super::overflow_bucket(count + 4095, count), 1);
+        assert_eq!(super::overflow_bucket(count + 4096, count), 2);
+    }
+
 
     /// Typed buffer views of integer formats carry their kind in the
     /// view-stride table; float, normalized, raw and structured ones none.
