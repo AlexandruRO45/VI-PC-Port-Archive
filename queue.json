@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T05:08:26Z",
+  "generated_at": "2026-11-30T05:09:52Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 399,
-    "needing_tests": 156,
+    "gate_passing_candidates": 400,
+    "needing_tests": 157,
     "ready_to_merge": 3,
-    "llm_cached": 156,
-    "llm_calls_this_run": 0
+    "llm_cached": 157,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -837,6 +837,38 @@
         "Test a_split_wave64_compute_program_stays_whole now asserts a multi-piece chain, so its name no longer matches its behavior.",
         "Spin-exchange and early-exit barrier changes span LDS synchronization; hang or timeout regressions are possible on either wave size.",
         "Diff is truncated in module.rs and split.rs, so the early-exit-safe barrier logic could not be fully reviewed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3500,
+      "title": "Recompiler: direct DXIL CS/MS IR cuts (rodata skip, scalar/flat windows, wave64 mask elision, sampler waterfall)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3500",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "4250e761cba7cf91472a08bab7f4fdbc4d7e890b",
+      "updated_at": "2026-11-30T04:59:16Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify CS and MS output matches the baseline with and without XCL_X64_ALL_MASKS set, including split wave64 mask exchanges. Check sampler waterfall lookups and shaders that use s_getpc_b64 for rodata reads.",
+      "red_flags": [
+        "Mask batching and exchange changes apply to compute and mesh paths and are gated by an env var toggle that could diverge in production.",
+        "The rodata test asserts DXIL inequality rather than runtime behavior, so it does not prove correct output.",
+        "Diff is truncated before write_mask and batch logic are fully shown, and the PR bundles five IR passes over 800 lines."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
