@@ -360,6 +360,20 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl xma2 unit tests and confirm Decoder::new rejects streams with 0 or more than 2 channels while still accepting a valid XMA1 mixed-stream layout such as [2, 1]."
     },
+    "1448:51f9a05ab846e2a0888295aa58c0b35c2a719ae0": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Stacked on unmerged #1316 with rebased commits; the diff against main is over 800 lines and hard to review in isolation",
+        "Compact table size limit (8192 words) is justified by one driver's observed E_OUTOFMEMORY, so it may not generalize across GPUs",
+        "Description is truncated mid-sentence and the diff is cut off, so the full translate_as and backend changes could not be reviewed"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that compact and normal recompiler outputs render identically on large (20k+ instruction) shaders, and that PSO creation succeeds on both NVIDIA and AMD. Confirm XCL_COMPACT_CS and XCL_COMPACT_NEST change the warm"
+    },
     "1451:58b4e7568ad94ff3217826846b62e72d7b705e50": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -466,6 +480,20 @@
       ],
       "test_tier": 3,
       "testing_hint": "Build a program with at least 512 distinct cases and compare XCL_COMPACT_NEST=auto against flat and unset on both NVIDIA and RADV, checking output equivalence and build time. Confirm default behaviour is unchanged."
+    },
+    "2025:a86c5f4c52f8d0adfeb3515b92c86e84794683f1": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-function in compact.rs (nest_of), so the full implementation cannot be reviewed.",
+        "Stacked on unmerged PRs with multiple rebases and conflict resolutions; the included commit scope is hard to isolate.",
+        "Performance claims (faster on NVIDIA/AMD, slower on RADV for some sizes) and the table-size limit are not backed by reproducible tests in th"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that programs at or above 20,000 instructions take the compact form and that its output matches the normal form, and that XCL_COMPACT_NEST values (0, auto, powers of two) select the expected dispatch shape. Confir"
     },
     "2038:ba5a1207830b11a9ae2a79c58a1d84f958ab3c11": {
       "gpu_targets": [

@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T08:19:50Z",
+  "generated_at": "2026-11-30T08:23:38Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 428,
-    "needing_tests": 182,
+    "gate_passing_candidates": 430,
+    "needing_tests": 184,
     "ready_to_merge": 3,
-    "llm_cached": 182,
-    "llm_calls_this_run": 1
+    "llm_cached": 184,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -206,6 +206,40 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2025,
+      "title": "Recompiler: nest the compact dispatch of big programs by default",
+      "url": "https://github.com/xcl-dev/xcl/pull/2025",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "a86c5f4c52f8d0adfeb3515b92c86e84794683f1",
+      "updated_at": "2026-11-30T08:10:28Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that programs at or above 20,000 instructions take the compact form and that its output matches the normal form, and that XCL_COMPACT_NEST values (0, auto, powers of two) select the expected dispatch shape. Confir",
+      "red_flags": [
+        "Diff is truncated mid-function in compact.rs (nest_of), so the full implementation cannot be reviewed.",
+        "Stacked on unmerged PRs with multiple rebases and conflict resolutions; the included commit scope is hard to isolate.",
+        "Performance claims (faster on NVIDIA/AMD, slower on RADV for some sizes) and the table-size limit are not backed by reproducible tests in th"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2018,
       "title": "Recompiler: XCL_COMPACT_NEST=auto nests programs of 512 cases or more",
       "url": "https://github.com/xcl-dev/xcl/pull/2018",
@@ -359,6 +393,39 @@
         "The GPU test returns silently when gpu_ready() is false, so it can pass without running.",
         "Only -O0 compilation is exercised, but the stated motivation concerns optimized DXC inlining, which is not covered.",
         "The unit test string-matches the exact emitted loop header, which makes it brittle to formatting changes."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1448,
+      "title": "Recompiler: compact cases share code whose branch targets differ",
+      "url": "https://github.com/xcl-dev/xcl/pull/1448",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "51f9a05ab846e2a0888295aa58c0b35c2a719ae0",
+      "updated_at": "2026-11-30T08:10:21Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that compact and normal recompiler outputs render identically on large (20k+ instruction) shaders, and that PSO creation succeeds on both NVIDIA and AMD. Confirm XCL_COMPACT_CS and XCL_COMPACT_NEST change the warm",
+      "red_flags": [
+        "Stacked on unmerged #1316 with rebased commits; the diff against main is over 800 lines and hard to review in isolation",
+        "Compact table size limit (8192 words) is justified by one driver's observed E_OUTOFMEMORY, so it may not generalize across GPUs",
+        "Description is truncated mid-sentence and the diff is cut off, so the full translate_as and backend changes could not be reviewed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
