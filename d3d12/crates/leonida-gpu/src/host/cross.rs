@@ -47,10 +47,11 @@ pub(super) struct Copy {
     pub(super) to: usize,
 }
 
-/// Since the last frame-rate line: submissions with crossings, copies made, their bytes, crossings left alone (a copy
-/// in the PC's memory, or one that is both read and written by the copies of a submission), and submissions whose
-/// writers' merges could not be done (their flights were settled instead).
-pub(super) static STATS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+/// Since the last frame-rate line: submissions with crossings, copies made, their bytes; crossings left alone because
+/// the reader is in the PC's memory, because the writer is (the reader on the card), for another reason (a copy both
+/// read and written by the copies of a submission, or outside one of them); and submissions whose writers' merges
+/// could not be done (their flights were settled instead).
+pub(super) static STATS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 
 /// The parts of `[from, to)` that `covered` (in order, joined) does not hold.
 fn outside(from: usize, to: usize, covered: &[(usize, usize)]) -> Vec<(usize, usize)> {
@@ -75,14 +76,16 @@ fn outside(from: usize, to: usize, covered: &[(usize, usize)]) -> Vec<(usize, us
 }
 
 /// What `runs`' refreshes need: of each range they refresh, the parts whose last writer among the flights in the air
-/// or being landed is another copy, with that copy. (`writes`: the flights' declared writes, `(writer, from, to,
-/// place)`, a later flight with a higher place.)
-fn crossings(runs: &[&HostList], mut writes: Vec<(Arc<Shadow>, usize, usize, usize)>) -> Vec<Copy> {
-    if writes.is_empty() {
+/// or being landed is another copy, with that copy.
+///
+/// First what is refreshed where flights may write (`Line::written`, which holds the flights being landed too), and
+/// only if something is, the flights' declared writes that meet it: most submissions stop at the first step, and no
+/// copy is held for a write that meets nothing (holding every write's copy cost the submitting thread 2 ms a frame).
+pub(super) fn find(runs: &[&HostList]) -> Vec<Copy> {
+    let written = line().written.clone();
+    if written.is_empty() {
         return Vec::new();
     }
-    let mut all = Vec::new();
-    join_ranges(&mut all, writes.iter().map(|w| (w.1, w.2)));
     // What the submission refreshes there, per copy.
     let mut read: Vec<(Arc<Shadow>, Vec<(usize, usize)>)> = Vec::new();
     for list in runs {
@@ -91,7 +94,7 @@ fn crossings(runs: &[&HostList], mut writes: Vec<(Arc<Shadow>, usize, usize, usi
                 continue;
             };
             let (from, to) = (*at, *at + *len);
-            if !touches(&all, from, to) {
+            if !touches(&written, from, to) {
                 continue;
             }
             match read.iter_mut().find(|(s, _)| Arc::ptr_eq(s, shadow)) {
@@ -103,12 +106,48 @@ fn crossings(runs: &[&HostList], mut writes: Vec<(Arc<Shadow>, usize, usize, usi
     if read.is_empty() {
         return Vec::new();
     }
+    let read: Vec<(Arc<Shadow>, Vec<(usize, usize)>)> = read
+        .into_iter()
+        .map(|(shadow, ranges)| {
+            let mut spans = Vec::new();
+            join_ranges(&mut spans, ranges);
+            (shadow, spans)
+        })
+        .collect();
+    let mut all = Vec::new();
+    join_ranges(&mut all, read.iter().flat_map(|(_, spans)| spans.iter().copied()));
+    // The flights' declared writes that meet it: (writer, from, to, place), a later flight with a higher place; those
+    // being landed are older than all in the line.
+    let mut writes: Vec<(Arc<Shadow>, usize, usize, usize)> = Vec::new();
+    {
+        let line = line();
+        let mut take = |shadow: &Arc<Shadow>, ranges: &[(usize, usize)], place: usize| {
+            for &(a, b) in ranges {
+                if touches(&all, a, b) {
+                    writes.push((shadow.clone(), a, b, place));
+                }
+            }
+        };
+        for (shadow, ranges) in &line.landing_back {
+            take(shadow, ranges, 0);
+        }
+        let mut place = 0;
+        for item in &line.line {
+            if let Late::Run(flight) = item {
+                place += 1;
+                for (shadow, ranges) in &flight.back {
+                    take(shadow, ranges, place);
+                }
+            }
+        }
+    }
+    if writes.is_empty() {
+        return Vec::new();
+    }
     // The newest first (a stable sort: one flight's writes keep their order).
     writes.sort_by(|a, b| b.3.cmp(&a.3));
     let mut out = Vec::new();
-    for (reader, ranges) in read {
-        let mut spans = Vec::new();
-        join_ranges(&mut spans, ranges);
+    for (reader, spans) in read {
         last_writers(&reader, &spans, &writes, &mut out);
     }
     out
@@ -140,28 +179,6 @@ fn last_writers(reader: &Arc<Shadow>, spans: &[(usize, usize)], writes: &[(Arc<S
     }
 }
 
-/// The copies `runs`' refreshes need ([`crossings`]), with the flights in the air and those being landed.
-pub(super) fn find(runs: &[&HostList]) -> Vec<Copy> {
-    let mut writes: Vec<(Arc<Shadow>, usize, usize, usize)> = Vec::new();
-    {
-        let line = line();
-        // Being landed: older than all in the line.
-        for (shadow, ranges) in &line.landing_back {
-            writes.extend(ranges.iter().map(|&(a, b)| (shadow.clone(), a, b, 0)));
-        }
-        let mut place = 0;
-        for item in &line.line {
-            if let Late::Run(flight) = item {
-                place += 1;
-                for (shadow, ranges) in &flight.back {
-                    writes.extend(ranges.iter().map(|&(a, b)| (shadow.clone(), a, b, place)));
-                }
-            }
-        }
-    }
-    crossings(runs, writes)
-}
-
 /// The copies that are made: both sides in the card's memory, inside both copies, and no copy both read and written.
 pub(super) fn usable(copies: &[Copy]) -> Vec<&Copy> {
     let readers: Vec<usize> = copies.iter().map(|c| Arc::as_ptr(&c.reader) as usize).collect();
@@ -169,18 +186,24 @@ pub(super) fn usable(copies: &[Copy]) -> Vec<&Copy> {
         let (start, len) = s.span();
         from as u64 >= start && to as u64 <= start + len
     };
-    let usable: Vec<&Copy> = copies
-        .iter()
-        .filter(|c| {
-            c.reader.carded()
-                && c.writer.carded()
-                && c.from < c.to
-                && inside(&c.reader, c.from, c.to)
-                && inside(&c.writer, c.from, c.to)
-                && !readers.contains(&(Arc::as_ptr(&c.writer) as usize))
-        })
-        .collect();
-    STATS[3].fetch_add((copies.len() - usable.len()) as u64, Ordering::Relaxed);
+    let mut usable = Vec::with_capacity(copies.len());
+    for c in copies {
+        let why = if !c.reader.carded() {
+            3
+        } else if !c.writer.carded() {
+            4
+        } else if c.from >= c.to
+            || !inside(&c.reader, c.from, c.to)
+            || !inside(&c.writer, c.from, c.to)
+            || readers.contains(&(Arc::as_ptr(&c.writer) as usize))
+        {
+            5
+        } else {
+            usable.push(c);
+            continue;
+        };
+        STATS[why].fetch_add(1, Ordering::Relaxed);
+    }
     usable
 }
 
@@ -190,7 +213,7 @@ pub(super) fn merge_writers(copies: &[&Copy]) -> bool {
     let mut runs_left = if card_steps::stage() > 0 { 4096 } else { 512 };
     for c in copies {
         if c.writer.merge_under_writes(c.from, c.to - c.from, &mut runs_left) {
-            STATS[4].fetch_add(1, Ordering::Relaxed);
+            STATS[6].fetch_add(1, Ordering::Relaxed);
             return false;
         }
     }
@@ -222,12 +245,15 @@ pub(super) fn line_stats(frames: f64) {
     if s.iter().any(|&v| v > 0.0) {
         tracing::info!(
             "refreshes that cross a flight's writes through another copy, per frame (LEONIDA_CROSS_COPY): {:.1} submissions, \
-             {:.1} copies on the card, {:.1} KB; {:.1} left alone (PC memory, or read and written), {:.2} settled instead",
+             {:.1} copies on the card, {:.1} KB; left alone: {:.1} read in the PC's memory, {:.1} written there, {:.1} \
+             other; {:.2} settled instead",
             s[0],
             s[1],
             s[2] / 1024.0,
             s[3],
-            s[4]
+            s[4],
+            s[5],
+            s[6]
         );
     }
 }
