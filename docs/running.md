@@ -197,3 +197,8 @@ with the fields of these sections: machine (OS, GPU, driver, RAM), the commit, h
 pre-compile, the OS and driver settings, every `LEONIDA_*` variable that differs from the defaults (never the
 watchdog's RVA values), and how far the run got with its frame rate. Keep logs, traces and screenshots on your machine
 ([linux_proton.md](linux_proton.md#reporting-a-result)).
+
+For a run of the D3D12 runtime (`d3d12/`), `python -I tools/d3d12_run_fps.py <log>` reads the frame lines of the
+launcher's log and gives the frame rate overall and by draws a frame. Two runs never show the same scenes for the same
+time, so their plain medians do not compare: `--compare <log B>` puts an A and a B side by side per bucket of draws.
+It prints numbers only, never a log line.
