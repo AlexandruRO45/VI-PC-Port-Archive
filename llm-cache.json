@@ -562,6 +562,18 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests, including the new a_negative_return_spec_is_not_wrapped_around_i64_min. Confirm that -1, i64::MIN, and whole u64 specs still parse, and that stubdb.toml and init_db return overrides still load."
     },
+    "1763:0f257d19e5b3950ebf00b61090ab78d25fc45ea4": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The diff of main.rs is truncated mid-expression, so the test assertions cannot be fully reviewed.",
+        "Branch offsets (S_CBRANCH_EXECZ and S_CBRANCH_SCC1) are hand-computed in dwords; off-by-one errors would only show in the disassembly checks"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Confirm the 7 CPU-only generator tests pass, including the 24 knob combinations translating with structured control flow on and off. Check that the generated RDNA2 disassembly matches the knobs."
+    },
     "1827:cea3f4fa1ae79e7a956cea6394c0495d1e9f2cfe": {
       "gpu_targets": [
         "nvidia",
@@ -575,6 +587,16 @@
       ],
       "test_tier": 3,
       "testing_hint": "Set XCL_DEBUG_SKIP_SHADERS to a VS or PS hash from XCL_TRACE_FRAME output. Confirm matching direct, indexed and ExecuteIndirect draws are skipped, compute is unchanged, xcl.log counts the skips, and an unset variable cha"
+    },
+    "1886:91deb1b989d74934b158f99af23cf3d039908677": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "MAX_CHANNELS_PER_STREAM is used but its definition is not in the diff; verify it equals 2",
+        "Test asserts exact error message strings, so future wording changes will break it"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the xcl unit tests, confirming the new decoder test passes and that a valid 2+1 configuration still constructs. Confirm the existing XMA2 decode tests still pass."
     },
     "2010:d30e9a969c20e39a57ba03dbeab176a3ad5718c4": {
       "gpu_targets": [],

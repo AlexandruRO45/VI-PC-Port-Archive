@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T11:12:43Z",
+  "generated_at": "2026-11-30T11:48:13Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 468,
-    "needing_tests": 203,
+    "gate_passing_candidates": 473,
+    "needing_tests": 205,
     "ready_to_merge": 8,
-    "llm_cached": 203,
-    "llm_calls_this_run": 0
+    "llm_cached": 205,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -235,6 +235,35 @@
         "refused pipelines falls back to 0 when report.json is absent, not n/a as the summary states",
         "refused count is the length of translation_errors, not a dedicated counter; its meaning depends on report.json structure",
         "the new test's check() assertion uses an arbitrary path and a lambda, so it does not verify the counter values"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1763,
+      "title": "Tests: generate RDNA2 programs for compile-time measurements (#1269)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1763",
+      "author": "BetterJdue",
+      "base": "main",
+      "head_sha": "0f257d19e5b3950ebf00b61090ab78d25fc45ea4",
+      "updated_at": "2026-11-26T08:46:01Z",
+      "goal": true,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 0,
+      "areas": [
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm the 7 CPU-only generator tests pass, including the 24 knob combinations translating with structured control flow on and off. Check that the generated RDNA2 disassembly matches the knobs.",
+      "red_flags": [
+        "The diff of main.rs is truncated mid-expression, so the test assertions cannot be fully reviewed.",
+        "Branch offsets (S_CBRANCH_EXECZ and S_CBRANCH_SCC1) are hand-computed in dwords; off-by-one errors would only show in the disassembly checks"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4602,6 +4631,33 @@
       "red_flags": [
         "lane_src wide case now rejects SGPR 127 (previously accepted), a behavior change not described in the summary",
         "Diff is truncated mid-test, so the full added test coverage cannot be verified from the review"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1886,
+      "title": "XAudio2: reject streams wider than two channels",
+      "url": "https://github.com/xcl-dev/xcl/pull/1886",
+      "author": "mokkamokacaffe",
+      "base": "main",
+      "head_sha": "91deb1b989d74934b158f99af23cf3d039908677",
+      "updated_at": "2026-11-29T22:07:42Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xcl unit tests, confirming the new decoder test passes and that a valid 2+1 configuration still constructs. Confirm the existing XMA2 decode tests still pass.",
+      "red_flags": [
+        "MAX_CHANNELS_PER_STREAM is used but its definition is not in the diff; verify it equals 2",
+        "Test asserts exact error message strings, so future wording changes will break it"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
