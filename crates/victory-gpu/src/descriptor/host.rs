@@ -157,6 +157,12 @@ pub(crate) struct HostHeap {
     /// Opt-in native RT (`VICTORY_NATIVE_RT=1`): the slots holding a title
     /// TLAS view; never made without the sidecar.
     native_slots: std::sync::OnceLock<native::Slots>,
+    /// Opt-in native RT hit normals (`VICTORY_NATIVE_RT_NORMALS=1`): where
+    /// the instance table of the TLAS each slot's descriptor names starts
+    /// (`victory_shader::emit::SLOT_HIT_TABLES`): an upload buffer of
+    /// `SLOT_STRIDES_COUNT` dwords, its GPU address and its mapping. Made
+    /// on first use ([`HostHeap::hit_tables`]).
+    hit_tables: std::sync::OnceLock<Option<(ID3D12Resource, u64, usize)>>,
     /// The same for a slot whose descriptor is made and stays (else 0): what
     /// [`HostHeap::mirror`] asks first, without the lock. Changed under it.
     quick: Vec<std::sync::atomic::AtomicU64>,
@@ -2431,6 +2437,7 @@ impl HostHeap {
                 .collect(),
             made: Made::new(count as usize),
             native_slots: std::sync::OnceLock::new(),
+            hit_tables: std::sync::OnceLock::new(),
             quick: (0..count).map(|_| std::sync::atomic::AtomicU64::new(0)).collect(),
             copied: Mutex::new(Vec::new()),
             waiting: Mutex::default(),

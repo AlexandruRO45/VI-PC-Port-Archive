@@ -93,7 +93,7 @@ if ($Dlss -ne 'off') {
     }
 }
 if ($Fps -gt 0) { $settings.VICTORY_FRAME_INTERVAL_US = [string][int][math]::Round(1000000 / $Fps) }
-if ($RayTracing) { $settings.VICTORY_NATIVE_RT = '1'; $settings.VICTORY_NATIVE_RT_DECODE = '1'; $settings.VICTORY_DXR_VRAM_CAP_MB = '22000' }
+if ($RayTracing) { $settings.VICTORY_NATIVE_RT = '1'; $settings.VICTORY_NATIVE_RT_DECODE = '1'; $settings.VICTORY_NATIVE_RT_NORMALS = '1'; $settings.VICTORY_DXR_VRAM_CAP_MB = '22000' }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 $console = if ($SeriesS) { 'series-s' } else { 'series-x' }
 

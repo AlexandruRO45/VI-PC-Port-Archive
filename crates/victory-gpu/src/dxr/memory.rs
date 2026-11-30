@@ -40,10 +40,13 @@ pub(crate) enum Class {
     Table,
     /// Postbuild/report buffers.
     Report,
+    /// `VICTORY_NATIVE_RT_NORMALS=1`: the pool of hit normals and instance
+    /// tables ([`super::normals`]).
+    Normals,
     /// Upload and readback heaps (the PC's memory on a discrete card).
     Host,
 }
-const CLASSES: usize = 8;
+const CLASSES: usize = 9;
 static OWN: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 
 pub(crate) fn own(class: Class) -> u64 {

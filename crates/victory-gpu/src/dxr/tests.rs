@@ -1575,3 +1575,852 @@ fn dxr_steady_rebuilds_keep_own_memory_flat() {
     drop(side);
     unsafe { h.device.GetDeviceRemovedReason() }.unwrap();
 }
+
+/// The lookup a translated shader does for a committed hit, as HLSL (the
+/// reference in tools/rtx4090/DXR-PORT.md, "Hit normals"), in a kernel that
+/// traces `count` rays (32 bytes each: origin, direction) and writes per ray
+/// hit, InstanceIndex, GeometryIndex, PrimitiveIndex, the packed word and the
+/// unpacked normal.
+const HIT_NORMAL_KERNEL: &str = r#"
+#define RS "RootConstants(num32BitConstants=2, b0), SRV(t0), SRV(t1), SRV(t2), SRV(t3), UAV(u0)"
+cbuffer P : register(b0) { uint count; uint heap_slot; };
+RaytracingAccelerationStructure tlas : register(t0);
+ByteAddressBuffer rays : register(t1);
+ByteAddressBuffer hit_tables : register(t2);   // SLOT_HIT_TABLES
+ByteAddressBuffer hit_normals : register(t3);  // SLOT_HIT_NORMALS
+RWByteAddressBuffer result : register(u0);
+
+static const uint HIT_NORMAL_NONE = 0xffffffffu;
+
+uint hit_normal_word(uint slot, uint instance, uint geometry, uint primitive) {
+    uint table = hit_tables.Load(slot * 4u);
+    if (table == HIT_NORMAL_NONE) return HIT_NORMAL_NONE;
+    uint slice = hit_normals.Load((table + instance) * 4u);
+    if (slice == HIT_NORMAL_NONE) return HIT_NORMAL_NONE;
+    uint first = hit_normals.Load((slice + geometry) * 4u);
+    if (first == HIT_NORMAL_NONE) return HIT_NORMAL_NONE;
+    return hit_normals.Load((slice + first + primitive) * 4u);
+}
+
+float3 hit_normal_unpack(uint word) {
+    float2 e = float2(word & 0xffffu, word >> 16u) / 32767.0 - 1.0;
+    float3 n = float3(e, 1.0 - abs(e.x) - abs(e.y));
+    if (n.z < 0.0) {
+        n.xy = (1.0 - abs(n.yx)) * float2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+    }
+    return normalize(n);
+}
+
+[RootSignature(RS)]
+[numthreads(64, 1, 1)]
+void main(uint3 tid : SV_DispatchThreadID) {
+    uint i = tid.x;
+    if (i >= count) return;
+    RayDesc r;
+    r.Origin = asfloat(rays.Load3(i * 32u));
+    r.TMin = 0.0;
+    r.Direction = asfloat(rays.Load3(i * 32u + 16u));
+    r.TMax = 1000.0;
+    RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+    q.TraceRayInline(tlas, RAY_FLAG_NONE, 0xffu, r);
+    q.Proceed();
+    uint4 a = uint4(0u, 0u, 0u, 0u);
+    uint4 b = uint4(0u, 0u, 0u, 0u);
+    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+        a = uint4(1u, q.CommittedInstanceIndex(), q.CommittedGeometryIndex(), q.CommittedPrimitiveIndex());
+        uint w = hit_normal_word(heap_slot, a.y, a.z, a.w);
+        float3 n = float3(0.0, 0.0, 0.0);
+        if (w != HIT_NORMAL_NONE) n = hit_normal_unpack(w);
+        b = uint4(w, asuint(n));
+    }
+    result.Store4(i * 32u, a);
+    result.Store4(i * 32u + 16u, b);
+}
+"#;
+
+/// `normal.hlsl`'s unpacking.
+fn unpack_normal(word: u32) -> [f64; 3] {
+    let e = [f64::from(word & 0xffff) / 32767.0 - 1.0, f64::from(word >> 16) / 32767.0 - 1.0];
+    let mut n = [e[0], e[1], 1.0 - e[0].abs() - e[1].abs()];
+    if n[2] < 0.0 {
+        let (x, y) = (n[0], n[1]);
+        n[0] = (1.0 - y.abs()) * if x >= 0.0 { 1.0 } else { -1.0 };
+        n[1] = (1.0 - x.abs()) * if y >= 0.0 { 1.0 } else { -1.0 };
+    }
+    let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    n.map(|c| c / l)
+}
+
+type Tri = [[f32; 3]; 3];
+
+/// normalize(cross(v1 - v0, v2 - v0)) and the cross product's length.
+fn reference_normal(t: &Tri) -> Option<([f64; 3], f64)> {
+    let p = t.map(|v| v.map(f64::from));
+    let a: [f64; 3] = std::array::from_fn(|i| p[1][i] - p[0][i]);
+    let b: [f64; 3] = std::array::from_fn(|i| p[2][i] - p[0][i]);
+    let n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    (l > 0.0).then(|| (n.map(|c| c / l), l))
+}
+
+/// `word` is `t`'s normal to the packing's precision (the pass computes in
+/// floats: a sliver's cross product carries their rounding).
+fn assert_normal(word: u32, t: &Tri, what: &str) {
+    match reference_normal(t) {
+        None => assert_eq!(word, normals::NONE, "{what}: a degenerate triangle has no normal"),
+        Some((want, area)) => {
+            assert_ne!(word, normals::NONE, "{what}: no normal");
+            let got = unpack_normal(word);
+            let off = (0..3).map(|i| (got[i] - want[i]).powi(2)).sum::<f64>().sqrt();
+            assert!(off < 1e-4 + 4e-7 / area, "{what}: {got:?} for {want:?} (off {off:e}, cross {area:e})");
+        }
+    }
+}
+
+fn read_words(side: &Sidecar, src: &ID3D12Resource, word: u32, words: u32) -> Vec<u32> {
+    let mut e = side.lock();
+    let len = u64::from(words) * 4;
+    let dst = e
+        .mem
+        .buffer(len, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE, memory::Class::Report)
+        .unwrap();
+    // Separate Execute on the same queue: the buffer has decayed to COMMON.
+    unsafe {
+        let alloc: ID3D12CommandAllocator = e.mem.dev.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
+        let list: ID3D12GraphicsCommandList =
+            e.mem.dev.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &alloc, None).unwrap();
+        list.CopyBufferRegion(&dst, 0, src, u64::from(word) * 4, len);
+        list.Close().unwrap();
+        e.queue.ExecuteCommandLists(&[Some(list.cast().unwrap())]);
+        let n = e.next;
+        e.next += 1;
+        e.queue.Signal(&e.fence, n).unwrap();
+        e.wait(n).unwrap();
+    }
+    commands::read_bytes(&dst, len as usize)
+        .unwrap()
+        .chunks_exact(4)
+        .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+        .collect()
+}
+
+/// `VICTORY_NATIVE_RT_NORMALS=1` on the card: every BLAS's slice against a
+/// CPU reference (float3 with R16 indices and a padded stride; the
+/// compressed stream through `decode.hlsl` with UNORM16 vertices; two
+/// geometries, SNORM16 unindexed and float3 with R32 indices and a
+/// transform, and a box geometry that fails closed), a TLAS of five
+/// instances out of order (one BLAS twice, one missing), rays through a
+/// RayQuery kernel doing the documented lookup, a rebuild that changes the
+/// normals under an in-place TLAS, a compacted copy sharing its slice, a
+/// slice given back and taken again, and what the pass costs.
+#[test]
+fn dxr_hit_normals_on_hardware() {
+    const NAME: &str = "dxr::tests::dxr_hit_normals_on_hardware";
+    if std::env::var_os("VICTORY_TEST_ISOLATED_DXR").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env("VICTORY_TEST_ISOLATED_DXR", "1")
+            .env("VICTORY_NATIVE_RT", "1")
+            .env("VICTORY_NATIVE_RT_NORMALS", "1")
+            .env("VICTORY_NATIVE_RT_NORMALS_MB", "64")
+            .env("VICTORY_NATIVE_RT_DECODE", "1")
+            .env_remove("VICTORY_NATIVE_RT_REFIT")
+            .env_remove("VICTORY_DXR_STRICT_TLAS")
+            .status()
+            .unwrap();
+        assert!(status.success(), "isolated hit normal gate failed");
+        return;
+    }
+    if victory_shader::emit::host::enable_debug_layer().is_err() {
+        eprintln!("skipping {NAME}: debug layer unavailable");
+        return;
+    }
+    let Ok(h) = victory_shader::emit::host::Host::new(false) else {
+        eprintln!("skipping {NAME}: no hardware adapter");
+        return;
+    };
+    let mut o5 = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
+    let ok = unsafe {
+        h.device
+            .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, (&raw mut o5).cast(), size_of_val(&o5) as u32)
+            .is_ok()
+    } && o5.RaytracingTier.0 >= D3D12_RAYTRACING_TIER_1_1.0;
+    if !ok {
+        eprintln!("skipping {NAME}: no DXR 1.1");
+        return;
+    }
+    let (queue, adapter) = unsafe {
+        let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).unwrap();
+        (
+            h.device
+                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })
+                .unwrap(),
+            factory.EnumAdapterByLuid(h.device.GetAdapterLuid()).unwrap(),
+        )
+    };
+    let side = Sidecar::new(&h.device, &queue, Some(&adapter)).unwrap();
+    assert!(side.hit_normals().is_some(), "the pool is on");
+    let own_start = memory::own(memory::Class::Normals);
+    assert!(own_start >= 64 << 20, "the pool is counted in the sidecar's own bytes");
+    const BASE: u64 = 0x10_0000;
+    const NONE: u32 = normals::NONE;
+    let floats = |v: &[f32]| -> Vec<u8> { v.iter().flat_map(|f| f.to_le_bytes()).collect() };
+    // Builds a BLAS at `dest` of `geoms` reading `data` (title address BASE).
+    let build = |dest: u64, geoms: &[GuestGeometryDesc], data: &[u8], header: Option<[u32; 3]>| {
+        let mut data = data.to_vec();
+        data.resize(data.len().next_multiple_of(16) + 16, 0);
+        let input = commands::upload(&mut side.lock().mem, &data).unwrap();
+        let work = capture_build(1, &guest(dest, 1, geoms.len() as u32, geoms.as_ptr() as u64))
+            .0
+            .into_iter()
+            .map(|o| Work::bind_with(o, |va, _| Ok((input.clone(), va - BASE)), |_| header))
+            .collect();
+        side.execute(work);
+    };
+    let tri_geom = |vfmt: DXGI_FORMAT, stride: u64, vertices: u32, va: u64| {
+        let mut g = triangle();
+        // SAFETY: the triangle member.
+        unsafe {
+            let t = &mut g.data.triangles;
+            t.vertex_format = vfmt.0 as u32;
+            t.vertex_buffer_stride = stride;
+            t.vertex_count = vertices;
+            t.vertex_buffer_va = va;
+        }
+        g
+    };
+
+    // A: float3 in 16-byte records, R16 indices; four tilted triangles, one
+    // to a quadrant of the unit square, indexed last triangle first.
+    let blas_a = |flip: bool| -> (Vec<Tri>, Vec<GuestGeometryDesc>, Vec<u8>) {
+        let mut tris = Vec::new();
+        for k in 0..4u32 {
+            let (x, y) = ((k % 2) as f32 * 0.5, (k / 2) as f32 * 0.5);
+            let z = [0.1 * k as f32, 0.3 + 0.07 * k as f32, 0.6 - 0.11 * k as f32];
+            let mut t = [[x, y, z[0]], [x + 0.5, y, z[1]], [x, y + 0.5, z[2]]];
+            if flip {
+                t.swap(1, 2);
+            }
+            tris.push(t);
+        }
+        let mut data = Vec::new();
+        for t in &tris {
+            for v in t {
+                data.extend(floats(v));
+                data.extend(floats(&[7.5]));
+            }
+        }
+        let ib = data.len() as u64 + 2;
+        data.extend([0u8; 2]);
+        // Triangle k of the build is triangle 3 - k of the vertex stream.
+        let order: Vec<u16> = (0..4u16).rev().flat_map(|k| [3 * k, 3 * k + 1, 3 * k + 2]).collect();
+        data.extend(order.iter().flat_map(|i| i.to_le_bytes()));
+        tris.reverse();
+        let mut g = tri_geom(DXGI_FORMAT_R32G32B32_FLOAT, 16, 12, BASE);
+        // SAFETY: the triangle member.
+        unsafe {
+            let t = &mut g.data.triangles;
+            t.index_format = DXGI_FORMAT_R16_UINT.0 as u32;
+            t.index_buffer = BASE + ib;
+            t.index_count = 12;
+        }
+        (tris, vec![g], data)
+    };
+    // B: the compressed stream (decoded on the card) over UNORM16 vertices.
+    let (stream, indices, vcount) = xdxr_fixtures().pop().unwrap();
+    let mut seed = 0x9e37_79b9u32;
+    let mut word = move || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 12) as u16
+    };
+    let b_words: Vec<[u16; 4]> = (0..vcount).map(|_| [0x1234, word(), word(), word()]).collect();
+    let b_tris: Vec<Tri> = indices
+        .chunks_exact(12)
+        .map(|t| {
+            std::array::from_fn(|k| {
+                let i = u32::from_le_bytes(t[4 * k..4 * k + 4].try_into().unwrap()) as usize;
+                std::array::from_fn(|c| f32::from(b_words[i][c + 1]) / 65535.0)
+            })
+        })
+        .collect();
+    let (b_geoms, b_data) = {
+        let mut data: Vec<u8> = b_words.iter().flatten().flat_map(|w| w.to_le_bytes()).collect();
+        let at = (data.len() as u64 + 16).next_multiple_of(16) + 2;
+        data.resize(at as usize, 0);
+        data.extend_from_slice(&stream);
+        let mut g = tri_geom(DXGI_FORMAT_R32G32_FLOAT, 8, vcount, BASE);
+        // SAFETY: the triangle member.
+        unsafe {
+            let t = &mut g.data.triangles;
+            t.index_format = DXGI_FORMAT_R16_TYPELESS.0 as u32;
+            t.index_buffer = BASE + at;
+            t.index_count = (indices.len() / 4) as u32;
+        }
+        (vec![g], data)
+    };
+    // C: SNORM16 unindexed (y < 0.5), float3 with R32 indices and a transform
+    // (y > 0.5 after it). D: a box (no triangles: its geometry fails closed).
+    let (c_tris, c_geoms, c_data, d_geoms) = {
+        let s: [[i16; 3]; 6] = [
+            [0, 0, 3000],
+            [16000, 0, 9000],
+            [0, 16000, 20000],
+            [16500, 0, 30000],
+            [32767, 0, 12000],
+            [32767, 16000, -4000],
+        ];
+        let mut data: Vec<u8> = s.iter().flat_map(|v| [v[0], v[1], v[2], 0x7abc]).flat_map(i16::to_le_bytes).collect();
+        let g0: Vec<Tri> =
+            s.chunks_exact(3).map(|t| std::array::from_fn(|k| t[k].map(|c| (f32::from(c) / 32767.0).max(-1.0)))).collect();
+        data.resize(64, 0);
+        let boxes = data.len() as u64;
+        data.extend(floats(&[0.0, 0.0, 50.0, 1.0, 1.0, 51.0]));
+        data.resize(96, 0);
+        let xf_at = data.len() as u64;
+        let xf: [f32; 12] = [0.5, 0.0, 0.0, 0.0, 0.0, 0.25, 0.0, 0.55, 0.3, 0.0, 2.0, 0.1];
+        data.extend(floats(&xf));
+        let vb_at = data.len() as u64;
+        let v: [[f32; 3]; 4] = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.1], [0.0, 1.6, 0.2], [2.0, 1.6, -0.1]];
+        data.extend(v.iter().flat_map(|p| floats(p)));
+        let ib_at = data.len() as u64;
+        let idx: [u32; 9] = [2, 1, 3, 0, 1, 2, 1, 1, 3];
+        data.extend(idx.iter().flat_map(|i| i.to_le_bytes()));
+        let moved = |p: [f32; 3]| -> [f32; 3] {
+            std::array::from_fn(|r| xf[4 * r] * p[0] + xf[4 * r + 1] * p[1] + xf[4 * r + 2] * p[2] + xf[4 * r + 3])
+        };
+        let g2: Vec<Tri> = idx.chunks_exact(3).map(|t| std::array::from_fn(|k| moved(v[t[k] as usize]))).collect();
+        let mut tri2 = tri_geom(DXGI_FORMAT_R32G32B32_FLOAT, 12, 4, BASE + vb_at);
+        // SAFETY: the triangle member.
+        unsafe {
+            let t = &mut tri2.data.triangles;
+            t.transform3x4 = BASE + xf_at;
+            t.index_format = DXGI_FORMAT_R32_UINT.0 as u32;
+            t.index_buffer = BASE + ib_at;
+            t.index_count = 9;
+        }
+        let aabb = GuestGeometryDesc {
+            kind: 1,
+            flags: 1,
+            data: GuestGeometryUnion {
+                aabbs: abi::GuestGeometryAabbsDesc { aabb_count: 1, aabbs_va: BASE + boxes, aabbs_stride: 24 },
+            },
+        };
+        (
+            vec![Some(g0), Some(g2)],
+            vec![tri_geom(DXGI_FORMAT_R16G16B16A16_SNORM, 8, 6, BASE), tri2],
+            data,
+            vec![aabb],
+        )
+    };
+    let (a_tris, a_geoms, a_data) = blas_a(false);
+    const A: u64 = 0x1000;
+    const B: u64 = 0x2000;
+    const C: u64 = 0x3000;
+    const D: u64 = 0x6000;
+    build(A, &a_geoms, &a_data, None);
+    build(B, &b_geoms, &b_data, Some(xdxr_header(&stream)));
+    build(C, &c_geoms, &c_data, None);
+    build(D, &d_geoms, &c_data, None);
+
+    // The TLAS: C, A, a BLAS that is not there, B, A again; instance k at x = 2k.
+    const TOP: u64 = 0x9000;
+    let order = [C, A, 0x7700, B, A];
+    let inst_bytes: Vec<u8> = order
+        .iter()
+        .enumerate()
+        .flat_map(|(k, &blas)| {
+            let mut i = instance(blas);
+            i[12..16].copy_from_slice(&(2.0 * k as f32).to_le_bytes());
+            i[51] = 0xff;
+            i
+        })
+        .collect();
+    let instances = commands::upload(&mut side.lock().mem, &inst_bytes).unwrap();
+    let build_top = || send(&side, capture_build(1, &guest(TOP, 0, order.len() as u32, 0x30_0000)), &instances);
+    build_top();
+    finish(&side);
+    let top = side.srv(TOP).expect("complete TLAS");
+    let pool = side.hit_normals().unwrap().0.clone();
+    let slice_of = |key: u64| -> (u32, u32) {
+        let e = side.lock();
+        let s = e.entries[&key].normals.as_ref().expect("a slice");
+        (s.at, s.len)
+    };
+    // Every slice whole, against the reference.
+    let check_slice = |key: u64, geoms: &[Option<&[Tri]>], what: &str| {
+        let (at, len) = slice_of(key);
+        let words = read_words(&side, &pool, at, len);
+        let mut first = geoms.len() as u32;
+        for (g, tris) in geoms.iter().enumerate() {
+            match tris {
+                None => assert_eq!(words[g], NONE, "{what}: geometry {g} fails closed"),
+                Some(tris) => {
+                    assert_eq!(words[g], first, "{what}: geometry {g}'s first triangle");
+                    for (k, t) in tris.iter().enumerate() {
+                        assert_normal(words[first as usize + k], t, &format!("{what} geometry {g} triangle {k}"));
+                    }
+                    first += tris.len() as u32;
+                }
+            }
+        }
+        assert_eq!(first, len, "{what}: the slice's length");
+    };
+    let c_refs: Vec<Option<&[Tri]>> = c_tris.iter().map(|g| g.as_deref()).collect();
+    check_slice(A, &[Some(&a_tris)], "A");
+    check_slice(B, &[Some(&b_tris)], "B");
+    check_slice(C, &c_refs, "C");
+    assert_eq!(read_words(&side, &pool, slice_of(C).0 + 2 + 2 + 2, 1), [NONE], "C: the repeated index has no normal");
+    check_slice(D, &[None], "D");
+    // The instance table: named by the TLAS's buffer, a dword an instance.
+    let table = normals::table_of(&top);
+    let table_len = {
+        let e = side.lock();
+        let t = e.entries[&TOP].normals.as_ref().expect("an instance table");
+        assert_eq!(t.at, table);
+        t.len
+    };
+    assert_eq!(table_len, 1024);
+    assert_eq!(normals::table_of(&side.srv(0).unwrap()), NONE, "the empty TLAS has no table");
+    let want_table = |keys: [u64; 5]| keys.map(|k| if k == 0x7700 { NONE } else { slice_of(k).0 });
+    assert_eq!(read_words(&side, &pool, table, 5), want_table(order));
+    assert_eq!(side.lock().stats.missing_blas, 1);
+
+    // The kernel: what a view heap's table of instance tables holds for a
+    // slot is what `HostHeap::write_hit_table` writes (`table_of`).
+    const SLOT: u32 = 5;
+    let mut dir = [NONE; 16];
+    dir[SLOT as usize] = normals::table_of(&top);
+    let dir_bytes: Vec<u8> = dir.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let dir_buf = commands::upload(&mut side.lock().mem, &dir_bytes).unwrap();
+    let kernel = victory_shader::emit::validator::Validator::default_path()
+        .map(|p| p.with_file_name("dxc.exe"))
+        .filter(|p| p.exists())
+        .map(|dxc| {
+            let dir = std::env::temp_dir().join(format!("victory-hit-normals-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let (src, out) = (dir.join("kernel.hlsl"), dir.join("kernel.dxil"));
+            std::fs::write(&src, HIT_NORMAL_KERNEL).unwrap();
+            let status = std::process::Command::new(dxc)
+                .args(["-nologo", "-T", "cs_6_6", "-E", "main", "-Fo"])
+                .arg(&out)
+                .arg(&src)
+                .status()
+                .unwrap();
+            assert!(status.success(), "dxc failed for the hit normal kernel");
+            let code = std::fs::read(out).unwrap();
+            let _ = std::fs::remove_dir_all(dir);
+            // SAFETY: embedded root signature, bytecode lives through PSO creation.
+            unsafe {
+                let root: ID3D12RootSignature = h.device.CreateRootSignature(0, &code).unwrap();
+                let pso: ID3D12PipelineState = h
+                    .device
+                    .CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                        pRootSignature: std::mem::transmute_copy(&root),
+                        CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+                        ..Default::default()
+                    })
+                    .unwrap();
+                (root, pso)
+            }
+        });
+    // 8 x 8 rays down each instance's unit square.
+    let rays: Vec<f32> = (0..order.len())
+        .flat_map(|k| (0..64).map(move |i| (k, i)))
+        .flat_map(|(k, i)| {
+            let (x, y) = (((i % 8) as f32 + 0.3) / 8.0, ((i / 8) as f32 + 0.3) / 8.0);
+            [2.0 * k as f32 + x, y, 20.0, 0.0, 0.0, 0.0, -1.0, 0.0]
+        })
+        .collect();
+    let ray_count = (rays.len() / 8) as u32;
+    let ray_buf = commands::upload(&mut side.lock().mem, &floats(&rays)).unwrap();
+    let trace = |slot: u32| -> Vec<[u32; 8]> {
+        let Some((root, pso)) = &kernel else { return Vec::new() };
+        let bytes = u64::from(ray_count) * 32;
+        let out = side
+            .lock()
+            .mem
+            .buffer(
+                bytes,
+                D3D12_HEAP_TYPE_DEFAULT,
+                D3D12_RESOURCE_STATE_COMMON,
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                memory::Class::Report,
+            )
+            .unwrap();
+        // SAFETY: a list of our own on the sidecar's queue; all it binds lives past the wait.
+        unsafe {
+            let mut e = side.lock();
+            let alloc: ID3D12CommandAllocator = h.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
+            let list: ID3D12GraphicsCommandList4 =
+                h.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &alloc, None).unwrap();
+            list.ResourceBarrier(&[crate::host::transition(
+                &out,
+                D3D12_RESOURCE_STATE_COMMON,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            )]);
+            list.SetPipelineState(pso);
+            list.SetComputeRootSignature(root);
+            list.SetComputeRoot32BitConstants(0, 2, [ray_count, slot].as_ptr().cast(), 0);
+            list.SetComputeRootShaderResourceView(1, top.GetGPUVirtualAddress());
+            list.SetComputeRootShaderResourceView(2, ray_buf.GetGPUVirtualAddress());
+            list.SetComputeRootShaderResourceView(3, dir_buf.GetGPUVirtualAddress());
+            // (the pool: as a draw binds it, by address, in no state of its own)
+            list.SetComputeRootShaderResourceView(4, pool.GetGPUVirtualAddress());
+            list.SetComputeRootUnorderedAccessView(5, out.GetGPUVirtualAddress());
+            list.Dispatch(ray_count.div_ceil(64), 1, 1);
+            list.ResourceBarrier(&[crate::host::transition(
+                &out,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_COMMON,
+            )]);
+            list.Close().unwrap();
+            e.queue.ExecuteCommandLists(&[Some(list.cast().unwrap())]);
+            let n = e.next;
+            e.next += 1;
+            e.queue.Signal(&e.fence, n).unwrap();
+            e.wait(n).unwrap();
+        }
+        read_words(&side, &out, 0, ray_count * 8).chunks_exact(8).map(|w| w.try_into().unwrap()).collect()
+    };
+    // Checks every ray's looked-up normal against the reference for the hit
+    // it reports; gives the hits by instance.
+    let check_rays = |a: &[Tri], what: &str| -> [u32; 5] {
+        let mut hits = [0u32; 5];
+        for (r, w) in trace(SLOT).iter().enumerate() {
+            let k = r / 64;
+            if w[0] == 0 {
+                continue;
+            }
+            assert_eq!(w[1] as usize, k, "{what}: ray {r} hits its own instance");
+            hits[k] += 1;
+            let (geometry, primitive) = (w[2] as usize, w[3] as usize);
+            let t = match order[k] {
+                A => &a[primitive],
+                B => &b_tris[primitive],
+                _ => &c_tris[geometry].as_ref().expect("a triangle geometry")[primitive],
+            };
+            assert_normal(w[4], t, &format!("{what} ray {r} (instance {k}, geometry {geometry}, primitive {primitive})"));
+            let unpacked = unpack_normal(w[4]);
+            for c in 0..3 {
+                let got = f64::from(f32::from_bits(w[5 + c]));
+                assert!((got - unpacked[c]).abs() < 1e-5, "{what} ray {r}: the kernel's unpacking");
+            }
+        }
+        hits
+    };
+    let mut traced = 0;
+    if kernel.is_some() {
+        let hits = check_rays(&a_tris, "first build");
+        assert!(hits[0] >= 8 && hits[1] >= 12 && hits[3] >= 16 && hits[4] == hits[1], "rays hit: {hits:?}");
+        assert_eq!(hits[2], 0, "the missing instance is not hit");
+        traced += hits.iter().sum::<u32>();
+        // A slot whose TLAS has no table: hits, and no normal.
+        let none = trace(SLOT + 1);
+        assert_eq!(none.iter().filter(|w| w[0] == 1).count() as u32, hits.iter().sum::<u32>());
+        assert!(none.iter().all(|w| w[0] == 0 || w[4] == NONE));
+    } else {
+        eprintln!("{NAME}: no PC dxc.exe, rays not traced (slices and tables are still checked)");
+    }
+
+    // The translator's own code for the lookup (`rayquery_lift/normal.rs`, what the lifted
+    // reflection traces run): per hit two synthetic vertices `Pi`, `Pj` beside `Pk` = 0,
+    // from which the title's arithmetic has to give the triangle's normal back.
+    let emitted = |slot: u32, negate: bool| -> Vec<[u32; 10]> {
+        let shader = victory_shader::emit::rt_replay::hit_normal_shader(negate).unwrap();
+        assert!(shader.root_srvs.contains(&victory_shader::emit::SLOT_HIT_NORMALS));
+        assert!(shader.root_srvs.contains(&victory_shader::emit::SLOT_HIT_TABLES));
+        let (root, pso) = h.compute_pipeline(&shader).unwrap();
+        let mut bindings: Vec<_> =
+            shader.root_srvs.iter().map(|&s| (s, false)).chain(shader.root_uavs.iter().map(|&s| (s, true))).collect();
+        bindings.sort_unstable();
+        let mut words = vec![ray_count, slot, 0, 0];
+        for r in rays.chunks_exact(8) {
+            words.extend([r[0], r[1], r[2], 0.0, r[4], r[5], r[6], 1000.0].map(f32::to_bits));
+            words.extend([0xff, 0, 0, 0]);
+        }
+        let packed: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+        let ray_buf = commands::upload(&mut side.lock().mem, &packed).unwrap();
+        let bytes = u64::from(ray_count) * 40;
+        let out = side
+            .lock()
+            .mem
+            .buffer(
+                bytes,
+                D3D12_HEAP_TYPE_DEFAULT,
+                D3D12_RESOURCE_STATE_COMMON,
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                memory::Class::Report,
+            )
+            .unwrap();
+        // SAFETY: a list of our own on the sidecar's queue; all it binds lives past the wait.
+        unsafe {
+            let mut e = side.lock();
+            let alloc: ID3D12CommandAllocator = h.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
+            let list: ID3D12GraphicsCommandList4 =
+                h.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &alloc, None).unwrap();
+            let heaps = [D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER].map(|ty| {
+                Some(
+                    h.device
+                        .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                            Type: ty,
+                            NumDescriptors: 1,
+                            Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                            NodeMask: 0,
+                        })
+                        .unwrap(),
+                )
+            });
+            list.ResourceBarrier(&[crate::host::transition(
+                &out,
+                D3D12_RESOURCE_STATE_COMMON,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            )]);
+            list.SetDescriptorHeaps(&heaps);
+            list.SetPipelineState(&pso);
+            list.SetComputeRootSignature(&root);
+            list.SetComputeRoot32BitConstant(0, 0, 0);
+            for (i, &binding) in bindings.iter().enumerate() {
+                let i = i as u32 + 1;
+                match binding {
+                    (0, true) => list.SetComputeRootUnorderedAccessView(i, out.GetGPUVirtualAddress()),
+                    (0, false) => list.SetComputeRootShaderResourceView(i, ray_buf.GetGPUVirtualAddress()),
+                    (victory_shader::emit::SLOT_TLAS_0, false) => {
+                        list.SetComputeRootShaderResourceView(i, top.GetGPUVirtualAddress())
+                    }
+                    (victory_shader::emit::SLOT_HIT_TABLES, false) => {
+                        list.SetComputeRootShaderResourceView(i, dir_buf.GetGPUVirtualAddress())
+                    }
+                    (victory_shader::emit::SLOT_HIT_NORMALS, false) => {
+                        list.SetComputeRootShaderResourceView(i, pool.GetGPUVirtualAddress())
+                    }
+                    _ => panic!("unexpected binding of the emitted kernel"),
+                }
+            }
+            list.Dispatch(ray_count.div_ceil(victory_shader::emit::rt_replay::GROUP_SIZE), 1, 1);
+            list.ResourceBarrier(&[crate::host::transition(
+                &out,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_COMMON,
+            )]);
+            list.Close().unwrap();
+            e.queue.ExecuteCommandLists(&[Some(list.cast().unwrap())]);
+            let n = e.next;
+            e.next += 1;
+            e.queue.Signal(&e.fence, n).unwrap();
+            e.wait(n).unwrap();
+        }
+        read_words(&side, &out, 0, ray_count * 10).chunks_exact(10).map(|w| w.try_into().unwrap()).collect()
+    };
+    // The title's arithmetic, in the console's single precision.
+    let titles_normal = |w: &[u32; 10]| -> [f32; 3] {
+        let (pi, pj, pk) = ([1, 2, 3].map(|i| f32::from_bits(w[i])), [4, 5, 6].map(|i| f32::from_bits(w[i])), [0.0f32; 3]);
+        let unit = |v: [f32; 3]| {
+            let r = 1.0 / (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            v.map(|c| c * r)
+        };
+        let (a, b) = (unit(std::array::from_fn(|c| pi[c] - pk[c])), unit(std::array::from_fn(|c| pj[c] - pk[c])));
+        unit([a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]])
+    };
+    let mut synthetic = 0;
+    for negate in [false, true] {
+        for (r, w) in emitted(SLOT, negate).iter().enumerate() {
+            let k = r / 64;
+            if w[0] == 0 {
+                continue;
+            }
+            assert_eq!(w[7] as usize, k, "emitted kernel: ray {r} hits its own instance");
+            let (geometry, primitive) = (w[8] as usize, w[9] as usize);
+            let t = match order[k] {
+                A => &a_tris[primitive],
+                B => &b_tris[primitive],
+                _ => &c_tris[geometry].as_ref().expect("a triangle geometry")[primitive],
+            };
+            let Some((want, area)) = reference_normal(t) else {
+                assert!(w[1..7].iter().all(|&x| x == 0), "emitted kernel: ray {r}: zero vertices for no normal");
+                continue;
+            };
+            let got = titles_normal(w);
+            // DXR's front face (clockwise, no instance flag): the stored normal, by the
+            // vertex order, is toward the ray's origin (the rays go down -z in object space).
+            if want[2].abs() > 1e-3 {
+                assert_eq!(w[0] & 2 != 0, want[2] > 0.0, "emitted kernel ray {r}: front face and the normal's side");
+            }
+            let sign = if negate { -1.0 } else { 1.0 };
+            let off = (0..3).map(|i| (f64::from(got[i]) - sign * want[i]).powi(2)).sum::<f64>().sqrt();
+            assert!(off < 1.2e-4 + 4e-7 / area, "emitted kernel (negate {negate}) ray {r}: {got:?} for {want:?} (off {off:e})");
+            synthetic += 1;
+        }
+    }
+    assert!(synthetic >= 2 * 36, "emitted kernel: {synthetic} normals checked");
+    // A slot whose TLAS has no table: hits, and three zero vertices.
+    let none = emitted(SLOT + 1, false);
+    assert!(none.iter().any(|w| w[0] & 1 == 1) && none.iter().all(|w| w[1..7].iter().all(|&x| x == 0)));
+    eprintln!("{NAME}: {synthetic} normals from the translator's lookup and basis");
+
+    // The dynamic path: A rebuilt with its triangles wound the other way, the
+    // TLAS rebuilt in place (same buffer, same table); the normals turn over.
+    let old_a = slice_of(A);
+    let (a2_tris, a2_geoms, a2_data) = blas_a(true);
+    build(A, &a2_geoms, &a2_data, None);
+    build_top();
+    finish(&side);
+    assert_eq!(side.srv(TOP).as_ref(), Some(&top), "the TLAS is rebuilt in place");
+    assert_eq!(side.lock().stats.tlas_reused, 1);
+    assert_eq!(normals::table_of(&top), table, "and keeps its instance table");
+    let new_a = slice_of(A);
+    assert_ne!(new_a.0, old_a.0, "a rebuilt BLAS has a new slice while the old one can be read");
+    check_slice(A, &[Some(&a2_tris)], "A rebuilt");
+    assert_eq!(read_words(&side, &pool, table, 5), want_table(order));
+    for (old, new) in a_tris.iter().zip(&a2_tris) {
+        let (o, n) = (reference_normal(old).unwrap().0, reference_normal(new).unwrap().0);
+        assert!((0..3).all(|i| (o[i] + n[i]).abs() < 1e-9));
+    }
+    if kernel.is_some() {
+        let hits = check_rays(&a2_tris, "after the rebuild");
+        assert!(hits[1] >= 12 && hits[4] == hits[1]);
+        traced += hits.iter().sum::<u32>();
+    }
+    // The old slice went back with the old BLAS (the TLAS's pins were swapped
+    // when the rebuild completed): the next BLAS of that size takes it.
+    let live = |side: &Sidecar| side.lock().normals.as_ref().unwrap().0.counts();
+    let b_len = 1 + b_tris.len() as u64;
+    let c_len = 2 + 2 + 3;
+    assert_eq!(live(&side).1, (1 + 4) + b_len + c_len + 1 + 1024, "live dwords: A, B, C, D and the table");
+    assert_eq!(live(&side).0, 4 + b_tris.len() as u64 + 5, "live triangles");
+    build(0x4000, &a_geoms, &a_data, None);
+    finish(&side);
+    assert_eq!(slice_of(0x4000), old_a, "a freed slice is taken again");
+    check_slice(0x4000, &[Some(&a_tris)], "the BLAS in the reused slice");
+    check_slice(A, &[Some(&a2_tris)], "A beside it");
+
+    // A compacted copy shares its source's slice.
+    send(&side, Captured::copy(0x5000, B, 1), &instances);
+    finish(&side);
+    {
+        let e = side.lock();
+        let (src, copy) = (&e.entries[&B], &e.entries[&0x5000]);
+        assert!(copy.compacted && Arc::ptr_eq(src.normals.as_ref().unwrap(), copy.normals.as_ref().unwrap()));
+    }
+    let (_, _, passes, closed, refused) = live(&side);
+    assert_eq!((closed, refused), (1, 0), "one geometry (the boxes) without normals, nothing refused");
+    // (A, B, C, D: 1 + 1 + 2 + 1 dispatches; A again twice)
+    assert_eq!(passes, 7);
+    assert_eq!(memory::own(memory::Class::Normals), own_start, "the pool does not grow");
+
+    // What the pass costs: a million triangles, sixteen times in one list.
+    let cost = |name: &str, format: DXGI_FORMAT, stride: u64, indexed: bool| -> f64 {
+        const TRIS: u32 = 1_000_000;
+        let vertices = if indexed { TRIS / 2 + 2 } else { 3 * TRIS };
+        let mut seed = 0x1234_5678u32;
+        let mut data = vec![0u8; (u64::from(vertices) * stride + 16) as usize];
+        for b in data.chunks_exact_mut(4) {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            // (floats in [1, 2), any bits for the normalized formats)
+            let w = if format == DXGI_FORMAT_R32G32B32_FLOAT { 0x3f80_0000 | seed >> 9 } else { seed };
+            b.copy_from_slice(&w.to_le_bytes());
+        }
+        let vb = commands::upload(&mut side.lock().mem, &data).unwrap();
+        let ib = indexed.then(|| {
+            let idx: Vec<u8> = (0..TRIS).flat_map(|t| [t / 2, t / 2 + 1, t / 2 + 2]).flat_map(u32::to_le_bytes).collect();
+            commands::upload(&mut side.lock().mem, &idx).unwrap()
+        });
+        // SAFETY: live buffers of the sizes the geometry names.
+        let geom = unsafe {
+            D3D12_RAYTRACING_GEOMETRY_DESC {
+                Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+                Flags: D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+                Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 {
+                    Triangles: D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
+                        Transform3x4: 0,
+                        IndexFormat: if indexed { DXGI_FORMAT_R32_UINT } else { DXGI_FORMAT_UNKNOWN },
+                        VertexFormat: format,
+                        IndexCount: if indexed { 3 * TRIS } else { 0 },
+                        VertexCount: vertices,
+                        IndexBuffer: ib.as_ref().map_or(0, |b| b.GetGPUVirtualAddress()),
+                        VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE {
+                            StartAddress: vb.GetGPUVirtualAddress(),
+                            StrideInBytes: stride,
+                        },
+                    },
+                },
+            }
+        };
+        let mut e = side.lock();
+        let (slice, sources) = e.normals.as_mut().unwrap().0.blas(&[geom]).expect("room for a million");
+        let mut best = f64::MAX;
+        let mut best_gpu = f64::MAX;
+        let stamps = e
+            .mem
+            .buffer(16, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE, memory::Class::Report)
+            .unwrap();
+        for _ in 0..3 {
+            // SAFETY: a list of our own on the sidecar's queue, waited for.
+            let ms = unsafe {
+                let alloc: ID3D12CommandAllocator = h.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
+                let list: ID3D12GraphicsCommandList4 =
+                    h.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &alloc, None).unwrap();
+                let mut heap: Option<ID3D12QueryHeap> = None;
+                h.device
+                    .CreateQueryHeap(
+                        &D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: 2, NodeMask: 0 },
+                        &mut heap,
+                    )
+                    .unwrap();
+                let heap = heap.unwrap();
+                let n = &mut e.normals.as_mut().unwrap().0;
+                n.open(&list);
+                list.EndQuery(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+                for _ in 0..16 {
+                    n.record(&list, &[geom], &sources, &slice);
+                }
+                normals::Normals::close(&n.pool, &list);
+                list.EndQuery(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+                list.ResolveQueryData(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, &stamps, 0);
+                list.Close().unwrap();
+                let at = e.next;
+                e.next += 1;
+                let start = std::time::Instant::now();
+                e.queue.ExecuteCommandLists(&[Some(list.cast().unwrap())]);
+                e.queue.Signal(&e.fence, at).unwrap();
+                e.wait(at).unwrap();
+                let ms = start.elapsed().as_secs_f64() * 1000.0 / 16.0;
+                let t = commands::read_bytes(&stamps, 16).unwrap();
+                let ticks = u64::from_le_bytes(t[8..].try_into().unwrap()) - u64::from_le_bytes(t[..8].try_into().unwrap());
+                best_gpu = best_gpu.min(ticks as f64 * 1000.0 / e.frequency as f64 / 16.0);
+                ms
+            };
+            best = best.min(ms);
+        }
+        drop(e);
+        // (and it wrote normals: the first and the last triangle's)
+        let words = read_words(&side, &pool, slice.at, slice.len);
+        assert_eq!(words[0], 1);
+        assert!(words[1] != NONE && words[TRIS as usize] != NONE);
+        // (every thousandth triangle against the reference: the passes ran whole)
+        if format == DXGI_FORMAT_R32G32B32_FLOAT {
+            let f = |i: u32| -> [f32; 3] {
+                std::array::from_fn(|c| {
+                    let at = (u64::from(i) * stride) as usize + 4 * c;
+                    f32::from_le_bytes(data[at..at + 4].try_into().unwrap())
+                })
+            };
+            for t in (0..TRIS).step_by(1000).chain([TRIS - 1]) {
+                let v = if indexed { [t / 2, t / 2 + 1, t / 2 + 2] } else { [3 * t, 3 * t + 1, 3 * t + 2] };
+                assert_normal(words[1 + t as usize], &v.map(f), &format!("{name} triangle {t}"));
+            }
+        }
+        eprintln!("hit normal pass, {name}: {best_gpu:.3} ms per million triangles on the card (timestamps), {best:.3} ms wall clock (best of 3 lists of 16 passes)");
+        best_gpu
+    };
+    let costs = [
+        cost("float3 unindexed", DXGI_FORMAT_R32G32B32_FLOAT, 12, false),
+        cost("float3 R32 indices", DXGI_FORMAT_R32G32B32_FLOAT, 12, true),
+        cost("UNORM16 R32 indices (the decoded path's read)", DXGI_FORMAT_R16G16B16A16_UNORM, 8, true),
+    ];
+    assert!(costs.iter().all(|&ms| ms < 50.0), "the pass is a few milliseconds a million triangles: {costs:?}");
+    assert_eq!(live(&side).4, 0, "nothing refused");
+    drop(side);
+    unsafe { h.device.GetDeviceRemovedReason() }.unwrap();
+    h.check_debug_errors().unwrap();
+    eprintln!("hit normals on hardware: slices of 3 BLASes (+ rebuild, reuse, copy) match the reference, {traced} ray hits looked up, debug-layer errors 0");
+}

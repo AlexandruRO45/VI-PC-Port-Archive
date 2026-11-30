@@ -223,6 +223,8 @@ impl Fixture {
             completed_timeouts: vec![],
             post_roots: vec![],
             foreign_nodes: vec![],
+            foreign_words: vec![],
+            own_words: vec![],
             stack_stores: vec![],
             dead_exit_masks: vec![],
             shared_entry: None,

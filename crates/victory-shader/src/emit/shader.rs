@@ -36,6 +36,36 @@ pub const SLOT_TLAS_0: u8 = 251;
 pub const SLOT_TLAS_1: u8 = 250;
 pub const SLOT_TLAS_2: u8 = 249;
 pub(super) const TLAS_SLOTS: [u8; 3] = [SLOT_TLAS_0, SLOT_TLAS_1, SLOT_TLAS_2];
+/// Hit normals (opt-in, `VICTORY_NATIVE_RT=1` with
+/// `VICTORY_NATIVE_RT_NORMALS=1`): the root SRVs `t<SLOT_HIT_NORMALS>` and
+/// `t<SLOT_HIT_TABLES>` in [`ROOT_CBV_SPACE`] of a shader that takes the
+/// geometric normal of a committed triangle hit. A shader has them (and the
+/// host declares and binds them) exactly when it asks for their handles
+/// (`root_srv_handle`): the lifted reflection traces do (`rayquery_lift/normal.rs`). Both are raw buffers of dwords:
+///
+/// - [`SLOT_HIT_TABLES`]: dword `i` belongs to view-heap slot `i` (as
+///   [`SLOT_STRIDES`]; [`SLOT_STRIDES_COUNT`] dwords): where the instance
+///   table of the TLAS that slot's descriptor names starts in the other
+///   buffer, in dwords ([`HIT_NORMAL_NONE`]: it has none);
+/// - [`SLOT_HIT_NORMALS`]: the host sidecar's pool. With `table` from above,
+///   for a hit committed on that TLAS:
+///   `slice = pool[table + CommittedInstanceIndex]` ([`HIT_NORMAL_NONE`]: none),
+///   `first = pool[slice + CommittedGeometryIndex]` ([`HIT_NORMAL_NONE`]: none),
+///   `word = pool[slice + first + CommittedPrimitiveIndex]`
+///   ([`HIT_NORMAL_NONE`]: none), every index a dword index (byte offset:
+///   times 4). `word` is the triangle's `normalize(cross(v1 - v0, v2 - v0))`
+///   in the BLAS's object space, octahedral in 16 + 16 bits:
+///   `e = float2(word & 0xffff, word >> 16) / 32767 - 1`,
+///   `n = float3(e, 1 - |e.x| - |e.y|)`,
+///   `if n.z < 0: n.xy = (1 - |n.yx|) * (n.xy >= 0 ? 1 : -1)`, `normalize(n)`.
+///   (The HLSL reference: tools/rtx4090/DXR-PORT.md, "Hit normals".)
+pub const SLOT_HIT_NORMALS: u8 = 248;
+/// See [`SLOT_HIT_NORMALS`].
+pub const SLOT_HIT_TABLES: u8 = 247;
+/// In the buffers of [`SLOT_HIT_NORMALS`] and [`SLOT_HIT_TABLES`]: nothing
+/// (no instance table, no slice of normals, no normals for a geometry, no
+/// normal for a triangle). Never a dword index and never a packed normal.
+pub const HIT_NORMAL_NONE: u32 = u32::MAX;
 /// The bits of a [`SLOT_STRIDES`] dword that hold the stride.
 pub const VIEW_STRIDE_BITS: u32 = (1 << 30) - 1;
 /// In a [`SLOT_STRIDES`] dword: a typed buffer view of an integer format

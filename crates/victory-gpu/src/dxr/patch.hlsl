@@ -1,6 +1,16 @@
 // Adapted from maren-halv/VIctory-DXR @ 5b163a5 (GPL-3.0).
+// With NORMALS (`VICTORY_NATIVE_RT_NORMALS=1`, a second compilation): the table also
+// holds, after its 65536 entries, one dword per entry (the pool word where that BLAS's
+// slice of normals starts, 0xffffffff: none), and word `table_at + i` of the pool gets
+// instance i's (0xffffffff where the instance has no BLAS): the TLAS's instance table.
+#ifdef NORMALS
+#define RS "RootConstants(num32BitConstants=4, b0), SRV(t0), SRV(t1), UAV(u0), UAV(u1), UAV(u2)"
+cbuffer Params : register(b0) { uint count; uint first; uint cull_mask_cfg; uint table_at; };
+RWByteAddressBuffer pool : register(u2);
+#else
 #define RS "RootConstants(num32BitConstants=3, b0), SRV(t0), SRV(t1), UAV(u0), UAV(u1)"
 cbuffer Params : register(b0) { uint count; uint first; uint cull_mask_cfg; };
+#endif
 ByteAddressBuffer instances : register(t0);
 ByteAddressBuffer table : register(t1);
 RWByteAddressBuffer output_instances : register(u0);
@@ -30,6 +40,9 @@ void main(uint3 tid : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         uint4 last = instances.Load4(at + 48u);
         uint2 guest = last.zw;
         last.zw = 0u;
+#ifdef NORMALS
+        uint slice = 0xffffffffu;
+#endif
         if (any(guest)) {
             uint2 key = uint2((guest.x >> 8u) | (guest.y << 24u), guest.y >> 8u);
             uint slot = hash_key(key.x, key.y) & 65535u;
@@ -40,6 +53,9 @@ void main(uint3 tid : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
                     if (!any(item.xy)) break;
                     if (all(item.xy == key)) {
                         last.zw = item.zw;
+#ifdef NORMALS
+                        slice = table.Load(65536u * 16u + pos * 4u);
+#endif
                         report.InterlockedOr(8u + (pos >> 5u) * 4u, 1u << (pos & 31u));
                         break;
                     }
@@ -66,6 +82,9 @@ void main(uint3 tid : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         output_instances.Store4(at + 16u, instances.Load4(at + 16u));
         output_instances.Store4(at + 32u, instances.Load4(at + 32u));
         output_instances.Store4(at + 48u, last);
+#ifdef NORMALS
+        pool.Store((table_at + i) * 4u, slice);
+#endif
     }
 
     GroupMemoryBarrierWithGroupSync();

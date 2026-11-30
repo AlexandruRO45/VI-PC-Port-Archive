@@ -7,6 +7,9 @@ use windows::core::{Interface, s};
 
 pub(super) const SLOTS: usize = 65536;
 pub(super) const TABLE_BYTES: u64 = SLOTS as u64 * 16;
+/// With `VICTORY_NATIVE_RT_NORMALS=1` a table also holds, after its entries,
+/// one dword per entry: the pool word of that BLAS's slice of normals.
+pub(super) const TABLE_BYTES_NORMALS: u64 = TABLE_BYTES + SLOTS as u64 * 4;
 pub(super) const PATCH_REPORT: u64 = 8 + SLOTS as u64 / 8;
 pub(super) type Slot = (usize, u64, Arc<Entry>);
 
@@ -71,12 +74,21 @@ pub(super) fn barrier(list: &ID3D12GraphicsCommandList4) {
 }
 
 pub(super) fn write_upload(r: &ID3D12Resource, data: &[u8]) -> Checked<()> {
+    write_upload_parts(r, &[data])
+}
+
+/// [`write_upload`] of `parts` one after the other.
+pub(super) fn write_upload_parts(r: &ID3D12Resource, parts: &[&[u8]]) -> Checked<()> {
     let mut ptr = std::ptr::null_mut();
     // SAFETY: exact-size mapped upload. It is immutable from Unmap until retirement.
     unsafe {
         r.Map(0, Some(&D3D12_RANGE::default()), Some(&mut ptr))
             .map_err(|_| "map upload")?;
-        std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast(), data.len());
+        let mut at = ptr.cast::<u8>();
+        for data in parts {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), at, data.len());
+            at = at.add(data.len());
+        }
         r.Unmap(0, None);
     }
     Ok(())
@@ -124,7 +136,10 @@ impl Table {
         words: &mut Vec<[u32; 4]>,
         free_bufs: &mut Vec<ID3D12Resource>,
         free_uploads: &mut Vec<ID3D12Resource>,
+        normals: bool,
     ) -> Checked<(Arc<Self>, ID3D12Resource)> {
+        // (`normals`: one engine's tables and their pooled buffers are all of one size)
+        let mut slices = if normals { vec![super::normals::NONE; SLOTS] } else { Vec::new() };
         if words.len() != SLOTS {
             words.resize(SLOTS, [0; 4]);
         } else {
@@ -147,24 +162,40 @@ impl Table {
                 .ok_or("BLAS hash probe limit")?;
             let gpu = entry.storage.gpu;
             words[i] = [lo, hi, gpu as u32, (gpu >> 32) as u32];
+            if let (Some(word), Some(slice)) = (slices.get_mut(i), &entry.normals) {
+                *word = slice.at;
+            }
             slots.push((i, guest, entry.clone()));
         }
         // SAFETY: no padding in arrays of four u32s. The shader reads little-endian words.
         let bytes = unsafe { std::slice::from_raw_parts(words.as_ptr().cast(), words.len() * 16) };
+        // SAFETY: dwords as bytes.
+        let more = unsafe { std::slice::from_raw_parts(slices.as_ptr().cast::<u8>(), slices.len() * 4) };
         let staging = match free_uploads.pop() {
             Some(buf) => {
-                if let Err(why) = write_upload(&buf, bytes) {
+                if let Err(why) = write_upload_parts(&buf, &[bytes, more]) {
                     free_uploads.push(buf);
                     return Err(why);
                 }
                 buf
+            }
+            None if normals => {
+                let r = mem.buffer(
+                    TABLE_BYTES_NORMALS,
+                    D3D12_HEAP_TYPE_UPLOAD,
+                    D3D12_RESOURCE_STATE_GENERIC_READ,
+                    D3D12_RESOURCE_FLAG_NONE,
+                    memory::Class::Host,
+                )?;
+                write_upload_parts(&r, &[bytes, more])?;
+                r
             }
             None => upload(mem, bytes)?,
         };
         let buf = match free_bufs.pop() {
             Some(buf) => buf,
             None => match mem.buffer(
-                TABLE_BYTES,
+                if normals { TABLE_BYTES_NORMALS } else { TABLE_BYTES },
                 D3D12_HEAP_TYPE_DEFAULT,
                 D3D12_RESOURCE_STATE_COMMON,
                 D3D12_RESOURCE_FLAG_NONE,
@@ -189,7 +220,19 @@ pub(super) struct Patcher {
 }
 impl Patcher {
     pub fn new(dev: &ID3D12Device5) -> Checked<Self> {
-        let code = compile(include_str!("patch.hlsl"), s!("main"), s!("cs_5_1"))
+        Self::make(dev, false)
+    }
+
+    /// `normals`: the compilation that also writes the TLAS's instance
+    /// table ([`Patcher::record`]'s `normals`).
+    pub fn make(dev: &ID3D12Device5, normals: bool) -> Checked<Self> {
+        let source = if normals {
+            concat!("#define NORMALS 1
+", include_str!("patch.hlsl"))
+        } else {
+            include_str!("patch.hlsl")
+        };
+        let code = compile(source, s!("main"), s!("cs_5_1"))
             .map_err(|_| "compile instance patcher")?;
         // SAFETY: embedded root signature, bytecode lives through PSO creation.
         unsafe {
@@ -218,6 +261,9 @@ impl Patcher {
         table: &Table,
         dst: &ID3D12Resource,
         stats: u64,
+        // The pool's address (in UNORDERED_ACCESS) and the pool word of the
+        // TLAS's instance table: only for the compilation with normals.
+        normals: Option<(u64, u32)>,
     ) {
         let cull_cfg = cull_mask_cfg();
         // SAFETY: root views are sized by the checked allocations; parent flight pins all four.
@@ -235,9 +281,13 @@ impl Patcher {
             list.SetComputeRootShaderResourceView(2, table.buf.GetGPUVirtualAddress());
             list.SetComputeRootUnorderedAccessView(3, dst.GetGPUVirtualAddress());
             list.SetComputeRootUnorderedAccessView(4, stats);
+            if let Some((pool, _)) = normals {
+                list.SetComputeRootUnorderedAccessView(5, pool);
+            }
             for first in (0..count).step_by(65535 * 64) {
-                let args = [count, first, cull_cfg];
-                list.SetComputeRoot32BitConstants(0, 3, args.as_ptr().cast(), 0);
+                let args = [count, first, cull_cfg, normals.map_or(0, |n| n.1)];
+                let n = if normals.is_some() { 4 } else { 3 };
+                list.SetComputeRoot32BitConstants(0, n, args.as_ptr().cast(), 0);
                 list.Dispatch((count - first).div_ceil(64).min(65535), 1, 1);
             }
             list.ResourceBarrier(&[transition(

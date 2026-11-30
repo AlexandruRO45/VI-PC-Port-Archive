@@ -907,6 +907,11 @@ pub(super) struct RayState {
     // those paths even CommittedStatus on the uninitialized handle is invalid.
     valid: HashMap<(usize, RayQuery), V>,
     valid_phis: Vec<(usize, RayQuery, V)>,
+    // (`VICTORY_NATIVE_RT_NORMALS=1`) The view-heap slot of the top level a query last
+    // traced, as `valid`; and per guest block the synthetic vertices made in it.
+    slots: HashMap<(usize, RayQuery), V>,
+    slot_phis: Vec<(usize, RayQuery, V)>,
+    vertices: HashMap<(usize, usize, bool), Vec<V>>,
 }
 
 fn is_lds_memory_inst(i: &Inst) -> bool {
@@ -1158,6 +1163,14 @@ impl Lower<'_> {
         let tlas = self
             .handle(rl.tlas_load, &tlas_src, false, (16, 0))
             .map_err(|w| unsupported(offset, w))?;
+        // The hit normals of this query group are found by the top level's heap slot.
+        let slot = if self.lift.meta.values().any(|m| {
+            m.loop_idx == rl.rq_group && matches!(m.kind, RayMetaKind::HitVertex { .. })
+        }) {
+            Some(self.heap_index(rl.tlas_load, 0, false).map_err(|w| unsupported(offset, w))?)
+        } else {
+            None
+        };
         let incoming = entry_exec(self.x.p, self.x.st, rl)
             .ok_or_else(|| unsupported(offset, "unresolved RayQuery entry EXEC"))?;
         let sparse = rl
@@ -1290,6 +1303,9 @@ impl Lower<'_> {
         }
         let ran = active_ray.unwrap_or_else(|| self.s.m.bool(true));
         self.rays.valid.insert((emitted.tail, q.rq), ran);
+        if let Some(slot) = slot {
+            self.rays.slots.insert((emitted.tail, q.rq), slot);
+        }
         Ok(emitted.tail)
     }
 
@@ -1366,11 +1382,29 @@ impl Lower<'_> {
         })
     }
 
+    fn query_slot(&mut self, block: usize, rq: RayQuery) -> V {
+        if block == 0 {
+            return self.s.m.i32(0);
+        }
+        *self.rays.slots.entry((block, rq)).or_insert_with(|| {
+            let phi = self.s.m.phi(block, self.s.t.i32);
+            self.rays.slot_phis.push((block, rq, phi));
+            phi
+        })
+    }
+
     pub(super) fn finish_query_validity(&mut self) {
-        if self.rays.valid_phis.is_empty() {
+        if self.rays.valid_phis.is_empty() && self.rays.slot_phis.is_empty() {
             return;
         }
         let preds = self.s.m.predecessors();
+        while let Some((b, rq, phi)) = self.rays.slot_phis.pop() {
+            let incoming = preds[b]
+                .iter()
+                .map(|&p| (self.query_slot(p, rq), p))
+                .collect();
+            self.s.m.set_phi(phi, incoming);
+        }
         while let Some((b, rq, phi)) = self.rays.valid_phis.pop() {
             let incoming = preds[b]
                 .iter()
@@ -1438,6 +1472,7 @@ impl Lower<'_> {
         // loads may span rows but cannot cross the 3x4 transform into the ID.
         let width_ok = match meta.kind {
             RayMetaKind::BlasBaseZero => true,
+            RayMetaKind::HitVertex { .. } => n == 3,
             RayMetaKind::ObjectToWorld(offset) => {
                 offset.is_multiple_of(4) && (offset as usize / 4).saturating_add(n) <= 12
             }
@@ -1450,8 +1485,29 @@ impl Lower<'_> {
             ));
         }
         let zero = self.s.m.i32(0);
-        let vals = if meta.kind == RayMetaKind::BlasBaseZero {
+        // A vertex of the hit (`lift::normal`): `Pk` is zero; `Pi` and `Pj` are made
+        // together, once per guest block (its three loads run for the same lanes).
+        let vertex = match meta.kind {
+            RayMetaKind::HitVertex { role, negate } => Some((role, negate)),
+            _ => None,
+        };
+        let width_ok = width_ok && vertex.is_none_or(|_| n == 3 && guard.is_none());
+        if !width_ok {
+            return Err(unsupported(inst.machine.offset, "ambiguous RayQuery vertex load"));
+        }
+        let made = vertex.and_then(|(_, negate)| self.rays.vertices.get(&(b, meta.loop_idx, negate)).cloned());
+        let slot = match vertex {
+            Some((role, _)) if role != 0 && made.is_none() => Some(self.query_slot(self.cur, q.rq)),
+            _ => None,
+        };
+        let n = if vertex.is_some() { 6 } else { n };
+        let vals = if matches!(
+            meta.kind,
+            RayMetaKind::BlasBaseZero | RayMetaKind::TriRotationZero | RayMetaKind::BlasHeaderZero | RayMetaKind::HitVertex { role: 0, .. }
+        ) {
             vec![zero; n]
+        } else if let Some(made) = made {
+            made
         } else {
             let done = self.s.m.new_block();
             let mut edges = Vec::new();
@@ -1483,7 +1539,12 @@ impl Lower<'_> {
                     let one = self.s.m.i32(1);
                     let tri = self.s.m.cmp(self.cur, pred::EQ, status, one);
                     self.s.m.terminate(self.cur, Term::CondBr(tri, hit, next));
-                    let words = lift::emit_ray_meta_load(&mut self.s, hit, rq, false, meta.kind, n);
+                    let words = match (vertex, slot) {
+                        (Some((_, negate)), Some(slot)) => {
+                            lift::normal::emit_vertices(&mut self.s, hit, rq, slot, negate).to_vec()
+                        }
+                        _ => lift::emit_ray_meta_load(&mut self.s, hit, rq, false, meta.kind, n),
+                    };
                     self.s.m.terminate(hit, Term::Br(done));
                     edges.push((words, hit));
                     self.cur = next;
@@ -1501,6 +1562,16 @@ impl Lower<'_> {
                     phi
                 })
                 .collect()
+        };
+        let vals = match vertex {
+            Some((role, negate)) => {
+                // (kept only where this block's later loads are dominated by these values)
+                if role != 0 && !self.lift.guest_metadata_fallback {
+                    self.rays.vertices.insert((b, meta.loop_idx, negate), vals.clone());
+                }
+                vals[if role == 2 { 3 } else { 0 }..][..3].to_vec()
+            }
+            None => vals,
         };
         for (&(reg, _), x) in inst.writes.iter().zip(vals) {
             self.write(inst, reg, x, guard);

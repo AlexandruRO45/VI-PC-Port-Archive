@@ -211,3 +211,47 @@ pub fn ray_query_shader(tlas_count: usize, mode: QueryMode) -> Result<HostShader
     s.m.terminate(start, Term::Ret);
     Ok(finish(s))
 }
+
+/// The lookup and the synthetic vertices the lifted reflection traces get
+/// (`rayquery_lift/normal.rs`, `VICTORY_NATIVE_RT_NORMALS=1`), as a kernel of its own: the
+/// closest hit of each ray on the one TLAS, and per ray ten dwords: hit (bit 1: a front
+/// face), `t1` (three
+/// floats: `Pi`), `t2` (`Pj`), instance index, geometry index, primitive index (`Pk` is
+/// zero; all zeros on a miss). The second dword of the ray buffer's header is the
+/// view-heap slot of the TLAS, by which the host's table of instance tables is read
+/// (root views `t247` and `t248` beside those of [`ray_query_shader`]).
+pub fn hit_normal_shader(negate: bool) -> Result<HostShader, ShaderError> {
+    let mut s = Shader::new(false);
+    let io = inputs(&mut s);
+    let zero = s.m.i32(0);
+    let rays = s.root_srv_handle(0);
+    let four = s.m.i32(4);
+    let [slot] = integers(&mut s, io.start, rays, four);
+    let rq = RayQuery::allocate(&mut s, 0x200);
+    let tlas = s.root_srv_handle(TLAS_SLOTS[0]);
+    rq.trace(&mut s, io.start, tlas, zero, io.ray);
+    let step = s.m.new_block();
+    let candidate = s.m.new_block();
+    let done = s.m.new_block();
+    s.m.terminate(io.start, Term::Br(step));
+    let more = rq.proceed(&mut s, step);
+    s.m.terminate(step, Term::CondBr(more, candidate, done));
+    rq.commit_triangle(&mut s, candidate);
+    s.m.terminate(candidate, Term::Br(step));
+    let status = rq.status(&mut s, done);
+    let one = s.m.i32(1);
+    let hit = s.m.cmp(done, pred::EQ, status, one);
+    let found = s.m.new_block();
+    let miss = s.m.new_block();
+    s.m.terminate(done, Term::CondBr(hit, found, miss));
+    let v = super::rayquery_lift::normal::emit_vertices(&mut s, found, rq, slot, negate);
+    let h = rq.triangle(&mut s, found, Intersection::Committed);
+    let front = s.m.cast(found, Cast::ZExt, h.front, s.t.i32);
+    let front = s.m.bin(found, Bin::Shl, front, one);
+    let flags = s.m.bin(found, Bin::Or, front, one);
+    write(&mut s, found, &io, [flags, v[0], v[1], v[2], v[3], v[4], v[5], h.index, h.geometry, h.primitive]);
+    s.m.terminate(found, Term::Ret);
+    write(&mut s, miss, &io, [zero; HIT_WORDS]);
+    s.m.terminate(miss, Term::Ret);
+    Ok(finish(s))
+}

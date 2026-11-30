@@ -27,6 +27,7 @@ mod accept;
 mod address;
 pub(super) mod entry;
 mod initial;
+pub(super) mod normal;
 mod shadow;
 pub(super) mod shared;
 mod watchdog;
@@ -131,6 +132,18 @@ pub(crate) enum RayMetaKind {
     GeometryIndexShl8,
     /// `tri_addr + 52/56` (`PrimitiveIndex`).
     PrimitiveIndex,
+    /// `tri_addr + 60` (a byte per slot: which of the node's vertices are the slot's three;
+    /// proven to feed only the addresses of the replaced vertex loads -> `0`). Only with
+    /// `VICTORY_NATIVE_RT_NORMALS=1` (`rayquery_lift/normal.rs`), as the two below.
+    TriRotationZero,
+    /// `(blas_base << 8) + 60` (the BLAS header's dword 15: the vertex scaling and the
+    /// constant matrix of the stored space; the host's normal is in the object space -> `0`).
+    BlasHeaderZero,
+    /// `tri_addr + 12 * vertex` (a `float3`): a vertex of the committed triangle, read only
+    /// by the proven geometric-normal block. `role` 0 gives `Pk = 0`, 1 `Pi = t1`, 2
+    /// `Pj = t2` with `cross(t1, t2)` the host's normal of the hit (`negate`: its opposite);
+    /// three zero vertices where the host has none.
+    HitVertex { role: u8, negate: bool },
 }
 
 /// Replacement metadata load bound to a specific lifted [`RayLoop`].
@@ -303,6 +316,13 @@ pub(crate) struct RayLoop {
     /// hit's records, to be another lifted traversal's committed node (or no node): lanes
     /// this traversal did not run for. `Analyzer::run` keeps the loop only if they are.
     pub foreign_nodes: Vec<Value>,
+    /// (`VICTORY_NATIVE_RT_NORMALS=1`) As `foreign_nodes`, for an address word of a hit
+    /// load behind a join of two traversals' hit code: (the PHI, its incoming value taken
+    /// to be the other traversal's). `own_words`: the PHI edges this loop's own analysis
+    /// proved. `Analyzer::run` keeps the loop only if every foreign edge is an own edge
+    /// of another lifted loop of its query group.
+    pub foreign_words: Vec<(Value, Value)>,
+    pub own_words: Vec<(Value, Value)>,
 }
 
 /// Resolved DXIL `V` operands passed from `Lower` into [`emit_ray_loop`].
@@ -474,9 +494,18 @@ struct Analyzer<'a> {
     /// [`RayLoop::post_roots`] and [`RayLoop::foreign_nodes`] of the loop being looked at.
     post_roots: std::cell::RefCell<Vec<Value>>,
     foreign_nodes: std::cell::RefCell<Vec<Value>>,
+    foreign_words: std::cell::RefCell<Vec<(Value, Value)>>,
+    own_words: std::cell::RefCell<Vec<(Value, Value)>>,
+    /// Whether foreign words are taken at all (as `foreign_ok`).
+    words_ok: std::cell::Cell<bool>,
     /// Whether foreign nodes are taken at all (not on the second try, after one was not
     /// what it was taken for).
     foreign_ok: std::cell::Cell<bool>,
+    /// `VICTORY_NATIVE_RT_NORMALS=1`: the geometric-normal block after a traversal is a
+    /// shape (`normal.rs`); `normal_flip` (`VICTORY_NATIVE_RT_NORMAL_FLIP=1`) turns the
+    /// supplied normal over.
+    normals: bool,
+    normal_flip: bool,
 }
 
 /// Finds all verified XDXR BVH traversal loops in `p` that can be safely lifted
@@ -720,7 +749,12 @@ impl<'a> Analyzer<'a> {
             any_tlas: std::cell::Cell::new(false),
             post_roots: std::cell::RefCell::new(Vec::new()),
             foreign_nodes: std::cell::RefCell::new(Vec::new()),
+            foreign_words: std::cell::RefCell::new(Vec::new()),
+            own_words: std::cell::RefCell::new(Vec::new()),
+            words_ok: std::cell::Cell::new(true),
             foreign_ok: std::cell::Cell::new(true),
+            normals: super::native_rt_normals(),
+            normal_flip: super::native_rt_normal_flip(),
         }
     }
 
@@ -1010,6 +1044,26 @@ impl<'a> Analyzer<'a> {
                 break;
             }
         }
+        // An address word taken for another traversal's has to be one that a lifted loop of
+        // the same query handle proved its own; else once more without those.
+        if lifted.iter().any(|rl| {
+            rl.foreign_words.iter().any(|edge| {
+                !lifted.iter().any(|o| {
+                    o.rq_group == rl.rq_group && o.entry_block != rl.entry_block && o.own_words.contains(edge)
+                })
+            })
+        }) {
+            if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+                eprintln!(
+                    "RayQuery recognizer: an address word joined behind a loop is not another lifted traversal's: once more without [{}]",
+                    super::lower::rt_label()
+                );
+            }
+            self.words_ok.set(false);
+            let strict = self.run();
+            self.words_ok.set(true);
+            return strict;
+        }
         // A node taken for another traversal's has to be one of a lifted loop that answers
         // the same loads (one query handle); else everything once more without such guesses.
         if lifted.iter().any(|rl| {
@@ -1185,6 +1239,8 @@ impl<'a> Analyzer<'a> {
         self.stack_stores.borrow_mut().clear();
         self.post_roots.borrow_mut().clear();
         self.foreign_nodes.borrow_mut().clear();
+        self.foreign_words.borrow_mut().clear();
+        self.own_words.borrow_mut().clear();
         // 1. Determine template and primary (world-space) vs triangle-testing BVH site.
         let at = self.p.blocks[entry_block].offset;
         let w = |step: &'static str| move || format!("loop B{entry_block}@{at:#x}: {step}");
@@ -1390,6 +1446,18 @@ impl<'a> Analyzer<'a> {
                 v
             },
             post_roots: std::mem::take(&mut *self.post_roots.borrow_mut()),
+            foreign_words: {
+                let mut v = std::mem::take(&mut *self.foreign_words.borrow_mut());
+                v.sort_unstable();
+                v.dedup();
+                v
+            },
+            own_words: {
+                let mut v = std::mem::take(&mut *self.own_words.borrow_mut());
+                v.sort_unstable();
+                v.dedup();
+                v
+            },
             foreign_nodes: {
                 let mut v = std::mem::take(&mut *self.foreign_nodes.borrow_mut());
                 v.sort_unstable();
@@ -5552,11 +5620,26 @@ impl<'a> Analyzer<'a> {
         entry_block: usize,
         lifted: &[RayLoop],
         lifted_blocks: &HashSet<usize>,
-        mut accept: impl FnMut(Site, Value) -> bool,
+        accept: impl FnMut(Site, Value) -> bool,
     ) -> bool {
         let entry_reach = self.st.reach[entry_block];
+        self.post_uses_from(root, entry_reach, vec![(entry_reach, true)], loop_all, lifted, lifted_blocks, accept)
+    }
+
+    /// [`Self::post_uses_match`] for the lanes `start` holds in.
+    #[allow(clippy::too_many_arguments)]
+    fn post_uses_from(
+        &self,
+        root: Value,
+        entry_reach: Bool,
+        start: Vec<(Bool, bool)>,
+        loop_all: &HashSet<usize>,
+        lifted: &[RayLoop],
+        lifted_blocks: &HashSet<usize>,
+        mut accept: impl FnMut(Site, Value) -> bool,
+    ) -> bool {
         let mut seen: HashMap<Value, Vec<(Bool, bool)>> = HashMap::new();
-        let mut work: Vec<(Value, Vec<(Bool, bool)>)> = vec![(root, vec![(entry_reach, true)])];
+        let mut work: Vec<(Value, Vec<(Bool, bool)>)> = vec![(root, start)];
         let mut steps = 0usize;
         while let Some((v, mut facts)) = work.pop() {
             steps += 1;
@@ -6180,6 +6263,12 @@ impl<'a> Analyzer<'a> {
                                 if !is_root_tag
                                     && !self.reaches_global_or_smem_load(phi.value, scope)
                                 {
+                                    // (scratch whose value is not the console's must be unread)
+                                    if matches!(tag, BvhTag::Junk | BvhTag::VertexAddrLo | BvhTag::BlasHeaderLo)
+                                        && !self.normal_scratch_dead(phi.value, b, collapsed_exit, lifted, _lifted_blocks)
+                                    {
+                                        meta_fail!("{tag:?} joins at B{b}@{:#x} into a value that is read", self.p.blocks[b].offset);
+                                    }
                                     continue;
                                 }
                                 let mut phi_f_opt: Option<Vec<(Bool, bool)>> = None;
@@ -6273,6 +6362,14 @@ impl<'a> Analyzer<'a> {
                             }
                             if self.bools_meet(&nf) {
                                 for &(r, rv) in &inst.reads {
+                                    if rv == v
+                                        && let Some(w) = inst.write(r)
+                                        && matches!(tag, BvhTag::Junk | BvhTag::VertexAddrLo | BvhTag::BlasHeaderLo)
+                                        && !self.reaches_global_or_smem_load(w, scope)
+                                        && !self.normal_scratch_dead(w, b, collapsed_exit, lifted, _lifted_blocks)
+                                    {
+                                        meta_fail!("{tag:?} kept by a masked write at B{b}:{i}@{:#x} and read", inst.machine.offset);
+                                    }
                                     if rv == v
                                         && let Some(w) = inst.write(r)
                                         && self.value_reaches_op_use_under(
@@ -6734,7 +6831,16 @@ impl<'a> Analyzer<'a> {
                             }
                         }
                         BvhTag::BlasBaseLo => {
-                            if matches!(
+                            if self.normals
+                                && n == "v_or_b32"
+                                && address::plain(inst)
+                                && other_const_arg(inst, v) == Some(60)
+                            {
+                                let w = inst.writes.first()?.1;
+                                if !set_tag(&mut tags, &mut tag_facts, &mut work, w, BvhTag::BlasHeaderLo, v_facts.clone()) {
+                                    meta_fail!("BlasHeaderLo clash at B{b}:{i}");
+                                }
+                            } else if matches!(
                                 n,
                                 "v_add_co_u32" | "v_add_nc_u32" | "s_add_u32" | "v_or_b32"
                             ) {
@@ -6953,6 +7059,11 @@ impl<'a> Analyzer<'a> {
                                 ) {
                                     meta_fail!("TriSlotCmp clash at B{b}:{i}");
                                 }
+                            } else if self.normals && normal::junk_op(inst) {
+                                let w = inst.writes.first()?.1;
+                                if !set_tag(&mut tags, &mut tag_facts, &mut work, w, BvhTag::Junk, v_facts.clone()) {
+                                    meta_fail!("Junk clash at B{b}:{i}");
+                                }
                             } else {
                                 meta_fail!(
                                     "TriSlot used by {n} at B{b}:{i}@{:#x}",
@@ -6974,6 +7085,11 @@ impl<'a> Analyzer<'a> {
                                     v_facts.clone(),
                                 ) {
                                     meta_fail!("TriPrimOff2 clash at B{b}:{i}");
+                                }
+                            } else if self.normals && normal::junk_op(inst) {
+                                let w = inst.writes.first()?.1;
+                                if !set_tag(&mut tags, &mut tag_facts, &mut work, w, BvhTag::Junk, v_facts.clone()) {
+                                    meta_fail!("Junk clash at B{b}:{i}");
                                 }
                             } else {
                                 meta_fail!(
@@ -7215,9 +7331,38 @@ impl<'a> Analyzer<'a> {
                                 ) {
                                     meta_fail!("TriAddrLo+Prim clash at B{b}:{i}");
                                 }
+                            } else if self.normals
+                                && off == 0
+                                && n == "v_add_co_u32"
+                                && address::plain(inst)
+                                && let Some(ov) = other_val_arg(inst, v)
+                                && (tags.get(&ov) == Some(&BvhTag::Junk) || !tags.contains_key(&ov) && round < 5)
+                            {
+                                if !tags.contains_key(&ov) {
+                                    deferred.push((v, b, i));
+                                    continue;
+                                }
+                                let w = inst.writes.first()?.1;
+                                if !set_tag(&mut tags, &mut tag_facts, &mut work, w, BvhTag::VertexAddrLo, v_facts.clone()) {
+                                    meta_fail!("VertexAddrLo clash at B{b}:{i}");
+                                }
+                                for &(wr, wv) in inst.writes.iter().skip(1) {
+                                    if matches!(wr, Reg::S(_) | Reg::Scc)
+                                        && !set_tag(&mut tags, &mut tag_facts, &mut work, wv, BvhTag::AddrCarry, v_facts.clone())
+                                    {
+                                        meta_fail!("VertexAddrLo carry clash at B{b}:{i}");
+                                    }
+                                }
                             } else if let Some((ndw, imm_off)) = flat_or_smem_load_info(inst, v) {
                                 let total = match off.checked_add(imm_off) { Some(x) => x, None => meta_fail!("line {}", line!()) };
                                 let kind = match (ndw, total) {
+                                    (1, 60) if self.normals => {
+                                        let dst = inst.writes.first()?.1;
+                                        if !set_tag(&mut tags, &mut tag_facts, &mut work, dst, BvhTag::Junk, v_facts.clone()) {
+                                            meta_fail!("rotation byte clash at B{b}:{i}");
+                                        }
+                                        RayMetaKind::TriRotationZero
+                                    }
                                     (1, 48) => {
                                         let dst = inst.writes.first()?.1;
                                         if !self.uses_only_shr_8(dst, scope) {
@@ -7245,6 +7390,46 @@ impl<'a> Analyzer<'a> {
                                     "TriAddrLo({off}) used by {n} at B{b}:{i}@{:#x}",
                                     self.p.blocks[b].insts[i].machine.offset
                                 );
+                            }
+                        }
+                        BvhTag::Junk => {
+                            if normal::junk_op(inst) {
+                                let w = inst.writes.first()?.1;
+                                if !set_tag(&mut tags, &mut tag_facts, &mut work, w, BvhTag::Junk, v_facts.clone()) {
+                                    meta_fail!("Junk clash at B{b}:{i}");
+                                }
+                            } else if n == "v_add_co_u32"
+                                && address::plain(inst)
+                                && let Some(ov) = other_val_arg(inst, v)
+                                && (tags.get(&ov) == Some(&BvhTag::TriAddrLo(0)) || !tags.contains_key(&ov) && round < 5)
+                            {
+                                if !tags.contains_key(&ov) {
+                                    deferred.push((v, b, i));
+                                    continue;
+                                }
+                                let w = inst.writes.first()?.1;
+                                if !set_tag(&mut tags, &mut tag_facts, &mut work, w, BvhTag::VertexAddrLo, v_facts.clone()) {
+                                    meta_fail!("VertexAddrLo clash at B{b}:{i}");
+                                }
+                                for &(wr, wv) in inst.writes.iter().skip(1) {
+                                    if matches!(wr, Reg::S(_) | Reg::Scc)
+                                        && !set_tag(&mut tags, &mut tag_facts, &mut work, wv, BvhTag::AddrCarry, v_facts.clone())
+                                    {
+                                        meta_fail!("VertexAddrLo carry clash at B{b}:{i}");
+                                    }
+                                }
+                            } else {
+                                meta_fail!("Junk used by {n} at B{b}:{i}@{:#x}", inst.machine.offset);
+                            }
+                        }
+                        BvhTag::VertexAddrLo | BvhTag::BlasHeaderLo => {
+                            let kind = match (tag, flat_or_smem_load_info(inst, v)) {
+                                (BvhTag::VertexAddrLo, Some((3, 0))) => RayMetaKind::HitVertex { role: u8::MAX, negate: false },
+                                (BvhTag::BlasHeaderLo, Some((1, 0))) => RayMetaKind::BlasHeaderZero,
+                                _ => meta_fail!("{tag:?} used by {n} at B{b}:{i}@{:#x}", inst.machine.offset),
+                            };
+                            if loads.insert((b, i), kind).is_some_and(|prev| prev != kind) {
+                                meta_fail!("{tag:?} load clash at B{b}:{i}");
                             }
                         }
                         BvhTag::TriAddrPrimLo => {
@@ -7317,6 +7502,12 @@ impl<'a> Analyzer<'a> {
             collapsed_exit,
         ) {
             meta_fail!("line {}", line!());
+        }
+        if loads.values().any(|k| {
+            matches!(k, RayMetaKind::HitVertex { .. } | RayMetaKind::BlasHeaderZero | RayMetaKind::TriRotationZero)
+        }) && let Err(what) = self.normal_blocks(scope, &mut loads, collapsed_exit, lifted, _lifted_blocks)
+        {
+            meta_fail!("geometric normal: {what}");
         }
 
         let mut out: Vec<(Site, RayMetaKind)> = loads.into_iter().collect();
@@ -7409,6 +7600,7 @@ impl<'a> Analyzer<'a> {
                             continue;
                         }
                         if tags.get(&arg) == tags.get(&v) {
+                            self.own_words.borrow_mut().push((v, arg));
                             needed.push((arg, None, origin));
                         } else if self.dominates(b, origin.0) && {
                             // No lane of the load came by this edge (as in `address_pair`).
@@ -7434,6 +7626,16 @@ impl<'a> Analyzer<'a> {
                             // Taken to be another traversal's committed node (lanes this one
                             // did not run for); `run` checks that it is one and lifted.
                             self.foreign_nodes.borrow_mut().push(arg);
+                            continue;
+                        } else if self.normals
+                            && collapsed_exit.is_some()
+                            && self.post_path.is_none()
+                            && self.words_ok.get()
+                            && !matches!(tags.get(&v), Some(BvhTag::InstNode | BvhTag::TriNode))
+                            && !tags.contains_key(&arg)
+                            && { self.foreign_words.borrow_mut().push((v, arg)); true }
+                        {
+                            // (taken, as in `address_pair`, to be another traversal's word; `run` checks)
                             continue;
                         } else if self.phi_incoming_reaches_use_in_scope(
                             arg,
@@ -8257,6 +8459,12 @@ enum BvhTag {
     TriAddrLo(u32),
     TriAddrPrimLo,
     StatusBits,
+    /// (`normal.rs`) Scratch of the slot and its rotation byte: may only build vertex addresses.
+    Junk,
+    /// (`normal.rs`) `tri_addr + 12 * vertex`, low word.
+    VertexAddrLo,
+    /// (`normal.rs`) `(blas_base << 8) | 60`, low word.
+    BlasHeaderLo,
 }
 
 struct MetaAnalysisResult {
@@ -8302,7 +8510,11 @@ pub(crate) fn emit_ray_meta_load(
 ) -> Vec<V> {
     let i32t = s.t.i32;
     match kind {
-        RayMetaKind::BlasBaseZero => vec![s.m.i32(0); num_dwords],
+        RayMetaKind::BlasBaseZero | RayMetaKind::TriRotationZero | RayMetaKind::BlasHeaderZero => {
+            vec![s.m.i32(0); num_dwords]
+        }
+        // (made by `normal::emit_vertices`, which needs the top level's heap slot)
+        RayMetaKind::HitVertex { .. } => unreachable!("a hit vertex without its lookup"),
         RayMetaKind::InstanceId => {
             let op = if candidate {
                 rq_op::CANDIDATE_INSTANCE_ID
@@ -9575,6 +9787,8 @@ mod tests {
             completed_timeouts: vec![],
             post_roots: vec![],
             foreign_nodes: vec![],
+            foreign_words: vec![],
+            own_words: vec![],
             stack_stores: vec![],
             committed_meta_loads: vec![],
             dead_exit_masks: vec![],
@@ -9670,6 +9884,8 @@ mod tests {
             completed_timeouts: vec![],
             post_roots: vec![],
             foreign_nodes: vec![],
+            foreign_words: vec![],
+            own_words: vec![],
             stack_stores: vec![],
             committed_meta_loads: vec![],
             dead_exit_masks: vec![],
@@ -9806,6 +10022,8 @@ mod tests {
             completed_timeouts: vec![],
             post_roots: vec![],
             foreign_nodes: vec![],
+            foreign_words: vec![],
+            own_words: vec![],
             stack_stores: vec![],
             committed_meta_loads: vec![],
             dead_exit_masks: vec![],
@@ -9951,6 +10169,8 @@ mod tests {
             completed_timeouts: vec![],
             post_roots: vec![],
             foreign_nodes: vec![],
+            foreign_words: vec![],
+            own_words: vec![],
             stack_stores: vec![],
             committed_meta_loads: vec![],
             dead_exit_masks: vec![],
@@ -10087,6 +10307,8 @@ mod tests {
             completed_timeouts: vec![],
             post_roots: vec![],
             foreign_nodes: vec![],
+            foreign_words: vec![],
+            own_words: vec![],
             stack_stores: vec![],
             committed_meta_loads: vec![],
             dead_exit_masks: vec![],
@@ -10287,6 +10509,8 @@ mod tests {
             completed_timeouts: vec![],
             post_roots: vec![],
             foreign_nodes: vec![],
+            foreign_words: vec![],
+            own_words: vec![],
             stack_stores: vec![],
             committed_meta_loads: meta,
             dead_exit_masks: vec![],

@@ -334,7 +334,7 @@ impl Analyzer<'_> {
         {
             return true;
         }
-        if hi == Word::Imm(0) && tags.get(&v) == Some(&BvhTag::TriPrimOff) {
+        if hi == Word::Imm(0) && matches!(tags.get(&v), Some(BvhTag::TriPrimOff | BvhTag::Junk)) {
             return true; // scalar intra-node offset; both select arms are verified separately
         }
         if let Some(Def::Phi(b, pi)) = self.defs[v.0 as usize] {
@@ -361,6 +361,21 @@ impl Analyzer<'_> {
                     lanes.1.is_empty()
                         || !self.dominates(b, lanes.0)
                         || self.bools_meet(&self.edge_facts(self.p.blocks[b].preds[*i], b, lanes.1))
+                })
+                // (`VICTORY_NATIVE_RT_NORMALS=1`) A word of another traversal's hit code,
+                // joined where two copies of it share their tail: taken to be that
+                // traversal's word of the same record, which `run` checks.
+                .filter(|(_, l)| {
+                    let foreign = self.normals
+                        && self.words_ok.get()
+                        && self.post_path.is_none()
+                        && tags.contains_key(&v)
+                        && !tags.contains_key(l)
+                        && self.def_block(**l).is_some();
+                    if foreign {
+                        self.foreign_words.borrow_mut().push((v, **l));
+                    }
+                    !foreign
                 })
                 .peekable();
             return feasible.peek().is_some()

@@ -203,6 +203,8 @@ impl Fixture {
             completed_timeouts: vec![],
             post_roots: vec![],
             foreign_nodes: vec![],
+            foreign_words: vec![],
+            own_words: vec![],
             // (the next traversal's sentinel: the first instruction of block b + 1)
             stack_stores: if k < 2 { vec![(b + 1, 0)] } else { vec![] },
             dead_exit_masks: vec![],

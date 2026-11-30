@@ -18,6 +18,7 @@ mod commands;
 mod dump;
 mod geometry;
 mod memory;
+mod normals;
 // (VIctory-RTX also writes these packets from a frame recording, under
 // `diagnostics`; that recorder hook is not ported: tests only)
 #[cfg(test)]
@@ -30,6 +31,7 @@ pub use capture::{Captured, capture_build, capture_rehydrate};
 pub(crate) use geometry::Work;
 #[allow(unused_imports)] // (`Budget`: VIctory-RTX's shadow admission, not ported)
 pub(crate) use memory::{Budget, card_room_kept};
+pub(crate) use normals::{NONE as NO_HIT_TABLE, requested as normals_requested, table_of as hit_table_of};
 
 use capture::{Checked, Op};
 use commands::{Commands, Expander, PATCH_REPORT, Patcher, Table, barrier};
@@ -241,6 +243,10 @@ struct Entry {
     /// in-place in `collect()` after the rebuilding flight's fence completes so old
     /// BLASes remain alive for all prior GPU readers and release once unreachable.
     pins: Option<PinSlot>,
+    /// `VICTORY_NATIVE_RT_NORMALS=1`: a BLAS's slice of the pool (its
+    /// triangles' normals; a compacted copy shares its source's), a TLAS's
+    /// instance table (also held by its buffer). `None`: there is none.
+    normals: Option<Arc<normals::PoolSlice>>,
 }
 struct Observation {
     key: u64,
@@ -354,6 +360,9 @@ struct Flight {
     dumps: Vec<(dump::Pending, [Option<(ID3D12Resource, u64)>; 2])>,
     /// The expansion passes' output buffer (back to the pool when done).
     expand: Option<ID3D12Resource>,
+    /// The pool of hit normals, once this list writes to it (in
+    /// UNORDERED_ACCESS from then to the list's end).
+    normals: Option<Arc<normals::Pool>>,
 }
 
 struct Engine {
@@ -371,6 +380,9 @@ struct Engine {
     free_table_uploads: Vec<ID3D12Resource>,
     free_inst: Vec<ID3D12Resource>,
     patch: Patcher,
+    /// `VICTORY_NATIVE_RT_NORMALS=1`: the pool and its pass, and the patch
+    /// pass that also writes a TLAS's instance table.
+    normals: Option<(normals::Normals, Patcher)>,
     clamp: Option<Expander>,
     decode: Option<Expander>,
     /// Pooled buffers for the expansion passes' output, one per flight.
@@ -390,6 +402,9 @@ pub(crate) struct Sidecar {
     engine: Mutex<Engine>,
     #[allow(dead_code)] // (read by VIctory-RTX's shadow admission, not ported)
     pub(crate) budget: Arc<Budget>,
+    /// `VICTORY_NATIVE_RT_NORMALS=1`: the pool of hit normals and instance
+    /// tables (one buffer for the sidecar's life).
+    normals: Option<Arc<normals::Pool>>,
 }
 
 impl Sidecar {
@@ -432,6 +447,7 @@ impl Sidecar {
             free_table_uploads: Vec::new(),
             free_inst: Vec::new(),
             patch: Patcher::new(&dev)?,
+            normals: None,
             clamp: if geometry::typeless_as_uint() {
                 tracing::warn!(target:"victory_gpu::host", "native RT: typeless index streams taken as plain indices (VICTORY_NATIVE_RT_TYPELESS_AS_UINT, experiment)");
                 Some(Expander::new(&dev, false)?)
@@ -486,10 +502,22 @@ impl Sidecar {
             return Err("empty TLAS build failed");
         }
         tracing::info!(target:"victory_gpu::host", cap_mb=e.mem.cap>>20, "native RT sidecar ready on DIRECT");
+        if normals::requested() {
+            // (after the empty TLAS: without the pool everything is as before)
+            match normals::Normals::new(&mut e.mem).and_then(|n| Ok((n, Patcher::make(&dev, true)?))) {
+                Ok(n) => {
+                    tracing::info!(target:"victory_gpu::host", pool_mb=unsafe { n.0.pool.buffer.GetDesc() }.Width>>20, "native RT hit normals on (VICTORY_NATIVE_RT_NORMALS)");
+                    e.normals = Some(n);
+                }
+                Err(why) => tracing::warn!(target:"victory_gpu::host", why, "native RT hit normals unavailable"),
+            }
+        }
         let budget = e.mem.budget.clone();
+        let normals = e.normals.as_ref().map(|n| n.0.pool.clone());
         Ok(Self {
             engine: Mutex::new(e),
             budget,
+            normals,
         })
     }
 
@@ -513,6 +541,15 @@ impl Sidecar {
             e.log();
             e.last_log = std::time::Instant::now();
         }
+        if let Some((n, _)) = &mut e.normals {
+            n.log();
+        }
+    }
+
+    /// `VICTORY_NATIVE_RT_NORMALS=1`: the pool of hit normals and instance
+    /// tables (`victory_shader::emit::SLOT_HIT_NORMALS`) and its address.
+    pub(crate) fn hit_normals(&self) -> Option<(&ID3D12Resource, u64)> {
+        self.normals.as_ref().map(|p| (&p.buffer, p.gpu))
     }
     pub(crate) fn execute(&self, work: Arc<[Work]>) {
         let mut e = self.lock();
@@ -1031,6 +1068,7 @@ impl Engine {
             sources: vec![],
             dumps: vec![],
             expand: None,
+            normals: None,
         };
         for w in work.iter() {
             let pending = std::mem::take(&mut *w.dumps.lock().unwrap_or_else(|e| e.into_inner()));
@@ -1085,6 +1123,9 @@ impl Engine {
             offset += report_size(w);
         }
         scratch_batch.flush(&f.cmd.list);
+        if let Some(pool) = &f.normals {
+            normals::Normals::close(pool, &f.cmd.list);
+        }
         let list = f.cmd.finish(needed)?;
         // No fallible allocation or publication outside the submit lock. Signal failure
         // is fatal, since without a fence no resource can safely be released.
@@ -1134,6 +1175,7 @@ impl Engine {
             ready: AtomicBool::new(false),
             deps: Mutex::new(None),
             pins,
+            normals: None,
         }))
     }
 
@@ -1418,6 +1460,8 @@ impl Engine {
             self.entries
                 .get(&b.desc.dest_va)
                 .filter(|e| e.top && e.ready.load(Relaxed) && e.storage.bytes >= result_bytes)
+                // (with hit normals: its instance table must hold `num` too)
+                .filter(|e| self.normals.is_none() || e.normals.as_ref().is_some_and(|t| t.len >= num))
                 .cloned()
         } else {
             None
@@ -1426,7 +1470,7 @@ impl Engine {
         let next_refits = source
             .as_ref()
             .map_or(0, |e| e.consecutive_refits.saturating_add(1));
-        let entry = if let Some(existing) = reuse {
+        let mut entry = if let Some(existing) = reuse {
             existing
         } else if top && !empty && num > 0 && !strict_tlas() {
             let reserve = result_bytes
@@ -1453,6 +1497,25 @@ impl Engine {
                 next_refits,
             )?
         };
+        // `VICTORY_NATIVE_RT_NORMALS=1`: a new BLAS's slice of normals with what
+        // the pass reads, a new TLAS's instance table (an in-place TLAS keeps
+        // its own). Without one the structure is built as before, without normals.
+        let mut blas_normals = None;
+        if let Some((n, _)) = &mut self.normals
+            && !in_place
+        {
+            let slice = match native {
+                Native::Blas(g, _) => {
+                    blas_normals = n.blas(expanded.unwrap_or(g));
+                    blas_normals.as_ref().map(|(s, _)| s.clone())
+                }
+                Native::Tlas(..) if !empty && num > 0 => n.table(&entry.storage.buffer, num),
+                _ => None,
+            };
+            if let Some(m) = Arc::get_mut(&mut entry) {
+                m.normals = slice;
+            }
+        }
         let report = unsafe { f.cmd.report.GetGPUVirtualAddress() } + off;
         // Complete all fallible allocations before recording any GPU commands.
         let (inst, new_table) = if num != 0 {
@@ -1464,6 +1527,7 @@ impl Engine {
                     &mut self.table_words,
                     &mut self.free_table_bufs,
                     &mut self.free_table_uploads,
+                    self.normals.is_some(),
                 ) {
                     Ok(pair) => Some(pair),
                     Err(why) => {
@@ -1498,9 +1562,12 @@ impl Engine {
                     D3D12_RESOURCE_STATE_COMMON,
                     D3D12_RESOURCE_STATE_COPY_DEST,
                 )]);
-                f.cmd
-                    .list
-                    .CopyBufferRegion(&snapshot.buf, 0, &upload, 0, commands::TABLE_BYTES);
+                let bytes = if self.normals.is_some() {
+                    commands::TABLE_BYTES_NORMALS
+                } else {
+                    commands::TABLE_BYTES
+                };
+                f.cmd.list.CopyBufferRegion(&snapshot.buf, 0, &upload, 0, bytes);
                 f.cmd.list.ResourceBarrier(&[crate::host::transition(
                     &snapshot.buf,
                     D3D12_RESOURCE_STATE_COPY_DEST,
@@ -1513,8 +1580,18 @@ impl Engine {
         let mut table = None;
         if let Some(inst) = inst {
             let t = self.table.as_ref().unwrap().clone();
-            self.patch
-                .record(&f.cmd.list, num, inst_src, &t, &inst, report + 16);
+            if let (Some((n, patch)), Some(at)) = (&self.normals, entry.normals.as_ref().map(|s| s.at)) {
+                // The same pass also writes the TLAS's instance table: with an
+                // in-place TLAS, in the list that rebuilds it and before the build.
+                if f.normals.is_none() {
+                    n.open(&f.cmd.list);
+                    f.normals = Some(n.pool.clone());
+                }
+                patch.record(&f.cmd.list, num, inst_src, &t, &inst, report + 16, Some((n.pool.gpu, at)));
+            } else {
+                self.patch
+                    .record(&f.cmd.list, num, inst_src, &t, &inst, report + 16, None);
+            }
             inputs.Anonymous.InstanceDescs = unsafe { inst.GetGPUVirtualAddress() };
             f.patched.push(inst);
             table = Some(t);
@@ -1532,6 +1609,15 @@ impl Engine {
         };
         if let Some(src) = &source {
             inputs.Flags.0 = src.flags.0 | UPDATE;
+        }
+        if let (Some((n, _)), Some((slice, sources)), Native::Blas(g, _)) =
+            (&mut self.normals, &blas_normals, native)
+        {
+            if f.normals.is_none() {
+                n.open(&f.cmd.list);
+                f.normals = Some(n.pool.clone());
+            }
+            n.record(&f.cmd.list, expanded.unwrap_or(g), sources, slice);
         }
         let src_gpu = source.as_ref().map_or(0, |e| e.storage.gpu);
         let scratch_off = if top {
@@ -1640,6 +1726,16 @@ impl Engine {
         )?;
         if let Some(m) = Arc::get_mut(&mut e) {
             m.compacted = true;
+            // The same geometry: the copy shares the source's normals. (A
+            // copied TLAS gets no instance table: its descriptors read "none".)
+            if !s.top {
+                m.normals = s.normals.clone();
+            }
+        }
+        if s.top
+            && let Some((n, _)) = &mut self.normals
+        {
+            n.refuse();
         }
         if s.top {
             // Snapshot the source TLAS's exact current BLAS pins into `e`'s own PinSlot
