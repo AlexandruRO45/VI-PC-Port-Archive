@@ -2050,20 +2050,6 @@
       "test_tier": 2,
       "testing_hint": "Run the new unit test, then confirm that unbinding viewports, scissors, or the index buffer on a command list leaves no stale state to replay after KickoffX or a mid-list split. Include a short smoke run."
     },
-    "3368:8645f312c3c868b40f25774e3f0055f74db12123": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff and test file are truncated, so the full subdword_global_loads test body and its GPU assertions cannot be fully reviewed",
-        "emit.rs selects xcl_gload_u32 whenever any rodata buffer is non-empty; confirm rodata_loader always emits that helper in that case",
-        "mubuf sub-dword loads stay on rodata=false, so buffer-based loads of rodata remain unhandled by this change"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Verify that sub-dword flat/global loads (ubyte, sbyte, ushort, sshort, short_d16, short_d16_hi) return shader .rodata bytes, including 4-byte boundary crossings, on both HLSL and Direct DXIL paths, while non-rodata addre"
-    },
     "3371:8a21a4be2f31f37bc37401f8e3cb17ec7fa438d6": {
       "gpu_targets": [
         "nvidia",
