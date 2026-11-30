@@ -723,26 +723,108 @@ extern "system" fn copy_texture_region(
         #[cfg(feature = "diagnostics")]
         let mut read = None;
         if src.kind == FOOTPRINT {
-            let (Some(host), Some(bytes)) = (crate::host::host(), src.footprint.bytes()) else {
-                return;
-            };
-            let Some(data) = buffer_range(src.resource, src.footprint.offset, bytes) else {
-                return;
-            };
-            let Some((buffer, staging)) = list.upload(host, bytes) else {
-                return;
-            };
-            // The list owns this mapped D3D12 upload buffer. Wine can report
-            // its address as MEM_FREE, so use the host-upload path.
-            list.defer_fill(staging, data, bytes as usize);
-            from.resource = buffer.as_raw().cast_const().cast();
-            from.footprint.offset = 0;
-            #[cfg(feature = "diagnostics")]
+            // SAFETY: a live resource.
+            let tfmt = unsafe { to.GetDesc() }.Format.0 as u32;
+            // A stand-in texture (B4G4R4A4 → B8G8R8A8): the packed rows
+            // expand to the host's texels at submission.
+            let stand_in = src.footprint.format == crate::resource::FOUR_FOUR
+                && tfmt == crate::resource::BGRA8;
+            if !stand_in
+                && let (Some(a), Some(b)) = (
+                    crate::resource::element(src.footprint.format),
+                    crate::resource::element(tfmt),
+                )
+                && a != b
             {
-                // SAFETY: a live buffer.
-                read = Some((unsafe { buffer.GetGPUVirtualAddress() }, bytes));
+                static ONCE: std::sync::Once = std::sync::Once::new();
+                ONCE.call_once(|| {
+                    tracing::warn!(
+                        format = src.footprint.format,
+                        texture = tfmt,
+                        "a buffer's footprint of another texel size than the texture's: not copied"
+                    )
+                });
+                return;
             }
-            _upload = buffer;
+            if stand_in {
+                let f = src.footprint;
+                let Some(bytes) = f.bytes() else {
+                    return;
+                };
+                let Some(data) = buffer_range(src.resource, f.offset, bytes) else {
+                    return;
+                };
+                let lines = f.depth as usize * f.height as usize;
+                let pitch2 = (f.width as usize * 4).next_multiple_of(256);
+                let total = pitch2 * lines.saturating_sub(1) + f.width as usize * 4;
+                let Some(host) = crate::host::host() else {
+                    return;
+                };
+                let Some((buffer, staging)) = list.upload(host, total as u64) else {
+                    return;
+                };
+                let (src_at, dst_at, w, pitch) = (
+                    data as usize,
+                    staging as usize,
+                    f.width as usize,
+                    f.row_pitch as usize,
+                );
+                list.defer_host(move || {
+                    let mut srow = vec![0u16; w];
+                    let mut drow = vec![0u8; w * 4];
+                    for i in 0..lines {
+                        // SAFETY: `srow`'s bytes.
+                        let s = unsafe {
+                            std::slice::from_raw_parts_mut(srow.as_mut_ptr() as *mut u8, w * 2)
+                        };
+                        if !crate::host::read_into((src_at + i * pitch) as *const u8, s) {
+                            return;
+                        }
+                        crate::texture::expand_4444_row(&srow, &mut drow);
+                        crate::host::write_mapped(
+                            (dst_at + i * pitch2) as *mut u8,
+                            drow.as_ptr(),
+                            drow.len(),
+                        );
+                    }
+                });
+                from.resource = buffer.as_raw().cast_const().cast();
+                from.footprint = crate::resource::PlacedFootprint {
+                    offset: 0,
+                    format: crate::resource::BGRA8,
+                    width: f.width,
+                    height: f.height,
+                    depth: f.depth,
+                    row_pitch: pitch2 as u32,
+                };
+                #[cfg(feature = "diagnostics")]
+                {
+                    // SAFETY: a live buffer.
+                    read = Some((unsafe { buffer.GetGPUVirtualAddress() }, total as u64));
+                }
+                _upload = buffer;
+            } else {
+                let (Some(host), Some(bytes)) = (crate::host::host(), src.footprint.bytes()) else {
+                    return;
+                };
+                let Some(data) = buffer_range(src.resource, src.footprint.offset, bytes) else {
+                    return;
+                };
+                let Some((buffer, staging)) = list.upload(host, bytes) else {
+                    return;
+                };
+                // The list owns this mapped D3D12 upload buffer. Wine can report
+                // its address as MEM_FREE, so use the host-upload path.
+                list.defer_fill(staging, data, bytes as usize);
+                from.resource = buffer.as_raw().cast_const().cast();
+                from.footprint.offset = 0;
+                #[cfg(feature = "diagnostics")]
+                {
+                    // SAFETY: a live buffer.
+                    read = Some((unsafe { buffer.GetGPUVirtualAddress() }, bytes));
+                }
+                _upload = buffer;
+            }
         } else {
             let Some(texture) = crate::resource::host_resource(src.resource) else {
                 return;
@@ -848,12 +930,54 @@ fn read_back(list: &crate::host::HostList, dst: &CopyLocation, at: [u32; 3], src
     if desc.Flags.0 & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL.0 != 0 {
         refused!("a depth or stencil texture");
     }
+    // A stand-in texture (B8G8R8A8 for console B4G4R4A4): the host writes
+    // its own texels, which are packed back down into the title's.
+    let host_fmt = desc.Format.0 as u32;
+    let pack =
+        dst.footprint.format == crate::resource::FOUR_FOUR && host_fmt == crate::resource::BGRA8;
+    if !pack
+        && let (Some(a), Some(b)) = (
+            crate::resource::element(dst.footprint.format),
+            crate::resource::element(host_fmt),
+        )
+        && a != b
+    {
+        refused!("a footprint of another texel size than the texture's");
+    }
     // The host copies into a footprint only within a buffer that holds all
     // of it, so readback memory spans the footprint, not just the region.
     let (Some(rows), Some(len)) = (dst.footprint.rows(at, size), dst.footprint.bytes()) else {
         refused!("a region outside its footprint");
     };
-    let (Some(title), Some((buffer, data))) = (buffer_range(dst.resource, dst.footprint.offset, len), list.readback(host, len)) else {
+    // For a stand-in the host writes its own texels (4 bytes where the
+    // title's footprint has 2): the readback memory's footprint is the
+    // host's, then rows are packed back down (`defer_after` below).
+    let (host_footprint, host_len) = if pack {
+        let pitch2 = (u64::from(dst.footprint.width) * 4).next_multiple_of(256);
+        let (h, w, hh, dd) = (u64::from(dst.footprint.height), u64::from(size[0]), u64::from(size[1]), u64::from(size[2]));
+        // The region's last row ends the readback buffer.
+        let len2 = (u64::from(at[2]) + dd - 1) * pitch2 * h + (u64::from(at[1]) + hh - 1) * pitch2 + (u64::from(at[0]) + w) * 4;
+        (
+            crate::resource::PlacedFootprint {
+                offset: 0,
+                format: crate::resource::BGRA8,
+                width: dst.footprint.width,
+                height: dst.footprint.height,
+                depth: dst.footprint.depth,
+                row_pitch: pitch2 as u32,
+            },
+            len2,
+        )
+    } else {
+        (
+            crate::resource::PlacedFootprint {
+                offset: 0,
+                ..dst.footprint
+            },
+            len,
+        )
+    };
+    let (Some(title), Some((buffer, data))) = (buffer_range(dst.resource, dst.footprint.offset, len), list.readback(host, host_len)) else {
         return;
     };
     if crate::texture::title_written(&texture) {
@@ -862,7 +986,7 @@ fn read_back(list: &crate::host::HostList, dst: &CopyLocation, at: [u32; 3], src
     ensure_state(list, src.resource, COPY_SOURCE);
     let (mut to, mut from) = (*dst, *src);
     to.resource = buffer.as_raw().cast_const().cast();
-    to.footprint.offset = 0;
+    to.footprint = host_footprint;
     from.resource = texture.as_raw().cast_const().cast();
     #[cfg(feature = "diagnostics")]
     {
@@ -902,13 +1026,39 @@ fn read_back(list: &crate::host::HostList, dst: &CopyLocation, at: [u32; 3], src
         )
     };
     let (data, title) = (data as usize, title as usize);
-    list.defer_after(move || {
-        for &(at, n) in &rows {
-            let (at, n) = (at as usize, n as usize);
-            let _writing = crate::watch::writing(title + at, n);
-            crate::host::write_mapped((title + at) as *mut u8, (data + at) as *const u8, n);
-        }
-    });
+    if pack {
+        let (pitch2, f_h, h) = (
+            host_footprint.row_pitch as usize,
+            host_footprint.height as usize,
+            size[1] as usize,
+        );
+        let (ax, ay, az) = (at[0] as usize, at[1] as usize, at[2] as usize);
+        list.defer_after(move || {
+            let mut packed = Vec::new();
+            for (i, &(at, n)) in rows.iter().enumerate() {
+                let (at, n) = (at as usize, n as usize);
+                let (k, r) = (i / h, i % h);
+                // The region's row in the readback buffer at the host's pitch.
+                let s = data + (az + k) * pitch2 * f_h + (ay + r) * pitch2 + ax * 4;
+                packed.resize(n / 2, 0);
+                // SAFETY: `n * 2` bytes (n/2 host texels) of the readback row.
+                let row = unsafe { std::slice::from_raw_parts(s as *const u8, n * 2) };
+                crate::texture::pack_4444_row(row, &mut packed);
+                let _writing = crate::watch::writing(title + at, n);
+                // SAFETY: `packed`'s `n` bytes.
+                let bytes = unsafe { std::slice::from_raw_parts(packed.as_ptr() as *const u8, n) };
+                crate::host::write_mapped((title + at) as *mut u8, bytes.as_ptr(), n);
+            }
+        });
+    } else {
+        list.defer_after(move || {
+            for &(at, n) in &rows {
+                let (at, n) = (at as usize, n as usize);
+                let _writing = crate::watch::writing(title + at, n);
+                crate::host::write_mapped((title + at) as *mut u8, (data + at) as *const u8, n);
+            }
+        });
+    }
 }
 
 #[allow(clippy::too_many_arguments)] // the method's own arguments
@@ -956,7 +1106,12 @@ extern "system" fn resolve(
         // SAFETY: an open list and live textures; the region is inside both.
         unsafe {
             let (a, b) = (to.GetDesc(), from.GetDesc());
-            let format = DXGI_FORMAT(format as i32);
+            // A console format the host stands in for (B4G4R4A4 →
+            // B8G8R8A8) resolves in the stand-in's format.
+            let format = DXGI_FORMAT(crate::resource::stand_in_view_format(
+                crate::resource::pc_format(format),
+                a.Format.0 as u32,
+            ) as i32);
             if (a.Width, a.Height) == (b.Width, b.Height) {
                 list.list
                     .ResolveSubresource(&to, dst_sub, &from, src_sub, format);
@@ -1014,9 +1169,20 @@ extern "system" fn clear_rtv(
             return;
         };
         // SAFETY: the title passes four floats (null is tolerated).
-        let Some(color) = (unsafe { color.as_ref() }) else {
+        let Some(&color) = (unsafe { color.as_ref() }) else {
             return;
         };
+        // A stand-in texture's (B8G8R8A8 for B4G4R4A4) clear quantizes to
+        // 4444 first: the host byte a channel becomes is then n*17, which
+        // packs back to the console's exact nibble.
+        let mut color = color;
+        // SAFETY: a live resource.
+        if unsafe { texture.GetDesc() }.Format.0 as u32 == crate::resource::BGRA8
+            && crate::resource::title_format(record.resource)
+                .is_some_and(|f| crate::resource::pc_format(f) == crate::resource::FOUR_FOUR)
+        {
+            color = color.map(|c| (c.clamp(0.0, 1.0) * 15.0).round() * 17.0 / 255.0);
+        }
         let rects = (count > 0 && !rects.is_null()).then(|| {
             // SAFETY: the title passes `count` rectangles, laid out as the host's.
             unsafe { std::slice::from_raw_parts(rects.cast(), count as usize) }
@@ -1033,7 +1199,7 @@ extern "system" fn clear_rtv(
                     State(RENDER_TARGET as i32),
                 )]);
             }
-            list.list.ClearRenderTargetView(rtv, color, rects);
+            list.list.ClearRenderTargetView(rtv, &color, rects);
         }
     }
     #[cfg(not(windows))]

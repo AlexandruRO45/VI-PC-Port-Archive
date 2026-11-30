@@ -242,6 +242,112 @@ pub(crate) fn pc_format(format: u32) -> u32 {
     }
 }
 
+/// DXGI_FORMAT_B4G4R4A4_UNORM: NVIDIA has no renderable (or, on many
+/// drivers, usable) 4444 format at all; creation fails E_INVALIDARG.
+#[cfg(windows)]
+pub(crate) const FOUR_FOUR: u32 = 115;
+
+/// DXGI_FORMAT_B8G8R8A8_UNORM: [`FOUR_FOUR`]'s stand-in — same channel
+/// order, and every 4-bit value is representable in 8 bits (n*17).
+#[cfg(windows)]
+pub(crate) const BGRA8: u32 = 87;
+
+/// The host's format-support-1 bits for `format`, cached; 0 when the
+/// query fails or there is no host yet (not cached then).
+#[cfg(windows)]
+fn format_support(format: u32) -> u32 {
+    use windows::Win32::Graphics::Direct3D12::*;
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
+    static KNOWN: std::sync::Mutex<Vec<(u32, u32)>> = std::sync::Mutex::new(Vec::new());
+    if let Some(&(_, bits)) = KNOWN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(f, _)| *f == format)
+    {
+        return bits;
+    }
+    let Some(host) = crate::host::host() else {
+        return 0;
+    };
+    let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
+        Format: DXGI_FORMAT(format as i32),
+        ..Default::default()
+    };
+    // SAFETY: a plain query into a struct of its size.
+    let bits = unsafe {
+        host.device.CheckFeatureSupport(
+            D3D12_FEATURE_FORMAT_SUPPORT,
+            (&raw mut support).cast(),
+            size_of_val(&support) as u32,
+        )
+    }
+    .map(|()| support.Support1.0 as u32)
+    .unwrap_or(0);
+    KNOWN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((format, bits));
+    bits
+}
+
+/// The format-support-1 bits `flags` of a texture of `dimension` need.
+#[cfg(windows)]
+fn needed_support(flags: u32, dimension: u32) -> u32 {
+    use windows::Win32::Graphics::Direct3D12::*;
+    const TEXTURE_1D: u32 = 2;
+    const DENY_SHADER_RESOURCE: u32 = 8;
+    let mut need = match dimension {
+        TEXTURE_1D => D3D12_FORMAT_SUPPORT1_TEXTURE1D.0,
+        TEXTURE_3D => D3D12_FORMAT_SUPPORT1_TEXTURE3D.0,
+        _ => D3D12_FORMAT_SUPPORT1_TEXTURE2D.0,
+    } as u32;
+    if flags & 1 != 0 {
+        need |= D3D12_FORMAT_SUPPORT1_RENDER_TARGET.0 as u32;
+    }
+    if flags & UNORDERED != 0 {
+        need |= D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW.0 as u32;
+    }
+    if flags & DENY_SHADER_RESOURCE == 0 {
+        need |= D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE.0 as u32;
+    }
+    need
+}
+
+/// The format a host texture of console `format` is made in given the
+/// host's support bits: itself where the host takes every feature
+/// `flags` needs, else the stand-in. Only [`FOUR_FOUR`] has one; a host
+/// without the needed support gets [`BGRA8`] instead.
+#[cfg(windows)]
+fn stand_in_format(format: u32, flags: u32, dimension: u32, support: u32) -> u32 {
+    if format != FOUR_FOUR {
+        return format;
+    }
+    let need = needed_support(flags, dimension);
+    if support & need == need {
+        format
+    } else {
+        BGRA8
+    }
+}
+
+/// [`stand_in_format`] against the live host's support.
+#[cfg(windows)]
+pub(crate) fn creation_format(format: u32, flags: u32, dimension: u32) -> u32 {
+    stand_in_format(format, flags, dimension, format_support(format))
+}
+
+/// `format` as a view or copy names it for a texture whose host format is
+/// `own`: a view in the console's format of a stand-in texture (another
+/// element size) takes the texture's real format; anything else keeps
+/// `format` (same-element typeless and family views stay as named).
+pub(crate) fn stand_in_view_format(format: u32, own: u32) -> u32 {
+    match (element(format), element(own)) {
+        (Some(a), Some(b)) if a != b => own,
+        _ => format,
+    }
+}
+
 /// The typeless format of a format's family (itself if it has none).
 pub(crate) fn family(format: u32) -> u32 {
     const FAMILIES: [(u32, u32); 22] = [
@@ -1131,6 +1237,10 @@ fn host_desc(desc: &ResourceDesc) -> Option<ResourceDesc> {
     if d.flags & UNORDERED != 0 && SRGB.iter().any(|&(srgb, _)| srgb == d.format) {
         d.format = family(d.format);
     }
+    // A format the host cannot give its uses stands in as a close format
+    // (`stand_in_format`): B4G4R4A4 render targets become B8G8R8A8 on
+    // hosts without a renderable 4444 (NVIDIA: E_INVALIDARG at creation).
+    d.format = creation_format(d.format, d.flags, d.dimension);
     Some(d)
 }
 
@@ -1305,7 +1415,9 @@ fn make_texture(d: &ResourceDesc, state: u32, clear: *const c_void) -> Option<Ho
     let clear_value = (!clear.is_null()).then(|| {
         // SAFETY: the title passes a whole clear value.
         let mut value = unsafe { clear.cast::<[u32; 5]>().read_unaligned() };
-        value[0] = pc_format(value[0]);
+        // The clear's format takes the same mapping the description did:
+        // a console format the host cannot give its uses is the stand-in's.
+        value[0] = creation_format(pc_format(value[0]), d.flags, d.dimension);
         value
     });
     let clear_value = clear_value.as_ref().map(|v| std::ptr::from_ref(v).cast::<D3D12_CLEAR_VALUE>());
@@ -3178,5 +3290,301 @@ mod tests {
         // The resource keeps the heap alive.
         assert_eq!(slot::<Release>(heap, 0x10)(heap), 1);
         assert_eq!(slot::<Release>(placed, 0x10)(placed), 0);
+    }
+
+    /// A view or copy format maps to the host texture's real format only
+    /// when the texture stands in for it (another element size).
+    #[test]
+    fn a_stand_in_view_names_the_texture_format() {
+        // B4G4R4A4 (2 bytes) on a B8G8R8A8 stand-in (4): the host's own.
+        assert_eq!(stand_in_view_format(115, 87), 87);
+        // Native 4444, same-element and unknown formats are unchanged
+        // (typeless depth views and family casts keep their names).
+        assert_eq!(stand_in_view_format(115, 115), 115);
+        assert_eq!(stand_in_view_format(28, 87), 28);
+        assert_eq!(stand_in_view_format(20, 19), 20);
+        assert_eq!(stand_in_view_format(0, 87), 0);
+    }
+
+    /// The B4G4R4A4 → B8G8R8A8 stand-in applies only where the host's
+    /// support bits lack a feature the description needs.
+    #[cfg(windows)]
+    #[test]
+    fn a_4444_stands_in_where_the_host_cannot_use_it() {
+        use windows::Win32::Graphics::Direct3D12::*;
+        let all = (D3D12_FORMAT_SUPPORT1_TEXTURE2D.0
+            | D3D12_FORMAT_SUPPORT1_RENDER_TARGET.0
+            | D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE.0
+            | D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW.0) as u32;
+        let without = |bit: i32| all & !(bit as u32);
+        // Fully supported: the console format is kept.
+        assert_eq!(stand_in_format(115, 1, 3, all), 115);
+        // No render-target support: a render target stands in.
+        assert_eq!(
+            stand_in_format(115, 1, 3, without(D3D12_FORMAT_SUPPORT1_RENDER_TARGET.0)),
+            87
+        );
+        // An unordered texture and a texture the host cannot use at all.
+        assert_eq!(
+            stand_in_format(
+                115,
+                4,
+                3,
+                without(D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW.0)
+            ),
+            87
+        );
+        assert_eq!(stand_in_format(115, 0, 3, 0), 87);
+        // Shader access denied: the sample bit is not needed.
+        assert_eq!(
+            stand_in_format(115, 8, 3, without(D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE.0)),
+            115
+        );
+        // Other formats never stand in.
+        assert_eq!(stand_in_format(28, 1, 3, 0), 28);
+        assert_eq!(stand_in_format(0, 1, 3, 0), 0);
+    }
+
+    /// host_desc maps a 4444 texture to the stand-in by the live host's
+    /// support: on a host that cannot give it its uses it is B8G8R8A8.
+    #[cfg(windows)]
+    #[test]
+    fn a_4444_host_desc_follows_host_support() {
+        for flags in [0, 1, 4] {
+            let desc = ResourceDesc {
+                flags,
+                ..texture(256, 256, 115, 1)
+            };
+            let d = host_desc(&desc).unwrap();
+            let need = needed_support(flags, 3);
+            let expected = if format_support(115) & need == need {
+                115
+            } else {
+                87
+            };
+            assert_eq!(d.format, expected, "flags {flags}");
+            assert_eq!(d.flags & USES, flags, "flags {flags}");
+        }
+        // Unrelated formats are untouched.
+        assert_eq!(host_desc(&texture(256, 256, 28, 1)).unwrap().format, 28);
+    }
+
+    /// A title buffer's packed 4444 rows reach a stand-in texture
+    /// expanded (each nibble doubles to a byte), and a read back packs
+    /// the host's texels down to the same bytes.
+    #[cfg(windows)]
+    #[test]
+    fn a_4444_copy_round_trips_through_the_stand_in() {
+        if crate::host::host().is_none() {
+            return; // no host GPU here
+        }
+        let null = std::ptr::null();
+        let iid = &RESOURCE_IIDS[0];
+        const COPY_DEST: u32 = 0x400;
+        let (mut image, mut source, mut target) = (null, null, null);
+        let created = |desc: &ResourceDesc, state, out: &mut This| {
+            assert_eq!(
+                create_committed(null, &PROPERTIES, 0, desc, state, null.cast(), iid, out),
+                S_OK
+            );
+        };
+        created(
+            &ResourceDesc {
+                flags: 1,
+                ..texture(4, 4, 115, 1)
+            },
+            COPY_DEST,
+            &mut image,
+        );
+        created(&buffer(1024), 0, &mut source);
+        created(&buffer(4096), 0, &mut target);
+        let (data, _) = buffer_bytes(source).unwrap();
+        // SAFETY: the buffer holds 1024 bytes.
+        let bytes = unsafe { std::slice::from_raw_parts_mut(data, 1024) };
+        for (i, b) in bytes.iter_mut().enumerate() {
+            *b = (i % 251) as u8;
+        }
+        let (out, _) = buffer_bytes(target).unwrap();
+        // SAFETY: the buffer holds 4096 bytes.
+        unsafe { std::ptr::write_bytes(out, 0xEE, 4096) };
+        let (mut queue, mut allocator, mut list) = (null, null, null);
+        assert_eq!(
+            crate::queue::create(
+                null,
+                [0u32; 4].as_ptr().cast(),
+                &guid(
+                    0x0ec870a6,
+                    0x5d7e,
+                    0x4c22,
+                    [0x8c, 0xfc, 0x5b, 0xaa, 0xe0, 0x76, 0x16, 0xed]
+                ),
+                &mut queue
+            ),
+            S_OK
+        );
+        assert_eq!(
+            crate::list::create_allocator(
+                null,
+                0,
+                &guid(
+                    0x6102dee4,
+                    0xaf59,
+                    0x4b09,
+                    [0xb9, 0x99, 0xb4, 0x4d, 0x73, 0xf0, 0x9b, 0x24]
+                ),
+                &mut allocator
+            ),
+            S_OK
+        );
+        assert_eq!(
+            crate::list::create_list(
+                null,
+                0,
+                0,
+                allocator,
+                null,
+                &guid(
+                    0x5b160d0f,
+                    0xac1b,
+                    0x4185,
+                    [0x8b, 0xa8, 0xb3, 0xae, 0x42, 0xa5, 0xa4, 0x55]
+                ),
+                &mut list
+            ),
+            S_OK
+        );
+        #[repr(C)]
+        struct Location {
+            resource: This,
+            kind: u32,
+            footprint: PlacedFootprint,
+        }
+        // The title's footprint is 4444: 8-byte rows of a 4x4 region.
+        let rows = PlacedFootprint {
+            offset: 0,
+            format: 115,
+            width: 4,
+            height: 4,
+            depth: 1,
+            row_pitch: 256,
+        };
+        let image_at = Location {
+            resource: image,
+            kind: 0,
+            footprint: rows,
+        };
+        let from_source = Location {
+            resource: source,
+            kind: 1,
+            footprint: rows,
+        };
+        let into_target = Location {
+            resource: target,
+            kind: 1,
+            footprint: rows,
+        };
+        type Copy =
+            extern "system" fn(This, *const Location, u32, u32, u32, *const Location, *const u8);
+        slot::<Copy>(list, 0x80)(list, &image_at, 0, 0, 0, &from_source, null.cast());
+        slot::<Copy>(list, 0x80)(list, &into_target, 0, 0, 0, &image_at, null.cast());
+        slot::<extern "system" fn(This) -> HRESULT>(list, 0x48)(list);
+        slot::<extern "system" fn(This, u32, *const This)>(queue, 0x50)(queue, 1, &list);
+        // SAFETY: the buffer holds 4096 bytes; the submission has run.
+        let read = unsafe { std::slice::from_raw_parts(out, 4096) };
+        for row in 0..4 {
+            let at = row * 256;
+            assert_eq!(
+                read[at..at + 8],
+                bytes[at..at + 8],
+                "row {row}: the 4444 texels back"
+            );
+        }
+        // Nothing past the written rows moved.
+        assert!(read[1024..4096].iter().all(|&b| b == 0xEE));
+    }
+
+    /// A 4444 render target clears through a view of the console's format
+    /// and reads back as the exact nibbles the console would keep
+    /// (native or stand-in alike).
+    #[cfg(windows)]
+    #[test]
+    fn a_4444_render_target_clears_and_reads_back() {
+        if crate::host::host().is_none() {
+            return; // no host GPU here
+        }
+        let null = std::ptr::null();
+        let iid = &RESOURCE_IIDS[0];
+        const COPY_DEST: u32 = 0x400;
+        let (mut image, mut target) = (null, null);
+        let created = |desc: &ResourceDesc, state, out: &mut This| {
+            assert_eq!(
+                create_committed(null, &PROPERTIES, 0, desc, state, null.cast(), iid, out),
+                S_OK
+            );
+        };
+        created(
+            &ResourceDesc {
+                flags: 1,
+                ..texture(4, 4, 115, 1)
+            },
+            COPY_DEST,
+            &mut image,
+        );
+        created(&buffer(4096), 0, &mut target);
+        // A render-target view record in a descriptor slot, as a title's
+        // heap would hold it (no description: the texture's own format).
+        let mut slot_mem = [0u32; 28];
+        let handle = slot_mem.as_mut_ptr() as u64;
+        crate::descriptor::create_rtv(null, image, null.cast(), handle);
+        let (out, _) = buffer_bytes(target).unwrap();
+        // SAFETY: the buffer holds 4096 bytes.
+        unsafe { std::ptr::write_bytes(out, 0xEE, 4096) };
+        let (mut queue, mut allocator, mut list) = (null, null, null);
+        assert_eq!(
+            crate::queue::create(null, [0u32; 4].as_ptr().cast(), &guid(0x0ec870a6, 0x5d7e, 0x4c22, [0x8c, 0xfc, 0x5b, 0xaa, 0xe0, 0x76, 0x16, 0xed]), &mut queue),
+            S_OK
+        );
+        assert_eq!(
+            crate::list::create_allocator(null, 0, &guid(0x6102dee4, 0xaf59, 0x4b09, [0xb9, 0x99, 0xb4, 0x4d, 0x73, 0xf0, 0x9b, 0x24]), &mut allocator),
+            S_OK
+        );
+        assert_eq!(
+            crate::list::create_list(null, 0, 0, allocator, null, &guid(0x5b160d0f, 0xac1b, 0x4185, [0x8b, 0xa8, 0xb3, 0xae, 0x42, 0xa5, 0xa4, 0x55]), &mut list),
+            S_OK
+        );
+        #[repr(C)]
+        struct Location {
+            resource: This,
+            kind: u32,
+            footprint: PlacedFootprint,
+        }
+        let rows = PlacedFootprint {
+            offset: 0,
+            format: 115,
+            width: 4,
+            height: 4,
+            depth: 1,
+            row_pitch: 256,
+        };
+        let image_at = Location { resource: image, kind: 0, footprint: rows };
+        let into_target = Location { resource: target, kind: 1, footprint: rows };
+        type Clear = extern "system" fn(This, u64, *const [f32; 4], u32, *const u8);
+        type Copy = extern "system" fn(This, *const Location, u32, u32, u32, *const Location, *const u8);
+        slot::<Clear>(list, 0x1a0)(list, handle, &[0.5, 0.25, 0.75, 1.0], 0, null.cast());
+        slot::<Copy>(list, 0x80)(list, &into_target, 0, 0, 0, &image_at, null.cast());
+        slot::<extern "system" fn(This) -> HRESULT>(list, 0x48)(list);
+        slot::<extern "system" fn(This, u32, *const This)>(queue, 0x50)(queue, 1, &list);
+        // SAFETY: the buffer holds 4096 bytes; the submission has run.
+        let read = unsafe { std::slice::from_raw_parts(out, 4096) };
+        // R 0.5 → 8, G 0.25 → 4, B 0.75 → 11, A 1.0 → 15.
+        let texel = 0xF84Bu16.to_le_bytes();
+        for row in 0..4 {
+            let at = row * 256;
+            assert_eq!(
+                read[at..at + 8],
+                [texel, texel, texel, texel].concat(),
+                "row {row}: the cleared 4444 texels"
+            );
+        }
     }
 }

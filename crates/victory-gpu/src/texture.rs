@@ -33,6 +33,33 @@ macro_rules! once {
     }};
 }
 
+/// Expands `width` packed B4G4R4A4 texels of `src` into B8G8R8A8 bytes
+/// in `dst` (each nibble doubles: 0xF → 0xFF). `src` holds `width` u16s,
+/// `dst` `width * 4` bytes.
+pub(crate) fn expand_4444_row(src: &[u16], dst: &mut [u8]) {
+    for (x, &px) in src.iter().enumerate() {
+        let (b, g, r, a) = (px & 0xF, (px >> 4) & 0xF, (px >> 8) & 0xF, px >> 12);
+        dst[x * 4..x * 4 + 4].copy_from_slice(&[
+            (b * 17) as u8,
+            (g * 17) as u8,
+            (r * 17) as u8,
+            (a * 17) as u8,
+        ]);
+    }
+}
+
+/// The reverse of [`expand_4444_row`]: `width` B8G8R8A8 texels of `src`
+/// packed back to u16s in `dst` (the high nibble of each byte).
+pub(crate) fn pack_4444_row(src: &[u8], dst: &mut [u16]) {
+    for (x, d) in dst.iter_mut().enumerate() {
+        let (b, g, r, a) = (src[x * 4], src[x * 4 + 1], src[x * 4 + 2], src[x * 4 + 3]);
+        *d = u16::from(b / 17)
+            | u16::from(g / 17) << 4
+            | u16::from(r / 17) << 8
+            | u16::from(a / 17) << 12;
+    }
+}
+
 /// A texture's upload state: how a staging buffer lays out the host
 /// texture's subresources, and what was last detiled. The buffer itself is
 /// taken for each upload from a small pool shared by all textures
@@ -54,6 +81,10 @@ pub(crate) struct Staging {
     /// Per subresource, the bytes of the texture's memory it lies in (from
     /// its start, whole layout blocks); empty where the layout gives none.
     spans: Vec<(usize, usize)>,
+    /// The host texture stands in for the console format at another
+    /// element size (B4G4R4A4 → B8G8R8A8): detiled rows are expanded to
+    /// the host's texels.
+    expand: bool,
     last: Mutex<Last>,
     /// Uploads [`record_upload`] recorded, and the subresources they
     /// copied.
@@ -700,6 +731,31 @@ impl Staging {
                 tracing::warn!(?e, mip, slice, "texture not detiled");
                 return None;
             }
+            if self.expand {
+                // B4G4R4A4 rows stand in as B8G8R8A8: each nibble doubles
+                // to a byte (0xF → 0xFF). Expanding in place, last texel
+                // first, keeps the 4-byte texels inside the row pitch.
+                let texels = self.layout.mips[mip as usize].width as usize;
+                for z in 0..f.Depth as usize {
+                    for y in 0..rows as usize {
+                        let base = z * pitch * rows as usize + y * pitch;
+                        for x in (0..texels).rev() {
+                            let px = u16::from_le_bytes([
+                                linear[base + x * 2],
+                                linear[base + x * 2 + 1],
+                            ]);
+                            let (b, g, r, a) =
+                                (px & 0xF, (px >> 4) & 0xF, (px >> 8) & 0xF, px >> 12);
+                            linear[base + x * 4..base + x * 4 + 4].copy_from_slice(&[
+                                (b * 17) as u8,
+                                (g * 17) as u8,
+                                (r * 17) as u8,
+                                (a * 17) as u8,
+                            ]);
+                        }
+                    }
+                }
+            }
         }
         Some((buffer, at))
     }
@@ -800,6 +856,28 @@ pub(crate) fn staging(resource: This, texture: &ID3D12Resource) -> Option<Arc<St
     let host = host()?;
     // SAFETY: a live resource.
     let d = unsafe { texture.GetDesc() };
+    // A host texture of another element size than the console's: the only
+    // one understood is the B4G4R4A4 → B8G8R8A8 stand-in, whose packed
+    // texels expand to the host's (detile writes the console rows, then
+    // each expands in place). Anything else (e.g. a depth plane's console
+    // element against the stand-in R32) keeps the texture's contents
+    // instead of garbage rows.
+    let expand = if crate::resource::title_format(resource)
+        .is_some_and(|f| crate::resource::pc_format(f) == crate::resource::FOUR_FOUR)
+        && d.Format.0 as u32 == crate::resource::BGRA8
+    {
+        true
+    } else {
+        let host_el = crate::resource::element(d.Format.0 as u32).map(|(b, _)| b);
+        if host_el != Some(u64::from(layout.desc.element_bytes)) {
+            once!(
+                ?desc,
+                "texture contents not uploaded: the host texel is another size"
+            );
+            return None;
+        }
+        false
+    };
     let count = if d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
         u32::from(d.MipLevels)
     } else {
@@ -829,6 +907,7 @@ pub(crate) fn staging(resource: This, texture: &ID3D12Resource) -> Option<Arc<St
         footprints,
         rows,
         layout,
+        expand,
         mips: u32::from(d.MipLevels),
         memory,
         tracked: crate::watch::track(memory as usize, layout_size, true),
@@ -852,6 +931,29 @@ mod tests {
         assert_eq!(subresource_len(0, 256, 4, 1, 784), 784);
         assert_eq!(subresource_len(512, 256, 4, 1, 784), 272);
         assert_eq!(subresource_len(0, 256, 4, 1, 2048), 1024);
+    }
+
+    /// Packed B4G4R4A4 rows expand to B8G8R8A8 (each nibble doubles to a
+    /// byte) and pack back to the same bytes: the stand-in's copies lose
+    /// nothing the console could represent.
+    #[test]
+    fn a_4444_row_expands_to_bgra8_and_packs_back() {
+        let src: Vec<u16> = vec![0x0000, 0xFFFF, 0x1234, 0xABCD, 0x5678];
+        let mut expanded = vec![0u8; src.len() * 4];
+        expand_4444_row(&src, &mut expanded);
+        assert_eq!(&expanded[0..4], &[0, 0, 0, 0]);
+        assert_eq!(&expanded[4..8], &[0xFF, 0xFF, 0xFF, 0xFF]);
+        // 0x1234: B=4, G=3, R=2, A=1.
+        assert_eq!(&expanded[8..12], &[4 * 17, 3 * 17, 2 * 17, 17]);
+        // 0xABCD: B=0xD, G=0xC, R=0xB, A=0xA.
+        assert_eq!(&expanded[12..16], &[0xD * 17, 0xC * 17, 0xB * 17, 0xA * 17]);
+        let mut packed = vec![0u16; src.len()];
+        pack_4444_row(&expanded, &mut packed);
+        assert_eq!(packed, src);
+        // Arbitrary host bytes pack by their nearest nibble (byte / 17).
+        let mut low = vec![0u16; 1];
+        pack_4444_row(&[0x80, 0x40, 0x10, 0xF0], &mut low);
+        assert_eq!(low[0], 7 | 3 << 4 | 14 << 12);
     }
 
     #[test]

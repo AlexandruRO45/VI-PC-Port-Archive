@@ -1344,7 +1344,7 @@ fn make_marked(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> (Option<Kept>, O
 /// format of its family takes the texture's format unless it is castable.
 /// shortcut: such a view (sRGB of UNORM, say, on a texture the host made
 /// without castable formats) reads without its conversion.
-fn fits(texture: &ID3D12Resource, castable: &[u32], mut format: Option<&mut DXGI_FORMAT>, unordered: bool) -> bool {
+fn fits(texture: &ID3D12Resource, castable: &[u32], alias: u32, mut format: Option<&mut DXGI_FORMAT>, unordered: bool) -> bool {
     use crate::resource::{DEPTH_FORMATS, family};
     // SAFETY: a live resource.
     let d = unsafe { texture.GetDesc() };
@@ -1393,7 +1393,11 @@ fn fits(texture: &ID3D12Resource, castable: &[u32], mut format: Option<&mut DXGI
         return false;
     }
     let cast = castable.contains(&view);
-    if family(view) != family(own) && !cast {
+    // A view in the console's own format of a stand-in texture
+    // (B4G4R4A4 of a B8G8R8A8 stand-in: another element size, so the
+    // format cannot view it) binds in the texture's real format below.
+    let aliased = view == alias && crate::resource::stand_in_view_format(view, own) == own;
+    if family(view) != family(own) && !cast && !aliased {
         once!(view, own, "view format of another family");
         return false;
     }
@@ -1418,15 +1422,23 @@ fn fits(texture: &ID3D12Resource, castable: &[u32], mut format: Option<&mut DXGI
 /// Whether a view without a description of `resource` (a title texture)
 /// may take its host texture's defaults: not when the host texture has
 /// another format than the title's (typeless, or shared with a title
-/// texture of another format of the same memory).
-/// shortcut: such views are null; spell the description out (dimension,
-/// mips) if the title makes them.
+/// texture of another format of the same memory) — unless it only stands
+/// in for it (B4G4R4A4 → B8G8R8A8: another element size), where the
+/// host's own format is the view the console's format maps to.
+/// shortcut: same-element views are null; spell the description out
+/// (dimension, mips) if the title makes them.
 fn default_view(resource: crate::object::This) -> bool {
     let other = crate::resource::view_format(resource);
-    if other.is_some() {
+    let stand_in = other.is_some()
+        && crate::resource::host_resource(resource).is_some_and(|host| {
+            // SAFETY: a live resource.
+            let own = unsafe { host.GetDesc() }.Format.0 as u32;
+            crate::resource::stand_in_view_format(other.unwrap_or_default(), own) == own
+        });
+    if other.is_some() && !stand_in {
         once!(format = other, "a view without a description of a texture whose host texture has another format");
     }
-    other.is_none()
+    other.is_none() || stand_in
 }
 
 /// Whether the host stores to typed unordered views of `format`.
@@ -1505,7 +1517,8 @@ fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<Kept> {
                 {
                     desc.Format = DXGI_FORMAT(format as i32);
                 }
-                if !fits(texture, &copy.castable, desc.as_mut().map(|d| &mut d.Format), false) {
+                let alias = crate::resource::view_format(resource).unwrap_or(0);
+                if !fits(texture, &copy.castable, alias, desc.as_mut().map(|d| &mut d.Format), false) {
                     return None;
                 }
                 // SAFETY: a live texture and a slot of our heap.
@@ -1553,7 +1566,8 @@ fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<Kept> {
             {
                 desc.Format = DXGI_FORMAT(format as i32);
             }
-            if !fits(texture, &copy.castable, desc.as_mut().map(|d| &mut d.Format), true) {
+            let alias = crate::resource::view_format(resource).unwrap_or(0);
+            if !fits(texture, &copy.castable, alias, desc.as_mut().map(|d| &mut d.Format), true) {
                 return None;
             }
             // SAFETY: a live texture and a slot of our heap.

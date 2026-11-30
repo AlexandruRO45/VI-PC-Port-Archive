@@ -219,7 +219,16 @@ impl GraphicsState {
                 15 => {
                     self.targets = data.cast::<D3D12_RT_FORMAT_ARRAY>().read_unaligned();
                     for f in &mut self.targets.RTFormats {
-                        f.0 = crate::resource::pc_format(f.0 as u32) as i32;
+                        // A render target format the host cannot render to
+                        // takes its stand-in (B4G4R4A4 → B8G8R8A8), as the
+                        // resource it will draw to does (resource::host_desc).
+                        // flags: render target (1) | deny shader resource (8):
+                        // the pipeline needs only the render capability.
+                        f.0 = crate::resource::creation_format(
+                            crate::resource::pc_format(f.0 as u32),
+                            9,
+                            3,
+                        ) as i32;
                     }
                 }
                 16 => {

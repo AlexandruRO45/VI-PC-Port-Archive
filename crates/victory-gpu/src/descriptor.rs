@@ -379,6 +379,14 @@ impl RtvRecord {
             ]
         };
         words[0] = crate::resource::pc_format(words[0]);
+        // A view in the console's own format of a stand-in texture
+        // (B4G4R4A4 → B8G8R8A8: another element size) takes the texture's
+        // real format; same-element conversions (typeless depth) keep it.
+        if let Some(host) = crate::resource::host_resource(self.resource) {
+            // SAFETY: a live resource.
+            let own = unsafe { host.GetDesc() }.Format.0 as u32;
+            words[0] = crate::resource::stand_in_view_format(words[0], own);
+        }
         // SAFETY: both host view descriptions are 24 bytes in this layout.
         Some(unsafe { (&raw const words).cast::<T>().read_unaligned() })
     }
