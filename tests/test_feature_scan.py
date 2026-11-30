@@ -635,7 +635,13 @@ class FeatureScanAtomicOutputTests(unittest.TestCase):
 if __name__ == "__main__":
     # Every test_* function in the file, in file order, so a new test can't be left out of the script run.
     raised = run_tests([fn for name, fn in list(globals().items()) if name.startswith("test_") and callable(fn)])
-    ok = not failures and not raised
+    # The class's cases are unittest methods, so the `test_*` scan above cannot see them: without this the script run
+    # (CI's standard-library job) skips them silently.
+    class_result = unittest.TextTestRunner(verbosity=0).run(
+        unittest.defaultTestLoader.loadTestsFromTestCase(FeatureScanAtomicOutputTests))
+    class_failed = len(class_result.failures) + len(class_result.errors)
+    ok = not failures and not raised and not class_failed
     print(f"test_feature_scan: {'OK' if ok else 'FAILED'} ({failures} failed check{'s' if failures != 1 else ''}, "
           f"{len(raised)} failed test{'s' if len(raised) != 1 else ''})")
     sys.exit(0 if ok else 1)
+
