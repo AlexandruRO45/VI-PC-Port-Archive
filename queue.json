@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T15:49:32Z",
+  "generated_at": "2026-11-30T15:51:04Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 512,
     "needing_tests": 215,
     "ready_to_merge": 24,
     "llm_cached": 215,
-    "llm_calls_this_run": 2
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -5354,7 +5354,7 @@
       "author": "Lucasyudi",
       "base": "main",
       "head_sha": "b558ec333047102add1ba3c5ec38c594cd25c087",
-      "updated_at": "2026-11-29T15:50:34Z",
+      "updated_at": "2026-11-30T15:48:37Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
