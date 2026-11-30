@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T01:57:34Z",
+  "generated_at": "2026-11-30T02:00:04Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 399,
@@ -945,7 +945,7 @@
       "author": "emirduran707",
       "base": "main",
       "head_sha": "216c3171ed042114ac9c4f0eb32f55be4f9ed4a0",
-      "updated_at": "2026-11-28T15:17:10Z",
+      "updated_at": "2026-11-30T01:58:49Z",
       "goal": false,
       "gpu_targets": [
         "amd"
