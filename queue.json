@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T10:09:54Z",
+  "generated_at": "2026-11-30T10:11:25Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 452,
-    "needing_tests": 198,
+    "gate_passing_candidates": 451,
+    "needing_tests": 197,
     "ready_to_merge": 5,
-    "llm_cached": 198,
-    "llm_calls_this_run": 1
+    "llm_cached": 197,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -5483,38 +5483,6 @@
       "red_flags": [
         "div_fixup underflow check reads the biased exponent field, so subnormal inputs (exponent 0) may not match the intended -150 threshold",
         "select() in v_div_fmas_f32 uses a raw lane-mask bit as the condition; confirm the generated shader type matches what select expects"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1058,
-      "title": "d3d12x: accelerate sparse UMA window chunk scanning",
-      "url": "https://github.com/xcl-dev/xcl/pull/1058",
-      "author": "UnkwnDev",
-      "base": "main",
-      "head_sha": "dbcaee766a1d9e0d9c1f9894c63eaf29dc843046",
-      "updated_at": "2026-11-26T05:25:06Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify sparse UMA window dirty-chunk detection matches the previous behavior, including zero-filled chunks and mixed zero/non-zero pages, with unaligned and page-aligned buffers. Run a 60s smoke test.",
-      "red_flags": [
-        "Zero-chunk skip assumes hash_words(zero words) == ZERO_HASH; if not, change detection differs from before",
-        "Aligned [u64; 8] read from a u8 slice is unverified for vector codegen; the 256-bit load and sync-latency claims have no benchmark",
-        "Second loop skips all-zero chunks before the ZERO_HASH check; equivalence needs confirming"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
