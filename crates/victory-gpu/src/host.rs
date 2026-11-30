@@ -6949,6 +6949,13 @@ impl HostList {
     /// `crate::texture::prelude_uploads`) are copied into their host copies
     /// here, right before the list runs (Belobug/VIctory-Belobug-AMD
     /// 5d6bd84).
+    ///
+    /// Nothing here changes a record until the prelude is in hand: a twin's
+    /// behind flags and a copy's tracked state are noted first and applied
+    /// after it, so a refusal for want of room leaves the list as it was and
+    /// the same work is found again at the next submission, rather than
+    /// marked done and never made. A `None` therefore means only that there
+    /// was nothing to do.
     fn prelude(&self, uploads: &[(crate::texture::PreludeUpload, bool)]) -> Option<ID3D12CommandList> {
         const COPY_DEST: u32 = 0x400;
         const COPY_SOURCE: u32 = 0x800;
@@ -6957,6 +6964,8 @@ impl HostList {
         // The copies (depth texture, twin, whether into the twin); the
         // sides are then as this list leaves them.
         let mut syncs = Vec::new();
+        // What the twins' records are owed, applied once the prelude is made.
+        let mut owed = Vec::new();
         let twins = self.twins.lock().unwrap_or_else(|e| e.into_inner());
         for u in twins.values() {
             let real = u.twin.behind.load(Ordering::Relaxed);
@@ -6969,7 +6978,9 @@ impl HostList {
             }
             let left = [0, 1].map(|side| u.behind[side].unwrap_or(behind[side]));
             let left = u32::from(left[0]) | (u32::from(left[1]) << 1);
-            u.twin.behind.store(left, Ordering::Relaxed);
+            if left != real {
+                owed.push((u.twin.clone(), left));
+            }
         }
         drop(twins);
         // A copy runs with its textures in the copy states: each moves
@@ -7036,35 +7047,53 @@ impl HostList {
             }
             copying.insert(key, COPY_DEST);
         }
+        // What the copies' tracked states are owed, likewise: read here,
+        // written only once the prelude is in hand.
+        let mut due = Vec::with_capacity(states.len());
         barriers.extend(states.iter().filter_map(|(key, (first, last, copy))| {
-            let real = copy.state.swap(*last, Ordering::Relaxed);
+            let real = copy.state.load(Ordering::Relaxed);
             let real = copying.get(key).copied().unwrap_or(real);
+            due.push((copy.clone(), *last));
             (real != *first)
                 .then(|| transition(&copy.texture, host_state(real), host_state(*first)))
         }));
+        drop(states);
         if barriers.is_empty() && syncs.is_empty() && uploads.is_empty() {
             return None;
         }
-        // A transient out-of-memory here must not end the run. The slot used
-        // to be a `OnceLock`, which poisoned itself on the first refusal and
-        // turned one VRAM spike into a permanent `no host list for a state
-        // prelude` crash; now it is retried at the next frame. Skipping this
-        // frame's depth-twin syncs means they are made again at the next.
-        let Ok(mut guard) = self.prelude.lock() else { return None };
-        if guard.is_none() {
-            match host().and_then(|h| h.make_prelude()) {
-                Some(p) => *guard = Some(p),
-                None => {
-                    PRELUDE_SKIPPED.fetch_add(1, Ordering::Relaxed);
-                    tracing::warn!(
-                        skipped = PRELUDE_SKIPPED.load(Ordering::Relaxed),
-                        "a state prelude could not be made (out of memory); this frame's syncs are retried at the next"
-                    );
-                    return None;
-                }
+        // There is work to do: only now is a prelude made, on the list's
+        // first need of one (`lazy_prelude`), and asked for again at the
+        // next submission if the card had no room. The slot used to be a
+        // `OnceLock`, which poisoned itself on the first refusal and turned
+        // one VRAM spike into a permanent `no host list for a state prelude`
+        // crash; a refusal now costs this frame's work and nothing else.
+        let Ok(mut slot) = self.prelude.lock() else { return None };
+        if slot.is_none() {
+            *slot = host().and_then(|h| h.make_prelude());
+            if slot.is_none() {
+                PRELUDE_SKIPPED.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(
+                    skipped = PRELUDE_SKIPPED.load(Ordering::Relaxed),
+                    "a state prelude could not be made (out of memory); this frame's syncs, uploads and state changes are asked again at the next submission"
+                );
+                return None;
             }
         }
-        let Some((allocator, list)) = guard.as_ref() else { return None };
+        // Cloned out, so the slot's lock is given back before the card is
+        // called: the prelude runs only here, at submission, with every
+        // earlier flight already waited for. A host object's clone is a
+        // reference count, not a copy of anything.
+        let prelude = slot.clone();
+        drop(slot);
+        let prelude = prelude.expect("just made");
+        let (allocator, list) = (&prelude.0, &prelude.1);
+        // The records move now: what they stand for is about to run.
+        for (twin, left) in owed {
+            twin.behind.store(left, Ordering::Relaxed);
+        }
+        for (copy, last) in due {
+            copy.state.store(last, Ordering::Relaxed);
+        }
         // SAFETY: the prelude is not executing (every submission is waited
         // for); the textures are live.
         let recorded = unsafe {

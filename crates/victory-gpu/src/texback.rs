@@ -192,7 +192,7 @@ fn read_back_buffer(host: &crate::host::Host, total: u64) -> Option<(ID3D12Resou
     SPARE_STATS[1].fetch_add(1, Ordering::Relaxed);
     // With device-removed data on: a page fault in it, alive or freed, is
     // reported under this name (it was "unnamed").
-    crate::host::name_frame(&buffer, || format!("texback read-back buffer of {made} bytes"));
+    crate::host::name(&buffer, || format!("texback read-back buffer of {made} bytes"));
     Some((buffer, size))
 }
 

@@ -77,11 +77,13 @@ fn build() -> [u8; 32] {
             "VICTORY_BVH_FENCES",
             "VICTORY_BVH_BOUNDS",
             "VICTORY_THREAD_TICKET",
-            // Issue #1504: these four were missing from the cache key,
-            // so =0 was served the default translations from a warm cache.
+            // Issue #1504: these three were missing from the cache key, so
+            // =0 was served the default translations from a warm cache.
+            // (VICTORY_MEMORY_NEAR is not among them: nothing in this tree
+            // reads it, so it is part of no translation; list it again with
+            // the switch that brings the reader back.)
             "VICTORY_WATER_TILE_SLOTS",
             "VICTORY_WAVE_LOOP_SKIPS",
-            "VICTORY_MEMORY_NEAR",
             "VICTORY_LDS_START",
         ] {
             bytes.extend_from_slice(name.as_bytes());
@@ -467,4 +469,62 @@ mod tests {
         assert_eq!(decode(&[bytes.as_slice(), &[0]].concat()), None);
         assert_eq!(decode(b"VSH0"), None);
     }
+}
+
+/// Every switch the translator reads must change the cache key, or a warm
+/// cache serves one setting's translations to another (issue #1504).
+///
+/// The key caches the process's settings in a `OnceLock`, so each setting
+/// is asked of the production function in a fresh child process.
+#[cfg(test)]
+#[test]
+fn translation_switches_change_the_cache_key() {
+    use std::process::Command;
+
+    const CHILD: &str = "VICTORY_TEST_SHADER_CACHE_KEY_CHILD";
+    const MARKER: &str = "VICTORY_TEST_SHADER_CACHE_KEY=";
+    const SWITCHES: [&str; 3] = [
+        "VICTORY_WATER_TILE_SLOTS",
+        "VICTORY_WAVE_LOOP_SKIPS",
+        "VICTORY_LDS_START",
+    ];
+
+    if std::env::var_os(CHILD).is_some() {
+        let hash = blake3::Hash::from_bytes(build());
+        println!("{MARKER}{}", hash.to_hex());
+        return;
+    }
+
+    // The production key caches process settings in a OnceLock.
+    let key = |disabled: Option<&str>| {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args([
+            "--exact",
+            "shader_cache::translation_switches_change_the_cache_key",
+            "--nocapture",
+        ]);
+        command.env(CHILD, "1");
+        for name in SWITCHES {
+            command.env_remove(name);
+        }
+        if let Some(name) = disabled {
+            command.env(name, "0");
+        }
+        let output = command.output().expect("run cache-key child process");
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        stdout
+            .lines()
+            .find_map(|line| line.strip_prefix(MARKER))
+            .expect("child printed its shader cache key")
+            .to_owned()
+    };
+
+    let default = key(None);
+    let collisions: Vec<_> = SWITCHES
+        .into_iter()
+        .filter(|name| key(Some(name)) == default)
+        .collect();
+    assert_eq!(key(None), default, "default key changed between processes");
+    assert!(collisions.is_empty(), "switches missing from the cache key: {collisions:?}");
 }
