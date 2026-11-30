@@ -959,6 +959,20 @@
       "test_tier": 1,
       "testing_hint": "Confirm report.json lists first_args/last_args for called stubs with correct first/last R8/R9 values, and that the fields are omitted when no args were recorded. Run the stubs_args_tests module."
     },
+    "2753:e07d03bf0fc1bcbfac3d369d2f7eeed5eba6afd7": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Texel bytes are a lower bound, not the console layout. If the console lays out 3-D render targets larger, neighbouring allocations could sti",
+        "The fallback applies to every 3-D texture XG cannot size, not only render targets, so the scope is wider than the summary states.",
+        "owned_pages is widened to pub(super) only for a test, and the test uses hard-coded addresses."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the new volume_targets unit test and check that 33^3 RGBA16F 3-D render-target LUTs placed 512 KiB apart get non-overlapping page ranges. Then smoke-test a title that bakes and samples such LUTs, confirming no teal t"
+    },
     "2791:442775d9b55a25341799a622b3bfb36ca9fe8b6c": {
       "gpu_targets": [
         "nvidia",
@@ -1469,6 +1483,20 @@
       ],
       "test_tier": 2,
       "testing_hint": "Verify null-resource SRV, image UAV, and RTV creation with depth, typeless, sRGB, promoted, and unsupported formats completes without D3D12 error-severity messages or device removal. Confirm non-null views are unchanged."
+    },
+    "3323:60ee4e99489e47ef497379ccd48b453ac7f8f33e": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Adds an extra SYNC_GRAPH lock acquisition on every CPU-blocking wait, on the submit path",
+        "Report counters are swapped separately, so a report can split counts across intervals under concurrent waits",
+        "Report is only emitted after a subsequent CPU wait, so counts can be delayed indefinitely on idle submit paths"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the two new list_x unit tests, then a 60s D3D12.X smoke run that forces CPU waits and confirm the 'memory waits on the CPU' line appears at most every 10 s with counts matching the waits. Check that submit timing is "
     },
     "3341:bb5fddc7a6f08a15e387c5f58441c48a54f34b40": {
       "gpu_targets": [
@@ -2006,6 +2034,18 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests, including find_first_on_mount_root_matches_native_drive_root. Confirm FindFirstFile on G:\\ returns ERROR_FILE_NOT_FOUND and G:\\* still lists the 'data' folder."
     },
+    "803:4db1a2a4a3d03b3f5eb559670c1f584fbbdd055c": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Low index field uses M0[9:0] while the ISA doc table prints M0[7:0]; the PR picks the opcode-table reading, so the spec disagreement is unre",
+        "DXC validation of the emitted HLSL runs only if the dxc location is found, so it can be silently skipped."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the recompiler unit tests, including v_swaprel_b32_uses_the_m0_relative_switch and gpu_v_swaprel_b32. Confirm m0=(2<<16)|3 swaps v7 and v13 with v5 untouched, and that bits outside M0[25:16] and M0[9:0] are ignored."
+    },
     "811:204f4b91f12204b0c386e9c1599999d76b428f51": {
       "gpu_targets": [
         "nvidia",
@@ -2020,6 +2060,20 @@
       "test_tier": 1,
       "testing_hint": "Run the rdna2 SDWA register-use test and the recompiler tests, including the new compare-destination sampler and mask-reduction cases. Confirm SGPR and VGPR reads and writes match the extension dword."
     },
+    "823:66d892164d14eb091f175c2763574d02e348fd2e": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-expression in div_f64 (`&& `), so the test helper may not compile as shown.",
+        "div_d depends on approximate driver f64 division and a comment cites RADV wave64 lowering, so results may vary across drivers.",
+        "v_div_scale_f64 leaves operands unscaled, so correctness relies on the div_d fallback for many ranges; these paths need dedicated coverage."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run div_f64_translates and gpu_div_f64 in both wave32 and wave64 modes and confirm bit-exact results against CPU division, especially denormal, overflow, and special-case pairs."
+    },
     "842:86c32c314c0dfff72500893ed776357ab414e8ed": {
       "gpu_targets": [
         "nvidia",
@@ -2033,6 +2087,17 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify f16 add, sqrt, rcp, rsq, exp, log and ldexp round to nearest even on both the direct DXIL and XCL_DIRECT_DXIL=0 paths, and that v_fract_f16 never returns 1.0 (0x3C00)."
+    },
+    "854:6ce1240498cd787448963da24cd8f5e892feb0da": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Check covers only the start RVA of each write; an 8-byte IAT slot or pointer-sized TLS index ending past size_of_image is not rejected.",
+        "TLS va_to_rva failure is reported as BadRva(0), discarding the actual AddressOfIndex value and hindering diagnosis.",
+        "The final boundary test is truncated in the diff, so its assertions cannot be verified from the provided text."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the pe.rs unit tests and confirm IAT, delay-load HMODULE, and TLS AddressOfIndex targets below SizeOfHeaders return HeaderWriteTarget, while a target exactly at SizeOfHeaders loads."
     },
     "864:c371d6ec529be7423c8c0c5769655bc99e3fb674": {
       "gpu_targets": [],

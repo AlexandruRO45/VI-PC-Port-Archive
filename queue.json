@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T02:26:48Z",
+  "generated_at": "2026-11-30T02:28:26Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 395,
-    "needing_tests": 167,
+    "gate_passing_candidates": 399,
+    "needing_tests": 172,
     "ready_to_merge": 18,
-    "llm_cached": 167,
-    "llm_calls_this_run": 2
+    "llm_cached": 172,
+    "llm_calls_this_run": 5
   },
   "items": [
     {
@@ -761,7 +761,7 @@
       "author": "upipibi",
       "base": "main",
       "head_sha": "b81d47c33ef0529b6707496ce44de3b43a1d1850",
-      "updated_at": "2026-11-30T02:24:16Z",
+      "updated_at": "2026-11-30T02:26:27Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1987,6 +1987,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3323,
+      "title": "D3D12.X: count Wait32/64BitValueX waits made on the CPU, by reason",
+      "url": "https://github.com/xcl-dev/xcl/pull/3323",
+      "author": "Prime1997",
+      "base": "main",
+      "head_sha": "60ee4e99489e47ef497379ccd48b453ac7f8f33e",
+      "updated_at": "2026-11-30T02:26:14Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the two new list_x unit tests, then a 60s D3D12.X smoke run that forces CPU waits and confirm the 'memory waits on the CPU' line appears at most every 10 s with counts matching the waits. Check that submit timing is ",
+      "red_flags": [
+        "Adds an extra SYNC_GRAPH lock acquisition on every CPU-blocking wait, on the submit path",
+        "Report counters are swapped separately, so a report can split counts across intervals under concurrent waits",
+        "Report is only emitted after a subsequent CPU wait, so counts can be delayed indefinitely on idle submit paths"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3319,
       "title": "D3D12.X: sanitize null-resource SRV, image UAV, and RTV formats",
       "url": "https://github.com/xcl-dev/xcl/pull/3319",
@@ -3102,6 +3133,38 @@
         "Diff is truncated, so the full change to on_set_pipeline_state and the rest of the list-state sync cannot be fully reviewed.",
         "The on_create_with_backing edit leaves an empty `if` body after removing the state assignment, which is dead code and should be cleaned up.",
         "Changing the DSVFormat of all graphics PSOs to the PC format alters rendering output across every title using format 118, so it needs visual"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2753,
+      "title": "D3D12.X: a 3-D texture XG cannot size is taken at its texels' bytes",
+      "url": "https://github.com/xcl-dev/xcl/pull/2753",
+      "author": "MacieGx",
+      "base": "main",
+      "head_sha": "e07d03bf0fc1bcbfac3d369d2f7eeed5eba6afd7",
+      "updated_at": "2026-11-30T02:25:48Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new volume_targets unit test and check that 33^3 RGBA16F 3-D render-target LUTs placed 512 KiB apart get non-overlapping page ranges. Then smoke-test a title that bakes and samples such LUTs, confirming no teal t",
+      "red_flags": [
+        "Texel bytes are a lower bound, not the console layout. If the console lays out 3-D render targets larger, neighbouring allocations could sti",
+        "The fallback applies to every 3-D texture XG cannot size, not only render targets, so the scope is wider than the summary states.",
+        "owned_pages is widened to pub(super) only for a test, and the test uses hard-coded addresses."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4312,7 +4375,7 @@
       "author": "xpatfussy69x",
       "base": "main",
       "head_sha": "c3015b19ad82247000fc0831e8cabd53dae1ee03",
-      "updated_at": "2026-11-27T05:52:48Z",
+      "updated_at": "2026-11-30T02:26:53Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4827,6 +4890,34 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 854,
+      "title": "PE loader: refuse IAT and TLS-index writes inside the headers (#836)",
+      "url": "https://github.com/xcl-dev/xcl/pull/854",
+      "author": "Longno242",
+      "base": "main",
+      "head_sha": "6ce1240498cd787448963da24cd8f5e892feb0da",
+      "updated_at": "2026-11-27T14:15:28Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the pe.rs unit tests and confirm IAT, delay-load HMODULE, and TLS AddressOfIndex targets below SizeOfHeaders return HeaderWriteTarget, while a target exactly at SizeOfHeaders loads.",
+      "red_flags": [
+        "Check covers only the start RVA of each write; an 8-byte IAT slot or pointer-sized TLS index ending past size_of_image is not rejected.",
+        "TLS va_to_rva failure is reported as BadRva(0), discarding the actual AddressOfIndex value and hindering diagnosis.",
+        "The final boundary test is truncated in the diff, so its assertions cannot be verified from the provided text."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 842,
       "title": "Recompiler: f16 results round to nearest even in the default mode (#111)",
       "url": "https://github.com/xcl-dev/xcl/pull/842",
@@ -4859,6 +4950,38 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 823,
+      "title": "Recompiler: translate f64 division ops (v_div_scale/fmas/fixup_f64)",
+      "url": "https://github.com/xcl-dev/xcl/pull/823",
+      "author": "mastrr9",
+      "base": "main",
+      "head_sha": "66d892164d14eb091f175c2763574d02e348fd2e",
+      "updated_at": "2026-11-29T20:41:07Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run div_f64_translates and gpu_div_f64 in both wave32 and wave64 modes and confirm bit-exact results against CPU division, especially denormal, overflow, and special-case pairs.",
+      "red_flags": [
+        "Diff is truncated mid-expression in div_f64 (`&& `), so the test helper may not compile as shown.",
+        "div_d depends on approximate driver f64 division and a comment cites RADV wave64 lowering, so results may vary across drivers.",
+        "v_div_scale_f64 leaves operands unscaled, so correctness relies on the div_d fallback for many ranges; these paths need dedicated coverage."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 811,
       "title": "Recompiler: SDWA register uses come from the extension dword",
       "url": "https://github.com/xcl-dev/xcl/pull/811",
@@ -4887,6 +5010,36 @@
         "SDWA v_cmp without SD writes implicit VCC, but the new test expects no SGPR write, so VCC is not modeled there",
         "x64_masks::uses is left separate and can diverge from the shared SDWA register-use rules",
         "Test comment says 'implicit as in the plain form' while the assertion expects no VCC write"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 803,
+      "title": "Recompiler: v_swaprel_b32 indexes the destination with M0[25:16]",
+      "url": "https://github.com/xcl-dev/xcl/pull/803",
+      "author": "upipibi",
+      "base": "main",
+      "head_sha": "4db1a2a4a3d03b3f5eb559670c1f584fbbdd055c",
+      "updated_at": "2026-11-29T20:41:26Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the recompiler unit tests, including v_swaprel_b32_uses_the_m0_relative_switch and gpu_v_swaprel_b32. Confirm m0=(2<<16)|3 swaps v7 and v13 with v5 untouched, and that bits outside M0[25:16] and M0[9:0] are ignored.",
+      "red_flags": [
+        "Low index field uses M0[9:0] while the ISA doc table prints M0[7:0]; the PR picks the opcode-table reading, so the spec disagreement is unre",
+        "DXC validation of the emitted HLSL runs only if the dxc location is found, so it can be silently skipped."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
