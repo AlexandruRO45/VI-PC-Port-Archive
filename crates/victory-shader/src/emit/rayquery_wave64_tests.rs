@@ -221,6 +221,8 @@ impl Fixture {
                 })
                 .collect(),
             completed_timeouts: vec![],
+            post_roots: vec![],
+            foreign_nodes: vec![],
             stack_stores: vec![],
             dead_exit_masks: vec![],
             shared_entry: None,

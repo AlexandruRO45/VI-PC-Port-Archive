@@ -110,6 +110,132 @@ impl Analyzer<'_> {
         (valid && compared).then_some(dynamic)
     }
 
+    /// A per-lane copy of the wave's step count: every definition of the register in
+    /// the traversal is `v_mov_b32 v, s` of a scalar counted up by one a pass from zero
+    /// (each lane that is in a pass takes the pass's number), the traversal's own latch
+    /// tests that scalar against a limit, and after the traversal the copy is read only
+    /// by the unsigned test `limit <= copy` (or `<`) against that limit: "this lane's
+    /// traversal ran out of steps". A hardware traversal runs to its end, so the lanes it
+    /// traced take a count of zero: the test then says what the guest's says of a
+    /// traversal that ended within its steps (and, as the guest, "ran out" for a limit
+    /// of zero). Lanes that did not trace keep their word (`CompletedWatchdog` is only
+    /// admitted where they do), which may be another traversal's count.
+    pub(super) fn step_count_copy(
+        &self,
+        root: Value,
+        nodes: &HashSet<usize>,
+        removed: &HashSet<usize>,
+        header: usize,
+    ) -> bool {
+        let Some(reg @ Reg::V(_)) = self.value_reg(root) else {
+            return false;
+        };
+        let mut todo = vec![root];
+        let mut family = HashSet::new();
+        let mut counts = HashSet::new();
+        while let Some(v) = todo.pop() {
+            if !family.insert(v) {
+                continue;
+            }
+            match self.defs[v.0 as usize] {
+                Some(Def::Phi(b, k)) if nodes.contains(&b) => {
+                    let ph = &self.p.blocks[b].phis[k];
+                    if ph.reg != reg {
+                        return false;
+                    }
+                    for (&pred, &arg) in self.p.blocks[b].preds.iter().zip(&ph.args) {
+                        // What the register held before: of lanes that are in no pass.
+                        if !(b == header && !nodes.contains(&pred)) {
+                            todo.push(arg)
+                        }
+                    }
+                }
+                Some(Def::Inst(b, j)) if nodes.contains(&b) => {
+                    let i = &self.p.blocks[b].insts[j];
+                    if i.name() != "v_mov_b32"
+                        || !address::plain(i)
+                        || i.writes.first().map(|w| *w) != Some((reg, v))
+                    {
+                        return false;
+                    }
+                    let Some(src) = single_reg_src(i) else {
+                        return false;
+                    };
+                    if !matches!(self.value_reg(src), Some(Reg::S(_))) {
+                        return false;
+                    }
+                    counts.insert(src);
+                    if self.st.guards[b][j].is_some() {
+                        let Some(old) = i.read(reg) else {
+                            return false;
+                        };
+                        todo.push(old)
+                    }
+                }
+                // Defined before the traversal (or in its peeled first pass).
+                _ => {}
+            }
+        }
+        if counts.is_empty() || !counts.iter().all(|&c| self.counts_passes(c, &mut HashSet::new(), 0)) {
+            return false;
+        }
+        // The limit the traversal's own step test has.
+        let mut limits = HashSet::new();
+        for &b in nodes {
+            for i in &self.p.blocks[b].insts {
+                if matches!(i.name(), "s_cmp_gt_u32" | "s_cmp_le_u32")
+                    && address::plain(i)
+                    && let Some((limit, count)) = two_src_operands(i)
+                    && operand_val(i, count).is_some_and(|c| counts.contains(&c))
+                    && let Some(limit) = Word::operand(i, limit)
+                {
+                    limits.insert(self.copy_word(limit));
+                }
+            }
+        }
+        if limits.is_empty() {
+            return false;
+        }
+        let mut compared = false;
+        let valid = self.post_uses_match(root, removed, header, &[], &HashSet::new(), |(b, j), v| {
+            let Some((count, limit, _)) = self.watchdog_compare(&self.p.blocks[b].insts[j]) else {
+                return false;
+            };
+            if count != v || !limits.contains(&limit) {
+                return false;
+            }
+            compared = true;
+            true
+        });
+        valid && compared
+    }
+
+    /// A scalar that is the number of the pass: zero, or one more than such a number
+    /// (`s_add_i32 s, s, 1`, not predicated), or a join of such.
+    fn counts_passes(&self, v: Value, seen: &mut HashSet<Value>, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        if !seen.insert(v) || self.eval_const(v, 0) == Some(0) {
+            return true;
+        }
+        match self.defs[v.0 as usize] {
+            Some(Def::Phi(b, k)) => {
+                let ph = &self.p.blocks[b].phis[k];
+                matches!(ph.reg, Reg::S(_)) && ph.args.iter().all(|&a| self.counts_passes(a, seen, depth + 1))
+            }
+            Some(Def::Inst(b, j)) => {
+                let i = &self.p.blocks[b].insts[j];
+                matches!(i.name(), "s_add_i32" | "s_add_u32")
+                    && address::plain(i)
+                    && self.st.guards[b][j].is_none()
+                    && i.writes.first().map(|w| w.1) == Some(v)
+                    && other_val_from_const_op(i, 1).is_some_and(|src| self.counts_passes(src, seen, depth + 1))
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn latch_limit(&self, b: usize) -> Option<(Value, Word, bool)> {
         let insts = &self.p.blocks[b].insts;
         let [prefix @ .., join, save, left, branch] = insts.as_slice() else {
@@ -820,5 +946,103 @@ mod tests {
                 expected
             );
         }
+    }
+
+    /// A loop whose header copies the wave's pass number into `v4` (`s8`, counted up by
+    /// `step` from zero and tested against `s9` at the latch) and what follows it.
+    fn count_copy(step: u32, after: &[u32]) -> Vec<u8> {
+        let sop2 = |op: u32, d: u32, a: u32, b: u32| 0x8000_0000 | op << 23 | d << 16 | b << 8 | a;
+        let mut words = vec![
+            0xbe88_0380,                // s_mov_b32 s8, 0
+            sop2(2, 8, 8, 128 + step),  // s_add_i32 s8, s8, step
+            0x7e08_0208,                // v_mov_b32 v4, s8
+            0xbf08_0809,                // s_cmp_gt_u32 s9, s8
+            0xbf85_0000 | 0xfffc,       // s_cbranch_scc1 to the add
+        ];
+        words.extend_from_slice(after);
+        words.push(0xbf81_0000);
+        words.into_iter().flat_map(u32::to_le_bytes).collect()
+    }
+
+    #[test]
+    fn a_lanes_copy_of_the_pass_number_is_hidden_only_from_the_step_test() {
+        // limit <= copy against the latch's limit (s9), another limit (s10), a count that
+        // steps by two, and the copy read as data besides.
+        let le = |limit: u32| 0x7c00_0000 | (0xc3 << 17) | (4 << 9) | limit;
+        let add = 0x25 << 25 | 5 << 17 | (256 + 4) << 9 | (256 + 4); // v_add_nc_u32 v5, v4, v4
+        for (step, after, expected) in [
+            (1u32, vec![le(9)], true),
+            (1, vec![le(10)], false),
+            (2, vec![le(9)], false),
+            (1, vec![le(9), add], false),
+            (1, vec![], false),
+        ] {
+            let bytes = count_copy(step, &after);
+            let p = crate::ir::build(&bytes, false, 64).unwrap();
+            let st = crate::structure::structure(&p).unwrap();
+            let res = Resources::default();
+            let scalar = HashMap::new();
+            let a = Analyzer::new(&p, &st, &res, &scalar);
+            let h = p.blocks.iter().position(|b| b.offset == 4).unwrap();
+            let names: Vec<&str> = p.blocks[h].insts.iter().map(|i| i.name()).collect();
+            assert_eq!(names, ["s_add_i32", "v_mov_b32", "s_cmp_gt_u32", "s_cbranch_scc1"]);
+            if let Some(first) = after.first().filter(|w| **w != add) {
+                let _ = first;
+                let next = p.blocks.iter().position(|b| b.offset == 20).unwrap();
+                assert_eq!(p.blocks[next].insts[0].name(), "v_cmp_le_u32");
+            }
+            let copy = p.blocks[h].insts[1].write(Reg::V(4)).unwrap();
+            let nodes = HashSet::from([h]);
+            assert_eq!(a.step_count_copy(copy, &nodes, &nodes, h), expected, "step {step} after {after:x?}");
+            // The rule for a per-lane counter does not take it (no VGPR increment).
+            assert!(a.completed_watchdog(copy, &nodes, &nodes, h).is_none());
+        }
+    }
+
+    #[test]
+    fn a_node_joined_behind_a_loop_has_to_come_from_a_lifted_traversal() {
+        let words = [
+            0x7e02_0280u32, // v_mov_b32 v1, 0
+            0x7e04_0206,    // v_mov_b32 v2, s6
+            0x7e06_0302,    // v_mov_b32 v3, v2
+            0x25 << 25 | 5 << 17 | (256 + 3) << 9 | (256 + 3), // v_add_nc_u32 v5, v3, v3
+            0xbf81_0000,
+        ];
+        let bytes: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+        let p = crate::ir::build(&bytes, false, 64).unwrap();
+        let st = crate::structure::structure(&p).unwrap();
+        let res = Resources::default();
+        let scalar = HashMap::new();
+        let a = Analyzer::new(&p, &st, &res, &scalar);
+        let i = &p.blocks[0].insts;
+        assert_eq!(i[3].name(), "v_add_nc_u32");
+        let (zero, node, copy, sum) = (
+            i[0].write(Reg::V(1)).unwrap(),
+            i[1].write(Reg::V(2)).unwrap(),
+            i[2].write(Reg::V(3)).unwrap(),
+            i[3].write(Reg::V(5)).unwrap(),
+        );
+        let roots = HashSet::from([node]);
+        let elsewhere = |v, roots: &HashSet<Value>| a.committed_elsewhere(v, roots, &mut HashSet::new(), 0);
+        // No node, the other traversal's node and a copy of it; not a value made of it,
+        // and not the copy when no lifted traversal leaves the node.
+        assert!(elsewhere(zero, &roots));
+        assert!(elsewhere(node, &roots));
+        assert!(elsewhere(copy, &roots));
+        assert!(!elsewhere(sum, &roots));
+        assert!(!elsewhere(copy, &HashSet::new()));
+        // Read outside the loop's blocks (here: none of the program's) or only inside.
+        assert!(a.joins_to_read_outside(&[copy], &HashSet::new()));
+        assert!(!a.joins_to_read_outside(&[copy], &HashSet::from([0])));
+        assert!(!a.joins_to_read_outside(&[sum], &HashSet::new()));
+        // Another candidate loop's descriptor word counts only while the uses after the
+        // loops are looked at, and only as the same word.
+        a.tlas_words.borrow_mut().extend([(node, 0), (copy, 0), (sum, 1)]);
+        assert!(a.tlas_word(node, node));
+        assert!(!a.tlas_word(copy, node));
+        a.any_tlas.set(true);
+        assert!(a.tlas_word(copy, node));
+        assert!(!a.tlas_word(sum, node));
+        assert!(!a.tlas_word(zero, node));
     }
 }

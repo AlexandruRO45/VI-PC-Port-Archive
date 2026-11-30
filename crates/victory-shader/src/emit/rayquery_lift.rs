@@ -297,6 +297,12 @@ pub(crate) struct RayLoop {
     /// traversal's stack sentinel): the lift is valid only when the plan removes all of them
     /// (`dead_bvh_lds_writes`: no LDS reader left outside the lifted traversals).
     pub stack_stores: Vec<Site>,
+    /// The committed node values this loop leaves (triangle and instance node).
+    pub post_roots: Vec<Value>,
+    /// Values taken, where they join this loop's committed node on the way to a load of the
+    /// hit's records, to be another lifted traversal's committed node (or no node): lanes
+    /// this traversal did not run for. `Analyzer::run` keeps the loop only if they are.
+    pub foreign_nodes: Vec<Value>,
 }
 
 /// Resolved DXIL `V` operands passed from `Lower` into [`emit_ray_loop`].
@@ -455,6 +461,17 @@ struct Analyzer<'a> {
     /// (`stack_store_use`); the stores found are kept in `stack_stores` for the loop.
     stack_stores_ok: bool,
     stack_stores: std::cell::RefCell<Vec<Site>>,
+    /// The first two dwords (0, 1) of every candidate loop's top-level descriptor load.
+    tlas_words: std::cell::RefCell<HashMap<Value, u8>>,
+    /// Set while the uses of a committed node after its loop are looked at, all loops
+    /// together ([`Analyzer::tlas_word`]).
+    any_tlas: std::cell::Cell<bool>,
+    /// [`RayLoop::post_roots`] and [`RayLoop::foreign_nodes`] of the loop being looked at.
+    post_roots: std::cell::RefCell<Vec<Value>>,
+    foreign_nodes: std::cell::RefCell<Vec<Value>>,
+    /// Whether foreign nodes are taken at all (not on the second try, after one was not
+    /// what it was taken for).
+    foreign_ok: std::cell::Cell<bool>,
 }
 
 /// Finds all verified XDXR BVH traversal loops in `p` that can be safely lifted
@@ -590,6 +607,11 @@ impl<'a> Analyzer<'a> {
             post_path: None,
             stack_stores_ok: false,
             stack_stores: std::cell::RefCell::new(Vec::new()),
+            tlas_words: std::cell::RefCell::new(HashMap::new()),
+            any_tlas: std::cell::Cell::new(false),
+            post_roots: std::cell::RefCell::new(Vec::new()),
+            foreign_nodes: std::cell::RefCell::new(Vec::new()),
+            foreign_ok: std::cell::Cell::new(true),
         }
     }
 
@@ -774,6 +796,7 @@ impl<'a> Analyzer<'a> {
             outer.into_iter().rev().collect();
         loop {
             let mut progressed = false;
+            let known = self.tlas_words.borrow().len();
             let mut next_remaining = Vec::new();
             for (header, nodes, bvhs) in remaining {
                 if nodes.iter().any(|b| claimed.contains(b)) {
@@ -859,9 +882,35 @@ impl<'a> Analyzer<'a> {
                 }
             }
             remaining = next_remaining;
+            // (A loop that reads its hit behind a later loop's needs that loop's
+            // descriptor known: once more when this pass found new ones.)
+            progressed |= self.tlas_words.borrow().len() != known;
             if !progressed || remaining.is_empty() {
                 break;
             }
+        }
+        // A node taken for another traversal's has to be one of a lifted loop that answers
+        // the same loads (one query handle); else everything once more without such guesses.
+        if lifted.iter().any(|rl| {
+            rl.foreign_nodes.iter().any(|&f| {
+                let roots: HashSet<Value> = lifted
+                    .iter()
+                    .filter(|o| o.rq_group == rl.rq_group && o.entry_block != rl.entry_block)
+                    .flat_map(|o| o.post_roots.iter().copied())
+                    .collect();
+                !self.committed_elsewhere(f, &roots, &mut HashSet::new(), 0)
+            })
+        }) {
+            if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+                eprintln!(
+                    "RayQuery recognizer: a node joined behind a loop is not another lifted traversal's: once more without [{}]",
+                    super::lower::rt_label()
+                );
+            }
+            self.foreign_ok.set(false);
+            let strict = self.run();
+            self.foreign_ok.set(true);
+            return strict;
         }
         lifted.sort_by_key(|rl| self.rpo[rl.entry_block]);
         // Coalesce non-interfering `rq_group`s with identical constant ray flags onto a single
@@ -1013,6 +1062,8 @@ impl<'a> Analyzer<'a> {
         claimed_cand_meta: &HashSet<Site>,
     ) -> Option<RayLoop> {
         self.stack_stores.borrow_mut().clear();
+        self.post_roots.borrow_mut().clear();
+        self.foreign_nodes.borrow_mut().clear();
         // 1. Determine template and primary (world-space) vs triangle-testing BVH site.
         let at = self.p.blocks[entry_block].offset;
         let w = |step: &'static str| move || format!("loop B{entry_block}@{at:#x}: {step}");
@@ -1067,6 +1118,12 @@ impl<'a> Analyzer<'a> {
             .writes
             .first()?
             .1;
+        {
+            let mut words = self.tlas_words.borrow_mut();
+            for (k, w) in self.p.blocks[tlas_load.0].insts[tlas_load.1].writes.iter().take(2).enumerate() {
+                words.insert(w.1, k as u8);
+            }
+        }
 
         // 5. Extract world-space ray inputs (origin, dir, t_max) and optional per-lane active mask.
         let shared_entry = if template == RayTemplate::Bvh32SharedTlas
@@ -1205,6 +1262,13 @@ impl<'a> Analyzer<'a> {
             shared_entry: shared_entry.map(|(guard, pre, _)| (guard, pre)),
             stack_stores: {
                 let mut v = std::mem::take(&mut *self.stack_stores.borrow_mut());
+                v.sort_unstable();
+                v.dedup();
+                v
+            },
+            post_roots: std::mem::take(&mut *self.post_roots.borrow_mut()),
+            foreign_nodes: {
+                let mut v = std::mem::take(&mut *self.foreign_nodes.borrow_mut());
                 v.sort_unstable();
                 v.dedup();
                 v
@@ -3371,6 +3435,9 @@ impl<'a> Analyzer<'a> {
                             })
                     })
                 });
+                // Or read after the loop through joins only (a word the AnyHit code writes and
+                // never reads itself: the id of the nearest hit of some kind, kept for later).
+                let read_post_loop = read_post_loop || self.joins_to_read_outside(&scaff_vals.iter().copied().collect::<Vec<_>>(), nodes);
                 if !read_in_anyhit && !read_post_loop {
                     continue;
                 }
@@ -4959,6 +5026,11 @@ impl<'a> Analyzer<'a> {
                 post_scope.insert(b);
             }
         }
+        {
+            let mut roots = self.post_roots.borrow_mut();
+            roots.extend(&post_tri_roots);
+            roots.extend(&post_inst_roots);
+        }
         let committed_meta_loads = if !post_tri_roots.is_empty() || !post_inst_roots.is_empty() {
             let meta = self.analyze_meta_uses(
                 tlas_base,
@@ -5114,6 +5186,7 @@ impl<'a> Analyzer<'a> {
             || self
                 .completed_watchdog(v, nodes, loop_all, entry_block)
                 .is_some()
+            || self.step_count_copy(v, nodes, loop_all, entry_block)
         {
             return Some(RayOutputBinding {
                 value: v,
@@ -5315,6 +5388,36 @@ impl<'a> Analyzer<'a> {
 
     /// Track incoming values through copies, guarded overwrites and feasible
     /// PHI edges. The caller identifies the operand uses it can reproduce.
+    /// Whether one of `vals` is read as an operand outside `nodes`, directly or through
+    /// PHIs (in or out of `nodes`) and plain copies outside.
+    fn joins_to_read_outside(&self, vals: &[Value], nodes: &HashSet<usize>) -> bool {
+        let mut seen: HashSet<Value> = HashSet::new();
+        let mut work: Vec<Value> = vals.to_vec();
+        while let Some(v) = work.pop() {
+            if !seen.insert(v) || seen.len() > 512 {
+                continue;
+            }
+            for &(b, idx) in &self.uses[v.0 as usize] {
+                match idx {
+                    None => work.extend(
+                        self.p.blocks[b].phis.iter().filter(|phi| phi.args.contains(&v)).map(|phi| phi.value),
+                    ),
+                    Some(i) if !nodes.contains(&b) => {
+                        let inst = &self.p.blocks[b].insts[i];
+                        let ops = operand_reads(self.p, inst);
+                        if inst.reads.iter().any(|&(r, rv)| rv == v && ops.contains(&r)) {
+                            return true;
+                        }
+                        // A predicated write keeps the word in the lanes it leaves.
+                        work.extend(inst.reads.iter().filter(|&&(_, rv)| rv == v).filter_map(|&(r, _)| inst.write(r)));
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        false
+    }
+
     fn post_uses_match(
         &self,
         root: Value,
@@ -5649,7 +5752,90 @@ impl<'a> Analyzer<'a> {
     /// ONLY replaced [`RayMetaKind`] `global_load_*` instructions. Rejects immediately if any
     /// pointer escapes (e.g. raw triangle vertex loads at `tri + 60` / `tri + 12*idx`).
     #[allow(clippy::too_many_arguments)]
+    /// `v` is one of `roots` (other lifted traversals' committed nodes) or no node, on every
+    /// way it can have come: through PHIs, plain copies and selects.
+    fn committed_elsewhere(&self, v: Value, roots: &HashSet<Value>, seen: &mut HashSet<Value>, depth: usize) -> bool {
+        if roots.contains(&v) || self.eval_const(v, 0) == Some(0) || !seen.insert(v) {
+            return true;
+        }
+        if depth > 24 {
+            return false;
+        }
+        match self.defs[v.0 as usize] {
+            Some(Def::Phi(b, i)) => self.p.blocks[b].phis[i]
+                .args
+                .iter()
+                .all(|&a| self.committed_elsewhere(a, roots, seen, depth + 1)),
+            Some(Def::Inst(b, j)) => {
+                let i = &self.p.blocks[b].insts[j];
+                let Some(&(reg, _)) = i.writes.first().filter(|w| w.1 == v) else {
+                    return false;
+                };
+                if !address::plain(i) {
+                    return false;
+                }
+                let srcs: Vec<Value> = match i.name() {
+                    "v_mov_b32" => single_reg_src(i).into_iter().collect(),
+                    "v_cndmask_b32" => match select_srcs(i) {
+                        Some(s) => s,
+                        None => return false,
+                    },
+                    _ => return false,
+                };
+                let old = self.st.guards[b][j].is_some().then(|| i.read(reg));
+                !matches!(old, Some(None))
+                    && srcs.iter().chain(old.flatten().iter()).all(|&a| self.committed_elsewhere(a, roots, seen, depth + 1))
+            }
+            _ => false,
+        }
+    }
+
+    /// `v` is the word `of` of the traversal's top-level descriptor. After the loops, where
+    /// all of a program's traversals are looked at together (not with one alone and the guest's
+    /// loads kept, `post_path`), also the same word of another candidate loop's descriptor:
+    /// the title keeps "the structure this lane's hit is in" in a register pair that joins
+    /// the bases of the structures its traversals walked, and reads the hit's records from
+    /// there. Such a load is only replaced when every traversal of the program is lifted
+    /// (`LiftPlan::admit_impl`), and then the query that committed answers it.
+    fn tlas_word(&self, v: Value, of: Value) -> bool {
+        v == of || self.any_tlas.get() && {
+            let words = self.tlas_words.borrow();
+            words.get(&v).is_some_and(|k| words.get(&of) == Some(k))
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn analyze_meta_uses(
+        &self,
+        tlas_base: Value,
+        scope: &HashSet<usize>,
+        inst_roots: &[Value],
+        tri_roots: &[Value],
+        inst_byte_off_lo_roots: &[Value],
+        inst_addr_hi_roots: &[Value],
+        skipped_tail: Option<(usize, &HashSet<usize>)>,
+        collapsed_exit: Option<(usize, usize, &HashSet<usize>)>,
+        lifted: &[RayLoop],
+        lifted_blocks: &HashSet<usize>,
+    ) -> Option<MetaAnalysisResult> {
+        self.any_tlas.set(collapsed_exit.is_some() && self.post_path.is_none());
+        let found = self.analyze_meta_uses_of(
+            tlas_base,
+            scope,
+            inst_roots,
+            tri_roots,
+            inst_byte_off_lo_roots,
+            inst_addr_hi_roots,
+            skipped_tail,
+            collapsed_exit,
+            lifted,
+            lifted_blocks,
+        );
+        self.any_tlas.set(false);
+        found
+    }
+
+    fn analyze_meta_uses_of(
         &self,
         tlas_base: Value,
         scope: &HashSet<usize>,
@@ -5723,7 +5909,7 @@ impl<'a> Analyzer<'a> {
                 BvhTag::InstNode,
                 hit_facts.clone(),
             ) {
-                return None;
+                meta_fail!("line {}", line!());
             }
         }
         for &v in tri_roots {
@@ -5735,7 +5921,7 @@ impl<'a> Analyzer<'a> {
                 BvhTag::TriNode,
                 hit_facts.clone(),
             ) {
-                return None;
+                meta_fail!("line {}", line!());
             }
         }
         for &v in inst_byte_off_lo_roots {
@@ -5747,7 +5933,7 @@ impl<'a> Analyzer<'a> {
                 BvhTag::InstByteOff(0),
                 Vec::new(),
             ) {
-                return None;
+                meta_fail!("line {}", line!());
             }
         }
         for &v in inst_addr_hi_roots {
@@ -5759,7 +5945,7 @@ impl<'a> Analyzer<'a> {
                 BvhTag::AddrHi,
                 Vec::new(),
             ) {
-                return None;
+                meta_fail!("line {}", line!());
             }
         }
 
@@ -5783,7 +5969,7 @@ impl<'a> Analyzer<'a> {
                         || matches!(other.instance_mask, RayInput::Val(x) | RayInput::ShiftedMask(x) if x == v)
                         || matches!(other.ray_flags, RayInput::Val(x) | RayInput::ShiftedMask(x) if x == v)
                     {
-                        return None;
+                        meta_fail!("line {}", line!());
                     }
                     for out in &other.outputs {
                         if out.fallback == Some(v)
@@ -5792,7 +5978,7 @@ impl<'a> Analyzer<'a> {
                                 RayOutput::CommittedStatusTriNode | RayOutput::CopyOf(_)
                             )
                         {
-                            return None;
+                            meta_fail!("line {}", line!());
                         }
                         if out.output == RayOutput::CopyOf(v)
                             && !set_tag(
@@ -5804,7 +5990,7 @@ impl<'a> Analyzer<'a> {
                                 v_facts.clone(),
                             )
                         {
-                            return None;
+                            meta_fail!("line {}", line!());
                         }
                     }
                 }
@@ -6031,7 +6217,7 @@ impl<'a> Analyzer<'a> {
                                         v_facts.clone(),
                                     )
                                 {
-                                    return None;
+                                    meta_fail!("line {}", line!());
                                 }
                                 continue;
                             }
@@ -6061,8 +6247,10 @@ impl<'a> Analyzer<'a> {
                                 }
                             } else {
                                 meta_fail!(
-                                    "InstNode used by {n} at B{b}:{i}@{:#x}",
-                                    self.p.blocks[b].insts[i].machine.offset
+                                    "InstNode used by {n} at B{b}:{i}@{:#x} v={v:?} v_facts={v_facts:?} reach={:?} g={:?}",
+                                    self.p.blocks[b].insts[i].machine.offset,
+                                    self.st.reach[b],
+                                    self.st.guards[b][i]
                                 );
                             }
                         }
@@ -6149,9 +6337,9 @@ impl<'a> Analyzer<'a> {
                                         meta_fail!("InstByteOff addk clash at B{b}:{i}");
                                     }
                                 } else {
-                                    let base_v = other_val_arg(inst, v)?;
+                                    let base_v = match other_val_arg(inst, v) { Some(x) => x, None => meta_fail!("line {}", line!()) };
                                     let base_off =
-                                        self.extract_base_low_offset(base_v, tlas_base, 0)?;
+                                        match self.extract_base_low_offset(base_v, tlas_base, 0) { Some(x) => x, None => meta_fail!("line {}", line!()) };
                                     let lo = inst.writes.first()?.1;
                                     if !set_tag(
                                         &mut tags,
@@ -6232,7 +6420,7 @@ impl<'a> Analyzer<'a> {
                                     }
                                 }
                             } else if let Some((ndw, imm_off)) = flat_or_smem_load_info(inst, v) {
-                                let total = off.checked_add(imm_off)?;
+                                let total = match off.checked_add(imm_off) { Some(x) => x, None => meta_fail!("line {}", line!()) };
                                 let kind = match (ndw, total) {
                                     (1, 48) => {
                                         let dst = inst.writes.first()?.1;
@@ -6387,7 +6575,7 @@ impl<'a> Analyzer<'a> {
                                 n,
                                 "v_add_co_u32" | "v_add_nc_u32" | "s_add_u32" | "v_or_b32"
                             ) {
-                                let other_v = other_val_arg(inst, v)?;
+                                let other_v = match other_val_arg(inst, v) { Some(x) => x, None => meta_fail!("line {}", line!()) };
                                 let other_tag = tags.get(&other_v).copied();
                                 let out_tag = match other_tag {
                                     Some(BvhTag::TriByteOff(off)) => BvhTag::TriAddrLo(off),
@@ -6665,7 +6853,7 @@ impl<'a> Analyzer<'a> {
                                     meta_fail!("TriPrimOff cnd clash at B{b}:{i}");
                                 }
                             } else if matches!(n, "v_add_co_u32" | "v_add_nc_u32" | "v_or_b32") {
-                                let other_v = other_val_arg(inst, v)?;
+                                let other_v = match other_val_arg(inst, v) { Some(x) => x, None => meta_fail!("line {}", line!()) };
                                 let out_tag = match tags.get(&other_v).copied() {
                                     Some(BvhTag::TriByteOff(_)) => BvhTag::TriByteOffPrim,
                                     Some(BvhTag::TriAddrLo(0)) => BvhTag::TriAddrPrimLo,
@@ -6731,7 +6919,7 @@ impl<'a> Analyzer<'a> {
                                     meta_fail!("TriByteOff or clash at B{b}:{i}");
                                 }
                             } else if matches!(n, "v_add_co_u32" | "v_add_nc_u32" | "v_or_b32") {
-                                let other_v = other_val_arg(inst, v)?;
+                                let other_v = match other_val_arg(inst, v) { Some(x) => x, None => meta_fail!("line {}", line!()) };
                                 let out_tag = match tags.get(&other_v).copied() {
                                     Some(BvhTag::BlasBaseLo) => BvhTag::TriAddrLo(off),
                                     Some(BvhTag::TriPrimOff) => BvhTag::TriByteOffPrim,
@@ -6865,7 +7053,7 @@ impl<'a> Analyzer<'a> {
                                     meta_fail!("TriAddrLo+Prim clash at B{b}:{i}");
                                 }
                             } else if let Some((ndw, imm_off)) = flat_or_smem_load_info(inst, v) {
-                                let total = off.checked_add(imm_off)?;
+                                let total = match off.checked_add(imm_off) { Some(x) => x, None => meta_fail!("line {}", line!()) };
                                 let kind = match (ndw, total) {
                                     (1, 48) => {
                                         let dst = inst.writes.first()?.1;
@@ -6965,7 +7153,7 @@ impl<'a> Analyzer<'a> {
             skipped_tail,
             collapsed_exit,
         ) {
-            return None;
+            meta_fail!("line {}", line!());
         }
 
         let mut out: Vec<(Site, RayMetaKind)> = loads.into_iter().collect();
@@ -6986,15 +7174,18 @@ impl<'a> Analyzer<'a> {
         // Walk the actual load addresses back through tagged definitions. A PHI
         // with another live pointer source could instead refer to a guest BVH.
         let mut needed = Vec::new();
+        #[allow(unused_assignments)]
+        let mut ctx = String::new();
         for (b, i) in loads {
             let inst = &self.p.blocks[b].insts[i];
+            ctx = format!("load B{b}:{i}@{:#x} {}", inst.machine.offset, inst.name());
             let Some(lo) = inst
                 .reads
                 .iter()
                 .map(|&(_, v)| v)
                 .find(|&v| tags.contains_key(&v) && flat_or_smem_load_info(inst, v).is_some())
             else {
-                return false;
+                { if std::env::var_os("VICTORY_WAVE_WHY").is_some() { eprintln!("RayQuery recognizer: meta address: line {} {}", line!(), ctx); } return false; }
             };
             let Some(hi) = inst
                 .reads
@@ -7002,8 +7193,14 @@ impl<'a> Analyzer<'a> {
                 .map(|&(_, v)| v)
                 .find(|&v| flat_or_smem_load_hi_only(inst, v))
             else {
-                return false;
+                { if std::env::var_os("VICTORY_WAVE_WHY").is_some() { eprintln!("RayQuery recognizer: meta address: line {} {}", line!(), ctx); } return false; }
             };
+            // The lanes that run the load (`address_pair` leaves out PHI edges none of them came by).
+            let mut lanes = vec![(self.st.reach[b], true)];
+            if let Some(g) = self.st.guards[b][i] {
+                lanes.push((g, true));
+            }
+            let lanes: Vec<(Bool, bool)> = if self.bools_meet(&lanes) { lanes } else { Vec::new() };
             if !self.proven_address_high(lo, hi, tlas_high)
                 && !self.def_inst(tlas_high).is_some_and(|(_, t)| {
                     t.writes.get(1).map(|w| w.1) == Some(tlas_high)
@@ -7012,22 +7209,28 @@ impl<'a> Analyzer<'a> {
                             Word::Ssa(hi),
                             (t.writes[0].1, tlas_high),
                             tags,
+                            (b, &lanes),
                             0,
                         )
                 })
             {
-                return false;
+                { if std::env::var_os("VICTORY_WAVE_WHY").is_some() { eprintln!("RayQuery recognizer: meta address: line {} {}", line!(), ctx); } return false; }
             }
-            needed.push((lo, Some((b, i))));
+            needed.push((lo, Some((b, i)), (b, i)));
             if tags.contains_key(&hi) {
-                needed.push((hi, Some((b, i))));
+                needed.push((hi, Some((b, i)), (b, i)));
             }
         }
         let mut checked = HashSet::new();
-        while let Some((v, load)) = needed.pop() {
-            if !checked.insert((v, load)) {
+        while let Some((v, load, origin)) = needed.pop() {
+            if !checked.insert((v, load, origin)) {
                 continue;
             }
+            ctx = format!("{v:?} {:?} def {:?} for load {load:?}", tags.get(&v), self.defs[v.0 as usize].map(|d| match d {
+                Def::Inst(b, i) => format!("B{b}:{i}@{:#x} {} guard {:?}", self.p.blocks[b].insts[i].machine.offset, self.p.blocks[b].insts[i].name(), self.st.guards[b][i]),
+                Def::Phi(b, i) => format!("phi B{b}:{i}"),
+                Def::Input(r) => format!("input {r:?}"),
+            }));
             match self.defs[v.0 as usize] {
                 Some(Def::Phi(b, i)) if scope.contains(&b) => {
                     let phi = &self.p.blocks[b].phis[i];
@@ -7043,7 +7246,32 @@ impl<'a> Analyzer<'a> {
                             continue;
                         }
                         if tags.get(&arg) == tags.get(&v) {
-                            needed.push((arg, None));
+                            needed.push((arg, None, origin));
+                        } else if self.dominates(b, origin.0) && {
+                            // No lane of the load came by this edge (as in `address_pair`).
+                            let mut lanes = vec![(self.st.reach[origin.0], true)];
+                            if let Some(g) = self.st.guards[origin.0][origin.1] {
+                                lanes.push((g, true));
+                            }
+                            self.bools_meet(&lanes) && !self.bools_meet(&self.edge_facts(pred, b, &lanes))
+                        } {
+                            continue;
+                        } else if matches!(tags.get(&v), Some(BvhTag::InstNode | BvhTag::TriNode))
+                            && !tags.contains_key(&arg)
+                            && self.eval_const(arg, 0) == Some(0)
+                        {
+                            // No node: the query has committed nothing for these lanes either.
+                            continue;
+                        } else if collapsed_exit.is_some()
+                            && self.post_path.is_none()
+                            && self.foreign_ok.get()
+                            && matches!(tags.get(&v), Some(BvhTag::InstNode | BvhTag::TriNode))
+                            && !tags.contains_key(&arg)
+                        {
+                            // Taken to be another traversal's committed node (lanes this one
+                            // did not run for); `run` checks that it is one and lifted.
+                            self.foreign_nodes.borrow_mut().push(arg);
+                            continue;
                         } else if self.phi_incoming_reaches_use_in_scope(
                             arg,
                             v,
@@ -7051,7 +7279,7 @@ impl<'a> Analyzer<'a> {
                             scope,
                             skipped_tail,
                         ) {
-                            return false;
+                            { if std::env::var_os("VICTORY_WAVE_WHY").is_some() { eprintln!("RayQuery recognizer: meta address: line {} {}", line!(), ctx); } return false; }
                         }
                     }
                 }
@@ -7072,11 +7300,11 @@ impl<'a> Analyzer<'a> {
                         ) && !(tags.get(&v) == Some(&BvhTag::TriPrimOff)
                             && self.primitive_slot_select(v, tags)))
                     {
-                        return false;
+                        { if std::env::var_os("VICTORY_WAVE_WHY").is_some() { eprintln!("RayQuery recognizer: meta address: line {} {}", line!(), ctx); } return false; }
                     }
                     needed.extend(inst.reads.iter().filter_map(|&(r, arg)| {
                         (operand_reads(self.p, inst).contains(&r) && tags.contains_key(&arg))
-                            .then_some((arg, load))
+                            .then_some((arg, load, origin))
                     }));
                 }
                 _ => {}
@@ -7090,7 +7318,7 @@ impl<'a> Analyzer<'a> {
     /// Accept the TLAS high word or an add-with-carry from the *same* low sum.
     fn proven_address_high(&self, lo: Value, hi: Value, tlas_high: Value) -> bool {
         let hi = self.copy_word(Word::Ssa(hi));
-        if hi == Word::Ssa(tlas_high) {
+        if matches!(hi, Word::Ssa(h) if self.tlas_word(h, tlas_high)) {
             return true;
         }
         let (Word::Ssa(lo), Word::Ssa(hi)) = (self.copy_word(Word::Ssa(lo)), hi) else {
@@ -7101,13 +7329,13 @@ impl<'a> Analyzer<'a> {
         };
         self.is_wide_sum(low, high, lo, hi)
             && other_val_from_const_op(high, 0)
-                .is_some_and(|v| self.copy_word(Word::Ssa(v)) == Word::Ssa(tlas_high))
+                .is_some_and(|v| matches!(self.copy_word(Word::Ssa(v)), Word::Ssa(h) if self.tlas_word(h, tlas_high)))
     }
 
     /// A node offset added to an unrelated guest buffer can index arbitrary
     /// application data at the very same byte offsets as an instance record.
     fn extract_base_low_offset(&self, v: Value, tlas: Value, depth: u32) -> Option<u32> {
-        if v == tlas {
+        if self.tlas_word(v, tlas) {
             return Some(0);
         }
         if depth >= 8 {
@@ -7661,6 +7889,30 @@ impl<'a> Analyzer<'a> {
                             return false;
                         }
                     }
+                    // A field of the id taken by shift and mask (`(id >> 23) & 1`): every read
+                    // of the shifted word masks it to bits that were below bit 24.
+                    "v_lshrrev_b32" | "s_lshr_b32" => {
+                        let Some(k) = other_const_arg(inst, v).filter(|k| *k < 24) else {
+                            return false;
+                        };
+                        let Some(&(_, w)) = inst.writes.first() else {
+                            return false;
+                        };
+                        let masked = self.uses[w.0 as usize].iter().all(|&(ub, ui)| {
+                            let Some(ui) = ui else { return false };
+                            let u = &self.p.blocks[ub].insts[ui];
+                            let reads = operand_reads(self.p, u);
+                            if !u.reads.iter().any(|&(r, rv)| rv == w && reads.contains(&r)) {
+                                // (Overwritten; what a predicated write leaves is not followed.)
+                                return self.st.guards[ub][ui].is_none();
+                            }
+                            matches!(u.name(), "v_and_b32" | "s_and_b32")
+                                && other_const_arg(u, w).is_some_and(|m| m >> (24 - k) == 0)
+                        });
+                        if !masked {
+                            return false;
+                        }
+                    }
                     "v_bfe_u32" | "v_bfe_i32" => {
                         let Fields::Valu(f) = &inst.fields else {
                             return false;
@@ -7945,7 +8197,6 @@ pub(crate) fn emit_ray_loop(
 ) -> RayLoopEmission {
     let i32t = s.t.i32;
     let f32t = s.t.f32;
-
     if let Some(active) = inputs.active_ray {
         let trace_blk = s.m.new_block();
         let merge_blk = s.m.new_block();
@@ -8809,6 +9060,25 @@ fn image_data_values(inst: &Inst) -> Option<Vec<Value>> {
     Some(out)
 }
 
+/// The two value operands of a `v_cndmask_b32` (a constant zero operand counts as none).
+fn select_srcs(i: &Inst) -> Option<Vec<Value>> {
+    let Fields::Valu(f) = &i.fields else {
+        return None;
+    };
+    let [a, b, _] = f.src.as_slice() else {
+        return None;
+    };
+    let mut out = Vec::new();
+    for op in [a, b] {
+        match (operand_val(i, op), const_operand(op)) {
+            (Some(v), _) => out.push(v),
+            (None, Some(0)) => {}
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
 fn const_operand(op: &Operand) -> Option<u32> {
     match *op {
         Operand::Const(c) => inline(c),
@@ -9124,6 +9394,8 @@ mod tests {
                 },
             ],
             completed_timeouts: vec![],
+            post_roots: vec![],
+            foreign_nodes: vec![],
             stack_stores: vec![],
             committed_meta_loads: vec![],
             dead_exit_masks: vec![],
@@ -9217,6 +9489,8 @@ mod tests {
                 },
             ],
             completed_timeouts: vec![],
+            post_roots: vec![],
+            foreign_nodes: vec![],
             stack_stores: vec![],
             committed_meta_loads: vec![],
             dead_exit_masks: vec![],
@@ -9351,6 +9625,8 @@ mod tests {
                 },
             ],
             completed_timeouts: vec![],
+            post_roots: vec![],
+            foreign_nodes: vec![],
             stack_stores: vec![],
             committed_meta_loads: vec![],
             dead_exit_masks: vec![],
@@ -9494,6 +9770,8 @@ mod tests {
                 fallback: Some(Value(0)),
             }],
             completed_timeouts: vec![],
+            post_roots: vec![],
+            foreign_nodes: vec![],
             stack_stores: vec![],
             committed_meta_loads: vec![],
             dead_exit_masks: vec![],
@@ -9628,6 +9906,8 @@ mod tests {
                 },
             ],
             completed_timeouts: vec![],
+            post_roots: vec![],
+            foreign_nodes: vec![],
             stack_stores: vec![],
             committed_meta_loads: vec![],
             dead_exit_masks: vec![],
@@ -9826,6 +10106,8 @@ mod tests {
             ray_flags: RayInput::Const(ray_flag::SKIP_PROCEDURAL_PRIMITIVES),
             outputs: vec![],
             completed_timeouts: vec![],
+            post_roots: vec![],
+            foreign_nodes: vec![],
             stack_stores: vec![],
             committed_meta_loads: meta,
             dead_exit_masks: vec![],

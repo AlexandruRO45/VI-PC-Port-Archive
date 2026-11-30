@@ -67,7 +67,7 @@ impl Analyzer<'_> {
             return false;
         }
         let hi = self.copy_word(high);
-        if hi == Word::Ssa(tlas_hi) {
+        if matches!(hi, Word::Ssa(h) if self.tlas_word(h, tlas_hi)) {
             return true;
         }
         let Word::Ssa(v) = hi else { return false };
@@ -219,7 +219,7 @@ impl Analyzer<'_> {
         let Word::Ssa(v) = self.copy_word(Word::Ssa(v)) else {
             return false;
         };
-        if v == tlas {
+        if self.tlas_word(v, tlas) {
             return true;
         }
         let Some(i) = self.unguarded_def(v) else {
@@ -270,6 +270,7 @@ impl Analyzer<'_> {
         hi: Word,
         tlas: (Value, Value),
         tags: &HashMap<Value, BvhTag>,
+        lanes: (usize, &[(Bool, bool)]),
         depth: usize,
     ) -> bool {
         if depth > 8 {
@@ -310,6 +311,16 @@ impl Analyzer<'_> {
                 .iter()
                 .enumerate()
                 .filter(|(i, _)| self.native_edge(b, self.p.blocks[b].preds[*i]))
+                // An edge no lane of the load can have come by (`lanes`: the load's block
+                // and its lane condition) brings no address to it: a register of the pair
+                // that the other arm of a lane branch used as scratch joins here with it.
+                // Only where the PHI's block is on every path to the load, so that the
+                // edge's condition and the load's are of one pass.
+                .filter(|(i, _)| {
+                    lanes.1.is_empty()
+                        || !self.dominates(b, lanes.0)
+                        || self.bools_meet(&self.edge_facts(self.p.blocks[b].preds[*i], b, lanes.1))
+                })
                 .peekable();
             return feasible.peek().is_some()
                 && feasible.all(|(i, &l)| {
@@ -318,6 +329,7 @@ impl Analyzer<'_> {
                         his.map_or(hi, |a| Word::Ssa(a[i])),
                         tlas,
                         tags,
+                        lanes,
                         depth + 1,
                     )
                 });
@@ -334,7 +346,7 @@ impl Analyzer<'_> {
         {
             // OR of a low-word field never produces a carry into its high word.
             return other_val_from_const_op(low, k)
-                .is_some_and(|x| self.address_pair(Word::Ssa(x), hi, tlas, tags, depth + 1));
+                .is_some_and(|x| self.address_pair(Word::Ssa(x), hi, tlas, tags, lanes, depth + 1));
         }
         if matches!(low.name(), "v_lshlrev_b64" | "s_lshl_b64") {
             let Some((a, b)) = two_src_operands(low) else {
@@ -380,8 +392,8 @@ impl Analyzer<'_> {
             return false;
         };
         [(c, d), (d, c)].into_iter().any(|(x, y)| {
-            self.address_pair(a, x, tlas, tags, depth + 1)
-                && self.address_pair(b, y, tlas, tags, depth + 1)
+            self.address_pair(a, x, tlas, tags, lanes, depth + 1)
+                && self.address_pair(b, y, tlas, tags, lanes, depth + 1)
         })
     }
 }
