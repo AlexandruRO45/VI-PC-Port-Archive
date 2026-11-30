@@ -88,3 +88,12 @@ inherits = "release"
 inherits = "release"
 lto = "fat"
 codegen-units = 1
+
+# The lab's play build: release with whole-program optimisation (one unit, fat
+# LTO), built with RUSTFLAGS="-C target-cpu=native" on the PC that runs it.
+# The shader cache key does not include this file, so translations are kept.
+[profile.lab]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+

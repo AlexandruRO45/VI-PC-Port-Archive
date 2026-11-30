@@ -244,12 +244,18 @@ fn waited<T>(what: usize, f: impl FnOnce() -> T) -> T {
     let got = f();
     WAITS[what][0].fetch_add(1, Relaxed);
     WAITS[what][1].fetch_add(began.elapsed().as_nanos() as u64, Relaxed);
+    crate::lab::waited_for(what, began);
     got
 }
 
+/// (Lab: the submitting thread's waits are counted in every build; a wait
+/// only, never a lock that was free.)
 #[cfg(not(feature = "diagnostics"))]
-fn waited<T>(_: usize, f: impl FnOnce() -> T) -> T {
-    f()
+fn waited<T>(what: usize, f: impl FnOnce() -> T) -> T {
+    let began = std::time::Instant::now();
+    let got = f();
+    crate::lab::waited_for(what, began);
+    got
 }
 
 /// [`WAITS`], taken, for the log: per frame.
@@ -418,6 +424,8 @@ fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
         let mut granularity = 0;
         #[cfg(feature = "diagnostics")]
         let started = std::time::Instant::now();
+        let began = std::time::Instant::now();
+        let piece = crate::lab::piece(18);
         // SAFETY: the answer buffer holds `count` entries.
         let failed = unsafe {
             GetWriteWatch(
@@ -429,6 +437,9 @@ fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
                 &mut granularity,
             )
         } != 0;
+        drop(piece);
+        // (Lab: what the askings are and cost, in every build.)
+        crate::lab::asked(first * PAGE, (last - first) * (PAGE >> 10), if failed { 0 } else { count }, began);
         #[cfg(feature = "diagnostics")]
         {
             tally(10, u64::from(failed));
@@ -933,6 +944,10 @@ fn elsewhere(at: usize, len: usize) -> Vec<(usize, Vec<usize>)> {
     crate::inplace::shown_elsewhere(at / BLOCK * BLOCK, at.saturating_add(len))
 }
 
+/// Runs of pieces ([`ask_run`]) the kernel refused as one asking, and since
+/// when they are kept.
+static REFUSED: Mutex<(Option<std::time::Instant>, BTreeSet<(usize, usize)>)> = Mutex::new((None, BTreeSet::new()));
+
 /// One kernel asking for `pieces` (page ranges in order); by halves if it
 /// fails, as a run across two reservations or into memory that is not
 /// write-watched does. A piece alone is left to [`writes`]. Adds what was
@@ -943,10 +958,29 @@ fn ask_run(pieces: &[(usize, usize)], asked: &mut Vec<(usize, usize)>, written: 
     }
     let first = pieces[0].0;
     let last = pieces.iter().map(|p| p.1).max().unwrap_or(first);
-    if let Some(pages) = kernel_written(first, last) {
+    // (Lab: a run the kernel refused is not asked as one again for ten
+    // seconds. The title's 64 MB buffers are reservations of their own that
+    // lie on end: a submission that refreshes sixteen of them made fifteen
+    // askings that failed, of 128 MB to 1 GiB, before the sixteen that
+    // count, in each of four submissions a frame; run 62. Switch `nf`=1: as
+    // made.)
+    let remember = crate::lab::knob(crate::lab::NF) == 0;
+    let known = remember && {
+        let mut refused = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
+        if refused.0.is_none_or(|since| since.elapsed().as_secs() >= 10) {
+            refused.0 = Some(std::time::Instant::now());
+            refused.1.clear();
+        }
+        refused.1.contains(&(first, last))
+    };
+    if known {
+        crate::lab::run_known_refused();
+    } else if let Some(pages) = kernel_written(first, last) {
         written.extend(pages);
         asked.push((first, last));
         return;
+    } else if remember {
+        REFUSED.lock().unwrap_or_else(|e| e.into_inner()).1.insert((first, last));
     }
     let (a, b) = pieces.split_at(pieces.len() / 2);
     ask_run(a, asked, written);
@@ -1481,7 +1515,8 @@ fn unlocked() -> bool {
     if UNLOCKED_IN_TEST.get() {
         return true;
     }
-    crate::asked_for!("VICTORY_FAULT_UNLOCKED")
+    // (Lab: `u=1` in the switch file, while the title runs.)
+    crate::asked_for!("VICTORY_FAULT_UNLOCKED") || crate::lab::peek(crate::lab::U) == 1
 }
 
 #[cfg(test)]
@@ -2038,6 +2073,11 @@ fn hot() -> Option<std::time::Duration> {
     }
     #[cfg(not(test))]
     {
+        // (Lab: `hot=<milliseconds>` in the switch file, while the title runs.)
+        let lab = crate::lab::peek(crate::lab::HOT);
+        if lab > 0 {
+            return Some(std::time::Duration::from_millis(lab.min(10_000) as u64));
+        }
         static HOT: std::sync::OnceLock<(std::time::Duration, Option<u32>)> = std::sync::OnceLock::new();
         let &(keep, _bit) = HOT.get_or_init(|| {
             let ms = std::env::var("VICTORY_GUARD_HOT").ok().and_then(|v| v.trim().parse::<f64>().ok()).filter(|ms| *ms > 0.0);
@@ -2624,6 +2664,8 @@ fn is_view(start: usize, end: usize) -> bool {
 fn protect(g: &mut Guards, from: usize, to: usize) {
     #[cfg(feature = "diagnostics")]
     crate::faultbook::note(crate::faultbook::What::Taken, from, to, 0);
+    // (Lab, on the submitting thread: by the clock and on a processor.)
+    let _piece = crate::lab::piece(19);
     protect_here(g, from, to);
     cover(g, from, to);
 }

@@ -1956,6 +1956,7 @@ mod state {
 
 fn count_draw() {
     DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    crate::lab::DRAWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Draws of the kinds the host does not run yet (indirect, mesh), and

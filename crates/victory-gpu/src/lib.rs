@@ -53,6 +53,7 @@ mod inplace;
 #[cfg(windows)]
 mod port;
 #[cfg(windows)]
+mod lab;
 mod land;
 pub mod list;
 pub mod object;
@@ -107,6 +108,10 @@ mod texback;
 
 #[cfg(windows)]
 pub use host::on_failure;
+
+/// Lab: what a title import is bound to (its sleeps: `lab::import`).
+#[cfg(windows)]
+pub use lab::import as lab_import;
 
 /// Whether `switch` is on now, if it is one of those `VICTORY_AB` turns on and
 /// off while the title runs (`ab`).
