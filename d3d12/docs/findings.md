@@ -1253,6 +1253,26 @@ the card's own 55 ms.
   structure builder and the traced passes) against a 71-79 ms frame without; standing (run d190) 2.9 to 8.2 fps, a
   median of 158 ms. So it stays off by default: the rays would need the host's own ray tracing (DXR) to be
   playable, not this path.
+- **A steady frame comes out of the title's threads and the card more than out of ours** (timelines of run d200 at
+  200 and 280 s, standing, frame generation off, 2026-11-30). By cause, per frame, the chain each frame came out of:
+  the title's threads 22 to 30 ms (one of them 13 to 37 ms of its own code at a stretch), its waits that end by
+  themselves (Sleep) 5 to 8.5 ms (a thread waking every 0.2 to 0.5 ms for 26 ms on end), our list threads' calls 5
+  to 8 ms (single calls of 5 to 11 ms), the host's Present 2 to 7 ms, threads woken but not yet running 1.4 to 3.9
+  ms, the submitting thread 7 ms. The card is busy 96 to 99 % of most seconds by our count (nothing of ours queued
+  0.6 to 3.0 ms of 77 to 92), while its track in the timelines has stretches of 25 ms at 6 to 61 %.
+- **The frame meter's lines beside the present do not move the frame** (`LEONIDA_METER_BESIDE`, after kylepelham/El1xr
+  d7ff66ab; by turns of 4 s standing, runs d202 and d203): the frame's median +0.07 +-0.37 and +0.00 +-0.34 ms, means
+  +0.27 +-0.42 and -0.34 +-0.43, p90 +0.35 +-0.92 and -0.82 +-1.35; the card +0.02 and +0.18, the submitting thread's
+  work +0.65 +-0.34 and +0.18 +-0.28. In the present they held the line's thread 37 ms in a frame of d141's timeline
+  (16.4 ms of it `VirtualQuery` for the copy counters' busiest ranges), a frame of a compile storm: in a steady
+  second they are short enough not to show. Kept on, for the seconds when they are not.
+- **The list ahead of each frame, sampled** (run d201, `LEONIDA_PROFILE_ONLY=leonida-ahead,leonida-views`, 200 to 260
+  s): the thread that records it waits 85 % of its samples and used 6.7 s of processor in the 60 (some 8.6 ms a
+  frame); 54 % of its work is `heap_buffer_pass` itself, and by line (DbgHelp's line tables over the samples' own
+  addresses) 81 % of that is making the copies' spans (`SweepRanges::spans`), 11 % setting the slots' ranges. A
+  part's span held its copy (an `Arc`), and about every part of the 16 is made again each pass, so some 70,000
+  holds on copies other threads hold too were taken and let go a pass: the parts now keep a slot that shows the
+  copy, and a pass takes one hold on each copy, which goes on into what it refreshes.
 
 ## Mesh programs on 32-lane waves, and their own output counts (2026-11-28)
 
