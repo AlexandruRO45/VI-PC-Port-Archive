@@ -1269,6 +1269,20 @@
       "test_tier": 1,
       "testing_hint": "Run the launcher with a relative XCL_DATA_ROOT from a directory other than the game folder. Confirm boot.json stores an absolute data_dir and the host starts past configuration loading."
     },
+    "3101:01c2a85a834169218466f27acf3477c365f1b0f2": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The warm_replay.rs hunk is cut off mid-function (capture_for_test, checkpoint, discard_since), so the receipt logic cannot be fully reviewed",
+        "The switch-form test depends on thread-local capture state and fixed temp-dir file names; it may be flaky under parallel test execution.",
+        "Legacy VS+GS two-pass classification relies on is_console heuristics; misclassification would either block or wrongly defer valid recipes."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that warm-replay defers a two-pass recipe only when both mesh and compute passes are accepted and their cache files still match. Confirm v2 indexes revalidate and receipts from failed heap-window attempts are disc"
+    },
     "3119:1c89197dc4514b511500a545c67646d62276e10f": {
       "gpu_targets": [
         "nvidia",
