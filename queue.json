@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T03:50:48Z",
+  "generated_at": "2026-11-30T03:54:19Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 387,
-    "needing_tests": 161,
+    "gate_passing_candidates": 386,
+    "needing_tests": 160,
     "ready_to_merge": 2,
-    "llm_cached": 161,
-    "llm_calls_this_run": 1
+    "llm_cached": 160,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -2694,39 +2694,6 @@
         "PR states the periodicity semantics are an unverified guess with no title or documentation confirmation",
         "Clock thread now takes ISSUED and FLIPPED mutex locks per origin; check for contention and lock ordering against the flip and wait paths",
         "Held origins are force-released after MAX_HELD_ORIGINS, so the bound is not strict; latency and memory effects are unmeasured"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3101,
-      "title": "Shaders: verify native two-pass recipe receipts",
-      "url": "https://github.com/xcl-dev/xcl/pull/3101",
-      "author": "thehollowedone",
-      "base": "main",
-      "head_sha": "daf03febbab3d2a5f58d66cab5c5685d210a7d52",
-      "updated_at": "2026-11-30T02:57:49Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run a native two-pass mesh recipe through preparation, then confirm the next run defers it when both gfx- mesh and hash-named compute files exist. Also confirm a switch-form retry discards receipts from the failed heap-w",
-      "red_flags": [
-        "The warm_replay.rs hunk is truncated mid-line (a stray '-t'), so the v3 receipt index and pass-role logic cannot be reviewed.",
-        "Old graphics receipts are revalidated rather than dropped; migration and revalidation behavior needs direct testing.",
-        "Switch-form retry now discards receipts via checkpoint and discard_since; a missed discard could let stale files satisfy the retry."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

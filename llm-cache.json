@@ -992,20 +992,6 @@
       "test_tier": 3,
       "testing_hint": "With XCL_BVH_WATERTIGHT=1, trace a ray through a shared triangle edge in a bvh_intersect shader and confirm at least one triangle hits. With the switch unset, confirm the emitted HLSL and DXC cache keys match main."
     },
-    "3101:daf03febbab3d2a5f58d66cab5c5685d210a7d52": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The warm_replay.rs hunk is truncated mid-line (a stray '-t'), so the v3 receipt index and pass-role logic cannot be reviewed.",
-        "Old graphics receipts are revalidated rather than dropped; migration and revalidation behavior needs direct testing.",
-        "Switch-form retry now discards receipts via checkpoint and discard_since; a missed discard could let stale files satisfy the retry."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Run a native two-pass mesh recipe through preparation, then confirm the next run defers it when both gfx- mesh and hash-named compute files exist. Also confirm a switch-form retry discards receipts from the failed heap-w"
-    },
     "3146:559bf786ffd0982a76a0975e9f163e94cf2430ba": {
       "gpu_targets": [
         "nvidia",
