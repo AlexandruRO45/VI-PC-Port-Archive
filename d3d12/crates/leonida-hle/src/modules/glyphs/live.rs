@@ -2,10 +2,13 @@
 //!
 //! The title reads its glyph movie once, so a movie of one family fixes the prompts to the device in use at start.
 //! The live movie (`tools/live_prompt_glyphs.py`, built on the player's PC over the title's own) carries a pad set and
-//! the keyboard set in every sprite, and adds to the title's ActionScript three static `Number` slots on its document
-//! class, `lnLo, lnFamily, lnHi`, and code that shows the keyboard pieces of a prompt while `lnFamily` is 2 (the
-//! [`Family`] code of the keyboard and mouse) and the pad pieces otherwise: when the prompt is made, and on each
-//! frame while it is on the stage.
+//! the keyboard set in every sprite, and adds to the title's ActionScript five static `Number` slots in a row on its
+//! document class, `lnLo, lnFamily, lnHi, lnMade, lnShown`, and code that shows the keyboard pieces of a prompt while
+//! `lnFamily` is 2 (the [`Family`] code of the keyboard and mouse) and the pad pieces otherwise: when the prompt is
+//! made, and on each frame while it is on the stage. `lnMade` counts the prompts the code saw made, `lnShown` the
+//! pictures it switched; they are logged ([`Counters`]) so a log tells whether the code runs at all. The sentinels
+//! in `lnLo` and `lnHi` are computed by the class's static initialiser: they are in no copy of the movie, only in
+//! the live class.
 //!
 //! What the runtime does here:
 //!
@@ -14,15 +17,22 @@
 //! - [`start`]: a thread (below normal priority) looks through the process's committed read-write memory, a few
 //!   seconds after the movie was served and then less and less often, for [`SENTINEL_LOW`] with [`SENTINEL_HIGH`]
 //!   two slot strides above it and a family value between ([`find_in`]). Scaleform keeps a class's `Number` slots
-//!   in a row, as doubles or as its `Value` (16 or 24 bytes), so the stride is learnt, not assumed. Reads go through
-//!   `ReadProcessMemory`, which fails rather than faults on memory freed meanwhile;
+//!   in a row, as doubles or as its `Value` (16 or 24 bytes), so the stride is learnt, not assumed. A find counts only
+//!   when the two counters after `lnHi` hold whole numbers ([`plausible`]) and it is not inside a copy of the movie
+//!   (a `GFX`/`FWS` header of the movie's length less than its length before it, [`in_movie`]); both kinds of
+//!   rejects are counted in the log. Reads go through `ReadProcessMemory`, which fails rather than faults on memory
+//!   freed meanwhile;
 //! - then, whenever [`super::super::gameinput::active_family`] changes, the new family is written into every slot
 //!   found whose sentinels are still in place ([`write_family`]); a slot whose sentinels are gone is dropped, and
 //!   when none is left the search starts again.
 //!
-//! The sentinels are doubles whose bytes spell `LEONIDA1`/`LEONIDA2`; in the movie's constant pool they are stored
-//! high one first, so no copy of the pool holds the pattern only the slots make. Whole numbers 0..2 as doubles have
-//! their low 32 bits zero, so the title reading a slot while it is written sees the old family or the new one.
+//! The sentinels are doubles whose bytes spell `LEONIDA1`/`LEONIDA2`. A first version kept them as the slots'
+//! defaults in the movie; in the title it then found four copies of the three defaults eight bytes apart (a stride
+//! of 8: a template of defaults, or the slots themselves stored as raw doubles, which Scaleform's typed `Number`
+//! slots may be), wrote them on every switch and nothing on screen changed. Stride 8 stays allowed because the
+//! sentinels can no longer sit in any template or file image; the counters say whether the find is the live class.
+//! Whole numbers 0..2 as doubles have their low 32 bits zero, so the title reading a slot while it is written sees
+//! the old family or the new one.
 use std::time::{Duration, Instant};
 
 use crate::modules::gameinput::Family;
@@ -75,6 +85,71 @@ impl Slot {
     fn span(self) -> (usize, usize) {
         (self.family - self.stride, 2 * self.stride + 8)
     }
+
+    fn low(self) -> usize {
+        self.family - self.stride
+    }
+
+    /// Where `lnMade` and `lnShown` are: the two slots after `lnHi`.
+    fn counters(self) -> [usize; 2] {
+        [self.family + 2 * self.stride, self.family + 3 * self.stride]
+    }
+}
+
+/// What the movie's code counted, read from a find.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Counters {
+    /// Prompts made (`lnMade`).
+    pub made: f64,
+    /// Pictures switched (`lnShown`).
+    pub shown: f64,
+}
+
+fn read_f64(memory: &impl Memory, at: usize) -> Option<f64> {
+    let mut bytes = [0u8; 8];
+    memory.read(at, &mut bytes).then(|| f64::from_le_bytes(bytes))
+}
+
+/// The counters of a find, if they can be read.
+pub fn counters(memory: &impl Memory, slot: Slot) -> Option<Counters> {
+    let [made, shown] = slot.counters();
+    Some(Counters { made: read_f64(memory, made)?, shown: read_f64(memory, shown)? })
+}
+
+/// Whether a find's counters hold what the code puts there: whole numbers from 0, below a billion.
+pub fn plausible(memory: &impl Memory, slot: Slot) -> bool {
+    let whole = |v: f64| v.is_finite() && v >= 0.0 && v < 1e9 && v.fract() == 0.0;
+    counters(memory, slot).is_some_and(|c| whole(c.made) && whole(c.shown))
+}
+
+/// Whether the find at `low` lies inside a copy of the movie: a `GFX` or `FWS` header whose length field is the
+/// movie's, less than that length before it. Read a page at a time backwards, as far as memory can be read.
+pub fn in_movie(memory: &impl Memory, low: usize) -> bool {
+    const PAGE: usize = 4096;
+    let size = super::MOVIE_SIZE as usize;
+    let end = low + 8;
+    let floor = low.saturating_sub(size + 8);
+    let mut from = end;
+    let mut parts: Vec<Vec<u8>> = Vec::new();
+    let mut page = (end - 1) & !(PAGE - 1);
+    loop {
+        let at = page.max(floor);
+        let mut part = vec![0u8; from - at];
+        if !memory.read(at, &mut part) {
+            break;
+        }
+        parts.push(part);
+        from = at;
+        if at <= floor || page < PAGE {
+            break;
+        }
+        page -= PAGE;
+    }
+    let bytes: Vec<u8> = parts.into_iter().rev().flatten().collect();
+    let length = (size as u32).to_le_bytes();
+    bytes.windows(8).enumerate().any(|(i, w)| {
+        (w.starts_with(b"GFX") || w.starts_with(b"FWS")) && w[4..8] == length && from + i + size > low
+    })
 }
 
 fn word(bytes: &[u8], at: usize) -> Option<u64> {
@@ -123,6 +198,9 @@ pub struct Scan {
     pub slots: Vec<Slot>,
     pub low_hits: usize,
     pub bytes: usize,
+    /// Finds left out: inside a copy of the movie, and with counters that are not the code's.
+    pub in_movie: usize,
+    pub implausible: usize,
 }
 
 /// Bytes a find can span (`lnLo` to the end of `lnHi` at the widest stride), carried over between chunks.
@@ -161,6 +239,16 @@ pub fn scan(memory: &impl Memory, chunk: usize) -> Scan {
         }
     }
     // A hit counted twice in an overlap is still one sentinel: the count is for the log only.
+    let found = std::mem::take(&mut out.slots);
+    for slot in found {
+        if in_movie(memory, slot.low()) {
+            out.in_movie += 1;
+        } else if !plausible(memory, slot) {
+            out.implausible += 1;
+        } else {
+            out.slots.push(slot);
+        }
+    }
     out
 }
 
@@ -215,6 +303,17 @@ fn follow_with(
     let mut since = Duration::ZERO; // the time the looks are counted from (the serve, or when the slots went)
     let mut written = served;
     let mut gave_up = false;
+    let mut reported = begun;
+    let report = |slots: &[Slot], why: &str| {
+        let read: Vec<Counters> = slots.iter().filter_map(|s| counters(memory, *s)).collect();
+        tracing::info!(
+            made = ?read.iter().map(|c| c.made).collect::<Vec<_>>(),
+            switched = ?read.iter().map(|c| c.shown).collect::<Vec<_>>(),
+            "prompt glyphs: live code counters ({why}): prompts made {}, pictures switched {}",
+            read.iter().map(|c| c.made).sum::<f64>(),
+            read.iter().map(|c| c.shown).sum::<f64>()
+        );
+    };
     while !stop() {
         if slots.is_empty() && !gave_up {
             match next_look(looks) {
@@ -227,6 +326,8 @@ fn follow_with(
                         tracing::debug!(
                             look = looks,
                             low_hits = found.low_hits,
+                            in_movie = found.in_movie,
+                            implausible = found.implausible,
                             mib = found.bytes >> 20,
                             ms,
                             "prompt glyphs: live family slot not found yet"
@@ -238,6 +339,10 @@ fn follow_with(
                             at = format_args!("{:#x}", first.family),
                             stride = first.stride,
                             copies = slots.len(),
+                            strides = ?slots.iter().map(|s| s.stride).collect::<Vec<_>>(),
+                            low_hits = found.low_hits,
+                            in_movie = found.in_movie,
+                            implausible = found.implausible,
                             mib = found.bytes >> 20,
                             ms,
                             "prompt glyphs: live family slot found at {:#x} after {:.1} s",
@@ -246,6 +351,8 @@ fn follow_with(
                         );
                         // The family may have changed since the serve.
                         written = served;
+                        report(&slots, "found");
+                        reported = Instant::now();
                     }
                 }
                 Some(_) => {}
@@ -271,6 +378,7 @@ fn follow_with(
                 } else {
                     if n > 0 {
                         tracing::info!(slots = n, "prompt glyphs: family written {} -> {}", written.name(), now.name());
+                        report(&slots, "family written");
                     } else {
                         tracing::warn!("prompt glyphs: the live family slot could not be written ({})", now.name());
                     }
@@ -278,6 +386,11 @@ fn follow_with(
                     written = now;
                 }
             }
+        }
+        if !slots.is_empty() && reported.elapsed() >= Duration::from_secs(30) {
+            slots.retain(|slot| still_there(memory, *slot));
+            report(&slots, "every 30 s");
+            reported = Instant::now();
         }
         sleep(Duration::from_millis(100));
     }
@@ -401,11 +514,13 @@ mod tests {
             u64::from_le_bytes(self.bytes.borrow()[o..o + 8].try_into().unwrap())
         }
 
-        /// The three slots at `low`, `stride` apart, holding `family`.
+        /// The five slots at `low`, `stride` apart: the sentinels around `family`, and the counters at zero.
         fn slots(&self, low: usize, stride: usize, family: u64) {
             self.put(low, SENTINEL_LOW);
             self.put(low + stride, family);
             self.put(low + 2 * stride, SENTINEL_HIGH);
+            self.put(low + 3 * stride, 0.0f64.to_bits());
+            self.put(low + 4 * stride, 0.0f64.to_bits());
         }
     }
 
@@ -506,6 +621,35 @@ mod tests {
         // Unaligned copies are not looked at.
         heap.slots(BASE + 0x2004, 8, slot_bits(Family::Xbox));
         assert!(scan(&heap, 4096).slots.is_empty());
+    }
+
+    #[test]
+    fn a_find_in_a_copy_of_the_movie_or_with_strange_counters_is_left_out() {
+        let heap = Fake::new(BASE, 1 << 17);
+        // A movie copy at 0x1000: its header, and a find 20,000 bytes into it.
+        heap.bytes.borrow_mut()[0x1000..0x1008].copy_from_slice(b"GFX*\xf4\x6d\0\0");
+        heap.slots(BASE + 0x1000 + 20_000, 8, slot_bits(Family::Xbox));
+        // Past the copy's end: a find again.
+        heap.slots(BASE + 0x1000 + 28_200, 8, slot_bits(Family::Xbox));
+        // Counters that are not whole numbers.
+        heap.slots(BASE + 0x10000, 16, slot_bits(Family::Xbox));
+        heap.put(BASE + 0x10000 + 48, 0.5f64.to_bits());
+        let found = scan(&heap, 4096);
+        assert_eq!(found.slots, vec![Slot { family: BASE + 0x1000 + 28_208, stride: 8 }]);
+        assert_eq!((found.in_movie, found.implausible), (1, 1));
+        assert!(in_movie(&heap, BASE + 0x1000 + 20_000));
+        assert!(!in_movie(&heap, BASE + 0x1000 + 28_200));
+        assert!(!in_movie(&heap, BASE + 8), "nothing before it");
+    }
+
+    #[test]
+    fn the_counters_are_read_through_the_layout() {
+        let heap = Fake::new(BASE, 1 << 14);
+        heap.slots(BASE + 0x200, 24, slot_bits(Family::Xbox));
+        heap.put(BASE + 0x200 + 72, 12.0f64.to_bits());
+        heap.put(BASE + 0x200 + 96, 3.0f64.to_bits());
+        let slot = scan(&heap, 4096).slots[0];
+        assert_eq!(counters(&heap, slot), Some(Counters { made: 12.0, shown: 3.0 }));
     }
 
     #[test]

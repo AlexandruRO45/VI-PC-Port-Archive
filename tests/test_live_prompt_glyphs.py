@@ -193,6 +193,7 @@ class VM:
         self.abc = abc
         self.main = ClassObject(self, abc.classes[main][1])
         self.globals = {"Main": self.main}
+        self.run(abc.classes[main][0], self.main, [])  # the static initialiser
 
     def run(self, method, this, args):
         body = self.abc.body_of(method)
@@ -245,6 +246,15 @@ class VM:
                     stack.append(a[0] - 256 if a[0] > 127 else a[0])
                 elif op == live.PUSHSTRING:
                     stack.append(self.abc.text(a[0]))
+                elif op == live.PUSHDOUBLE:
+                    stack.append(struct.unpack("<d", self.abc.doubles[a[0]])[0])
+                elif op == live.MULTIPLY:
+                    b_, a_ = stack.pop(), stack.pop()
+                    stack.append(float(a_) * b_)
+                elif op == live.INCREMENT:
+                    stack.append(float(stack.pop()) + 1)
+                elif op == live.NOT:
+                    stack.append(not stack.pop())
                 elif op == live.EQUALS:
                     b_, a_ = stack.pop(), stack.pop()
                     stack.append(a_ == b_)
@@ -326,18 +336,27 @@ class Code(unittest.TestCase):
         again = A.parse(abc.serialize())
         main = again.find_class(live.MAIN)
         names = [again.text(again.multinames[t.name][2]) for t in again.classes[main][1]]
-        self.assertEqual(names[-9:], ["lnLo", "lnFamily", "lnHi", "lnTickFn", "lnAddedFn",
-                                      "lnShow", "lnInit", "lnTick", "lnAdded"])
+        self.assertEqual(names[-11:], ["lnLo", "lnFamily", "lnHi", "lnMade", "lnShown", "lnTickFn", "lnAddedFn",
+                                       "lnShow", "lnInit", "lnTick", "lnAdded"])
         self.assertEqual(names[:len(N)], ["Button_%d" % n for n in N], "the title's constants stay first")
 
-    def test_the_slots_are_in_a_row_and_the_pool_holds_the_sentinels_high_first(self):
-        abc, added, _, _ = hooked()
-        self.assertEqual([added.slots[k] for k in ("lnLo", "lnFamily", "lnHi")], [len(N) + 1, len(N) + 2, len(N) + 3])
-        pool = [struct.unpack("<Q", d)[0] for d in abc.doubles[1:]]
-        self.assertEqual(pool[-3:], [live.FAMILY_UNSET, live.SENTINEL_HIGH, live.SENTINEL_LOW])
+    def test_the_slots_are_in_a_row_and_the_sentinels_exist_only_at_run_time(self):
+        abc, added, vm, _ = hooked()
+        order = ("lnLo", "lnFamily", "lnHi", "lnMade", "lnShown")
+        self.assertEqual([added.slots[k] for k in order], [len(N) + 1 + i for i in range(5)])
         raw = abc.serialize()
-        low, high = (raw.find(struct.pack("<Q", v)) for v in (live.SENTINEL_LOW, live.SENTINEL_HIGH))
-        self.assertTrue(0 < high < low, "no copy of the pool has the low sentinel below the high one")
+        for bits in (live.SENTINEL_LOW, live.SENTINEL_HIGH):
+            self.assertNotIn(struct.pack("<Q", bits), raw, "not in the block's bytes")
+        self.assertIn(struct.pack("<Q", live.FAMILY_UNSET), raw)
+        # The static initialiser made them, exactly.
+        as_bits = lambda v: struct.unpack("<Q", struct.pack("<d", v))[0]  # noqa: E731
+        self.assertEqual(as_bits(vm.main.slots["lnLo"]), live.SENTINEL_LOW)
+        self.assertEqual(as_bits(vm.main.slots["lnHi"]), live.SENTINEL_HIGH)
+        self.assertEqual((vm.main.slots["lnMade"], vm.main.slots["lnShown"]), (0.0, 0.0))
+        main = abc.find_class(live.MAIN)
+        cinit = abc.body_of(abc.classes[main][0])
+        self.assertEqual(cinit.code[:2] + cinit.code[2 + len(added.cinit_added):], bytes([0xD0, 0x30, 0x47]),
+                         "the title's own initialiser follows unchanged")
 
     def test_the_checker_refuses_bad_code(self):
         abc = title_like_abc()
@@ -372,23 +391,26 @@ class Code(unittest.TestCase):
 
 
 class Behaviour(unittest.TestCase):
-    NAMES = [None, None, None, "k", None, None]  # bounds, two pad pieces, three keyboard pieces
+    NAMES = [None, None, None, "p", None, None]  # bounds, two keyboard pieces, three pad pieces on top
+    PAD = [True, False, False, True, True, True]
+    KEYS = [True, True, True, False, False, False]
 
     def test_a_new_prompt_shows_the_family_in_the_slot(self):
         _, _, vm, ctor = hooked()
         vm.main.slots["lnFamily"] = 1.0
         pad = FakeSprite(self.NAMES)
         vm.run(ctor, pad, [])
-        self.assertEqual(pad.shown(), [True, True, True, False, False, False])
+        self.assertEqual(pad.shown(), self.PAD)
         vm.main.slots["lnFamily"] = 2.0
         keys = FakeSprite(self.NAMES)
         vm.run(ctor, keys, [])
-        self.assertEqual(keys.shown(), [True, False, False, True, True, True], "the bounds always stay")
+        self.assertEqual(keys.shown(), self.KEYS, "the bounds always stay")
+        self.assertEqual((vm.main.slots["lnMade"], vm.main.slots["lnShown"]), (2.0, 2.0), "counted")
         # Unset (the movie as built, not served by the runtime): the pad.
         vm.main.slots["lnFamily"] = struct.unpack("<d", struct.pack("<Q", live.FAMILY_UNSET))[0]
         other = FakeSprite(self.NAMES)
         vm.run(ctor, other, [])
-        self.assertEqual(other.shown(), [True, True, True, False, False, False])
+        self.assertEqual(other.shown(), self.PAD)
 
     def test_a_prompt_on_the_stage_follows_a_switch_and_one_off_it_stops_listening(self):
         _, _, vm, ctor = hooked()
@@ -398,10 +420,13 @@ class Behaviour(unittest.TestCase):
         self.assertEqual(len(s.listeners["enterFrame"]), 1)
         vm.main.slots["lnFamily"] = 2.0
         s.dispatch("enterFrame")
-        self.assertEqual(s.shown(), [True, False, False, True, True, True])
+        self.assertEqual(s.shown(), self.KEYS)
         vm.main.slots["lnFamily"] = 1.0
         s.dispatch("enterFrame")
-        self.assertEqual(s.shown(), [True, True, True, False, False, False])
+        self.assertEqual(s.shown(), self.PAD)
+        self.assertEqual((vm.main.slots["lnMade"], vm.main.slots["lnShown"]), (1.0, 3.0))
+        s.dispatch("enterFrame")
+        self.assertEqual(vm.main.slots["lnShown"], 3.0, "no switch, not counted")
         # Taken off the stage: the frame listener goes, one for being put back comes.
         s.stage = None
         s.dispatch("enterFrame")
@@ -412,7 +437,7 @@ class Behaviour(unittest.TestCase):
         s.dispatch("addedToStage")
         self.assertEqual(s.listeners["addedToStage"], [])
         self.assertEqual(len(s.listeners["enterFrame"]), 1)
-        self.assertEqual(s.shown(), [True, False, False, True, True, True], "shown again when put back")
+        self.assertEqual(s.shown(), self.KEYS, "shown again when put back")
         # The same function objects are added and removed: a second prompt shares them.
         t = FakeSprite(self.NAMES)
         vm.run(ctor, t, [])
@@ -431,7 +456,7 @@ class Behaviour(unittest.TestCase):
 
     def test_whatever_goes_wrong_the_prompt_is_still_made(self):
         _, _, vm, ctor = hooked()
-        plain = FakeSprite([None, None, None])  # no keyboard piece (children not made yet, or another sprite)
+        plain = FakeSprite([None, None, None])  # no named piece (children not made yet, or another sprite)
         vm.run(ctor, plain, [])
         self.assertEqual(plain.shown(), [True, True, True])
         broken = FakeSprite(self.NAMES)
@@ -455,6 +480,8 @@ class Movie(unittest.TestCase):
         for code in (56, 76, 1000, 69, 43, 9):
             self.assertEqual([x for x in b if x[0] == code], [x for x in m if x[0] == code], code)
         self.assertEqual(live.family_offset(self.data), self.data.find(struct.pack("<Q", live.FAMILY_UNSET)))
+        for bits in (live.SENTINEL_LOW, live.SENTINEL_HIGH):
+            self.assertNotIn(struct.pack("<Q", bits), self.data)
         _, spare = live.room(self.data, self.base)
         self.assertGreater(spare, 0)
 
@@ -477,13 +504,12 @@ class Movie(unittest.TestCase):
             self.assertEqual([p[0] for p in placed], list(range(1, len(placed) + 1)), n)
             named = [i for i, p in enumerate(placed) if p[2]]
             self.assertEqual(len(named), 1, n)
-            self.assertEqual(placed[named[0]][2], live.FIRST_KEY)
-            self.assertGreaterEqual(named[0], 2, "the bounds and at least one pad piece come first")
+            self.assertEqual(placed[named[0]][2], live.FIRST_PAD)
             self.assertTrue({p[1] for p in placed} <= shapes)
-            # The pad half is the PlayStation drawing, the keyboard half the keyboard one (shape counts).
-            self.assertEqual(named[0], len(ps.build_sprite(movie, n).items), n)
+            # The bounds, the keyboard drawing, then the PlayStation drawing on top (shape counts).
             keys = [i for i in glyphs().sprite(movie, n).items if i != live.bounds_shape_pc(movie, n)]
-            self.assertEqual(len(placed) - named[0], len(keys), n)
+            self.assertEqual(named[0], 1 + len(keys), n)
+            self.assertEqual(len(placed) - named[0], len(ps.build_sprite(movie, n).items) - 1, n)
 
     def test_the_added_code_is_in_the_movie(self):
         m, _ = ps.read_tags(self.data)

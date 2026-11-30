@@ -7,17 +7,22 @@ The title draws its prompts from one Scaleform movie of 38 sprites ``platform_xb
 (tools/ps_prompt_glyphs.py, tools/pc_prompt_glyphs.py) fixes the prompts to the device in use at that moment. This
 movie carries two:
 
-* each ``Main_Button_<N>`` sprite places the pad picture (tools/ps_prompt_glyphs.py's PlayStation set) and then the
-  keyboard picture (tools/pc_prompt_glyphs.py's built-in key caps, or the player's pictures), the first keyboard
-  piece named ``k``; one invisible rectangle of the Xbox glyph's bounds under both keeps the sprite's size;
+* each ``Main_Button_<N>`` sprite places the keyboard picture (tools/pc_prompt_glyphs.py's built-in key caps, or
+  the player's pictures) and then, on top, the pad picture (tools/ps_prompt_glyphs.py's PlayStation set), the first
+  pad piece named ``p``; one invisible rectangle of the Xbox glyph's bounds under both keeps the sprite's size. If
+  the added code never runs, the PlayStation discs are drawn over the key caps and the prompts look PlayStation,
+  whatever the device: that is told apart from prompts stuck on the start family;
 * the title's own ActionScript block is kept and three things are added to it, on the player's PC from the player's
   movie (nothing of it is in the repository):
-  - on the document class ``Main``, three static ``Number`` slots in a row: ``lnLo`` and ``lnHi`` hold two sentinels
-    (`SENTINEL_LOW`, `SENTINEL_HIGH`, made of the letters ``LEONIDA``) and ``lnFamily`` between them the family to show
-    (the runtime's `Family` code: 2 is the keyboard and mouse, anything else the pad). Its default in the file is
-    `FAMILY_UNSET`, which the runtime replaces with the family in use when it serves the movie;
-  - static methods on ``Main``: ``lnShow(sprite)`` makes the pad pieces (children 1 .. before ``k``) or the keyboard
-    pieces (``k`` onwards) visible; ``lnInit(sprite)`` shows and listens for ``enterFrame``, ``lnTick`` shows again
+  - on the document class ``Main``, five static ``Number`` slots in a row: ``lnLo`` and ``lnHi`` hold two sentinels
+    (`SENTINEL_LOW`, `SENTINEL_HIGH`, made of the letters ``LEONIDA``), ``lnFamily`` between them the family to show
+    (the runtime's `Family` code: 2 is the keyboard and mouse, anything else the pad), then ``lnMade`` (prompts made)
+    and ``lnShown`` (pictures switched), which the runtime reads to log that the code runs. ``lnFamily``'s default in
+    the file is `FAMILY_UNSET`, which the runtime replaces with the family in use when it serves the movie. The
+    sentinels are not in the file: ``Main``'s static initialiser computes them first thing (half of each, times 2),
+    so only the class's live slots ever hold them, never a copy of the movie or of a slot default;
+  - static methods on ``Main``: ``lnShow(sprite)`` makes the keyboard pieces (children 1 .. before ``p``) or the pad
+    pieces (``p`` onwards) visible; ``lnInit(sprite)`` counts, shows and listens for ``enterFrame``, ``lnTick`` shows again
     on each frame while the sprite is on the stage (a prompt already on screen follows a switch) and otherwise trades
     the frame listener for an ``addedToStage`` one, ``lnAdded``, so a prompt taken off the stage costs nothing;
   - the constructor of ``mx.core.SpriteAsset``, the base of all 38 symbol classes and of nothing else, calls
@@ -27,9 +32,8 @@ movie carries two:
   title's memory by the sentinels, a few seconds after it served the movie, and writes ``lnFamily`` whenever the
   device in use changes.
 
-The sentinels and the unset family are added to the constant pool after the title's own doubles, highest address
-last as ``FAMILY_UNSET, SENTINEL_HIGH, SENTINEL_LOW``: the pool's copies (the file, Scaleform's parsed pool) never hold
-``SENTINEL_LOW`` with ``SENTINEL_HIGH`` above it, which only the class's slots do.
+An earlier version stored the sentinels as the slots' defaults; in the title the runtime then found four copies of
+the three defaults eight bytes apart, wrote them on every switch, and nothing on screen changed (2026-11-29).
 
     python -I tools/live_prompt_glyphs.py --from-archive "<package>/data.rpf" --out ps_live_prompt_glyphs.gfx
     python -I tools/live_prompt_glyphs.py --base <inflated movie> --pc-glyphs <folder> --out <file>
@@ -60,7 +64,7 @@ KEYBOARD = 2  # Family::KeyboardMouse
 MAIN = "platform_xbsx.input_icons:Main"
 ASSET = "mx.core:SpriteAsset"
 BUTTON = "platform_xbsx.input_icons:Main_Button_"
-FIRST_KEY = "k"  # the name of the first keyboard piece in each sprite
+FIRST_PAD = "p"  # the name of the first pad piece in each sprite (drawn over the keyboard pieces)
 
 # The title's SpriteAsset constructor: getlocal0, pushscope, getlocal0, constructsuper 0, returnvoid.
 PLAIN_CONSTRUCTOR = bytes.fromhex("d030d0490047")
@@ -74,6 +78,7 @@ PUSHSCOPE, CONSTRUCTSUPER, RETURNVOID, POP, LABEL = 0x30, 0x49, 0x47, 0x29, 0x09
 GETLEX, GETPROPERTY, SETPROPERTY, CALLPROPERTY, CALLPROPVOID = 0x60, 0x66, 0x61, 0x46, 0x4F
 PUSHBYTE, PUSHSTRING = 0x24, 0x2C
 EQUALS, GREATEREQUALS = 0xAB, 0xB0
+NOT, PUSHDOUBLE, MULTIPLY, INCREMENT = 0x96, 0x2F, 0xA2, 0x91
 JUMP, IFTRUE, IFFALSE, IFEQ, IFNE, IFLT = 0x10, 0x11, 0x12, 0x13, 0x14, 0x15
 
 # opcode -> (operands: "u" a u30, "b" a byte, "s" an s24 branch offset; stack change, or None when it depends on
@@ -87,6 +92,7 @@ OPS = {
     GETLEX: ("u", 1, 0), GETPROPERTY: ("u", 0, 0), SETPROPERTY: ("u", -2, 0),
     CALLPROPERTY: ("uu", None, 0), CALLPROPVOID: ("uu", None, 0),
     PUSHBYTE: ("b", 1, 0), PUSHSTRING: ("u", 1, 0), EQUALS: ("", -1, 0), GREATEREQUALS: ("", -1, 0),
+    NOT: ("", 0, 0), PUSHDOUBLE: ("u", 1, 0), MULTIPLY: ("", -1, 0), INCREMENT: ("", 0, 0),
     JUMP: ("s", 0, 0), IFTRUE: ("s", -1, 0), IFFALSE: ("s", -1, 0),
     IFEQ: ("s", -2, 0), IFNE: ("s", -2, 0), IFLT: ("s", -2, 0),
 }
@@ -180,7 +186,8 @@ def check_body(abc, body):
             need = args[-1] + 1  # the receiver and the arguments
         else:
             need = {SETPROPERTY: 2, IFEQ: 2, IFNE: 2, IFLT: 2, EQUALS: 2, GREATEREQUALS: 2, IFTRUE: 1, IFFALSE: 1,
-                    POP: 1, PUSHSCOPE: 1, SETLOCAL2: 1, SETLOCAL3: 1, SETLOCAL: 1, GETPROPERTY: 1}.get(opcode, 0)
+                    POP: 1, PUSHSCOPE: 1, SETLOCAL2: 1, SETLOCAL3: 1, SETLOCAL: 1, GETPROPERTY: 1,
+                    NOT: 1, INCREMENT: 1, MULTIPLY: 2}.get(opcode, 0)
         if stack < need:
             raise ValueError("stack underflow at %d" % at)
         stack, scope = stack + change, scope + scope_change
@@ -194,6 +201,8 @@ def check_body(abc, body):
             raise ValueError("multiname %d at %d" % (args[0], at))
         if opcode == PUSHSTRING and not 0 < args[0] < len(abc.strings):
             raise ValueError("string %d at %d" % (args[0], at))
+        if opcode == PUSHDOUBLE and not 0 < args[0] < len(abc.doubles):
+            raise ValueError("double %d at %d" % (args[0], at))
         nexts = []
         if opcode not in ENDS:
             nexts.append(nxt)
@@ -254,9 +263,11 @@ def hook(abc):
     cinit = abc.body_of(abc.classes[main][0])
     scope = cinit.init_scope
 
-    # Doubles, highest address last: unset family, high, low (the docstring says why).
+    if cinit.code[:2] != bytes([GETLOCAL0, PUSHSCOPE]) or cinit.code[2] == LABEL:
+        raise ValueError("Main's static initialiser does not start as this tool expects")
+    # The unset family, and half of each sentinel (the sentinels themselves are made at run time).
     pool = {}
-    for key, bits in (("unset", FAMILY_UNSET), ("high", SENTINEL_HIGH), ("low", SENTINEL_LOW)):
+    for key, bits in (("unset", FAMILY_UNSET), ("low/2", half(SENTINEL_LOW)), ("high/2", half(SENTINEL_HIGH))):
         abc.doubles.append(struct.pack("<Q", bits))
         pool[key] = len(abc.doubles) - 1
 
@@ -264,8 +275,10 @@ def hook(abc):
     slot = 1 + max([t.data[0] for t in traits if t.kind in (abc_file.TRAIT_SLOT, abc_file.TRAIT_CONST)] + [0])
     number = mn("Number")
     out = Hooked()
-    for name, value in (("lnLo", pool["low"]), ("lnFamily", pool["unset"]), ("lnHi", pool["high"])):
-        traits.append(abc_file.Trait(mn(name), abc_file.TRAIT_SLOT, [slot, number, value, abc_file.CONST_DOUBLE]))
+    zero = abc.double(0.0)
+    for name, value in (("lnLo", 0), ("lnFamily", pool["unset"]), ("lnHi", 0), ("lnMade", zero), ("lnShown", zero)):
+        data = [slot, number, value, abc_file.CONST_DOUBLE] if value else [slot, number, 0]
+        traits.append(abc_file.Trait(mn(name), abc_file.TRAIT_SLOT, data))
         out.slots[name] = slot
         slot += 1
     for name in ("lnTickFn", "lnAddedFn"):
@@ -274,6 +287,7 @@ def hook(abc):
         slot += 1
 
     family, tick_fn, added_fn = mn("lnFamily"), mn("lnTickFn"), mn("lnAddedFn")
+    made, shown = mn("lnMade"), mn("lnShown")
     show, init, tick, added = mn("lnShow"), mn("lnInit"), mn("lnTick"), mn("lnAdded")
     visible, child_at = mn("visible"), mn("getChildAt")
     enter_frame, added_to_stage = abc.string("enterFrame"), abc.string("addedToStage")
@@ -292,16 +306,17 @@ def hook(abc):
         return index
 
     def write_show(a):
-        # locals: 0 Main, 1 the sprite, 2 the first key piece then its index, 3 keyboard?, 4 i, 5 children
-        a.op(GETLOCAL1).op(PUSHSTRING, abc.string(FIRST_KEY)).op(CALLPROPERTY, mn("getChildByName"), 1)
+        # locals: 0 Main, 1 the sprite, 2 the first pad piece then its index, 3 pad wanted?, 4 i, 5 children
+        a.op(GETLOCAL1).op(PUSHSTRING, abc.string(FIRST_PAD)).op(CALLPROPERTY, mn("getChildByName"), 1)
         a.op(SETLOCAL2).op(GETLOCAL2).op(IFFALSE, "end")
-        a.op(GETLOCAL0).op(GETPROPERTY, family).op(PUSHBYTE, KEYBOARD).op(EQUALS).op(SETLOCAL3)
-        # Nothing to do when the pad's first piece is hidden exactly when the keys show, and the keys show.
+        a.op(GETLOCAL0).op(GETPROPERTY, family).op(PUSHBYTE, KEYBOARD).op(EQUALS).op(NOT).op(SETLOCAL3)
+        # Nothing to do when the first key piece is hidden exactly when the pad shows, and the pad shows.
         a.op(GETLOCAL1).op(PUSHBYTE, 1).op(CALLPROPERTY, child_at, 1).op(GETPROPERTY, visible)
         a.op(GETLOCAL3).op(IFEQ, "pass")
         a.op(GETLOCAL2).op(GETPROPERTY, visible).op(GETLOCAL3).op(IFNE, "pass")
         a.op(RETURNVOID)
         a.label("pass")
+        a.op(GETLOCAL0).op(GETLOCAL0).op(GETPROPERTY, shown).op(INCREMENT).op(SETPROPERTY, shown)
         a.op(GETLOCAL1).op(GETLOCAL2).op(CALLPROPERTY, mn("getChildIndex"), 1).op(SETLOCAL2)
         a.op(GETLOCAL1).op(GETPROPERTY, mn("numChildren")).op(SETLOCAL, 5)
         a.op(PUSHBYTE, 1).op(SETLOCAL, 4).op(JUMP, "test")
@@ -315,6 +330,7 @@ def hook(abc):
         a.op(RETURNVOID)
 
     def write_init(a):
+        a.op(GETLOCAL0).op(GETLOCAL0).op(GETPROPERTY, made).op(INCREMENT).op(SETPROPERTY, made)
         a.op(GETLOCAL0).op(GETLOCAL1).op(CALLPROPVOID, show, 1)
         a.op(GETLOCAL0).op(GETPROPERTY, tick_fn).op(IFTRUE, "have")
         a.op(GETLOCAL0).op(GETLOCAL0).op(GETPROPERTY, tick).op(SETPROPERTY, tick_fn)
@@ -361,8 +377,28 @@ def hook(abc):
     ctor.exceptions = [(start, end, handler, 0, 0)]
     ctor.max_stack = max(ctor.max_stack, 2)
     out.bodies.append(ctor)
+
+    # Main's static initialiser: the sentinels first, made from their halves, then the title's own code.
+    a = Asm()
+    for name, key in (("lnLo", "low/2"), ("lnHi", "high/2")):
+        a.op(GETLOCAL0).op(PUSHDOUBLE, pool[key]).op(PUSHBYTE, 2).op(MULTIPLY).op(SETPROPERTY, mn(name))
+    added_code = a.code()
+    check_body(abc, abc_file.Body(0, 3, 1, 0, 1, bytes([GETLOCAL0, PUSHSCOPE]) + added_code + bytes([RETURNVOID])))
+    cinit.code = cinit.code[:2] + added_code + cinit.code[2:]
+    cinit.exceptions = [(f + len(added_code) if f >= 2 else f, t + len(added_code), g + len(added_code), k, v)
+                        for f, t, g, k, v in cinit.exceptions]
+    cinit.max_stack = max(cinit.max_stack, 3)
+    out.cinit_added = added_code
     for body in out.bodies:
         check_body(abc, body)
+    return out
+
+
+def half(bits):
+    """The bits of half the double `bits` (exact: one less in the exponent)."""
+    value = struct.unpack("<d", struct.pack("<Q", bits))[0] / 2
+    out = struct.unpack("<Q", struct.pack("<d", value))[0]
+    assert struct.unpack("<d", struct.pack("<Q", out))[0] * 2 == struct.unpack("<d", struct.pack("<Q", bits))[0]
     return out
 
 
@@ -393,11 +429,12 @@ def place(depth, cid, tx, ty, name=None):
 
 
 def sprite_tag(sid, pad_items, key_items):
-    """DefineSprite `sid`: the pad pieces (the bounds rectangle first), then the keyboard pieces, the first named."""
+    """DefineSprite `sid`: the bounds rectangle (the pad's first item), the keyboard pieces, then the other pad pieces
+    on top, the first of them named."""
     body = struct.pack("<HH", sid, 1)
-    items = list(pad_items) + list(key_items)
+    items = list(pad_items[:1]) + list(key_items) + list(pad_items[1:])
     for depth, (cid, tx, ty) in enumerate(items, 1):
-        name = FIRST_KEY if depth == len(pad_items) + 1 else None
+        name = FIRST_PAD if depth == len(key_items) + 2 else None
         body += place(depth, cid, tx, ty, name)
     body += swf.tag(1, b"") + swf.tag(0, b"")
     return swf.tag(39, body)
@@ -471,6 +508,9 @@ def build_over(base, glyphs=None, pad_sprite=swf.build_sprite):
     data = swf.pad_movie(data, len(base))
     if data.count(struct.pack("<Q", FAMILY_UNSET)) != 1:
         raise ValueError("the unset family is not in the movie exactly once")
+    for bits in (SENTINEL_LOW, SENTINEL_HIGH):
+        if struct.pack("<Q", bits) in data:
+            raise ValueError("a sentinel is in the movie's bytes")
     return data
 
 
