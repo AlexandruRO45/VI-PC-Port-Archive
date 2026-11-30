@@ -229,18 +229,6 @@
       "test_tier": 1,
       "testing_hint": "Confirm parse_opus_head accepts a header with stream+coupled totaling 255 and returns None for totals of 256 and 510. Check that the existing mono/stereo/surround roundtrip test still passes."
     },
-    "1540:a8683ef45d1a38e0200558e6666ec965476e5e6b": {
-      "gpu_targets": [
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test covers only NULL (125) among non-SGPR SOFFSET values; inline constants (128-255) and literal-offset encodings are not exercised",
-        "Filter change is a special case for OPR_SMEM_OFFSET added to the generic operand-type check; other SMEM operand types are not checked for re"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Confirm SMEM SOFFSET register operands (s4, s7) appear in the scalar read set while NULL (125) is excluded and destination writes are unchanged. Run the rdna2 recompiler unit tests."
-    },
     "1555:f27e63dee989771062f075a7ce85fe9e0e9239b7": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",

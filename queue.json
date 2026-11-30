@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T04:58:39Z",
+  "generated_at": "2026-11-30T05:08:26Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 399,
-    "needing_tests": 157,
-    "ready_to_merge": 2,
-    "llm_cached": 157,
+    "needing_tests": 156,
+    "ready_to_merge": 3,
+    "llm_cached": 156,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -75,37 +75,6 @@
         "Test file diff is truncated, so the full batching assertions could not be reviewed",
         "may_use_lds pre-scan heuristic (DS op classification, GDS check) gates batching; a miss could expand XCL_X_SLOT into LDS",
         "Single first_lane(exec) call is shared across the batch; correctness depends on no batched instruction writing EXEC"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1540,
-      "title": "Recompiler: track SMEM register offsets as scalar reads",
-      "url": "https://github.com/xcl-dev/xcl/pull/1540",
-      "author": "oni-swr",
-      "base": "main",
-      "head_sha": "a8683ef45d1a38e0200558e6666ec965476e5e6b",
-      "updated_at": "2026-11-30T03:19:02Z",
-      "goal": true,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "jsalzy"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm SMEM SOFFSET register operands (s4, s7) appear in the scalar read set while NULL (125) is excluded and destination writes are unchanged. Run the rdna2 recompiler unit tests.",
-      "red_flags": [
-        "Test covers only NULL (125) among non-SGPR SOFFSET values; inline constants (128-255) and literal-offset encodings are not exercised",
-        "Filter change is a special case for OPR_SMEM_OFFSET added to the generic operand-type check; other SMEM operand types are not checked for re"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4717,6 +4686,16 @@
       "checked_by": [
         "throny",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 1540,
+      "title": "Recompiler: track SMEM register offsets as scalar reads",
+      "url": "https://github.com/xcl-dev/xcl/pull/1540",
+      "head_sha": "a8683ef45d1a38e0200558e6666ec965476e5e6b",
+      "checked_by": [
+        "johnbf8x",
+        "jsalzy"
       ]
     },
     {
