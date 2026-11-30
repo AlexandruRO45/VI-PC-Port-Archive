@@ -361,7 +361,7 @@ fn a_16_bit_sum_rounds_to_nearest_when_asked_to() {
 
 /// The first dword `words` stores (a compute program as [`native`] builds it), lowered with
 /// [`lower::TEST_F16_NEAREST`] set as `nearest` says and run on the hardware device; None
-/// where that device does not run it.
+/// where there is no such device. A device that opens and refuses the program fails the test.
 fn stored_on_hardware(words: &[u32], nearest: bool) -> Option<u32> {
     let native = native(words);
     let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
@@ -377,7 +377,9 @@ fn stored_on_hardware(words: &[u32], nearest: bool) -> Option<u32> {
         v.validate(&mut copy).expect("DXIL validation failed");
     }
     let host = Host::new(false).ok()?;
-    let (root, pso) = host.compute_pipeline(&shader).ok()?;
+    let (root, pso) = host
+        .compute_pipeline(&shader)
+        .unwrap_or_else(|e| panic!("compute_pipeline failed: {e}"));
     let ud = vec![0u32; shader.user_data_dwords().max(1) as usize];
     let out = host
         .dispatch(
@@ -411,7 +413,7 @@ fn a_packed_16_bit_sum_rounds_to_nearest_when_asked_to() {
     ];
     words.extend(STORE_V0);
     let Some(got) = stored_on_hardware(&words, true) else {
-        eprintln!("the hardware device does not run this program; not run");
+        eprintln!("no SM 6.6 hardware device; not run");
         return;
     };
     eprintln!("v_pk_add_f16 of 0x3c03 + 0x4000 in both halves, nearest: {got:#010x}");
@@ -437,7 +439,7 @@ fn a_mixed_precision_16_bit_result_rounds_to_nearest_when_asked_to() {
     ];
     words.extend(STORE_V0);
     let Some(got) = stored_on_hardware(&words, true) else {
-        eprintln!("the hardware device does not run this program; not run");
+        eprintln!("no SM 6.6 hardware device; not run");
         return;
     };
     eprintln!("v_fma_mixlo_f16 0x3c03 * 0x3c00 + 0x4000, nearest: {got:#010x}");
@@ -465,7 +467,7 @@ fn a_16_bit_sum_rounds_toward_zero_where_the_program_sets_it() {
         words.extend(STORE_V0);
         for nearest in [false, true] {
             let Some(got) = stored_on_hardware(&words, nearest) else {
-                eprintln!("the hardware device does not run this program; not run");
+                eprintln!("no SM 6.6 hardware device; not run");
                 return;
             };
             let got = got & 0xFFFF;
