@@ -8138,7 +8138,7 @@ mod audit_regressions {
         let Some(host_heap) = HostHeap::new(false, 8) else {
             return; // no host GPU
         };
-        heap.host.set(Some(host_heap)).ok().unwrap();
+        heap.host.set(Some(std::sync::Arc::new(host_heap))).ok().unwrap();
         SHADER_HEAPS
             .write()
             .unwrap()
