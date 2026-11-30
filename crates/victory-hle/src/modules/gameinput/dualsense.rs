@@ -7,10 +7,11 @@
 //! fallback pad when no XInput controller answers. Rumble goes over HID for a
 //! USB DualSense (which XInput does not know), and over XInput otherwise.
 //!
-//! USB reports (0x01) and Bluetooth full reports (0x31) are both read. On
-//! Bluetooth we ask the controller for full reports on connection. A
-//! scan/read thread starts on the first call to [`pad`] and keeps the last
-//! report while a controller is there.
+//! USB reports (0x01) and Bluetooth full reports (0x11 for DualShock 4, 0x31
+//! for DualSense) are both read. On Bluetooth we ask the controller for full
+//! reports on connection. A scan/read thread starts on the first call to
+//! [`pad`] and keeps the last report while a controller is there. Rumbling
+//! goes over the same HID handle for both layouts (USB and Bluetooth).
 //!
 //! # Attribution
 //!
@@ -43,6 +44,16 @@
 //! Asem912's Marvisak/VIctory#2337 as developed in aleksesipenko/VIctory-RTX.
 //! That rumble protocol and its HID writer, from that commit, are ported here
 //! as `feedback.rs` and `writer`, including their own attribution header.
+//!
+//! - **VIctory-ALFRED** <https://github.com/ZSlayerHQ/VIctory-ALFRED>,
+//!   `victory/crates/victory-hle/src/modules/gameinput/playstation.rs`, commit
+//!   `68cf2d74c132b8cba8744ee66fb0c36e86706b01` by ZSlayerHQ
+//!   <ZSlayerHQ@users.noreply.github.com> (2026-11-28), GPL-3.0-or-later:
+//!   DualShock 4 Bluetooth full report (0x11) layout, feature report 0x02 for
+//!   full reports, and the DualShock 4 motor reports (USB 0x05, Bluetooth 0x11
+//!   with CRC). Its file credits FrancescoGelosoEterea/VIscosity commit `d8db7a0`
+//!   (`gameinput/hid.rs` by marquezini, GPL-3.0), whose layouts follow Linux's
+//!   `hid-playstation` and `hid-sony` drivers.
 //!
 //! Both source projects license their code GPL-3.0-or-later, the same license
 //! as this project; their `LICENSE` files carry the GNU GPL v3 text with no
@@ -187,18 +198,23 @@ fn caps(handle: HANDLE) -> Option<HIDP_CAPS> {
     (status == HIDP_STATUS_SUCCESS).then_some(caps)
 }
 
-/// Asks a Bluetooth controller for full reports (feature report 0x05) using
-/// the feature length the HID collection declares. Best effort: a controller
-/// already in full-report mode answers, and one that does not still sends
-/// readable short reports.
-fn full_reports(handle: HANDLE) -> bool {
+/// Asks a Bluetooth controller for full reports (feature report 0x02 for a
+/// DualShock 4, 0x05 for a DualSense) using the feature length the HID
+/// collection declares. Best effort: a controller already in full-report mode
+/// answers, and one that does not still sends readable short reports.
+fn full_reports(handle: HANDLE, layout: Layout) -> bool {
     let Some(caps) = caps(handle) else { return false };
     let len = usize::from(caps.FeatureReportByteLength);
     if len == 0 {
         return false;
     }
     let mut report = vec![0u8; len];
-    report[0] = 0x05;
+    // The calibration feature switches a Bluetooth pad to full reports; the
+    // two layouts use different report ids.
+    report[0] = match layout {
+        Layout::DualShock4 => 0x02,
+        Layout::DualSense => 0x05,
+    };
     // SAFETY: a buffer of the size the device declares.
     unsafe { HidD_GetFeature(handle, report.as_mut_ptr().cast(), report.len() as u32) }
 }
@@ -223,6 +239,8 @@ fn firmware_version(handle: HANDLE, feature_len: usize) -> u16 {
 /// is kept as an integer so the shared state is `Send`/`Sync`.
 struct Output {
     handle: Mutex<Option<usize>>,
+    layout: Layout,
+    bluetooth: bool,
     len: usize,
     firmware: u16,
     want: Mutex<Motors>,
@@ -251,10 +269,13 @@ pub(super) fn set_motors(heavy: u16, light: u16) {
         return;
     }
     let Some(out) = lock(&ACTIVE).clone() else { return };
-    let byte = |speed: u16| (speed >> 8) as u8;
+    let level = |speed: u16| {
+        ((f32::from(speed) / 255.0) * feedback::gain())
+            .clamp(0.0, 255.0) as u8
+    };
     *lock(&out.want) = Motors {
-        heavy: byte(heavy),
-        light: byte(light),
+        heavy: level(heavy),
+        light: level(light),
     };
     LazyLock::force(&WRITER);
 }
@@ -280,24 +301,37 @@ fn writer() {
         if *lock(&out.sent) == Some(want) {
             continue;
         }
-        let report = feedback::usb(want, out.firmware, out.len);
+        let report = if out.layout == Layout::DualSense && !out.bluetooth {
+            feedback::usb(want, out.firmware, out.len)
+        } else {
+            feedback::report(
+                out.layout,
+                out.bluetooth,
+                out.len,
+                u16::from(want.heavy) << 8,
+                u16::from(want.light) << 8,
+            )
+        };
         let handle = lock(&out.handle);
         let Some(raw) = *handle else { continue };
         let done = write(raw as HANDLE, event, &report);
         drop(handle);
+        if !told_sent && want != Motors::default() {
+            told_sent = true;
+            tracing::info!(
+                heavy = want.heavy,
+                light = want.light,
+                bytes = report.len(),
+                result = ?done,
+                "GameInput: PlayStation rumble: first report"
+            );
+        }
         match done {
-            Ok(written) if feedback::whole(written, report.len()) => {
+            Ok(written)
+                if feedback::whole(written, report.len())
+                    || feedback::motors_written(written, out.layout, out.bluetooth) =>
+            {
                 *lock(&out.sent) = Some(want);
-                if !told_sent && want != Motors::default() {
-                    told_sent = true;
-                    tracing::info!(
-                        heavy = want.heavy,
-                        light = want.light,
-                        bytes = report.len(),
-                        written,
-                        "GameInput: PlayStation rumble: first report sent"
-                    );
-                }
             }
             done if !told_failed => {
                 told_failed = true;
@@ -344,14 +378,8 @@ fn write(handle: HANDLE, event: HANDLE, report: &[u8]) -> Result<u32, u32> {
 }
 
 fn read_until_gone(path: &[u16], layout: Layout, bluetooth: bool, name: &str) {
-    // A USB DualSense also takes rumble over this handle. A pad read only for
-    // input is opened read-only.
-    let rumble = layout == Layout::DualSense && !bluetooth;
-    let access = if rumble {
-        GENERIC_READ | GENERIC_WRITE
-    } else {
-        GENERIC_READ
-    };
+    // Sony pads take rumble over HID too: XInput does not know them.
+    let access = GENERIC_READ | GENERIC_WRITE;
     // SAFETY: a path from the HID interface list; no security attributes.
     let handle = unsafe {
         CreateFileW(
@@ -375,20 +403,63 @@ fn read_until_gone(path: &[u16], layout: Layout, bluetooth: bool, name: &str) {
         }
         return;
     }
-    if bluetooth && !full_reports(handle) {
+    if bluetooth && !full_reports(handle, layout) {
         tracing::debug!(name, "GameInput: controller did not switch to full reports");
     }
-    // Only a USB DualSense with a known output report takes rumble over HID.
-    let output = rumble.then(|| caps(handle)).flatten().and_then(|info| {
-        let len = usize::from(info.OutputReportByteLength);
-        (feedback::USB_OUTPUT_LEN..=128).contains(&len).then(|| {
-            Arc::new(Output {
-                handle: Mutex::new(Some(handle as usize)),
-                len,
-                firmware: firmware_version(handle, usize::from(info.FeatureReportByteLength)),
-                want: Mutex::new(Motors::default()),
-                sent: Mutex::new(None),
-            })
+    // Wine does not always expose the HID collection's capabilities (the
+    // DualShock 4's output report is one of those). Fall back to the report
+    // lengths Sony's pads use: 79 bytes over USB for a DualShock 4, 48 for a
+    // DualSense, and the long padded one Bluetooth writes.
+    let info = caps(handle);
+    if info.is_none() {
+        tracing::debug!(
+            name,
+            error = unsafe { GetLastError() },
+            "GameInput: HID capabilities unavailable, using the default report length"
+        );
+    }
+    let declared = info
+        .as_ref()
+        .map(|info| usize::from(info.OutputReportByteLength));
+    let fallback = match (layout, bluetooth) {
+        (Layout::DualShock4, false) => 79,
+        (Layout::DualSense, false) => feedback::USB_OUTPUT_LEN,
+        (_, true) => 547,
+    };
+    let declared_len = info.as_ref().map_or(fallback, |info| {
+        let declared = usize::from(info.OutputReportByteLength);
+        if declared >= 32 {
+            declared
+        } else {
+            // Wine can declare no output report even though writes to the
+            // HID handle reach the pad.
+            tracing::debug!(name, declared, "GameInput: no output length declared, using the default");
+            fallback
+        }
+    });
+    // Wine reports a 32-byte output collection for the DualShock 4, but the
+    // pad's USB report is 79 bytes (as Linux's hid-sony writes it).
+    let len = match layout {
+        Layout::DualShock4 if !bluetooth => declared_len.max(feedback::DS4_USB_OUTPUT_LEN),
+        Layout::DualSense if !bluetooth => declared_len.max(feedback::USB_OUTPUT_LEN),
+        _ => declared_len,
+    };
+    let firmware = if layout == Layout::DualSense {
+        info.map_or(0, |info| {
+            firmware_version(handle, usize::from(info.FeatureReportByteLength))
+        })
+    } else {
+        0
+    };
+    let output = (len >= 32).then(|| {
+        Arc::new(Output {
+            handle: Mutex::new(Some(handle as usize)),
+            layout,
+            bluetooth,
+            len,
+            firmware,
+            want: Mutex::new(Motors::default()),
+            sent: Mutex::new(None),
         })
     });
     let has_rumble = output.is_some();
@@ -399,6 +470,8 @@ fn read_until_gone(path: &[u16], layout: Layout, bluetooth: bool, name: &str) {
         name,
         bluetooth,
         rumble = has_rumble,
+        output_len = len,
+        declared,
         "GameInput: a PlayStation controller is read as the gamepad"
     );
     let mut buf = [0u8; 128];
@@ -437,7 +510,7 @@ fn parse(layout: Layout, bluetooth: bool, report: &[u8]) -> Option<PadState> {
     // (button byte, left trigger, right trigger, first stick byte).
     let (buttons, l2, r2, sticks) = match (report.first()?, layout, bluetooth) {
         (0x01, Layout::DualShock4, _) => (5usize, 8usize, 9usize, 1usize),
-        (0x31, Layout::DualShock4, _) => (9, 6, 7, 2),
+        (0x11, Layout::DualShock4, _) => (7, 10, 11, 3), // full Bluetooth report
         (0x01, Layout::DualSense, false) => (8, 5, 6, 1),
         (0x01, Layout::DualSense, true) => (5, 8, 9, 1), // short Bluetooth report
         (0x31, Layout::DualSense, _) => (9, 6, 7, 2),
