@@ -36,6 +36,8 @@ No tools, no build, no AI assistant. You need your own copy of the title and abo
    | Texture loading | Auto, all detail loaded (12 GB or more), detail on demand (less VRAM, can blur) |
    | Dark areas | how much of the indirect-light estimate is used (ray tracing is off) |
    | Frame rate | 30 fps (the title's own), 40, 60 (see *What frame rate will I get?*) |
+   | Precompile workers | Automatic, or enter the number of parallel shader and pipeline workers |
+   | Pipeline precompile scope | All known pipelines (default), or only those used by earlier runs |
    | Process priority, Log, further switches | as named |
    | Layer build | Release, or Diagnostics if you built `victory-diag.exe` and put it beside the launcher: F2 then saves the frame being drawn for a bug hunt |
 
@@ -468,6 +470,8 @@ development:
 | `-Language <tag>` | choose a language for this run, such as `zh-CN` or `en` |
 | `-More @{VICTORY_X='1'}` | add or override any switch |
 | `-PrepareOnly` / `-NoPrepare` | only translate shaders and compile pipelines / start without doing so |
+| `-PrecompileJobs <count>` | worker count for both precompile steps, or `0` for automatic |
+| `-PipelineScope all\|used` | all known pipelines or only those used by earlier runs |
 
 Full screen: start the game, then run `.\scripts\fullscreen.ps1` in another window (borderless, the size of the
 monitor the game is on).
@@ -492,6 +496,10 @@ build of foxhound and per set of switches: 2-4 minutes) and `victory.exe warm` (
 asked for, compiled by the GPU driver: seconds, or minutes after a new build or driver). It runs both with the
 switches of the run itself; translations made with other switches are not found by the run. Runs write down every
 pipeline the title makes (`VICTORY_PIPELINE_BOOK=1`), so a scene stutters at most the first time it is ever seen.
+
+Automatic uses the tool defaults (all logical cores for shaders, roughly two thirds for pipelines). The `used`
+scope warms zero pipelines when no usage history exists. PowerShell uses the saved launcher precompile settings
+when its corresponding options are omitted. These settings take effect the next time preparation runs.
 
 The NVIDIA driver keeps its compiled pipelines **per program path**: a build run from another folder starts cold.
 

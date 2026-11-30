@@ -438,6 +438,7 @@ namespace Foxhound
                 string value = Values[i];
                 string key = "gui.option." + Key + "." + value;
                 if (Key == "language") names[i] = Locale.ChoiceName(value);
+                else if (Key == "precompile_jobs" && value != Otherwise) names[i] = value;
                 else if (Key == "vram" && value == "auto")
                     names[i] = Locale.Text(key, card.Gb > 0
                         ? Locale.Text("gui.hardware.card", card.Name, card.Gb) : Locale.Text("gui.hardware.not_found"));
@@ -465,9 +466,16 @@ namespace Foxhound
                 new Opt("fps", false, "title", "title", "40", "60"),
                 new Opt("profile", false, "1", "1", "2", "3", "4"),
                 new Opt("priority", true, "normal", "normal", "above", "high"),
+                new Opt("precompile_jobs", false, "auto", "auto", "4", "8", "12", "16", "24", "32"),
+                new Opt("pipeline_scope", false, "all", "all", "used"),
                 new Opt("build", false, "release", "release", "diag"),
                 new Opt("log", false, "full", "full", "warn"),
             };
+        }
+
+        public static bool TryPrecompileJobs(string value, out int jobs)
+        {
+            return int.TryParse(value.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out jobs) && jobs > 0;
         }
 
         // The switch set tested on an RTX 4070 SUPER (see scripts\play-foxhound.ps1 for what each is).
@@ -947,14 +955,15 @@ namespace Foxhound
             options = Settings.Options(card);
             BackColor = Theme.Back;
             Width = width;
-            int y = 0, labelWidth = 130, tagWidth = menu ? 96 : 0;
+            int y = 0, labelWidth = 172, tagWidth = menu ? 96 : 0;
             foreach (Opt o in options)
             {
                 Label l = Theme.Label(o.LabelKey, Theme.Body, Theme.Text);
                 l.Location = new Point(0, y + 5);
+                l.AutoSize = false; l.AutoEllipsis = true; l.Size = new Size(labelWidth - 8, 24);
                 Controls.Add(l);
                 ComboBox c = new ComboBox();
-                c.DropDownStyle = ComboBoxStyle.DropDownList;
+                c.DropDownStyle = o.Key == "precompile_jobs" ? ComboBoxStyle.DropDown : ComboBoxStyle.DropDownList;
                 c.FlatStyle = FlatStyle.Flat;
                 c.BackColor = Theme.Panel; c.ForeColor = Theme.Text; c.Font = Theme.Body;
                 c.Location = new Point(labelWidth, y);
@@ -962,6 +971,16 @@ namespace Foxhound
                 c.Tag = o;
                 c.SelectedIndexChanged += OnPick;
                 c.Enter += delegate(object sender, EventArgs e) { ShowHint((Opt)((ComboBox)sender).Tag); };
+                if (o.Key == "precompile_jobs")
+                {
+                    c.Validated += delegate { SavePrecompileJobs(c); };
+                    c.KeyDown += delegate(object sender, KeyEventArgs e)
+                    {
+                        if (e.KeyCode != Keys.Enter || c.DroppedDown) return;
+                        SavePrecompileJobs(c);
+                        e.SuppressKeyPress = true;
+                    };
+                }
                 Controls.Add(c);
                 boxes[o.Key] = c;
                 if (menu)
@@ -993,6 +1012,13 @@ namespace Foxhound
                 ComboBox c = boxes[o.Key];
                 string value = store.Get(o.Key, o.Otherwise);
                 int at = Array.IndexOf(o.Values, o.Key == "language" ? Locale.Choice(value) : value);
+                int jobs;
+                if (o.Key == "precompile_jobs" && at < 0 && Settings.TryPrecompileJobs(value, out jobs))
+                {
+                    c.SelectedIndex = -1;
+                    c.Text = jobs.ToString(CultureInfo.InvariantCulture);
+                    continue;
+                }
                 c.SelectedIndex = at < 0 ? Array.IndexOf(o.Values, o.Otherwise) : at;
             }
             bool dlss = Settings.DlssUsable(store, card);
@@ -1069,6 +1095,26 @@ namespace Foxhound
             Fill();
             ShowHint(o);
             if (Changed != null) Changed(o);
+        }
+
+        void SavePrecompileJobs(ComboBox box)
+        {
+            if (filling || box.SelectedIndex >= 0) return;
+            Opt option = (Opt)box.Tag;
+            int jobs;
+            if (!Settings.TryPrecompileJobs(box.Text, out jobs))
+            {
+                Fill();
+                ShowHint("gui.option.precompile_jobs.invalid");
+                return;
+            }
+            string value = jobs.ToString(CultureInfo.InvariantCulture);
+            if (store.Get(option.Key, option.Otherwise) == value) return;
+            store.Set(option.Key, value);
+            store.Save();
+            Fill();
+            ShowHint(option);
+            if (Changed != null) Changed(option);
         }
     }
 
@@ -1819,6 +1865,10 @@ namespace Foxhound
                 string stampFile = Path.Combine(Store.Dir, "prepared.txt");
                 string before = File.Exists(stampFile) ? File.ReadAllText(stampFile) : "";
                 toolEnv["VICTORY_PREPARE_STATUS"] = "1";
+                int jobs;
+                string workers = Settings.TryPrecompileJobs(store.Get("precompile_jobs", "auto"), out jobs)
+                    ? " --jobs " + jobs.ToString(CultureInfo.InvariantCulture) : "";
+                bool used = store.Get("pipeline_scope", "all") == "used";
                 string prepLog = Path.Combine(Store.LogDir, "prepare.log");
                 File.WriteAllText(prepLog, "");
                 DateTime began = DateTime.Now;
@@ -1830,7 +1880,7 @@ namespace Foxhound
                     if (total == 0) total = 25758;
                     int last = 0;
                     Stage("gui.loading.shaders", "gui.loading.shaders_detail", -1, 0);
-                    int code = RunTool("shaders \"" + Path.GetDirectoryName(exe) + "\"", toolEnv, prepLog, delegate(string kind, int done, int all)
+                    int code = RunTool("shaders \"" + Path.GetDirectoryName(exe) + "\"" + workers, toolEnv, prepLog, delegate(string kind, int done, int all)
                     {
                         if (kind != "shaders") return;
                         last = done;
@@ -1842,10 +1892,10 @@ namespace Foxhound
                     if (last > 0) { int t = last; Ui(delegate { store.Set("shader_total", t.ToString()); store.Save(); }); }
                 }
                 began = DateTime.Now;
-                Stage("gui.loading.warm", "gui.loading.warm_detail", -1, 0);
+                Stage("gui.loading.warm", used ? "gui.loading.warm_used" : "gui.loading.warm_all", -1, 0);
                 int known = -1;
                 Ui(delegate { if (loading != null) loading.CanSkip(true); });
-                RunTool("warm", toolEnv, prepLog, delegate(string kind, int done, int all)
+                RunTool("warm" + workers + (used ? " --used" : ""), toolEnv, prepLog, delegate(string kind, int done, int all)
                 {
                     if (kind == "warm-known") known = done;
                     if (kind != "warm-progress" || all <= 0 || done > all) return;
