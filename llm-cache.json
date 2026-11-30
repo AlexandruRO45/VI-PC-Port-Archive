@@ -447,6 +447,31 @@
       "test_tier": 1,
       "testing_hint": "Run the wave_mode_line_names_the_form_and_why unit test. Then start once on a device and confirm exactly one '[SHADER] wave mode' line matches its wave range, and that XCL_SPLIT_WAVE64=1 changes the reason to the overrid"
     },
+    "1415:cd47fe2c8e61395ab5ee13cee5bbacc207b93006": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "merged_next and close_merged now call MERGED.lock().unwrap(); a poisoned lock panics inside extern \"system\" hooks, where the old code used .",
+        "The test leaks the MergedFind box if an assertion panics before close_merged runs.",
+        "Removing is_merged leaves a stray double blank line near MERGED."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the xcl unit tests, including merged_find_serializes_iteration_and_close, and confirm merged FindNext/FindClose return all entries once and that a second close falls through to the original API."
+    },
+    "1421:7124a95392e1a6b99db7b3fc5763d1269606c5f3": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Busy-scratch path changed from returning None to retiring and reallocating, which may increase allocation churn under contention.",
+        "Unit test reads private fields (active, marks, released, bytes) and needs a real D3D12 device, so it is coupled to internals and skips witho",
+        "Smoke-run validation on RX 9070 XT is claimed in the summary but no run evidence is included in the PR."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that a busy copy scratch is retired into the released list and replaced when budget allows, that cache bytes are reclaimed after fence completion, and that over-budget requests fall back in place."
+    },
     "1433:f1a5aa3dcab19ee12f71e95e83f562ad2eae441d": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -1360,17 +1385,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Confirm decompressed output is bit-identical to the previous implementation for BCPack BC1, BC3, BC4, BC5, BC6H, and BC7 blocks, including the zigzag and index-residual edge cases."
-    },
-    "2722:315e3f85e2eb51a490643560fca3e91c52d3c6be": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "stub_report now takes r8/r9, which likely requires thunk code changes despite the claim of no thunk-bytes changes",
-        "Global ARGS mutex is taken on every stub call, adding contention on a hot path",
-        "Test-only pause hook lives in production stubs.rs and the ordinal-race logic is complex; the serde test is truncated in the diff"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Confirm report.json lists first_args/last_args for called stubs with correct first/last R8/R9 values, and that the fields are omitted when no args were recorded. Run the stubs_args_tests module."
     },
     "2766:2e146f94038bb19b1acaab3a4313feceea39d513": {
       "gpu_targets": [

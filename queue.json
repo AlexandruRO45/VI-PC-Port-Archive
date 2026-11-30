@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T17:41:26Z",
+  "generated_at": "2026-11-30T17:46:36Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 521,
-    "needing_tests": 217,
-    "ready_to_merge": 25,
-    "llm_cached": 217,
-    "llm_calls_this_run": 0
+    "gate_passing_candidates": 524,
+    "needing_tests": 218,
+    "ready_to_merge": 26,
+    "llm_cached": 218,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -395,6 +395,37 @@
         "Stacked on unmerged #1316 with rebased commits; the diff against main is over 800 lines and hard to review in isolation",
         "Compact table size limit (8192 words) is justified by one driver's observed E_OUTOFMEMORY, so it may not generalize across GPUs",
         "Description is truncated mid-sentence and the diff is cut off, so the full translate_as and backend changes could not be reviewed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1421,
+      "title": "D3D12.X: replace busy copy scratch within budget",
+      "url": "https://github.com/xcl-dev/xcl/pull/1421",
+      "author": "hajduzsolt",
+      "base": "main",
+      "head_sha": "7124a95392e1a6b99db7b3fc5763d1269606c5f3",
+      "updated_at": "2026-11-26T05:13:07Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that a busy copy scratch is retired into the released list and replaced when budget allows, that cache bytes are reclaimed after fence completion, and that over-budget requests fall back in place.",
+      "red_flags": [
+        "Busy-scratch path changed from returning None to retiring and reallocating, which may increase allocation churn under contention.",
+        "Unit test reads private fields (active, marks, released, bytes) and needs a real D3D12 device, so it is coupled to internals and skips witho",
+        "Smoke-run validation on RX 9070 XT is claimed in the summary but no run evidence is included in the PR."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -857,37 +888,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2722,
-      "title": "Stubs: record R8/R9 argument registers of stub calls in the report",
-      "url": "https://github.com/xcl-dev/xcl/pull/2722",
-      "author": "amazedturnip",
-      "base": "main",
-      "head_sha": "315e3f85e2eb51a490643560fca3e91c52d3c6be",
-      "updated_at": "2026-11-30T17:38:03Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "saintwolf"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm report.json lists first_args/last_args for called stubs with correct first/last R8/R9 values, and that the fields are omitted when no args were recorded. Run the stubs_args_tests module.",
-      "red_flags": [
-        "stub_report now takes r8/r9, which likely requires thunk code changes despite the claim of no thunk-bytes changes",
-        "Global ARGS mutex is taken on every stub call, adding contention on a hot path",
-        "Test-only pause hook lives in production stubs.rs and the ordinal-race logic is complex; the serde test is truncated in the diff"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1555,
       "title": "Console CPU instructions: enforce mandatory prefix precedence for CLWB and RDPID",
       "url": "https://github.com/xcl-dev/xcl/pull/1555",
@@ -909,6 +909,38 @@
       "disagrees": false,
       "testing_hint": "Run the xcl unit tests, especially decodes_the_console_only_instructions, and confirm CLWB and RDPID still decode for valid encodings while the conflicting-prefix #UD cases return None.",
       "red_flags": [],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1384,
+      "title": "D3D12.X: clamp translated sampler LOD bias",
+      "url": "https://github.com/xcl-dev/xcl/pull/1384",
+      "author": "hajduzsolt",
+      "base": "main",
+      "head_sha": "e15ddb2dffdbf54df8944d2b71fa78165861686b",
+      "updated_at": "2026-11-30T17:39:43Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "saintwolf"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the sampler descriptor unit tests, including sampler_lod_bias_stays_within_d3d12_limits. Confirm extreme and adjacent raw LOD bias values clamp to D3D12 limits for both ordinary and comparison samplers.",
+      "red_flags": [
+        "Expected values are hand-computed fixed-point literals compared with exact float equality",
+        "No runtime sampling verification; the change only checks the descriptor output"
+      ],
       "triaged_by": "claude-haiku-5-5"
     },
     {
@@ -5325,6 +5357,34 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1415,
+      "title": "VFS: synchronize merged directory handle access",
+      "url": "https://github.com/xcl-dev/xcl/pull/1415",
+      "author": "hajduzsolt",
+      "base": "main",
+      "head_sha": "cd47fe2c8e61395ab5ee13cee5bbacc207b93006",
+      "updated_at": "2026-11-27T21:26:28Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xcl unit tests, including merged_find_serializes_iteration_and_close, and confirm merged FindNext/FindClose return all entries once and that a second close falls through to the original API.",
+      "red_flags": [
+        "merged_next and close_merged now call MERGED.lock().unwrap(); a poisoned lock panics inside extern \"system\" hooks, where the old code used .",
+        "The test leaks the MergedFind box if an assertion panics before close_merged runs.",
+        "Removing is_merged leaves a stray double blank line near MERGED."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1410,
       "title": "D3D12.X: log once which form wave64 programs get, and why (#1407)",
       "url": "https://github.com/xcl-dev/xcl/pull/1410",
@@ -5378,36 +5438,6 @@
       "red_flags": [
         "Test rva_to_offset_in_file_layout_rejects_offsets_past_eof depends on a system kernel32.dll being present and having a suitable section, so ",
         "Test truncates data then reuses offsets from a parse of the untruncated image, so the boundary assertions rely on the section layout of that"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1384,
-      "title": "D3D12.X: clamp translated sampler LOD bias",
-      "url": "https://github.com/xcl-dev/xcl/pull/1384",
-      "author": "hajduzsolt",
-      "base": "main",
-      "head_sha": "e15ddb2dffdbf54df8944d2b71fa78165861686b",
-      "updated_at": "2026-11-30T17:39:43Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the sampler descriptor unit tests, including sampler_lod_bias_stays_within_d3d12_limits. Confirm extreme and adjacent raw LOD bias values clamp to D3D12 limits for both ordinary and comparison samplers.",
-      "red_flags": [
-        "Expected values are hand-computed fixed-point literals compared with exact float equality",
-        "No runtime sampling verification; the change only checks the descriptor output"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6731,6 +6761,16 @@
       "checked_by": [
         "moombathepilot",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 2722,
+      "title": "Stubs: record R8/R9 argument registers of stub calls in the report",
+      "url": "https://github.com/xcl-dev/xcl/pull/2722",
+      "head_sha": "315e3f85e2eb51a490643560fca3e91c52d3c6be",
+      "checked_by": [
+        "brainhay5",
+        "saintwolf"
       ]
     },
     {
