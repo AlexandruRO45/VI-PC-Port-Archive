@@ -484,12 +484,14 @@ class ManifestTest(unittest.TestCase):
         real_chmod = os.chmod
 
         def track_chmod(p, mode):
-            chmod_calls.append((p, mode))
+            chmod_calls.append((str(p), mode))
             real_chmod(p, mode)
 
-        with mock.patch("os.name", "nt"), mock.patch("os.chmod", side_effect=track_chmod):
+        with mock.patch("os.name", "nt"), \
+             mock.patch.object(awc_manifest, "published_mode", return_value=0o640), \
+             mock.patch("os.chmod", side_effect=track_chmod):
             awc_manifest.write_manifest([], 0, 0, "json", path)
-        self.assertTrue(len(chmod_calls) > 0)
+        self.assertTrue(any(".awc_manifest-" in p and mode == 0o640 for p, mode in chmod_calls), chmod_calls)
 
 
 if __name__ == "__main__":
