@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T10:12:53Z",
+  "generated_at": "2026-11-30T10:14:08Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 452,
-    "needing_tests": 198,
-    "ready_to_merge": 5,
-    "llm_cached": 198,
-    "llm_calls_this_run": 1
+    "needing_tests": 197,
+    "ready_to_merge": 6,
+    "llm_cached": 197,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -85,7 +85,7 @@
       "author": "adiologydev",
       "base": "main",
       "head_sha": "03ceddb0be3d06287ca21ae800dbb0d7f98049e7",
-      "updated_at": "2026-11-30T09:28:38Z",
+      "updated_at": "2026-11-30T10:12:01Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -108,36 +108,6 @@
         "Diff is truncated mid-test (\"asse\"), so the test bodies are incomplete in this copy.",
         "reserve(Some(at)) can leak a placeholder when the address is taken and the returned pointer differs from the requested one.",
         "Module is unused (dead_code allowed), so runtime risk is low but the unsafe Send/Sync impls and placeholder APIs are untested in-game."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1062,
-      "title": "xcl run: name a title's deliberate write of a tag to address 0 in the crash line",
-      "url": "https://github.com/xcl-dev/xcl/pull/1062",
-      "author": "papasmurph0",
-      "base": "main",
-      "head_sha": "0117b92df882ded62dda4060a4f0444499ee4c2d",
-      "updated_at": "2026-11-30T09:08:04Z",
-      "goal": true,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Pipodi"
-      ],
-      "disagrees": false,
-      "testing_hint": "Trigger an unhandled write fault at address 0 and confirm the crash line gets the deliberate-crash suffix only for the exact mov dword ptr [0], imm32 encoding. Other faults should be unchanged.",
-      "red_flags": [
-        "Doc comment for code_at is now attached to deliberate_null_write; the 'first 16 code bytes' comment no longer sits above code_at.",
-        "Code comment embeds title-specific tag values and watchdog details, which couples generic crash-reporting code to one title.",
-        "Tag labeling depends on a fixed 11-byte encoding read at the faulting address; the code_bytes_at readability check is not visible in this di"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5982,6 +5952,16 @@
       "checked_by": [
         "throny",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 1062,
+      "title": "xcl run: name a title's deliberate write of a tag to address 0 in the crash line",
+      "url": "https://github.com/xcl-dev/xcl/pull/1062",
+      "head_sha": "0117b92df882ded62dda4060a4f0444499ee4c2d",
+      "checked_by": [
+        "Blelle",
+        "Pipodi"
       ]
     },
     {

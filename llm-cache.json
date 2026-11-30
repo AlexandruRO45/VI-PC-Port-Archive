@@ -40,17 +40,6 @@
       "test_tier": 2,
       "testing_hint": "Verify sparse UMA window scanning produces identical dirty-chunk output before and after the change, including all-zero pages, unaligned page slices, and mixed zero/non-zero chunks. Confirm a 60s smoke run shows no regre"
     },
-    "1062:0117b92df882ded62dda4060a4f0444499ee4c2d": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Doc comment for code_at is now attached to deliberate_null_write; the 'first 16 code bytes' comment no longer sits above code_at.",
-        "Code comment embeds title-specific tag values and watchdog details, which couples generic crash-reporting code to one title.",
-        "Tag labeling depends on a fixed 11-byte encoding read at the faulting address; the code_bytes_at readability check is not visible in this di"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Trigger an unhandled write fault at address 0 and confirm the crash line gets the deliberate-crash suffix only for the exact mov dword ptr [0], imm32 encoding. Other faults should be unchanged."
-    },
     "1072:6de9cf7945400f125efe10bf14a5e8f80cde81f2": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
