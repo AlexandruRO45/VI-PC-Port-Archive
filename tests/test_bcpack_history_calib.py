@@ -1221,7 +1221,9 @@ class PathDeduplicationAndGuardTest(unittest.TestCase):
     def _darwin(case_sensitive_result):
         fake_os = mock.Mock(wraps=os, pathconf=mock.Mock(return_value=case_sensitive_result))
         fake_os.path.normcase = posixpath.normcase
-        return mock.patch.multiple(report_paths, sys=mock.Mock(platform="darwin"), os=fake_os)
+        # The scratch-folder probe asks the real volume, which on a Mac is case-insensitive whatever pathconf says here.
+        return mock.patch.multiple(report_paths, sys=mock.Mock(platform="darwin"), os=fake_os,
+                                   _same_resolved_name=mock.Mock(return_value=False))
 
     def test_resolve_pools_deduplicates_macos_case_and_accents_and_keeps_case_sensitive(self):
         with mock.patch.object(calib._ttpf, "find_pools", side_effect=lambda p: [p]):
