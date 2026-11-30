@@ -209,11 +209,13 @@ struct DeviceInfo {
     capabilities: u32,
     supported_input: u32,
     rumble_motors: u32,
-    /// Counts and optional detail pointers.
-    rest: [u64; 26],
+    /// Counts, optional detail pointers, the supported system buttons and
+    /// their trailing padding.
+    rest: [u64; 27],
 }
 
 const _: () = assert!(std::mem::offset_of!(DeviceInfo, id) == 0x20);
+const _: () = assert!(size_of::<DeviceInfo>() == 328);
 
 fn kind(index: usize) -> u32 {
     if index == KEYBOARD {
@@ -223,11 +225,23 @@ fn kind(index: usize) -> u32 {
     }
 }
 
+/// The stable application-local id of one of our devices.
+pub(crate) fn device_id(index: usize) -> [u8; 32] {
+    let mut id = [0; 32];
+    id[..7].copy_from_slice(b"victory");
+    id[31] = index as u8 + 1;
+    id
+}
+
+/// Whether `id` is one of our input devices' ids (their root ids are the
+/// same: none is part of a composite device).
+pub(crate) fn known_device_id(id: &[u8; 32]) -> bool {
+    (0..DEVICES).any(|index| device_id(index) == *id)
+}
+
 impl Device {
     fn new(index: usize) -> Device {
-        let mut id = [0; 32];
-        id[..7].copy_from_slice(b"victory");
-        id[31] = index as u8 + 1;
+        let id = device_id(index);
         let info = DeviceInfo {
             size: size_of::<DeviceInfo>() as u32,
             id,

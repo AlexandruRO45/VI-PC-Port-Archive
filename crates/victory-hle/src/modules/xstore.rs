@@ -1,8 +1,8 @@
 //! XStore as an offline console answers it: the game's own licence is
-//! local and active (a full, owned game); the user owns no add-ons; what
-//! needs the store service (catalog, consumables, purchase and update
-//! pages, collection ids, update checks) fails with the documented store
-//! network error.
+//! local and active (a full, owned game), and so are the licences of the
+//! durable content the installation carries; what needs the store service
+//! (catalog, consumables, purchase and update pages, collection ids,
+//! update checks) fails with the documented store network error.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::{c_char, c_void};
@@ -139,26 +139,40 @@ extern "system" fn license_for_package_async(
     block: *mut AsyncBlock,
 ) -> HRESULT {
     let ours = text(package).is_some_and(|p| p == xpackage::identifier());
+    tracing::info!(
+        package = text(package).unwrap_or_default(),
+        valid = ours,
+        "package license"
+    );
     license_for(ours, block)
 }
-/// The user owns no durables: their licences are not valid.
+/// Durable licenses, as the offline console answers them. The title is the
+/// user's own complete installation: what its licensing data — which ships
+/// in it — asks about is content of that installation, so the licence is
+/// as valid as the game's own. An add-on the installation does not carry
+/// is never queried this way, and what only the store service knows about
+/// cannot be asked offline at all.
 extern "system" fn license_for_durables_async(
     _: This,
     _: Handle,
     store_id: *const c_char,
     block: *mut AsyncBlock,
 ) -> HRESULT {
-    tracing::debug!(
+    tracing::info!(
         store_id = text(store_id).unwrap_or_default(),
-        "durable not owned"
+        "durable license: valid (content of the installed game)"
     );
-    license_for(false, block)
+    license_for(true, block)
 }
 extern "system" fn license_result(_: This, block: *mut AsyncBlock, out: *mut Handle) -> HRESULT {
-    xasync::result(block, (&raw const LICENSE_CALL).cast(), out)
+    let hr = xasync::result(block, (&raw const LICENSE_CALL).cast(), out);
+    tracing::debug!(hr = format_args!("{hr:#010x}"), "license result");
+    hr
 }
 extern "system" fn is_license_valid(_: This, license: Handle) -> bool {
-    license == handle(&VALID)
+    let valid = license == handle(&VALID);
+    tracing::debug!(valid, "license validity checked");
+    valid
 }
 
 /// The game licence, as the public API lays it out.
@@ -329,6 +343,20 @@ extern "system" fn register(
 ) -> HRESULT {
     put(out, token())
 }
+/// As `register`, but losing a licence is what a title really watches:
+/// logging it is how a licence that became valid shows in the trace.
+extern "system" fn register_license_lost(
+    this: This,
+    license: Handle,
+    queue: *const c_void,
+    context: *mut c_void,
+    callback: *const c_void,
+    out: *mut u64,
+) -> HRESULT {
+    let hr = register(this, license, queue, context, callback, out);
+    tracing::debug!(hr = format_args!("{hr:#010x}"), "license-loss watch registered");
+    hr
+}
 extern "system" fn unregister(_: This, _: Handle, _token: u64, _wait: bool) -> bool {
     true
 }
@@ -402,7 +430,7 @@ static VTABLE: Methods<77> = Methods([
     package_identifier as *const (),         // 0x208
     register as *const (),                   // 0x210 game licence changed
     unregister as *const (),                 // 0x218
-    register as *const (),                   // 0x220 package licence lost
+    register_license_lost as *const (),      // 0x220 package licence lost
     unregister as *const (),                 // 0x228
     missing::<70> as *const (),              // 0x230
     license_for_durables_async as *const (), // 0x238
@@ -589,21 +617,58 @@ mod tests {
 
         type Durable = extern "system" fn(This, Handle, *const c_char, *mut AsyncBlock) -> HRESULT;
         type License = extern "system" fn(This, *mut AsyncBlock, *mut Handle) -> HRESULT;
-        let mut b = block();
-        let durable = method::<Durable>(&OBJECT, 0x238);
-        assert_eq!(
-            durable(this, handle(&CONTEXT), c"9XYZ".as_ptr(), &mut b),
-            S_OK
-        );
-        assert_eq!(xasync::XAsyncGetStatus(&mut b, true), S_OK);
-        let mut l = std::ptr::null();
-        assert_eq!(
-            method::<License>(&OBJECT, 0x240)(this, &mut b, &mut l),
-            S_OK
-        );
-        assert!(!method::<extern "system" fn(This, Handle) -> bool>(
-            &OBJECT, 0xb0
-        )(this, l));
+        type Valid = extern "system" fn(This, Handle) -> bool;
+        let valid = method::<Valid>(&OBJECT, 0xb0);
+        // Durable content the installed game carries is licensed, whatever
+        // store id its licensing data asks with.
+        for id in [c"9XYZ", c"9NL3WWNZLZZN", c""] {
+            let mut b = block();
+            let durable = method::<Durable>(&OBJECT, 0x238);
+            assert_eq!(
+                durable(this, handle(&CONTEXT), id.as_ptr(), &mut b),
+                S_OK
+            );
+            assert_eq!(xasync::XAsyncGetStatus(&mut b, true), S_OK);
+            let mut l = std::ptr::null();
+            assert_eq!(
+                method::<License>(&OBJECT, 0x240)(this, &mut b, &mut l),
+                S_OK
+            );
+            assert!(!l.is_null());
+            assert!(valid(this, l), "license for {id:?} is valid");
+        }
+        // Handles we never issued are not valid licenses.
+        assert!(!valid(this, std::ptr::null()));
+        assert!(!valid(this, handle(&INVALID)));
+    }
+
+    #[test]
+    fn only_the_games_own_package_license_is_valid() {
+        let this: This = &OBJECT;
+        type Package = extern "system" fn(This, Handle, *const c_char, *mut AsyncBlock) -> HRESULT;
+        type License = extern "system" fn(This, *mut AsyncBlock, *mut Handle) -> HRESULT;
+        type Valid = extern "system" fn(This, Handle) -> bool;
+        let valid = method::<Valid>(&OBJECT, 0xb0);
+        for (id, owned) in [
+            (xpackage::identifier(), true),
+            ("not-the-package".to_owned(), false),
+            (String::new(), false),
+        ] {
+            let mut b = block();
+            let package = method::<Package>(&OBJECT, 0xa0);
+            let id = format!("{id}\0");
+            assert_eq!(
+                package(this, handle(&CONTEXT), id.as_ptr().cast(), &mut b),
+                S_OK
+            );
+            assert_eq!(xasync::XAsyncGetStatus(&mut b, true), S_OK);
+            let mut l = std::ptr::null();
+            assert_eq!(
+                method::<License>(&OBJECT, 0xa8)(this, &mut b, &mut l),
+                S_OK
+            );
+            assert_eq!(valid(this, l), owned, "package {id:?}");
+        }
     }
 
     #[test]

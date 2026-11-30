@@ -1,11 +1,13 @@
 //! XUser: one offline local user, signed in, never a guest, with every
 //! privilege. Served as the user provider's objects from `QueryApiImpl`;
-//! adding a user completes through `xasync` like any other async call. No
-//! input device is associated with the user (there are none, `gameinput`).
+//! adding a user completes through `xasync` like any other async call. The
+//! offline user is the default user, so our input devices are associated
+//! with them.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::{c_char, c_void};
 
+use super::gameinput;
 use super::xasync::{self, AsyncBlock, ProviderData};
 use super::xgameruntime::{
     Guid, HRESULT, Interface, Methods, Object, S_OK, add_ref, missing, put, put_string, text, token,
@@ -97,15 +99,24 @@ extern "system" fn compare(_: This, a: Handle, b: Handle) -> i32 {
     i32::from(a != b)
 }
 
-/// The async provider for adding a user: done at once, the result is a
-/// handle.
+/// The async provider for adding a user: the result is a handle. Signing in
+/// is never complete when the call returns, even for the one offline user:
+/// titles put their operation-in-progress state up after `XUserAddAsync`, and
+/// Grand Theft Auto VI misses the completion for good if its callback wins
+/// that race. Twenty milliseconds is nothing next to the account picker the
+/// unsilenced call would show, and ample time for the caller to finish.
+const ADD_DELAY_MS: u32 = 20;
 extern "system" fn add_provider(op: u32, data: *const ProviderData) -> HRESULT {
     const BEGIN: u32 = 0;
+    const DO_WORK: u32 = 1;
     const GET_RESULT: u32 = 2;
     // SAFETY: the async runtime passes valid provider data.
     let data = unsafe { &*data };
     match op {
-        BEGIN => xasync::XAsyncComplete(data.block, S_OK, size_of::<Handle>()),
+        BEGIN => return xasync::XAsyncSchedule(data.block, ADD_DELAY_MS),
+        DO_WORK => {
+            xasync::XAsyncComplete(data.block, S_OK, size_of::<Handle>());
+        }
         GET_RESULT => return put(data.buffer.cast::<Handle>(), user()),
         _ => {}
     }
@@ -247,8 +258,8 @@ extern "system" fn token_result(
     xasync::XAsyncGetResult(block, (&raw const TOKEN).cast(), size, buffer, used)
 }
 
-/// The user never changes and no device is ever associated, so these
-/// callbacks are never called.
+/// The user never changes and their device association never changes, so
+/// these callbacks are never called.
 extern "system" fn register(
     _: This,
     _queue: *const c_void,
@@ -262,9 +273,13 @@ extern "system" fn unregister(_: This, _token: u64, _wait: bool) -> bool {
     true
 }
 
-/// No input device belongs to a user.
-extern "system" fn find_for_device(_: This, _device: *const c_void, _: *mut Handle) -> HRESULT {
-    USER_NOT_FOUND
+/// Every input device VIctory exposes belongs to the one offline user, as
+/// the devices of the default user do when a title adds that user silently.
+extern "system" fn find_for_device(_: This, device: *const c_void, out: *mut Handle) -> HRESULT {
+    // SAFETY: the runtime API passes a pointer to an APP_LOCAL_DEVICE_ID
+    // (32 bytes), or null.
+    let id = unsafe { device.cast::<[u8; 32]>().as_ref() };
+    found(id.is_some_and(gameinput::known_device_id), out)
 }
 
 // Unset slots (no title seen calls them): maximum users, gamer pictures,
@@ -363,6 +378,11 @@ mod tests {
             internal: [0; 4],
         };
         assert_eq!(slot::<Add>(&OBJECT, 0x38)(this, 1, &mut block), S_OK);
+        assert_eq!(
+            xasync::XAsyncGetStatus(&mut block, false),
+            xasync::E_PENDING,
+            "adding a user is asynchronous even when it is already known"
+        );
         assert_eq!(xasync::XAsyncGetStatus(&mut block, true), S_OK);
         let mut handle = std::ptr::null();
         assert_eq!(
@@ -421,5 +441,25 @@ mod tests {
             xasync::XAsyncGetStatus(&mut block, true),
             FAILED_TO_GET_TOKEN
         );
+    }
+
+    #[test]
+    fn the_offline_user_is_found_for_our_input_devices() {
+        type Find = extern "system" fn(This, *const c_void, *mut Handle) -> HRESULT;
+        let find = slot::<Find>(&DEVICE_OBJECT, 0x18);
+        let this: This = &DEVICE_OBJECT;
+        for index in 0..6 {
+            let id = gameinput::device_id(index);
+            let mut handle = std::ptr::null();
+            assert_eq!(find(this, id.as_ptr().cast(), &mut handle), S_OK);
+            assert_eq!(handle, user());
+        }
+        let unknown = [0; 32];
+        let mut handle = std::ptr::null();
+        assert_eq!(
+            find(this, unknown.as_ptr().cast(), &mut handle),
+            USER_NOT_FOUND
+        );
+        assert_eq!(find(this, std::ptr::null(), &mut handle), USER_NOT_FOUND);
     }
 }
