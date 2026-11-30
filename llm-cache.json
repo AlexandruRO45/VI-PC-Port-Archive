@@ -1221,6 +1221,20 @@
       "test_tier": 2,
       "testing_hint": "With XCL_TEXTURE_SYSMEM=1 and XCL_TEXTURE_LEVEL_PAGES=1, confirm streamed texture levels come from system-memory pool heaps, render targets stay in video memory, and freed pages reuse after cooling. Run the new unit test"
     },
+    "3052:0364b388c60719f24e9043321f2c162e87a4ef5d": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Author states the change is defensive and does not alter bound addresses on the reported setup, so the fix is unexercised there.",
+        "New unit test covers window_view only, not prepare_two_pass_stage itself; the two-pass bind path lacks direct coverage.",
+        "Cross-reference to #2920 is incomplete (trailing comment cut off) and the link to that issue is only described as possibly related."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify DispatchMesh and ExecuteIndirect(DispatchMesh) two-pass stages bind u2-u5 to valid window addresses, with no null root view, and that bind_abi output is unchanged. Exercise a layout with a windowless slot if one i"
+    },
     "3076:13a94c558c1f1a51e6715771af177d4c69817e56": {
       "gpu_targets": [
         "nvidia",
@@ -1258,6 +1272,33 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify a two-pass mesh recipe is deferred only after the driver accepts both mesh and compute passes and their cache files still match. Confirm a switch-form retry discards receipts from the failed heap-window attempt."
+    },
+    "3119:1c89197dc4514b511500a545c67646d62276e10f": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "When breadcrumbs are off, the `_` arm also catches Err, so the HRESULT from GetAutoBreadcrumbsOutput is dropped and the 'not switched on' me",
+        "dred_breadcrumbs_on() re-reads XCL_DRED at log time, duplicating the logic in enable_dred_once and risking drift between the two."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Force a device removal with XCL_DRED unset, =1, and =pagefault. Check the VA 0 ambiguity line, the breadcrumb 'not switched on' and 'empty output' messages, and that a non-zero VA still logs the original fault line."
+    },
+    "3128:299104ac1c91d56aeb256e028bbf7a98101ff511": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Performance figures come from another runtime and are explicitly unmeasured here; the claimed gains are unverified.",
+        "Block ring reuse (16K blocks) relies on a subtle argument that a resubmitted recording's pass reads other counts that were already checked i",
+        "Slot-number lists in before_list_call and the batch-end predicate are hardcoded magic values tied to console list layouts, so they are fragi"
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_INDIRECT_GUARD_BATCH=1, verify that ExecuteIndirect draws with in-range and out-of-range counts produce the same output and clamping as the default per-check path, and that batches end at barriers and list close"
     },
     "3146:559bf786ffd0982a76a0975e9f163e94cf2430ba": {
       "gpu_targets": [

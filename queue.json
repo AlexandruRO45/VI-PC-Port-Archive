@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T21:51:38Z",
+  "generated_at": "2026-11-30T21:53:20Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 530,
-    "needing_tests": 198,
+    "gate_passing_candidates": 533,
+    "needing_tests": 201,
     "ready_to_merge": 33,
-    "llm_cached": 198,
-    "llm_calls_this_run": 0
+    "llm_cached": 201,
+    "llm_calls_this_run": 3
   },
   "items": [
     {
@@ -3316,6 +3316,67 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3128,
+      "title": "D3D12.X: ExecuteIndirect checks of a run of draws share one pass",
+      "url": "https://github.com/xcl-dev/xcl/pull/3128",
+      "author": "Raul-Paiva",
+      "base": "main",
+      "head_sha": "299104ac1c91d56aeb256e028bbf7a98101ff511",
+      "updated_at": "2026-11-30T21:50:30Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_INDIRECT_GUARD_BATCH=1, verify that ExecuteIndirect draws with in-range and out-of-range counts produce the same output and clamping as the default per-check path, and that batches end at barriers and list close",
+      "red_flags": [
+        "Performance figures come from another runtime and are explicitly unmeasured here; the claimed gains are unverified.",
+        "Block ring reuse (16K blocks) relies on a subtle argument that a resubmitted recording's pass reads other counts that were already checked i",
+        "Slot-number lists in before_list_call and the batch-end predicate are hardcoded magic values tied to console list layouts, so they are fragi"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3119,
+      "title": "D3D12.X: a removal with no fault recorded is not logged as a fault at VA 0",
+      "url": "https://github.com/xcl-dev/xcl/pull/3119",
+      "author": "Raul-Paiva",
+      "base": "main",
+      "head_sha": "1c89197dc4514b511500a545c67646d62276e10f",
+      "updated_at": "2026-11-30T21:50:25Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Force a device removal with XCL_DRED unset, =1, and =pagefault. Check the VA 0 ambiguity line, the breadcrumb 'not switched on' and 'empty output' messages, and that a non-zero VA still logs the original fault line.",
+      "red_flags": [
+        "When breadcrumbs are off, the `_` arm also catches Err, so the HRESULT from GetAutoBreadcrumbsOutput is dropped and the 'not switched on' me",
+        "dred_breadcrumbs_on() re-reads XCL_DRED at log time, duplicating the logic in enable_dred_once and risking drift between the two."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3101,
       "title": "Shaders: verify native two-pass recipe receipts",
       "url": "https://github.com/xcl-dev/xcl/pull/3101",
@@ -3406,6 +3467,37 @@
         "Diff and commit text are truncated mid-sentence (the lower_gfx description and the GPU test body), so the full change cannot be reviewed.",
         "The prologue adds two io loads, a branch and possibly a discard to every pixel shader, even with the flag off. Check the cost on pixel-heavy",
         "Discarding before EXEC is taken changes helper-lane behavior for derivatives. Verify that quad neighbours still shade correctly when some pi"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3052,
+      "title": "D3D12.X: two-pass mesh stages never bind a memory window at GPU VA 0",
+      "url": "https://github.com/xcl-dev/xcl/pull/3052",
+      "author": "Raul-Paiva",
+      "base": "main",
+      "head_sha": "0364b388c60719f24e9043321f2c162e87a4ef5d",
+      "updated_at": "2026-11-30T21:50:33Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify DispatchMesh and ExecuteIndirect(DispatchMesh) two-pass stages bind u2-u5 to valid window addresses, with no null root view, and that bind_abi output is unchanged. Exercise a layout with a windowless slot if one i",
+      "red_flags": [
+        "Author states the change is defensive and does not alter bound addresses on the reported setup, so the fix is unexercised there.",
+        "New unit test covers window_view only, not prepare_two_pass_stage itself; the two-pass bind path lacks direct coverage.",
+        "Cross-reference to #2920 is incomplete (trailing comment cut off) and the link to that issue is only described as possibly related."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
