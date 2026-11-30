@@ -592,20 +592,6 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl xaudio2 unit tests, especially get_state_context_survives_buffer_end and ended_token_is_not_reused_by_a_later_buffer. Confirm GetState returns the title's context for a buffer that has just ended."
     },
-    "2426:6ab7dba953eb66f36eec033eb3b14abec43da93e": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The hr >= 0 condition in the finish_two_pass mesh retry is inconsistent with the other three sites and may evict a blob on success.",
-        "The new eviction test covers only create_graphics_pso_cached; compute_container and both finish_two_pass sites have no coverage.",
-        "The PR description is truncated mid-sentence, so the stated retry behaviour is incomplete."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify that a PSO create failing with device-removed or out-of-memory keeps the driver blob in memory and under the DXIL cache driver folder, and that the retry still runs. Verify that E_INVALIDARG and the adapter/driver"
-    },
     "2437:1de6652ef26f357f7831e3dd6525a0cbe04c6f57": {
       "gpu_targets": [
         "nvidia",
