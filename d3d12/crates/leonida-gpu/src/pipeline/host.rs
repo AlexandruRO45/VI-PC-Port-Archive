@@ -1584,8 +1584,8 @@ mod tests {
         let Some(host) = host() else {
             return;
         };
-        if !host.depth_bounds() {
-            eprintln!("no host depth bounds support; skipped");
+        if !host.depth_bounds() || !device_supports_depth_bounds_sm60(&host.device) {
+            eprintln!("no host SM 6.0 depth bounds support; skipped");
             return;
         }
         let Some(dxc) = dxc() else {
@@ -1593,8 +1593,8 @@ mod tests {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
-        let vs = compile(&dxc, dir.path(), VS, "vs_6_5");
-        let ps = compile(&dxc, dir.path(), PS, "ps_6_5");
+        let vs = compile(&dxc, dir.path(), VS, "vs_6_0");
+        let ps = compile(&dxc, dir.path(), PS, "ps_6_0");
         let (root, root_blob) = root_signature(&host.device, &[], &[], false).unwrap();
 
         let mut g = GraphicsState::default();
