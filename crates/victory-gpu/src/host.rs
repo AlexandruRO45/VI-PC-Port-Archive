@@ -1272,7 +1272,12 @@ impl Host {
             unsafe { self.queue.ExecuteCommandLists(group) };
             return;
         };
-        crate::descriptor::refresh_native_slots(d.side);
+        let refresh = || {
+            let since = std::time::Instant::now();
+            crate::descriptor::refresh_native_slots(d.side);
+            crate::dxr::send_took(crate::dxr::SEND_REFRESH, since);
+        };
+        refresh();
         let mut first = 0;
         for (i, cmd) in group.iter().enumerate() {
             let Some(batch) = cmd.as_ref().and_then(|c| d.batches.get(&(c.as_raw() as usize))) else {
@@ -1283,7 +1288,7 @@ impl Host {
             d.side.execute(batch.clone());
             first = i + 1;
             if first < group.len() {
-                crate::descriptor::refresh_native_slots(d.side);
+                refresh();
             }
         }
         if first < group.len() {

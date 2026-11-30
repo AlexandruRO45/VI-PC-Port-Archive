@@ -455,7 +455,12 @@ fn emit_two_pass_anyhit_cs() -> Vec<u8> {
 /// - Lane 3 (`x=30`): back closer than front
 /// - Lane 4 (`x=40`): miss
 /// - Lane 5 (`x=20`, `init_min_front_t=1.5`): front closer than back with tighter init
-fn emit_front_back_track_cs(two_pass: bool) -> Vec<u8> {
+const FBT_SINGLE: u8 = 0;
+const FBT_UNCHECKED: u8 = 1;
+const FBT_CHECKED: u8 = 2;
+
+/// `mode`: [`FBT_SINGLE`], [`FBT_UNCHECKED`] or [`FBT_CHECKED`] (the default lowering).
+fn emit_front_back_track_cs(mode: u8) -> Vec<u8> {
     use super::rayquery_lift::{
         RayInput, RayLoop, RayLoopKind, RayOutput, RayOutputBinding, RayTemplate,
         ResolvedRayInputs, emit_ray_loop, is_front_back_two_pass_shape, ray_flag,
@@ -575,12 +580,13 @@ fn emit_front_back_track_cs(two_pass: bool) -> Vec<u8> {
     };
 
     assert!(is_front_back_two_pass_shape(&rl));
-    let alloc_flags = if two_pass {
-        ray_flag::FORCE_OPAQUE | ray_flag::SKIP_PROCEDURAL_PRIMITIVES
-    } else {
-        guest_flags
+    let alloc_flags = match mode {
+        FBT_UNCHECKED => ray_flag::FORCE_OPAQUE | ray_flag::SKIP_PROCEDURAL_PRIMITIVES,
+        FBT_CHECKED => ray_flag::SKIP_PROCEDURAL_PRIMITIVES,
+        _ => guest_flags,
     };
     let rq = RayQuery::allocate(&mut s, alloc_flags);
+    let rq_front = (mode == FBT_CHECKED).then(|| RayQuery::allocate(&mut s, alloc_flags));
 
     let mut fallbacks = HashMap::new();
     fallbacks.insert(Value(0), zero_i);
@@ -589,7 +595,7 @@ fn emit_front_back_track_cs(two_pass: bool) -> Vec<u8> {
 
     let inputs = ResolvedRayInputs {
         rq,
-        rq_opaque: None,
+        rq_opaque: rq_front,
         tlas,
         active_ray: None,
         origin: [ox, zero_f_i, zero_f_i],
@@ -599,7 +605,7 @@ fn emit_front_back_track_cs(two_pass: bool) -> Vec<u8> {
         instance_mask: None,
         ray_flags: None,
         group_const_flags: alloc_flags,
-        group_opaque_const_flags: 0,
+        group_opaque_const_flags: if mode == FBT_CHECKED { alloc_flags } else { 0 },
         init_min_front_t: Some(init_min_front_t),
         anyhit_inits: vec![],
         anyhit_entry_dxil: None,
@@ -1101,7 +1107,7 @@ fn dxil_validates_rayquery_bound_and_heap() {
     let heap = emit_opaque_hit_miss_cs(true);
     let proceed = emit_non_opaque_proceed_cs();
     let two_pass = emit_two_pass_anyhit_cs();
-    let fbt_two_pass = emit_front_back_track_cs(true);
+    let fbt_two_pass = emit_front_back_track_cs(FBT_UNCHECKED);
 
     assert_ne!(
         sfi0_flags(&bound) & D3D_SHADER_FEATURE_RAYTRACING_TIER_1_1,
@@ -1129,6 +1135,10 @@ fn dxil_validates_rayquery_bound_and_heap() {
     validate_dxil(
         "two-pass pure-opaque FrontBackTrack RayQuery CS",
         &fbt_two_pass,
+    );
+    validate_dxil(
+        "checked two-pass FrontBackTrack RayQuery CS",
+        &emit_front_back_track_cs(FBT_CHECKED),
     );
 }
 
@@ -1461,7 +1471,7 @@ fn gpu_rayquery_front_back_track_two_pass_opaque() {
         flags: 0,
     };
 
-    let dxil = emit_front_back_track_cs(true);
+    let dxil = emit_front_back_track_cs(FBT_UNCHECKED);
     let out = run_rayquery_gpu(
         &host,
         &dxil,
@@ -1476,7 +1486,7 @@ fn gpu_rayquery_front_back_track_two_pass_opaque() {
     let lane = |k: usize| &out[k * stride..(k + 1) * stride];
     // Regression for double-sided instances: the default candidate loop must
     // classify the actual face even when the instance disables hardware culling.
-    let single = emit_front_back_track_cs(false);
+    let single = emit_front_back_track_cs(FBT_SINGLE);
     validate_dxil("single-pass double-sided FrontBackTrack", &single);
     let double_sided = InstanceSpec {
         flags: D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE.0 as u8,
@@ -1593,4 +1603,76 @@ fn gpu_rayquery_front_back_track_two_pass_opaque() {
         "lane 5 minFrontFaceT got {}, want 1.5",
         f32::from_bits(l5[2])
     );
+}
+
+/// The default lowering of a front/back-tracking traversal: two opaque traces, each
+/// checked for the face it committed. On a plain instance it gives the two traces'
+/// answer (lane 3: no front face is kept behind the committed back face, as the
+/// candidate loop that commits the back face first sees none); on an instance with
+/// `TRIANGLE_CULL_DISABLE`, whose faces the cull flags do not reach, every lane must
+/// give what the single candidate loop gives.
+#[test]
+fn gpu_rayquery_front_back_track_checked() {
+    let _one = super::valu_tests::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let Ok(host) = Host::new(false) else {
+        eprintln!("no SM 6.6 hardware device; skipped");
+        return;
+    };
+    if !has_raytracing_tier_1_1(&host) {
+        eprintln!("hardware device lacks DXR Tier 1.1; skipped");
+        return;
+    }
+    let front_tri = |x: f32, z: f32| [[x - 2.0, -2.0, z], [x, 2.0, z], [x + 2.0, -2.0, z]];
+    let back_tri = |x: f32, z: f32| [[x - 2.0, -2.0, z], [x + 2.0, -2.0, z], [x, 2.0, z]];
+    let g0 = front_tri(0.0, 3.0);
+    let g1 = back_tri(10.0, 4.0);
+    let g2 = front_tri(20.0, 2.0);
+    let g3 = back_tri(20.0, 6.0);
+    let g4 = back_tri(30.0, 2.0);
+    let g5 = front_tri(30.0, 6.0);
+    let geoms = [
+        TriangleGeom { vertices: &g0, flags: D3D12_RAYTRACING_GEOMETRY_FLAG_NONE },
+        TriangleGeom { vertices: &g1, flags: D3D12_RAYTRACING_GEOMETRY_FLAG_NONE },
+        TriangleGeom { vertices: &g2, flags: D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE },
+        TriangleGeom { vertices: &g3, flags: D3D12_RAYTRACING_GEOMETRY_FLAG_NONE },
+        TriangleGeom { vertices: &g4, flags: D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE },
+        TriangleGeom { vertices: &g5, flags: D3D12_RAYTRACING_GEOMETRY_FLAG_NONE },
+    ];
+    let inst = InstanceSpec {
+        transform: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        instance_id: 0x7B71,
+        instance_mask: 0xFF,
+        contrib: 5,
+        flags: 0,
+    };
+    let double_sided = InstanceSpec {
+        flags: D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE.0 as u8,
+        ..inst
+    };
+    let words = 6 * FBT_LANE_STRIDE_DWORDS;
+    let checked = emit_front_back_track_cs(FBT_CHECKED);
+    let unchecked = emit_front_back_track_cs(FBT_UNCHECKED);
+    let single = emit_front_back_track_cs(FBT_SINGLE);
+    let run = |dxil: &[u8], inst: &InstanceSpec| {
+        run_rayquery_gpu(&host, dxil, false, &geoms, inst, words).unwrap_or_else(|e| panic!("{e}"))
+    };
+    let stride = FBT_LANE_STRIDE_DWORDS as usize;
+    let plain = run(&checked, &inst);
+    let two = run(&unchecked, &inst);
+    for k in [0, 1, 2, 4, 5] {
+        assert_eq!(&plain[k * stride..(k + 1) * stride], &two[k * stride..(k + 1) * stride], "plain lane {k}");
+    }
+    let l3 = &plain[3 * stride..4 * stride];
+    assert_eq!(l3[0], 1, "lane 3 CommittedStatus");
+    assert!((f32::from_bits(l3[1]) - 2.0).abs() < 1e-4, "lane 3 CommittedRayT {}", f32::from_bits(l3[1]));
+    assert!((f32::from_bits(l3[2]) - 100.0).abs() < 1e-4, "lane 3 minFrontFaceT {}", f32::from_bits(l3[2]));
+    assert_eq!(l3[3], 0xFF, "lane 3 CommittedFrontFace");
+    assert_eq!(l3[4], 4, "lane 3 CommittedGeometryIndex");
+    let exact = run(&single, &double_sided);
+    let mine = run(&checked, &double_sided);
+    for k in 0..6 {
+        assert_eq!(&mine[k * stride..(k + 1) * stride], &exact[k * stride..(k + 1) * stride], "double-sided lane {k}");
+    }
 }

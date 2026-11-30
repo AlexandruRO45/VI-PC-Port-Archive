@@ -166,6 +166,24 @@ impl ScratchBatcher {
     }
 }
 
+/// The submitting thread's time in the sidecar since the last totals line, in
+/// microseconds: [`Sidecar::collect`], pointing the title's slots at the newest
+/// top levels (`descriptor::refresh_native_slots`), [`Sidecar::execute`] (recording
+/// and sending the builds), the waits for the card in
+/// [`Sidecar::finish_slot_readers`]; then how many of those waits and executes.
+pub(crate) static SEND_US: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+pub(crate) const SEND_COLLECT: usize = 0;
+pub(crate) const SEND_REFRESH: usize = 1;
+pub(crate) const SEND_EXECUTE: usize = 2;
+pub(crate) const SEND_FENCE: usize = 3;
+pub(crate) const SEND_FENCES: usize = 4;
+pub(crate) const SEND_EXECUTES: usize = 5;
+
+/// Adds the microseconds since `since` to [`SEND_US`]`[i]`.
+pub(crate) fn send_took(i: usize, since: std::time::Instant) {
+    SEND_US[i].fetch_add(since.elapsed().as_micros() as u64, Relaxed);
+}
+
 static UNRECORDED: AtomicU64 = AtomicU64::new(0);
 static EMPTY_TLAS_FALLBACKS: AtomicU64 = AtomicU64::new(0);
 
@@ -304,6 +322,14 @@ struct Stats {
     decoded_tris: u64,
     decode_rejected: u64,
     reasons: BTreeMap<&'static str, u64>,
+    /// Builds by class (static, dynamic, top) and the title's low flag bits.
+    build_flags: BTreeMap<(&'static str, u32), u64>,
+    /// Geometries of the BLASes built, by their flags (opaque, no duplicate any-hit).
+    geometry_flags: BTreeMap<i32, u64>,
+    /// Instances of the top levels built (all of them; the most in one since the
+    /// last log line).
+    tlas_instances: u64,
+    tlas_instances_most: u32,
 }
 impl Stats {
     fn reject(&mut self, n: u64, why: &'static str, skip: bool) {
@@ -526,6 +552,7 @@ impl Sidecar {
     }
 
     pub(crate) fn collect(&self) {
+        let since = std::time::Instant::now();
         let mut e = self.lock();
         if let Err(why) = e.collect() {
             drop(e);
@@ -539,11 +566,14 @@ impl Sidecar {
         }
         if e.last_log.elapsed().as_secs() >= 2 {
             e.log();
+            e.stats.tlas_instances_most = 0;
             e.last_log = std::time::Instant::now();
         }
         if let Some((n, _)) = &mut e.normals {
             n.log();
         }
+        drop(e);
+        send_took(SEND_COLLECT, since);
     }
 
     /// `VICTORY_NATIVE_RT_NORMALS=1`: the pool of hit normals and instance
@@ -552,6 +582,8 @@ impl Sidecar {
         self.normals.as_ref().map(|p| (&p.buffer, p.gpu))
     }
     pub(crate) fn execute(&self, work: Arc<[Work]>) {
+        let since = std::time::Instant::now();
+        SEND_US[SEND_EXECUTES].fetch_add(1, Relaxed);
         let mut e = self.lock();
         #[cfg(feature = "diagnostics")]
         let _native_buffers = crate::replay::record::unrecorded();
@@ -559,6 +591,8 @@ impl Sidecar {
             drop(e);
             crate::host::fail(format_args!("native RT submission: {why}"));
         }
+        drop(e);
+        send_took(SEND_EXECUTE, since);
     }
 
     /// Read-only lookup for descriptor writers. Incomplete or stale TLASes are
@@ -576,6 +610,8 @@ impl Sidecar {
     /// Before changing a shader-visible slot, finish *all* its previous readers,
     /// including guest work sent after the most recent sidecar command list.
     pub(crate) fn finish_slot_readers(&self) {
+        let since = std::time::Instant::now();
+        SEND_US[SEND_FENCES].fetch_add(1, Relaxed);
         let mut e = self.lock();
         let n = e.next;
         e.next += 1;
@@ -583,6 +619,8 @@ impl Sidecar {
             drop(e);
             crate::host::fail(format_args!("native RT descriptor reader fence failed"));
         }
+        drop(e);
+        send_took(SEND_FENCE, since);
     }
 
     pub(crate) fn srv(&self, key: u64) -> Option<ID3D12Resource> {
@@ -620,7 +658,7 @@ impl Engine {
             dynamic_blas=s.dynamic, static_blas=s.static_blas,refits=s.refits,tlas=s.tlas,tlas_reused=s.tlas_reused,blas_batched=s.blas_batched,compacted=s.compacted+s.auto_compacted, auto_compacted=s.auto_compacted, auto_refused=s.auto_refused,
             missing_blas=s.missing_blas,stale_tlas=s.stale,
             clamped_blas=s.clamped_blas, clamped_tris=s.clamped_tris, clamped_degenerate=s.clamped_degenerate,
-            decoded_blas=s.decoded_blas, decoded_tris=s.decoded_tris, decode_rejected=s.decode_rejected, empty_tlas_fallbacks=EMPTY_TLAS_FALLBACKS.load(Relaxed), pending_batches=self.pending.len(), reasons=?s.reasons,
+            decoded_blas=s.decoded_blas, decoded_tris=s.decoded_tris, decode_rejected=s.decode_rejected, empty_tlas_fallbacks=EMPTY_TLAS_FALLBACKS.load(Relaxed), pending_batches=self.pending.len(), reasons=?s.reasons, build_flags=?s.build_flags, geometry_flags=?s.geometry_flags, tlas_instances=s.tlas_instances, tlas_instances_most=s.tlas_instances_most,
             slab_mb=memory::slab_bytes()>>20, local_bytes=local, non_local_bytes=other, budget_bytes=budget,
             limit_bytes=memory::limit(u64::MAX,budget), local_peak_bytes=local_peak,
             own_mb=memory::own_local()>>20, cap_mb=self.mem.cap>>20, blas_entries=c.blas_entries, blas_live_mb=c.blas_live>>20,
@@ -631,6 +669,14 @@ impl Engine {
             host_heap_mb=memory::own(Class::Host)>>20, rt_room_kept_mb=card_room_kept(budget, crate::resource::room_line(budget))>>20,
             non_local_delta=other as i64-self.mem.start[3] as i64,private_commit_delta=private as i64-self.private_start as i64,
             gpu_ms,"native RT submission totals");
+        let [collect, refresh, execute, fence, fences, executes] = std::array::from_fn(|i| SEND_US[i].swap(0, Relaxed));
+        tracing::info!(target:"victory_gpu::host",
+            "native RT on the submitting thread since the last totals ({:.1} s): collecting {:.1} ms, pointing slots at top levels {:.1} ms (of them {fences} waits for the card, {:.1} ms), {executes} batches recorded and sent {:.1} ms",
+            self.last_log.elapsed().as_secs_f64(),
+            collect as f64 / 1e3,
+            refresh as f64 / 1e3,
+            fence as f64 / 1e3,
+            execute as f64 / 1e3);
     }
     /// Where the sidecar's own bytes are, beyond the per-class counts of
     /// [`memory::own`]: BLASes the title can still name (`entries`), slab
@@ -1377,6 +1423,19 @@ impl Engine {
         let mut flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS(
             (raw & 0x1f) | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION.0,
         );
+        let class = if top {
+            "top"
+        } else if b.rehydrate.is_some() {
+            "static"
+        } else {
+            "dynamic"
+        };
+        *self.stats.build_flags.entry((class, raw as u32 & 0x1f)).or_default() += 1;
+        if let Native::Blas(g, _) = native {
+            for d in g.iter() {
+                *self.stats.geometry_flags.entry(d.Flags.0).or_default() += 1;
+            }
+        }
         if flags.0 & 12 == 12 {
             return Err("conflicting AS build preferences");
         }
@@ -1437,6 +1496,8 @@ impl Engine {
                 (0, 0)
             }
             Native::Tlas(n, gpu) => {
+                self.stats.tlas_instances += u64::from(*n);
+                self.stats.tlas_instances_most = self.stats.tlas_instances_most.max(*n);
                 inputs.NumDescs = *n;
                 (*n, *gpu)
             }

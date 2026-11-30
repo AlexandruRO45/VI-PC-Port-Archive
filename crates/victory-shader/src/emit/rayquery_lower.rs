@@ -890,7 +890,10 @@ fn entry_exec(p: &Program, st: &Structured, rl: &RayLoop) -> Option<Bool> {
 #[derive(Clone, Copy)]
 struct Queries {
     rq: RayQuery,
+    /// The opaque pass of a two-pass AnyHit group, or (`front`) the front-face
+    /// trace of a checked front/back-tracking member.
     opaque: Option<RayQuery>,
+    front: bool,
     flags: u32,
     opaque_flags: u32,
 }
@@ -1120,13 +1123,20 @@ impl Lower<'_> {
             } else {
                 base
             };
-            let opaque_flags = base | lift::ray_flag::CULL_NON_OPAQUE;
+            // A checked front/back-tracking member traces its front faces on a second
+            // query, so that the first keeps the committed back face the code after
+            // the loop reads (`emit_trace_body`).
+            let front = !two
+                && lift::front_back_checked()
+                && members().any(lift::is_front_back_two_pass_eligible);
+            let opaque_flags = if front { base } else { base | lift::ray_flag::CULL_NON_OPAQUE };
             let lanes = 1; // (no paired form here: one query per host lane)
             self.rays.groups.push(
                 (0..lanes)
                     .map(|_| Queries {
                         rq: RayQuery::allocate(&mut self.s, flags),
-                        opaque: two.then(|| RayQuery::allocate(&mut self.s, opaque_flags)),
+                        opaque: (two || front).then(|| RayQuery::allocate(&mut self.s, opaque_flags)),
+                        front,
                         flags,
                         opaque_flags,
                     })
@@ -1148,6 +1158,41 @@ impl Lower<'_> {
         let rl = &self.lift.loops[idx];
         let offset = self.x.p.blocks[rl.entry_block].offset;
         let q = self.rays.groups[rl.rq_group][0];
+        if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+            let kind = match &rl.kind {
+                RayLoopKind::OpaqueOnly => "opaque".to_owned(),
+                RayLoopKind::FrontBackTrack { .. } => "front-back".to_owned(),
+                RayLoopKind::AnyHit(ah) => {
+                    let at = |b: usize| self.x.p.blocks[b].offset;
+                    let mut body: Vec<_> = ah.body_blocks.iter().map(|&b| format!("{:#x}", at(b))).collect();
+                    body.sort();
+                    format!(
+                        "AnyHit (accept first {}, {} state values, body {:#x}..{:#x} [{}])",
+                        ah.accept_first_hit,
+                        ah.state_vars.len(),
+                        at(ah.entry_block),
+                        at(ah.tail_block),
+                        body.join(" ")
+                    )
+                }
+            };
+            let flags = match rl.ray_flags {
+                RayInput::Const(f) => format!("{f:#x}"),
+                _ => "dynamic".to_owned(),
+            };
+            let mask = match rl.instance_mask {
+                RayInput::Const(m) => format!("{m:#x}"),
+                RayInput::Val(v) => format!("value {v:?}"),
+                RayInput::ShiftedMask(v) => format!("value {v:?} >> 24"),
+            };
+            eprintln!(
+                "RayQuery loop at {offset:#x}: {kind}, instance mask {mask}, top level {:?}, ray flags {flags}, query flags {:#x}, two-pass {} [{}]",
+                rl.tlas_load,
+                q.flags,
+                q.opaque.is_some(),
+                rt_label()
+            );
+        }
         let resolve = |this: &mut Self, input: RayInput| match input {
             RayInput::Const(k) => Ok(this.s.m.i32(k)),
             RayInput::Val(v) | RayInput::ShiftedMask(v) => {
@@ -1257,7 +1302,12 @@ impl Lower<'_> {
         let inputs = ResolvedRayInputs {
             inactive,
             rq: q.rq,
-            rq_opaque: q.opaque,
+            // (the front-face query is for the front/back-tracking members alone)
+            rq_opaque: if q.front && !matches!(rl.kind, RayLoopKind::FrontBackTrack { .. }) {
+                None
+            } else {
+                q.opaque
+            },
             tlas,
             active_ray,
             origin,

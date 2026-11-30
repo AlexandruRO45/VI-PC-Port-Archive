@@ -196,11 +196,28 @@ fn native_rt_two_pass() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_NATIVE_RT_TWO_PASS").is_none_or(|v| v != "0"))
 }
 
-// Face-cull flags cannot override TRIANGLE_CULL_DISABLE on an instance.
-// The default single-pass candidate loop inspects the actual triangle face.
-fn native_rt_fbt_two_pass() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_NATIVE_RT_FBT_TWOPASS").is_some_and(|v| v == "1"))
+/// How a front/back-tracking traversal (`FORCE_NON_OPAQUE`, front faces' least
+/// distance kept, back faces committed) is lowered (`VICTORY_NATIVE_RT_FBT_TWOPASS`):
+/// unset, the default: two opaque traces (back faces first, then front faces up to the
+/// back face found), each checked for the face it committed; a lane where either found
+/// the wrong face (an instance with `TRIANGLE_CULL_DISABLE`, which face-cull flags do
+/// not reach) runs the single candidate loop after all. `0`: the single candidate loop
+/// for every lane (every triangle on the ray goes back to the shader). `1`: the two
+/// traces unchecked (the earlier opt-in: wrong on double-sided instances).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FbtMode {
+    Single,
+    Unchecked,
+    Checked,
+}
+
+fn native_rt_fbt_mode() -> FbtMode {
+    static MODE: std::sync::OnceLock<FbtMode> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("VICTORY_NATIVE_RT_FBT_TWOPASS").as_deref() {
+        Ok("0") => FbtMode::Single,
+        Ok("1") => FbtMode::Unchecked,
+        _ => FbtMode::Checked,
+    })
 }
 
 /// `VICTORY_NATIVE_RT_FILTER=<id>,<id>`: lift only these programs (a substring

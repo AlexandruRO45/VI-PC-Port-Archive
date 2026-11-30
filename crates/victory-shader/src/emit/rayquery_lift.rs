@@ -421,18 +421,29 @@ pub(crate) fn is_front_back_two_pass_shape(rl: &RayLoop) -> bool {
 }
 
 /// Returns `true` when a `FrontBackTrack` loop should be lowered as two pure-opaque
-/// zero-exit traces (opt-in via `VICTORY_NATIVE_RT_FBT_TWOPASS=1`).
+/// zero-exit traces (`VICTORY_NATIVE_RT_FBT_TWOPASS` unset or `1`; [`super::FbtMode`]).
 pub(crate) fn is_front_back_two_pass_eligible(rl: &RayLoop) -> bool {
-    super::native_rt_fbt_two_pass() && is_front_back_two_pass_shape(rl)
+    super::native_rt_fbt_mode() != super::FbtMode::Single && is_front_back_two_pass_shape(rl)
+}
+
+/// Whether an eligible `FrontBackTrack` loop checks each trace's committed face and
+/// falls back to the candidate loop where it is the wrong one (the default).
+pub(crate) fn front_back_checked() -> bool {
+    super::native_rt_fbt_mode() == super::FbtMode::Checked
 }
 
 /// Constant `constRayFlags` mask for `AllocateRayQuery`. For two-pass pure-opaque
 /// `FrontBackTrack`, replaces `FORCE_NON_OPAQUE` with `FORCE_OPAQUE` so hardware
-/// traversal runs without `Proceed()` exits.
+/// traversal runs without `Proceed()` exits; checked, with neither (each trace,
+/// the candidate loop of the fallback too, gives its own as a dynamic flag).
 pub(crate) fn effective_const_ray_flags(rl: &RayLoop) -> Option<u32> {
     match rl.ray_flags {
         RayInput::Const(f) => Some(if is_front_back_two_pass_eligible(rl) {
-            (f & !ray_flag::FORCE_NON_OPAQUE) | ray_flag::FORCE_OPAQUE
+            if front_back_checked() {
+                f & !ray_flag::FORCE_NON_OPAQUE
+            } else {
+                (f & !ray_flag::FORCE_NON_OPAQUE) | ray_flag::FORCE_OPAQUE
+            }
         } else {
             f
         }),
@@ -8662,6 +8673,90 @@ pub(crate) fn emit_ray_loop(
     }
 }
 
+/// The single candidate loop of a `FrontBackTrack` traversal on `rq` (traced already,
+/// `entry` branching to `proceed_blk`): every candidate goes back to the shader, a front
+/// face's distance is kept if it is the least so far (from `init_f`), a back face is
+/// committed. Exits to `after_blk` from `proceed_blk`; gives the least front distance
+/// (a phi in `proceed_blk`).
+fn emit_front_back_candidates(
+    s: &mut Shader,
+    rq: RayQuery,
+    entry: usize,
+    proceed_blk: usize,
+    after_blk: usize,
+    init_f: V,
+    skip_proc: bool,
+) -> V {
+    let f32t = s.t.f32;
+    let min_phi = s.m.phi(proceed_blk, f32t);
+    let tri_blk = s.m.new_block();
+    let front_blk = s.m.new_block();
+    let back_blk = s.m.new_block();
+    let latch_blk = s.m.new_block();
+
+    let more = rq.proceed(s, proceed_blk);
+    let cand_blk = if skip_proc {
+        s.m.terminate(proceed_blk, Term::CondBr(more, tri_blk, after_blk));
+        None
+    } else {
+        let cb = s.m.new_block();
+        s.m.terminate(proceed_blk, Term::CondBr(more, cb, after_blk));
+        let ctype = rq.integer(s, cb, rq_op::CANDIDATE_TYPE);
+        let zero = s.m.i32(0);
+        let is_tri = s.m.cmp(cb, pred::EQ, ctype, zero);
+        s.m.terminate(cb, Term::CondBr(is_tri, tri_blk, latch_blk));
+        Some(cb)
+    };
+
+    let is_ff = rq.scalar_bit(s, tri_blk, rq_op::CANDIDATE_TRIANGLE_FRONT_FACE);
+    s.m.terminate(tri_blk, Term::CondBr(is_ff, front_blk, back_blk));
+
+    let cand_t = rq.scalar_float(s, front_blk, rq_op::CANDIDATE_TRIANGLE_RAY_T);
+    let lt = s.m.cmp(front_blk, pred::OLT, cand_t, min_phi);
+    let new_min = s.m.select(front_blk, lt, cand_t, min_phi);
+    s.m.terminate(front_blk, Term::Br(latch_blk));
+
+    rq.commit_triangle(s, back_blk);
+    s.m.terminate(back_blk, Term::Br(latch_blk));
+
+    let min_latch = s.m.phi(latch_blk, f32t);
+    let mut latch_in = vec![(new_min, front_blk), (min_phi, back_blk)];
+    if let Some(cb) = cand_blk {
+        latch_in.push((min_phi, cb));
+    }
+    s.m.set_phi(min_latch, latch_in);
+    s.m.terminate(latch_blk, Term::Br(proceed_blk));
+    s.m.set_phi(min_phi, vec![(init_f, entry), (min_latch, latch_blk)]);
+    min_phi
+}
+
+/// After an opaque trace of one face on `q` (done in `block`): whether it committed a
+/// triangle of the other face (`want_back`: a front face), and the committed distance
+/// (`miss_t` without a hit). Gives the block both are defined in.
+fn committed_face_and_t(s: &mut Shader, q: RayQuery, block: usize, want_back: bool, miss_t: V) -> (usize, V, V) {
+    let status = q.status(s, block);
+    let one = s.m.i32(1);
+    let hit = s.m.cmp(block, pred::EQ, status, one);
+    let read = s.m.new_block();
+    let join = s.m.new_block();
+    s.m.terminate(block, Term::CondBr(hit, read, join));
+    let front = q.scalar_bit(s, read, rq_op::COMMITTED_TRIANGLE_FRONT_FACE);
+    let wrong_read = if want_back {
+        front
+    } else {
+        let yes = s.m.bool(true);
+        s.m.bin(read, Bin::Xor, front, yes)
+    };
+    let t = q.scalar_float(s, read, rq_op::COMMITTED_RAY_T);
+    s.m.terminate(read, Term::Br(join));
+    let no = s.m.bool(false);
+    let wrong = s.m.phi(join, s.t.i1);
+    s.m.set_phi(wrong, vec![(wrong_read, read), (no, block)]);
+    let dist = s.m.phi(join, s.t.f32);
+    s.m.set_phi(dist, vec![(t, read), (miss_t, block)]);
+    (join, wrong, dist)
+}
+
 /// Candidate T is invariant within one Proceed iteration. The bridge runs
 /// once per triangle and dominates every preserved AnyHit branch. Keep other
 /// state reads lazy in their own block.
@@ -8819,6 +8914,12 @@ fn emit_trace_body(
     let fbt_two_pass = is_front_back_two_pass_shape(rl)
         && (inputs.group_const_flags & ray_flag::FORCE_NON_OPAQUE) == 0
         && (inputs.group_const_flags & ray_flag::FORCE_OPAQUE) != 0;
+    // Checked two-pass FrontBackTrack ([`front_back_checked`]): the force flags are
+    // dynamic, the front faces are traced on `rq_opaque`.
+    let fbt_checked = is_front_back_two_pass_eligible(rl)
+        && front_back_checked()
+        && inputs.rq_opaque.is_some()
+        && (inputs.group_const_flags & (ray_flag::FORCE_NON_OPAQUE | ray_flag::FORCE_OPAQUE)) == 0;
 
     // Two-pass tMax pre-shrink (AnyHit) or zero-exit two-pass pure-opaque FrontBackTrack.
     let (trace_start_blk, two_pass_q1, fbt_two_pass_min_f) =
@@ -8941,6 +9042,29 @@ fn emit_trace_body(
                 },
             );
             (b_start_blk, None, min_f)
+        } else if fbt_checked {
+            // The back faces first, on `rq` (the hit the code after the loop reads).
+            let RayInput::Const(orig_f) = rl.ray_flags else {
+                unreachable!("two-pass FrontBackTrack requires constant ray flags")
+            };
+            let base_opaque = (orig_f & !ray_flag::FORCE_NON_OPAQUE) | ray_flag::FORCE_OPAQUE;
+            let dyn_flags_back = s.m.i32(
+                (base_opaque | ray_flag::CULL_FRONT_FACING_TRIANGLES) & !inputs.group_const_flags,
+            );
+            rq.trace(
+                s,
+                start_blk,
+                inputs.tlas,
+                dyn_flags_back,
+                Ray {
+                    mask,
+                    origin,
+                    t_min,
+                    direction: dir,
+                    t_max,
+                },
+            );
+            (start_blk, None, None)
         } else {
             let dyn_flags = match rl.ray_flags {
                 RayInput::Const(f) => s.m.i32(f & !inputs.group_const_flags),
@@ -8982,52 +9106,97 @@ fn emit_trace_body(
             s.m.terminate(proceed_blk, Term::CondBr(more, proceed_blk, after_blk));
             front_back_min_f = fbt_two_pass_min_f;
         }
+        RayLoopKind::FrontBackTrack { .. } if fbt_checked => {
+            let q_front = inputs.rq_opaque.expect("checked FrontBackTrack has a front-face query");
+            let RayInput::Const(orig_f) = rl.ray_flags else {
+                unreachable!("two-pass FrontBackTrack requires constant ray flags")
+            };
+            let base_opaque = (orig_f & !ray_flag::FORCE_NON_OPAQUE) | ray_flag::FORCE_OPAQUE;
+            let needs_min_front = rl
+                .outputs
+                .iter()
+                .any(|b| matches!(b.output, RayOutput::FrontBackMinFrontT));
+            let more = rq.proceed(s, proceed_blk);
+            let b_done = s.m.new_block();
+            s.m.terminate(proceed_blk, Term::CondBr(more, proceed_blk, b_done));
+            // The back faces' trace committed a front face (a double-sided instance):
+            // its closest back face is not known.
+            let (b_join, b_wrong, b_t) = committed_face_and_t(s, rq, b_done, true, t_max);
+            let mut wrong = b_wrong;
+            let mut check_blk = b_join;
+            let mut two_min = None;
+            let init_i = inputs.init_min_front_t.unwrap_or(inputs.t_max);
+            if needs_min_front {
+                // The front faces nearer than the back face found (or than `t_max`): the
+                // candidate loop sees no front face behind a committed back face either.
+                let dyn_flags_front = s.m.i32(
+                    (base_opaque | ray_flag::CULL_BACK_FACING_TRIANGLES)
+                        & !inputs.group_opaque_const_flags,
+                );
+                q_front.trace(
+                    s,
+                    b_join,
+                    inputs.tlas,
+                    dyn_flags_front,
+                    Ray {
+                        mask,
+                        origin,
+                        t_min,
+                        direction: dir,
+                        t_max: b_t,
+                    },
+                );
+                let f_proceed = s.m.new_block();
+                let f_done = s.m.new_block();
+                s.m.terminate(b_join, Term::Br(f_proceed));
+                let f_more = q_front.proceed(s, f_proceed);
+                s.m.terminate(f_proceed, Term::CondBr(f_more, f_proceed, f_done));
+                let init_f = s.m.cast(f_done, Cast::Bitcast, init_i, f32t);
+                let (f_join, f_wrong, f_t) = committed_face_and_t(s, q_front, f_done, false, init_f);
+                let lt = s.m.cmp(f_join, pred::OLT, f_t, init_f);
+                two_min = Some(s.m.select(f_join, lt, f_t, init_f));
+                wrong = s.m.bin(f_join, Bin::Or, wrong, f_wrong);
+                check_blk = f_join;
+            }
+            // Those lanes run the candidate loop on `rq` after all (it traces again).
+            let fb_start = s.m.new_block();
+            let fb_proceed = s.m.new_block();
+            s.m.terminate(check_blk, Term::CondBr(wrong, fb_start, after_blk));
+            let dyn_flags = s.m.i32(orig_f & !inputs.group_const_flags);
+            rq.trace(
+                s,
+                fb_start,
+                inputs.tlas,
+                dyn_flags,
+                Ray {
+                    mask,
+                    origin,
+                    t_min,
+                    direction: dir,
+                    t_max,
+                },
+            );
+            let init_f = s.m.cast(fb_start, Cast::Bitcast, init_i, f32t);
+            s.m.terminate(fb_start, Term::Br(fb_proceed));
+            let fb_min = emit_front_back_candidates(s, rq, fb_start, fb_proceed, after_blk, init_f, skip_proc);
+            if let Some(two_min) = two_min {
+                let min = s.m.phi(after_blk, f32t);
+                s.m.set_phi(min, vec![(two_min, check_blk), (fb_min, fb_proceed)]);
+                front_back_min_f = Some(min);
+            }
+        }
         RayLoopKind::FrontBackTrack { .. } => {
             let init_i = inputs.init_min_front_t.unwrap_or(inputs.t_max);
             let init_f = s.m.cast(trace_start_blk, Cast::Bitcast, init_i, f32t);
-            let min_phi = s.m.phi(proceed_blk, f32t);
-            let tri_blk = s.m.new_block();
-            let front_blk = s.m.new_block();
-            let back_blk = s.m.new_block();
-            let latch_blk = s.m.new_block();
-
-            let more = rq.proceed(s, proceed_blk);
-            let cand_blk = if skip_proc {
-                s.m.terminate(proceed_blk, Term::CondBr(more, tri_blk, after_blk));
-                None
-            } else {
-                let cb = s.m.new_block();
-                s.m.terminate(proceed_blk, Term::CondBr(more, cb, after_blk));
-                let ctype = rq.integer(s, cb, rq_op::CANDIDATE_TYPE);
-                let zero = s.m.i32(0);
-                let is_tri = s.m.cmp(cb, pred::EQ, ctype, zero);
-                s.m.terminate(cb, Term::CondBr(is_tri, tri_blk, latch_blk));
-                Some(cb)
-            };
-
-            let is_ff = rq.scalar_bit(s, tri_blk, rq_op::CANDIDATE_TRIANGLE_FRONT_FACE);
-            s.m.terminate(tri_blk, Term::CondBr(is_ff, front_blk, back_blk));
-
-            let cand_t = rq.scalar_float(s, front_blk, rq_op::CANDIDATE_TRIANGLE_RAY_T);
-            let lt = s.m.cmp(front_blk, pred::OLT, cand_t, min_phi);
-            let new_min = s.m.select(front_blk, lt, cand_t, min_phi);
-            s.m.terminate(front_blk, Term::Br(latch_blk));
-
-            rq.commit_triangle(s, back_blk);
-            s.m.terminate(back_blk, Term::Br(latch_blk));
-
-            let min_latch = s.m.phi(latch_blk, f32t);
-            let mut latch_in = vec![(new_min, front_blk), (min_phi, back_blk)];
-            if let Some(cb) = cand_blk {
-                latch_in.push((min_phi, cb));
-            }
-            s.m.set_phi(min_latch, latch_in);
-            s.m.terminate(latch_blk, Term::Br(proceed_blk));
-            s.m.set_phi(
-                min_phi,
-                vec![(init_f, trace_start_blk), (min_latch, latch_blk)],
-            );
-            front_back_min_f = Some(min_phi);
+            front_back_min_f = Some(emit_front_back_candidates(
+                s,
+                rq,
+                trace_start_blk,
+                proceed_blk,
+                after_blk,
+                init_f,
+                skip_proc,
+            ));
         }
         RayLoopKind::AnyHit(ah) => {
             let anyhit_bridge_blk = s.m.new_block();
@@ -9895,13 +10064,13 @@ mod tests {
 
         assert!(is_front_back_two_pass_shape(&rl));
         assert!(
-            !is_front_back_two_pass_eligible(&rl),
-            "FrontBackTrack two-pass must be opt-in (off by default for TRIANGLE_CULL_DISABLE parity)"
+            is_front_back_two_pass_eligible(&rl) && front_back_checked(),
+            "FrontBackTrack is lowered as two checked traces by default"
         );
         assert_eq!(
             effective_const_ray_flags(&rl),
-            Some(flags),
-            "default FrontBackTrack preserves FORCE_NON_OPAQUE"
+            Some(flags & !ray_flag::FORCE_NON_OPAQUE),
+            "checked FrontBackTrack gives the force flags dynamically"
         );
         let two_pass_flags = (flags & !ray_flag::FORCE_NON_OPAQUE) | ray_flag::FORCE_OPAQUE;
 
