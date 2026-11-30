@@ -996,6 +996,7 @@ impl Module {
                 // while no `Effect::Writes` intervenes), and wave operations
                 // (block-local: the same lanes run the whole block).
                 if passes & LOADS != 0
+                    && matches!(class, Effect::Reads | Effect::Lanes)
                     && let Some(key) = self.key(i)
                 {
                     match class {
@@ -2721,19 +2722,21 @@ mod tests {
             ..
         } = diamond();
         let seven = m.i32(7);
+        let i32t = m.int(32);
         let top = m.call(entry, reads, vec![seven, seven]);
         let in_then = m.call(then, reads, vec![seven, seven]);
         let in_other = m.call(other, reads, vec![seven, seven]);
+        let joined = m.phi(join, i32t);
+        m.set_phi(joined, vec![(in_then, then), (in_other, other)]);
         let in_join = m.call(join, reads, vec![seven, seven]);
-        let s1 = m.bin(join, Bin::Add, in_then, in_other);
-        let s2 = m.bin(join, Bin::Add, s1, in_join);
-        m.call(join, writes, vec![s2, top]);
+        let sum = m.bin(join, Bin::Add, joined, in_join);
+        m.call(join, writes, vec![sum, top]);
         m.optimise(LOADS | DEAD);
         let stores = super::tests::stores(&m, join);
         assert_eq!(stores.len(), 1);
-        let V::Inst(s2_id) = stores[0][0] else { panic!() };
+        let V::Inst(sum_id) = stores[0][0] else { panic!() };
         assert!(
-            matches!(m.insts[s2_id as usize].op, Op::Bin(Bin::Add, _, z) if z == top),
+            matches!(m.insts[sum_id as usize].op, Op::Bin(Bin::Add, _, z) if z == top),
             "join should reuse entry's dominating read when neither branch writes"
         );
         assert!(
@@ -2742,8 +2745,8 @@ mod tests {
         );
         assert_eq!(
             m.blocks[join].body.len(),
-            3,
-            "join should keep only s1, s2, and the store (redundant read eliminated)"
+            2,
+            "join should keep only sum and the store (redundant read eliminated)"
         );
         m.write();
     }
