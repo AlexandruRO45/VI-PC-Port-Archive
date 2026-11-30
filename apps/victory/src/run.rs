@@ -158,7 +158,50 @@ pub fn run(
     // patched image goes to a folder of its own, beside the stock one.
     let render_1080p = std::env::var("VICTORY_RENDER_1080P").as_deref() == Ok("1");
     let native_1440p = render_1080p || std::env::var("VICTORY_NATIVE_1440P").as_deref() == Ok("1");
-    let images = if native_1440p {
+    // The 1440p profile runs on the Series S identity (`native_1440p::prepare_series_s`):
+    // the interface on a 4K plane of its own, the scene at 2560x1440, blended
+    // by our composer. `VICTORY_1440P_SERIES_X=1` keeps the Series X image
+    // patch (DexNom's), which the 1080p scene needs (its scene scale is the
+    // Series X temporal pass's).
+    let series_s_1440p =
+        native_1440p && !render_1080p && std::env::var("VICTORY_1440P_SERIES_X").as_deref() != Ok("1");
+    let console = if series_s_1440p { Console::SeriesS } else { console };
+    let images = if series_s_1440p {
+        native_1440p::prepare_series_s(&mut prepared)
+            .map_err(|e| if victory_game::identify(&hash).is_some() { e } else { e.context(changed_copy(exe)) })?;
+        // SAFETY: nothing else runs yet. The Series X interface fix
+        // (`draw::State::native_frontend_viewport`) reads this: the interface
+        // has its own plane here, so it stays off.
+        unsafe { std::env::remove_var("VICTORY_NATIVE_1440P") };
+        match upscaler.map(|mode| (mode, native_1440p::prepare_upscaler(&mut prepared, mode))) {
+            Some((mode, Ok(()))) => {
+                let [rw, rh] = mode.render_size([native_1440p::WIDTH, native_1440p::HEIGHT]);
+                println!(
+                    "display        Series S profile: interface 3840x2160 on its own plane, scene {}x{} output, \
+                     drawn at {rw}x{rh} through the title's FidelityFX path ({})",
+                    native_1440p::WIDTH,
+                    native_1440p::HEIGHT,
+                    mode.name()
+                );
+                cfg.cache_subdir(&format!("images/series-s-1440p-upscaler-{}", mode.name()))?
+            }
+            other => {
+                if let Some((_, Err(e))) = other {
+                    println!("upscaling      the title's FidelityFX path was not patched in: {e:#}");
+                }
+                // The Series S FidelityFX upscaler fails at a 1440p output:
+                // the title's own temporal pass, as on Series X.
+                native_1440p::own_upscaler(&mut prepared)?;
+                println!(
+                    "display        Series S profile: interface 3840x2160 on its own plane, scene {}x{} \
+                     (the title's own temporal pass), blended over by the composer",
+                    native_1440p::WIDTH,
+                    native_1440p::HEIGHT
+                );
+                cfg.cache_subdir("images/series-s-1440p")?
+            }
+        }
+    } else if native_1440p {
         anyhow::ensure!(matches!(console, Console::SeriesX), "1440p output needs the Series X profile");
         if upscaler.is_some() && render_1080p {
             println!("display        VICTORY_RENDER_1080P is left out: VICTORY_DLSS_MODE sets the scene's size");

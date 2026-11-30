@@ -82,6 +82,199 @@ pub(super) fn prepare(image: &mut PreparedImage, render_1080p: bool) -> Result<(
     Ok((render_width, render_height))
 }
 
+/// The settings' output size, as the settings function (+0x22434a0) applies
+/// it: `mov eax, [rsi+204h]` (the width), and `mov edx, [rsi+208h]` /
+/// `mov edi, [rsi+208h]` (the height, on its two branches). It goes to the
+/// title's output size (+0xa9438cc), from which the window, the back buffers
+/// (the scene's plane on Series S) and the render size follow.
+const OUTPUT_WIDTH_LOAD: u32 = 0x0224_3531;
+const STOCK_OUTPUT_WIDTH_LOAD: &str = "38d77a38e466c4271809db47ca422b9d5faf83331526c8a5d0b45c05af2169c0";
+const OUTPUT_HEIGHT_LOAD: u32 = 0x0224_353b;
+const STOCK_OUTPUT_HEIGHT_LOAD: &str = "55ba1a8346736f2315598cadd243645fe8e11a9f9009d13872a3404d111f980e";
+const OUTPUT_HEIGHT_LOAD_2: u32 = 0x0224_3548;
+const STOCK_OUTPUT_HEIGHT_LOAD_2: &str = "1cbfb2fdb244eed020db8a91aaba0c4deb4cde01a7b0863de9b1cb3c18f4e939";
+/// The back buffers' size (the scene's plane on Series S, +0x75e6fe0), copied
+/// from the output size by +0x5eb24f0: `mov eax, [output width]`,
+/// `mov edx, [output height]`. It is copied before the settings are first
+/// applied (a run with only the loads above: output 2560x1440, back buffers
+/// still the Series S default 1920x1080, 2026-11-30), and the back buffers
+/// are made again only when the interface plane comes or goes.
+const BACK_BUFFER_WIDTH_LOAD: u32 = 0x05eb_24f0;
+const STOCK_BACK_BUFFER_WIDTH_LOAD: &str = "2a91cc048b8c53355b9026f2ffe0164e74fe1fa070f0e9f04975d294e17662ed";
+const BACK_BUFFER_HEIGHT_LOAD: u32 = 0x05eb_24f6;
+const STOCK_BACK_BUFFER_HEIGHT_LOAD: &str = "35b97e6ba5cc1e07d26a518981f565f23544bfccc4c8fa015c852ab3ed81d50b";
+/// The scene's size, as the render settings give it (+0x1de4030:
+/// `mov ebp, [rsi+114h]`, `mov r12d, [rsi+118h]`; Series S: 1920x1080): the
+/// render size and the temporal pass's output follow from it. With only the
+/// output and back buffers at 1440p the scene was drawn at 1920x1080 into the
+/// top left of the 2560x1440 plane (2026-11-30).
+const SCENE_WIDTH_LOAD: u32 = 0x01de_4070;
+const STOCK_SCENE_WIDTH_LOAD: &str = "56c837394ed0fe38bacdaa3988e41bbc7b5e8d8beb38d38b538f2f195383047b";
+const SCENE_HEIGHT_LOAD: u32 = 0x01de_40a5;
+const STOCK_SCENE_HEIGHT_LOAD: &str = "89394e968c3f5abba55496bcf1d78fe7531ff27bbc7339d7585fced5abb86d50";
+/// The Series S scanout reservation (`mov eax, 5200000h`, beside the Series X
+/// one at [`SCANOUT_RESERVATION`]): two 4K interface planes and two 1080p back
+/// buffers. Larger back buffers do not fit (the title's memory hook refuses
+/// them, a breakpoint in +0x247ad10, 2026-11-30), and a reservation more than
+/// 2 MiB too large is the title's own breakpoint there.
+const SERIES_S_SCANOUT_RESERVATION: u32 = 0x0247_ad45;
+const STOCK_SERIES_S_SCANOUT_RESERVATION: &str = "a340c3009ebea30910fc5d24339991a39686454bd0a3764238c252b0cdc657f3";
+
+/// The title's memory buckets per console (+0x6186250, 0x50 bytes a console,
+/// Series S first; nine sizes from +8), which +0x1e1ced0 copies by the
+/// device type. Series S's graphics bucket (the third, write-combined, 1277
+/// MB against Series X's 2199 MB) overflows with a 1440p scene: a buffer of
+/// the scene's is refused and the title stops at its allocator's breakpoint
+/// (+0x4fac40e, 2026-11-30). The Series S row takes the Series X row's sizes,
+/// read from the image itself.
+const MEMORY_BUCKETS: u32 = 0x0618_6250;
+const MEMORY_BUCKETS_ROW: u32 = 0x50;
+const STOCK_SERIES_S_BUCKETS: &str = "c6e65038cd7fc42a7a564af05dfef6ede61075dda03e9d2865f204563ec07c92";
+/// The transient render-target pool's pages by console (+0x1d488a0:
+/// `mov eax, 1290h` for Series S, `mov esi, 2C60h` for Series X, 64 KiB
+/// each): Series S's 297 MB do not hold a 1440p frame's targets (363 MB
+/// asked, the pool's breakpoint at +0x2473e88, 2026-11-30). Series S takes
+/// the Series X count.
+const SERIES_S_TRANSIENT_PAGES: u32 = 0x01d4_88ac;
+const STOCK_SERIES_S_TRANSIENT_PAGES: &str = "5c0e42b2b8384115308796b9a5ea188317ef4e2b85e5c1d97ed1b49b2d12beca";
+const SERIES_X_TRANSIENT_PAGES: u32 = 0x01d4_88b1;
+const STOCK_SERIES_X_TRANSIENT_PAGES: &str = "8f36c9bf87669dca017b5548f2efaab7bd12d0cd6e2d63f9bc76cbd922889c5c";
+
+/// Bytes of the scanout reservation for two interface planes of 3840x2160
+/// and two back buffers of `width` x `height`: tiled RGBA8 (64 KiB swizzle),
+/// each on 64 KiB, the whole on 2 MiB.
+fn series_s_scanout_bytes(width: u32, height: u32) -> Result<u32> {
+    let one = |width, height| -> Result<u64> {
+        let t = Texture::new(&TextureDesc {
+            dimension: Dimension::Tex2d,
+            width,
+            height,
+            depth_or_array: 1,
+            mips: 1,
+            format: 28,
+            samples: 1,
+            swizzle: Swizzle::SW_64KB_D_X,
+        })
+        .map_err(|error| anyhow::anyhow!("scanout layout {width}x{height}: {error:?}"))?;
+        Ok(t.size.next_multiple_of(64 * 1024))
+    };
+    let total = (one(3840, 2160)? * 2 + one(width, height)? * 2).next_multiple_of(2 << 20);
+    Ok(u32::try_from(total)?)
+}
+/// The two functions that pick the upscaler by console (VIctory's
+/// `KnownBuild::patches`, from fxceless/victory-fork#798): on a Series S
+/// with the FidelityFX capability, type 7 (the FidelityFX path), else 6 (the
+/// title's own temporal pass). Checked by their first six bytes.
+const UPSCALER_CHOICE: u32 = 0x007e_93f0;
+const STOCK_UPSCALER_CHOICE: &str = "59defa2d93d274a16cd8a17ae9a0781c0e283f76e0c3bf806365f103d0a6b6bc";
+const UPSCALER_CHOICE_COPY: u32 = 0x0540_0190;
+const STOCK_UPSCALER_CHOICE_COPY: &str = "056848759fb757bfa292bfe7b546396cef1a21105581cae15e4394773a6518fc";
+
+/// The 1440p profile on the Series S identity (`VICTORY_NATIVE_1440P=1`):
+/// the title presents two planes there, its scene and its interface, and
+/// draws the interface at 3840x2160 on a plane of its own (the display mode
+/// the console reports stays 4K); our composer blends the interface over the
+/// scene (premultiplied, as VIctory's archive branch did). Only the output
+/// size is changed, to 2560x1440, and with it the scene's plane: the title's
+/// temporal pass draws a Series S scene at its full output size (its scale is
+/// 1.0 there, +0x1fb4300, against 2/3 on Series X), so the scene is drawn at
+/// 2560x1440. Series X draws its interface on the 4K canvas and projects
+/// parts of it wrongly on a 1440p target (`draw::State::native_frontend_viewport`);
+/// on its own plane it needs no fix.
+///
+/// The Series S FidelityFX upscaler is made for its own sizes only (1080p
+/// out) and fails at a 1440p output, so with `own_upscaler` (no DLSS path)
+/// both upscaler choices return 6, the title's own temporal pass, as on
+/// Series X ([`own_upscaler`]); with the DLSS path [`prepare_upscaler`] takes
+/// renderer 7 over. Every patched place is checked against the stock bytes
+/// first; nothing is written if one differs.
+pub(super) fn prepare_series_s(image: &mut PreparedImage) -> Result<()> {
+    ensure!(
+        image.original_hash.to_hex().as_str() == RETAIL_BUILD,
+        "the Series S 1440p profile is only known for the retail build {RETAIL_BUILD}"
+    );
+    ensure!(same(&field::<6>(image, OUTPUT_WIDTH_LOAD)?[..], STOCK_OUTPUT_WIDTH_LOAD), "unexpected output width load");
+    ensure!(same(&field::<6>(image, OUTPUT_HEIGHT_LOAD)?[..], STOCK_OUTPUT_HEIGHT_LOAD), "unexpected output height load");
+    ensure!(
+        same(&field::<6>(image, OUTPUT_HEIGHT_LOAD_2)?[..], STOCK_OUTPUT_HEIGHT_LOAD_2),
+        "unexpected output height load (second branch)"
+    );
+    ensure!(
+        same(&field::<6>(image, BACK_BUFFER_WIDTH_LOAD)?[..], STOCK_BACK_BUFFER_WIDTH_LOAD),
+        "unexpected back buffer width load"
+    );
+    ensure!(
+        same(&field::<6>(image, BACK_BUFFER_HEIGHT_LOAD)?[..], STOCK_BACK_BUFFER_HEIGHT_LOAD),
+        "unexpected back buffer height load"
+    );
+    ensure!(
+        same(&field::<5>(image, SERIES_S_SCANOUT_RESERVATION)?[..], STOCK_SERIES_S_SCANOUT_RESERVATION),
+        "unexpected Series S scanout reservation"
+    );
+    // The stock reservation is this sum for 1080p back buffers.
+    ensure!(
+        series_s_scanout_bytes(1920, 1080)? == 0x0520_0000,
+        "the Series S scanout reservation does not add up to the stock size"
+    );
+    ensure!(
+        same(&field::<0x48>(image, MEMORY_BUCKETS + 8)?[..], STOCK_SERIES_S_BUCKETS),
+        "unexpected Series S memory buckets"
+    );
+    let series_x_buckets = *field::<0x48>(image, MEMORY_BUCKETS + MEMORY_BUCKETS_ROW + 8)?;
+    let bucket = |row: &[u8; 0x48], i: usize| u64::from_le_bytes(row[i * 8..i * 8 + 8].try_into().unwrap_or([0; 8]));
+    ensure!(
+        bucket(&series_x_buckets, 2) > bucket(field::<0x48>(image, MEMORY_BUCKETS + 8)?, 2),
+        "the Series X graphics bucket is not the larger one"
+    );
+    ensure!(same(&field::<6>(image, SCENE_WIDTH_LOAD)?[..], STOCK_SCENE_WIDTH_LOAD), "unexpected scene width load");
+    ensure!(same(&field::<7>(image, SCENE_HEIGHT_LOAD)?[..], STOCK_SCENE_HEIGHT_LOAD), "unexpected scene height load");
+    ensure!(
+        same(&field::<5>(image, SERIES_S_TRANSIENT_PAGES)?[..], STOCK_SERIES_S_TRANSIENT_PAGES),
+        "unexpected Series S transient pool size"
+    );
+    ensure!(
+        same(&field::<5>(image, SERIES_X_TRANSIENT_PAGES)?[..], STOCK_SERIES_X_TRANSIENT_PAGES),
+        "unexpected Series X transient pool size"
+    );
+    let reservation = series_s_scanout_bytes(WIDTH, HEIGHT)?;
+    field::<5>(image, SERIES_S_SCANOUT_RESERVATION)?[1..].copy_from_slice(&reservation.to_le_bytes());
+    *field::<0x48>(image, MEMORY_BUCKETS + 8)? = series_x_buckets;
+    // The Series X immediate into the Series S `mov eax, imm32`.
+    let series_x_pages: [u8; 4] = field::<5>(image, SERIES_X_TRANSIENT_PAGES)?[1..].try_into()?;
+    field::<5>(image, SERIES_S_TRANSIENT_PAGES)?[1..].copy_from_slice(&series_x_pages);
+    let [w0, w1, w2, w3] = WIDTH.to_le_bytes();
+    let [h0, h1, h2, h3] = HEIGHT.to_le_bytes();
+    // `mov eax, 2560; nop`, `mov edx, 1440; nop`, `mov edi, 1440; nop`.
+    *field::<6>(image, OUTPUT_WIDTH_LOAD)? = [0xb8, w0, w1, w2, w3, 0x90];
+    *field::<6>(image, OUTPUT_HEIGHT_LOAD)? = [0xba, h0, h1, h2, h3, 0x90];
+    *field::<6>(image, OUTPUT_HEIGHT_LOAD_2)? = [0xbf, h0, h1, h2, h3, 0x90];
+    *field::<6>(image, BACK_BUFFER_WIDTH_LOAD)? = [0xb8, w0, w1, w2, w3, 0x90];
+    *field::<6>(image, BACK_BUFFER_HEIGHT_LOAD)? = [0xba, h0, h1, h2, h3, 0x90];
+    // `mov ebp, 2560; nop`, `mov r12d, 1440; nop`.
+    *field::<6>(image, SCENE_WIDTH_LOAD)? = [0xbd, w0, w1, w2, w3, 0x90];
+    *field::<7>(image, SCENE_HEIGHT_LOAD)? = [0x41, 0xbc, h0, h1, h2, h3, 0x90];
+    Ok(())
+}
+
+/// Both upscaler choices return 6: the title's own temporal pass on Series S
+/// too, whose FidelityFX upscaler is made for its own sizes only. Checked
+/// against the stock bytes first; nothing is written if one differs.
+pub(super) fn own_upscaler(image: &mut PreparedImage) -> Result<()> {
+    ensure!(
+        image.original_hash.to_hex().as_str() == RETAIL_BUILD,
+        "the upscaler choice is only known for the retail build {RETAIL_BUILD}"
+    );
+    ensure!(same(&field::<6>(image, UPSCALER_CHOICE)?[..], STOCK_UPSCALER_CHOICE), "unexpected upscaler choice");
+    ensure!(
+        same(&field::<6>(image, UPSCALER_CHOICE_COPY)?[..], STOCK_UPSCALER_CHOICE_COPY),
+        "unexpected upscaler choice (the per-frame copy)"
+    );
+    // `mov eax, 6; ret`.
+    *field::<6>(image, UPSCALER_CHOICE)? = [0xb8, 6, 0, 0, 0, 0xc3];
+    *field::<6>(image, UPSCALER_CHOICE_COPY)? = [0xb8, 6, 0, 0, 0, 0xc3];
+    Ok(())
+}
+
 /// The title's renderer selection: `mov eax, 6; cmovne eax, ecx` (the
 /// title's own temporal pass, or on Series S with the upscaler there the
 /// FidelityFX path, 7).
@@ -217,5 +410,34 @@ mod tests {
                 assert!(prepare_upscaler(&mut image, mode).is_err());
             }
         }
+    }
+
+    /// With the retail executable (as above): the Series S profile's output
+    /// loads give 2560x1440, the upscaler choices 6, and either works with
+    /// the upscaler path after it.
+    #[test]
+    fn patches_the_series_s_profile() {
+        let Some(path) = std::env::var_os("VICTORY_DISPLAY_PROFILE_TEST_IMAGE") else {
+            return;
+        };
+        let bytes = std::fs::read(path).unwrap();
+        let mut image = victory_loader::prepare(&bytes).unwrap();
+        prepare_series_s(&mut image).unwrap();
+        let width = *field::<6>(&mut image, OUTPUT_WIDTH_LOAD).unwrap();
+        assert_eq!((width[0], u32::from_le_bytes(width[1..5].try_into().unwrap())), (0xb8, WIDTH));
+        let back = *field::<6>(&mut image, BACK_BUFFER_WIDTH_LOAD).unwrap();
+        assert_eq!(u32::from_le_bytes(back[1..5].try_into().unwrap()), WIDTH);
+        for at in [OUTPUT_HEIGHT_LOAD, OUTPUT_HEIGHT_LOAD_2, BACK_BUFFER_HEIGHT_LOAD] {
+            let height = *field::<6>(&mut image, at).unwrap();
+            assert_eq!(u32::from_le_bytes(height[1..5].try_into().unwrap()), HEIGHT);
+        }
+        let mut own = victory_loader::prepare(&bytes).unwrap();
+        prepare_series_s(&mut own).unwrap();
+        own_upscaler(&mut own).unwrap();
+        assert_eq!(*field::<6>(&mut own, UPSCALER_CHOICE).unwrap(), [0xb8, 6, 0, 0, 0, 0xc3]);
+        assert!(own_upscaler(&mut own).is_err());
+        prepare_upscaler(&mut image, Mode::Quality).unwrap();
+        // Patched once, refused.
+        assert!(prepare_series_s(&mut image).is_err());
     }
 }

@@ -21,8 +21,9 @@ param(
     [Parameter(Mandatory)][string]$Exe,
     [ValidateSet('diag', 'release')][string]$Build = 'release',
     [switch]$SeriesS,
-    # 1440: output and scene 2560x1440 (Series X, the image is patched); 1080to1440: scene 1920x1080 upscaled by
-    # the title; 4k: the stock Series X output (3840x2160).
+    # 1440: scene 2560x1440 on the Series S identity, the interface on a 4K plane of its own blended over it
+    # (VICTORY_1440P_SERIES_X=1: the Series X image patch instead); 1080to1440: scene 1920x1080 upscaled by the
+    # title (Series X); 4k: the stock Series X output (3840x2160).
     [ValidateSet('1440', '1080to1440', '4k')][string]$Res = '1440',
     # DLSS Super Resolution in place of the title's upscaling; needs NVIDIA Streamline (README).
     [ValidateSet('off', 'dlaa', 'quality', 'balanced', 'performance')][string]$Dlss = 'balanced',
