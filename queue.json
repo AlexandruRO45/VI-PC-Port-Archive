@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T08:10:20Z",
+  "generated_at": "2026-11-30T08:11:59Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 425,
+    "gate_passing_candidates": 426,
     "needing_tests": 179,
-    "ready_to_merge": 3,
+    "ready_to_merge": 4,
     "llm_cached": 179,
     "llm_calls_this_run": 0
   },
@@ -5389,6 +5389,16 @@
       "checked_by": [
         "johnbf8x",
         "jsalzy"
+      ]
+    },
+    {
+      "number": 2955,
+      "title": "D3D12.X: with XCL_LOOK_STATS=2 split a present's time on the submitter",
+      "url": "https://github.com/xcl-dev/xcl/pull/2955",
+      "head_sha": "2aeec61c045fe315ae3f0ed6e6d4f1e03b05417b",
+      "checked_by": [
+        "jsalzy",
+        "tiagonleal"
       ]
     },
     {
