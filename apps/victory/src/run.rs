@@ -71,6 +71,7 @@ pub fn run(
             println!("build          {} ({hash})", build.label);
             if execute {
                 check_startup_archive(&title_dir.join(build.startup_archive))?;
+                check_archives(title_dir)?;
             }
         }
         None => println!("build          unknown ({hash})"),
@@ -220,6 +221,46 @@ fn check_startup_archive(path: &Path) -> Result<()> {
         path.display()
     );
     Ok(())
+}
+
+/// Every RPF archive under `dir` opens as the title's storage opens it and
+/// starts with an RPF9 header. A dump still being copied or downloaded
+/// (headers still zero, files held open by the downloader) ends the run at
+/// the title's own assert in its first mounts (`+0x1ce6e13` on Series
+/// 1.0.2.1, #2613 and duplicates) with nothing saying why.
+fn check_archives(dir: &Path) -> Result<()> {
+    let bad: Vec<String> = walkdir::WalkDir::new(dir)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("rpf")))
+        .filter_map(|e| archive_problem(e.path()).map(|why| format!("{}: {why}", e.path().display())))
+        .collect();
+    anyhow::ensure!(
+        bad.is_empty(),
+        "{} game archive(s) cannot be used (a download or copy still running, or an incomplete dump):\n  {}",
+        bad.len(),
+        bad.join("\n  ")
+    );
+    Ok(())
+}
+
+/// Why `path` cannot serve as an RPF9 archive, if it cannot.
+fn archive_problem(path: &Path) -> Option<String> {
+    use std::io::Read;
+
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true);
+    // As the title's storage opens it: a file another program still writes
+    // (a downloader) is refused.
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut open, 1); // FILE_SHARE_READ
+    let mut magic = [0; 4];
+    match open.open(path).and_then(|mut f| f.read_exact(&mut magic)) {
+        Err(e) if e.raw_os_error() == Some(32) => Some("in use by another program".into()),
+        Err(e) => Some(format!("cannot be read ({e})")),
+        Ok(()) if magic != *b"9FPR" => Some("no RPF9 header (incomplete or damaged)".into()),
+        Ok(()) => None,
+    }
 }
 
 /// The debugging aids (README): scheduled stack dumps, watched values and
@@ -493,6 +534,30 @@ mod absent_tests {
 #[cfg(all(test, windows))]
 mod tests {
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn archives_still_downloading_are_named_before_the_title_runs() {
+        // Given a dump with a whole archive, one whose header is still zeros, one held open for writing, and a non-archive
+        let dir = std::env::temp_dir().join(format!("victory-archives-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("pack")).unwrap();
+        std::fs::write(dir.join("common.rpf"), b"9FPR....").unwrap();
+        std::fs::write(dir.join("pack").join("packs.rpf"), [0u8; 8]).unwrap();
+        std::fs::write(dir.join("notes.txt"), b"").unwrap();
+        let held = dir.join("anim.rpf");
+        std::fs::write(&held, b"9FPR....").unwrap();
+        let writer = std::fs::OpenOptions::new().write(true).open(&held).unwrap();
+        // When the archives are checked
+        let err = super::check_archives(&dir).unwrap_err().to_string();
+        // Then the zeroed and the held one are named, why each fails, and the whole archive is not
+        assert!(err.contains("packs.rpf: no RPF9 header"), "{err}");
+        #[cfg(windows)]
+        assert!(err.contains("anim.rpf: in use by another program"), "{err}");
+        assert!(!err.contains("common.rpf") && !err.contains("notes.txt"), "{err}");
+        drop(writer);
+        std::fs::remove_file(dir.join("pack").join("packs.rpf")).unwrap();
+        assert!(super::check_archives(&dir).is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn loader_lock_is_reentrant_and_exclusive() {
