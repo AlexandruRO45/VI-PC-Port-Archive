@@ -27,7 +27,7 @@ No tools, no build, no AI assistant. You need your own copy of the title and abo
 
    | Setting | Choices |
    |---|---|
-   | Resolution | 1080p class (Series S profile: lightest, no DLSS), 1440p (Series X profile, the tested one), 4K (Series X profile) |
+   | Resolution | 1080p class (Series S profile: lightest), 1440p (Series X profile, the tested one), 4K (Series X profile) |
    | DLSS | Off, DLAA, Quality, Balanced, Performance (NVIDIA; needs the Streamline folder, see *Set up*) |
    | Frame Generation | Off / On (RTX 40 or later, with DLSS) |
    | Display | Fullscreen (borderless), borderless window, window with a title bar |
@@ -37,6 +37,13 @@ No tools, no build, no AI assistant. You need your own copy of the title and abo
    | Frame rate | 30 fps (the title's own), 40, 60 (see *What frame rate will I get?*) |
    | Process priority, Log, further switches | as named |
    | Layer build | Release, or Diagnostics if you built `victory-diag.exe` and put it beside the launcher: F2 then saves the frame being drawn for a bug hunt |
+
+   **DLSS and Frame Generation are greyed out** until the launcher knows where NVIDIA's Streamline SDK is.
+   NVIDIA's licence does not let us ship it, so you download it once: `streamline-sdk-v2.14.16.zip` from
+   <https://github.com/NVIDIA-RTX/Streamline/releases>, unpack it anywhere, then in the launcher window press the
+   button in the **Streamline folder** row and choose the unpacked folder (or its `bin\x64`, which holds
+   `sl.interposer.dll`). A folder named `streamline` beside `Foxhound.exe` is found without asking. No other
+   DLL is needed.
 
 5. Behind a loading screen the launcher translates the title's shaders (2 to 5 minutes, once per version of
    foxhound) and compiles the pipelines earlier runs asked for (seconds; minutes after an update of foxhound or
@@ -151,6 +158,32 @@ What is known to be wrong:
   other programs).
 - Nothing past the first boat ride is tested by us. Frame-generation tools that work on the window from outside
   (Lossless Scaling) see uneven frame times and look unstable.
+
+New in v0.8.2:
+
+- **Heavy lighting runs much faster on NVIDIA cards.** Four kinds of the console's float instructions (max, min,
+  median of three, and its "0 times anything is 0" multiply) are now written as the card's own instructions where
+  they give the console's results to the bit (checked on the card, underflows and NaNs included). In replays of
+  a night city frame the title's GPU work took 8 to 10 ms less (the volumetric light pass 5.0 to 1.2 ms, the
+  tiled lighting 4.1 to 0.2 ms) when the card was near its memory limit, as 8 and 12 GB cards are.
+  `VICTORY_HOST_FLOAT=0` turns it off.
+- **Less GPU time for our own change checks:** the card compares changed memory in one pass per resource instead
+  of one per range (port of VIctory-NVIDIA 330d1c27).
+- **Water without dark blocks** on NVIDIA cards (the tiled water lighting lit every tile).
+- **Ground next to water** drawn from the right terrain pages (the terrain page table gets its host copy).
+- **GPU particle emitters** that were dropped now translate.
+- **CPU side:** the next submission is prepared while one is sent, the write watch is asked beside the first
+  steps, and the memory a submission refreshes is guarded in one go (PR #80, by Grein). On by default in the launcher.
+- **Launcher:** DLSS **Balanced** and a steady **30 fps** by default (60 can be chosen: more frames in light scenes, uneven in busy ones);
+  AMD FSR 3 frame generation also with FidelityFX SDK 2.3.0's DLLs (PR #77, by kc01-8); Sony pads over raw HID and
+  Windows kept awake while playing (PR #59); Windows 10 through a D3D12 runtime folder (PR #26); Wine/Proton keeps
+  pipelines between starts (PR #66); DLSS works when the NVIDIA app overrides its mode (issue #10).
+- **The ocean's height map** is read back for the title's CPU on both consoles' layouts (PR #71, DoubleGhosty's
+  code via kibagami-nc).
+- Shaders are translated once more on the first start of v0.8.2 (several minutes; once).
+
+Still open: black patches on some ground and building walls; 8 GB cards run short of memory (see issue #68);
+in dense places the frame rate still drops into the mid 20s on the test PC.
 
 Fixed since the first public build:
 
@@ -288,7 +321,7 @@ Fixed since the first public build:
 its own compute shaders, which this layer cannot run fast enough yet. An estimate stands in for indirect light and
 for reflections on opaque surfaces and glass. Water reflects the sky only; it does not mirror boats or islands yet.
 
-**Is DLSS on?** With Streamline set up, DLSS Super Resolution (Quality) replaces the title's own upscaler by
+**Is DLSS on?** With Streamline set up, DLSS Super Resolution (Balanced by default) replaces the title's own upscaler by
 default; the launcher has the other modes (Balanced and Performance take load off the card: fewer slow seconds
 in cutscenes, see the table above). Frame Generation is off unless you turn it on. DLSS gets the title's own
 motion vectors and depth: the layer answers the title's FidelityFX upscaler call with DLSS.
@@ -358,8 +391,13 @@ linked, and requests for them are closed without an answer.
 
 ## What you need
 
-- **Windows 11** (x64), a CPU with AVX2, 32 GB of RAM or more, an SSD. Windows 10's own Direct3D 12 lacks the
-  Shader Model 6.6 descriptor heaps that every translated shader uses: there the program says so and stops.
+- **Windows 11 or Windows 10** (x64), a CPU with AVX2, 32 GB of RAM or more, an SSD. Windows 10's own Direct3D 12
+  lacks the Shader Model 6.6 descriptor heaps that every translated shader uses. There `victory.exe` loads
+  Microsoft's newer runtime (the D3D12 Agility SDK) from a `D3D12` folder beside it: `scripts\get-d3d12.ps1 -Dir
+  <the folder of victory.exe>` fetches it from nuget.org and keeps it only when Microsoft signed it
+  (`build-launcher.ps1 -Package` puts `agility\D3D12` into the release folder). On Windows 10 without it the
+  launcher offers to fetch it before the first start; without the folder the program says so and stops. Tested on
+  Windows 10 22H2.
 - **RAM and page file together at least 52 GB**, or a page file whose size Windows manages (the default). While
   the game runs the test PC commits about 48 GB in all; past Windows' limit the title stops ("Failed to
   allocate ..."). The launcher warns before Play when the page file is off or too small, and says how to fix it.
@@ -422,7 +460,7 @@ development:
 
 | Option | What |
 |---|---|
-| *(none)* | Series X profile, 2560x1440, DLSS Quality (if Streamline is set up), all fixes on |
+| *(none)* | Series X profile, 2560x1440, DLSS Balanced (if Streamline is set up), all fixes on |
 | `-Dlss off` / `dlaa` / `balanced` / `performance` | the title's own upscaling, or another DLSS mode |
 | `-FrameGen` | DLSS Frame Generation (about +1.4 GB of VRAM) |
 | `-SeriesS` | the Series S profile: 1280x720 inside, faster, softer |
@@ -492,6 +530,8 @@ Every `VICTORY_...` switch is described in a comment where the code reads it. Th
 | `VICTORY_SPLIT_SUBMIT` | off | `N`: a submission goes to the card as one call per N runs instead of one call; against device losses near a full card on AMD RDNA2 (PR #30, by Ingenioeren, after Belobug) |
 | `VICTORY_RESIDENCY_LIMITED` | RAM test | `1`: the memory budgets of a PC with 32 GB or less, whatever the RAM (`0`: never); against device losses as the world streams in on AMD RDNA2 (PR #31, by Ingenioeren, after Belobug) |
 | `VICTORY_FSR_RESET` | off | `1`: the title's own FidelityFX upscaling runs with its history reset every frame, against trails behind moving people on that path (PR #32, by Ingenioeren) |
+| `VICTORY_HID_PADS` | on | `0`: gamepads from XInput only; on, DualShock 4, DualSense and DualSense Edge are also read over raw HID (USB and Bluetooth) in the slots XInput leaves free (PR #59, by hatefulpineapple) |
+| `VICTORY_KEEP_AWAKE` | on | `0`: Windows may sleep while the game runs (a gamepad does not reset its idle timer) |
 | `VICTORY_HDR_INFO`, `VICTORY_HDR_ENABLED` | off | tests only: fill the title's HDR display information, or answer that HDR is on (the picture is still SDR) |
 | `VICTORY_ASK_HOLD_ALL` | off | `1`: a write-watch asking holds all memory, as before |
 | `VICTORY_SCRATCH_WB` | on (in the code) | the lists' scratch memory is write-back memory the card reads (`0`: write-combined, as before) |
