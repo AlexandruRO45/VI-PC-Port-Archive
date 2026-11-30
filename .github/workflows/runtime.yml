@@ -503,6 +503,7 @@ jobs:
           spirv-val --target-env vulkan1.2 runtime/build/predicated_copy.spv
           runtime/build/vk_predicated_copy_test
       - name: GPU tests on llvmpipe
+        shell: bash
         run: |
           vulkaninfo --summary | grep -E 'deviceName.*llvmpipe'  # fails the step if llvmpipe isn't there
           python3 -I scripts/run_gpu_tests.py --build runtime/build --llvm-mc /usr/lib/llvm-21/bin/llvm-mc --work "$RUNNER_TEMP/gpu-native"
@@ -592,6 +593,7 @@ jobs:
           python-version: "3.12"
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: Install MoltenVK, the Vulkan headers and loader, llvm-mc, SPIRV-Tools and glslang
+        shell: bash
         run: |
           brew install llvm molten-vk vulkan-headers vulkan-loader vulkan-tools spirv-tools glslang ninja
           LLVM_MC="$(brew --prefix llvm)/bin/llvm-mc"  # keg-only: not on PATH
