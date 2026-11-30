@@ -2968,6 +2968,13 @@ pub(crate) static WC_LEFT: AtomicU64 = AtomicU64::new(0);
 /// Where a shader wrote in between, through a view nobody declared, the
 /// shader's stays.
 fn send_changed() -> bool {
+    // (By turns with `LEONIDA_AB=<s>,LEONIDA_SEND_CHANGED`: either way a refresh
+    // leaves the CPU's side as title memory, and the card's as what went up,
+    // so the way may change between submissions.)
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick("LEONIDA_SEND_CHANGED") {
+        return on && crate::copystat::mode() == 0;
+    }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         #[cfg(feature = "diagnostics")]
