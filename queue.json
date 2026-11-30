@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T23:48:36Z",
+  "generated_at": "2026-11-30T23:50:21Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 542,
-    "needing_tests": 210,
+    "gate_passing_candidates": 539,
+    "needing_tests": 209,
     "ready_to_merge": 32,
-    "llm_cached": 210,
+    "llm_cached": 209,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -2690,37 +2690,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3387,
-      "title": "D3D12.X: clamp single-adapter NodeMask on CreateRootSignature",
-      "url": "https://github.com/xcl-dev/xcl/pull/3387",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "bbb55ad2e725b0ebdb4a5f7d3b28bcf0bc1b6a31",
-      "updated_at": "2026-11-30T16:03:07Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new root_signature_tests unit test on a WARP-capable Windows host, then a D3D12.X smoke run. Confirm root signature creation with NodeMask 2 and 0xff succeeds on real and fallback paths.",
-      "red_flags": [
-        "Clamps NodeMask to 1 unconditionally, with no check that the device is single-adapter; multi-node devices would also be affected.",
-        "New test depends on WARP and on the PC runtime rejecting NodeMask 2, so it may be brittle across driver and OS versions.",
-        "Only real.rs is changed, and the test calls the hooked dev_create_root_signature directly, so behavior outside the unit test is not covered."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3386,
       "title": "D3D12.X: strip console-only fence flags on CreateFence",
       "url": "https://github.com/xcl-dev/xcl/pull/3386",
@@ -4273,7 +4242,7 @@
       "author": "Alox0099",
       "base": "main",
       "head_sha": "a59afc8dc572c6a7da8a1265f81267a44cf7b8c4",
-      "updated_at": "2026-11-30T22:47:32Z",
+      "updated_at": "2026-11-30T23:47:12Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",

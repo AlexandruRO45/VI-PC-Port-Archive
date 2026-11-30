@@ -1873,20 +1873,6 @@
       "test_tier": 2,
       "testing_hint": "Run fence_flags_tests on a Windows host with WARP. Confirm CreateFence with console-only flag bits (0x8, 0x10000, upper 32-bit bits) succeeds, returns the initial completed value, and is tracked; then run a 60s D3D12.X s"
     },
-    "3387:bbb55ad2e725b0ebdb4a5f7d3b28bcf0bc1b6a31": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Clamps NodeMask to 1 unconditionally, with no check that the device is single-adapter; multi-node devices would also be affected.",
-        "New test depends on WARP and on the PC runtime rejecting NodeMask 2, so it may be brittle across driver and OS versions.",
-        "Only real.rs is changed, and the test calls the hooked dev_create_root_signature directly, so behavior outside the unit test is not covered."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run the new root_signature_tests unit test on a WARP-capable Windows host, then a D3D12.X smoke run. Confirm root signature creation with NodeMask 2 and 0xff succeeds on real and fallback paths."
-    },
     "3390:e5e72570345d7250916405b0192c91acb85bdf6b": {
       "gpu_targets": [
         "nvidia",
