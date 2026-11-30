@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T09:29:18Z",
+  "generated_at": "2026-11-30T09:30:44Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 441,
@@ -116,7 +116,7 @@
       "author": "adiologydev",
       "base": "main",
       "head_sha": "03ceddb0be3d06287ca21ae800dbb0d7f98049e7",
-      "updated_at": "2026-11-30T09:26:30Z",
+      "updated_at": "2026-11-30T09:28:38Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
