@@ -4,7 +4,9 @@
 // A flip-model swap chain on the title window, created on the queue the title presents with; each
 // present draws its planes into the back buffer, bottom to top, with the plane compositor
 // (plane_compositor.h: one full-window triangle a plane; a surface is usually larger than the
-// window), and flips. Plane 0 alone by default; every plane with X2W_PRESENT_COMPOSITE=1. Diagnostics go to the window title, because GDI drawing does not mix with a
+// window), and flips. Plane 0 alone for a one-plane present; every selected plane otherwise. The
+// compositor capacity is fixed on the first present so a later multi-plane present can still draw
+// every plane. Diagnostics go to the window title, because GDI drawing does not mix with a
 // flip-model swap chain.
 
 struct WindowPresenter {
@@ -20,7 +22,7 @@ struct WindowPresenter {
     UINT width = 0, height = 0;
     bool failed = false;
 };
-constexpr UINT window_planes = 4;
+constexpr UINT window_planes = x2w_startup::window_present_max_planes;
 WindowPresenter window_presenter;
 LONG window_presents;
 
@@ -142,7 +144,16 @@ bool create_window_presenter(ID3D12CommandQueue* queue, HWND window, UINT plane_
     if (SUCCEEDED(hr)) hr = p.list->Close();
     if (SUCCEEDED(hr)) hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&p.fence));
     p.reached = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (SUCCEEDED(hr)) hr = p.compositor.create(device, DXGI_FORMAT_R8G8B8A8_UNORM, plane_capacity);
+    if (SUCCEEDED(hr)) {
+        hr = p.compositor.create(device, DXGI_FORMAT_R8G8B8A8_UNORM, plane_capacity);
+        if (FAILED(hr) && plane_capacity > 1) {
+            // A missing blend pipeline must not disable the whole output window. A one-plane
+            // present only needs the opaque pipeline, so retry with that capacity.
+            log("x2w-present compositor capacity %u failed 0x%08lx; retrying with one plane",
+                plane_capacity, static_cast<unsigned long>(hr));
+            hr = p.compositor.create(device, DXGI_FORMAT_R8G8B8A8_UNORM, 1);
+        }
+    }
     log("x2w-present window swap chain %ux%u -> 0x%08lx", p.width, p.height, static_cast<unsigned long>(hr));
     check_device("window presenter", 0);
     return SUCCEEDED(hr);
@@ -163,7 +174,8 @@ bool presentable_surface(ID3D12Resource* surface)
 
 // Composites the steps of a present (present_planes.h composite_steps) into the window and flips.
 // plane_surfaces[step.plane] is that plane's surface (resting in COMMON and presentable), or null to
-// leave it out. Returns false if not shown.
+// leave it out. plane_capacity is fixed for the window presenter's lifetime: pass the largest present
+// it can draw, not this present's step count. Returns false if not shown.
 bool present_to_window(ID3D12CommandQueue* queue, const x2w_startup::PlaneStep* steps, unsigned count,
                        ID3D12Resource* const* plane_surfaces, UINT plane_capacity)
 {

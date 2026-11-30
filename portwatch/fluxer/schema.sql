@@ -71,6 +71,9 @@ CREATE TABLE IF NOT EXISTS flags (build_id TEXT NOT NULL, user_id TEXT NOT NULL,
 -- Also created by the API on first use.
 CREATE TABLE IF NOT EXISTS grants (user_id TEXT PRIMARY KEY, level INTEGER NOT NULL, reason TEXT, at INTEGER NOT NULL);
 
+-- The bot's warnings (automod or !warn). Every third in 30 days mutes. Also created by the API on first use.
+CREATE TABLE IF NOT EXISTS warnings (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, reason TEXT NOT NULL, by TEXT, at INTEGER NOT NULL);
+
 -- Role changes waiting to be sent to Fluxer (its API allows about 2 a second).
 CREATE TABLE IF NOT EXISTS role_queue (user_id TEXT PRIMARY KEY, level INTEGER NOT NULL, at INTEGER NOT NULL);
 

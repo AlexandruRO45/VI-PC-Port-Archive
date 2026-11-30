@@ -577,9 +577,11 @@ export const POINTS = { report: 10, screenshot: 10, log: 25, pioneer: 5, accurat
 export const LEVELS = [
   { level: 0, key: 'visitor', name: 'Visitor', needs: {} },
   { level: 1, key: 'tester', name: 'Tester', needs: { specs: true } },
-  // Evidence since 2026-11-30: three typed-in reports were enough, and the first day's Trusted Testers
-  // included people who nominated joke builds.
-  { level: 2, key: 'trusted', name: 'Trusted Tester', needs: { specs: true, builds: 3, evidence: 2, reliability: 0.6 } },
+  // 2026-11-30: three typed-in reports were enough, and the first day's Trusted Testers included people who
+  // nominated joke builds. Requiring 2 reports with evidence stopped almost everyone (most testers can't take
+  // 4K screenshots), so the owner made evidence optional but worth more: 50 points means 3 reports with 2
+  // screenshots, 5 plain reports, or plain reports that hold up against everyone else's (+10 each).
+  { level: 2, key: 'trusted', name: 'Trusted Tester', needs: { specs: true, builds: 3, points: 50, reliability: 0.6 } },
   { level: 3, key: 'veteran', name: 'Veteran Tester', needs: { specs: true, builds: 8, reports: 15, evidence: 3, reliability: 0.75, points: 300 } },
   { level: 4, key: 'lead', name: 'Lab Lead', needs: { specs: true, builds: 15, reports: 50, evidence: 10, reliability: 0.85, points: 1000 } },
 ];
@@ -614,7 +616,9 @@ export function nextLevelGap(stats, atLeast = 0) {
   more(stats.reports, n.reports || 0, 'report', 'reports');
   more(stats.evidence, n.evidence || 0, 'report with a screenshot or log', 'reports with a screenshot or log');
   if ((stats.days || 0) < (n.days || 0)) gap.push(`${Math.ceil(n.days - stats.days)} more days in the server`);
+  const pointsBefore = gap.length;
   more(stats.points, n.points || 0, 'point', 'points');
+  if (gap.length > pointsBefore) gap[gap.length - 1] += ` (a report earns ${POINTS.report}, +${POINTS.screenshot} with a screenshot, +${POINTS.log} with a frame-time log)`;
   if ((stats.reliability ?? 1) < (n.reliability || 0)) gap.push('reports closer to what others with similar PCs see');
   return { next, gap };
 }

@@ -203,7 +203,10 @@ function renderReportForm() {
   // Locked until the rule is ticked. Browsers can restore a ticked box on reload, so set it now too.
   f.native1440.onchange = () => { $('#report-body').disabled = !f.native1440.checked; };
   $('#report-body').disabled = !f.native1440.checked;
-  f.build.innerHTML = state.builds.filter((b) => b.status === 'testing').map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('') || '<option value="">Nothing open for testing</option>';
+  // No build is picked for you (unless you came from a build's "Report a test" button): defaulting to the first
+  // one sent a VIctory-NVIDIA report in under foxhound on 2026-11-30.
+  const open = state.builds.filter((b) => b.status === 'testing');
+  f.build.innerHTML = open.length ? `<option value="">Pick the build you tested</option>${open.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')}` : '<option value="">Nothing open for testing</option>';
   f.rig.innerHTML = (state.me?.rigs || []).map((r) => `<option value="${r.id}">${esc(r.label)}: ${esc(r.gpu)}, ${esc(r.cpu)}, ${r.ram} GB</option>`).join('') || '<option value="">Add your PC first</option>';
   $('#upscaler').innerHTML = Object.entries(UPSCALERS).map(([k, l]) => `<label><input type="radio" name="upscaler" value="${k}" required> ${esc(l)}</label>`).join('');
   $('#rt').innerHTML = Object.entries(RT_CHOICES).map(([k, l]) => `<label><input type="radio" name="rt" value="${k}" required> <span><b>${k === 'on' ? 'On' : 'Off'}</b>: ${esc(l.replace(/^(On|Off)[.,]? ?/, ''))}</span></label>`).join('');
@@ -243,8 +246,9 @@ function renderReportForm() {
     // Same checks as the server, before sending, so mistakes show at once.
     const rig = (state.me?.rigs || []).find((r) => r.id === body.rig);
     const pre = checkReport({ ...body, rig: rig ? { gpu: rig.gpu, gpuVram: rig.gpu_vram, cpu: rig.cpu, ram: rig.ram } : {} });
+    if (!body.build) pre.issues.unshift({ t: 'Pick the build you tested.', hard: true });
     $('#report-issues').innerHTML = pre.issues.map((i) => `<li class="${i.hard ? 'hard' : ''}">${esc(i.t)}</li>`).join('');
-    if (!pre.ok) return;
+    if (!body.build || !pre.ok) return;
     try {
       const r = await post('report', body);
       const build = state.builds.find((x) => x.id === body.build);

@@ -342,7 +342,7 @@ async function githubRepo(env, repo) {
 }
 
 async function nominate(req, env, user, ctx) {
-  if (user.level < 2) return fail(403, 'Nominating needs the Trusted Tester level: test 3 builds first.');
+  if (user.level < 2) return fail(403, 'Nominating needs the Trusted Tester level: test 3 builds and earn 50 points first (screenshots and logs earn extra).');
   const b = await req.json().catch(() => ({}));
   const repo = String(b.repo || '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$|\/$/g, '');
   if (!/^[A-Za-z0-9_.-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/.test(repo)) return fail(400, 'Give the build\'s public GitHub repository, like owner/name. No download links.');
@@ -426,6 +426,16 @@ function ensureGrants(env) {
   grantsReady ||= env.LAB_DB.prepare(`CREATE TABLE IF NOT EXISTS grants (user_id TEXT PRIMARY KEY, level INTEGER NOT NULL,
     reason TEXT, at INTEGER NOT NULL)`).run().catch((e) => { grantsReady = null; throw e; });
   return grantsReady;
+}
+
+// Warnings the bot hands out (automod or a staff !warn), kept here so they survive bot restarts. Every
+// third one in WARN_DAYS days mutes the member (the bot does the muting). Made on first use.
+const WARN_DAYS = 30;
+let warningsReady = null;
+function ensureWarnings(env) {
+  warningsReady ||= env.LAB_DB.prepare(`CREATE TABLE IF NOT EXISTS warnings (id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL, reason TEXT NOT NULL, by TEXT, at INTEGER NOT NULL)`).run().catch((e) => { warningsReady = null; throw e; });
+  return warningsReady;
 }
 
 // The flags table came after the first schema run, so the API makes it on first use, once per isolate.
@@ -623,6 +633,27 @@ async function adminExport(req, env) {
   return json(out);
 }
 
+// The bot's fallback route to Fluxer (2026-11-30: from Railway, Fluxer's API timed out while Cloudflare reached
+// it fine). Admin token only, and only the calls the bot makes, in this server.
+const PROXY_OK = [
+  ['GET', /^\/gateway\/bot$/], ['GET', /^\/channels\/\d+\/messages\/\d+$/], ['POST', /^\/channels\/\d+\/messages$/],
+  ['DELETE', /^\/channels\/\d+\/messages\/\d+$/], ['PUT', /^\/channels\/\d+\/messages\/\d+\/reactions\/[^/]+\/@me$/],
+  ['POST', /^\/users\/@me\/channels$/], ['GET', /^\/guilds\/\d+\/members\/\d+$/], ['PATCH', /^\/guilds\/\d+\/members\/\d+$/],
+];
+async function adminFluxer(req, env) {
+  const b = await req.json().catch(() => ({}));
+  const method = String(b.method || 'GET').toUpperCase(), path = String(b.path || '');
+  if (!PROXY_OK.some(([m, re]) => m === method && re.test(path))) return fail(400, 'Not a call the bot makes.');
+  if (path.startsWith('/guilds/') && !path.startsWith(`/guilds/${env.FLUXER_GUILD_ID}/`)) return fail(400, 'Only this server.');
+  try {
+    const res = await fluxer(env, path, { method, ...(b.body != null ? { body: JSON.stringify(b.body) } : {}) });
+    return json({ status: res.status, body: res.body ?? null });
+  } catch (e) {
+    // Fluxer didn't answer in time (its API was slow on and off on 2026-11-30): say so instead of crashing.
+    return json({ status: 504, body: { message: `Fluxer didn't answer: ${e.name || e.message}` } });
+  }
+}
+
 // What's actually in #evidence (last 100 messages): image sizes and types, whether a report used it, and,
 // from reports since 2026-11-30, why screenshots were refused. For working out why screenshots don't count.
 async function adminEvidence(env) {
@@ -689,6 +720,36 @@ async function adminAction(req, env) {
     if (lv > 0) await env.LAB_DB.prepare('INSERT OR REPLACE INTO grants (user_id, level, reason, at) VALUES (?, ?, ?, ?)').bind(u.id, lv, String(b.reason || '').slice(0, 200) || null, now).run();
     else await env.LAB_DB.prepare('DELETE FROM grants WHERE user_id = ?').bind(u.id).run();
     return json({ ok: true, granted: LEVELS[lv].name, level: (await relevel(env, u.id))?.level });
+  }
+  // Removing a report (a tester filed it under the wrong build, say): its points go back, its screenshot is
+  // free to back another report, and the tester's level is worked out again.
+  if (b.action === 'deletereport') {
+    const r = await env.LAB_DB.prepare('SELECT id, user_id, build_id, rt, points, bonus, flagged FROM reports WHERE id = ?').bind(Number(b.report)).first();
+    if (!r) return fail(404, 'No report with that number.');
+    const back = r.flagged ? 0 : (r.points || 0) + (r.bonus || 0);
+    await env.LAB_DB.batch([
+      env.LAB_DB.prepare('DELETE FROM reports WHERE id = ?').bind(r.id),
+      env.LAB_DB.prepare('DELETE FROM evidence_used WHERE report_key = ?').bind(`${r.user_id}|${r.build_id}|${r.rt}`),
+      env.LAB_DB.prepare('UPDATE users SET points = MAX(0, points - ?), updated_at = ? WHERE id = ?').bind(back, now, r.user_id),
+    ]);
+    return json({ ok: true, report: r.id, build: r.build_id, user: r.user_id, pointsRemoved: back, level: (await relevel(env, r.user_id))?.level });
+  }
+  // The bot's warnings: { action: warn, user, reason, by } → { count } in the last WARN_DAYS days;
+  // warnings → the list; clearwarns → removes them all.
+  if (b.action === 'warn' || b.action === 'warnings' || b.action === 'clearwarns') {
+    const uid = String(b.user || '').replace(/\D/g, '');
+    if (!uid) return fail(400, 'Say who: a user id or mention.');
+    await ensureWarnings(env);
+    const since = now - WARN_DAYS * DAY;
+    if (b.action === 'clearwarns') {
+      const r = await env.LAB_DB.prepare('DELETE FROM warnings WHERE user_id = ?').bind(uid).run();
+      return json({ ok: true, removed: r.meta?.changes || 0 });
+    }
+    if (b.action === 'warn') {
+      await env.LAB_DB.prepare('INSERT INTO warnings (user_id, reason, by, at) VALUES (?, ?, ?, ?)').bind(uid, String(b.reason || 'No reason given').slice(0, 300), String(b.by || 'automod').slice(0, 40), now).run();
+    }
+    const list = await env.LAB_DB.prepare('SELECT reason, by, at FROM warnings WHERE user_id = ? AND at >= ? ORDER BY at DESC LIMIT 50').bind(uid, since).all();
+    return json({ ok: true, count: (list.results || []).length, days: WARN_DAYS, warnings: list.results || [] });
   }
   if (b.action === 'verify') {
     await env.LAB_DB.prepare('UPDATE reports SET evidence = 3 WHERE id = ?').bind(Number(b.report)).run();
@@ -798,6 +859,7 @@ export async function onRequest(context) {
       if (path === 'admin/apply' && method === 'POST') return adminApply(req, env);
       if (path === 'admin/roles' && method === 'POST') return json(await syncRoles(env, 8));
       if (path === 'admin/evidence' && method === 'GET') return adminEvidence(env);
+      if (path === 'admin/fluxer' && method === 'POST') return adminFluxer(req, env);
       if (path === 'admin/action' && method === 'POST') return adminAction(req, env);
       return fail(404, 'Not found');
     }

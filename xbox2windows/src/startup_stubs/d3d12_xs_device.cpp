@@ -71,6 +71,7 @@
 #include "startup_stubs/present_signature_sampler.h"
 #include "startup_stubs/present_planes.h"
 #include "startup_stubs/plane_compositor.h"
+#include "startup_stubs/window_plane_capacity.h"
 
 #include <d3d12.h>
 #include "command_list_slot_names.h"
@@ -7817,7 +7818,8 @@ void report_budget(ID3D12CommandQueue* queue)
 }
 
 // X2W_PRESENT_COMPOSITE=1 (experimental, docs/startup-runtime.md#presented-planes): the output
-// window composites every presented plane. Unset, the window shows plane 0 alone, as before.
+// window composites every presented plane, including for a one-plane present, and enables the
+// raw-plane sample. Unset, the window shows plane 0 alone, as before.
 bool present_composite_enabled()
 {
     static const bool on = x2w_local::env_on("X2W_PRESENT_COMPOSITE");
@@ -7825,9 +7827,10 @@ bool present_composite_enabled()
 }
 
 // The planes the output window draws for a present, resolved to real resources it can draw.
-// X2W_PRESENT_PLANE=<n> (diagnostic) keeps plane n alone (plane 0 when n is past the count). Otherwise
-// plane 0 alone is kept, unless X2W_PRESENT_COMPOSITE=1 keeps every plane for the composite
-// (present_planes.h). The baseline capture and readback do not use this: they read plane 0 as before.
+// X2W_PRESENT_PLANE=<n> (diagnostic) keeps plane n alone (plane 0 when n is past the count) and wins
+// over the switch. Otherwise plane 0 alone is kept, unless X2W_PRESENT_COMPOSITE=1 keeps every plane
+// (present_planes.h select_presented_planes). The baseline capture and readback do not use this:
+// they read plane 0 as before.
 struct PresentedPlanes {
     ID3D12Resource* drawable[window_planes] = {};  // per plane, null when left out
     x2w_startup::PlaneStep steps[window_planes];
@@ -7845,11 +7848,10 @@ PresentedPlanes presented_planes(UINT planes, const void* plane_parameters)
     PresentedPlanes out;
     std::uint64_t shown[window_planes] = {};
     const unsigned total = planes < window_planes ? planes : window_planes;
-    const unsigned only = wanted >= 0 ? (static_cast<unsigned long>(wanted) < planes ? static_cast<unsigned>(wanted) : 0u)
-                          : present_composite_enabled() ? ~0u
-                                                        : 0u;
+    const x2w_startup::PlaneSelection selection =
+        x2w_startup::select_presented_planes(planes, wanted, present_composite_enabled());
     for (unsigned i = 0; i < total; ++i) {
-        if (only != ~0u && i != only) continue;
+        if (!selection.all && i != selection.only) continue;
         const std::uint64_t resource = x2w_startup::present_plane_resource(plane_parameters, planes, i, readable);
         Wrapper* const surface = resource ? as_wrapper(reinterpret_cast<void*>(resource)) : nullptr;
         if (!surface || surface->own().kind != resource_kind || !surface->own().real) continue;
@@ -7946,7 +7948,7 @@ HRESULT __stdcall queue_present(Wrapper* self, UINT planes, const void* plane_pa
                 if (first_calls(plane_log, 4))
                     log("x2w-present render mode: %u drawable planes", presented.count);
                 shown_in_window = present_to_window(static_cast<ID3D12CommandQueue*>(self->own().real), presented.steps, presented.count,
-                                                    presented.drawable, present_composite_enabled() ? window_planes : 1);
+                                                    presented.drawable, window_planes);
             }
             if (present_composite_enabled() && presented.top && presented.top_plane > 0) {
                 raw_surface = presented.top;

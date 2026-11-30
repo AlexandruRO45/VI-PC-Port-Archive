@@ -62,7 +62,7 @@
     {
       "name": "TESTER LOUNGES",
       "channels": [
-        { "name": "trusted-lounge", "view": "everyone", "send": "trusted", "slowmode": 5, "topic": "Everyone can read; Trusted Testers and up can talk. Test 3 builds to join in." },
+        { "name": "trusted-lounge", "view": "everyone", "send": "trusted", "slowmode": 5, "topic": "Everyone can read; Trusted Testers and up can talk. Test 3 builds and earn 50 points to join in." },
         { "name": "veterans", "view": "everyone", "send": "veteran", "slowmode": 3, "topic": "Everyone can read; Veteran Testers and up can talk." },
         { "name": "veteran-voice", "type": "voice", "view": "everyone", "send": "veteran", "limit": 25 },
         { "name": "lab-leads", "view": "everyone", "send": "lead", "slowmode": 3, "topic": "Everyone can read; Lab Leads, the most reliable testers, can talk." }

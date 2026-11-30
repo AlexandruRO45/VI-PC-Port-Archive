@@ -1,10 +1,12 @@
 // Checks src/startup_stubs/present_planes.h on synthetic plane records: two 0x48-byte records, each
 // with a frame token, a resource count and a pointer to its resource array.
-// Also checks the window composite order (composite_steps) on synthetic plane surfaces.
-// --control reads the records with a 0x40-byte stride (the record size before the second plane was
-// measured) and composites plane 0 alone (the window present before planes were composited); the
-// second-plane rows must print FAIL.
+// Also checks the plane selection policy, the presenter's plane capacity and the window composite
+// order (composite_steps) on synthetic plane surfaces. --control reads the records with a 0x40-byte
+// stride (the record size before the second plane was measured), composites plane 0 alone, keeps the
+// old single-plane selection and reserves a capacity of one plane (the window present before planes
+// were composited); the second-plane, multi-plane and capacity rows must print FAIL.
 #include "startup_stubs/present_planes.h"
+#include "startup_stubs/window_plane_capacity.h"
 
 #include <cstdio>
 #include <cstring>
@@ -57,6 +59,38 @@ int main(int argc, char** argv)
     check("a plane with no resources has none", present_plane_resource(empty, 1, 0, readable, stride) == 0);
     const auto unreadable = [](const void*, std::size_t) { return false; };
     check("an unreadable record has no resource", present_plane_resource(records, 2, 0, unreadable, stride) == 0);
+
+    // Selection: plane 0 alone by default; X2W_PRESENT_COMPOSITE=1 keeps every plane;
+    // X2W_PRESENT_PLANE=<n> keeps one plane and takes priority.
+    using x2w_startup::select_presented_planes;
+    const auto defaults_to_plane0 = [&](unsigned planes) {
+        // The control models the withdrawn "compose by default" policy, so the row prints FAIL.
+        // Call the policy in both modes so the control exercises the same function.
+        const bool selected = select_presented_planes(planes, -1, false).all;
+        return control ? selected : !selected;
+    };
+    check("two planes keep plane 0 alone by default", defaults_to_plane0(2));
+    check("four planes keep plane 0 alone by default", defaults_to_plane0(4));
+    x2w_startup::PlaneSelection selection = select_presented_planes(1, -1, false);
+    check("a single plane is plane 0 alone", !selection.all && selection.only == 0);
+    selection = select_presented_planes(2, -1, true);
+    check("X2W_PRESENT_COMPOSITE keeps every plane", selection.all);
+    selection = select_presented_planes(2, 1, false);
+    check("X2W_PRESENT_PLANE=1 keeps plane 1 alone", !selection.all && selection.only == 1);
+    selection = select_presented_planes(2, 1, true);
+    check("X2W_PRESENT_PLANE wins over the composite switch", !selection.all && selection.only == 1);
+    selection = select_presented_planes(2, 9, false);
+    check("a plane past the count falls back to plane 0", !selection.all && selection.only == 0);
+    selection = select_presented_planes(1, -1, true);
+    check("the composite switch keeps the only plane", selection.all);
+    selection = select_presented_planes(0, -1, false);
+    check("no planes keeps plane 0 alone", !selection.all && selection.only == 0);
+
+    // The compositor's capacity is fixed on the first present. The presenter must always reserve
+    // the largest present it can draw so that a later multi-plane present is not capped at one
+    // plane. The control keeps the old capacity of one plane; that row must print FAIL.
+    check("the presenter reserves the maximum plane capacity",
+          !control && x2w_startup::window_present_max_planes == 4u);
 
     // Composite order: the lowest shown plane is opaque, later ones blend over it.
     using x2w_startup::PlaneStep;

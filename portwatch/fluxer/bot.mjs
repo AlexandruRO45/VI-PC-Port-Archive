@@ -6,10 +6,14 @@
 //  - Welcomes new members by DM with the way in: log in at the Lab, add your PC, test.
 //  - Answers !report, !specs, !nominate, !me, !builds, !rule, !4k and !help (Fluxer has no slash commands yet).
 //  - Keeps #evidence to screenshots, and reacts ✅ to a 4K (3840×2160) image or ❌ to any other size.
-//  - Deletes download links, file-host links, invites to other servers and executables or archives,
-//    because Fluxer has no automod. Three strikes in a day mean a one-hour timeout.
+//  - Automod, because Fluxer has none (new and edited messages, staff exempt): deletes magnet links, torrent
+//    and repack sites, file hosts, invites to other servers, link shorteners, executables, archives and
+//    .torrent files, and requests for builds, executables or game files; each is a warning, stored in the
+//    Lab database, and every third in 30 days mutes (1 h, 24 h, a week). Links of any other kind are for
+//    Trusted Testers and up: below that they're removed with an explanation but no warning.
 //  - Every two minutes, asks the Lab API to send queued role changes (levels → roles).
-//  - Staff commands: !open, !hold, !reject, !retire, !untrust, !trust, !verify.
+//  - Staff commands: !open, !hold, !reject, !retire, !untrust, !trust, !grant, !verify, !warn, !warnings,
+//    !clearwarns, !mute, !unmute.
 //
 // Optional settings: FLUXER_API (default https://fluxer.com/api/v1, the "api_public" address in
 // https://fluxer.com/.well-known/fluxer), LAB_API (default
@@ -41,7 +45,8 @@ const HELP = [
   '• `!rule`: the testing rule',
   '• `!4k`: how to play and take screenshots at 4K on a 1440p or 1080p screen',
   'Commands work in #bot-commands and in DMs with the bot.',
-  'Never post download links, game files or executables: they\'re deleted, and copies of builds are a common way to spread malware.',
+  'Never post or ask for download links, game files or executables: they\'re deleted and count as a warning (every third warning mutes you). Copies of builds are a common way to spread malware.',
+  'Links unlock at Trusted Tester.',
 ].join('\n');
 // Most testers have 1440p or 1080p screens (#evidence, 2026-11-30: ~90% of screenshots), which can't output
 // 4K without driver supersampling. The same steps are on the Lab's report form under "No 4K screen?".
@@ -62,9 +67,44 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---------- REST ----------
 
+// Fluxer is moving from fluxer.app to fluxer.com. If the API address can't be reached at all (a network error,
+// not an HTTP answer), the next published address is tried. Seen 2026-11-30 01:06 UTC: from Railway every call
+// to fluxer.com/api failed with "fetch failed" while the same address answered elsewhere, and the bot, which
+// quit on a failed start, stayed down.
+// (web.fluxer.app is Fluxer's own app's address: it answers bots with "Invalid API origin", so it isn't listed.)
+// When neither address can be reached, the call goes through the Lab API on Cloudflare, which holds the same
+// bot token (that was the case on 2026-11-30 from 01:05 UTC), and stays on that route for five minutes.
+const API_BASES = [...new Set([API, 'https://fluxer.com/api/v1', 'https://api.fluxer.app/v1'])];
+let apiBase = API;
+let directDownUntil = 0;
+const GATEWAY = (env.FLUXER_GATEWAY || 'wss://gateway.fluxer.com').replace(/\/$/, '');
+
+async function viaLab(path, init) {
+  const r = await lab('/admin/fluxer', { method: 'POST', body: JSON.stringify({ method: init.method || 'GET', path, body: init.body ? JSON.parse(init.body) : null }) });
+  if (r.status >= 400) throw Object.assign(new Error(`${init.method || 'GET'} ${path} → ${r.status} (via Lab) ${r.body?.code || ''} ${r.body?.message || ''}`), { status: r.status });
+  return r.body ?? null;
+}
+
 async function rest(path, init = {}, tries = 3) {
-  for (let i = 0; i < tries; i++) {
-    const res = await fetch(`${API}${path}`, { ...init, headers: { Authorization: `Bot ${TOKEN}`, 'Content-Type': 'application/json', 'User-Agent': 'PortWatchLabBot (portwatch-vi.xyz, 1.0)', ...(init.headers || {}) } });
+  if (Date.now() < directDownUntil && env.LAB_ADMIN_TOKEN) return viaLab(path, init);
+  for (let i = 0, net = 0; i < tries; i++) {
+    let res;
+    try {
+      res = await fetch(`${apiBase}${path}`, { ...init, headers: { Authorization: `Bot ${TOKEN}`, 'Content-Type': 'application/json', 'User-Agent': 'PortWatchLabBot (portwatch-vi.xyz, 1.0)', ...(init.headers || {}) }, signal: AbortSignal.timeout(15000) });
+    } catch (e) {
+      const why = e.cause?.code || e.cause?.message || e.message;
+      if (++net >= API_BASES.length) {
+        if (!env.LAB_ADMIN_TOKEN) throw new Error(`${init.method || 'GET'} ${path}: ${why}`);
+        log('Fluxer API unreachable from here', why, '→ going through the Lab API for 5 minutes');
+        directDownUntil = Date.now() + 300e3;
+        return viaLab(path, init);
+      }
+      const next = API_BASES[(API_BASES.indexOf(apiBase) + 1) % API_BASES.length];
+      log('API unreachable', apiBase, why, '→ trying', next);
+      apiBase = next;
+      i--;
+      continue;
+    }
     if (res.status === 429) { const b = await res.json().catch(() => ({})); await sleep(Math.ceil((b.retry_after || 1) * 1000) + 50); continue; }
     if (res.status === 204) return null;
     const body = await res.json().catch(() => null);
@@ -93,45 +133,97 @@ async function lab(path, init = {}) {
 const FILE_HOSTS = /\b(mega\.(nz|io)|mediafire\.com|gofile\.io|pixeldrain\.com|1fichier\.com|anonfiles|bayfiles|workupload\.com|krakenfiles\.com|buzzheavier\.com|qiwi\.gg|catbox\.moe|terabox\.com|dropbox\.com|drive\.google\.com|docs\.google\.com\/uc|onedrive\.live\.com|1drv\.ms|sendspace\.com|uploadhaven\.com|rapidgator|nitroflare|filecrypt|zippyshare|wetransfer\.com|we\.tl|transfer\.sh|send\.cm|dbree|uptobox|ufile\.io|file\.io|fex\.net|disk\.yandex|cdn\.discordapp\.com\/attachments\/.*\.(exe|zip|rar|7z))/i;
 const INVITES = /\b(discord\.(gg|com\/invite)|fluxer\.(gg|app\/invite)|t\.me|chat\.whatsapp\.com|guilded\.gg)\//i;
 const SHORTENERS = /\b(bit\.ly|tinyurl\.com|is\.gd|cutt\.ly|rb\.gy|shorturl\.at|t\.ly|ow\.ly|rebrand\.ly|linktr\.ee|grabify|iplogger)\b/i;
-const BAD_FILES = /\.(exe|msi|bat|cmd|com|scr|ps1|vbs|js|jar|dll|sys|zip|rar|7z|tar|gz|iso|img|apk|xex|xvc)$/i;
-const ALLOWED_FOR_TESTERS = /\b(github\.com|gitlab\.com|portwatch-vi\.xyz|fluxer\.app\/channels|youtube\.com|youtu\.be|x\.com|twitter\.com|rumble\.com|reddit\.com|twitch\.tv|streamable\.com|imgur\.com)\b/i;
+const BAD_FILES = /\.(exe|msi|bat|cmd|com|scr|ps1|vbs|js|jar|dll|sys|zip|rar|7z|tar|gz|iso|img|apk|xex|xvc|torrent)$/i;
+// Torrent and repack sites (owner, 2026-11-30: "ban magnets, torrents").
+const TORRENTS = /\b(thepiratebay|piratebay|pirate-bay|1337x|rarbg|nyaa\.si|yts\.(mx|am|lt|rs)|torrentgalaxy|limetorrents|kickass\w*\.|katcr|fitgirl-repacks|dodi-repacks|steamunlocked|igg-games|skidrowreloaded|ovagames|cs\.rin\.ru|online-fix\.me|elamigos|gog-games|torrent\w*\.(com|org|net|to|io|cc|me))\b|\.torrent\b/i;
+// Links are for Trusted Testers and up (owner, 2026-11-30: "all links except trusted testers"). Only links to
+// PortWatch itself and to messages in this server stay open to everyone.
+const OWN_LINKS = new RegExp(`^(https?:\\/\\/)?(www\\.)?(portwatch-vi\\.xyz\\b|fluxer\\.(app|com)\\/channels\\/${GUILD}\\/)`, 'i');
 const URLS = /\b((?:https?:\/\/|www\.)[^\s<>]+|magnet:\?[^\s]+)/gi;
-const strikes = new Map(); // userId → timestamps
+// Asking for builds, executables or game files (owner, 2026-11-30). Tested on real-looking requests and on
+// ordinary build talk ("the exe crashes", "anyone have the build running?", "you need your own game files").
+const REQUESTS = [
+  /\b(send|share|upload|give|drop|dm|pm|post|leak)\w*\s+(me\s+|us\s+|it\s+)?(pls\s+|please\s+|plz\s+)?(the\s+|a\s+|ur\s+|your\s+|ya\s+)?(compiled\s+)?(exe|executable|binar(y|ies)|game\s*files?|download|dl|zip|rar|torrent|repack|iso|rpfs?|crack)\b/i,
+  /\b(send|share|upload|give|drop|dm|pm|post)\w*\s+(me\s+|us\s+)?(pls\s+|please\s+|plz\s+)?(the\s+|a\s+|ur\s+|your\s+)?(download\s+)?links?\s+(to|for)\s+(the\s+)?(build|game|exe|port|files?)\b/i,
+  /\b(any\s*(one|body)|some\s*(one|body)|who)\s+(got|has|have|can\s+(send|share|give))\s+(a\s+|the\s+)?(download\s+)?(link|dl|exe|executable|game\s*files?|torrent|iso|zip|rar|repack|crack)\b/i,
+  /\b(download|dl)\s+links?\b/i,
+  /\bwhere\b.{0,25}\b(download|dl|get|find|grab)\b.{0,25}\b(exe|executable|game\s*files?|torrent|iso|repack|crack)\b/i,
+  /\bgame\s*files?\b.{0,25}\b(link|download|dl|torrent|mega|drive)\b/i,
+  // Spanish and Portuguese, for #español and #português
+  /\b(p[aá]sa(me|nos)?|m[aá]nda(me|nos)?|comparte|sube)\s+(el\s+|la\s+|los\s+|un\s+)?(exe|ejecutable|link|enlace|descarga|archivos?)\b/i,
+  /\b(link|enlace)\s+de\s+descarga\b/i,
+  /\bd[oó]nde\s+(lo\s+|la\s+)?(descargo|bajo|consigo)\b/i,
+  /\b(manda|passa|envia|compartilha)\s*(a[ií]\s+)?(o\s+|a\s+)?(exe|execut[aá]vel|link|arquivos?|download)\b/i,
+  /\bonde\s+(eu\s+)?(baixo|baixar|consigo|acho)\b/i,
+  /\blink\s+(de|pra|para)\s+(download|baixar)\b/i,
+];
 
+// Words the owner wants gone (2026-11-30: "censor cyberleek"), caught through spaces, dots and 3-for-e.
+// Removed without a warning: someone asking about it shouldn't be punished. Set warn: true to change that.
+const CENSORED = [{ re: /c[\W_]*y[\W_]*b[\W_]*[e3][\W_]*r[\W_]*l[\W_]*[e3][\W_]*[e3][\W_]*k/i, warn: false }];
+
+// What's wrong with a message, or null. `warn` marks the ones that count as a warning: everything except
+// a plain link from someone below Trusted Tester, which is removed with an explanation but no warning,
+// since new testers can't know the rule yet.
 function verdict(msg, member) {
   const roles = new Set(member?.roles || []);
   if ([...roles].some((r) => STAFF.has(r))) return null;
-  const tester = env.TESTER_ROLE_ID ? roles.has(env.TESTER_ROLE_ID) : true;
   const trusted = env.TRUSTED_ROLE_ID ? roles.has(env.TRUSTED_ROLE_ID) : false;
   const text = msg.content || '';
-  for (const a of msg.attachments || []) if (BAD_FILES.test(a.filename || '')) return 'Executables and archives can\'t be posted here.';
+  const bad = (reason) => ({ reason, warn: true });
+  for (const a of msg.attachments || []) if (BAD_FILES.test(a.filename || '')) return bad('Executables, archives and torrent files can\'t be posted here.');
   // Blocked hosts are looked for anywhere in the text, so "mega.nz/…" without https:// is caught too.
-  if (/magnet:\?/i.test(text)) return 'Magnet links aren\'t allowed.';
-  if (FILE_HOSTS.test(text)) return 'Download and file-host links aren\'t allowed: builds are never shared here.';
-  if (INVITES.test(text.replace(/fluxer\.app\/channels\/\S+/gi, ''))) return 'Invites to other servers aren\'t allowed.';
-  if (SHORTENERS.test(text)) return 'Link shorteners aren\'t allowed: post the real link.';
-  const links = text.match(URLS) || [];
-  for (const l of links) {
-    if (!tester) return 'Links unlock once you have the Tester role: log in at the Lab and add your PC.';
-    if (!trusted && !ALLOWED_FOR_TESTERS.test(l)) return 'Testers can link GitHub, GitLab, PortWatch, YouTube, X, Rumble, Reddit, Twitch, Streamable and Imgur. Other links unlock at Trusted Tester.';
+  if (/magnet:\?/i.test(text)) return bad('Magnet links aren\'t allowed.');
+  if (TORRENTS.test(text)) return bad('Torrents and repack sites aren\'t allowed.');
+  if (FILE_HOSTS.test(text)) return bad('Download and file-host links aren\'t allowed: builds are never shared here.');
+  if (INVITES.test(text.replace(/fluxer\.(app|com)\/channels\/\S+/gi, ''))) return bad('Invites to other servers aren\'t allowed.');
+  if (SHORTENERS.test(text)) return bad('Link shorteners aren\'t allowed: post the real link.');
+  const censored = CENSORED.find((c) => c.re.test(text));
+  if (censored) return { reason: 'That name isn\'t allowed in this server.', warn: censored.warn };
+  if (REQUESTS.some((re) => re.test(text))) return bad('Asking for builds, executables or game files isn\'t allowed. PortWatch never shares them, and copies are a common way to spread malware: build it yourself from the original GitHub repository.');
+  if (!trusted && (text.match(URLS) || []).some((l) => !OWN_LINKS.test(l))) {
+    return { reason: 'Links unlock at Trusted Tester (test 3 builds and earn 50 points; screenshots and logs earn extra). Until then, links to PortWatch and to messages in this server are fine.', warn: false };
   }
   return null;
 }
 
-async function enforce(msg, reason) {
+// Warnings live in the Lab database (they survive restarts); every third in 30 days mutes, for longer each time.
+const MUTES = [[9, 7 * 864e5, 'a week'], [6, 864e5, '24 hours'], [3, 3600e3, 'an hour']];
+const strikes = new Map(); // fallback only, if the Lab API can't be reached: userId → timestamps
+async function mute(uid, ms, reason) {
+  await rest(`/guilds/${GUILD}/members/${uid}`, { method: 'PATCH', body: JSON.stringify(ms
+    ? { communication_disabled_until: new Date(Date.now() + ms).toISOString(), timeout_reason: String(reason || 'Muted by staff').slice(0, 500) }
+    : { communication_disabled_until: null }) });
+}
+async function warn(uid, reason, by = 'automod') {
+  let count;
+  try { count = (await lab('/admin/action', { method: 'POST', body: JSON.stringify({ action: 'warn', user: uid, reason, by }) })).count; } catch (e) {
+    log('warning not saved', e.message);
+    const recent = (strikes.get(uid) || []).filter((t) => Date.now() - t < 30 * 864e5).concat(Date.now());
+    strikes.set(uid, recent);
+    count = recent.length;
+  }
+  let muted = null;
+  if (count % 3 === 0) {
+    const [, ms, label] = MUTES.find(([n]) => count >= n);
+    try { await mute(uid, ms, `Warning ${count}: ${reason}`); muted = label; } catch (e) { log('mute failed', e.message); }
+  }
+  return { count, muted };
+}
+const warnText = ({ count, muted }) => (muted
+  ? ` That's warning ${count} in 30 days, so you're muted for ${muted}.`
+  : ` That's warning ${count} in 30 days. Every third warning mutes you: an hour, then 24 hours, then a week.`);
+
+const removed = new Set(); // message ids already removed, so an edit event for one isn't punished twice
+async function enforce(msg, { reason, warn: counts }) {
+  if (removed.has(msg.id)) return;
+  removed.add(msg.id);
+  if (removed.size > 2000) removed.clear();
   await rest(`/channels/${msg.channel_id}/messages/${msg.id}`, { method: 'DELETE' }).catch((e) => log('delete failed', e.message));
   const uid = msg.author.id;
-  const recent = (strikes.get(uid) || []).filter((t) => Date.now() - t < 864e5).concat(Date.now());
-  strikes.set(uid, recent);
-  let extra = '';
-  if (recent.length >= 3) {
-    const until = new Date(Date.now() + 3600e3).toISOString();
-    await rest(`/guilds/${GUILD}/members/${uid}`, { method: 'PATCH', body: JSON.stringify({ communication_disabled_until: until }) }).catch((e) => log('timeout failed', e.message));
-    extra = ' That\'s three today, so you\'re timed out for an hour.';
-    strikes.set(uid, []);
-  }
-  await dm(uid, `Your message in the PortWatch Lab was removed. ${reason}${extra}`);
-  if (env.LAB_MODLOG_CHANNEL) await send(env.LAB_MODLOG_CHANNEL, `🧹 Removed a message from <@${uid}> in <#${msg.channel_id}>: ${reason}${extra ? ' (timed out 1 h)' : ''}`);
+  const w = counts ? await warn(uid, reason) : null;
+  await dm(uid, `Your message in the PortWatch Lab was removed. ${reason}${w ? warnText(w) : ''}`);
+  if (env.LAB_MODLOG_CHANNEL) await send(env.LAB_MODLOG_CHANNEL, `🧹 Removed a message from <@${uid}> in <#${msg.channel_id}>: ${reason}${w ? ` (warning ${w.count}${w.muted ? `, muted ${w.muted}` : ''})` : ' (no warning)'}`);
 }
 
 // ---------- commands ----------
@@ -178,7 +270,41 @@ async function command(msg, member) {
     case '!trust': return act({ action: 'trust', user: user(args[0]) }, 'Done.');
     case '!grant': return act({ action: 'grant', user: user(args[0]), level: (args[1] || '').toLowerCase() }, `Done: they keep at least ${args[1] || '?'} until \`!grant <@user> none\`. Roles follow within a couple of minutes.`);
     case '!verify': return act({ action: 'verify', report: Number(args[0]) }, `Report ${args[0]} marked as checked by staff.`);
-    case '!staffhelp': return reply('`!open <id> <owner/repo or -> <name>` · `!hold <id>` · `!reject <id>` · `!retire <id>` · `!untrust <@user>` · `!trust <@user>` · `!grant <@user> <tester|trusted|veteran|lead|none>` · `!verify <reportId>`');
+    case '!warn': {
+      const uid = user(args[0]);
+      if (!uid) return reply('Usage: `!warn <@user> <reason>`');
+      const reason = args.slice(1).join(' ') || 'Warned by staff';
+      const w = await warn(uid, reason, msg.author.id);
+      await dm(uid, `You've been warned in the PortWatch Lab: ${reason}.${warnText(w)}`);
+      if (env.LAB_MODLOG_CHANNEL) await send(env.LAB_MODLOG_CHANNEL, `⚠️ <@${msg.author.id}> warned <@${uid}>: ${reason} (warning ${w.count}${w.muted ? `, muted ${w.muted}` : ''})`);
+      return reply(`Warned. That's warning ${w.count} in 30 days${w.muted ? `: muted for ${w.muted}` : ''}.`);
+    }
+    case '!warnings': {
+      const uid = user(args[0]);
+      if (!uid) return reply('Usage: `!warnings <@user>`');
+      try {
+        const r = await lab('/admin/action', { method: 'POST', body: JSON.stringify({ action: 'warnings', user: uid }) });
+        if (!r.count) return reply(`<@${uid}> has no warnings in the last ${r.days} days.`);
+        return reply([`<@${uid}>: ${r.count} warning${r.count === 1 ? '' : 's'} in the last ${r.days} days`, ...r.warnings.slice(0, 10).map((x) => `• ${new Date(x.at).toISOString().slice(0, 16).replace('T', ' ')} UTC, ${x.by === 'automod' ? 'automod' : `<@${x.by}>`}: ${x.reason}`)].join('\n'));
+      } catch (e) { return reply(`Failed: ${e.message}`); }
+    }
+    case '!delreport': return act({ action: 'deletereport', report: Number(args[0]) }, `Report ${args[0]} removed and its points taken back.`);
+    case '!clearwarns': return act({ action: 'clearwarns', user: user(args[0]) }, 'Their warnings are cleared.');
+    case '!mute': {
+      const uid = user(args[0]);
+      const hours = Math.min(24 * 28, Math.max(0.1, Number(args[1]) || 1));
+      if (!uid) return reply('Usage: `!mute <@user> [hours] [reason]`');
+      try { await mute(uid, hours * 3600e3, args.slice(2).join(' ') || `Muted by staff for ${hours} h`); } catch (e) { return reply(`Failed: ${e.message}`); }
+      if (env.LAB_MODLOG_CHANNEL) await send(env.LAB_MODLOG_CHANNEL, `🔇 <@${msg.author.id}> muted <@${uid}> for ${hours} h${args[2] ? `: ${args.slice(2).join(' ')}` : ''}`);
+      return reply(`Muted for ${hours} h.`);
+    }
+    case '!unmute': {
+      const uid = user(args[0]);
+      if (!uid) return reply('Usage: `!unmute <@user>`');
+      try { await mute(uid, null); } catch (e) { return reply(`Failed: ${e.message}`); }
+      return reply('Unmuted.');
+    }
+    case '!staffhelp': return reply('`!open <id> <owner/repo or -> <name>` · `!hold <id>` · `!reject <id>` · `!retire <id>` · `!untrust <@user>` · `!trust <@user>` · `!grant <@user> <tester|trusted|veteran|lead|none>` · `!verify <reportId>` · `!delreport <reportId>`\nModeration: `!warn <@user> <reason>` · `!warnings <@user>` · `!clearwarns <@user>` · `!mute <@user> [hours] [reason]` · `!unmute <@user>`. Every third warning in 30 days mutes automatically: 1 h, then 24 h, then a week.');
   }
 }
 
@@ -204,7 +330,7 @@ async function onMessage(msg) {
     if (why) return enforce(msg, why);
     if (env.LAB_EVIDENCE_CHANNEL && msg.channel_id === env.LAB_EVIDENCE_CHANNEL && !(member?.roles || []).some((r) => STAFF.has(r))) {
       const img = (msg.attachments || []).find((a) => /^image\//.test(a.content_type || '') || /\.(png|jpe?g|webp)$/i.test(a.filename || ''));
-      if (!img) return enforce(msg, '#evidence is for screenshots only. Post one, then use "Copy message link" and paste it into your report.');
+      if (!img) return enforce(msg, { reason: '#evidence is for screenshots only. Post one, then use "Copy message link" and paste it into your report.', warn: false });
       // 3840×2160 give or take 3% (windowed title bars, small crops): the same margin as evidenceSizeOk in lab-engine.js.
       const right = Math.abs(img.width - 3840) <= 115 && Math.abs(img.height - 2160) <= 64;
       await rest(`/channels/${msg.channel_id}/messages/${msg.id}/reactions/${encodeURIComponent(right ? '✅' : '❌')}/@me`, { method: 'PUT' }).catch(() => {});
@@ -217,6 +343,16 @@ async function onMessage(msg) {
     if (inGuild && env.LAB_BOTCMD_CHANNEL && msg.channel_id !== env.LAB_BOTCMD_CHANNEL && !staff) return; // only in #bot-commands and DMs
     return command(msg, member);
   }
+}
+
+// Edited messages get the same check, or a clean message could be edited into a download link afterwards.
+// Fluxer's MESSAGE_UPDATE carries the full message and, in a server, the member (docs.fluxer.com/gateway/events).
+async function onEdit(msg) {
+  if (!msg?.author || msg.author.bot || msg.webhook_id || msg.guild_id !== GUILD || typeof msg.content !== 'string') return;
+  const member = await memberOf(msg);
+  if (!member) return;
+  const why = verdict(msg, member);
+  if (why) await enforce(msg, why);
 }
 
 async function onMemberAdd(m) {
@@ -236,7 +372,8 @@ let seq = null, sessionId = null, resumeUrl = null, beat = null, acked = true, b
 
 async function connect() {
   let url = resumeUrl;
-  if (!url) { const g = await rest('/gateway/bot'); url = g.url; }
+  // The gateway's address comes from the API; if the API can't be reached, the published one is used.
+  if (!url) url = await rest('/gateway/bot').then((g) => g.url || GATEWAY).catch((e) => { log('gateway lookup failed', e.message, '→ using', GATEWAY); return GATEWAY; });
   const ws = new WebSocket(`${url}${url.includes('?') ? '&' : '?'}v=1&encoding=json`);
   ws.onmessage = async (ev) => {
     const p = JSON.parse(typeof ev.data === 'string' ? ev.data : Buffer.from(ev.data).toString());
@@ -260,24 +397,46 @@ async function connect() {
       if (p.t === 'READY') { sessionId = p.d.session_id; resumeUrl = p.d.resume_gateway_url || null; backoff = 1000; log('ready as', p.d.user?.username); }
       else if (p.t === 'RESUMED') { backoff = 1000; log('resumed'); }
       else if (p.t === 'MESSAGE_CREATE') await onMessage(p.d);
+      else if (p.t === 'MESSAGE_UPDATE') await onEdit(p.d);
       else if (p.t === 'GUILD_MEMBER_ADD') await onMemberAdd(p.d);
     } catch (e) { log('handler error', p.t, e.message); }
   };
-  ws.onclose = (ev) => {
+  // Each socket reconnects once, whichever comes first: it closes, it errors before opening, or it hasn't
+  // opened after 30 s. On 2026-11-30 a failed handshake ("network error or non-101 status") fired an error
+  // but no close, and the bot sat with no connection.
+  let gone = false;
+  const lost = (ev) => {
+    if (gone) return;
+    gone = true;
     clearInterval(beat);
+    clearTimeout(openTimer);
     log('gateway closed', ev.code, ev.reason || '');
     if ([4004, 4010, 4011, 4012, 4013, 4014].includes(ev.code)) { log('fatal close code; check the token and gateway version'); process.exit(1); }
     if (ev.code === 4007 || ev.code === 4009) { sessionId = null; resumeUrl = null; }
-    setTimeout(() => connect().catch((e) => { log('reconnect failed', e.message); ws.onclose({ code: 0 }); }), backoff);
-    backoff = Math.min(backoff * 2, 60_000);
+    if (ev.code === 0) resumeUrl = null; // a resume address that won't open is no use: ask for a fresh one
+    try { if (ws.readyState !== WebSocket.CLOSED) ws.close(); } catch { /* already going */ }
+    reconnectLater();
   };
-  ws.onerror = (e) => log('gateway error', e.message || '');
+  const openTimer = setTimeout(() => { if (ws.readyState !== WebSocket.OPEN) lost({ code: 0, reason: 'did not open within 30 s' }); }, 30_000);
+  ws.onopen = () => clearTimeout(openTimer);
+  ws.onclose = lost;
+  ws.onerror = (e) => {
+    log('gateway error', e.message || '');
+    if (ws.readyState !== WebSocket.OPEN) lost({ code: 0, reason: 'failed to open' });
+  };
+}
+
+function reconnectLater() {
+  log(`reconnecting in ${backoff / 1000} s`);
+  setTimeout(() => connect().catch((e) => { log('reconnect failed', e.cause?.code || e.message); reconnectLater(); }), backoff);
+  backoff = Math.min(backoff * 2, 60_000);
 }
 
 // Role changes queued by the Lab API (levels → roles), sent a few at a time.
 setInterval(() => { if (env.LAB_ADMIN_TOKEN) lab('/admin/roles', { method: 'POST', body: '{}' }).then((r) => r.done && log('roles synced', r.done)).catch((e) => log('role sync failed', e.message)); }, 120_000);
 
-connect().catch((e) => { log('could not connect', e.message); process.exit(1); });
+// A failed start retries with backoff instead of quitting: the host only restarts a crashed bot 10 times.
+connect().catch((e) => { log('could not connect', e.cause?.code || e.message); reconnectLater(); });
 
 // For tests.
 export { verdict };
