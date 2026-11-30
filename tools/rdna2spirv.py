@@ -8525,7 +8525,13 @@ class Gen:
             # Pass the modifiers through the lane select so the conversion applies them to the half source.
             args[first] = {**src, "k": "ssa", "v": src0}
         else:
-            args[first] = {"k": "ssa", "v": self.modify(src0, src)}
+            # neg/abs go to the op's reader (as for a plain VGPR source), not a 32-bit modify of the lane value, so a
+            # 16-bit or packed op applies them to its own width.
+            args[first] = {"k": "ssa", "v": src0}
+            if src.get("neg"):
+                args[first]["neg"] = True
+            if src.get("abs"):
+                args[first]["abs"] = True
         if dpp8 is not None or bound:
             write = enabled
         else:
