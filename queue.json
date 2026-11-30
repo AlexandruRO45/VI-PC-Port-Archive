@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T16:41:16Z",
+  "generated_at": "2026-11-30T16:46:26Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 512,
-    "needing_tests": 216,
+    "gate_passing_candidates": 520,
+    "needing_tests": 219,
     "ready_to_merge": 25,
-    "llm_cached": 216,
-    "llm_calls_this_run": 0
+    "llm_cached": 219,
+    "llm_calls_this_run": 3
   },
   "items": [
     {
@@ -1031,6 +1031,36 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3535,
+      "title": "Recompiler: use wave32 register width in direct PS mask analysis",
+      "url": "https://github.com/xcl-dev/xcl/pull/3535",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "44eeb0c75acb0b1d55961fbee4c7f6f14e4cf028",
+      "updated_at": "2026-11-30T16:26:24Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new wave32 liveness/taint unit test and the existing ps_masks tests, then confirm wave32 pixel shaders on wave32 NVIDIA hardware render correctly and wave64 output is unchanged. Re-test the reported world FPS dro",
+      "red_flags": [
+        "The diff is truncated, so the SAVEEXEC/WREXEC and run() changes cannot be fully reviewed.",
+        "The FPS regression fix is only a candidate; the PR says it may not account for the full drop, and Form::Local on EXEC branches/loops is stil",
+        "Width-dependent masks now apply to every pixel shader compile path on wave32, so regressions in non-split PS codegen are possible."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5351,6 +5381,33 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1397,
+      "title": "PE loader: saturate TlsDir::total_len and bound rva_to_offset in Layout::File",
+      "url": "https://github.com/xcl-dev/xcl/pull/1397",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "1e920a01147c135577d1e6dae3b185f5d72de5c6",
+      "updated_at": "2026-11-26T05:03:24Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xcl pe.rs unit tests and confirm TlsDir::total_len saturates at u64::MAX and Layout::File rva_to_offset returns None at and past data.len(), including the header and section boundaries.",
+      "red_flags": [
+        "Test rva_to_offset_in_file_layout_rejects_offsets_past_eof depends on a system kernel32.dll being present and having a suitable section, so ",
+        "Test truncates data then reuses offsets from a parse of the untruncated image, so the boundary assertions rely on the section layout of that"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1384,
       "title": "D3D12.X: clamp translated sampler LOD bias",
       "url": "https://github.com/xcl-dev/xcl/pull/1384",
@@ -5415,7 +5472,7 @@
       "author": "tiagonogueiraa-bit",
       "base": "main",
       "head_sha": "8b247b0f1068fcca07b0752a46ffea160f83b46d",
-      "updated_at": "2026-11-28T08:00:01Z",
+      "updated_at": "2026-11-30T16:40:40Z",
       "goal": false,
       "gpu_targets": [
         "amd"
@@ -5774,6 +5831,33 @@
         "The test module diff is truncated mid-function (import_address_table_straddling_image_end_is_error ends at an open line), so it may not comp",
         "A TLS AddressOfIndex that fails va_to_rva now returns BadRva(0), discarding the original address in the error.",
         "Delay-load IAT and INT slots are not passed through ensure_data_write_rva, only the HMODULE slot is checked."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1202,
+      "title": "XGameRuntime: avoid signed overflow in XUserCompare",
+      "url": "https://github.com/xcl-dev/xcl/pull/1202",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "859e6ae0aaa7ceec963f8c0f7d50978558c52ce4",
+      "updated_at": "2026-11-27T21:26:36Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the unit tests in xgameruntime, including xuser_compare_does_not_overflow_pointer_difference, and confirm XUserCompare returns -1/0/1 for handles on both sides of the isize::MAX boundary.",
+      "red_flags": [
+        "Comparison changes from signed to unsigned ordering; confirm no caller relies on the old ordering for handles above isize::MAX.",
+        "The 0xc0000409 abort-before-fix claim is not reproduced in the PR and should be checked on a debug build."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
