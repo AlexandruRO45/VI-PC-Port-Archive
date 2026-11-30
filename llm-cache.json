@@ -214,6 +214,15 @@
       "test_tier": 2,
       "testing_hint": "Run the lazy_file_io tests on Windows: ReadFileEx into a reserved lazy page should complete with data, WriteFile from one should succeed, and scatter/gather with an invalid segment pointer should return the kernel error "
     },
+    "1682:c8a426675198493f21015fcd06567ff61a7847d6": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The new test infers the entry point was not called only from its return value of 0; no call counter or side-effect check confirms non-invoca"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the xcl loader unit tests, including the new exe-as-library test. Confirm a real DLL still gets DllMain PROCESS_ATTACH and that an EXE loaded as a library maps once without running its entry point."
+    },
     "1728:b4484bc80226370d4aa0efb075150861374315f4": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
