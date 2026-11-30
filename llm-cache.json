@@ -243,19 +243,6 @@
       "test_tier": 1,
       "testing_hint": "Run the loader unit tests, including the new out-of-image TLS callback case, and confirm a normal TLS callback array still loads with its callbacks registered in order."
     },
-    "1214:b7254898babb4babf1c988ca5ca131e53cd269e5": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test checks only one class bit (positive normal, bit 8); other class bits are not exercised.",
-        "No coverage of SRC1 abs/neg modifiers combined with the OP_SEL[1] half-select."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run gpu_cmp_class_f16_honours_opsel1 and the recompiler suite. Confirm OP_SEL[1] selects the high half of SRC1 in both wave32 and split wave64 runs."
-    },
     "1216:b0a128c7503de9c7f2283e6e315a9ead9045f7a1": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -265,28 +252,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Verify that a named import whose hint/name RVA is 0xFFFFFFFE is rejected with BadRva, and that ordinary named imports still parse normally. Run the crate's PE unit tests."
-    },
-    "1218:8200da864e6576b8a63d6b33effc2ec441666ff7": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "GetModuleHandleExW return value is unchecked, so a failed reference grab is silent",
-        "Bare-name test classification (contains '\\\\', '/', ':') is duplicated in kernelx.rs and resolver.rs and could drift",
-        "Path-based resolver test writes temp files and copies System32 version.dll; Wine branch skips the key assertion"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Verify that LoadLibrary then FreeLibrary of a bare system DLL leaves it loaded and its cached imports callable, and that a failed path load does not poison a later bare-name load."
-    },
-    "1219:4a01d21172b965e323d98e4e2bf12342a8bea836": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test returns early without asserting when no audio device exists, so CI without audio may pass with no coverage.",
-        "Test relies on hard-coded vtable slot indices (12, 19) and a 3-second wall-clock wait for buffer completion, which may be fragile.",
-        "The GetState HRESULT is ignored in submit_decoded_buffer; a failed query leaves buffers_queued at 0 and the queue check silently passes."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Confirm that a LoopCount 300 buffer and a 65th queued buffer are refused with XAUDIO2_E_INVALID_CALL, and that the resubmitted buffer decodes to the same PCM as a fresh decoder. Run where an audio device is present, sinc"
     },
     "1230:1a447e60a4138993f3d73332942fbfa9c839097b": {
       "gpu_targets": [
@@ -300,16 +265,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "Run gpu_smem_aligns_each_address_component on a GPU host for single- and multi-window cases, then confirm S_LOAD results for misaligned bases and negative immediates match the unchanged-main expectations in a shader smok"
-    },
-    "1237:e2a4b1d3190260b7a8799b916b5de5f7a5b69ab1": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test covers only an immediate queue; the non-immediate path and the refused-queue path (free plus warning) are not exercised.",
-        "Callback pointer is stored as usize and transmuted without validation; a non-function value would be UB when delivered."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Verify each register call fires exactly one initial callback on the queue's completion port, with port 3074 and network_initialized true, and that a null callback returns E_INVALIDARG. Run the unit test and the suite."
     },
     "1240:ae27c9e101166065a2e72279123a4c240608d00b": {
       "gpu_targets": [],
@@ -416,6 +371,19 @@
       ],
       "test_tier": 2,
       "testing_hint": "Delete a game file through the overlay, then force a failing CreateFileW/A/2 (e.g. sharing violation). Confirm the original stays hidden and OPEN_ALWAYS/CREATE_ALWAYS still report ERROR_ALREADY_EXISTS on success."
+    },
+    "1384:e15ddb2dffdbf54df8944d2b71fa78165861686b": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Expected values are hand-computed fixed-point literals compared with exact float equality",
+        "No runtime sampling verification; the change only checks the descriptor output"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the sampler descriptor unit tests, including sampler_lod_bias_stays_within_d3d12_limits. Confirm extreme and adjacent raw LOD bias values clamp to D3D12 limits for both ordinary and comparison samplers."
     },
     "1403:ce99e53ac3ed43c7e74d445f949ecf856ade445b": {
       "gpu_targets": [],
