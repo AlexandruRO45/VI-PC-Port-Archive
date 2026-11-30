@@ -79,6 +79,29 @@ fn software(device: &ID3D12Device) -> bool {
     }
 }
 
+fn require_shader_model_6_6(device: &ID3D12Device) -> Result<(), String> {
+    let mut sm = D3D12_FEATURE_DATA_SHADER_MODEL {
+        HighestShaderModel: D3D_SHADER_MODEL_6_6,
+    };
+    // SAFETY: writes `sm` of the given size on a live device.
+    unsafe {
+        device
+            .CheckFeatureSupport(
+                D3D12_FEATURE_SHADER_MODEL,
+                (&raw mut sm).cast(),
+                size_of_val(&sm) as u32,
+            )
+            .map_err(err)?;
+    }
+    if sm.HighestShaderModel.0 < D3D_SHADER_MODEL_6_6.0 {
+        return Err(format!(
+            "the device supports SM {:#x} only",
+            sm.HighestShaderModel.0
+        ));
+    }
+    Ok(())
+}
+
 impl Host {
     /// The default adapter, or WARP with `warp` (or `VICTORY_WARP=1`).
     pub fn new(warp: bool) -> Result<Self, String> {
@@ -116,17 +139,17 @@ impl Host {
                         if is_sw {
                             continue;
                         }
-                        if D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device).is_ok()
-                            && device.is_some()
+                        let mut candidate = None;
+                        if D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut candidate)
+                            .is_ok()
+                            && let Some(candidate) = candidate
+                            && require_shader_model_6_6(&candidate).is_ok()
                         {
-                            break;
+                            return Ok(Host { device: candidate });
                         }
-                        device = None;
                     }
                 }
-                if device.is_none() {
-                    D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device).map_err(err)?;
-                }
+                D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device).map_err(err)?;
                 // A machine without a graphics card gives the software
                 // adapter as its default device (a hosted test runner,
                 // whose first adapter is a display stub that cannot make a
@@ -139,22 +162,7 @@ impl Host {
                 }
             }
             let device = device.ok_or("no device")?;
-            let mut sm = D3D12_FEATURE_DATA_SHADER_MODEL {
-                HighestShaderModel: D3D_SHADER_MODEL_6_6,
-            };
-            device
-                .CheckFeatureSupport(
-                    D3D12_FEATURE_SHADER_MODEL,
-                    (&raw mut sm).cast(),
-                    size_of_val(&sm) as u32,
-                )
-                .map_err(err)?;
-            if sm.HighestShaderModel.0 < D3D_SHADER_MODEL_6_6.0 {
-                return Err(format!(
-                    "the device supports SM {:#x} only",
-                    sm.HighestShaderModel.0
-                ));
-            }
+            require_shader_model_6_6(&device)?;
             Ok(Host { device })
         }
     }

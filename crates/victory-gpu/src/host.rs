@@ -765,15 +765,33 @@ fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
     }
 }
 
+fn device_supports_sm66(device: &ID3D12Device) -> bool {
+    let mut model = D3D12_FEATURE_DATA_SHADER_MODEL {
+        HighestShaderModel: D3D_SHADER_MODEL_6_6,
+    };
+    // SAFETY: writes `model` of the given size.
+    let ok = unsafe {
+        device
+            .CheckFeatureSupport(
+                D3D12_FEATURE_SHADER_MODEL,
+                (&raw mut model).cast(),
+                size_of_val(&model) as u32,
+            )
+            .is_ok()
+    };
+    ok && model.HighestShaderModel.0 >= D3D_SHADER_MODEL_6_6.0
+}
+
 /// Prefer a high-performance hardware adapter on multi-GPU systems (e.g.
-/// laptops with an integrated GPU and a discrete GPU), falling back to the
-/// default adapter if `IDXGIFactory6` or enumeration yields none.
+/// laptops with an integrated GPU and a discrete GPU), preferring one with
+/// SM 6.6 support and falling back to the first hardware adapter or default.
 fn create_high_performance_device(
     device: &mut Option<ID3D12Device>,
 ) -> windows::core::Result<()> {
     // SAFETY: plain DXGI/D3D12 adapter enumeration and device creation.
     unsafe {
         if let Ok(factory) = CreateDXGIFactory2::<IDXGIFactory6>(DXGI_CREATE_FACTORY_FLAGS(0)) {
+            let mut fallback: Option<(ID3D12Device, String)> = None;
             let mut index = 0;
             while let Ok(adapter) = factory.EnumAdapterByGpuPreference::<IDXGIAdapter1>(
                 index,
@@ -788,8 +806,9 @@ fn create_high_performance_device(
                 if is_software {
                     continue;
                 }
-                if D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, device).is_ok()
-                    && device.is_some()
+                let mut candidate = None;
+                if D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut candidate).is_ok()
+                    && let Some(candidate) = candidate
                 {
                     let len = desc
                         .Description
@@ -797,10 +816,20 @@ fn create_high_performance_device(
                         .position(|&c| c == 0)
                         .unwrap_or(desc.Description.len());
                     let name = String::from_utf16_lossy(&desc.Description[..len]);
-                    tracing::info!(adapter = %name, "host device on high-performance adapter");
-                    return Ok(());
+                    if device_supports_sm66(&candidate) {
+                        tracing::info!(adapter = %name, "host device on high-performance adapter");
+                        *device = Some(candidate);
+                        return Ok(());
+                    }
+                    if fallback.is_none() {
+                        fallback = Some((candidate, name));
+                    }
                 }
-                *device = None;
+            }
+            if let Some((candidate, name)) = fallback {
+                tracing::info!(adapter = %name, "host device on high-performance adapter (without SM 6.6)");
+                *device = Some(candidate);
+                return Ok(());
             }
         }
         D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, device)
@@ -4048,20 +4077,7 @@ impl Host {
     pub(crate) fn shader_model_6_6(&self) -> bool {
         static SM66: OnceLock<bool> = OnceLock::new();
         *SM66.get_or_init(|| {
-            let mut model = D3D12_FEATURE_DATA_SHADER_MODEL {
-                HighestShaderModel: D3D_SHADER_MODEL_6_6,
-            };
-            // SAFETY: writes `model` of the given size.
-            let ok = unsafe {
-                self.device
-                    .CheckFeatureSupport(
-                        D3D12_FEATURE_SHADER_MODEL,
-                        (&raw mut model).cast(),
-                        size_of_val(&model) as u32,
-                    )
-                    .is_ok()
-            };
-            let supported = ok && model.HighestShaderModel.0 >= D3D_SHADER_MODEL_6_6.0;
+            let supported = device_supports_sm66(&self.device);
             tracing::info!(supported, "host shader model 6.6 support");
             supported
         })
