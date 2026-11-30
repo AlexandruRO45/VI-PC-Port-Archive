@@ -52,8 +52,9 @@ shaders and emulates the one instruction.
    of the instruction. A plain Rust reference lives in
    `crates/victory-shader/src/bvh.rs`; tests run the emitted DXIL on the GPU
    over 311 ray/node cases and compare with the reference bit for bit.
-4. **The trace and shading programs translate** (59 of 64 trace programs, and
-   the irradiance-cache shading program). This needed lane masks treated as
+4. **The trace and shading programs translate** (59 of 64 trace programs then,
+   the other five since, see "Known gaps", and the irradiance-cache shading
+   program). This needed lane masks treated as
    plain numbers on some paths, and exact forms for programs written for
    64-lane waves running on a GPU with 32-lane waves.
 5. **A safety rule on the host side.** The builder's stages run only while
@@ -125,10 +126,29 @@ dispatches, faults and what came.
   cache 3.5, primary probes 2.3, shadows 1.6).
 - Captures made on 2026-11-25 (builder on or off) hang the card in a replay
   (cause unknown; do not try).
-- Five shadow-mask trace programs do not translate (a structure's address out
-  of a descriptor picked from the heap by a computed index: the host would have
-  to give a table of addresses by slot). The title did not create them in any
-  run so far.
+- Five shadow-mask trace programs take a structure's address out of a
+  descriptor picked from the heap by a computed index (`002e93a6cc2aa355`,
+  `0e64f14fae060d04`, `96ccb14ef981fd85`, `07c93bfb77fecebb`,
+  `dbdbf36298727135`). They translate: the host gives a table of view addresses
+  by slot, 16 MiB more of the PC's memory shared with the card per view heap.
+  Their pipelines are made; **none has run in the title**, with the builder or
+  without it.
+  - Nothing holds them back while the builder is off. Dispatched then, they
+    walk structures nothing built or unpacked, as a sixth trace program that
+    already translated (`559d9f0184e15fe3`) does. A gate on their dispatch is
+    left to a change of its own.
+  - The table is written when the host sees a slot written. A view the title
+    copies into its heap as bytes reaches it up to 4 frames later, as it
+    reaches the stride table and the host's descriptor.
+  - Bytes that put a slot back to what the heap sync last saw in it (a view
+    made by a call and zeroed before a round saw it) go unseen by the sync.
+    The buffer pass finds the slot: at its next run, or within 16 runs if it
+    has looked at the slot since the view came (from the code, not tested).
+  - Nothing readies memory named only by an address picked from the heap. A
+    page without a copy reads zero and is there from the next frame (pages come
+    that way at most 2,048 times a run); a page outside title buffers that no
+    dispatch names is taken from title memory again only by the sweep, up to
+    128 frames later.
 - An access to a page that is not there is lost (a read gives zero, a store is
   dropped).
 - Not publicly documented, and assumed: the instruction's rounding, the order
