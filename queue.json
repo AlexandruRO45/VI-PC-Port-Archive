@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T01:21:57Z",
+  "generated_at": "2026-11-30T01:27:11Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 390,
-    "needing_tests": 177,
+    "gate_passing_candidates": 396,
+    "needing_tests": 183,
     "ready_to_merge": 7,
-    "llm_cached": 177,
-    "llm_calls_this_run": 0
+    "llm_cached": 183,
+    "llm_calls_this_run": 6
   },
   "items": [
     {
@@ -233,6 +233,36 @@
         "Diff is truncated mid-expression in the dxc_ms tuple, so the JSON/text output code and the full return path cannot be reviewed.",
         "measure_direct defaults from the XCL_DIRECT_DXIL environment flag, so an inherited env var can silently change the backend when --backend is",
         "Hard-to-verify claim that cache-disable hints are honored; the output fields are self-reported and cannot prove a cold compile."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1540,
+      "title": "Recompiler: track SMEM register offsets as scalar reads",
+      "url": "https://github.com/xcl-dev/xcl/pull/1540",
+      "author": "oni-swr",
+      "base": "main",
+      "head_sha": "a8683ef45d1a38e0200558e6666ec965476e5e6b",
+      "updated_at": "2026-11-27T12:12:09Z",
+      "goal": true,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the recompiler unit tests, including scalar_memory_register_offset_is_a_read. Confirm SMEM SOFFSET registers (s4, s7) appear in the read set, NULL (125) is excluded, and the destination write set is unchanged.",
+      "red_flags": [
+        "The NULL-offset exclusion (125) is not visible in this diff; the test depends on existing sgpr_uses logic that is not shown.",
+        "The filter now admits OPR_SMEM_OFFSET before the later SRC0 variant check, which is not shown. Non-plain variants may behave differently for",
+        "Only one changed file and one test case are included. Other SMEM encodings and offset-plus-immediate forms are not covered."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5002,6 +5032,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1319,
+      "title": "D3D12.X: clamp root argument writes to the target parameter's size",
+      "url": "https://github.com/xcl-dev/xcl/pull/1319",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "82b7cb3eb85843afd79c3961014e21dd70a7c6e5",
+      "updated_at": "2026-11-28T20:19:45Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that root constant writes past a parameter's declared count are dropped while adjacent descriptor and table bytes stay intact. Run the new out_of_bounds_root_constants unit test and the D3D12.X smoke test.",
+      "red_flags": [
+        "The new unit test uses a hand-built root signature blob with hardcoded word offsets, so a layout mistake could pass or fail for the wrong re",
+        "Constants count is treated as dwords in close() and as bytes/4 in put_in(); confirm both match the root signature format. Out-of-range write"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1242,
       "title": "XGameRuntime: avoid leaking Mount handles in mount_with_ui_async",
       "url": "https://github.com/xcl-dev/xcl/pull/1242",
@@ -5080,6 +5140,38 @@
       "red_flags": [
         "Test covers only an immediate queue; the non-immediate path and the refused-queue path (free plus warning) are not exercised.",
         "Callback pointer is stored as usize and transmuted without validation; a non-function value would be UB when delivered."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1230,
+      "title": "Recompiler: align S_LOAD address components before addition",
+      "url": "https://github.com/xcl-dev/xcl/pull/1230",
+      "author": "rison1337",
+      "base": "main",
+      "head_sha": "1a447e60a4138993f3d73332942fbfa9c839097b",
+      "updated_at": "2026-11-27T10:45:23Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:docs-ci",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run gpu_smem_aligns_each_address_component on a GPU host for single- and multi-window cases, then confirm S_LOAD results for misaligned bases and negative immediates match the unchanged-main expectations in a shader smok",
+      "red_flags": [
+        "Changes emitted DXIL for every S_LOAD path, so generated shader output shifts broadly, not just the misaligned case",
+        "Regression test covers only one and two memory windows and hardcodes SGPR indices and window layout"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5164,6 +5256,38 @@
         "Test asserts non-return with a fixed 300ms timeout, which can be flaky on loaded CI machines",
         "Re-entrant return on the loading thread is claimed in the summary but no test covers it",
         "Failure path (DllMain returns FALSE, NULL to the waiter) is not exercised by the added test"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1194,
+      "title": "Recompiler: sign-extend D16 IMAGE_STORE lanes for SINT textures",
+      "url": "https://github.com/xcl-dev/xcl/pull/1194",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "6aa7f058d96adb76a5985646703efff61a01bf5d",
+      "updated_at": "2026-11-27T10:59:03Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run gpu_image_store_d16_sign_extends_sint on a GPU. Confirm R16G16B16A16_SINT stores read back as [-1, -1234, 42, -32768] and the UINT control still stores the raw unsigned halves.",
+      "red_flags": [
+        "Test returns early when gpu_ready() is false, so CI without a GPU silently passes without exercising the fix.",
+        "Nested ternary in the D16 store path is hard to read and should be checked for the float and UINT branches.",
+        "Only one SINT and one UINT format are covered; other integer UAV formats with D16 are not tested."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5365,6 +5489,60 @@
         "install() builds a slice with std::slice::from_raw_parts from the image template pointer; the diff shows no validity or lifetime check for t",
         "The diff ends mid-test (carrier_holds_the_template). The two concurrency tests named in the description are not visible, so the thread-exit ",
         "Removing fill_existing_threads relies on ntdll copying the carrier template into already-running threads' blocks. That behavior is asserted "
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 316,
+      "title": "VFS: fix Unicode case-folding slicing and verbatim root normalisation",
+      "url": "https://github.com/xcl-dev/xcl/pull/316",
+      "author": "Michael-Glaser",
+      "base": "main",
+      "head_sha": "a9ce85eaf70e082b55b3b0180755e39c5a79418c",
+      "updated_at": "2026-11-27T18:01:01Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the vfs unit tests, especially classify_handles_unicode_case_folding_and_verbatim_roots. Confirm roots and inputs differing only in Unicode case (\u00df/\u1e9e, \u0130, K) classify as Game with correct rel, and that sibling prefixe",
+      "red_flags": [
+        "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
+        "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 235,
+      "title": "XGameRuntime: XCL's own XAsync when the system runtime refuses to initialise",
+      "url": "https://github.com/xcl-dev/xcl/pull/235",
+      "author": "ofc0urse",
+      "base": "main",
+      "head_sha": "b1f57e3e36f1611dece04900148b45a7812c704c",
+      "updated_at": "2026-11-29T20:43:37Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new test a_system_runtime_that_refuses_to_initialise_is_not_used and confirm XAsync and XAccessibility resolve to XCL's objects with the 'refused to initialise' note. Also confirm that a successful init still ret",
+      "red_flags": [
+        "Process-wide statics (PC_INIT_FAILED, FORCED_INIT) change behaviour for every family, not only XAsync and XAccessibility; check other famili",
+        "The new test returns early with a skip message when no system xgameruntime.dll is present, so it can pass without exercising anything on suc"
       ],
       "triaged_by": "claude-haiku-5-5"
     }
