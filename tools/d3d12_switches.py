@@ -236,7 +236,7 @@ def page(found):
         "It says which names exist and what the code's own comments say of them. It is **not** a list of recommended",
         "settings and says nothing of what a switch gains: for that read [findings.md](findings.md) first,",
         "and [how to measure frame rates](../../docs/measuring_fps.md) before trying one.", "",
-        f"{len(real)} names; {said} of them are named in a comment of the code, the others have none yet.", "",
+        f"{len(real)} names; {said} have a sentence of a comment below, the others no comment or only a bare list.", "",
         "- **Kind**: how the code reads it, where that can be told. \"see the code\" is a number, a path, a list or a",
         "  switch read some other way; its default is not given here.",
         "- **A/B**: `LEONIDA_AB` can turn it while the title runs (builds with `diagnostics`), where the code reads it by",
