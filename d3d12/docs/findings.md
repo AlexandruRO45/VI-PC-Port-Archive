@@ -1402,6 +1402,13 @@ either a rendered one (mean grey difference 0.05 to 0.3 of 255 against its own r
   race): the frame's median +1.73 +-0.81 ms with them, means +1.84 +-0.76, the card +1.81 +-0.76, the submitting
   thread -0.06 +-0.53, of 75 to 115 ms. Some 2,000 waits a frame cost under 2 ms; what is left is the programs' own
   time, latency more than arithmetic by the power they draw.
+- **Frame generation costs a rendered frame about 6 ms.** Generated frames on and off by turns of 4 s standing at
+  1440 lines, no Reflex frame limit (run d237, `LEONIDA_AB=4,LEONIDA_FG_TURNS`, 114 changes of the amount): with
+  them the frame's median +5.82 +-0.43 ms, means +6.04 +-0.41, p90 +10.25 +-1.30, the card +6.76 +-0.36, the
+  submitting thread -1.46 +-0.55, of 72 to 94 ms. That is DLSS 4's generator (nvngx_dlssg 310.9.16, Streamline
+  2.14.16) with the depth, motion vectors and picture without the interface it is given; no newer one is cheaper.
+  (The first run of the switch, d236, measured nothing: the start of Streamline went through the A/B pick and its
+  first phase was off; fixed.)
 
 ## Mesh programs on 32-lane waves, and their own output counts (2026-11-28)
 
