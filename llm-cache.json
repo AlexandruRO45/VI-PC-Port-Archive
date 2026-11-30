@@ -178,6 +178,17 @@
       "test_tier": 1,
       "testing_hint": "Run gpu_image_store_d16_sign_extends_sint on a GPU. Confirm R16G16B16A16_SINT stores read back as [-1, -1234, 42, -32768] and the UINT control still stores the raw unsigned halves."
     },
+    "1205:c3aa9bdf81c584411922271b58a6db7e8786de37": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Failure returns not covered: Lookup::Invalid and the identity-mismatch E_INVALIDARG path still leave *used unwritten",
+        "New test exercises only the pending path, though the summary also claims failure HRESULT coverage",
+        "Code comment asserts libHttpClient behavior that is not verified in this repo"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the xasync unit tests, including get_result_writes_zero_used_while_pending. Confirm *used is set to 0 on the E_PENDING and negative-status paths, and that the success path is unchanged."
+    },
     "1218:8200da864e6576b8a63d6b33effc2ec441666ff7": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",

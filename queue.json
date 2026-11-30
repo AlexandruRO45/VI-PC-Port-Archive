@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T07:28:11Z",
+  "generated_at": "2026-11-30T07:29:32Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 424,
-    "needing_tests": 175,
+    "gate_passing_candidates": 425,
+    "needing_tests": 176,
     "ready_to_merge": 3,
-    "llm_cached": 175,
-    "llm_calls_this_run": 5
+    "llm_cached": 176,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -4453,6 +4453,34 @@
         "GetModuleHandleExW return value is unchecked, so a failed reference grab is silent",
         "Bare-name test classification (contains '\\\\', '/', ':') is duplicated in kernelx.rs and resolver.rs and could drift",
         "Path-based resolver test writes temp files and copies System32 version.dll; Wine branch skips the key assertion"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1205,
+      "title": "XGameRuntime: XAsyncGetResult writes 0 into *used while pending",
+      "url": "https://github.com/xcl-dev/xcl/pull/1205",
+      "author": "Longno242",
+      "base": "main",
+      "head_sha": "c3aa9bdf81c584411922271b58a6db7e8786de37",
+      "updated_at": "2026-11-29T20:44:05Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xasync unit tests, including get_result_writes_zero_used_while_pending. Confirm *used is set to 0 on the E_PENDING and negative-status paths, and that the success path is unchanged.",
+      "red_flags": [
+        "Failure returns not covered: Lookup::Invalid and the identity-mismatch E_INVALIDARG path still leave *used unwritten",
+        "New test exercises only the pending path, though the summary also claims failure HRESULT coverage",
+        "Code comment asserts libHttpClient behavior that is not verified in this repo"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
