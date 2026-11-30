@@ -1189,20 +1189,6 @@
       "test_tier": 2,
       "testing_hint": "Confirm RegisterPagePoolX writes all 64 bits of the HANDLE and that slot #48 maps Xbox queue flags, priority, and pipe/queue indices to the PC desc, then run the WARP device test and console_device_methods."
     },
-    "3269:a899ec90b55f1c0d9a8f3db853b67be3ba28d647": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Existing ps_ballot test was edited (new export and extra cvt) so it passes after the optimizer change; the fix is test-side, not an independ",
-        "f32 float_compare now emits single fcmp instructions, changing NaN and ordered/unordered semantics for every compare path.",
-        "Optimizer now runs up to 4 fixed-point iterations with new passes (store forwarding, DSE, hoisting, select collapse, barrier removal), a bro"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify DXIL output on wave32 and wave64 pixel and compute shaders with live-lane ballots, f32 NaN compares, and repeated handle/readnone calls, then compare against XCL_DXIL_NO_OPT bisect runs. Confirm the modified ps_ba"
-    },
     "3276:b161ba8b1968519a0a218d977397cbe61cc599d4": {
       "gpu_targets": [
         "nvidia",

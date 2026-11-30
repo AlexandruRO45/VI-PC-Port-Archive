@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T03:54:19Z",
+  "generated_at": "2026-11-30T03:55:35Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 386,
-    "needing_tests": 160,
+    "needing_tests": 159,
     "ready_to_merge": 2,
-    "llm_cached": 160,
+    "llm_cached": 159,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -2232,37 +2232,6 @@
         "Relies on WARP placement reserving lazy levels; if placement falls back, the test asserts may pass or fail for the wrong reason.",
         "Test adopts a raw device into global real:: state and depends on process-global VRAM state, so isolation depends on the child-process spawn.",
         "map_levels(r, None) return value is ignored; a mapping failure would be silent beyond existing logs."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3269,
-      "title": "Recompiler: direct DXIL optimizer runs to a fixed point with new passes",
-      "url": "https://github.com/xcl-dev/xcl/pull/3269",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "a899ec90b55f1c0d9a8f3db853b67be3ba28d647",
-      "updated_at": "2026-11-30T03:38:30Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify DXIL output on wave32 and wave64 pixel and compute shaders with live-lane ballots, f32 NaN compares, and repeated handle/readnone calls, then compare against XCL_DXIL_NO_OPT bisect runs. Confirm the modified ps_ba",
-      "red_flags": [
-        "Existing ps_ballot test was edited (new export and extra cvt) so it passes after the optimizer change; the fix is test-side, not an independ",
-        "f32 float_compare now emits single fcmp instructions, changing NaN and ordered/unordered semantics for every compare path.",
-        "Optimizer now runs up to 4 fixed-point iterations with new passes (store forwarding, DSE, hoisting, select collapse, barrier removal), a bro"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
