@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T04:34:25Z",
+  "generated_at": "2026-11-30T04:40:50Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 394,
@@ -106,6 +106,39 @@
       "red_flags": [
         "Test covers only NULL (125) among non-SGPR SOFFSET values; inline constants (128-255) and literal-offset encodings are not exercised",
         "Filter change is a special case for OPR_SMEM_OFFSET added to the generic operand-type check; other SMEM operand types are not checked for re"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1221,
+      "title": "kernelx: unmark lazy away mappings in FreeTitlePhysicalPages",
+      "url": "https://github.com/xcl-dev/xcl/pull/1221",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "34035fc1b010450d4c2cb04835fd03c01aabb8fc",
+      "updated_at": "2026-11-30T03:55:18Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "tiagonleal"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the two new kernelx tests on a host with a sparse UMA window, then confirm a freed away-mapped page is not committed by lazy::ensure and that writes survive a remap back home. Check that the existing away-mapping tes",
+      "red_flags": [
+        "Both new tests return early when the UMA window is not sparse, so they pass vacuously on such hosts without exercising the fix.",
+        "Assertions run before the cleanup calls, so a failure mid-test can leak the VirtualAlloc reservation and the physical pages.",
+        "Scope is limited to one unmark call; the change does not show that lazy::unmark is safe when the page is still referenced by another mapping"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -322,37 +355,6 @@
       "red_flags": [
         "The timestamp path records a fixed 8-byte range, and the test covers only the Write32BitValueX path, not Write64 or timestamps.",
         "The PR description is truncated mid-sentence (\"writes a he\"), and it states it does not claim to fix the reported stop."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1221,
-      "title": "kernelx: unmark lazy away mappings in FreeTitlePhysicalPages",
-      "url": "https://github.com/xcl-dev/xcl/pull/1221",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "34035fc1b010450d4c2cb04835fd03c01aabb8fc",
-      "updated_at": "2026-11-30T03:55:18Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the two new kernelx tests on a host with a sparse UMA window, then confirm a freed away-mapped page is not committed by lazy::ensure and that writes survive a remap back home. Check that the existing away-mapping tes",
-      "red_flags": [
-        "Both new tests return early when the UMA window is not sparse, so they pass vacuously on such hosts without exercising the fix.",
-        "Assertions run before the cleanup calls, so a failure mid-test can leak the VirtualAlloc reservation and the physical pages.",
-        "Scope is limited to one unmark call; the change does not show that lazy::unmark is safe when the page is still referenced by another mapping"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -671,6 +673,40 @@
         "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
         "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
         "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3368,
+      "title": "Recompiler: read shader rodata on sub-dword global/flat loads in HLSL and Direct DXIL",
+      "url": "https://github.com/xcl-dev/xcl/pull/3368",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "8645f312c3c868b40f25774e3f0055f74db12123",
+      "updated_at": "2026-11-30T03:55:23Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "tiagonleal"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that sub-dword flat/global loads (ubyte, sbyte, ushort, sshort, short_d16, short_d16_hi) return shader .rodata bytes, including 4-byte boundary crossings, on both HLSL and Direct DXIL paths, while non-rodata addre",
+      "red_flags": [
+        "Diff and test file are truncated, so the full subdword_global_loads test body and its GPU assertions cannot be fully reviewed",
+        "emit.rs selects xcl_gload_u32 whenever any rodata buffer is non-empty; confirm rodata_loader always emits that helper in that case",
+        "mubuf sub-dword loads stay on rodata=false, so buffer-based loads of rodata remain unhandled by this change"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1467,38 +1503,6 @@
         "has_hs in fallback path relies on HS pointer/length; verify stripped HS/DS state is consistent with the stream used for topology decision",
         "WARP test depends on adapter availability and may skip silently in CI",
         "Diff is truncated; full WARP test body and skip_test behavior not visible for review"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3368,
-      "title": "Recompiler: read shader rodata on sub-dword global/flat loads in HLSL and Direct DXIL",
-      "url": "https://github.com/xcl-dev/xcl/pull/3368",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "8645f312c3c868b40f25774e3f0055f74db12123",
-      "updated_at": "2026-11-30T03:55:23Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that sub-dword flat/global loads (ubyte, sbyte, ushort, sshort, short_d16, short_d16_hi) return shader .rodata bytes, including 4-byte boundary crossings, on both HLSL and Direct DXIL paths, while non-rodata addre",
-      "red_flags": [
-        "Diff and test file are truncated, so the full subdword_global_loads test body and its GPU assertions cannot be fully reviewed",
-        "emit.rs selects xcl_gload_u32 whenever any rodata buffer is non-empty; confirm rodata_loader always emits that helper in that case",
-        "mubuf sub-dword loads stay on rodata=false, so buffer-based loads of rodata remain unhandled by this change"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
