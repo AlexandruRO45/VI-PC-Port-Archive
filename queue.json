@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T17:23:36Z",
+  "generated_at": "2026-11-30T17:25:12Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 526,
@@ -1079,7 +1079,7 @@
       "author": "upipibi",
       "base": "main",
       "head_sha": "4db1a2a4a3d03b3f5eb559670c1f584fbbdd055c",
-      "updated_at": "2026-11-30T17:22:03Z",
+      "updated_at": "2026-11-30T17:22:15Z",
       "goal": false,
       "gpu_targets": [
         "amd"
