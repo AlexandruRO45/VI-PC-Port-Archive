@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T19:51:34Z",
+  "generated_at": "2026-11-30T19:55:06Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 535,
-    "needing_tests": 205,
-    "ready_to_merge": 30,
-    "llm_cached": 205,
+    "needing_tests": 204,
+    "ready_to_merge": 31,
+    "llm_cached": 204,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1015,7 +1015,7 @@
       "author": "OtavioTadeu",
       "base": "main",
       "head_sha": "fd75fde65eef0683e7a15f529f022db282df706a",
-      "updated_at": "2026-11-30T19:40:50Z",
+      "updated_at": "2026-11-30T19:50:48Z",
       "goal": false,
       "gpu_targets": [
         "amd"
@@ -1189,40 +1189,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 313,
-      "title": "Recompiler: handle packed ISG1 vertex inputs sharing a register (#105)",
-      "url": "https://github.com/xcl-dev/xcl/pull/313",
-      "author": "Michael-Glaser",
-      "base": "main",
-      "head_sha": "40f90f7b09fcad72ebcc4822b77b8f521e3049a7",
-      "updated_at": "2026-11-30T19:48:07Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that vertex shaders with multiple ISG1 inputs packed into one register render with correct per-semantic channels, and that the new unit test passes with DXC validation enabled.",
-      "red_flags": [
-        "Overlaps open PRs #297 and #1371 that address the same packed-ISG1 issue with a different approach; coordinate before merging.",
-        "Adds an or_else fallback that reuses the old register-based lookup, which may mask mask-mapping errors instead of surfacing them.",
-        "DXC validation in the unit test is skipped when dxc is unavailable, so the compile check may not run in CI."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3543,
       "title": "Recompiler: folded wave64 instruction driver and kernel entry (tests only)",
       "url": "https://github.com/xcl-dev/xcl/pull/3543",
@@ -1354,7 +1320,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "44eeb0c75acb0b1d55961fbee4c7f6f14e4cf028",
-      "updated_at": "2026-11-30T17:56:49Z",
+      "updated_at": "2026-11-30T19:51:30Z",
       "goal": false,
       "gpu_targets": [
         "nvidia"
@@ -1576,7 +1542,7 @@
       "author": "BBareth",
       "base": "main",
       "head_sha": "58815f7c3f3c0e17df5cb70f80b33c9ac9a6a319",
-      "updated_at": "2026-11-30T12:57:04Z",
+      "updated_at": "2026-11-30T19:53:25Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -6195,6 +6161,16 @@
     }
   ],
   "ready_to_merge": [
+    {
+      "number": 313,
+      "title": "Recompiler: handle packed ISG1 vertex inputs sharing a register (#105)",
+      "url": "https://github.com/xcl-dev/xcl/pull/313",
+      "head_sha": "40f90f7b09fcad72ebcc4822b77b8f521e3049a7",
+      "checked_by": [
+        "BBareth",
+        "coolpersonnn"
+      ]
+    },
     {
       "number": 609,
       "title": "GameInput: XCL_PRESS_HOLD holds scripted presses longer",

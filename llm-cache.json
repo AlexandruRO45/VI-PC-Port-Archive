@@ -1333,20 +1333,6 @@
       "test_tier": 3,
       "testing_hint": "Verify a two-pass mesh recipe is deferred only when both its mesh and compute receipts exist and match, and that a failed heap-window attempt's receipts are dropped before the switch-form retry."
     },
-    "313:40f90f7b09fcad72ebcc4822b77b8f521e3049a7": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Overlaps open PRs #297 and #1371 that address the same packed-ISG1 issue with a different approach; coordinate before merging.",
-        "Adds an or_else fallback that reuses the old register-based lookup, which may mask mask-mapping errors instead of surfacing them.",
-        "DXC validation in the unit test is skipped when dxc is unavailable, so the compile check may not run in CI."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify that vertex shaders with multiple ISG1 inputs packed into one register render with correct per-semantic channels, and that the new unit test passes with DXC validation enabled."
-    },
     "3146:559bf786ffd0982a76a0975e9f163e94cf2430ba": {
       "gpu_targets": [
         "nvidia",
