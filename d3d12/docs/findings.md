@@ -1306,6 +1306,12 @@ the card's own 55 ms.
   that write the records the draws after them read), 27 to 28 for a record declared written since the pass, 52 to 55
   for a full table, 2 for a copy; 7,353 to 8,012 executions read from an open batch. A batch could stay open past such
   a program only if what it picks could not be the records' memory, which no bind declares: left as it is.
+- **The texture queue kept by due frame: the textures' part of the list ahead 4.64 -> 3.40 ms a frame** (716fc15d7;
+  runs d214 and d215, the list ahead recorded by its one thread, `LEONIDA_AHEAD_SPLIT=0`, sampled the same way).
+  With main's indexed spans the list ahead was the slots' looks 3.6 ms, the spans 0.19 and the textures 4.6, and of the
+  textures' part the biggest function was the walk over the 25,000 queued slots for the 100 to 470 due (2.6 % of the
+  thread's samples, 0.3 % now). The whole list 8.98 -> 7.80 ms, the thread's work 13.8 -> 9.9 % of its samples, the
+  line's thread standing for it 5.19 -> 4.94 ms; the frame 71.7 and 72.1 ms (one run each: the card sets it).
 
 ## Mesh programs on 32-lane waves, and their own output counts (2026-11-28)
 
