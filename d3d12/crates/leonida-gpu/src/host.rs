@@ -3263,6 +3263,8 @@ struct CardPlan {
     looks: Option<upcheck::Looks>,
     /// With [`send`]: the memory its sends come from.
     sends: Option<send::Memory>,
+    /// With [`ownstamps`]: the stamps of its lists, read when it has run.
+    stamps: Vec<ownstamps::Stamp>,
 }
 
 /// One piece of submission-time work, in recorded order.
@@ -5198,6 +5200,7 @@ fn late_line(frames: f64) {
         tracing::info!("relay cross settles per frame (LEONIDA_RELAY_CROSS=1): {n:.1}");
     }
     cross::line_stats(frames);
+    ownstamps::line(frames);
     let s: Vec<f64> = LATE_STATS.iter().map(|s| s.swap(0, Ordering::Relaxed) as f64 / frames).collect();
     tracing::info!(
         "submissions sent ahead per frame: {:.1} in {:.1} settles ({:.1} flights each time), {:.1} ms waiting for the card in them; \
@@ -5348,6 +5351,8 @@ pub(crate) mod buffers_made;
 mod card_steps;
 // Leonida: refreshes that cross a flight's writes through another copy, mended on the card.
 mod cross;
+// Leonida: what our own lists take of the card (`LEONIDA_OWN_STAMPS=1`).
+mod ownstamps;
 pub(crate) mod indirects;
 // Leonida: the dot letters of the panel and the F1 settings menu.
 mod font;
@@ -6039,6 +6044,7 @@ impl Host {
         }
         let mut used: Vec<(bool, Prelude)> = Vec::new();
         let mut looks = None;
+        let mut stamps: Vec<ownstamps::Stamp> = Vec::new();
         // The bytes as they are now, whatever later submissions put there.
         let taking = crate::timeline::span("copies in the card's memory: taken");
         let own = if send::own() { send::take(self, &dirty) } else { None };
@@ -6056,6 +6062,8 @@ impl Host {
                 (|| -> windows::core::Result<()> {
                     allocator.Reset()?;
                     list.Reset(allocator, None)?;
+                    let stamp = ownstamps::begin(self, list, ownstamps::Kind::Sends);
+                    stamps.extend(stamp);
                     // (`send::take`'s long copies run beside this recording,
                     // which names offsets only; with the up-copy check they
                     // are waited for first, as before.)
@@ -6150,6 +6158,7 @@ impl Host {
                         let _settling = crate::timeline::span("copies in the card's memory: taken, waited for");
                         own.settle();
                     }
+                    ownstamps::end(self, list, stamp);
                     list.Close()?;
                     self.queue.ExecuteCommandLists(&[Some(list.cast()?)]);
                     Ok(())
@@ -6171,7 +6180,10 @@ impl Host {
                 (|| -> windows::core::Result<()> {
                     allocator.Reset()?;
                     list.Reset(allocator, None)?;
+                    let stamp = ownstamps::begin(self, list, ownstamps::Kind::Cross);
+                    stamps.extend(stamp);
                     cross::record(list, cross);
+                    ownstamps::end(self, list, stamp);
                     list.Close()?;
                     self.queue.ExecuteCommandLists(&[Some(list.cast()?)]);
                     Ok(())
@@ -6195,6 +6207,7 @@ impl Host {
             sent_as,
             looks,
             sends: own.map(send::Own::memory),
+            stamps,
         };
         // Each byte once, as the copy-back joins the declared ranges. The
         // results go behind those of plans still in the air.
@@ -6258,6 +6271,8 @@ impl Host {
                 (|| -> windows::core::Result<ID3D12CommandList> {
                     allocator.Reset()?;
                     list.Reset(allocator, None)?;
+                    let stamp = ownstamps::begin(self, list, ownstamps::Kind::Compare);
+                    plan.stamps.extend(stamp);
                     // What the submission's shaders wrote, first.
                     list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
                         Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
@@ -6292,6 +6307,7 @@ impl Host {
                         card_pass(list, &pass.span, pass.size, pass.at, pass.mode);
                         CARD_PASSES[2].fetch_add(1, Ordering::Relaxed);
                     }
+                    ownstamps::end(self, list, stamp);
                     list.Close()?;
                     list.cast()
                 })()
@@ -6325,6 +6341,7 @@ impl Host {
         if let Some(looks) = plan.looks {
             looks.read();
         }
+        ownstamps::read(&plan.stamps);
         if let Some(memory) = plan.sends {
             send::give_back(memory);
         }
