@@ -12,8 +12,17 @@
 # validly signed by Microsoft. The version must match D3D12SDKVersion in agility.rs (1.620.x = 620).
 param(
     [string]$Dir,
-    [string]$Version = '1.620.2'
+    [string]$Version = '1.620.2',
+    [string]$Language
 )
+# `victory get-d3d12` runs an embedded copy of this script without a checkout.
+if ($env:VICTORY_D3D12_MESSAGES) {
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $d3d12Messages = $env:VICTORY_D3D12_MESSAGES | ConvertFrom-Json
+    function Get-FoxhoundText([string]$Id) { $d3d12Messages.$Id -f $args }
+} else {
+    . (Join-Path $PSScriptRoot 'locale.ps1') -Language $Language
+}
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 if (-not $Dir) { $Dir = Join-Path $repo 'agility' }
@@ -22,7 +31,7 @@ New-Item -ItemType Directory -Force $target | Out-Null
 
 $url = "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/$Version/microsoft.direct3d.d3d12.$Version.nupkg"
 $package = Join-Path ([IO.Path]::GetTempPath()) "microsoft.direct3d.d3d12.$Version.nupkg"
-Write-Host "Microsoft's Direct3D 12 runtime $Version (the D3D12 Agility SDK) from nuget.org"
+Write-Host (Get-FoxhoundText 'script.d3d12_fetch' $Version)
 Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $package
 try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -31,7 +40,7 @@ try {
         foreach ($name in 'D3D12Core.dll', 'LICENSE.txt') {
             $path = if ($name -like '*.dll') { "build/native/bin/x64/$name" } else { $name }
             $entry = $zip.Entries | Where-Object FullName -eq $path
-            if (-not $entry) { throw "the package has no $path" }
+            if (-not $entry) { throw (Get-FoxhoundText 'script.d3d12_entry_missing' $path) }
             [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $target $name), $true)
         }
     } finally { $zip.Dispose() }
@@ -41,7 +50,6 @@ $dll = Join-Path $target 'D3D12Core.dll'
 $signature = Get-AuthenticodeSignature $dll
 if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
     Remove-Item $dll -Force
-    throw "D3D12Core.dll is not validly signed by Microsoft ($($signature.Status)); not kept"
+    throw (Get-FoxhoundText 'script.d3d12_bad_signature' $signature.Status)
 }
-Write-Host ('  {0}  {1:N1} MB, version {2}, signed by Microsoft' -f $dll, ((Get-Item $dll).Length / 1MB),
-    (Get-Item $dll).VersionInfo.FileVersion)
+Write-Host (Get-FoxhoundText 'script.d3d12_signed' $dll ('{0:N1}' -f ((Get-Item $dll).Length / 1MB)) (Get-Item $dll).VersionInfo.FileVersion)

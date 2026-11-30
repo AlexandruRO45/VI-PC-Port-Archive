@@ -61,8 +61,9 @@ stick press, arrow keys = d-pad.
 
 Settings
 --------
+Language         Follow the system, English or Simplified Chinese.
 Resolution       1080p class = Series S profile (lightest, no DLSS);
-                 1440p or 4K = Series X profile.
+                 1440p, 3440x1440 ultrawide or 4K = Series X profile.
 DLSS             Off / DLAA / Quality / Balanced / Performance. NVIDIA only,
                  needs the Streamline folder.
 Frame Generation RTX 40 or later, with DLSS. Experimental.

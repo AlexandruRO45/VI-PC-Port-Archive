@@ -6,6 +6,7 @@
 #[cfg(windows)]
 mod agility;
 mod census;
+mod i18n;
 mod inspect;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod replay;
@@ -19,163 +20,118 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
+use i18n::{text, tr};
 
 #[derive(Parser)]
 #[command(
     name = "victory",
     version,
-    about = "Run an Xbox Series title natively on Windows"
+    about = text("cli.about")
 )]
 struct Cli {
+    #[arg(long = "language", global = true, value_name = "TAG", help = text("cli.arg.language"))]
+    _language: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Summarise one PE image: headers, sections, imports, TLS, build id.
+    #[command(about = text("cli.command.inspect"))]
     Inspect {
         file: PathBuf,
-        /// List every imported function.
-        #[arg(long)]
+        #[arg(long, help = text("cli.inspect.imports"))]
         imports: bool,
-        /// List every exported function.
-        #[arg(long)]
+        #[arg(long, help = text("cli.inspect.exports"))]
         exports: bool,
     },
-    /// Aggregate the imports of every PE image under the given paths and
-    /// show which ones our runtime covers. Defaults to the configured
-    /// game and test-title directories.
+    #[command(about = text("cli.command.census"))]
     Census {
         paths: Vec<PathBuf>,
-        /// Do not count host pass-through as covered.
-        #[arg(long)]
+        #[arg(long, help = text("cli.census.strict"))]
         strict: bool,
-        /// List every missing `dll!function`, most used first.
-        #[arg(long)]
+        #[arg(long, help = text("cli.census.missing"))]
         missing: bool,
     },
-    /// List the `dll!export` pairs an import library describes.
+    #[command(about = text("cli.command.lib_exports"))]
     LibExports {
         lib: PathBuf,
-        /// List every export, not just per-DLL counts.
-        #[arg(long)]
+        #[arg(long, help = text("cli.lib_exports.list"))]
         list: bool,
     },
-    /// Find shader containers in files or directories (also inside engine
-    /// archives, if uncompressed) and report their layout.
+    #[command(about = text("cli.command.shader_info"))]
     ShaderInfo {
         paths: Vec<PathBuf>,
-        /// Print one line per container found.
-        #[arg(long)]
+        #[arg(long, help = text("cli.shader_info.verbose"))]
         verbose: bool,
-        /// Also list the decoded native instructions (implies --verbose).
-        #[arg(long)]
+        #[arg(long, help = text("cli.shader_info.disasm"))]
         disasm: bool,
     },
-    /// Run every shader found (containers, SGD5 files) through the
-    /// translator and report what it cannot handle yet.
+    #[command(about = text("cli.command.translate"))]
     Translate {
         paths: Vec<PathBuf>,
-        /// Check emitted DXIL with dxil.dll's validator (`VICTORY_DXIL`,
-        /// else the newest Windows SDK's).
-        #[arg(long)]
+        #[arg(long, help = text("cli.translate.validate"))]
         validate: bool,
-        /// Also create a host D3D12 pipeline for each emitted shader.
-        #[arg(long)]
+        #[arg(long, help = text("cli.translate.pipelines"))]
         pipelines: bool,
-        /// Print one line per program and outcome.
-        #[arg(long)]
+        #[arg(long, help = text("cli.translate.list"))]
         list: bool,
-        /// Worker threads (default: every logical core).
-        #[arg(long)]
+        #[arg(long, help = text("cli.translate.jobs"))]
         jobs: Option<usize>,
-        /// Warm the run's shader cache: a file of shader hashes (the 16
-        /// hex digits a run's log names a shader by, anywhere in a line);
-        /// the containers with those hashes are translated into the
-        /// cache and nothing else is done. Set `VICTORY_HOST_WAVE` and
-        /// `VICTORY_VIEW_LIMIT` to what the run's log says of the host.
-        #[arg(long)]
+        #[arg(long, help = text("cli.translate.warm"))]
         warm: Option<PathBuf>,
     },
-    /// Translate every shader found (as `translate` finds them) into the
-    /// shader cache, so that no run has to: a few minutes, once per change
-    /// of the translator.
+    #[command(about = text("cli.command.shaders"))]
     Shaders {
         paths: Vec<PathBuf>,
-        /// Worker threads (default: every logical core).
-        #[arg(long)]
+        #[arg(long, help = text("cli.shaders.jobs"))]
         jobs: Option<usize>,
     },
-    /// Make the host pipelines of every pipeline the title ever created
-    /// (runs with `VICTORY_PIPELINE_BOOK=1` write them down), so that the
-    /// driver's cache on disk has them before a run needs one: once per change
-    /// of the translator or the driver. Goes on where it was stopped.
     #[cfg(windows)]
+    #[command(about = text("cli.command.warm"))]
     Warm {
-        /// Processes at once (default: two thirds of the logical cores).
-        #[arg(long)]
+        #[arg(long, help = text("cli.warm.jobs"))]
         jobs: Option<usize>,
-        /// At most this many pipelines.
-        #[arg(long)]
+        #[arg(long, help = text("cli.warm.limit"))]
         limit: Option<usize>,
-        /// Those made before too.
-        #[arg(long)]
+        #[arg(long, help = text("cli.warm.again"))]
         again: bool,
-        /// Only the pipelines earlier runs drew with.
-        #[arg(long)]
+        #[arg(long, help = text("cli.warm.used"))]
         used: bool,
         /// (What the processes it starts are given.)
         #[arg(long, hide = true)]
         these: Option<String>,
     },
-    /// Prepare, map and bind a title executable; with --execute, run it.
+    #[command(about = text("cli.command.run"))]
     Run {
         exe: PathBuf,
-        /// What unimplemented imports do when called.
-        #[arg(long, value_enum, default_value_t = Unimplemented::Trap)]
+        #[arg(long, value_enum, default_value_t = Unimplemented::Trap, help = text("cli.run.unimplemented"))]
         unimplemented: Unimplemented,
-        /// Disable host pass-through (everything must be implemented by us).
-        #[arg(long)]
+        #[arg(long, help = text("cli.run.strict"))]
         strict: bool,
-        /// Actually start the title. Without it, stop after binding.
-        #[arg(long)]
+        #[arg(long, help = text("cli.run.execute"))]
         execute: bool,
-        /// The console model the title sees (device type, memory).
-        #[arg(long, value_enum, default_value_t = Console::SeriesX)]
+        #[arg(long, value_enum, default_value_t = Console::SeriesX, help = text("cli.run.console"))]
         console: Console,
-        /// Arguments for the title, after `--` (it reads the whole command
-        /// line; a title that relaunches itself passes some).
-        #[arg(last = true)]
+        #[arg(last = true, help = text("cli.run.title_args"))]
         title_args: Vec<String>,
     },
-    /// Run a captured frame's GPU work again (diagnostics builds; see
-    /// docs/replay.md).
     #[cfg(all(windows, feature = "diagnostics"))]
+    #[command(about = text("cli.command.replay"))]
     Replay(Box<replay::Replay>),
-    /// Show the resolved configuration and check it.
+    #[command(about = text("cli.command.config"))]
     Config,
-    /// Fetch Microsoft's D3D12 Agility SDK runtime (`D3D12Core.dll`, from
-    /// nuget.org, kept only when Microsoft signed it) into `D3D12` beside
-    /// this program: Windows 10 needs it (see agility.rs).
     #[cfg(windows)]
+    #[command(about = text("cli.command.get_d3d12"))]
     GetD3d12,
-    /// Check NVIDIA Streamline, DLSS and DLSS Frame Generation on this PC
-    /// without the title (`VICTORY_STREAMLINE_DIR`, `VICTORY_DLSS_MODE`,
-    /// `VICTORY_DLSS_PRESET`): what loads and what this GPU supports; with
-    /// --device, the host device handed over and DLSS run three times on
-    /// stand-in textures; with --present too, three seconds of presents with
-    /// frame generation in a window of ours.
     #[cfg(windows)]
+    #[command(about = text("cli.command.upscaler_check"))]
     UpscalerCheck {
-        /// The output size, `<width>x<height>`.
-        #[arg(long, default_value = "2560x1440")]
+        #[arg(long, default_value = "2560x1440", help = text("cli.upscaler_check.output"))]
         output: String,
-        /// Make the host device and run DLSS on it.
-        #[arg(long)]
+        #[arg(long, help = text("cli.upscaler_check.device"))]
         device: bool,
-        /// Present for three seconds with frame generation (with --device).
-        #[arg(long)]
+        #[arg(long, help = text("cli.upscaler_check.present"))]
         present: bool,
     },
 }
@@ -193,6 +149,8 @@ enum Console {
 }
 
 fn main() -> Result<()> {
+    let args: Vec<_> = std::env::args_os().collect();
+    i18n::select(&args);
     // Before anything uses Direct3D 12: the Agility SDK version it reads (agility.rs).
     #[cfg(windows)]
     agility::match_d3d12_core();
@@ -202,7 +160,7 @@ fn main() -> Result<()> {
     if victory_hle::modules::audio::capture::child() {
         return Ok(());
     }
-    let cli = Cli::parse();
+    let cli = Cli::try_parse_from(args).unwrap_or_else(|error| i18n::exit_clap(error));
     match cli.command {
         Command::Inspect {
             file,
@@ -266,7 +224,7 @@ fn main() -> Result<()> {
             let size = output
                 .split_once(['x', 'X'])
                 .and_then(|(w, h)| Some([w.trim().parse().ok()?, h.trim().parse().ok()?]))
-                .ok_or_else(|| anyhow::anyhow!("--output {output}: not <width>x<height>"))?;
+                .ok_or_else(|| anyhow::anyhow!(tr!("cli.error.output_size", output)))?;
             for line in victory_hle::streamline::check(size, device || present, present) {
                 println!("{line}");
             }
@@ -279,14 +237,15 @@ fn show_config() -> Result<()> {
     let cfg = victory_core::Config::load()?;
     let status = |p: &Option<PathBuf>| match p {
         Some(p) if p.exists() => format!("{}", p.display()),
-        Some(p) => format!("{}  (does not exist)", p.display()),
-        None => "(not set)".to_owned(),
+        Some(p) => tr!("cli.config.absent_path", p.display()),
+        None => text("cli.config.unset").to_owned(),
     };
     println!(
-        "config file : {}",
+        "{}",
+        tr!("cli.config.file",
         cfg.source
             .as_ref()
-            .map_or("(none)".into(), |p| p.display().to_string())
+            .map_or_else(|| text("cli.config.none").to_owned(), |p| p.display().to_string()))
     );
     println!("game_dir    : {}", status(&cfg.game_dir));
     println!("cache_dir   : {}", cfg.cache_dir.display());
@@ -301,7 +260,7 @@ fn show_config() -> Result<()> {
         .chain([&cfg.cache_dir, &cfg.data_dir])
     {
         if let Err(e) = victory_core::ensure_outside_repo(p) {
-            println!("POLICY VIOLATION: {e}");
+            println!("{}", tr!("cli.config.policy", e));
         }
     }
     Ok(())
@@ -316,7 +275,7 @@ pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     let all: Vec<PathBuf> = cfg.game_dir.into_iter().chain(cfg.test_titles).collect();
     anyhow::ensure!(
         !all.is_empty(),
-        "no paths given and none configured (see victory.example.toml)"
+        text("cli.error.no_paths")
     );
     Ok(all)
 }
@@ -351,9 +310,9 @@ fn load_mods() {
         let wide: Vec<u16> = dll.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: `wide` is a NUL-terminated path that outlives the call.
         if unsafe { LoadLibraryW(wide.as_ptr()) }.is_null() {
-            println!("Mod {} did not load: running without it.", dll.display());
+            println!("{}", tr!("cli.run.mod_failed", dll.display()));
         } else {
-            println!("Mod {} loaded.", dll.display());
+            println!("{}", tr!("cli.run.mod_loaded", dll.display()));
         }
     }
 }

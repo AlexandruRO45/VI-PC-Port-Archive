@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use victory_shader::emit::host::{self, Host};
 use victory_shader::emit::{self, validator::Validator};
 use victory_shader::structure::{self, Atom, LaneExit};
@@ -15,6 +15,7 @@ use victory_shader::{
 };
 use victory_shader::{io, resource};
 
+use crate::i18n::tr;
 use crate::shader::{MAX_FILE, Source, sources};
 
 #[derive(Default)]
@@ -161,7 +162,8 @@ pub fn warm(paths: Vec<PathBuf>, file: &Path, jobs: Option<usize>) -> Result<()>
     let all = file.as_os_str() == "all";
     let mut wanted: HashSet<String> = HashSet::new();
     if !all {
-        let text = std::fs::read_to_string(file)?;
+        let text = std::fs::read_to_string(file)
+            .with_context(|| tr!("cli.error.reading", file.display()))?;
         for line in text.lines() {
             for word in line.split(|c: char| !c.is_ascii_hexdigit()) {
                 if word.len() == 16 {
@@ -169,7 +171,7 @@ pub fn warm(paths: Vec<PathBuf>, file: &Path, jobs: Option<usize>) -> Result<()>
                 }
             }
         }
-        anyhow::ensure!(!wanted.is_empty(), "no 16-digit shader hash in {}", file.display());
+        anyhow::ensure!(!wanted.is_empty(), tr!("cli.error.no_shader_hashes", file.display()));
     }
     // `VICTORY_WARM_SECONDS=<n>`: stop taking new shaders after n seconds
     // (what is done stays in the cache; the next warm-up goes on from there).
