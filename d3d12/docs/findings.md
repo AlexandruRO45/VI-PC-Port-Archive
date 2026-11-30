@@ -858,6 +858,12 @@ Picture faults found on the way:
   is black or a parameter blacks it. To tell which: the same start with the stretch in DLSS's place and the upscale
   probe (`xstretch`, `LEONIDA_UPSCALE_PROBE=1`): lit there means DLSS's numbers (pre-exposure, exposure), black means
   the title's colour on that path. The default Series X path (the title's own upscaler) is not affected.
+- **The G-buffer's velocity target holds the camera's motion** (checked 2026-11-29 on the slow turn's dump of
+  2026-11-29, `slowdmp`: the format-34 target of the pass frame generation tags, mid-turn): the wall, the floor and
+  the trees, none of which move, carry motion, strongest at the nearest surfaces. So frame generation on Series X
+  (`LEONIDA_FG_GBUFFER`) is given the camera's motion and not only that of moving things; what ghosts in generated
+  frames at the launcher's default is the base rate (about 14 rendered frames a second, so each generated frame
+  stands between two pictures some 70 ms apart), not motion missing from its inputs.
 - **Frame generation tagged another pass's depth and motion vectors now and then.** The title fills a second pass
   that looks like the G-buffer to the test in `State::set_targets` (four or more targets, motion vectors among them, a
   depth of their size): 960x960, a probe's. Whichever was recorded last was tagged, and recorded at once on the thin
