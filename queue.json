@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T07:30:56Z",
+  "generated_at": "2026-11-30T07:32:30Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 427,
-    "needing_tests": 178,
+    "gate_passing_candidates": 428,
+    "needing_tests": 179,
     "ready_to_merge": 3,
-    "llm_cached": 178,
-    "llm_calls_this_run": 2
+    "llm_cached": 179,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -4509,6 +4509,33 @@
         "The test module diff is truncated mid-function (import_address_table_straddling_image_end_is_error ends at an open line), so it may not comp",
         "A TLS AddressOfIndex that fails va_to_rva now returns BadRva(0), discarding the original address in the error.",
         "Delay-load IAT and INT slots are not passed through ensure_data_write_rva, only the HMODULE slot is checked."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1201,
+      "title": "XGameRuntime: XAsyncGetResultSize writes 0 while the operation is pending",
+      "url": "https://github.com/xcl-dev/xcl/pull/1201",
+      "author": "Longno242",
+      "base": "main",
+      "head_sha": "8b57a0daf1f78cd20c7478db53c65336191de540",
+      "updated_at": "2026-11-29T20:44:02Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xasync unit tests and confirm XAsyncGetResultSize writes 0 to *size while pending and after completion. Check that a failed finished block now also writes 0.",
+      "red_flags": [
+        "Finished-block branch drops the `h.status >= 0` guard, so *size is now written even when the operation failed; this behavior change is not c",
+        "Compatibility rationale (libHttpClient always writes *bufferSize) is asserted in a comment and summary without a referenced source or test a"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
