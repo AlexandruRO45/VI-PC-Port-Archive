@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T10:00:09Z",
+  "generated_at": "2026-11-30T10:03:01Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 450,
-    "needing_tests": 196,
+    "gate_passing_candidates": 451,
+    "needing_tests": 197,
     "ready_to_merge": 5,
     "llm_cached": 196,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -137,6 +137,40 @@
         "Diff is truncated mid-test (\"asse\"), so the test bodies are incomplete in this copy.",
         "reserve(Some(at)) can leak a placeholder when the address is taken and the returned pointer differs from the requested one.",
         "Module is unused (dead_code allowed), so runtime risk is low but the unsafe Send/Sync impls and placeholder APIs are untested in-game."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2025,
+      "title": "Recompiler: nest the compact dispatch of big programs by default",
+      "url": "https://github.com/xcl-dev/xcl/pull/2025",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "a86c5f4c52f8d0adfeb3515b92c86e84794683f1",
+      "updated_at": "2026-11-30T08:10:28Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that programs at or above 20,000 instructions take the compact form and that its output matches the normal form, and that XCL_COMPACT_NEST values (0, auto, powers of two) select the expected dispatch shape. Confir",
+      "red_flags": [
+        "Diff is truncated mid-function in compact.rs (nest_of), so the full implementation cannot be reviewed.",
+        "Stacked on unmerged PRs with multiple rebases and conflict resolutions; the included commit scope is hard to isolate.",
+        "Performance claims (faster on NVIDIA/AMD, slower on RADV for some sizes) and the table-size limit are not backed by reproducible tests in th"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -934,6 +968,35 @@
         "Check covers only the start RVA of each write; an 8-byte IAT slot or pointer-sized TLS index ending past size_of_image is not rejected.",
         "TLS va_to_rva failure is reported as BadRva(0), discarding the actual AddressOfIndex value and hindering diagnosis.",
         "The final boundary test is truncated in the diff, so its assertions cannot be verified from the provided text."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 316,
+      "title": "VFS: fix Unicode case-folding slicing and verbatim root normalisation",
+      "url": "https://github.com/xcl-dev/xcl/pull/316",
+      "author": "Michael-Glaser",
+      "base": "main",
+      "head_sha": "a9ce85eaf70e082b55b3b0180755e39c5a79418c",
+      "updated_at": "2026-11-30T09:53:56Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the vfs unit tests, especially classify_handles_unicode_case_folding_and_verbatim_roots. Confirm roots and inputs differing only in Unicode case (\u00df/\u1e9e, \u0130, K) classify as Game with correct rel, and that sibling prefixe",
+      "red_flags": [
+        "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
+        "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5830,33 +5893,6 @@
         "Two E2 table rows cite an unstated DXC version (#187 RTX 3090), so the 12.5x ratio is not fully attributable",
         "Page cites a closed bench (#187) and open-PR env vars (XCL_BIG_PSO_KB, XCL_TRACE_PSO_TIME) that are not on main; the page says so, but the r",
         "Cold-compile guidance relies on median-of-three cache-state reasoning from third-party comments; the numbers are not independently reproduce"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 316,
-      "title": "VFS: fix Unicode case-folding slicing and verbatim root normalisation",
-      "url": "https://github.com/xcl-dev/xcl/pull/316",
-      "author": "Michael-Glaser",
-      "base": "main",
-      "head_sha": "a9ce85eaf70e082b55b3b0180755e39c5a79418c",
-      "updated_at": "2026-11-30T09:53:56Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the vfs unit tests, especially classify_handles_unicode_case_folding_and_verbatim_roots. Confirm roots and inputs differing only in Unicode case (\u00df/\u1e9e, \u0130, K) classify as Game with correct rel, and that sibling prefixe",
-      "red_flags": [
-        "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
-        "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
