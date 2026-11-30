@@ -72,7 +72,7 @@ enum Command {
         disasm: bool,
         /// Instead list the effects of shader databases: technique, pass,
         /// shaders (name, container hash, engine hash) and pass state.
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["verbose", "disasm"])]
         effects: bool,
     },
     /// Run every shader found (containers, SGD5 files) through the
@@ -275,6 +275,20 @@ mod tests {
 
     fn outside() -> PathBuf {
         std::env::temp_dir().join("victory-config-test")
+    }
+
+    #[test]
+    fn effects_rejects_incompatible_listing_modes() {
+        use super::{Cli, Parser};
+
+        for other in ["--verbose", "--disasm"] {
+            let Err(error) = Cli::try_parse_from(["victory", "shader-info", "--effects", other])
+            else {
+                panic!("listing modes must conflict");
+            };
+            assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
+        assert!(Cli::try_parse_from(["victory", "shader-info", "--effects"]).is_ok());
     }
 
     #[test]
