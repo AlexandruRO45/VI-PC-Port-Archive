@@ -7323,7 +7323,11 @@ pub(crate) fn copy_mapped(dst: *mut u8, src: *const u8, len: usize, title_dst: b
     }
     #[cfg(feature = "diagnostics")]
     let moved = std::time::Instant::now();
-    let whole = read(src, dst, len);
+    let whole = if title_dst {
+        read(src, dst, len)
+    } else {
+        read_fast(src, dst, len)
+    };
     #[cfg(feature = "diagnostics")]
     crate::copystat::add(crate::copystat::C::MoveUs, moved.elapsed().as_micros() as u64);
     if whole {
@@ -7416,6 +7420,136 @@ pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
     // kernel checks the source.
     unsafe { ReadProcessMemory(GetCurrentProcess(), src.cast(), dst.cast(), len, &mut done) != 0 }
 }
+
+/// Copies `len` bytes from `src` into writable host memory `dst` in user space,
+/// recovering cleanly via vectored exception handling if any source page is uncommitted.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn read_fast(src: *const u8, dst: *mut u8, len: usize) -> bool {
+    if len == 0 {
+        return true;
+    }
+    install_fast_copy_handler();
+    // SAFETY: `victory_fast_copy_start` is a leaf assembly routine touching only
+    // volatile registers; access violations in `[start, fail)` are redirected
+    // by `install_fast_copy_handler` to `victory_fast_copy_fail`.
+    unsafe { victory_fast_copy_start(dst, src, len) != 0 }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+pub(crate) fn read_fast(src: *const u8, dst: *mut u8, len: usize) -> bool {
+    read(src, dst, len)
+}
+
+#[cfg(target_arch = "x86_64")]
+static FAST_COPY_BOUNDS: OnceLock<(usize, usize)> = OnceLock::new();
+
+#[cfg(target_arch = "x86_64")]
+fn install_fast_copy_handler() {
+    use windows_sys::Win32::Foundation::{EXCEPTION_ACCESS_VIOLATION, NTSTATUS};
+    use windows_sys::Win32::System::Diagnostics::Debug::{
+        AddVectoredExceptionHandler, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH,
+        EXCEPTION_POINTERS,
+    };
+    unsafe extern "system" fn on_copy_fault(info: *mut EXCEPTION_POINTERS) -> i32 {
+        // SAFETY: the system passes valid pointers during VEH dispatch.
+        let r = unsafe { &*(*info).ExceptionRecord };
+        if r.ExceptionCode != EXCEPTION_ACCESS_VIOLATION as NTSTATUS {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+        let Some(&(start, fail)) = FAST_COPY_BOUNDS.get() else {
+            return EXCEPTION_CONTINUE_SEARCH;
+        };
+        // SAFETY: `ContextRecord` is valid for the faulting thread.
+        let ctx = unsafe { &mut *(*info).ContextRecord };
+        let rip = ctx.Rip as usize;
+        if rip >= start && rip < fail {
+            ctx.Rip = fail as u64;
+            ctx.Rax = 0;
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
+        EXCEPTION_CONTINUE_SEARCH
+    }
+    FAST_COPY_BOUNDS.get_or_init(|| {
+        let (mut start, mut fail) = (0usize, 0usize);
+        // SAFETY: writes exact `.text` virtual addresses via RIP-relative LEA.
+        unsafe {
+            victory_fast_copy_bounds(&mut start, &mut fail);
+            AddVectoredExceptionHandler(1, Some(on_copy_fault));
+        }
+        (start, fail)
+    });
+}
+
+#[cfg(target_arch = "x86_64")]
+unsafe extern "C" {
+    fn victory_fast_copy_start(dst: *mut u8, src: *const u8, len: usize) -> u8;
+    fn victory_fast_copy_bounds(out_start: *mut usize, out_fail: *mut usize);
+}
+
+#[cfg(target_arch = "x86_64")]
+std::arch::global_asm!(
+    ".globl victory_fast_copy_start",
+    ".globl victory_fast_copy_fail",
+    ".globl victory_fast_copy_bounds",
+    "victory_fast_copy_start:",
+    "    cmp rcx, rdx",
+    "    je 6f",
+    "    jb 1f",
+    "    mov r9, rcx",
+    "    sub r9, rdx",
+    "    cmp r9, r8",
+    "    jb victory_fast_copy_fail",
+    "1:",
+    "    cmp r8, 64",
+    "    jb 2f",
+    "3:",
+    "    movdqu xmm0, xmmword ptr [rdx]",
+    "    movdqu xmm1, xmmword ptr [rdx + 16]",
+    "    movdqu xmm2, xmmword ptr [rdx + 32]",
+    "    movdqu xmm3, xmmword ptr [rdx + 48]",
+    "    movdqu xmmword ptr [rcx], xmm0",
+    "    movdqu xmmword ptr [rcx + 16], xmm1",
+    "    movdqu xmmword ptr [rcx + 32], xmm2",
+    "    movdqu xmmword ptr [rcx + 48], xmm3",
+    "    add rdx, 64",
+    "    add rcx, 64",
+    "    sub r8, 64",
+    "    cmp r8, 64",
+    "    jae 3b",
+    "2:",
+    "    cmp r8, 8",
+    "    jb 4f",
+    "5:",
+    "    mov rax, qword ptr [rdx]",
+    "    mov qword ptr [rcx], rax",
+    "    add rdx, 8",
+    "    add rcx, 8",
+    "    sub r8, 8",
+    "    cmp r8, 8",
+    "    jae 5b",
+    "4:",
+    "    test r8, r8",
+    "    jz 6f",
+    "7:",
+    "    mov al, byte ptr [rdx]",
+    "    mov byte ptr [rcx], al",
+    "    inc rdx",
+    "    inc rcx",
+    "    dec r8",
+    "    jnz 7b",
+    "6:",
+    "    mov eax, 1",
+    "    ret",
+    "victory_fast_copy_fail:",
+    "    xor eax, eax",
+    "    ret",
+    "victory_fast_copy_bounds:",
+    "    lea rax, [rip + victory_fast_copy_start]",
+    "    mov qword ptr [rcx], rax",
+    "    lea rax, [rip + victory_fast_copy_fail]",
+    "    mov qword ptr [rdx], rax",
+    "    ret",
+);
 
 #[link(name = "ntdll", kind = "raw-dylib")]
 unsafe extern "system" {
@@ -8805,5 +8939,55 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
         assert_eq!(ram_idle_ms(Some(0)), 2_000);
         // Missing falls back to normal
         assert_eq!(ram_idle_ms(None), 10_000);
+    }
+}
+
+#[cfg(test)]
+mod fast_copy_tests {
+    use super::{copy_mapped, read_fast};
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+    };
+
+    #[test]
+    fn fast_copy_handles_all_lengths_and_uncommitted_holes() {
+        // Test exact lengths across SIMD (64B), qword (8B), and byte tails.
+        for len in [0usize, 1, 7, 8, 15, 63, 64, 65, 127, 4096, 131_072] {
+            let src: Vec<u8> = (0..len).map(|i| (i.wrapping_mul(31) ^ 0x5A) as u8).collect();
+            let mut dst = vec![0xFFu8; len];
+            assert!(read_fast(src.as_ptr(), dst.as_mut_ptr(), len), "len={len}");
+            assert_eq!(dst, src, "len={len}");
+        }
+
+        // Test sparse allocation: 64 KiB committed + 64 KiB reserved (uncommitted) + 64 KiB committed.
+        const CHUNK: usize = 64 << 10;
+        const TOTAL: usize = CHUNK * 3;
+        // SAFETY: reserving 192 KiB of virtual address space.
+        let base = unsafe { VirtualAlloc(std::ptr::null(), TOTAL, MEM_RESERVE, PAGE_READWRITE) };
+        assert!(!base.is_null(), "VirtualAlloc reserve failed");
+        // SAFETY: committing only the first and third chunks.
+        unsafe {
+            let c1 = VirtualAlloc(base, CHUNK, MEM_COMMIT, PAGE_READWRITE);
+            let c3 = VirtualAlloc(base.cast::<u8>().add(CHUNK * 2).cast(), CHUNK, MEM_COMMIT, PAGE_READWRITE);
+            assert!(!c1.is_null() && !c3.is_null(), "VirtualAlloc commit failed");
+            std::ptr::write_bytes(base.cast::<u8>(), 0xAA, CHUNK);
+            std::ptr::write_bytes(base.cast::<u8>().add(CHUNK * 2), 0xCC, CHUNK);
+        }
+
+        let mut dst = vec![0x55u8; TOTAL];
+        // `read_fast` must catch the fault cleanly and return false instead of crashing.
+        assert!(!read_fast(base.cast::<u8>(), dst.as_mut_ptr(), TOTAL));
+
+        // `copy_mapped` must fall back to sparse reading, copying valid chunks and zeroing the hole.
+        dst.fill(0x55);
+        copy_mapped(dst.as_mut_ptr(), base.cast::<u8>(), TOTAL, false);
+        assert!(dst[..CHUNK].iter().all(|&b| b == 0xAA));
+        assert!(dst[CHUNK..CHUNK * 2].iter().all(|&b| b == 0x00));
+        assert!(dst[CHUNK * 2..TOTAL].iter().all(|&b| b == 0xCC));
+
+        // SAFETY: releasing the test reservation.
+        unsafe {
+            VirtualFree(base, 0, MEM_RELEASE);
+        }
     }
 }
