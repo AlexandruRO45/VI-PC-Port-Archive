@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T10:24:30Z",
+  "generated_at": "2026-11-30T10:46:38Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 452,
-    "needing_tests": 196,
+    "gate_passing_candidates": 460,
+    "needing_tests": 200,
     "ready_to_merge": 7,
-    "llm_cached": 196,
-    "llm_calls_this_run": 0
+    "llm_cached": 200,
+    "llm_calls_this_run": 4
   },
   "items": [
     {
@@ -4597,6 +4597,122 @@
         "graphics_bound returns None on skip before trace_ui_draw; check that callers and pending state stay consistent when a draw is dropped",
         "Per-draw pso_async::resolve and pso_shaders lookups run whenever the variable is set; no test covers the skip path, only the hash parser",
         "Malformed or 0x-prefixed hash entries are silently dropped with no warning, so a typo can look like a no-op bisect step"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1616,
+      "title": "Recompiler: invalidate SGPR state on S_MOVRELSD_2_B32 in upper_lanes",
+      "url": "https://github.com/xcl-dev/xcl/pull/1616",
+      "author": "OtavioTadeu",
+      "base": "main",
+      "head_sha": "fd75fde65eef0683e7a15f529f022db282df706a",
+      "updated_at": "2026-11-28T08:00:11Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the recompiler unit tests, including the new movrelsd2_invalidates_sgprs. Confirm S_MOVRELSD_2_B32 and S_MOVRELSD_B32 both clear SGPR abstract state the way S_MOVRELD* does.",
+      "red_flags": [
+        "Only S_MOVRELSD_2_B32 is covered by the new test; S_MOVRELSD_B32 and other S_MOVRELSD variants have no direct coverage.",
+        "The starts_with prefix check also matches any future S_MOVRELSD* opcode, which may over-invalidate state without a test to confirm it is int"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1480,
+      "title": "D3D12.X: fix XG optimal_mode overflow, BCn UAV bits_per_pixel, and get_texel_offset bounds",
+      "url": "https://github.com/xcl-dev/xcl/pull/1480",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "47e5ef07a33420099a17ff4bec0c240228ac2412",
+      "updated_at": "2026-11-28T20:18:12Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xcl unit tests, confirming the 128x128 BC7 UAV case returns 0x115, huge widths saturate to 27 without panicking, and out-of-range x/y in get_texel_offset return 0.",
+      "red_flags": [
+        "Division by side*side in the XGSuggestSwizzleMode fallback has no zero guard if element() can return side 0",
+        "Swizzle mode selection depends on AMD-style XG mode constants; verify the expected values against the reference table"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1473,
+      "title": "Recompiler: implement S_QUADMASK_B32 and S_QUADMASK_B64",
+      "url": "https://github.com/xcl-dev/xcl/pull/1473",
+      "author": "hajduzsolt",
+      "base": "main",
+      "head_sha": "be1fa02b4d90d43cdcd9ad5dfb3d32e2c5e9973e",
+      "updated_at": "2026-11-26T16:08:06Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run scalar_quadmask_b32_and_b64 and gpu_scalar_quadmask. Confirm the b32 result is an 8-bit quad mask, the b64 result packs low and high masks into the low dword with the high dword zero, and SCC is set only when the mas",
+      "red_flags": [
+        "gpu_scalar_quadmask is gated on gpu_ready() and targets one specific AMD GPU, so it may be skipped in CI and gives no NVIDIA coverage",
+        "No wave32/wave64 semantics or GCN/RDNA reference is given for S_QUADMASK behavior"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1470,
+      "title": "XAudio2: honor requested alignment for 32-bit APU addresses in ApuAlloc",
+      "url": "https://github.com/xcl-dev/xcl/pull/1470",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "7fa09f37b99fc8feef6a063f4f4d07cbb50b73cb",
+      "updated_at": "2026-11-29T07:43:59Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xcl unit tests, including apu_alloc_honors_alignment_for_apu_address, and confirm the returned APU address is 0x20000-aligned. Also confirm existing ApuAlloc/ApuFree tests still pass.",
+      "red_flags": [
+        "Test mutates the global APU singleton and asserts before ApuFree, so a failed assert leaks state and may make other tests order-dependent",
+        "Non-power-of-two alignment is silently rounded up via checked_next_power_of_two, which can increase APU address space consumption and fragme"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

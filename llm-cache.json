@@ -459,12 +459,59 @@
       "test_tier": 1,
       "testing_hint": "Confirm parse_opus_head accepts a header with stream+coupled totaling 255 and returns None for totals of 256 and 510. Check that the existing mono/stereo/surround roundtrip test still passes."
     },
+    "1470:7fa09f37b99fc8feef6a063f4f4d07cbb50b73cb": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test mutates the global APU singleton and asserts before ApuFree, so a failed assert leaks state and may make other tests order-dependent",
+        "Non-power-of-two alignment is silently rounded up via checked_next_power_of_two, which can increase APU address space consumption and fragme"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the xcl unit tests, including apu_alloc_honors_alignment_for_apu_address, and confirm the returned APU address is 0x20000-aligned. Also confirm existing ApuAlloc/ApuFree tests still pass."
+    },
+    "1473:be1fa02b4d90d43cdcd9ad5dfb3d32e2c5e9973e": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "gpu_scalar_quadmask is gated on gpu_ready() and targets one specific AMD GPU, so it may be skipped in CI and gives no NVIDIA coverage",
+        "No wave32/wave64 semantics or GCN/RDNA reference is given for S_QUADMASK behavior"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run scalar_quadmask_b32_and_b64 and gpu_scalar_quadmask. Confirm the b32 result is an 8-bit quad mask, the b64 result packs low and high masks into the low dword with the high dword zero, and SCC is set only when the mas"
+    },
+    "1480:47e5ef07a33420099a17ff4bec0c240228ac2412": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Division by side*side in the XGSuggestSwizzleMode fallback has no zero guard if element() can return side 0",
+        "Swizzle mode selection depends on AMD-style XG mode constants; verify the expected values against the reference table"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the xcl unit tests, confirming the 128x128 BC7 UAV case returns 0x115, huge widths saturate to 27 without panicking, and out-of-range x/y in get_texel_offset return 0."
+    },
     "1555:f27e63dee989771062f075a7ce85fe9e0e9239b7": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
       "red_flags": [],
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests, especially decodes_the_console_only_instructions, and confirm CLWB and RDPID still decode for valid encodings while the conflicting-prefix #UD cases return None."
+    },
+    "1616:fd75fde65eef0683e7a15f529f022db282df706a": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Only S_MOVRELSD_2_B32 is covered by the new test; S_MOVRELSD_B32 and other S_MOVRELSD variants have no direct coverage.",
+        "The starts_with prefix check also matches any future S_MOVRELSD* opcode, which may over-invalidate state without a test to confirm it is int"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the recompiler unit tests, including the new movrelsd2_invalidates_sgprs. Confirm S_MOVRELSD_2_B32 and S_MOVRELSD_B32 both clear SGPR abstract state the way S_MOVRELD* does."
     },
     "1692:cf6d415843984e9c86eef29220fa2f188bfbcb60": {
       "gpu_targets": [
