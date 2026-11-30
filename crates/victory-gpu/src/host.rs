@@ -2312,7 +2312,7 @@ impl HostList {
                     }
                     batch.title_written();
                     // The flush counted its own time; the copy starts here.
-                    let mut started = std::time::Instant::now();
+                    let started = std::time::Instant::now();
                     #[cfg(feature = "diagnostics")]
                     let _timed = crate::watch::Timed(started, C::StepCopyUs);
                     copy_mapped(dst as *mut u8, src as *const u8, len, true);
@@ -2327,7 +2327,7 @@ impl HostList {
                     }
                     batch.title_written();
                     // The flush counted its own time; the copy starts here.
-                    let mut started = std::time::Instant::now();
+                    let started = std::time::Instant::now();
                     #[cfg(feature = "diagnostics")]
                     let _timed = crate::watch::Timed(started, C::StepCopyUs);
                     copy_mapped(dst as *mut u8, src as *const u8, len, false);
@@ -2348,16 +2348,22 @@ impl HostList {
                     continue;
                 }
                 Step::Run(work) | Step::Host(work) => {
-                    let mut started = std::time::Instant::now();
+                    let started = std::time::Instant::now();
                     #[cfg(feature = "diagnostics")]
                     let _timed = crate::watch::Timed(started, C::StepWorkUs);
-                    if matches!(step, Step::Run(_)) {
+                    let started = if matches!(step, Step::Run(_)) {
                         batch.title_written();
                         #[cfg(feature = "diagnostics")]
                         {
-                            started = std::time::Instant::now();
+                            std::time::Instant::now()
                         }
-                    }
+                        #[cfg(not(feature = "diagnostics"))]
+                        {
+                            started
+                        }
+                    } else {
+                        started
+                    };
                     work();
                     #[cfg(feature = "diagnostics")]
                     {
