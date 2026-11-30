@@ -422,6 +422,17 @@ extern "C" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u32 {
             );
             return PARAMETER;
         };
+        // The PC upscaler must describe the host texture's format after the
+        // GPU layer substitutes a writable R9G9B9E5 texture.
+        const FFX_R9G9B9E5_SHAREDEXP: u32 = 29;
+        const FFX_R11G11B10_FLOAT: u32 = 16;
+        if r.description[1] == FFX_R9G9B9E5_SHAREDEXP {
+            use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R11G11B10_FLOAT;
+            // SAFETY: the host texture stays alive through the dispatch.
+            if unsafe { texture.GetDesc() }.Format == DXGI_FORMAT_R11G11B10_FLOAT {
+                r.description[1] = FFX_R11G11B10_FLOAT;
+            }
+        }
         r.resource = texture.as_raw();
         textures.push(texture);
     }

@@ -284,7 +284,12 @@ fn the_titles_upscaler_runs_on_the_host() {
     let (render, output) = ([1280u32, 720], [1920u32, 1080]);
     let at = |size: [u32; 2], format, flags| make(texture(size[0].into(), size[1], format, flags));
     let target = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-    let color = at(render, DXGI_FORMAT_R16G16B16A16_FLOAT, target);
+    let test_fallback = std::env::var_os("VICTORY_E5_AS_R11G11B10").is_some_and(|value| value != "0");
+    let (color, color_format) = if test_fallback {
+        (at(render, DXGI_FORMAT_R9G9B9E5_SHAREDEXP, target), 29)
+    } else {
+        (at(render, DXGI_FORMAT_R16G16B16A16_FLOAT, target), 4)
+    };
     let depth = at(
         render,
         DXGI_FORMAT_D32_FLOAT,
@@ -407,7 +412,7 @@ fn the_titles_upscaler_runs_on_the_host() {
         header: header(0x1_0001),
         list,
         resources: [
-            described(color, 4, render, 0, 0xc),
+            described(color, color_format, render, 0, 0xc),
             described(depth, 28, render, 4, 0xc),
             described(motion, 18, render, 0, 0xc),
             none,
