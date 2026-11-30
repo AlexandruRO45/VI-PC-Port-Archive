@@ -627,7 +627,7 @@ fn create() -> windows::core::Result<Host> {
             D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device)?;
             tracing::info!("host device on the software adapter (WARP)");
         } else {
-            D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+            create_high_performance_device(&mut device)?;
         }
         let device = device.ok_or_else(windows::core::Error::empty)?;
         // `VICTORY_D3D12_BACKGROUND=0`: the runtime's background work (the
@@ -762,6 +762,48 @@ fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
             ));
         }
         Ok(adapter)
+    }
+}
+
+/// Prefer a high-performance hardware adapter on multi-GPU systems (e.g.
+/// laptops with an integrated GPU and a discrete GPU), falling back to the
+/// default adapter if `IDXGIFactory6` or enumeration yields none.
+fn create_high_performance_device(
+    device: &mut Option<ID3D12Device>,
+) -> windows::core::Result<()> {
+    // SAFETY: plain DXGI/D3D12 adapter enumeration and device creation.
+    unsafe {
+        if let Ok(factory) = CreateDXGIFactory2::<IDXGIFactory6>(DXGI_CREATE_FACTORY_FLAGS(0)) {
+            let mut index = 0;
+            while let Ok(adapter) = factory.EnumAdapterByGpuPreference::<IDXGIAdapter1>(
+                index,
+                DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+            ) {
+                index += 1;
+                let Ok(desc) = adapter.GetDesc1() else {
+                    continue;
+                };
+                let is_software = desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0
+                    || (desc.VendorId == 0x1414 && desc.DeviceId == 0x8c);
+                if is_software {
+                    continue;
+                }
+                if D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, device).is_ok()
+                    && device.is_some()
+                {
+                    let len = desc
+                        .Description
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(desc.Description.len());
+                    let name = String::from_utf16_lossy(&desc.Description[..len]);
+                    tracing::info!(adapter = %name, "host device on high-performance adapter");
+                    return Ok(());
+                }
+                *device = None;
+            }
+        }
+        D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, device)
     }
 }
 
@@ -4001,16 +4043,37 @@ fn hand_back(back: &[Declared], owners: &crate::writeback::Owners) {
 }
 
 impl Host {
+    /// Whether the host supports shader model 6.6 (dynamic resource heap
+    /// indexing); logged once.
+    pub(crate) fn shader_model_6_6(&self) -> bool {
+        static SM66: OnceLock<bool> = OnceLock::new();
+        *SM66.get_or_init(|| {
+            let mut model = D3D12_FEATURE_DATA_SHADER_MODEL {
+                HighestShaderModel: D3D_SHADER_MODEL_6_6,
+            };
+            // SAFETY: writes `model` of the given size.
+            let ok = unsafe {
+                self.device
+                    .CheckFeatureSupport(
+                        D3D12_FEATURE_SHADER_MODEL,
+                        (&raw mut model).cast(),
+                        size_of_val(&model) as u32,
+                    )
+                    .is_ok()
+            };
+            let supported = ok && model.HighestShaderModel.0 >= D3D_SHADER_MODEL_6_6.0;
+            tracing::info!(supported, "host shader model 6.6 support");
+            supported
+        })
+    }
+
     /// Whether the host runs mesh shaders at shader model 6.6 (translated
     /// mesh shaders need both); logged once.
     pub(crate) fn mesh_shaders(&self) -> bool {
         static MESH: OnceLock<bool> = OnceLock::new();
         *MESH.get_or_init(|| {
             let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS7::default();
-            let mut model = D3D12_FEATURE_DATA_SHADER_MODEL {
-                HighestShaderModel: D3D_SHADER_MODEL_6_6,
-            };
-            // SAFETY: each query writes its own structure of the given size.
+            // SAFETY: writes `options` of the given size.
             let ok = unsafe {
                 self.device
                     .CheckFeatureSupport(
@@ -4019,18 +4082,10 @@ impl Host {
                         size_of_val(&options) as u32,
                     )
                     .is_ok()
-                    && self
-                        .device
-                        .CheckFeatureSupport(
-                            D3D12_FEATURE_SHADER_MODEL,
-                            (&raw mut model).cast(),
-                            size_of_val(&model) as u32,
-                        )
-                        .is_ok()
             };
             let mesh = ok
                 && options.MeshShaderTier != D3D12_MESH_SHADER_TIER_NOT_SUPPORTED
-                && model.HighestShaderModel.0 >= D3D_SHADER_MODEL_6_6.0;
+                && self.shader_model_6_6();
             tracing::info!(mesh, "host mesh shader support");
             mesh
         })
