@@ -178,6 +178,29 @@
       "test_tier": 1,
       "testing_hint": "Run gpu_image_store_d16_sign_extends_sint on a GPU. Confirm R16G16B16A16_SINT stores read back as [-1, -1234, 42, -32768] and the UINT control still stores the raw unsigned halves."
     },
+    "1198:74276a076ee4ce121dbbee334240e1a81026e75c": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "tbuffer_ D16 odd-component variants are mentioned in the summary but not covered by the new test",
+        "Change affects all odd-component D16 format loads, so regressions could appear in other buffer load paths not exercised here"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the new gpu_buffer_load_format_d16_x_and_xyz_preserve_upper_half test and confirm the upper 16 bits of the last destination VGPR survive for in-bounds and out-of-bounds odd-component D16 format loads. Also check that"
+    },
+    "1203:c97bd9f98c2f136301658f5532709b5e313339f2": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The test module diff is truncated mid-function (import_address_table_straddling_image_end_is_error ends at an open line), so it may not comp",
+        "A TLS AddressOfIndex that fails va_to_rva now returns BadRva(0), discarding the original address in the error.",
+        "Delay-load IAT and INT slots are not passed through ensure_data_write_rva, only the HMODULE slot is checked."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the xcl pe unit tests and confirm IAT, delay-load HMODULE, and TLS index writes that start in the headers or straddle SizeOfImage are rejected, while valid imports and TLS directories still parse."
+    },
     "1205:c3aa9bdf81c584411922271b58a6db7e8786de37": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",

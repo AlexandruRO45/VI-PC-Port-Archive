@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T07:29:32Z",
+  "generated_at": "2026-11-30T07:30:56Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 425,
-    "needing_tests": 176,
+    "gate_passing_candidates": 427,
+    "needing_tests": 178,
     "ready_to_merge": 3,
-    "llm_cached": 176,
-    "llm_calls_this_run": 1
+    "llm_cached": 178,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -4481,6 +4481,64 @@
         "Failure returns not covered: Lookup::Invalid and the identity-mismatch E_INVALIDARG path still leave *used unwritten",
         "New test exercises only the pending path, though the summary also claims failure HRESULT coverage",
         "Code comment asserts libHttpClient behavior that is not verified in this repo"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1203,
+      "title": "PE loader: refuse IAT and TLS-index writes that straddle SizeOfImage",
+      "url": "https://github.com/xcl-dev/xcl/pull/1203",
+      "author": "Longno242",
+      "base": "main",
+      "head_sha": "c97bd9f98c2f136301658f5532709b5e313339f2",
+      "updated_at": "2026-11-29T20:44:03Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xcl pe unit tests and confirm IAT, delay-load HMODULE, and TLS index writes that start in the headers or straddle SizeOfImage are rejected, while valid imports and TLS directories still parse.",
+      "red_flags": [
+        "The test module diff is truncated mid-function (import_address_table_straddling_image_end_is_error ends at an open line), so it may not comp",
+        "A TLS AddressOfIndex that fails va_to_rva now returns BadRva(0), discarding the original address in the error.",
+        "Delay-load IAT and INT slots are not passed through ensure_data_write_rva, only the HMODULE slot is checked."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1198,
+      "title": "Recompiler: preserve upper 16 bits in buffer_load_format_d16_x and _xyz",
+      "url": "https://github.com/xcl-dev/xcl/pull/1198",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "74276a076ee4ce121dbbee334240e1a81026e75c",
+      "updated_at": "2026-11-28T20:17:32Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new gpu_buffer_load_format_d16_x_and_xyz_preserve_upper_half test and confirm the upper 16 bits of the last destination VGPR survive for in-bounds and out-of-bounds odd-component D16 format loads. Also check that",
+      "red_flags": [
+        "tbuffer_ D16 odd-component variants are mentioned in the summary but not covered by the new test",
+        "Change affects all odd-component D16 format loads, so regressions could appear in other buffer load paths not exercised here"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
