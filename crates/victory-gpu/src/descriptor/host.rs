@@ -305,14 +305,18 @@ impl HostHeap {
     /// Makes the first `total` slots null: one null slot in a CPU-side heap,
     /// doubled by copies to a block, the block copied over the heap.
     fn fill_null(&self, kind: D3D12_DESCRIPTOR_HEAP_TYPE, total: u32) -> windows::core::Result<()> {
-        const BLOCK: u32 = 1 << 16;
+        if total == 0 {
+            return Ok(());
+        }
+        // Samplers need a much smaller staging heap (community issue #744).
+        let block_count = if self.sampler { 2048 } else { 1 << 16 }.min(total);
         let Some(host) = host() else { return Ok(()) };
         // SAFETY: plain heap creation and copies inside live heaps.
         unsafe {
             let block: ID3D12DescriptorHeap =
                 host.device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                     Type: kind,
-                    NumDescriptors: BLOCK,
+                    NumDescriptors: block_count,
                     ..Default::default()
                 })?;
             let start = block.GetCPUDescriptorHandleForHeapStart();
@@ -325,14 +329,14 @@ impl HostHeap {
                 null_view(start);
             }
             let mut filled = 1;
-            while filled < BLOCK {
-                let n = filled.min(BLOCK - filled);
+            while filled < block_count {
+                let n = filled.min(block_count - filled);
                 host.device.CopyDescriptorsSimple(n, at(filled), start, kind);
                 filled += n;
             }
             let mut done = 0;
             while done < total {
-                let n = BLOCK.min(total - done);
+                let n = block_count.min(total - done);
                 host.device.CopyDescriptorsSimple(n, self.cpu(done), start, kind);
                 done += n;
             }
@@ -1426,6 +1430,37 @@ fn make_marked(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> (Option<Kept>, O
     (kept, MARK.with(std::cell::Cell::take))
 }
 
+/// Whether a DXGI format is the typeless root of a known family.
+fn is_typeless_format(format: u32) -> bool {
+    use crate::resource::family;
+    format.checked_add(1).is_some_and(|next| family(format) == format && family(next) == format)
+}
+
+/// Resolve an explicit UNKNOWN/TYPELESS texture view before host validation.
+/// Based on Xvania7/VIctory 5e3c9e2 (issue #876), but do not guess the
+/// plane of a packed depth/stencil resource or change an explicit typed view.
+fn concrete_texture_view(own: u32, requested: u32) -> Option<u32> {
+    use crate::resource::family;
+    if requested != 0 && !is_typeless_format(requested) {
+        return Some(requested);
+    }
+    if requested != 0 && family(requested) != family(own) {
+        return None;
+    }
+    if !is_typeless_format(own) {
+        // Leave UNKNOWN on typed resources to the existing fits path.
+        return Some(if requested == 0 { 0 } else { own });
+    }
+    Some(match own {
+        19 | 44 => return None, // ambiguous depth/stencil plane
+        39 => 41, // R32_FLOAT, not D32_FLOAT
+        53 => 56, // R16_UNORM, not D16_UNORM
+        90 => 87, // B8G8R8A8_UNORM
+        92 => 88, // B8G8R8X8_UNORM
+        f => f + 1,
+    })
+}
+
 /// Whether the host can make a shader (or unordered access) view of
 /// `texture` in `format` (none: the texture's own). The console allows any
 /// view; the host refuses (and removes the device for) views without the
@@ -1454,9 +1489,23 @@ fn fits(texture: &ID3D12Resource, castable: &[u32], mut format: Option<&mut DXGI
         );
         return false;
     }
-    // Every family has more than one format, its typeless one first.
-    let is_typeless = |f: u32| family(f) == f && family(f + 1) == f;
-    let typeless = is_typeless(own);
+    let typeless = is_typeless_format(own);
+    if let Some(format) = format.as_deref_mut() {
+        let requested = format.0 as u32;
+        // Explicit typed depth-plane views are preserved; never guess one.
+        if typeless && (requested == 0 || is_typeless_format(requested))
+            && d.Flags.0 & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL.0 != 0
+        {
+            return false;
+        }
+        let Some(concrete) = concrete_texture_view(own, requested) else {
+            return false;
+        };
+        if concrete != requested {
+            tracing::debug!(own, requested, concrete, "typeless texture view remapped");
+            *format = DXGI_FORMAT(concrete as i32);
+        }
+    }
     if let Some(format) = format.as_deref_mut()
         && unordered
         && let Some(&(_, linear)) = crate::resource::SRGB
@@ -1479,7 +1528,7 @@ fn fits(texture: &ID3D12Resource, castable: &[u32], mut format: Option<&mut DXGI
     if view == 0 {
         return !typeless && (!unordered || typed_store(own));
     }
-    if DEPTH_FORMATS.iter().any(|&(typed, _)| typed == view) || is_typeless(view) {
+    if DEPTH_FORMATS.iter().any(|&(typed, _)| typed == view) || is_typeless_format(view) {
         once!(unordered, view, own, "view the host does not allow");
         return false;
     }
@@ -1915,6 +1964,28 @@ fn null_view(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typeless_texture_views_resolve_without_changing_explicit_typed_views() {
+        for (own, requested, expected) in [
+            (27, 27, Some(28)),
+            (27, 0, Some(28)),
+            (27, 29, Some(29)),
+            (28, 27, Some(28)),
+            (28, 0, Some(0)),
+            (39, 39, Some(41)),
+            (53, 53, Some(56)),
+            (90, 90, Some(87)),
+            (92, 92, Some(88)),
+            (27, 9, None),
+            (19, 19, None),
+            (44, 0, None),
+            (44, 46, Some(46)),
+        ] {
+            assert_eq!(concrete_texture_view(own, requested), expected, "{own}/{requested}");
+        }
+        assert!(!is_typeless_format(u32::MAX));
+    }
 
     #[test]
     fn descriptor_overflow_sync_range_is_clipped() {
@@ -2558,7 +2629,9 @@ mod tests {
             (55u32, 55u32, 4u32, false),    // D16_UNORM + UAV flag (no depth flag) -> null fallback
             (39u32, 40u32, 4u32, false),    // R32_TYPELESS + D32_FLOAT view -> null fallback
             (53u32, 55u32, 4u32, false),    // R16_TYPELESS + D16_UNORM view -> null fallback
-            (27u32, 27u32, 4u32, false),    // R8G8B8A8_TYPELESS + typeless view -> null fallback
+            (27u32, 27u32, 4u32, true),     // typeless UAV -> R8G8B8A8_UNORM (28)
+            (27u32, 0u32, 4u32, true),      // UNKNOWN UAV -> R8G8B8A8_UNORM (28)
+            (27u32, 27u32, 0u32, false),    // typeless remap cannot grant UAV permission
         ];
         let mut slots = [[0u32; 8]; 24];
         for (idx, (res_fmt, view_fmt, flags, expect_real)) in cases.into_iter().enumerate() {
@@ -2593,6 +2666,8 @@ mod tests {
             (53u32, 55u32, false), // R16_TYPELESS + D16_UNORM SRV -> null fallback
             (29u32, 0u32, true),   // R8G8B8A8_UNORM_SRGB + UAV + UNKNOWN SRV -> 29
             (91u32, 0u32, true),   // B8G8R8A8_UNORM_SRGB + UAV + UNKNOWN SRV -> 91
+            (27u32, 27u32, true), // typeless SRV -> R8G8B8A8_UNORM (28)
+            (27u32, 0u32, true),  // UNKNOWN SRV -> R8G8B8A8_UNORM (28)
         ]
         .into_iter()
         .enumerate()
