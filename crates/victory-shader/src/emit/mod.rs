@@ -1139,6 +1139,15 @@ mod tests {
     /// (lane & 1 ? 3 : -1, lane & 2 ? 3 : -1, 0.5, 1): triangle (0, 1, 2)
     /// covers the whole target.
     fn triangle_mesh(prim: u32) -> Result<HostShader, ShaderError> {
+        triangle_mesh_position_mask(prim, 0xF)
+    }
+
+    /// [`triangle_mesh`], with only `position_mask` channels of its position
+    /// export enabled.
+    fn triangle_mesh_position_mask(
+        prim: u32,
+        position_mask: u32,
+    ) -> Result<HostShader, ShaderError> {
         let words = [
             0xD765_0001u32, // v_mbcnt_lo_u32_b32 v1, -1, 0
             0x0001_00C1,
@@ -1156,7 +1165,7 @@ mod tests {
             prim,
             0xF800_0941, // exp prim v9, off, off, off done
             0x0000_0009,
-            0xF800_08CF, // exp pos0 v4, v5, v6, v7 done
+            0xF800_08C0 | position_mask, // exp pos0 v4, v5, v6, v7 done
             0x0706_0504,
             0xBF81_0000, // s_endpgm
         ];
@@ -1222,6 +1231,37 @@ mod tests {
             if let Some(v) = validator.as_mut() {
                 v.validate(&mut ms.dxil.clone())
                     .unwrap_or_else(|e| panic!("{prim:#x}: {e}"));
+            }
+        }
+    }
+
+    /// A mesh vertex output missing zw gets zero stores through the indexed
+    /// mesh-output op, with its signature usage made complete for linkage.
+    #[test]
+    fn an_unwritten_mesh_output_component_is_zero_filled_for_linkage() {
+        let ms = triangle_mesh_position_mask(TRIANGLE, 0x3).unwrap();
+        assert_eq!(
+            output_masks(&ms.dxil),
+            (0xF, 0),
+            "SV_Position not fully written"
+        );
+        #[cfg(windows)]
+        {
+            if let Ok(mut v) = super::validator::Validator::load(
+                super::validator::Validator::default_path().as_deref(),
+            ) {
+                v.validate(&mut ms.dxil.clone()).unwrap();
+            }
+            if let Some(text) = dump_dxil(&ms.dxil) {
+                for col in [2, 3] {
+                    let store = format!(
+                        "dx.op.storeVertexOutput.f32(i32 171, i32 0, i32 0, i8 {col}, float 0.000000e+00"
+                    );
+                    assert!(
+                        text.contains(&store),
+                        "missing mesh zero store for channel {col}:\n{text}"
+                    );
+                }
             }
         }
     }
@@ -1458,6 +1498,88 @@ mod tests {
             fp16,
             pack2: false,
             row2: 0,
+        }
+    }
+
+    /// A vertex program with the given machine code, output entries and
+    /// output signature, lowered and validated where `dxil.dll` is present.
+    fn emit_vertex(
+        words: &[u32],
+        outputs: Vec<crate::native::VsOutput>,
+        osg1: &[u8],
+    ) -> Result<HostShader, ShaderError> {
+        let native = super::NativeProgram {
+            stage: super::HwStage::Vs,
+            wave64: false,
+            vgprs: 8,
+            layout: vec![],
+            used: vec![],
+            io: crate::native::StageIo::Vs {
+                inputs: vec![],
+                outputs,
+            },
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        };
+        let bytes = crate::dxbc::build(&[(FourCC::OSG1, osg1)]);
+        let c = Container::parse(&bytes).unwrap();
+        let p = ir::build(&native.patched_code(), native.wave64, native.vgprs).unwrap();
+        let st = structure::structure(&p).unwrap();
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
+        let io = io::raise(&p, &native)?;
+        let out = emit(&c, &native, &p, &st, &io, &res)?;
+        #[cfg(windows)]
+        if let Ok(mut v) = super::validator::Validator::load(
+            super::validator::Validator::default_path().as_deref(),
+        ) {
+            v.validate(&mut out.dxil.clone()).unwrap();
+        }
+        Ok(out)
+    }
+
+    /// The mask and never-written mask of the one row in an OSG1 part.
+    fn output_masks(dxil: &[u8]) -> (u8, u8) {
+        let c = Container::parse(dxil).unwrap();
+        let part = c.part(FourCC::OSG1).unwrap().data;
+        let base = u32::from_le_bytes(part[4..8].try_into().unwrap()) as usize;
+        (part[base + 24], part[base + 25])
+    }
+
+    /// xy of a COLOR0 xyzw parameter export are all the machine code writes:
+    /// the host store zero-fills zw so linkage with a pixel shader reading
+    /// them is formally complete (and validation accepts the module).
+    #[test]
+    fn an_unwritten_output_component_is_zero_filled_for_linkage() {
+        let words = [
+            0x7E00_02F2u32, // v_mov_b32 v0, 1.0
+            0xF800_1A03,
+            0x8080_0000, // exp param0, v0, v0, off, off done vm
+            0xBF81_0000,
+        ];
+        let output = crate::native::VsOutput {
+            usage: crate::native::Usage::Generic,
+            row: 0,
+            param: 0,
+            fp16: false,
+            pack2: false,
+        };
+        let osg1 = rows(&[("COLOR", 0, false)], false);
+        let out = emit_vertex(&words, vec![output], &osg1).unwrap();
+        assert_eq!(
+            output_masks(&out.dxil),
+            (0xF, 0),
+            "COLOR0 not fully written"
+        );
+        #[cfg(windows)]
+        if let Some(text) = dump_dxil(&out.dxil) {
+            for col in [2, 3] {
+                let store = format!(
+                    "dx.op.storeOutput.f32(i32 5, i32 0, i32 0, i8 {col}, float 0.000000e+00)"
+                );
+                assert!(
+                    text.contains(&store),
+                    "missing zero store for channel {col}:\n{text}"
+                );
+            }
         }
     }
 

@@ -399,6 +399,24 @@ impl Module {
         V::Inst(i)
     }
 
+    /// Moves already-created instructions to the start of `block`'s body,
+    /// in the order `values` gives. Values are symbolic, so an instruction
+    /// need not have been created before the instructions it precedes.
+    pub fn move_to_front(&mut self, block: usize, values: &[V]) {
+        let mut ids = Vec::with_capacity(values.len());
+        for &v in values {
+            let V::Inst(i) = v else {
+                panic!("moving a non-instruction")
+            };
+            ids.push(i);
+        }
+        let body = &mut self.blocks[block].body;
+        let before = body.len();
+        body.retain(|i| !ids.contains(i));
+        assert_eq!(before - body.len(), ids.len(), "instruction not in block");
+        body.splice(0..0, ids);
+    }
+
     pub fn bin(&mut self, block: usize, op: Bin, a: V, b: V) -> V {
         let ty = self.type_of(a);
         self.push(block, ty, Op::Bin(op, a, b))

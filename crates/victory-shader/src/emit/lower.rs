@@ -1380,6 +1380,7 @@ impl<'a> Lower<'a> {
             self.exit(b)?;
         }
         self.fill_phis()?;
+        self.zero_fill_outputs();
         let user_data = self.user_reads.values().copied().collect();
         self.s.samplers = self.samplers.len() as u32;
         let root_cbvs = self.s.root_cbvs.iter().map(|r| r.0).collect();
@@ -9881,6 +9882,97 @@ impl<'a> Lower<'a> {
             self.write(inst, Reg::V(reg + k as u8), x, guard);
         }
         Ok(())
+    }
+
+    /// Zero output components the program's exports never wrote.
+    ///
+    /// The console tolerates a declared output component no export writes:
+    /// a stage reading it gets an undefined value. D3D12 instead refuses
+    /// the pipeline when a later stage reads such a component. Zero is as
+    /// good a definition of that value as any other. These stores are made
+    /// after lowering, when the exact written mask is known; a component
+    /// they write is one no real export writes. Vertex and pixel stores
+    /// are still moved to the start of the entry block, so even a write the
+    /// written mask missed cannot be overwritten by zero. Mesh stores must
+    /// remain after the output-count setup, which the entry block's start
+    /// carries; they use the lane's output index, clamped to the declared
+    /// maximum (past-the-end lanes then write the last output, the same
+    /// zero value, rather than an out-of-range one).
+    fn zero_fill_outputs(&mut self) {
+        let mesh = self.s.mesh;
+        let mut missing = Vec::new();
+        for primitive in [false, true] {
+            let elements = if primitive {
+                &self.s.prims
+            } else {
+                &self.s.outputs
+            };
+            for (id, e) in elements.iter().enumerate() {
+                let declared = (1u8 << e.cols) - 1;
+                for col in 0..e.cols {
+                    if declared & !e.usage & 1 << col != 0 {
+                        missing.push((primitive, id, col, e.comp));
+                    }
+                }
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+        let entry = self.s.entry;
+        let mut first = Vec::with_capacity(missing.len());
+        for (primitive, id, col, comp) in missing {
+            let (suffix, x) = match comp {
+                9 => (".f32", self.s.m.f32(0)),
+                _ => (".i32", self.s.m.i32(0)),
+            };
+            let mut args = vec![
+                self.s.m.i32(id as u32),
+                self.s.m.i32(0),
+                self.s.m.i8(col),
+                x,
+            ];
+            let (name, opcode) = if let Some(mesh) = mesh {
+                let maximum = if primitive {
+                    mesh.max_primitives
+                } else {
+                    mesh.max_vertices
+                };
+                if maximum == 0 {
+                    continue;
+                }
+                let flat = self.mesh_thread();
+                let last = self.s.m.i32(maximum - 1);
+                let in_range = self.s.m.cmp(entry, pred::IULT, flat, last);
+                let index = self.s.m.select(entry, in_range, flat, last);
+                args.push(index);
+                if primitive {
+                    ("storePrimitiveOutput", 172)
+                } else {
+                    ("storeVertexOutput", 171)
+                }
+            } else {
+                ("storeOutput", 5)
+            };
+            let void = self.s.t.void;
+            let store = self.s.op(
+                entry,
+                &format!("{name}{suffix}"),
+                Attr::NoUnwind,
+                void,
+                opcode,
+                &args,
+            );
+            first.push(store);
+            if primitive {
+                self.s.prims[id].usage |= 1 << col;
+            } else {
+                self.s.outputs[id].usage |= 1 << col;
+            }
+        }
+        if mesh.is_none() {
+            self.s.m.move_to_front(entry, &first);
+        }
     }
 
     fn export(&mut self, b: usize, i: usize) -> Result<(), Why> {
