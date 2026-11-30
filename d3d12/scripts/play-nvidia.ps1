@@ -220,6 +220,18 @@ $settings = @{
     # translate --warm, a host of 32-lane waves) none of the three translates as it is (an LDS read and write in one
     # lane-branch region of a 64-thread group) and all three do paired (41 and 69 branches taken wave-wide).
     LEONIDA_PAIRED_FOR = 'ae0deeafe219c15c,407eca669212d400,18d957e62926ed3e,5e3dd99e0f067aee,57f1b81de55c2842,02384a60fda6f2d0,339d476c267c03c7,39998898c90889b2,c042a10ed3428758,c85cb6bc1cd8e2ad,c80d02ddc38ef279,be6ce5d849d51127,922e1d0ee1e19a85,1f1fbd86759b3da2,0ffd3b911e35e7d0,71883e40620a567a,3c9d23fa83d63d43,4031c6c05fa7ec48,bc76c37f9fa3672b,0a5ecfee6b79e13b,d3e5b737ea7cc150,55d2bce91ec9abcc,f8f712930c606707,40bc5fd052acfdf4,294e7cdd91ebd1f1,b7953a05b189dfc1,a53a7977fe762268,be14e72d86362031,0a5d4f9047b3dce4,8dd8d739047fe557,12b0005a30bc18a9,2620618869072a85,eb9a057a81d18c42,89ed0b981f99573c,b2711644ca5566cc,0903802745985664,ce2378e5e8711aad,136986812880cead,3c196d81eca7ff15,acf14a70f37fb012,f79824724d8e2daf,f0aa2b1e79275592,c4183d3cbee28e8e,2e92491c2ae5472b'
+    # Leonida: asks for memory outside buffers remembered per thread (shadow.rs quick_windows). Series X, RX 6800,
+    # two sessions played from a new game (2026-11-29, runs ab-02 and ab-03, LEONIDA_AB in turns of 4 s, 222 and 215
+    # world phases): the frame -2.4 ms (+-1.5) and -0.9 ms (+-1.0) median, -2.0 (+-1.7) and -2.5 (+-1.4) mean, of 61-68.
+    # (LEONIDA_AHEAD_SPLIT, the list ahead of each frame recorded by two threads, cut the submitting thread's wait for
+    # it 7.6 -> 4.7 ms but not the frame: -1.6 (+-1.3) and +0.8 (+-1.1) ms median in the same runs. Left off.)
+    LEONIDA_QUICK_FIND_WINDOWS = '1'
+    # Leonida: renderer port 2 (port_descriptors.rs): the title's descriptor stores tell which slots they wrote, in
+    # place of a look at every slot of every changed heap page. Series X, RX 6800, the boat mission from a new game
+    # (2026-11-29, run ab-04, LEONIDA_AB in turns of 4 s, 106 world phases): the frame -3.4 ms (+-1.4) median, -3.9
+    # (+-1.7) mean, -6.0 (+-3.3) p90, of 63-69. Its fallback made 7,528 view records no store told of (about one a
+    # frame; writers outside the title's image), the player saw no flicker and no black textures.
+    LEONIDA_PORT_DESCRIPTORS = '1'
     # Leonida: the light stand-in stays on while the rays are off (below). Off, with every ray missing, shade went
     # black and the sky white (run n1, 453 frames); on, the same view is lit as on the console. What the title left
     # is kept up to 2 times the estimate (ambient.rs).
