@@ -21264,6 +21264,15 @@ TitleImage bind_title_image(DeviceState& device, const leonida::gfx10::ImageWord
     return bind_title_image(device, words, why, nullptr, nullptr);
 }
 
+bool valid_shader_4_component_mapping(UINT mapping) {
+    if ((mapping >> 12) != 1) return false;
+    for (UINT i = 0; i < 4; ++i) {
+        if (D3D12_DECODE_SHADER_4_COMPONENT_MAPPING(i, mapping) > D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1)
+            return false;
+    }
+    return true;
+}
+
 bool image_descriptor(const Resource& resource, const TextureView& asked, bool storage, leonida::gfx10::Image& out,
                       VkFormat& view_format, DeviceState::VolumeSlices& slices) {
     TextureView view = asked;
@@ -21272,6 +21281,15 @@ bool image_descriptor(const Resource& resource, const TextureView& asked, bool s
     const D3D12_RESOURCE_DESC& desc = resource.desc();
     if (storage && (resource.aspects() & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))) {
         log_once("storage view not supported for depth-stencil texture:", int(desc.Format));
+        return false;
+    }
+    // A shader-resource view's own fields (an unordered-access view has neither).
+    if (!storage && !valid_shader_4_component_mapping(view.mapping)) {
+        log_once("invalid shader view component mapping:", int(view.mapping));
+        return false;
+    }
+    if (!storage && (std::isnan(view.min_lod) || view.min_lod < 0.0f)) {
+        log_once("invalid shader view ResourceMinLODClamp; first mip", int(view.first_mip));
         return false;
     }
     // Plane 1 of a depth-stencil texture is its stencil, viewed as X24_TYPELESS_G8_UINT (D24S8) or
@@ -21312,11 +21330,6 @@ bool image_descriptor(const Resource& resource, const TextureView& asked, bool s
         if (resource.aspects() != VK_IMAGE_ASPECT_COLOR_BIT || format.typeless ||
             (view.format != DXGI_FORMAT_UNKNOWN && view.format != desc.Format)) {
             log_once("multisample shader view requires a matching typed colour format:", int(desc.Format));
-            return false;
-        }
-        // Four 3-bit selectors followed by D3D12's always-set bit.
-        if ((view.mapping >> 12) != 1) {
-            log_once("invalid multisample shader view component mapping:", int(view.mapping));
             return false;
         }
     }
@@ -21360,6 +21373,17 @@ bool image_descriptor(const Resource& resource, const TextureView& asked, bool s
             (desc.Format == DXGI_FORMAT_R32G8X24_TYPELESS && view.format == DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS);
         if (!depth_format_fits) {
             log_once("incompatible depth shader-resource view format:", int(view.format));
+            return false;
+        }
+    }
+    // Both view kinds: a typeless texture needs a concrete view format, and a view format cannot be typeless.
+    if (!stencil && !depth_plane) {
+        if (view.format == DXGI_FORMAT_UNKNOWN && vulkan_format(desc.Format, false).typeless) {
+            log_once("typeless texture view requires a concrete view format:", int(desc.Format));
+            return false;
+        }
+        if (view.format != DXGI_FORMAT_UNKNOWN && vulkan_format(view.format, false).typeless) {
+            log_once("view format cannot be typeless:", int(view.format));
             return false;
         }
     }
@@ -21453,6 +21477,14 @@ bool image_descriptor(const Resource& resource, const TextureView& asked, bool s
         log_once("multisample shader view ends past the texture array; layers", int(view.layer_count));
         return false;
     }
+    if (!storage && view.mip_count != UINT_MAX && view.mip_count > UINT(desc.MipLevels) - view.first_mip) {
+        log_once("shader view ends past the texture mips; mips", int(view.mip_count));
+        return false;
+    }
+    if (!storage && view.layer_count != UINT_MAX && view.layer_count > remaining) {
+        log_once("shader view ends past the texture array; layers", int(view.layer_count));
+        return false;
+    }
     out = {};
     out.address = resource.image_address();
     out.format = code;
@@ -21494,10 +21526,6 @@ bool image_descriptor(const Resource& resource, const TextureView& asked, bool s
     else if (alpha_unused(view.format != DXGI_FORMAT_UNKNOWN ? view.format : desc.Format)) channels[3] = g::select_one;
     for (UINT i = 0; i < 4; ++i) {
         const UINT from = D3D12_DECODE_SHADER_4_COMPONENT_MAPPING(i, view.mapping);
-        if (msaa && from > D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1) {
-            log_once("invalid multisample shader view component selector:", from);
-            return false;
-        }
         out.swizzle[i] = from < 4 ? channels[from]
                                   : from == D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0 ? g::select_zero : g::select_one;
     }
@@ -27534,6 +27562,10 @@ public:
                 log_once("shader-resource view dimension not supported for buffer:", desc->ViewDimension);
                 return;
             }
+            if (!valid_shader_4_component_mapping(desc->Shader4ComponentMapping)) {
+                log_once("invalid buffer shader-resource view component mapping:", int(desc->Shader4ComponentMapping));
+                return;
+            }
             write_buffer_srv(const_cast<Resource*>(r)->GetGPUVirtualAddress(), r->desc().Width, desc, destination);
             return;
         }
@@ -27603,7 +27635,9 @@ public:
                 view.first_mip = desc->TextureCubeArray.MostDetailedMip;
                 view.mip_count = desc->TextureCubeArray.MipLevels;
                 view.first_layer = desc->TextureCubeArray.First2DArrayFace;
-                view.layer_count = desc->TextureCubeArray.NumCubes < ~0u / 6 ? desc->TextureCubeArray.NumCubes * 6 : ~0u;
+                view.layer_count = desc->TextureCubeArray.NumCubes == ~0u ? ~0u
+                                 : desc->TextureCubeArray.NumCubes < ~0u / 6 ? desc->TextureCubeArray.NumCubes * 6
+                                                                             : 0u;
                 view.min_lod = desc->TextureCubeArray.ResourceMinLODClamp;
                 break;
             default:
