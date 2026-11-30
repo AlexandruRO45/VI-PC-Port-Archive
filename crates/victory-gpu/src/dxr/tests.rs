@@ -110,13 +110,14 @@ fn rehydrate_uses_header_address_even_when_extra_is_zero() {
 #[test]
 fn phase_two_budget_uses_the_smaller_ceiling() {
     let gib = 1 << 30;
+    let mib = 1 << 20;
     assert_eq!(memory::limit(12800 << 20, 16 * gib), 12800 << 20);
-    assert_eq!(memory::limit(12800 << 20, 8 * gib), 7 * gib);
-    assert_eq!(
-        memory::limit(12800 << 20, 12 * gib),
-        12 * gib - (12 * gib) / 10
-    );
-    assert_eq!(memory::limit(12800 << 20, gib / 2), 0);
+    // The texture queue's line: the budget less 768 MiB or a twentieth,
+    // never under 90 %.
+    assert_eq!(memory::limit(12800 << 20, 8 * gib), 8 * gib - 768 * mib);
+    assert_eq!(memory::limit(12800 << 20, 12 * gib), 12 * gib - 768 * mib);
+    assert_eq!(memory::limit(u64::MAX, 24 * gib), 24 * gib - (24 * gib) / 20);
+    assert_eq!(memory::limit(12800 << 20, gib / 2), gib / 200 * 90);
 }
 
 fn send(side: &Sidecar, captured: Captured, input: &ID3D12Resource) {

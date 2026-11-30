@@ -74,10 +74,15 @@ The vertices are 8 bytes: 4 x u16, x, y and z in words 1-3 as UNORM16 under the 
 (`DECODE=1` binds them as R16G16B16A16_UNORM two bytes in). The tests build streams of this layout themselves; no
 title data is in the repository.
 
-**Memory.** The sidecar refuses an allocation when the process's card memory would pass its budget less
-max(10 %, 1 GiB), or its own bytes `VICTORY_DXR_VRAM_CAP_MB`. With the sidecar on, the texture queue leaves it
-room (`VICTORY_CARD_ROOM_FOR_DXR_MB`, 2 GB): without that the textures filled the card to 95 % of its budget and
-late builds were refused. Every two seconds the log has the sidecar's counts (built, refused and why, decoded and
+**Memory.** The sidecar refuses an allocation when the process's card memory would pass the texture queue's
+own line (the budget less 768 MiB or 5 %), or its own bytes pass `VICTORY_DXR_VRAM_CAP_MB` (a quarter of the
+budget). With the sidecar on, the texture queue leaves it room (`VICTORY_CARD_ROOM_FOR_DXR_MB`, an eighth of the
+budget, at most 2 GB, less what the sidecar holds): without that the textures filled the card to 95 % of its budget
+and late builds were refused. All three follow the budget the rest of the layer uses, so `VICTORY_VRAM_BUDGET_MB`
+plays a smaller card for the sidecar too, and the log says the numbers once at the start (`native RT memory:`).
+The sidecar held 0.6-0.7 GB in the house and 1.0-1.5 GB in the city. (Until 2026-11-30 the cap was 12,800 MB,
+`-RayTracing` set 22,000, the line for the process was 90 % and the room a fixed 2 GB: on a 16 GB card the
+textures then waited for room, as a tester saw on an RTX 4070 Ti SUPER.) Every two seconds the log has the sidecar's counts (built, refused and why, decoded and
 rejected triangles) and where its own bytes are (`own_mb`, `blas_live_mb`, `tlas_mb`, `scratch_mb`, ...).
 
 ## Turning it on
@@ -87,7 +92,7 @@ rejected triangles) and where its own bytes are (`own_mb`, `blas_live_mb`, `tlas
 ```
 
 sets `VICTORY_NATIVE_RT=1`, `VICTORY_NATIVE_RT_DECODE=1`, `VICTORY_NATIVE_RT_NORMALS=1` and
-`VICTORY_DXR_VRAM_CAP_MB=22000`. The run needs a card
+`VICTORY_NATIVE_RT_FACE=decode+plain`. The run needs a card
 and driver with DXR 1.1 (the host refuses to start without it when asked) and the title's `XboxBvhBuilder.dll`. The
 shader cache keys on the switch, so the first run with it translates the trace programs again (the launcher's
 prepare step does that). The screen-space stand-ins (`VICTORY_AMBIENT`, `VICTORY_AMBIENT_SPECULAR`,
@@ -99,8 +104,8 @@ prepare step does that). The screen-space stand-ins (`VICTORY_AMBIENT`, `VICTORY
 |---|---|---|
 | `VICTORY_NATIVE_RT=1` | off | the switch: the lift in the translator and the sidecar |
 | `VICTORY_NATIVE_RT_DECODE=1` / `=idx` | off | decode the compressed index streams on the card; `idx`: indices only, vertices as named |
-| `VICTORY_DXR_VRAM_CAP_MB` | 12800 | the most of the card the sidecar's own bytes take |
-| `VICTORY_CARD_ROOM_FOR_DXR_MB` | 2048 | what the texture queue leaves for the sidecar (`0`: nothing) |
+| `VICTORY_DXR_VRAM_CAP_MB` | a quarter of the budget | the most of the card the sidecar's own bytes take |
+| `VICTORY_CARD_ROOM_FOR_DXR_MB` | an eighth of the budget, at most 2048 | what the texture queue leaves for the sidecar (`0`: nothing) |
 | `VICTORY_NATIVE_RT_FILTER=<id>,..` | all | lift only these programs (16 hex digits of the container's BLAKE3, or a part of its DXBC digest) |
 | `VICTORY_NATIVE_RT_ANYHIT=0` | on | leave traversals with an AnyHit body in software |
 | `VICTORY_NATIVE_RT_NORMALS=1` | off (`-RayTracing`: on) | the hit-normal tables; the reflection traces lift whole |

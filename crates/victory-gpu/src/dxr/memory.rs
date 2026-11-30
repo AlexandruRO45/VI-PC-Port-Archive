@@ -74,15 +74,36 @@ fn count(r: &ID3D12Resource, class: Class, bytes: u64) {
 static CAP: AtomicU64 = AtomicU64::new(0);
 
 /// The bytes the sidecar may hold in all before the texture queue stops for
-/// it: `VICTORY_CARD_ROOM_FOR_DXR_MB` (2,048; 0: nothing kept, as before).
-fn room_target() -> u64 {
-    static TARGET: OnceLock<u64> = OnceLock::new();
-    *TARGET.get_or_init(|| {
-        std::env::var("VICTORY_CARD_ROOM_FOR_DXR_MB")
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .map_or(2048 * MIB, |mb| mb.min(16384) * MIB)
-    })
+/// it, for a card's `budget`: `VICTORY_CARD_ROOM_FOR_DXR_MB` if given (0:
+/// nothing kept, as before), else [`default_room`].
+fn room_target(budget: u64) -> u64 {
+    static TARGET: OnceLock<Option<u64>> = OnceLock::new();
+    TARGET
+        .get_or_init(|| {
+            std::env::var("VICTORY_CARD_ROOM_FOR_DXR_MB")
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .map(|mb| mb.min(16384) * MIB)
+        })
+        .unwrap_or_else(|| default_room(budget))
+}
+
+/// The room kept for the sidecar unless `VICTORY_CARD_ROOM_FOR_DXR_MB` says
+/// otherwise: an eighth of the budget, at least 1,024 MB and at most 2,048 MB.
+/// The sidecar held 0.6-0.7 GB in the house and 1.0-1.5 GB in the city
+/// (r455, r459, r470); a fixed 2 GB with the gap to its old line of 90 % kept
+/// 2.1-2.5 GB from the textures of a 15,000 MB budget, which then waited for
+/// room (r470). Within this room the sidecar is admitted even when the
+/// process is past its line ([`Budget::reserve`]).
+pub(super) fn default_room(budget: u64) -> u64 {
+    (2048 * MIB).min((budget / 8).max(1024 * MIB))
+}
+
+/// The sidecar's cap on its own bytes unless `VICTORY_DXR_VRAM_CAP_MB` says
+/// otherwise: a quarter of the budget (24 GB card: about 5.8 GB, 16 GB: 3.7,
+/// 8 GB: 1.7; the most measured is 1.5 GB, the city).
+pub(super) fn default_cap(budget: u64) -> u64 {
+    budget / 4
 }
 
 /// What the texture queue's room test (`crate::resource::room`) counts as
@@ -100,7 +121,17 @@ pub(crate) fn card_room_kept(budget: u64, line: u64) -> u64 {
     if CAP.load(Ordering::Relaxed) == 0 {
         return 0;
     }
-    kept_for(line, limit(u64::MAX, budget), room_target(), own_local())
+    kept_for(line, limit(u64::MAX, budget), room_target(budget), own_local())
+}
+/// Whether the process's use of the card after an allocation (`after`)
+/// passes the sidecar's guard at `limit`: under it, or with the sidecar's
+/// own bytes after it (`own_after`) still within the `room` the texture
+/// queue keeps for it ([`card_room_kept`]). On a card whose budget the
+/// process passes anyway (r471: 8 GB played, 6.9 GB in use against a line
+/// of 6.0) every build was refused before: 337 k failed, 127 k frames traced
+/// the empty TLAS, and the picture was the sky's light through every wall.
+pub(super) fn peak_admits(after: u64, limit: u64, own_after: u64, room: u64) -> bool {
+    after <= limit || own_after <= room
 }
 pub(super) fn kept_for(line: u64, limit: u64, target: u64, own: u64) -> u64 {
     if target == 0 {
@@ -109,12 +140,20 @@ pub(super) fn kept_for(line: u64, limit: u64, target: u64, own: u64) -> u64 {
     line.saturating_sub(limit) + target.min(limit / 4).saturating_sub(own)
 }
 
-/// The budget less a tenth (at least 1 GiB), or `cap` if smaller. The
-/// sidecar's guard ([`Budget::reserve`]) takes the first as the line for the
-/// whole process's use of the card and `cap` (`VICTORY_DXR_VRAM_CAP_MB`)
-/// as the line for the sidecar's own bytes ([`own_local`]).
+/// The texture queue's own line for `budget` (as `crate::resource::room_line`
+/// unless `VICTORY_TEXTURE_ROOM_PERCENT` moves that: the budget less 768 MiB
+/// or a twentieth, whichever is more, never under 90 %), or `cap` if
+/// smaller. The sidecar's guard ([`Budget::reserve`]) takes the first as the
+/// line for the whole process's use of the card and `cap`
+/// (`VICTORY_DXR_VRAM_CAP_MB`) as the line for the sidecar's own bytes
+/// ([`own_local`]). (It was the budget less a tenth, at least 1 GiB, and the
+/// texture queue kept the 0.7-1.2 GB between the two lines free as well:
+/// r470.)
 pub(super) fn limit(cap: u64, budget: u64) -> u64 {
-    cap.min(budget.saturating_sub((budget / 10).max(1024 * MIB)))
+    let line = budget
+        .saturating_sub((768 * MIB).max(budget / 20))
+        .max(budget / 100 * 90);
+    cap.min(line)
 }
 
 pub(super) fn groups(adapter: &IDXGIAdapter3) -> Checked<[u64; 4]> {
@@ -129,8 +168,12 @@ pub(super) fn groups(adapter: &IDXGIAdapter3) -> Checked<[u64; 4]> {
             .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &mut other)
             .map_err(|_| "NON_LOCAL budget unavailable")?;
     }
+    // The budget as the rest of the layer takes it: no more than
+    // `VICTORY_VRAM_BUDGET_MB` (`crate::host::vram_budget_cap`), so a run
+    // that plays a smaller card plays it for the sidecar too.
+    let budget = crate::host::vram_budget_cap().map_or(local.Budget, |cap| local.Budget.min(cap));
     Ok([
-        local.Budget,
+        budget,
         local.CurrentUsage,
         other.Budget,
         other.CurrentUsage,
@@ -207,7 +250,12 @@ impl Budget {
         let mut l = self.ledger.lock().unwrap_or_else(|e| e.into_inner());
         let [budget, used, ..] = groups(&self.adapter)?;
         let pending = l.observed(used);
-        if used.saturating_add(pending).saturating_add(charge) > limit(u64::MAX, budget) {
+        if !peak_admits(
+            used.saturating_add(pending).saturating_add(charge),
+            limit(u64::MAX, budget),
+            own_local().saturating_add(charge),
+            room_target(budget),
+        ) {
             return Err("LOCAL peak guard");
         }
         if own_local().saturating_add(charge) > self.cap {
@@ -266,16 +314,27 @@ pub(super) struct Memory {
 }
 impl Memory {
     pub fn new(dev: ID3D12Device5, adapter: IDXGIAdapter3) -> Checked<Self> {
+        let start = groups(&adapter)?;
+        // `VICTORY_DXR_VRAM_CAP_MB`: the cap in MB; not given, a quarter of
+        // the budget at the start ([`default_cap`]; it was 12,800 MB, and the
+        // launcher's `-RayTracing` set 22,000).
         let cap = match std::env::var_os("VICTORY_DXR_VRAM_CAP_MB") {
-            None => 12_800 * MIB,
+            None => default_cap(start[0]),
             Some(v) => v
                 .to_str()
                 .and_then(|s| s.parse::<u64>().ok())
                 .and_then(|mb| mb.checked_mul(MIB))
                 .ok_or("invalid VICTORY_DXR_VRAM_CAP_MB")?,
         };
-        let start = groups(&adapter)?;
         CAP.store(cap.max(1), Ordering::Relaxed);
+        tracing::info!(
+            budget_mb = start[0] >> 20,
+            in_use_mb = start[1] >> 20,
+            cap_mb = cap >> 20,
+            limit_mb = limit(u64::MAX, start[0]) >> 20,
+            room_kept_for_rt_mb = room_target(start[0]) >> 20,
+            "native RT memory: the card's budget (VICTORY_VRAM_BUDGET_MB caps it), the sidecar's cap on its own bytes (VICTORY_DXR_VRAM_CAP_MB; a quarter of the budget), the line for the whole process (the texture queue's), the room the texture queue keeps for the sidecar (VICTORY_CARD_ROOM_FOR_DXR_MB; an eighth of the budget, at most 2,048)"
+        );
         Ok(Self {
             dev,
             budget: Budget::new(adapter, cap, start[1]),
@@ -479,11 +538,12 @@ mod tests {
     #[test]
     fn dxr_texture_room_leaves_the_sidecar_its_share() {
         const GIB: u64 = 1 << 30;
-        // r162's card: budget 24.36 GB, texture line 95 %, sidecar limit 90 %.
+        // r162's card: budget 24.36 GB, texture line 95 %; the sidecar's
+        // limit was 90 %, it is the texture line now.
         let budget = 24_359_215_104;
         let line = budget - budget / 20;
-        let l = limit(u64::MAX, budget);
-        assert_eq!(l, budget - budget / 10);
+        assert_eq!(limit(u64::MAX, budget), line);
+        let l = budget - budget / 10;
         // Nothing held yet: the gap between the lines plus the whole target.
         assert_eq!(kept_for(line, l, 2 * GIB, 0), line - l + 2 * GIB);
         // What the sidecar holds comes off the target, not off the gap.
@@ -493,5 +553,34 @@ mod tests {
         assert_eq!(kept_for(line, l, 0, 0), 0);
         // A small card: never more than a quarter of the limit for the target.
         assert_eq!(kept_for(line / 4, l / 4, 8 * GIB, 0), line / 4 - l / 4 + l / 16);
+    }
+
+    /// The defaults follow the budget: a 24 GB card keeps the room it had,
+    /// a 16 GB and an 8 GB card keep less for the sidecar (r470, r471).
+    #[test]
+    fn dxr_defaults_follow_the_budget() {
+        let mb = |n: u64| n * MIB;
+        // 24 GB (budget 23,370 MB): the room as before, the cap well above
+        // the 1.5 GB the city needed.
+        assert_eq!(default_room(mb(23_370)), mb(2048));
+        assert_eq!(default_cap(mb(23_370)) >> 20, 5842);
+        // 16 GB (15,000 MB) and 8 GB (7,000 MB).
+        assert_eq!(default_room(mb(15_000)), mb(1875));
+        assert_eq!(default_cap(mb(15_000)), mb(3750));
+        assert_eq!(default_room(mb(7_000)), mb(1024));
+        assert_eq!(default_cap(mb(7_000)), mb(1750));
+        // The line for the whole process is the texture queue's: nothing
+        // between two lines is kept from the textures.
+        let budget = mb(15_000);
+        let line = limit(u64::MAX, budget);
+        assert_eq!(line, mb(15_000 - 768));
+        assert_eq!(kept_for(line, line, default_room(budget), mb(638)), mb(1875 - 638));
+        // Past the line, the sidecar still gets the room kept for it, and no
+        // more (r471: 6.9 GB in use against 6.3).
+        let room = default_room(mb(7_000));
+        assert!(peak_admits(mb(6_000), mb(6_300), mb(3_000), room));
+        assert!(peak_admits(mb(6_900), mb(6_300), mb(450), room));
+        assert!(!peak_admits(mb(6_900), mb(6_300), mb(1_100), room));
+        assert!(!peak_admits(mb(6_900), mb(6_300), 1, 0));
     }
 }

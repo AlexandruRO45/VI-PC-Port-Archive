@@ -33,7 +33,7 @@ param(
     [ValidateRange(1, 1000)][int]$Fps = 0,
     # The title's ray tracing on the card's RT cores (DXR 1.1 RayQuery, ported from aleksesipenko/VIctory-RTX;
     # docs/ray-tracing-rt-cores.md): the lifted trace programs, the builder sidecar, the compressed index streams
-    # decoded, a VRAM cap of 22 GB for the structures. Off by default; costs about a quarter of the frame rate in
+    # decoded (the structures' memory follows the card's budget). Off by default; costs about a quarter of the frame rate in
     # the city on an RTX 4090.
     [switch]$RayTracing,
     [switch]$PrepareOnly,
@@ -93,7 +93,7 @@ if ($Dlss -ne 'off') {
     }
 }
 if ($Fps -gt 0) { $settings.VICTORY_FRAME_INTERVAL_US = [string][int][math]::Round(1000000 / $Fps) }
-if ($RayTracing) { $settings.VICTORY_NATIVE_RT = '1'; $settings.VICTORY_NATIVE_RT_DECODE = '1'; $settings.VICTORY_NATIVE_RT_NORMALS = '1'; $settings.VICTORY_NATIVE_RT_FACE = 'decode+plain'; $settings.VICTORY_DXR_VRAM_CAP_MB = '22000' }
+if ($RayTracing) { $settings.VICTORY_NATIVE_RT = '1'; $settings.VICTORY_NATIVE_RT_DECODE = '1'; $settings.VICTORY_NATIVE_RT_NORMALS = '1'; $settings.VICTORY_NATIVE_RT_FACE = 'decode+plain' }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 $console = if ($SeriesS) { 'series-s' } else { 'series-x' }
 
