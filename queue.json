@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-29T23:54:11Z",
+  "generated_at": "2026-11-30T00:01:26Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 381,
-    "needing_tests": 173,
+    "needing_tests": 174,
     "ready_to_merge": 4,
     "llm_cached": 173,
     "llm_calls_this_run": 0
@@ -3123,6 +3123,37 @@
         "Enables depth bounds test by default on every PSO with a DSV, changing rendering output for titles that never call OMSetDepthBounds.",
         "Layout selection depends on the global QUEUE_SHIFTED flag at call time; set_depth_bounds_older_x silently drops calls when it is set.",
         "Static pointer-keyed CACHE in depth_bounds_supported can return stale results if a device address is reused after release."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3249,
+      "title": "D3D12.X: ignore console DCC-only ClearRenderTargetView sentinel",
+      "url": "https://github.com/xcl-dev/xcl/pull/3249",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "6e0a36afda5cdca079b97c01d7a625f31ff497d2",
+      "updated_at": "2026-11-29T14:57:05Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that ClearRenderTargetView with NumRects==u32::MAX and null pRects is skipped without crashing, and that the render target keeps its prior colour. Run the WARP child test and a short D3D12.X smoke run.",
+      "red_flags": [
+        "Early return sits before the existing trace, stall, and API-cost instrumentation, so sentinel calls are no longer counted or traced",
+        "Test uses transmute_copy on COM pointers for barriers and copies, which risks refcount or lifetime errors",
+        "The claim that the unfixed path crashes is asserted in the PR text but not shown in the diff"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
