@@ -14,6 +14,7 @@ use super::bitcode::{Attr, Bin, Cast, Rmw, Tag, Term, Ty, V, pred};
 use super::container::SigElement;
 use super::shader::{Shader, flags};
 use crate::ShaderError;
+use crate::fxhash::{FxHashMap, FxHashSet};
 use crate::gfx10::{Dpp, Fields, NULL, Operand};
 use crate::io::{Barycentric, Export, Input, Interp, Io, Target};
 use crate::ir::{EXEC, Exit, Inst, Program, Reg, Value};
@@ -395,19 +396,19 @@ struct Lower<'a> {
     s: Shader,
     x: &'a Parts<'a>,
     bad: &'a HashMap<Value, Why>,
-    lane_fail: HashMap<Value, Why>,
-    vals: HashMap<Value, Val>,
-    floats: HashMap<Value, V>,
+    lane_fail: FxHashMap<Value, Why>,
+    vals: FxHashMap<Value, Val>,
+    floats: FxHashMap<Value, V>,
     /// DXIL block per IR block (unreachable: none).
     block: Vec<Option<usize>>,
     cur: usize,
-    bools: HashMap<(usize, Bool), V>,
-    lane_bits: HashMap<Value, V>,
+    bools: FxHashMap<(usize, Bool), V>,
+    lane_bits: FxHashMap<Value, V>,
     /// IR phi location by value.
-    phi_at: HashMap<Value, (usize, usize)>,
+    phi_at: FxHashMap<Value, (usize, usize)>,
     /// Descriptor dwords with no host value (addresses, formats, all of a constant
     /// buffer's): no program reads them as numbers ([`Self::dead`]).
-    stale: HashSet<Value>,
+    stale: FxHashSet<Value>,
     /// See [`ordered_section`] (pixel programs).
     ordered: HashSet<Site>,
     /// Raw UAV buffers (see [`Lower::entry`]) the program loads from past its
@@ -420,11 +421,11 @@ struct Lower<'a> {
     root_copy: Option<V>,
     /// Whether the page [`Lower::memory`] last looked for has a copy.
     page_there: Option<V>,
-    mask_phis: HashMap<Value, V>,
+    mask_phis: FxHashMap<Value, V>,
     pending_masks: Vec<(V, usize, usize)>,
     data_phis: Vec<(V, usize, usize)>,
-    read_phis: HashSet<Value>,
-    params: HashMap<Value, (usize, u32)>,
+    read_phis: FxHashSet<Value>,
+    params: FxHashMap<Value, (usize, u32)>,
     user_data: Option<V>,
     user_reads: BTreeMap<u32, UserData>,
     /// Table descriptors read or written sixteen bits a channel
@@ -433,27 +434,27 @@ struct Lower<'a> {
     /// [`Self::places_read_as_halves`], found before the code is lowered.
     halves_only: std::collections::BTreeSet<(u8, u32)>,
     samplers: Vec<[u32; 4]>,
-    descriptors: HashMap<(Site, bool), &'a Source>,
-    scalar: HashMap<Site, Address>,
+    descriptors: FxHashMap<(Site, bool), &'a Source>,
+    scalar: FxHashMap<Site, Address>,
     /// The values a scalar or vector instruction or a phi reads, gathered on the first call
     /// of [`Self::read_as_number`] (which scanned the whole program on every call before).
-    numbers: OnceCell<HashSet<Value>>,
+    numbers: OnceCell<FxHashSet<Value>>,
     /// The instructions reading each value, in program order and each once, gathered on the
     /// first call of [`Self::computed_with`] (which scanned the whole program on every call,
     /// and again for each move it followed, before).
-    readers: OnceCell<HashMap<Value, Vec<&'a Inst>>>,
-    exports: HashMap<Site, &'a Export>,
-    interps: HashMap<Site, &'a Interp>,
-    handles: HashMap<(usize, Site, u8, bool, (u32, u32)), V>,
+    readers: OnceCell<FxHashMap<Value, Vec<&'a Inst>>>,
+    exports: FxHashMap<Site, &'a Export>,
+    interps: FxHashMap<Site, &'a Interp>,
+    handles: FxHashMap<(usize, Site, u8, bool, (u32, u32)), V>,
     /// Element strides read from the host's table by heap slot
     /// ([`super::shader::SLOT_STRIDES`]), by block and descriptor load.
-    strides: HashMap<(usize, Site, u8), V>,
+    strides: FxHashMap<(usize, Site, u8), V>,
     /// Handles of raw twins ([`Lower::raw_twin`]) and the bytes each twin
     /// begins before its view ([`super::shader::VIEW_BIAS_MASK`]), added to
     /// every offset through it ([`Lower::buffer_op`]).
-    twin_bias: HashMap<V, V>,
+    twin_bias: FxHashMap<V, V>,
     /// Blocks splitting the edge from one IR block to another.
-    edges: HashMap<(usize, usize), usize>,
+    edges: FxHashMap<(usize, usize), usize>,
     /// Per IR block: a `done` export is behind every lane entering it.
     exported: Vec<bool>,
     /// Reverse-postorder index per IR block.
@@ -584,16 +585,16 @@ struct Lower<'a> {
 /// The paired form: what the lowering keeps per console lane ([`Lower::swap_lanes`]).
 #[derive(Default)]
 struct LaneState {
-    vals: HashMap<Value, Val>,
-    floats: HashMap<Value, V>,
-    bools: HashMap<(usize, Bool), V>,
-    lane_bits: HashMap<Value, V>,
-    lane_fail: HashMap<Value, Why>,
-    mask_phis: HashMap<Value, V>,
+    vals: FxHashMap<Value, Val>,
+    floats: FxHashMap<Value, V>,
+    bools: FxHashMap<(usize, Bool), V>,
+    lane_bits: FxHashMap<Value, V>,
+    lane_fail: FxHashMap<Value, Why>,
+    mask_phis: FxHashMap<Value, V>,
     pending_masks: Vec<(V, usize, usize)>,
     data_phis: Vec<(V, usize, usize)>,
-    handles: HashMap<(usize, Site, u8, bool, (u32, u32)), V>,
-    strides: HashMap<(usize, Site, u8), V>,
+    handles: FxHashMap<(usize, Site, u8, bool, (u32, u32)), V>,
+    strides: FxHashMap<(usize, Site, u8), V>,
     clane: Option<V>,
     partial_active: Option<V>,
 }
@@ -2366,7 +2367,7 @@ fn div_fixup_zero_first() -> bool {
 impl<'a> Lower<'a> {
     fn new(x: &'a Parts<'a>, bad: &'a HashMap<Value, Why>, counted: bool) -> Self {
         let p = x.p;
-        let mut phi_at = HashMap::new();
+        let mut phi_at = FxHashMap::default();
         for (b, block) in p.blocks.iter().enumerate() {
             for (i, phi) in block.phis.iter().enumerate() {
                 phi_at.insert(phi.value, (b, i));
@@ -2760,19 +2761,19 @@ impl<'a> Lower<'a> {
             s,
             x,
             bad,
-            lane_fail: HashMap::new(),
-            vals: HashMap::new(),
-            floats: HashMap::new(),
+            lane_fail: FxHashMap::default(),
+            vals: FxHashMap::default(),
+            floats: FxHashMap::default(),
             block: vec![None; p.blocks.len()],
             cur: 0,
-            bools: HashMap::new(),
-            lane_bits: HashMap::new(),
+            bools: FxHashMap::default(),
+            lane_bits: FxHashMap::default(),
             phi_at,
-            mask_phis: HashMap::new(),
+            mask_phis: FxHashMap::default(),
             pending_masks: Vec::new(),
             data_phis: Vec::new(),
-            read_phis: HashSet::new(),
-            stale: HashSet::new(),
+            read_phis: FxHashSet::default(),
+            stale: FxHashSet::default(),
             coherent: HashSet::new(),
             root_copy: None,
             page_there: None,
@@ -2798,7 +2799,7 @@ impl<'a> Lower<'a> {
             readers: OnceCell::new(),
             exports: x.io.exports.iter().map(|e| (e.site, e)).collect(),
             interps: {
-                let mut m: HashMap<Site, &Interp> = x.io.interps.iter().map(|(s, i)| (*s, i)).collect();
+                let mut m: FxHashMap<Site, &Interp> = x.io.interps.iter().map(|(s, i)| (*s, i)).collect();
                 // A first half whose result is also read as data (an f16 second half keeps
                 // the other half of its dst, PS_DeferredTextured): evaluated as the pair it
                 // starts. Approximate for those other bits (P0 + i P10 on the console); a
@@ -2816,10 +2817,10 @@ impl<'a> Lower<'a> {
                 }
                 m
             },
-            handles: HashMap::new(),
-            strides: HashMap::new(),
-            twin_bias: HashMap::new(),
-            edges: HashMap::new(),
+            handles: FxHashMap::default(),
+            strides: FxHashMap::default(),
+            twin_bias: FxHashMap::default(),
+            edges: FxHashMap::default(),
             exported: vec![false; p.blocks.len()],
             rpo: vec![usize::MAX; p.blocks.len()],
             tail: vec![None; p.blocks.len()],
@@ -4428,7 +4429,7 @@ impl<'a> Lower<'a> {
     /// first call ([`Self::numbers`]; see [`Self::computed_with`]).
     fn read_as_number(&self, v: Value) -> bool {
         let numbers = self.numbers.get_or_init(|| {
-            let mut read = HashSet::new();
+            let mut read = FxHashSet::default();
             for b in &self.x.p.blocks {
                 read.extend(b.phis.iter().flat_map(|p| p.args.iter().copied()));
                 for i in &b.insts {
@@ -4459,7 +4460,7 @@ impl<'a> Lower<'a> {
     /// "39f0 translate 25 s to 2.6 s". Not timed in this tree yet.
     fn computed_with(&self, v: Value, depth: u32) -> bool {
         let readers = self.readers.get_or_init(|| {
-            let mut readers: HashMap<Value, Vec<&'a Inst>> = HashMap::new();
+            let mut readers: FxHashMap<Value, Vec<&'a Inst>> = FxHashMap::default();
             for i in self.x.p.blocks.iter().flat_map(|b| &b.insts) {
                 for r in &i.reads {
                     // (an instruction that reads the value twice is listed once)
