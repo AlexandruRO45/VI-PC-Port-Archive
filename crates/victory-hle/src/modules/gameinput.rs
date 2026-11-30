@@ -23,6 +23,8 @@ use crate::{HleExport, HleModule};
 
 #[cfg(windows)]
 pub(super) mod mouse;
+#[cfg(windows)]
+mod dualsense;
 
 /// The documented errors.
 pub(crate) const DEVICE_DISCONNECTED: HRESULT = 0x838A_0001_u32 as i32;
@@ -1723,6 +1725,8 @@ mod host {
     #[derive(Default)]
     pub(super) struct Host {
         empty_until: [Option<Instant>; PADS],
+        /// Whether slot 0 was last filled by the HID controller (not XInput).
+        hid_pad: bool,
         mouse_locked: bool,
         just_locked: bool,
         toggle_was_down: bool,
@@ -1764,8 +1768,8 @@ mod host {
         }
     }
 
-    impl Source for Host {
-        fn pad(&mut self, slot: usize) -> Option<PadState> {
+    impl Host {
+        fn xinput(&mut self, slot: usize) -> Option<PadState> {
             if self.empty_until[slot].is_some_and(|until| Instant::now() < until) {
                 return None;
             }
@@ -1814,6 +1818,25 @@ mod host {
             }
             Some(pad)
         }
+    }
+
+    impl Source for Host {
+        /// XInput pads first; a PlayStation controller fills slot 0 when no
+        /// XInput controller answers (Wine's XInput has no DS4 without a
+        /// remapper).
+        fn pad(&mut self, slot: usize) -> Option<PadState> {
+            let xinput = self.xinput(slot);
+            if slot == 0 {
+                let hid = if xinput.is_none() {
+                    super::dualsense::pad()
+                } else {
+                    None
+                };
+                self.hid_pad = hid.is_some();
+                return xinput.or(hid);
+            }
+            xinput
+        }
 
         fn keys(&mut self) -> Vec<KeyState> {
             #[cfg(feature = "diagnostics")]
@@ -1851,6 +1874,12 @@ mod host {
         }
 
         fn rumble(&mut self, slot: usize, low: u16, high: u16) {
+            // A pad read over HID takes its rumble over HID too: XInput does
+            // not know it.
+            if slot == 0 && self.hid_pad {
+                super::dualsense::set_motors(low, high);
+                return;
+            }
             let speeds = XINPUT_VIBRATION {
                 wLeftMotorSpeed: low,
                 wRightMotorSpeed: high,
