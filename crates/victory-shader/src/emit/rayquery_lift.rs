@@ -8901,8 +8901,14 @@ fn emit_trace_body(
         s.m.cast(start_blk, Cast::Bitcast, inputs.dir[1], f32t),
         s.m.cast(start_blk, Cast::Bitcast, inputs.dir[2], f32t),
     ];
+    // DXR asks `0 <= TMin`: a negative (or NaN) start the console would take is clamped to 0.
     let t_min = match inputs.t_min {
-        Some(v) => s.m.cast(start_blk, Cast::Bitcast, v, f32t),
+        Some(v) => {
+            let t = s.m.cast(start_blk, Cast::Bitcast, v, f32t);
+            let zero = s.m.f32(0.0f32.to_bits());
+            let ok = s.m.cmp(start_blk, pred::OGE, t, zero);
+            s.m.select(start_blk, ok, t, zero)
+        }
         None => s.m.f32(0.0f32.to_bits()),
     };
     let t_max = s.m.cast(start_blk, Cast::Bitcast, inputs.t_max, f32t);

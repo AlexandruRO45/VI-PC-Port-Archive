@@ -78,6 +78,18 @@ void main(uint3 tid : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
                 InterlockedAdd(g_missing, 1u);
             }
         }
+        // VICTORY_NATIVE_RT_FACE=all|mirror: TRIANGLE_FRONT_COUNTERCLOCKWISE turned over
+        // for every instance (0x200) or for those whose matrix has a negative determinant (0x400).
+        uint face = cull_mask_cfg & 0x600u;
+        if (face != 0u) {
+            float3 r0 = asfloat(instances.Load3(at));
+            float3 r1 = asfloat(instances.Load3(at + 16u));
+            float3 r2 = asfloat(instances.Load3(at + 32u));
+            bool mirrored = dot(r0, cross(r1, r2)) < 0.0;
+            if ((face & 0x200u) != 0u || (mirrored && (face & 0x400u) != 0u)) {
+                last.y ^= 0x02000000u;
+            }
+        }
         output_instances.Store4(at, instances.Load4(at));
         output_instances.Store4(at + 16u, instances.Load4(at + 16u));
         output_instances.Store4(at + 32u, instances.Load4(at + 32u));

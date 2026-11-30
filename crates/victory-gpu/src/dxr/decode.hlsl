@@ -15,7 +15,8 @@ RWByteAddressBuffer dst : register(u0);
 RWByteAddressBuffer report : register(u1);
 
 uint load16(uint at) {
-    uint a = shift + at;
+    // (bit 8 of `shift`: the second and third vertex swapped, the default; VICTORY_NATIVE_RT_FACE)
+    uint a = (shift & 3u) + at;
     uint w = src.Load(a & ~3u);
     return (a & 2u) != 0u ? (w >> 16u) : (w & 0xffffu);
 }
@@ -59,6 +60,9 @@ void main(uint3 tid : SV_DispatchThreadID) {
                 ok = all(v < vertices);
             }
         }
+    }
+    if ((shift & 0x100u) != 0u) {
+        v = v.xzy;
     }
     if (!ok) {
         v = uint3(0u, 0u, 0u);

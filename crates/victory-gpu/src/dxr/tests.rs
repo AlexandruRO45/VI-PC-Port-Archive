@@ -1122,7 +1122,8 @@ fn xdxr_stream(clusters: &[(Vec<u16>, Vec<[u8; 3]>)]) -> (Vec<u8>, Vec<u8>) {
         for tri in t {
             let w = u32::from(tri[0]) | (u32::from(tri[1]) << 7) | (u32::from(tri[2]) << 14) | ((c as u32) << 21);
             s.extend(w.to_le_bytes());
-            for &l in tri {
+            // (decoded with the second and third vertex swapped: `VICTORY_NATIVE_RT_FACE`)
+            for &l in [tri[0], tri[2], tri[1]].iter() {
                 indices.extend(u32::from(verts[usize::from(l)]).to_le_bytes());
             }
         }
@@ -1268,7 +1269,8 @@ fn typeless_expansions_bind_an_aligned_source() {
         [geometry::Expand {
             geom: 1,
             src: 0x1_0020_0000,
-            shift: 2,
+            // (bit 8: the second and third vertex swapped, `VICTORY_NATIVE_RT_FACE`)
+            shift: 2 | 0x100,
             wide: false,
             tris: 2,
             vertices: 3,
@@ -1279,7 +1281,7 @@ fn typeless_expansions_bind_an_aligned_source() {
     let (t, ex) = build_for(DXGI_FORMAT_R16_TYPELESS, 0x20_0000, 6, idx, None).unwrap();
     assert_eq!(t.VertexFormat, DXGI_FORMAT_R32G32_FLOAT);
     assert_eq!(t.VertexBuffer.StartAddress, 0x1_0010_0000);
-    assert_eq!((ex[0].shift, ex[0].len), (0, 12 + 26 * 2 + 256));
+    assert_eq!((ex[0].shift, ex[0].len), (0x100, 12 + 26 * 2 + 256));
     assert_eq!(
         build_for(DXGI_FORMAT_R16_TYPELESS, 0x20_0002, 6, full, Some([1, 3, 4])).unwrap_err(),
         "invalid compressed stream header"

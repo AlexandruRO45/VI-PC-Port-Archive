@@ -357,7 +357,8 @@ fn geometry(
                         clamp = Some(Expand {
                             geom: 0,
                             src,
-                            shift: shift as u32,
+                            shift: shift as u32
+                                | if super::commands::face_mode() == super::commands::Face::Title { 0 } else { 0x100 },
                             wide: false,
                             tris,
                             vertices: t.vertex_count,

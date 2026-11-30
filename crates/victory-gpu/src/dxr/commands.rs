@@ -60,6 +60,45 @@ fn cull_mask_cfg() -> u32 {
     static CFG: OnceLock<u32> = OnceLock::new();
     *CFG.get_or_init(|| {
         parse_cull_mask_cfg(std::env::var("VICTORY_NATIVE_RT_CULL_MASK").ok().as_deref())
+            | match face_mode() {
+                Face::All => FACE_ALL,
+                Face::Mirror => FACE_MIRROR,
+                _ => 0,
+            }
+    })
+}
+
+/// Bits of `cull_mask_cfg` for `patch.hlsl` ([`face_mode`]): every instance's
+/// `TRIANGLE_FRONT_COUNTERCLOCKWISE` turned over, or that of the instances whose
+/// matrix turns space over (a negative determinant).
+const FACE_ALL: u32 = 0x200;
+const FACE_MIRROR: u32 = 0x400;
+
+/// Which triangle face the hardware calls front, against the title's
+/// (`VICTORY_NATIVE_RT_FACE`; host only, the translations stay as they are).
+/// Unset or `decode` (the default since r413): the triangles of the console's
+/// compressed streams with their second and third vertex swapped
+/// (`decode.hlsl`): in the bit order of the stream their faces came out the
+/// wrong way round, and the GI's inside tests darkened probes on whole walls.
+/// `0`: the stream's bit order (as before); `all` (with the default order)
+/// every instance's winding turned over; `mirror` that of the instances with a
+/// negative determinant. The normals pass reads the decoded indices, so the
+/// reflections' normals turn with the faces.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Face {
+    Title,
+    All,
+    Mirror,
+    Decode,
+}
+
+pub(crate) fn face_mode() -> Face {
+    static MODE: OnceLock<Face> = OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("VICTORY_NATIVE_RT_FACE").as_deref() {
+        Ok("0") => Face::Title,
+        Ok("all") => Face::All,
+        Ok("mirror") => Face::Mirror,
+        _ => Face::Decode,
     })
 }
 
