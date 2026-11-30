@@ -166,10 +166,12 @@ pub fn root_word_given() -> bool {
     }
 }
 
-/// `VICTORY_NATIVE_RT_ANYHIT=1`: lift traversals that keep a guest AnyHit body too.
+/// Lift traversals that keep a guest AnyHit body too (under native RT a traversal left in
+/// software answers "nothing hit" for every ray: the title's own BVH is not built).
+/// `VICTORY_NATIVE_RT_ANYHIT=0` leaves them software.
 fn native_rt_anyhit() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_NATIVE_RT_ANYHIT").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_NATIVE_RT_ANYHIT").is_none_or(|v| v != "0"))
 }
 
 /// `VICTORY_NATIVE_RT_TWO_PASS=0`: no two-pass candidate loop.

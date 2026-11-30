@@ -265,6 +265,13 @@ impl Bools {
         self.meet_within(all, MAX_MEET, seen)
     }
 
+    /// [`Self::meet`] with a larger search (64 times the case splits) before it says yes
+    /// for want of an end: for a proof that is asked once per lifted traversal (native RT
+    /// only), where giving up costs the whole lift.
+    pub(crate) fn meet_deep(&self, all: &[(Bool, bool)]) -> bool {
+        self.meet_within(all, MAX_MEET << 6, &mut Meets::default())
+    }
+
     /// [`Self::meet_seen`] with `budget` case splits.
     fn meet_within(&self, all: &[(Bool, bool)], mut budget: usize, seen: &mut Meets) -> bool {
         let mut work = all

@@ -114,8 +114,8 @@ impl Analyzer<'_> {
     /// the traversal is `v_mov_b32 v, s` of a scalar counted up by one a pass from zero
     /// (each lane that is in a pass takes the pass's number), the traversal's own latch
     /// tests that scalar against a limit, and after the traversal the copy is read only
-    /// by the unsigned test `limit <= copy` (or `<`) against that limit: "this lane's
-    /// traversal ran out of steps". A hardware traversal runs to its end, so the lanes it
+    /// by the unsigned test `limit <= copy` (or `<`; with an immediate also
+    /// `limit - 1 < copy`) against that limit: "this lane's traversal ran out of steps". A hardware traversal runs to its end, so the lanes it
     /// traced take a count of zero: the test then says what the guest's says of a
     /// traversal that ended within its steps (and, as the guest, "ran out" for a limit
     /// of zero). Lanes that did not trace keep their word (`CompletedWatchdog` is only
@@ -191,6 +191,13 @@ impl Analyzer<'_> {
                 {
                     limits.insert(self.copy_word(limit));
                 }
+                // `count < k` / `count >= k` against an immediate: the same test.
+                if matches!(i.name(), "s_cmpk_lt_u32" | "s_cmpk_ge_u32")
+                    && let Fields::Sop { src, imm: Some(k), .. } = &i.fields
+                    && src.first().and_then(|c| operand_val(i, c)).is_some_and(|c| counts.contains(&c))
+                {
+                    limits.insert(Word::Imm(u32::from(*k)));
+                }
             }
         }
         if limits.is_empty() {
@@ -198,10 +205,15 @@ impl Analyzer<'_> {
         }
         let mut compared = false;
         let valid = self.post_uses_match(root, removed, header, &[], &HashSet::new(), |(b, j), v| {
-            let Some((count, limit, _)) = self.watchdog_compare(&self.p.blocks[b].insts[j]) else {
+            let Some((count, limit, strict)) = self.watchdog_compare(&self.p.blocks[b].insts[j]) else {
                 return false;
             };
-            if count != v || !limits.contains(&limit) {
+            // `k < copy` is `k + 1 <= copy`.
+            let next = match (strict, limit) {
+                (true, Word::Imm(k)) => k.checked_add(1).map(Word::Imm),
+                _ => None,
+            };
+            if count != v || !(limits.contains(&limit) || next.is_some_and(|n| limits.contains(&n))) {
                 return false;
             }
             compared = true;
@@ -996,6 +1008,45 @@ mod tests {
             assert_eq!(a.step_count_copy(copy, &nodes, &nodes, h), expected, "step {step} after {after:x?}");
             // The rule for a per-lane counter does not take it (no VGPR increment).
             assert!(a.completed_watchdog(copy, &nodes, &nodes, h).is_none());
+        }
+    }
+
+    #[test]
+    fn a_step_test_against_an_immediate_hides_the_count_from_the_same_test_only() {
+        // The latch `s_cmpk_lt_u32 s8, 5` (go on while the count is below five) and after
+        // the loop `4 < copy` (the same test), `5 <= copy`, and tests against other numbers.
+        let cmp = |op: u32, k: u32| 0x7c00_0000 | (op << 17) | (4 << 9) | (128 + k);
+        let (lt, le) = (0xc1, 0xc3);
+        for (after, expected) in [
+            (cmp(lt, 4), true),
+            (cmp(le, 5), true),
+            (cmp(lt, 3), false),
+            (cmp(le, 4), false),
+            (cmp(le, 6), false),
+        ] {
+            let words = [
+                0xbe88_0380u32,                              // s_mov_b32 s8, 0
+                0x8000_0000 | 2 << 23 | 8 << 16 | 129 << 8 | 8, // s_add_i32 s8, s8, 1
+                0x7e08_0208,                                 // v_mov_b32 v4, s8
+                0xb000_0000 | 0xd << 23 | 8 << 16 | 5,       // s_cmpk_lt_u32 s8, 5
+                0xbf85_0000 | 0xfffc,                        // s_cbranch_scc1 to the add
+                after,
+                0xbf81_0000,
+            ];
+            let bytes: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+            let p = crate::ir::build(&bytes, false, 64).unwrap();
+            let st = crate::structure::structure(&p).unwrap();
+            let res = Resources::default();
+            let scalar = HashMap::new();
+            let a = Analyzer::new(&p, &st, &res, &scalar);
+            let h = p.blocks.iter().position(|b| b.offset == 4).unwrap();
+            let names: Vec<&str> = p.blocks[h].insts.iter().map(|i| i.name()).collect();
+            assert_eq!(names, ["s_add_i32", "v_mov_b32", "s_cmpk_lt_u32", "s_cbranch_scc1"]);
+            let next = p.blocks.iter().position(|b| b.offset == 20).unwrap();
+            assert!(matches!(p.blocks[next].insts[0].name(), "v_cmp_lt_u32" | "v_cmp_le_u32"));
+            let copy = p.blocks[h].insts[1].write(Reg::V(4)).unwrap();
+            let nodes = HashSet::from([h]);
+            assert_eq!(a.step_count_copy(copy, &nodes, &nodes, h), expected, "after {after:#x}");
         }
     }
 

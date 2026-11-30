@@ -60,6 +60,47 @@ impl Analyzer<'_> {
         w
     }
 
+    /// The word the lanes of a load (`lanes`: its block and lane condition) read where
+    /// `w` is a predicated full write of a register that none of them ran: what the
+    /// register held before it (a register of an address pair that other lanes used as
+    /// scratch in between). Only where the write's block is on every path to the load, so
+    /// that its condition and the load's are of one pass; also through plain copies.
+    pub(super) fn past_masked(&self, mut w: Word, lanes: (usize, &[(Bool, bool)])) -> Word {
+        for _ in 0..8 {
+            w = self.copy_word(w);
+            let Word::Ssa(v) = w else { break };
+            let Some(old) = self.masked_write_not_run(v, lanes) else {
+                break;
+            };
+            w = Word::Ssa(old);
+        }
+        w
+    }
+
+    /// See `past_masked`: the old value of the register `v` is a predicated write of.
+    pub(super) fn masked_write_not_run(&self, v: Value, lanes: (usize, &[(Bool, bool)])) -> Option<Value> {
+        let ((b, i), inst) = self.def_inst(v)?;
+        let g = self.st.guards[b][i]?;
+        let reg @ Reg::V(_) = self.value_reg(v)? else {
+            return None;
+        };
+        if lanes.1.is_empty()
+            || !matches!(inst.fields, Fields::Valu(_))
+            || !plain(inst)
+            || inst.writes.iter().filter(|w| matches!(w.0, Reg::V(_))).count() != 1
+            || !self.dominates(b, lanes.0)
+        {
+            return None;
+        }
+        let mut meet = lanes.1.to_vec();
+        meet.push((self.st.reach[b], true));
+        meet.push((g, true));
+        if self.bools_meet(&meet) {
+            return None;
+        }
+        inst.read(reg)
+    }
+
     // The memory directory indexes only the low eight bits of the high word.
     // Both the common 0xff and the preceding descriptor 0xffff mask preserve them.
     pub(super) fn tlas_high_byte(&self, high: Word, tlas_hi: Value, depth: usize) -> bool {
@@ -276,8 +317,8 @@ impl Analyzer<'_> {
         if depth > 8 {
             return false;
         }
-        let lo = self.copy_word(lo);
-        let hi = self.high_source(hi, 0);
+        let lo = self.past_masked(lo, lanes);
+        let hi = self.high_source(self.past_masked(hi, lanes), 0);
         let Word::Ssa(v) = lo else {
             return hi == Word::Imm(0);
         };
@@ -395,5 +436,63 @@ impl Analyzer<'_> {
             self.address_pair(a, x, tlas, tags, lanes, depth + 1)
                 && self.address_pair(b, y, tlas, tags, lanes, depth + 1)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_masked_write_no_lane_of_the_load_ran_leaves_the_word_before_it() {
+        let sop2 = |op: u32, d: u32, a: u32, b: u32| 0x8000_0000 | op << 23 | d << 16 | b << 8 | a;
+        let add = |d: u32, a: u32| 0x25 << 25 | d << 17 | a << 9 | (256 + a); // v_add_nc_u32 vd, va, va
+        let words = [
+            0x7e02_0280u32,                              // v_mov_b32 v1, 0 (overwritten in every lane)
+            0x7e02_0206,                                 // v_mov_b32 v1, s6
+            0x7c00_0000 | (0xc1 << 17) | (4 << 9) | 129, // v_cmp_lt_u32 vcc, 1, v4
+            0xbe8a_3c6a,                                 // s_and_saveexec_b32 s10, vcc
+            0x7e02_0280,                                 // v_mov_b32 v1, 0 (these lanes' scratch)
+            add(2, 1),                                   // read by the lanes that wrote it
+            sop2(0x14, 126, 10, 126),                    // s_andn2_b32 exec, s10, exec: the others
+            add(3, 1),                                   // read by the lanes that did not
+            0xbf81_0000,
+        ];
+        let bytes: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+        let p = crate::ir::build(&bytes, false, 64).unwrap();
+        let st = crate::structure::structure(&p).unwrap();
+        let res = Resources::default();
+        let scalar = HashMap::new();
+        let a = Analyzer::new(&p, &st, &res, &scalar);
+        let i = &p.blocks[0].insts;
+        let names: Vec<&str> = i.iter().map(|x| x.name()).collect();
+        assert_eq!(
+            names[..8],
+            ["v_mov_b32", "v_mov_b32", "v_cmp_lt_u32", "s_and_saveexec_b32", "v_mov_b32", "v_add_nc_u32", "s_andn2_b32", "v_add_nc_u32"]
+        );
+        let (zero, base, scratch) = (
+            i[0].write(Reg::V(1)).unwrap(),
+            i[1].write(Reg::V(1)).unwrap(),
+            i[4].write(Reg::V(1)).unwrap(),
+        );
+        let lanes = |k: usize| {
+            let mut l = vec![(st.reach[0], true)];
+            l.extend(st.guards[0][k].map(|g| (g, true)));
+            l
+        };
+        assert!(st.guards[0][4].is_some() && st.guards[0][5].is_some() && st.guards[0][7].is_some());
+        // The lanes of the second sum did not run the masked write: they read `base`.
+        assert_eq!(a.masked_write_not_run(scratch, (0, &lanes(7))), Some(base));
+        assert_eq!(a.past_masked(Word::Ssa(scratch), (0, &lanes(7))), a.copy_word(Word::Ssa(base)));
+        // The lanes of the first sum did; with no lane condition nothing is taken; a write
+        // every lane runs is not a masked one.
+        assert_eq!(a.masked_write_not_run(scratch, (0, &lanes(5))), None);
+        assert_eq!(a.masked_write_not_run(scratch, (0, &[])), None);
+        assert_eq!(a.masked_write_not_run(base, (0, &lanes(7))), None);
+        assert_eq!(a.past_masked(Word::Ssa(scratch), (0, &lanes(5))), Word::Ssa(scratch));
+        // The word a masked write leaves in the other lanes is read after it; one that
+        // every lane overwrites is not.
+        assert!(a.joins_to_read_outside(&[base], &HashSet::new()));
+        assert!(!a.joins_to_read_outside(&[zero], &HashSet::new()));
     }
 }

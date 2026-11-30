@@ -782,6 +782,13 @@ impl<'a> Analyzer<'a> {
 
     fn run(&self) -> Vec<RayLoop> {
         let outer = self.candidates();
+        if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+            let list: Vec<String> = outer
+                .iter()
+                .map(|(h, nodes, bvhs)| format!("B{h}@{:#x} ({} blocks, {} sites)", self.p.blocks[*h].offset, nodes.len(), bvhs.len()))
+                .collect();
+            eprintln!("RayQuery recognizer: candidates [{}] [{}]", list.join(", "), super::lower::rt_label());
+        }
         let mut lifted: Vec<RayLoop> = Vec::new();
         let mut claimed: HashSet<usize> = HashSet::new();
         // Post-loop committed metadata load sites -> `(kind, rq_group)`.
@@ -800,6 +807,7 @@ impl<'a> Analyzer<'a> {
             let mut next_remaining = Vec::new();
             for (header, nodes, bvhs) in remaining {
                 if nodes.iter().any(|b| claimed.contains(b)) {
+                    why(None::<()>, || format!("loop B{header}@{:#x}: has blocks of a lifted loop: dropped", self.p.blocks[header].offset));
                     continue;
                 }
                 if let Some(mut rl) = self.analyze_loop(
@@ -814,6 +822,7 @@ impl<'a> Analyzer<'a> {
                     if rl.skipped_blocks.iter().any(|b| claimed.contains(b))
                         || claimed.contains(&rl.entry_block)
                     {
+                        why(None::<()>, || format!("loop B{header}@{:#x}: removes blocks of a lifted loop: dropped", self.p.blocks[header].offset));
                         continue;
                     }
                     // Reject if any candidate load collides, or if any committed load collides
@@ -823,6 +832,7 @@ impl<'a> Analyzer<'a> {
                         .iter()
                         .any(|&(s, _)| claimed_cand_meta.contains(&s) || claimed_committed_meta.contains_key(&s)));
                     if cand_clash {
+                        why(None::<()>, || format!("loop B{header}@{:#x}: its AnyHit loads are another lifted loop's: dropped", self.p.blocks[header].offset));
                         continue;
                     }
                     let mut shared_groups: Vec<usize> = Vec::new();
@@ -843,6 +853,7 @@ impl<'a> Analyzer<'a> {
                         }
                     }
                     if kind_clash {
+                        why(None::<()>, || format!("loop B{header}@{:#x}: a hit load shared with a lifted loop reads another field: dropped", self.p.blocks[header].offset));
                         continue;
                     }
                     let grp = if let Some(&first_grp) = shared_groups.first() {
@@ -875,6 +886,7 @@ impl<'a> Analyzer<'a> {
                     for &(s, kind) in &rl.committed_meta_loads {
                         claimed_committed_meta.insert(s, (kind, grp));
                     }
+                    why(None::<()>, || format!("loop B{header}@{:#x}: lifted", self.p.blocks[header].offset));
                     lifted.push(rl);
                     progressed = true;
                 } else {
@@ -1177,7 +1189,9 @@ impl<'a> Analyzer<'a> {
         // Closest-hit `AnyHit` loops with `FORCE_NON_OPAQUE` (or dynamic flags) exit hardware
         // traversal on every opaque triangle (`020`/`018`/`024` L0..2), which trails the inline
         // BVH loop on RDNA 4; non-`FORCE_NON_OPAQUE` closest-hit `AnyHit` loops (`003`, `015`,
-        // `062`, `024` L3) beat SW-RT by 2.8x-5.5x on native DXR and are lifted by default.
+        // `062`, `024` L3) beat SW-RT by 2.8x-5.5x on native DXR. Both are lifted by default
+        // (a loop left in software answers "nothing hit" under native RT: the title's own
+        // BVH is not built); `VICTORY_NATIVE_RT_ANYHIT=0` keeps the first kind software.
         let is_force_non_opaque = !matches!(
             ray_flags,
             RayInput::Const(f) if (f & ray_flag::FORCE_NON_OPAQUE) == 0
@@ -1186,7 +1200,7 @@ impl<'a> Analyzer<'a> {
             && is_force_non_opaque
             && !super::native_rt_anyhit()
         {
-            return why(None, w("AnyHit loop with FORCE_NON_OPAQUE/dynamic flags (VICTORY_NATIVE_RT_ANYHIT=1 lifts it)"));
+            return why(None, w("AnyHit loop with FORCE_NON_OPAQUE/dynamic flags kept software (VICTORY_NATIVE_RT_ANYHIT=0)"));
         }
 
         // For FrontBackTrack, `RAY_FLAG_FORCE_NON_OPAQUE` must be set.
@@ -5408,8 +5422,11 @@ impl<'a> Analyzer<'a> {
                         if inst.reads.iter().any(|&(r, rv)| rv == v && ops.contains(&r)) {
                             return true;
                         }
-                        // A predicated write keeps the word in the lanes it leaves.
-                        work.extend(inst.reads.iter().filter(|&&(_, rv)| rv == v).filter_map(|&(r, _)| inst.write(r)));
+                        // A predicated write keeps the word in the lanes it leaves (one every
+                        // lane that gets to it runs leaves none).
+                        if self.st.guards[b][i].is_some() {
+                            work.extend(inst.reads.iter().filter(|&&(_, rv)| rv == v).filter_map(|&(r, _)| inst.write(r)));
+                        }
                     }
                     Some(_) => {}
                 }
@@ -5434,7 +5451,7 @@ impl<'a> Analyzer<'a> {
         while let Some((v, mut facts)) = work.pop() {
             steps += 1;
             if steps > 4096 {
-                return false;
+                return why(None::<()>, || format!("post uses of {}: too many steps", self.describe(root))).is_some();
             }
             // At joins keep facts true on every reaching path. Dropping a fact
             // can only make an observable use more likely. Revisit a value
@@ -5456,7 +5473,28 @@ impl<'a> Analyzer<'a> {
                         (self.st.reach[other.entry_block], true),
                     ])
             }) {
-                return false;
+                return why(None::<()>, || {
+                    let role: Vec<String> = lifted
+                        .iter()
+                        .filter(|o| ray_loop_reads_value(o, v))
+                        .map(|o| {
+                            format!(
+                                "B{} input={} state={} candidate={} outputs={:?}",
+                                o.entry_block,
+                                ray_loop_reads_real_input(o, v),
+                                matches!(&o.kind, RayLoopKind::AnyHit(ah) if ah.state_vars.iter().any(|sv| matches!(sv.init, RayInput::Val(x) if x == v))),
+                                matches!(&o.kind, RayLoopKind::AnyHit(ah) if ah.inputs.iter().any(|&(_, ci)| ci == CandidateInput::CopyOf(v))),
+                                o.outputs
+                                    .iter()
+                                    .filter(|b| b.fallback == Some(v) || b.output == RayOutput::CopyOf(v))
+                                    .map(|b| (self.describe(b.value), b.output))
+                                    .collect::<Vec<_>>()
+                            )
+                        })
+                        .collect();
+                    format!("post uses of {}: {} is read by a lifted loop ({})", self.describe(root), self.describe(v), role.join("; "))
+                })
+                .is_some();
             }
             for &(b, idx_opt) in &self.uses[v.0 as usize] {
                 if loop_all.contains(&b)
@@ -5523,7 +5561,7 @@ impl<'a> Analyzer<'a> {
                     // A destination lane's reach/EXEC says nothing about the source
                     // lane selected by a permutation or an indexed lane read.
                     if reads_across_lanes(inst) {
-                        return false;
+                        return why(None::<()>, || format!("post uses of {}: {} read across lanes at B{b}:{i}", self.describe(root), self.describe(v))).is_some();
                     }
                     let mut check = facts.clone();
                     check.push((self.st.reach[b], true));
@@ -5537,7 +5575,14 @@ impl<'a> Analyzer<'a> {
                         {
                             work.push((inst.writes[0].1, check));
                         } else if !accept((b, i), v) {
-                            return false;
+                            return why(None::<()>, || format!(
+                                "post uses of {}: {} read at B{b}:{i}@{:#x} {}",
+                                self.describe(root),
+                                self.describe(v),
+                                self.p.blocks[b].offset,
+                                inst.name()
+                            ))
+                            .is_some();
                         }
                     }
                 }
@@ -6339,7 +6384,15 @@ impl<'a> Analyzer<'a> {
                                 } else {
                                     let base_v = match other_val_arg(inst, v) { Some(x) => x, None => meta_fail!("line {}", line!()) };
                                     let base_off =
-                                        match self.extract_base_low_offset(base_v, tlas_base, 0) { Some(x) => x, None => meta_fail!("line {}", line!()) };
+                                        match self.extract_base_low_offset(base_v, tlas_base, 0) {
+                                            Some(x) => x,
+                                            None => meta_fail!(
+                                                "line {} InstByteOff({off}) added to {} at B{b}:{i}@{:#x}: not a known structure's base",
+                                                line!(),
+                                                self.describe(base_v),
+                                                inst.machine.offset
+                                            ),
+                                        };
                                     let lo = inst.writes.first()?.1;
                                     if !set_tag(
                                         &mut tags,
@@ -7285,6 +7338,22 @@ impl<'a> Analyzer<'a> {
                 }
                 Some(Def::Inst(b, i)) if scope.contains(&b) => {
                     let inst = &self.p.blocks[b].insts[i];
+                    // A predicated write no lane of the load ran: the word before it.
+                    {
+                        let mut lanes = vec![(self.st.reach[origin.0], true)];
+                        if let Some(g) = self.st.guards[origin.0][origin.1] {
+                            lanes.push((g, true));
+                        }
+                        if self.bools_meet(&lanes)
+                            && let Some(old) = self.masked_write_not_run(v, (origin.0, &lanes))
+                        {
+                            if tags.get(&old) != tags.get(&v) {
+                                { if std::env::var_os("VICTORY_WAVE_WHY").is_some() { eprintln!("RayQuery recognizer: meta address: line {} {}", line!(), ctx); } return false; }
+                            }
+                            needed.push((old, None, origin));
+                            continue;
+                        }
+                    }
                     // A predicated write retains the old address on some lanes and
                     // may install an unrelated guest address on the rest. A tagged
                     // operand alone also cannot establish both arms of a select.

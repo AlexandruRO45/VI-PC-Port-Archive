@@ -422,6 +422,10 @@ mod tests {
             assert!(keys.insert(key(true, knob)), "{knob} aliased another mode");
         }
         assert!(!keys.contains(b"existing key".as_slice()));
+        // AnyHit lifting is on unless `VICTORY_NATIVE_RT_ANYHIT=0`: off is a key of its own.
+        let mut off = b"existing key".to_vec();
+        append_native_rt_key(&mut off, true, |name| (name == "VICTORY_NATIVE_RT_ANYHIT").then(|| "0".into()));
+        assert!(keys.insert(off), "AnyHit off aliased another mode");
     }
 
     fn shader() -> HostShader {

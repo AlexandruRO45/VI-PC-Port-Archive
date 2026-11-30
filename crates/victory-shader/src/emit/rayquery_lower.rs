@@ -204,6 +204,9 @@ impl LiftPlan {
                 && !every_entry_lane_traces(x, r)
                 && !kept_inactive
         }) {
+            if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+                eprintln!("RayQuery declined: a step count is hidden in a loop not every entering lane traces [{}]", rt_label());
+            }
             return Self::software(paired && counted);
         }
         if loops.iter().any(|r| {
@@ -212,9 +215,15 @@ impl LiftPlan {
                     && loops.len() == 1
                     && (every_entry_lane_traces(x, r) || kept_inactive))
         }) {
+            if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+                eprintln!("RayQuery declined: a watchdog timeout outside an isolated loop every entering lane traces [{}]", rt_label());
+            }
             return Self::software(paired && counted);
         }
         if guest_fallback && !isolated_metadata_safe(x, &loops[0], kept_inactive) {
+            if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+                eprintln!("RayQuery declined: the isolated loop's metadata path is not safe [{}]", rt_label());
+            }
             return Self::software(PAIRED.get() && counted);
         }
         if !guest_fallback
@@ -596,9 +605,11 @@ fn every_entry_lane_traces(x: &Parts, r: &RayLoop) -> bool {
         Some(v) => x.st.masks.get(&v).copied(),
         None => Some(Bool::TRUE),
     };
+    // (the deep search: a reach over many masks runs out of the usual one, and the
+    // answer then is "may not trace", which drops every lift of the program)
     !PAIRED.get()
-        && !x.st.bools.meet(&[(reach, true), (exec, false)])
-        && sparse.is_some_and(|mask| !x.st.bools.meet(&[(reach, true), (mask, false)]))
+        && !x.st.bools.meet_deep(&[(reach, true), (exec, false)])
+        && sparse.is_some_and(|mask| !x.st.bools.meet_deep(&[(reach, true), (mask, false)]))
 }
 
 fn isolated_metadata_safe(x: &Parts, r: &RayLoop, kept_inactive: bool) -> bool {
