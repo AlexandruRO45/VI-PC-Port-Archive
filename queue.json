@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T18:52:20Z",
+  "generated_at": "2026-11-30T18:56:36Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 533,
     "needing_tests": 208,
     "ready_to_merge": 27,
     "llm_cached": 208,
-    "llm_calls_this_run": 3
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -5696,7 +5696,7 @@
       "author": "Longno242",
       "base": "main",
       "head_sha": "54ae876d011117193aaf4046a50315439df78ea5",
-      "updated_at": "2026-11-30T18:48:56Z",
+      "updated_at": "2026-11-30T18:52:01Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
