@@ -341,20 +341,6 @@
       "test_tier": 1,
       "testing_hint": "Run the instruction_lengths and decodes_the_masked_stores unit tests. Check that insn_len matches a reference disassembler on sample x86-64 code and that decode returns None for truncated or non-store input."
     },
-    "1339:ad9c154d7734be7d78d8ea00a2cbe455f9246077": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Non-MSAA path still computes max_mip + 1 and last_level - base_level + 1 unchecked, so u32::MAX inputs can still overflow there",
-        "mips as u16 truncates silently when max_mip is large",
-        "Test asserts only MipLevels; it does not check SampleDesc.Count or the non-MSAA path"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Confirm MSAA and MSAA-array images report MipLevels=1 with the expected SampleDesc.Count, and that non-MSAA mip counts are unchanged. Then run the D3D12 memory/runtime smoke test."
-    },
     "1362:b69731e6588009fb25c840a76594469b129ea3fd": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -378,16 +364,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the sampler descriptor unit tests, including sampler_lod_bias_stays_within_d3d12_limits. Confirm extreme and adjacent raw LOD bias values clamp to D3D12 limits for both ordinary and comparison samplers."
-    },
-    "1403:ce99e53ac3ed43c7e74d445f949ecf856ade445b": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The new test calls build_carrier_dll(u32::MAX), which allocates a DLL image of roughly 4 GiB and may be costly on constrained CI runners.",
-        "Overflow safety at the upper clamp depends on OFF_TEMPLATE and DATA_RVA being small. OFF_TEMPLATE + MAX_CARRIER_TEMPLATE and DATA_RVA + data"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the xcl unit tests, including carrier_size_and_build_clamp_without_overflow. Confirm carrier_template_size_for(u64::MAX) returns a 16-byte-aligned value within bounds, and that the generated PE's TLS template length "
     },
     "1433:f1a5aa3dcab19ee12f71e95e83f562ad2eae441d": {
       "gpu_targets": [],
@@ -2384,20 +2360,6 @@
       ],
       "test_tier": 0,
       "testing_hint": "Run the xcl lib tests for list_x, alloc_pool, and bind, including the recording-memory and reset tests, and confirm no misaligned-pointer abort (0xc0000409) occurs when a later test reuses the stack address."
-    },
-    "3505:12713ec6a4f0f87320f7ee7206d64796ec69421f": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The pool test depends on OS page state via VirtualQuery and retries up to 8 times, so it may be flaky or platform-sensitive.",
-        "The compute build key changed from shaders_key to shader_set_key, which may invalidate existing persisted cache keys.",
-        "Shared Arc<Vec<u8>> copies are now reached from the async PSO build path, so cross-thread lifetime and locking behavior needs review."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Run owned_descriptions_share_the_copies_of_equal_shaders and the pool memory test, then check that graphics, compute, and stream pipelines build and render correctly with the shared shader copies."
     },
     "3509:895239041462ab51c15be990cbd63dd0838e5dac": {
       "gpu_targets": [

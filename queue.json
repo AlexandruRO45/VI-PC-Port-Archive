@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T14:07:34Z",
+  "generated_at": "2026-11-30T14:12:38Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 494,
-    "needing_tests": 214,
-    "ready_to_merge": 11,
-    "llm_cached": 214,
+    "needing_tests": 211,
+    "ready_to_merge": 14,
+    "llm_cached": 211,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -781,40 +781,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3505,
-      "title": "D3D12.X: pipelines not built yet share the copies of equal shaders",
-      "url": "https://github.com/xcl-dev/xcl/pull/3505",
-      "author": "ArtuArtaza",
-      "base": "main",
-      "head_sha": "12713ec6a4f0f87320f7ee7206d64796ec69421f",
-      "updated_at": "2026-11-30T13:46:38Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "saintwolf"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run owned_descriptions_share_the_copies_of_equal_shaders and the pool memory test, then check that graphics, compute, and stream pipelines build and render correctly with the shared shader copies.",
-      "red_flags": [
-        "The pool test depends on OS page state via VirtualQuery and retries up to 8 times, so it may be flaky or platform-sensitive.",
-        "The compute build key changed from shaders_key to shader_set_key, which may invalidate existing persisted cache keys.",
-        "Shared Arc<Vec<u8>> copies are now reached from the async PSO build path, so cross-thread lifetime and locking behavior needs review."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3368,
       "title": "Recompiler: read shader rodata on sub-dword global/flat loads in HLSL and Direct DXIL",
       "url": "https://github.com/xcl-dev/xcl/pull/3368",
@@ -1052,68 +1018,6 @@
         "MAX_CHANNELS_PER_STREAM is used but not defined in the diff; confirm it exists and equals 2",
         "Test asserts Xma1 [2,1] is accepted, but the diff does not show Xma1 stream-layout rules, so that expectation is unverified",
         "PR description is duplicated and garbled, with the 'What is in it' section repeated"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1403,
-      "title": "TLS: clamp carrier template size before rounding to prevent u64/u32 overflow",
-      "url": "https://github.com/xcl-dev/xcl/pull/1403",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "ce99e53ac3ed43c7e74d445f949ecf856ade445b",
-      "updated_at": "2026-11-30T13:46:44Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the xcl unit tests, including carrier_size_and_build_clamp_without_overflow. Confirm carrier_template_size_for(u64::MAX) returns a 16-byte-aligned value within bounds, and that the generated PE's TLS template length ",
-      "red_flags": [
-        "The new test calls build_carrier_dll(u32::MAX), which allocates a DLL image of roughly 4 GiB and may be costly on constrained CI runners.",
-        "Overflow safety at the upper clamp depends on OFF_TEMPLATE and DATA_RVA being small. OFF_TEMPLATE + MAX_CARRIER_TEMPLATE and DATA_RVA + data"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1339,
-      "title": "D3D12.X: force MipLevels=1 and skip mip arithmetic for MSAA descriptors in image_d3d12",
-      "url": "https://github.com/xcl-dev/xcl/pull/1339",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "ad9c154d7734be7d78d8ea00a2cbe455f9246077",
-      "updated_at": "2026-11-30T13:46:41Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm MSAA and MSAA-array images report MipLevels=1 with the expected SampleDesc.Count, and that non-MSAA mip counts are unchanged. Then run the D3D12 memory/runtime smoke test.",
-      "red_flags": [
-        "Non-MSAA path still computes max_mip + 1 and last_level - base_level + 1 unchecked, so u32::MAX inputs can still overflow there",
-        "mips as u16 truncates silently when max_mip is large",
-        "Test asserts only MipLevels; it does not check SampleDesc.Count or the non-MSAA path"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6513,6 +6417,26 @@
       ]
     },
     {
+      "number": 1339,
+      "title": "D3D12.X: force MipLevels=1 and skip mip arithmetic for MSAA descriptors in image_d3d12",
+      "url": "https://github.com/xcl-dev/xcl/pull/1339",
+      "head_sha": "ad9c154d7734be7d78d8ea00a2cbe455f9246077",
+      "checked_by": [
+        "BBareth",
+        "tiagonleal"
+      ]
+    },
+    {
+      "number": 1403,
+      "title": "TLS: clamp carrier template size before rounding to prevent u64/u32 overflow",
+      "url": "https://github.com/xcl-dev/xcl/pull/1403",
+      "head_sha": "ce99e53ac3ed43c7e74d445f949ecf856ade445b",
+      "checked_by": [
+        "BBareth",
+        "tiagonleal"
+      ]
+    },
+    {
       "number": 1542,
       "title": "Recompiler: keep BVH box intersection loops rolled",
       "url": "https://github.com/xcl-dev/xcl/pull/1542",
@@ -6549,6 +6473,16 @@
       "head_sha": "dc899d5f7c538a13f58b95c697c44ce2f3481481",
       "checked_by": [
         "Elytes",
+        "tiagonleal"
+      ]
+    },
+    {
+      "number": 3505,
+      "title": "D3D12.X: pipelines not built yet share the copies of equal shaders",
+      "url": "https://github.com/xcl-dev/xcl/pull/3505",
+      "head_sha": "12713ec6a4f0f87320f7ee7206d64796ec69421f",
+      "checked_by": [
+        "saintwolf",
         "tiagonleal"
       ]
     },
