@@ -54,6 +54,8 @@
 # -WindowsBarMB    maximum MiB of title memory windows in CPU-mapped VRAM (by default 3072 on PCs with under
 #                  24 GB of RAM, else 0; -WindowsBarMB 0 turns it off).
 # -More            other settings: -More @{LEONIDA_PANEL='1'}
+# -PcGlyphs        a folder of your own pictures for the keyboard-and-mouse button prompts (docs/prompt_glyphs.md)
+#                  instead of the built-in key caps
 # -DryRun          prints the settings this start would run with (after the F1 menu's saved ones) and stops: nothing
 #                  is built or started
 # Run it from a normal window, not as administrator: the driver then keeps its shader cache elsewhere.
@@ -82,6 +84,7 @@ param(
     [switch]$Log,
     [switch]$Capture,
     [hashtable]$More = @{},
+    [string]$PcGlyphs,
     [uint32]$WindowsBarMB,
     [switch]$DryRun
 )
@@ -600,6 +603,21 @@ Get-ChildItem (Join-Path (Split-Path $leonida) '*.old-*') -ErrorAction SilentlyC
 $paths = 'LEONIDA_CONFIG', 'LEONIDA_GAME_DIR', 'LEONIDA_CACHE_DIR', 'LEONIDA_DATA_DIR'
 Get-ChildItem Env:LEONIDA_* | Where-Object { $_.Name -notin $paths } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
 foreach ($k in $settings.Keys) { Set-Item "Env:$k" $settings[$k] }
+# Leonida: the keyboard-and-mouse and PlayStation button prompts. The title has only Xbox glyphs; the layer serves
+# pc_prompt_glyphs.gfx and ps_prompt_glyphs.gfx in their place (docs/prompt_glyphs.md), and this builds both into
+# target\ from the built-in key caps (or -PcGlyphs) over the title's own glyph movie, read from the copy's
+# data.rpf. Seconds, and only when one is missing or its tool changed; a movie of yours (anywhere the layer looks,
+# or LEONIDA_PC_GLYPHS / LEONIDA_PS_GLYPHS in -More) is left alone. Needs Python; without it the Xbox glyphs stay.
+$glyphTool = Join-Path (Split-Path $root) 'tools\prompt_glyph_movies.py'
+$python = Get-Command py, python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if ((Test-Path $glyphTool) -and $python) {
+    $glyphArgs = @('-I', $glyphTool, '--game', (Split-Path $Exe))
+    if ($python.Name -eq 'py.exe') { $glyphArgs = @('-3') + $glyphArgs }
+    if ($PcGlyphs) { $glyphArgs += @('--pc-glyphs', $PcGlyphs) }
+    $stopWas = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { & $python.Source @glyphArgs } catch { Write-Host "Button prompts: not built ($_); the title shows its Xbox glyphs." }
+    finally { $ErrorActionPreference = $stopWas }
+}
 # The title's own graphics settings (storage\settings\settings.xml in the data folder). It writes the file with its
 # console defaults whenever it exits by itself: ray-traced dynamic shadows on, two samples of screen-space
 # occlusion, motion blur, full detail and grass distances. -More @{LEONIDA_TITLE_GRAPHICS='performance'} writes the
