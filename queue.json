@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T19:25:57Z",
+  "generated_at": "2026-11-30T19:27:39Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 534,
-    "needing_tests": 207,
-    "ready_to_merge": 27,
+    "needing_tests": 206,
+    "ready_to_merge": 28,
     "llm_cached": 206,
-    "llm_calls_this_run": 2
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -5361,9 +5361,10 @@
       "updated_at": "2026-11-30T19:20:49Z",
       "goal": false,
       "gpu_targets": [
+        "nvidia",
         "amd"
       ],
-      "needs_nvidia": false,
+      "needs_nvidia": true,
       "needs_amd": true,
       "test_tier": 1,
       "areas": [
@@ -5374,35 +5375,9 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 1: clean merge + full cargo test suite + diff review [recompiler, tests; AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
-    },
-    {
-      "number": 1433,
-      "title": "VFS: validate CreateFile2 parameters before reading flags",
-      "url": "https://github.com/xcl-dev/xcl/pull/1433",
-      "author": "hajduzsolt",
-      "base": "main",
-      "head_sha": "f1a5aa3dcab19ee12f71e95e83f562ad2eae441d",
-      "updated_at": "2026-11-30T19:19:10Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the xcl unit tests, including the new createfile2_flags test. Confirm CreateFile2 with valid extended parameters still honors dwFileFlags, and that null, short, or unreadable params pass through to the original witho",
+      "testing_hint": "Confirm the generated HLSL for S_QUADMASK_B32/B64 compiles under DXC and that the hardware test's expected masks and SCC values match on the target GPU.",
       "red_flags": [
-        "ReadProcessMemory on every CreateFile2 call adds a syscall to a hot file-open path; measure overhead.",
-        "Two reads leave a TOCTOU window; the comment acknowledges it but the check is not atomic.",
-        "Invalid params fall through to the original call with the same bad pointer, so behavior depends on the original's handling."
+        "Hardware execution test is gated to one specific AMD device and does not exercise other GPU vendors"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6339,6 +6314,16 @@
       "checked_by": [
         "BBareth",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 1433,
+      "title": "VFS: validate CreateFile2 parameters before reading flags",
+      "url": "https://github.com/xcl-dev/xcl/pull/1433",
+      "head_sha": "f1a5aa3dcab19ee12f71e95e83f562ad2eae441d",
+      "checked_by": [
+        "coolpersonnn",
+        "saintwolf"
       ]
     },
     {
