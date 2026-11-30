@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T16:46:26Z",
+  "generated_at": "2026-11-30T16:48:10Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 520,
-    "needing_tests": 219,
+    "gate_passing_candidates": 526,
+    "needing_tests": 221,
     "ready_to_merge": 25,
-    "llm_cached": 219,
-    "llm_calls_this_run": 3
+    "llm_cached": 221,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -5528,6 +5528,33 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1249,
+      "title": "XAudio2: use saturating_mul for avg_bytes in pcm16_for_rate",
+      "url": "https://github.com/xcl-dev/xcl/pull/1249",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "456c32dec710ae1bc53f511e4ef50cc5ed8f8778",
+      "updated_at": "2026-11-27T21:26:34Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xcl unit tests, including pcm16_for_rate_saturates_avg_bytes_on_overflow, in both debug and release builds. Confirm normal 2ch/48kHz still yields avg_bytes 192000 and oversized rates clamp to u32::MAX without pan",
+      "red_flags": [
+        "Saturated avg_bytes no longer equals rate * block_align, so the WAVEFORMATEX is internally inconsistent for oversized rates.",
+        "The rate field is passed through unvalidated; only the avg_bytes multiplication is guarded, so other arithmetic on the CreateSourceVoice pat"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1242,
       "title": "XGameRuntime: avoid leaking Mount handles in mount_with_ui_async",
       "url": "https://github.com/xcl-dev/xcl/pull/1242",
@@ -5915,6 +5942,37 @@
       "red_flags": [
         "tbuffer_ D16 odd-component variants are mentioned in the summary but not covered by the new test",
         "Change affects all odd-component D16 format loads, so regressions could appear in other buffer load paths not exercised here"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1185,
+      "title": "kernelx: use checked size rounding in VirtualAlloc and Uma::sparse_reserve",
+      "url": "https://github.com/xcl-dev/xcl/pull/1185",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "1ba5518d154d00b03c024a52d2bdba9e57346e56",
+      "updated_at": "2026-11-27T21:26:39Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm VirtualAlloc with usize::MAX returns null without aborting on the MEM_GRAPHICS commit, 4 MiB reserve, and 64K paths. Confirm normal-size graphics allocations still round and return correctly.",
+      "red_flags": [
+        "The new test's sparse_reserve and sparse_alloc_in assertions run only when uma::get() returns Some, so they may be silently skipped on some ",
+        "No boundary test covers sizes just below the overflow threshold, so correct rounding near usize::MAX is unverified."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
