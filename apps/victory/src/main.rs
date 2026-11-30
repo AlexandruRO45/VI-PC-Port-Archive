@@ -255,16 +255,29 @@ fn check_policy(cfg: &victory_core::Config) -> Result<()> {
 
 /// Paths given on the command line, or the configured game + test titles.
 pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
-    if !paths.is_empty() {
-        return Ok(paths);
-    }
-    let cfg = victory_core::Config::load()?;
-    let all: Vec<PathBuf> = cfg.game_dir.into_iter().chain(cfg.test_titles).collect();
+    let all = if paths.is_empty() {
+        let cfg = victory_core::Config::load()?;
+        cfg.game_dir.into_iter().chain(cfg.test_titles).collect()
+    } else {
+        paths
+    };
     anyhow::ensure!(
         !all.is_empty(),
         "no paths given and none configured (see victory.example.toml)"
     );
-    Ok(all)
+    existing(all)
+}
+
+/// `paths` if each exists; else an error naming the first that does not,
+/// rather than a run over nothing that looks like success (#3872).
+fn existing(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
+    if let Some(p) = paths.iter().find(|p| !p.exists()) {
+        anyhow::bail!(
+            "{} does not exist (`victory config` shows the paths in use and where they come from)",
+            p.display()
+        );
+    }
+    Ok(paths)
 }
 
 #[cfg(test)]
@@ -275,6 +288,18 @@ mod tests {
 
     fn outside() -> PathBuf {
         std::env::temp_dir().join("victory-config-test")
+    }
+
+    #[test]
+    fn a_path_that_does_not_exist_is_named() {
+        // Given a game folder that exists and one that does not (a typo, or a moved dump)
+        let missing = outside().join("no such game folder");
+        let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        // When the paths are checked
+        let err = super::existing(vec![here.clone(), missing.clone()]).unwrap_err();
+        // Then the error names the missing one, instead of a run over nothing
+        assert!(err.to_string().contains(&missing.display().to_string()), "{err}");
+        assert_eq!(super::existing(vec![here.clone()]).unwrap(), vec![here]);
     }
 
     #[test]

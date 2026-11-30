@@ -1,7 +1,8 @@
 //! Where the user's files live.
 //!
 //! Resolution order for each value: environment variable, then the config
-//! file (`VICTORY_CONFIG`, else `./victory.toml`), then the default.
+//! file (`VICTORY_CONFIG`, else `./victory.toml`, else `victory.toml`
+//! beside the executable), then the default.
 //! See `victory.example.toml` at the repository root.
 
 use std::path::{Path, PathBuf};
@@ -51,9 +52,10 @@ impl Config {
     /// Loads configuration from the environment and the config file.
     pub fn load() -> Result<Self> {
         let explicit = explicit_config_path(|k| std::env::var_os(k));
-        let path = explicit
-            .clone()
-            .unwrap_or_else(|| PathBuf::from("victory.toml"));
+        let path = explicit.clone().unwrap_or_else(|| {
+            let exe_dir = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_owned()));
+            default_config_path(exe_dir.as_deref())
+        });
         let file = if path.is_file() {
             let text = std::fs::read_to_string(&path)
                 .with_context(|| format!("reading {}", path.display()))?;
@@ -130,6 +132,20 @@ fn explicit_config_path(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Opt
     env("VICTORY_CONFIG")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
+}
+
+/// `./victory.toml`, or else the `victory.toml` in `exe_dir`: a victory.exe
+/// started from a shortcut, by double-click or from another folder runs
+/// elsewhere, and the file edited beside it was silently ignored (#3872).
+fn default_config_path(exe_dir: Option<&Path>) -> PathBuf {
+    let here = PathBuf::from("victory.toml");
+    if here.is_file() {
+        return here;
+    }
+    exe_dir
+        .map(|d| d.join("victory.toml"))
+        .filter(|p| p.is_file())
+        .unwrap_or(here)
 }
 
 fn subdir(root: &Path, sub: &str) -> Result<PathBuf> {
@@ -217,6 +233,21 @@ mod tests {
         let text = include_str!("../../../victory.example.toml");
         let parsed: FileConfig = toml::from_str(text).unwrap();
         assert!(parsed.paths.game_dir.is_some());
+    }
+
+    #[test]
+    fn the_config_beside_the_executable_is_read() {
+        // Given no victory.toml in the working folder (the crate's, in tests) and one beside the executable
+        assert!(!Path::new("victory.toml").is_file());
+        let exe_dir = std::env::temp_dir().join(format!("victory-config-beside-{}", std::process::id()));
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        std::fs::write(exe_dir.join("victory.toml"), "[paths]\n").unwrap();
+        // When the config file is looked for
+        let found = super::default_config_path(Some(&exe_dir));
+        // Then it is the one beside the executable; with none there, the working folder's name stays
+        assert_eq!(found, exe_dir.join("victory.toml"));
+        assert_eq!(super::default_config_path(None), PathBuf::from("victory.toml"));
+        std::fs::remove_dir_all(&exe_dir).unwrap();
     }
 
     #[test]
