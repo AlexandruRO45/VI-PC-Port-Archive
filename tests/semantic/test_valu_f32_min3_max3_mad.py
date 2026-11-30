@@ -12,8 +12,8 @@ plain-Python IEEE-754 binary32 / RDNA2 ISA reference oracle (stdlib only, no gam
 Observed translator / interpreter findings (kept out of failing assertions and documented here):
   1. v_min3_f32 / v_max3_f32 with NaN operands: tools/rdna2spirv.py emits GLSL.std.450 NMin / NMax, which give the
      other operand for a NaN, as RDNA2 hardware does. Those rows are asserted in tests/semantic/
-     test_float_nan_fract.py; NaN inputs stay out of the value assertions here (clamp-on-NaN is still FClamp, which
-     spirv_mini_interp.py rejects). NaN semantics are tested on v_mad_f32, v_fmac_f32, and v_mad_legacy_f32.
+     test_float_nan_fract.py; NaN inputs stay out of the value assertions here (clamp-on-NaN, which gives +0, is
+     checked in test_vop3_clamp_nan.py). NaN semantics are tested on v_mad_f32, v_fmac_f32, and v_mad_legacy_f32.
   2. v_min3_f32 / v_max3_f32 signed-zero ties: RDNA2 hardware orders -0.0 below +0.0 (measured on an AMD Radeon
      RX 6800: min(+0, -0) = -0 and max(+0, -0) = +0 in either operand order), and spirv_mini_interp.py's NMin / NMax
      do the same, so every zero triple asserts exact bit patterns.
@@ -753,7 +753,8 @@ class DenormalFlushTests(unittest.TestCase):
         self.assertEqual(run_three_input("v_mad_legacy_f32", NEG_ZERO, TWO, NEG_ZERO), POS_ZERO)
 
     def test_denormal_divergence_is_still_detectable(self):
-        # Sabotage: turn every flush select into a pass-through; the subnormal cases above now differ.
+        # Sabotage: drop hardware DenormFlushToZero 32 (default) or software flush selects (--no-ftz32);
+        # the subnormal cases above now differ.
         cases = [
             ("v_mad_f32", 0x17800000, 0x1C800000, SUBNORM_MIN, POS_ZERO),
             ("v_mac_f32", SUBNORM_MIN, ONE, SUBNORM_MIN, POS_ZERO),
@@ -768,9 +769,19 @@ class DenormalFlushTests(unittest.TestCase):
                     lines = [f"v_mov_b32 v1, {a:#x}", f"v_mov_b32 v2, {b:#x}",
                              f"v_mov_b32 v3, {c:#x}", f"{op} v0, v1, v2, v3"]
                 spv = translate_ps(lines)
+                self.assertIn("OpExecutionMode %main DenormFlushToZero 32", spv)
                 self.assertEqual(si.run_fragment(spv)["%out_mrt0"][0], want)
+                no_mode = "\n".join(ln for ln in spv.splitlines() if "DenormFlushToZero" not in ln)
+                self.assertNotEqual(si.run_fragment(no_mode)["%out_mrt0"][0], want)
+                old_ftz = rdna2spirv.FTZ32
+                rdna2spirv.FTZ32 = False
+                try:
+                    spv_sw = translate_ps(lines)
+                finally:
+                    rdna2spirv.FTZ32 = old_ftz
+                self.assertEqual(si.run_fragment(spv_sw)["%out_mrt0"][0], want)
                 unflushed, count = re.subn(r"(%\w+) = OpSelect %float (%\w+) (%\w+) (%\w+)",
-                                           r"\1 = OpCopyObject %float \4", spv)
+                                           r"\1 = OpCopyObject %float \4", spv_sw)
                 self.assertGreaterEqual(count, 3)
                 self.assertNotEqual(si.run_fragment(unflushed)["%out_mrt0"][0], want)
 

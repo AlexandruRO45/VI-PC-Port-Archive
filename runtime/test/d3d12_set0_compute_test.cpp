@@ -98,7 +98,7 @@ int main() {
         EXPECT(SUCCEEDED(rt::d3d12::create_vulkan_device(info, IID_PPV_ARGS(&inner))));
         Ref<ID3D12Device> device;
         EXPECT(SUCCEEDED(rt::d3d12_xs::create_device_proxy(inner, __uuidof(ID3D12Device),
-                                                           reinterpret_cast<void**>(&device.p))));
+                                                           reinterpret_cast<void**>(&device.p), /*console_lists=*/false)));
         rt::d3d12::set_device_outer(inner, device.p);
         if (rt::d3d12::device_push_constants_need_fallback(inner)) {
             std::printf("d3d12_set0_compute_test: skipped, the PSOs need 144 push-constant bytes and this GPU has %u\n",
@@ -211,7 +211,7 @@ int main() {
         const UINT sampler_step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
         EXPECT(view_cpu && sampler_cpu && view_gpu >= 0x10000 && sampler_gpu >= 0x10000);
         EXPECT(view_gpu < (1ull << 32) && sampler_gpu < (1ull << 32));
-        EXPECT(view_step >= 32 && view_step % 4 == 0 && sampler_step >= 16);
+        EXPECT(view_step == 32 && sampler_step == 16);
 
         for (UINT i = 0; i < 2; ++i) {
             D3D12_SHADER_RESOURCE_VIEW_DESC srv{};

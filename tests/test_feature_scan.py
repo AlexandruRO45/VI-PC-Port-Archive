@@ -5,16 +5,21 @@
 Every input is built here: tiny DXBC containers with only the parts the scanner reads, three hand-written .s
 listings and a two-entry spirv/index.json. No game data.
 """
+import contextlib
+import io
 import json
 import os
 import struct
 import subprocess
 import sys
 import tempfile
+import unittest
+from unittest import mock
 
 TOOLS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools")
 sys.path.insert(0, TOOLS)
 import feature_scan as F  # noqa: E402
+import report_paths  # noqa: E402
 
 failures = 0
 
@@ -82,7 +87,7 @@ def build(root):
 
 
 def test_feature_scan():
-    """Runs under pytest (CI's translator-tests job) and as a plain script."""
+    """Runs under pytest (CI's linux-python-and-viewer job) and as a plain script."""
     with tempfile.TemporaryDirectory() as tmp:
         sh, index = build(tmp)
         d = F.scan_dxbc(os.path.join(sh, "dxbc"), index)
@@ -510,6 +515,35 @@ def test_a_failed_check_fails_only_its_own_test():
     assert failures == 0, f"{failures} script-runner check(s) failed"
 
 
+def test_out_named_like_the_optional_spirv_index():
+    """`--out spirv/INDEX.json` names `spirv/index.json`, the optional SPIR-V index the scan reads, on a volume that
+    ignores case, so writing the report there leaves the next run unable to scan. On Linux only the volume probe
+    can tell the two names apart, and a real case-folding mount (vfat/exFAT/CIFS) is not available in CI or here, so
+    the probe is simulated: same folder, and a name that differs only by case, is one file."""
+    def folding(first, second):
+        first_dir, first_name = os.path.split(first)
+        second_dir, second_name = os.path.split(second)
+        return (first_name.casefold() == second_name.casefold()
+                and os.path.normcase(first_dir) == os.path.normcase(second_dir))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        sh, _ = build(tmp)
+        os.unlink(os.path.join(sh, "spirv", "index.json"))
+        out = os.path.join(sh, "spirv", "INDEX.json")
+        err = io.StringIO()
+        code = None
+        try:
+            with mock.patch.object(report_paths, "_same_resolved_name", side_effect=folding),                     mock.patch.object(sys, "argv", ["feature_scan.py", sh, "--out", out]),                     contextlib.redirect_stderr(err):
+                code = F.main()
+        except SystemExit as stop:
+            code = stop.code
+        check(code == 2, f"--out naming the optional SPIR-V index: exit 2, got {code}")
+        check("spirv" in err.getvalue().replace("\\", "/"),
+              f"the refusal names spirv/index.json ({err.getvalue().strip()!r})")
+        check(not os.path.exists(out), "nothing is written when --out is refused")
+    assert failures == 0, f"{failures} optional-index check(s) failed"
+
+
 def run_tests(tests, report=print):
     """Run each test on its own, for the plain-script run (CI's standard-library job): one that raises
     AssertionError is reported and the rest still run. Each test starts from a zero check count, so its closing
@@ -527,6 +561,73 @@ def run_tests(tests, report=print):
         finally:
             failures += before
     return raised
+
+
+class FeatureScanAtomicOutputTests(unittest.TestCase):
+    """Subprocess tests for --out failure handling and successful JSON output."""
+
+    @staticmethod
+    def make_shaders(root):
+        shaders = os.path.join(root, "shaders")
+        dxbc = os.path.join(shaders, "dxbc")
+        os.makedirs(dxbc)
+        with open(os.path.join(dxbc, "index.json"), "w", encoding="utf-8") as stream:
+            json.dump([], stream)
+        return shaders
+
+    @staticmethod
+    def fail_file_writes():
+        import resource
+        import signal
+
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+
+    def run_scan(self, shaders, report, *, fail_writes=False):
+        return subprocess.run(
+            [sys.executable, "-I", "-B", os.path.join(TOOLS, "feature_scan.py"), shaders, "--out", report],
+            cwd=os.path.dirname(TOOLS), capture_output=True, text=True,
+            preexec_fn=self.fail_file_writes if fail_writes else None,
+        )
+
+    def test_failed_write_keeps_existing_report(self):
+        with tempfile.TemporaryDirectory() as root:
+            shaders = self.make_shaders(root)
+            report = os.path.join(root, "report.json")
+            original = b'{"previous": "report"}\n'
+            with open(report, "wb") as stream:
+                stream.write(original)
+
+            result = self.run_scan(shaders, report, fail_writes=True)
+
+            self.assertEqual(result.returncode, 2, result.stderr)
+            with open(report, "rb") as stream:
+                self.assertEqual(stream.read(), original)
+
+    def test_failed_write_leaves_no_temporary_file(self):
+        with tempfile.TemporaryDirectory() as root:
+            shaders = self.make_shaders(root)
+            report = os.path.join(root, "report.json")
+            with open(report, "w", encoding="utf-8") as stream:
+                stream.write('{"previous": true}\n')
+
+            result = self.run_scan(shaders, report, fail_writes=True)
+
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertEqual(set(os.listdir(root)), {"shaders", "report.json"})
+
+    def test_success_writes_valid_json(self):
+        with tempfile.TemporaryDirectory() as root:
+            shaders = self.make_shaders(root)
+            report = os.path.join(root, "report.json")
+
+            result = self.run_scan(shaders, report)
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with open(report, encoding="utf-8") as stream:
+                parsed = json.load(stream)
+            self.assertEqual(parsed["shaders"], 0)
+            self.assertEqual(set(os.listdir(root)), {"shaders", "report.json"})
 
 
 if __name__ == "__main__":
