@@ -3,6 +3,14 @@
 //! stand-in gamepad (`FALLBACK_BUTTONS`). The keyboard is a device of its own
 //! too. A poll thread turns host state into readings (a new one per change)
 //! and runs device callbacks on connect and disconnect.
+//!
+//! Title GameInput pipeline RVA reference (base 0x140000000, #3867):
+//! - +0x09E5840C: in-vehicle state flag (byte: 0 = on foot, non-zero = in vehicle)
+//! - +0x05F3FED0: GameInputCreate thunk -> IGameInput* singleton at DAT_149AB15E8
+//! - +0x02211BE0 / +0x007A4150: GetNextReading wrapper & per-frame pad processor
+//! - +0x001FEDE0 / +0x001FEE98: radial deadzone (0.20) & outer 1.0 stick clamp
+//! - +0x005390A0 / +0x0439EF20: stick 127.5 scaler & LT/RT normalizer
+//! - +0x051E0A00: UI/event dispatch helper
 #![allow(non_snake_case)]
 // Title code calls these through the objects, passing pointers the real API
 // would trust.
@@ -1885,4 +1893,37 @@ mod tests {
         assert_eq!(pad(back).buttons, A);
         release(back);
     }
+        #[test]
+    fn merge_pad_clamps_combined_axes_to_gameinput_bounds() {
+        let base = PadState {
+            left_trigger: 0.7,
+            right_trigger: 0.2,
+            left_x: 0.8,
+            left_y: -0.6,
+            right_x: 0.5,
+            right_y: -0.9,
+            ..Default::default()
+        };
+        let extra = PadState {
+            buttons: A,
+            left_trigger: 0.6,
+            right_trigger: 0.4,
+            left_x: 0.5,
+            left_y: -0.7,
+            right_x: -0.2,
+            right_y: -0.4,
+        };
+        let merged = merge_pad(base, extra);
+        assert_eq!(merged.buttons, A);
+        assert_eq!(merged.left_trigger, 1.0);
+        assert!((merged.right_trigger - 0.6).abs() < 1e-6);
+        assert_eq!(merged.left_x, 1.0);
+        assert_eq!(merged.left_y, -1.0);
+        assert!((merged.right_x - 0.3).abs() < 1e-6);
+        assert_eq!(merged.right_y, -1.0);
+    }
+        
+}
+
+
 }
