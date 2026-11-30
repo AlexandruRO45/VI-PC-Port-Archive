@@ -9712,11 +9712,23 @@ impl<'a> Lower<'a> {
         h
     }
 
+    /// `offset` plus `bias` in `block`, keeping 32-bit sentinel and negative
+    /// offsets (`u32::MAX * stride + field`, `x - 4` at `x = 0`) out of bounds
+    /// instead of wrapping modulo 2^32 into `[0, 16)`, the bytes before the
+    /// view (including across a 4-dword vector load or store).
+    fn add_bias(&mut self, block: usize, offset: V, bias: V) -> V {
+        let sum = self.s.m.bin(block, Bin::Add, offset, bias);
+        let ceiling = self.s.m.i32(0xFFFF_FFD0);
+        let oob = self.s.m.i32(0xFFFF_FFE0);
+        let wraps = self.s.m.cmp(block, pred::IUGT, offset, ceiling);
+        self.s.m.select(block, wraps, oob, sum)
+    }
+
     /// `offset` plus the bias of the raw twin `h` is, if it is one
     /// ([`Lower::twin_handle`]), in the current block.
     fn biased(&mut self, h: V, offset: V) -> V {
-        match self.twin_bias.get(&h) {
-            Some(&bias) => self.s.m.bin(self.cur, Bin::Add, offset, bias),
+        match self.twin_bias.get(&h).copied() {
+            Some(bias) => self.add_bias(self.cur, offset, bias),
             None => offset,
         }
     }
@@ -9738,7 +9750,7 @@ impl<'a> Lower<'a> {
         match (args.first().and_then(|h| self.twin_bias.get(h)).copied(), args.get(at)) {
             (Some(bias), Some(&offset)) => {
                 let mut moved = args.to_vec();
-                moved[at] = self.s.m.bin(block, Bin::Add, offset, bias);
+                moved[at] = self.add_bias(block, offset, bias);
                 self.s.op(block, name, attr, ret, opcode, &moved)
             }
             _ => self.s.op(block, name, attr, ret, opcode, args),
@@ -14305,7 +14317,10 @@ impl<'a> Lower<'a> {
             let aligned = self.s.m.bin(c, Bin::Sub, byte, within);
             let shift = self.s.m.bin(c, Bin::Shl, within, k3);
             let four = self.s.m.i32(4);
+            let at_end = self.s.m.i32(0xFFFF_FFFC);
+            let wraps = self.s.m.cmp(c, pred::EQ, aligned, at_end);
             let next = self.s.m.bin(c, Bin::Add, aligned, four);
+            let next = self.s.m.select(c, wraps, at_end, next);
             let ones = self.s.m.i32(if bits == 8 { 0xff } else { 0xffff });
             let zero = self.s.m.i32(0);
             let k8 = self.s.m.i32(8);
