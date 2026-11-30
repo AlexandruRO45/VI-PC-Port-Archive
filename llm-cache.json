@@ -1871,6 +1871,30 @@
       "test_tier": 1,
       "testing_hint": "With XCL_PRESS_HOLD unset, scripted presses should still last 200 ms. With XCL_PRESS_HOLD=8, a press should stay held for 8 s. Check that non-positive or non-numeric values fall back to 0.2."
     },
+    "700:95aab05e915c17e3076b7fa329a3f1e4c9cf1721": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Named exports whose index falls past the skipped range are not covered by the new test; verify the names loop handles them",
+        "The break stops all later entries; confirm no valid ordinal can follow an overflowing one"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the new unit test export_ordinals_past_u32_max_are_skipped in debug and release. Confirm no panic, that ordinal u32::MAX maps to the expected RVA, and that ordinal 0 is absent."
+    },
+    "750:6569928c24d157bc0c03a8a6de655e2a94378c81": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "has_non_pc_stage reads blob pointers via shader_bytes without a readability check on the blob memory, only on the desc struct",
+        "Parity with Windows driver behavior is asserted in the summary but not demonstrated; the change also skips driver calls that might previousl",
+        "runs_on_pc accepts any DXBC with SM5 code; confirm classify does not pass non-SM5 DXBC content as Kind::Dxbc"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Create graphics PSOs with DXIL, SM5 DXBC, and non-PC (console) stage bytecode. Confirm non-PC pipelines reach the fallback with E_INVALIDARG without a driver call, and PC-valid pipelines still reach the driver."
+    },
     "803:4db1a2a4a3d03b3f5eb559670c1f584fbbdd055c": {
       "gpu_targets": [
         "amd"

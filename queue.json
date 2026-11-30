@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T06:20:22Z",
+  "generated_at": "2026-11-30T06:27:39Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 408,
-    "needing_tests": 161,
+    "gate_passing_candidates": 410,
+    "needing_tests": 163,
     "ready_to_merge": 3,
-    "llm_cached": 161,
-    "llm_calls_this_run": 1
+    "llm_cached": 163,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -848,7 +848,7 @@
       "author": "ofc0urse",
       "base": "main",
       "head_sha": "b1f57e3e36f1611dece04900148b45a7812c704c",
-      "updated_at": "2026-11-30T06:12:15Z",
+      "updated_at": "2026-11-30T06:25:50Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -4518,7 +4518,7 @@
       "author": "b4rightnow",
       "base": "main",
       "head_sha": "03d39a1b2b9799ad51530d05561810ff29c4dd58",
-      "updated_at": "2026-11-26T03:23:28Z",
+      "updated_at": "2026-11-30T06:26:14Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -4656,6 +4656,65 @@
       "red_flags": [
         "Low index field uses M0[9:0] while the ISA doc table prints M0[7:0]; the PR picks the opcode-table reading, so the spec disagreement is unre",
         "DXC validation of the emitted HLSL runs only if the dxc location is found, so it can be silently skipped."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 750,
+      "title": "D3D12.X: a stage the PC cannot run goes to the fallback without the driver",
+      "url": "https://github.com/xcl-dev/xcl/pull/750",
+      "author": "Lucasyudi",
+      "base": "main",
+      "head_sha": "6569928c24d157bc0c03a8a6de655e2a94378c81",
+      "updated_at": "2026-11-29T15:50:31Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Create graphics PSOs with DXIL, SM5 DXBC, and non-PC (console) stage bytecode. Confirm non-PC pipelines reach the fallback with E_INVALIDARG without a driver call, and PC-valid pipelines still reach the driver.",
+      "red_flags": [
+        "has_non_pc_stage reads blob pointers via shader_bytes without a readability check on the blob memory, only on the desc struct",
+        "Parity with Windows driver behavior is asserted in the summary but not demonstrated; the change also skips driver calls that might previousl",
+        "runs_on_pc accepts any DXBC with SM5 code; confirm classify does not pass non-SM5 DXBC content as Kind::Dxbc"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 700,
+      "title": "PE loader: skip export ordinals past u32::MAX (#691)",
+      "url": "https://github.com/xcl-dev/xcl/pull/700",
+      "author": "towiice",
+      "base": "main",
+      "head_sha": "95aab05e915c17e3076b7fa329a3f1e4c9cf1721",
+      "updated_at": "2026-11-29T07:42:04Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new unit test export_ordinals_past_u32_max_are_skipped in debug and release. Confirm no panic, that ordinal u32::MAX maps to the expected RVA, and that ordinal 0 is absent.",
+      "red_flags": [
+        "Named exports whose index falls past the skipped range are not covered by the new test; verify the names loop handles them",
+        "The break stops all later entries; confirm no valid ordinal can follow an overflowing one"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
