@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T23:43:36Z",
+  "generated_at": "2026-11-30T23:48:36Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 542,
-    "needing_tests": 211,
+    "needing_tests": 210,
     "ready_to_merge": 32,
-    "llm_cached": 211,
+    "llm_cached": 210,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1632,39 +1632,6 @@
       "red_flags": [
         "The 16-byte path relies on lock cmpxchg16b and a manual rbx swap in inline asm; verify it on the target toolchain and CPU.",
         "The test uses hardcoded block offsets and shared global rewrite-registry state, so it may be order-sensitive when run in parallel."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3546,
-      "title": "Memory: count page-file growth in the commit XCL reads as free",
-      "url": "https://github.com/xcl-dev/xcl/pull/3546",
-      "author": "Chrysana",
-      "base": "main",
-      "head_sha": "7bbc9573efcdbc75d83f6ad04bd94da6901d5d62",
-      "updated_at": "2026-11-30T23:37:56Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory",
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the memory_gate_tests suite, then on a machine with growable page files check the one-time 'commit: the page files can grow by' log line and that the 17 GB coherent-window decision and PSO throttle follow the grown v",
-      "red_flags": [
-        "Undocumented NtQuerySystemInformation class 144 and its struct layout are read via raw-dylib FFI with unchecked pointer reads; needs layout ",
-        "Changes commit_free semantics for the uma coherent gate and the compile gates together; a larger reported value can now admit more concurren",
-        "page_files() returns an empty list silently on NTSTATUS failure or a too-small buffer, so growth reads as 0 with no log, and volume_free ret"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
