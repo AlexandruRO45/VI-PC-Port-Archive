@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T21:33:36Z",
+  "generated_at": "2026-11-30T21:43:51Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 531,
     "needing_tests": 198,
     "ready_to_merge": 33,
     "llm_cached": 198,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -80,6 +80,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2426,
+      "title": "D3D12.X: a create that fails on a lost device keeps the driver's blob",
+      "url": "https://github.com/xcl-dev/xcl/pull/2426",
+      "author": "Digit4w",
+      "base": "main",
+      "head_sha": "6ab7dba953eb66f36eec033eb3b14abec43da93e",
+      "updated_at": "2026-11-30T21:42:22Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "AAsobu"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that a PSO create failing with device-removed or out-of-memory keeps the driver blob in memory and under the DXIL cache driver folder, and that the retry still runs. Verify that E_INVALIDARG and the adapter/driver",
+      "red_flags": [
+        "The hr >= 0 condition in the finish_two_pass mesh retry is inconsistent with the other three sites and may evict a blob on success.",
+        "The new eviction test covers only create_graphics_pso_cached; compute_container and both finish_two_pass sites have no coverage.",
+        "The PR description is truncated mid-sentence, so the stated retry behaviour is incomplete."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2293,
       "title": "kernelx: physical pages as section slices that can be mapped at many addresses",
       "url": "https://github.com/xcl-dev/xcl/pull/2293",
@@ -109,37 +142,6 @@
         "Diff is truncated mid-test (\"asse\"), so the test bodies are incomplete in this copy.",
         "reserve(Some(at)) can leak a placeholder when the address is taken and the returned pointer differs from the requested one.",
         "Module is unused (dead_code allowed), so runtime risk is low but the unsafe Send/Sync impls and placeholder APIs are untested in-game."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2426,
-      "title": "D3D12.X: a create that fails on a lost device keeps the driver's blob",
-      "url": "https://github.com/xcl-dev/xcl/pull/2426",
-      "author": "Digit4w",
-      "base": "main",
-      "head_sha": "6ab7dba953eb66f36eec033eb3b14abec43da93e",
-      "updated_at": "2026-11-30T21:18:21Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that a PSO create failing with device-removed or out-of-memory keeps the driver blob in memory and under the DXIL cache driver folder, and that the retry still runs. Verify that E_INVALIDARG and the adapter/driver",
-      "red_flags": [
-        "The hr >= 0 condition in the finish_two_pass mesh retry is inconsistent with the other three sites and may evict a blob on success.",
-        "The new eviction test covers only create_graphics_pso_cached; compute_container and both finish_two_pass sites have no coverage.",
-        "The PR description is truncated mid-sentence, so the stated retry behaviour is incomplete."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
