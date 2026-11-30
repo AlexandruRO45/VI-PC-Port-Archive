@@ -137,6 +137,22 @@ fn on_software_adapter(device: &ID3D12Device) -> bool {
 fn hardware_adapter(factory: &IDXGIFactory4) -> windows::core::Result<IDXGIAdapter1> {
     // SAFETY: plain DXGI adapter enumeration.
     unsafe {
+        if let Ok(factory6) = factory.cast::<IDXGIFactory6>() {
+            for index in 0.. {
+                let Ok(adapter) = factory6.EnumAdapterByGpuPreference::<IDXGIAdapter1>(
+                    index,
+                    DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+                ) else {
+                    break;
+                };
+                let desc = adapter.GetDesc1()?;
+                let software = desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0
+                    || (desc.VendorId == 0x1414 && desc.DeviceId == 0x8c);
+                if !software && desc.DedicatedVideoMemory > 0 {
+                    return Ok(adapter);
+                }
+            }
+        }
         for index in 0.. {
             let Ok(adapter) = factory.EnumAdapters1(index) else {
                 break;

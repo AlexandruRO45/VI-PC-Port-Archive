@@ -190,7 +190,7 @@ fn create() -> windows::core::Result<Host> {
             D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device)?;
             tracing::info!("host device on the software adapter (WARP)");
         } else {
-            D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+            create_high_performance_device(&mut device)?;
             // Whether a GPU hang ends the run or freezes the PC (#1054).
             crate::tdr::log();
         }
@@ -302,6 +302,48 @@ fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
             ));
         }
         Ok(adapter)
+    }
+}
+
+/// Prefer a high-performance hardware adapter on multi-GPU systems (e.g.
+/// laptops with an integrated GPU and a discrete GPU), falling back to the
+/// default adapter if `IDXGIFactory6` or enumeration yields none.
+fn create_high_performance_device(
+    device: &mut Option<ID3D12Device>,
+) -> windows::core::Result<()> {
+    // SAFETY: plain DXGI/D3D12 adapter enumeration and device creation.
+    unsafe {
+        if let Ok(factory) = CreateDXGIFactory2::<IDXGIFactory6>(DXGI_CREATE_FACTORY_FLAGS(0)) {
+            let mut index = 0;
+            while let Ok(adapter) = factory.EnumAdapterByGpuPreference::<IDXGIAdapter1>(
+                index,
+                DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+            ) {
+                index += 1;
+                let Ok(desc) = adapter.GetDesc1() else {
+                    continue;
+                };
+                let is_software = desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0
+                    || (desc.VendorId == 0x1414 && desc.DeviceId == 0x8c);
+                if is_software {
+                    continue;
+                }
+                if D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, device).is_ok()
+                    && device.is_some()
+                {
+                    let len = desc
+                        .Description
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(desc.Description.len());
+                    let name = String::from_utf16_lossy(&desc.Description[..len]);
+                    tracing::info!(adapter = %name, "host device on high-performance adapter");
+                    return Ok(());
+                }
+                *device = None;
+            }
+        }
+        D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, device)
     }
 }
 
