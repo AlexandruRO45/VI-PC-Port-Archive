@@ -835,8 +835,8 @@ int check_commit_changes(ID3D12Device* device) {
         EXPECT(reader.read(buffer.p, got) == 0);
         wchar_t flag[2]{};
         const bool full_walk = GetEnvironmentVariableW(L"LEONIDA_SHADOW_FULL_WALK", flag, 2) == 1 && flag[0] == L'1';
-        // The full walk also queries the clean, protected half.
-        EXPECT(rt::d3d12::title_shadow_refresh_queries(device) == (full_walk ? 2 : 1));
+        // The full walk queries both the clean protected half and the uncommitted zero half; normal walk skips both.
+        EXPECT(rt::d3d12::title_shadow_refresh_queries(device) == (full_walk ? 2 : 0));
         EXPECT(first_difference(got, want) == -1);
         // Committed after the shadow was made, then written.
         std::uint8_t* later = pages + 3 * 0x10000;
