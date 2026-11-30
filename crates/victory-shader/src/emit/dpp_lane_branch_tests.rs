@@ -41,6 +41,7 @@ fn left_lane_shader(fi: bool, bound_ctrl: bool) -> super::HostShader {
 /// console FI reads the register of the lane outside EXEC (its v2 from
 /// before the branch, x + 1); without FI that lane counts as disabled,
 /// giving 0 with bound_ctrl and leaving the destination as it was without.
+/// Panics when neither device opens, so a test never passes without drawing.
 pub(super) fn left_lane_failures(variants: &[(bool, bool)]) -> Vec<String> {
     const SIZE: usize = 16;
     let vs = vertex();
@@ -53,6 +54,7 @@ pub(super) fn left_lane_failures(variants: &[(bool, bool)]) -> Vec<String> {
     let whole = [[a, [-1.0, 3.0, 0.5, 1.0], [3.0, -1.0, 0.5, 1.0]]];
     let halves = [[a, b, c], [b, c, d]];
     let mut failures = Vec::new();
+    let mut ran = 0;
     for (name, warp) in [("WARP", true), ("hardware", false)] {
         let Ok(host) = Host::new(warp) else {
             eprintln!("no SM 6.6 {name} device; skipped");
@@ -120,7 +122,9 @@ pub(super) fn left_lane_failures(variants: &[(bool, bool)]) -> Vec<String> {
                 }
             }
         }
+        ran += 1;
     }
+    assert!(ran > 0, "no SM 6.6 device to draw on");
     failures
 }
 
