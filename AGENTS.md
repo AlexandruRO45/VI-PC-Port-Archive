@@ -67,6 +67,9 @@ loader that maps the game's executable and resolves its imports to shims. Nothin
 - The format or behaviour may already be measured in `docs/design.md`. Quote the file and offset a claim comes from,
   or call it a hypothesis.
 - Count over the whole corpus, not a sample: a rule that holds for 400 shaders can fail on the other 26 000.
+- Frame rates of the D3D12 runtime (`d3d12/`): search [d3d12/docs/findings.md](d3d12/docs/findings.md) for the switch or
+  function before measuring it, and measure as [docs/measuring_fps.md](docs/measuring_fps.md) says (a switch by turns
+  inside one run). The variables are listed in [d3d12/docs/switches.md](d3d12/docs/switches.md).
 
 ## Test without the game first
 
