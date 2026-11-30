@@ -318,27 +318,39 @@ pub fn find(file: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
     let zlib = |at: usize| {
         file[at] == 0x78 && u16::from_be_bytes([file[at], file[at + 1]]).is_multiple_of(31)
     };
-    let start = (0..file.len().saturating_sub(1))
-        .step_by(16)
-        .filter(|&at| zlib(at))
-        .find_map(|at| inflate(at).filter(|(out, _)| out.starts_with(MAGIC)).map(|o| (at, o)))?;
-    let (mut at, (mut pack, used)) = start;
-    at += used;
     let size = |p: &[u8]| -> Option<usize> {
         let n = |o: usize| u32_at(p, o).map(|v| v as usize);
-        let tables = n(0x50)? * GRAPHICS + n(0x54)? * COMPUTE + (n(0x58)? + n(0x5c)?) * 8;
-        Some(HEADER + tables + n(0x60)? + n(0x64)?)
+        let tables = n(0x50)?.checked_mul(GRAPHICS)?
+            .checked_add(n(0x54)?.checked_mul(COMPUTE)?)?
+            .checked_add(n(0x58)?.checked_add(n(0x5c)?)?.checked_mul(8)?)?;
+        HEADER.checked_add(tables)?.checked_add(n(0x60)?)?.checked_add(n(0x64)?)
     };
-    loop {
-        // The header gives the size once it is whole.
-        if let Some(total) = size(&pack).filter(|&t| pack.len() >= t) {
-            return (pack.len() == total).then_some(std::borrow::Cow::Owned(pack));
+    let mut candidate = |start: usize| {
+        let (mut pack, used) = inflate(start)?;
+        if !pack.starts_with(MAGIC) {
+            return None;
         }
-        at = at.next_multiple_of(16);
-        let (out, used) = inflate(at)?;
-        pack.extend(out);
-        at += used;
-    }
+        let mut at = start + used;
+        loop {
+            if let Some(total) = size(&pack) {
+                if pack.len() == total {
+                    return Pack::parse(&pack).is_ok().then_some(pack);
+                }
+                if pack.len() > total {
+                    return None;
+                }
+            }
+            at = at.next_multiple_of(16);
+            let (out, used) = inflate(at)?;
+            pack.extend(out);
+            at += used;
+        }
+    };
+    (0..file.len().saturating_sub(1))
+        .step_by(16)
+        .filter(|&at| zlib(at))
+        .find_map(&mut candidate)
+        .map(std::borrow::Cow::Owned)
 }
 
 /// The two 12-byte instructions a native program starts with, which carry
@@ -483,6 +495,18 @@ mod tests {
         assert_eq!(find(&archive).as_deref(), Some(&pack[..]));
         assert_eq!(find(&pack).as_deref(), Some(&pack[..]));
         assert!(find(&archive[..archive.len() - 200]).is_none());
+    }
+
+    #[test]
+    fn archive_scan_skips_an_invalid_pack_candidate() {
+        let pack = pack_bytes();
+        let mut invalid = pack.clone();
+        invalid[HEADER + 0x38..HEADER + 0x3c].copy_from_slice(&u32::MAX.to_le_bytes());
+        invalid[HEADER + 8..HEADER + 12].copy_from_slice(&u32::MAX.to_le_bytes());
+        let mut archive = miniz_oxide::deflate::compress_to_vec_zlib(&invalid, 6);
+        archive.resize(archive.len().next_multiple_of(16), 0);
+        archive.extend(miniz_oxide::deflate::compress_to_vec_zlib(&pack, 6));
+        assert_eq!(find(&archive).as_deref(), Some(pack.as_slice()));
     }
 
     #[test]
