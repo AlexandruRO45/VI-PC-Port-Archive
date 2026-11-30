@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T08:35:27Z",
+  "generated_at": "2026-11-30T08:37:24Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 436,
-    "needing_tests": 187,
-    "ready_to_merge": 4,
-    "llm_cached": 187,
-    "llm_calls_this_run": 3
+    "gate_passing_candidates": 448,
+    "needing_tests": 193,
+    "ready_to_merge": 5,
+    "llm_cached": 193,
+    "llm_calls_this_run": 7
   },
   "items": [
     {
@@ -79,38 +79,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1355,
-      "title": "VFS: ReadFileEx, WriteFile and scatter/gather commit lazy pages first",
-      "url": "https://github.com/xcl-dev/xcl/pull/1355",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "e5c2bc6e23664e79579fabb31cbbe1cb386c8b44",
-      "updated_at": "2026-11-30T04:53:32Z",
-      "goal": true,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 2,
-      "areas": [
-        "area:hle",
-        "area:memory",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "LocranKing"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the lazy_file_io tests on Windows: ReadFileEx into a reserved lazy page should complete with data, WriteFile from one should succeed, and scatter/gather with an invalid segment pointer should return the kernel error ",
-      "red_flags": [
-        "lazy::mark visibility widened from pub(crate) to pub, expanding the crate's exported API surface",
-        "ensure_segments issues a ReadProcessMemory syscall per segment entry on hot file I/O paths, with lazy-lock overhead on every call",
-        "Hooks add a shared-lock ensure on every ReadFileEx/WriteFile call, including non-lazy buffers, so the cost on normal I/O is unmeasured"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2385,
       "title": "D3D12.X: sampled textures go without their top mips while video memory fills up",
       "url": "https://github.com/xcl-dev/xcl/pull/2385",
@@ -148,7 +116,7 @@
       "author": "adiologydev",
       "base": "main",
       "head_sha": "03ceddb0be3d06287ca21ae800dbb0d7f98049e7",
-      "updated_at": "2026-11-30T08:33:53Z",
+      "updated_at": "2026-11-30T08:34:09Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -433,7 +401,7 @@
       "author": "papasmurph0",
       "base": "main",
       "head_sha": "0117b92df882ded62dda4060a4f0444499ee4c2d",
-      "updated_at": "2026-11-30T08:33:51Z",
+      "updated_at": "2026-11-30T08:34:10Z",
       "goal": true,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -4416,6 +4384,146 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1433,
+      "title": "VFS: validate CreateFile2 parameters before reading flags",
+      "url": "https://github.com/xcl-dev/xcl/pull/1433",
+      "author": "hajduzsolt",
+      "base": "main",
+      "head_sha": "f1a5aa3dcab19ee12f71e95e83f562ad2eae441d",
+      "updated_at": "2026-11-26T16:07:44Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xcl unit tests, including the new createfile2_flags test. Confirm CreateFile2 with valid extended parameters still honors dwFileFlags, and that null, short, or unreadable params pass through to the original witho",
+      "red_flags": [
+        "ReadProcessMemory on every CreateFile2 call adds a syscall to a hot file-open path; measure overhead.",
+        "Two reads leave a TOCTOU window; the comment acknowledges it but the check is not atomic.",
+        "Invalid params fall through to the original call with the same bad pointer, so behavior depends on the original's handling."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1403,
+      "title": "TLS: clamp carrier template size before rounding to prevent u64/u32 overflow",
+      "url": "https://github.com/xcl-dev/xcl/pull/1403",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "ce99e53ac3ed43c7e74d445f949ecf856ade445b",
+      "updated_at": "2026-11-29T20:42:26Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xcl unit tests, including carrier_size_and_build_clamp_without_overflow. Confirm carrier_template_size_for(u64::MAX) returns a 16-byte-aligned value within bounds, and that the generated PE's TLS template length ",
+      "red_flags": [
+        "The new test calls build_carrier_dll(u32::MAX), which allocates a DLL image of roughly 4 GiB and may be costly on constrained CI runners.",
+        "Overflow safety at the upper clamp depends on OFF_TEMPLATE and DATA_RVA being small. OFF_TEMPLATE + MAX_CARRIER_TEMPLATE and DATA_RVA + data"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1362,
+      "title": "VFS: preserve whiteouts when CreateFile fails on a deleted game file",
+      "url": "https://github.com/xcl-dev/xcl/pull/1362",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "b69731e6588009fb25c840a76594469b129ea3fd",
+      "updated_at": "2026-11-29T07:42:15Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Delete a game file through the overlay, then force a failing CreateFileW/A/2 (e.g. sharing violation). Confirm the original stays hidden and OPEN_ALWAYS/CREATE_ALWAYS still report ERROR_ALREADY_EXISTS on success.",
+      "red_flags": [
+        "commit_if_ok moves commit_rel inside a Fn closure via 'if let Some(rel) = commit_rel'; this likely fails to compile and needs as_ref/as_dere",
+        "A failed CreateFile* leaves the staged overlay copy on disk; verify it cannot make the deleted original visible again.",
+        "Unit test failed_create_file_preserves_whiteout_and_last_error is cut off in the diff, so its assertions cannot be reviewed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1339,
+      "title": "D3D12.X: force MipLevels=1 and skip mip arithmetic for MSAA descriptors in image_d3d12",
+      "url": "https://github.com/xcl-dev/xcl/pull/1339",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "ad9c154d7734be7d78d8ea00a2cbe455f9246077",
+      "updated_at": "2026-11-28T20:19:37Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm MSAA and MSAA-array images report MipLevels=1 with the expected SampleDesc.Count, and that non-MSAA mip counts are unchanged. Then run the D3D12 memory/runtime smoke test.",
+      "red_flags": [
+        "Non-MSAA path still computes max_mip + 1 and last_level - base_level + 1 unchecked, so u32::MAX inputs can still overflow there",
+        "mips as u16 truncates silently when max_mip is large",
+        "Test asserts only MipLevels; it does not check SampleDesc.Count or the non-MSAA path"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1303,
+      "title": "PE loader: decode the AVX masked stores a Rosetta 2 fault cannot resume",
+      "url": "https://github.com/xcl-dev/xcl/pull/1303",
+      "author": "Lucasyudi",
+      "base": "main",
+      "head_sha": "b558ec333047102add1ba3c5ec38c594cd25c087",
+      "updated_at": "2026-11-29T15:50:34Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the instruction_lengths and decodes_the_masked_stores unit tests. Check that insn_len matches a reference disassembler on sample x86-64 code and that decode returns None for truncated or non-store input.",
+      "red_flags": [
+        "Diff is cut off inside decode(); the remainder of the decoder and the two unit tests are not visible in the provided diff",
+        "insn_len is a hand-written opcode table with many special cases; coverage depends on the included unit test vectors",
+        "No runtime caller in this PR, so the decoder's output is not exercised outside its own tests"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1271,
       "title": "Recompiler: keep memory unchanged on NaN operands in atomic fmin/fmax",
       "url": "https://github.com/xcl-dev/xcl/pull/1271",
@@ -4648,6 +4756,33 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1216,
+      "title": "PE loader: an import name at the top of the address space is an error",
+      "url": "https://github.com/xcl-dev/xcl/pull/1216",
+      "author": "Longno242",
+      "base": "main",
+      "head_sha": "b0a128c7503de9c7f2283e6e315a9ead9045f7a1",
+      "updated_at": "2026-11-26T12:33:40Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that a named import whose hint/name RVA is 0xFFFFFFFE is rejected with BadRva, and that ordinary named imports still parse normally. Run the crate's PE unit tests.",
+      "red_flags": [
+        "The overflow error reports the hint RVA (hn) rather than the computed name RVA, which may be unclear in diagnostics.",
+        "The new test depends on the directory_at_rva helper mapping a section at the top of the 32-bit address space; a helper change could make it "
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1214,
       "title": "Recompiler: honour OP_SEL[1] for SRC1 in v_cmp_class_f16",
       "url": "https://github.com/xcl-dev/xcl/pull/1214",
@@ -4675,6 +4810,33 @@
       "red_flags": [
         "Test checks only one class bit (positive normal, bit 8); other class bits are not exercised.",
         "No coverage of SRC1 abs/neg modifiers combined with the OP_SEL[1] half-select."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1212,
+      "title": "PE loader: bound the TLS callback array walk to the image",
+      "url": "https://github.com/xcl-dev/xcl/pull/1212",
+      "author": "Longno242",
+      "base": "main",
+      "head_sha": "54ae876d011117193aaf4046a50315439df78ea5",
+      "updated_at": "2026-11-26T12:33:36Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the loader unit tests, including the new out-of-image TLS callback case, and confirm a normal TLS callback array still loads with its callbacks registered in order.",
+      "red_flags": [
+        "Behavior change: images with an unterminated or over-256-entry callback array now fail to load instead of loading",
+        "New test hardcodes PE header and TLS directory offsets (0x58, 0x70, 0x200) and a fixed temp filename that could collide under parallel runs"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5643,6 +5805,16 @@
       "checked_by": [
         "Elytes",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 1355,
+      "title": "VFS: ReadFileEx, WriteFile and scatter/gather commit lazy pages first",
+      "url": "https://github.com/xcl-dev/xcl/pull/1355",
+      "head_sha": "e5c2bc6e23664e79579fabb31cbbe1cb386c8b44",
+      "checked_by": [
+        "Elytes",
+        "LocranKing"
       ]
     },
     {

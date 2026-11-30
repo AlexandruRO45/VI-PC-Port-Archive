@@ -233,6 +233,16 @@
       "test_tier": 1,
       "testing_hint": "Run the new loader unit test and confirm a DLL with a malformed delay-import table fails with a 'delay-import table' error and is not left registered. Also confirm well-formed delay-import DLLs still load."
     },
+    "1212:54ae876d011117193aaf4046a50315439df78ea5": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Behavior change: images with an unterminated or over-256-entry callback array now fail to load instead of loading",
+        "New test hardcodes PE header and TLS directory offsets (0x58, 0x70, 0x200) and a fixed temp filename that could collide under parallel runs"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the loader unit tests, including the new out-of-image TLS callback case, and confirm a normal TLS callback array still loads with its callbacks registered in order."
+    },
     "1214:b7254898babb4babf1c988ca5ca131e53cd269e5": {
       "gpu_targets": [
         "nvidia",
@@ -245,6 +255,16 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run gpu_cmp_class_f16_honours_opsel1 and the recompiler suite. Confirm OP_SEL[1] selects the high half of SRC1 in both wave32 and split wave64 runs."
+    },
+    "1216:b0a128c7503de9c7f2283e6e315a9ead9045f7a1": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The overflow error reports the hint RVA (hn) rather than the computed name RVA, which may be unclear in diagnostics.",
+        "The new test depends on the directory_at_rva helper mapping a section at the top of the 32-bit address space; a helper change could make it "
+      ],
+      "test_tier": 1,
+      "testing_hint": "Verify that a named import whose hint/name RVA is 0xFFFFFFFE is rejected with BadRva, and that ordinary named imports still parse normally. Run the crate's PE unit tests."
     },
     "1218:8200da864e6576b8a63d6b33effc2ec441666ff7": {
       "gpu_targets": [],
@@ -361,16 +381,62 @@
       "test_tier": 1,
       "testing_hint": "Run the recompiler unit tests, including gpu_atomic_fmin_fmax_nan_operand_leaves_memory. Confirm f32 and f64 fmin/fmax with +qNaN and -qNaN leave memory unchanged and that GLC returns the existing value."
     },
-    "1355:e5c2bc6e23664e79579fabb31cbbe1cb386c8b44": {
+    "1303:b558ec333047102add1ba3c5ec38c594cd25c087": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
       "red_flags": [
-        "lazy::mark visibility widened from pub(crate) to pub, expanding the crate's exported API surface",
-        "ensure_segments issues a ReadProcessMemory syscall per segment entry on hot file I/O paths, with lazy-lock overhead on every call",
-        "Hooks add a shared-lock ensure on every ReadFileEx/WriteFile call, including non-lazy buffers, so the cost on normal I/O is unmeasured"
+        "Diff is cut off inside decode(); the remainder of the decoder and the two unit tests are not visible in the provided diff",
+        "insn_len is a hand-written opcode table with many special cases; coverage depends on the included unit test vectors",
+        "No runtime caller in this PR, so the decoder's output is not exercised outside its own tests"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the instruction_lengths and decodes_the_masked_stores unit tests. Check that insn_len matches a reference disassembler on sample x86-64 code and that decode returns None for truncated or non-store input."
+    },
+    "1339:ad9c154d7734be7d78d8ea00a2cbe455f9246077": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Non-MSAA path still computes max_mip + 1 and last_level - base_level + 1 unchecked, so u32::MAX inputs can still overflow there",
+        "mips as u16 truncates silently when max_mip is large",
+        "Test asserts only MipLevels; it does not check SampleDesc.Count or the non-MSAA path"
       ],
       "test_tier": 2,
-      "testing_hint": "Run the lazy_file_io tests on Windows: ReadFileEx into a reserved lazy page should complete with data, WriteFile from one should succeed, and scatter/gather with an invalid segment pointer should return the kernel error "
+      "testing_hint": "Confirm MSAA and MSAA-array images report MipLevels=1 with the expected SampleDesc.Count, and that non-MSAA mip counts are unchanged. Then run the D3D12 memory/runtime smoke test."
+    },
+    "1362:b69731e6588009fb25c840a76594469b129ea3fd": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "commit_if_ok moves commit_rel inside a Fn closure via 'if let Some(rel) = commit_rel'; this likely fails to compile and needs as_ref/as_dere",
+        "A failed CreateFile* leaves the staged overlay copy on disk; verify it cannot make the deleted original visible again.",
+        "Unit test failed_create_file_preserves_whiteout_and_last_error is cut off in the diff, so its assertions cannot be reviewed."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Delete a game file through the overlay, then force a failing CreateFileW/A/2 (e.g. sharing violation). Confirm the original stays hidden and OPEN_ALWAYS/CREATE_ALWAYS still report ERROR_ALREADY_EXISTS on success."
+    },
+    "1403:ce99e53ac3ed43c7e74d445f949ecf856ade445b": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The new test calls build_carrier_dll(u32::MAX), which allocates a DLL image of roughly 4 GiB and may be costly on constrained CI runners.",
+        "Overflow safety at the upper clamp depends on OFF_TEMPLATE and DATA_RVA being small. OFF_TEMPLATE + MAX_CARRIER_TEMPLATE and DATA_RVA + data"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the xcl unit tests, including carrier_size_and_build_clamp_without_overflow. Confirm carrier_template_size_for(u64::MAX) returns a 16-byte-aligned value within bounds, and that the generated PE's TLS template length "
+    },
+    "1433:f1a5aa3dcab19ee12f71e95e83f562ad2eae441d": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "ReadProcessMemory on every CreateFile2 call adds a syscall to a hot file-open path; measure overhead.",
+        "Two reads leave a TOCTOU window; the comment acknowledges it but the check is not atomic.",
+        "Invalid params fall through to the original call with the same bad pointer, so behavior depends on the original's handling."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the xcl unit tests, including the new createfile2_flags test. Confirm CreateFile2 with valid extended parameters still honors dwFileFlags, and that null, short, or unreadable params pass through to the original witho"
     },
     "1446:a7f5d8be9b4d131f801ca3716d9843363f4df875": {
       "gpu_targets": [],
