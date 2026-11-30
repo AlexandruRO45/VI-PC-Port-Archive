@@ -179,6 +179,15 @@ pub fn run(
     victory_loader::report_crashes();
     victory_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     victory_hle::runtime::use_console_timers();
+    // Without it the title draws nothing and stops at its first frames
+    // (+0xb5a5f8): say why before it starts.
+    anyhow::ensure!(
+        victory_gpu::shader_model_6_6() != Some(false),
+        "this PC's Direct3D 12 runtime has no shader model 6.6, which every translated pipeline needs \
+         (Windows 10's built-in runtime stops at 6.5): the title would draw nothing and stop at its first \
+         frames (+0xb5a5f8). Update the GPU driver; on Windows 10 the D3D12 Agility SDK runtime is needed \
+         as well (#3530). Windows 11 has it built in."
+    );
     #[cfg(feature = "diagnostics")]
     diagnostics(&image, &cfg);
     let late = LateDlls {

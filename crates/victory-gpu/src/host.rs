@@ -141,6 +141,26 @@ pub(crate) fn host() -> Option<&'static Host> {
     .as_ref()
 }
 
+/// Whether the host D3D12 runtime takes shader model 6.6, which every
+/// translated pipeline needs (its root signatures index the descriptor heaps
+/// directly); `None` without a host device. Windows 10's built-in runtime
+/// stops at 6.5: it refuses every root signature (flags `0xC01`, #3530) and
+/// the title then stops at its first frames (`+0xb5a5f8` on Series 1.0.2.1).
+pub fn shader_model_6_6() -> Option<bool> {
+    let host = host()?;
+    let mut model = D3D12_FEATURE_DATA_SHADER_MODEL { HighestShaderModel: D3D_SHADER_MODEL_6_6 };
+    // SAFETY: the query writes its own structure of the given size.
+    let ok = unsafe {
+        host.device.CheckFeatureSupport(
+            D3D12_FEATURE_SHADER_MODEL,
+            (&raw mut model).cast(),
+            size_of_val(&model) as u32,
+        )
+    }
+    .is_ok();
+    Some(ok && model.HighestShaderModel.0 >= D3D_SHADER_MODEL_6_6.0)
+}
+
 fn create() -> windows::core::Result<Host> {
     // SAFETY: plain D3D12 object creation with valid descriptions.
     unsafe {
@@ -4129,5 +4149,23 @@ mod present_plane_tests {
         );
         // Premultiplied half-blue over opaque red.
         assert_eq!(composite, Some((64, 64, [127, 0, 128, 255])));
+    }
+}
+
+#[cfg(test)]
+mod shader_model_tests {
+    #[test]
+    fn a_host_that_runs_mesh_shaders_reports_shader_model_6_6() {
+        // Given the host device, if there is one (none on a machine without a GPU)
+        let Some(host) = super::host() else {
+            return;
+        };
+        // When its shader model is asked for
+        let sm66 = super::shader_model_6_6();
+        // Then it is reported, and a host with mesh shaders at 6.6 (the world's need) passes the run's check
+        assert!(sm66.is_some());
+        if host.mesh_shaders() {
+            assert_eq!(sm66, Some(true));
+        }
     }
 }
