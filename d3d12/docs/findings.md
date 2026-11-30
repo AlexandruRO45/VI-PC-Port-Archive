@@ -1442,6 +1442,16 @@ either a rendered one (mean grey difference 0.05 to 0.3 of 255 against its own r
   output nor its memory, and the frame's last pass reads no texture through a table: what carries the upscaled
   picture to them is a view the program picks from the heap or one made later, which the op listing does not show.
   Next: name the views picked from the heap in the listing, or log every 3840x2160 view made after the first upscale.
+  Then (run d252, the placed-view lead looked for whatever `LEONIDA_COPY_BACK` says, which brings back only textures
+  the title fills): no view is placed in the output's memory after the upscale writes it, so the passes after it
+  read the output texture itself through views picked from the heap, which the listing does not show. Left there.
+- **Settling copies in the card's memory instead of merging under the flights' writes costs this PC 53 ms a frame**
+  (`LEONIDA_MERGE_CARD_COPIES`, after vilocity ccb27fd, whose night walks found the merge tearing moving cars and
+  people into big flat triangles for single frames, at 16 ms a frame there). By turns of 4 s standing at 1080 to 1440
+  lines, no generated frames (run d253): with the merge the frame's median -52.82 +-1.22 ms, means -56.11 +-3.39, p90
+  -70.25 +-11.26, the card -8.58, the submitting thread +6.68; settled, 0.5 to 3 waits a frame for flights, 8 to 13 ms.
+  The merge stays on; the switch is there to tell a tear from it, and what is left is to find the bytes the merge gets
+  wrong (this save has no traffic to tear: a place with cars and people is needed to count tears).
 
 ## Mesh programs on 32-lane waves, and their own output counts (2026-11-28)
 
