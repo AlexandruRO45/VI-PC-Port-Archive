@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T11:52:16Z",
+  "generated_at": "2026-11-30T11:58:14Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 474,
-    "needing_tests": 206,
+    "gate_passing_candidates": 475,
+    "needing_tests": 207,
     "ready_to_merge": 8,
-    "llm_cached": 206,
+    "llm_cached": 207,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -1001,6 +1001,39 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3521,
+      "title": "D3D12.X: XboxBvhBuilder builds give their destinations video memory",
+      "url": "https://github.com/xcl-dev/xcl/pull/3521",
+      "author": "Lakanya",
+      "base": "main",
+      "head_sha": "0744aa01bf720c214e9a52ee94a0315fad6aa647",
+      "updated_at": "2026-11-30T11:46:17Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_SPARSE_LAZY=1, confirm XboxBvhBuilder's build and compaction-copy destinations get video memory before the list runs and rays hit geometry. Without the switch, confirm nothing is hooked.",
+      "red_flags": [
+        "BatchedDesc layout and 32-byte tail are hand-assumed; a mismatch with the builder's real stride would misread destinations",
+        "SIZES map grows without eviction and can hold stale sizes for reused destination addresses",
+        "Hook calls the builder's prebuild query with a null stream and transmuted fn pointers; the unit test covers only a fake"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
