@@ -1452,6 +1452,49 @@ either a rendered one (mean grey difference 0.05 to 0.3 of 255 against its own r
   -70.25 +-11.26, the card -8.58, the submitting thread +6.68; settled, 0.5 to 3 waits a frame for flights, 8 to 13 ms.
   The merge stays on; the switch is there to tell a tear from it, and what is left is to find the bytes the merge gets
   wrong (this save has no traffic to tear: a place with cars and people is needed to count tears).
+- **What the up-copy check finds under the merge, and where the torn frames more likely come from** (run d254,
+  `LEONIDA_UPCOPY_CHECK=1` standing, police called by the trainer's wanted level 2, 250 s). The check now notes the
+  pieces merged under flights' writes as such and counts, for every piece sent, the words the title changed whose
+  card value is neither the old one nor the title's (the card wrote them since). Merged words that went over the
+  card's: 30 to 50 a second, in bursts of 1,700 to 4,400 in two seconds of the run, nearly all in two buffers of 2 MiB
+  (0xd5c005080, 0xd5c645e80) of floats in -1..1. Few, and the merge's order (the title's bytes behind the flight)
+  is the console's when the title waited for the flight; so the merge itself is not shown wrong. What the same run
+  shows every second instead: refreshes of title memory that a flight in the air is writing through another copy of
+  it, some 280 a second (`upcheck::reads`): the 4 MiB buffers at 0xdab000000 and 0xd49400000 refreshed while
+  flights wrote 4 bytes to 32 KiB inside them through copies of their own. Such a refresh sends title memory as it
+  was before the flight, and the submission's draws read that: the note that came with VIctory-NVIDIA's runtime
+  calls it "triangles flung across the screen with the relay on" (`LEONIDA_RELAY_CROSS=1` settles the flights for
+  it, off). Settling for the merge's sake lands those flights before such refreshes as a side effect, which would
+  give vilocity's result. `LEONIDA_CROSS_COPY` (on) mends them on the card instead: the bytes of a refreshed range
+  whose last writer among the flights in the air or being landed is another copy go from that copy's card side to
+  the refreshed one's, behind the submission's sends, the writer's own card side having taken the title's changes
+  there first (`host/cross.rs`). By turns of 4 s standing (run d255, copies in the card's memory only): the frame's
+  median -0.20 +-0.30 ms, the card -2.27 +-1.95, the submitting thread +2.07 +-0.32 (the search held every flight's
+  declared writes; it now looks at what is refreshed under flights' writes first). It mended 0.6 crossings a frame
+  and left 25 to 47 alone, every one of them a refresh of a copy in the PC's memory, which it takes now too: run
+  d257, 31 to 42 copies on the card a frame (200 to 580 KB) in 2 to 4 submissions, none left alone, none settled.
+  What that costs, by turns of 4 s standing with the driver's cache warm (run d258, 110 phases): the frame's median
+  +0.31 +-0.46 ms, means +0.12 +-0.58, p90 +0.47 +-0.96, the card -0.24 +-0.32, the submitting thread +1.56 +-0.25
+  (the search and the writers' merges). On by default; whether the torn cars and people are gone is for a walk with
+  traffic to tell (`LEONIDA_CROSS_COPY=0` turns it off).
+- **A driver shader cache moved aside was not told by the launcher** (2026-11-30). NVIDIA's cache files for
+  `leonida.exe` were full again (two of 4 GB: every start's precompile made the same 4,873 pipelines, 9 minutes, and
+  the driver kept none). Moved aside to `G:\gta6port\DXCache-leonida-old-1130`, the driver made files of the same
+  names anew, small, before the precompile looked, so nothing was made again and the next start compiled in the
+  world (run d256: frames of up to 5.9 s, the run's A/B lost). The launcher notes the files with their sizes now and
+  takes one smaller than noted for emptied (run d257: "was emptied ... made again", then the world without storms).
+  The lasting fix is NVIDIA's "Shader Cache Size" set to Unlimited (the launcher's warning says so).
+  The same run counted 60,000 to 80,000 words a second that ordinary sends (whole pages) put over words the card
+  wrote, in a dozen buffers (the two of 2 MiB again, 0xd624f2660 with 0x80 on the card and 0 sent, half floats in
+  0xe59910000, three of 1.1 MiB at 0xdb5047000), while the check sent landed pages whole (it does not any more).
+  And at rest 16 million words of 3,444 copies in the card's memory are not their CPU side's, title memory being the
+  CPU side's (0x7fffffff, 0x7fff7fff: what the card filled and nobody brings back): harmless until the title writes
+  such a page. (The check's "no shader was declared to write the buffer" says nothing with the relay: only the
+  landing without it notes what was declared.) With the check on the game's own path for landed pages (run d259)
+  the older values sent are as many, 66,000 words a second, in the same buffers (the two of 2 MiB had moved). With
+  `LEONIDA_FETCH_CHECK=1` as well (run d260: 356 to 362 fetched pieces checked a frame, 13 to 17 of them caught while
+  a later flight was at them and fetched again whole), 61,000: the pieces caught in between are a small part of
+  it, and what else puts card bytes there that never come back is not found yet.
 
 ## Mesh programs on 32-lane waves, and their own output counts (2026-11-28)
 

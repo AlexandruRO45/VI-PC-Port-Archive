@@ -37,10 +37,15 @@ pub(crate) fn on() -> bool {
 /// from `at`, beside `was` (what the CPU's side held when both were known to
 /// be alike) and `new` (what the title has there now). Where the two are
 /// equal and the card's word is another one, it is counted, and the first
-/// found is kept: its offset, the card's value, the CPU's.
+/// found is kept: its offset, the card's value, the CPU's. (Not for a piece
+/// merged under flights' writes, `merged`: only the words the title changed
+/// go up of it.) And where the title changed the word and the card's is
+/// neither the old value nor the title's, the card wrote it since the two
+/// were alike, and the title's value goes over that: counted apart, the
+/// first kept (its offset, the card's value, the title's).
 const SOURCE: &str = r#"
-#define RS "RootConstants(num32BitConstants=5, b0), SRV(t0), SRV(t1), UAV(u0)"
-cbuffer Look : register(b0) { uint at; uint words; uint was; uint now; uint found_at; };
+#define RS "RootConstants(num32BitConstants=6, b0), SRV(t0), SRV(t1), UAV(u0)"
+cbuffer Look : register(b0) { uint at; uint words; uint was; uint now; uint found_at; uint merged; };
 ByteAddressBuffer card : register(t0);
 ByteAddressBuffer cpu : register(t1);
 RWByteAddressBuffer found : register(u0);
@@ -49,15 +54,21 @@ RWByteAddressBuffer found : register(u0);
 void main(uint3 id : SV_DispatchThreadID) {
     if (id.x >= words) return;
     uint k = id.x * 4u, n;
-    uint c = card.Load(at + k), w = cpu.Load(was + k);
-    if (c == w || cpu.Load(now + k) != w) return;
-    found.InterlockedAdd(found_at, 1u, n);
-    if (n == 0u) found.Store3(found_at + 4u, uint3(at + k, c, w));
+    uint c = card.Load(at + k), w = cpu.Load(was + k), v = cpu.Load(now + k);
+    if (c == w) return;
+    if (v == w) {
+        if (merged != 0u) return;
+        found.InterlockedAdd(found_at, 1u, n);
+        if (n == 0u) found.Store3(found_at + 4u, uint3(at + k, c, w));
+    } else if (v != c) {
+        found.InterlockedAdd(found_at + 16u, 1u, n);
+        if (n == 0u) found.Store3(found_at + 20u, uint3(at + k, c, v));
+    }
 }
 "#;
 
-/// Bytes of an answer.
-const ANSWER: u64 = 16;
+/// Bytes of an answer: the older values, then the title's over the card's.
+const ANSWER: u64 = 32;
 const PIECE: usize = 64 << 10;
 
 struct Pass {
@@ -96,6 +107,8 @@ pub(crate) struct Taken {
     at: usize,
     was: Vec<u8>,
     new: Vec<u8>,
+    /// Merged under flights' writes: only the words that changed go up.
+    merged: bool,
 }
 
 /// Refreshes since the last send, per copy (by its number).
@@ -107,6 +120,17 @@ const MOST: usize = 128 << 20;
 /// Offsets `[at, at + was.len())` of `copy`'s CPU side held `was` and hold
 /// `new` from here on. (Whole words: a word only partly in it is left out.)
 pub(crate) fn note(copy: u64, at: usize, was: &[u8], new: &[u8]) {
+    note_as(copy, at, was, new, false);
+}
+
+/// [`note`] of a piece merged under flights' writes
+/// (`Shadow::merge_under_writes`): of it only the words the title changed go
+/// up, and those are looked at for the card having written them meanwhile.
+pub(crate) fn note_merged(copy: u64, at: usize, was: &[u8], new: &[u8]) {
+    note_as(copy, at, was, new, true);
+}
+
+fn note_as(copy: u64, at: usize, was: &[u8], new: &[u8], merged: bool) {
     let skip = at.wrapping_neg() & 3;
     let n = was.len().min(new.len()).saturating_sub(skip) & !3;
     if n == 0 {
@@ -126,19 +150,22 @@ pub(crate) fn note(copy: u64, at: usize, was: &[u8], new: &[u8]) {
             t.new[a - t.at..b - t.at].copy_from_slice(&new[a - at..b - at]);
         }
     }
-    noted.push(Taken { at, was, new });
+    noted.push(Taken { at, was, new, merged });
 }
 
 /// A submission's look at what it sends up, until it has run.
 pub(super) struct Looks {
     found: (ID3D12Resource, usize),
     _bytes: ID3D12Resource,
-    /// Per answer: the copy, and the bytes looked at.
-    of: Vec<(std::sync::Arc<Shadow>, usize)>,
+    /// Per answer: the copy, the bytes looked at, and whether the piece was
+    /// merged under flights' writes.
+    of: Vec<(std::sync::Arc<Shadow>, usize, bool)>,
 }
 
 /// Per copy, since the last line: sends looked at, their bytes, words an
-/// older value went over, and the first few of them.
+/// older value went over, and the first few of them; and words the title
+/// changed that the card had written since (in merged pieces and in others),
+/// and the first few of those.
 #[derive(Default)]
 struct Stale {
     looked: u64,
@@ -146,6 +173,10 @@ struct Stale {
     sends: u64,
     words: u64,
     some: Vec<String>,
+    merged: u64,
+    over_merged: u64,
+    over_other: u64,
+    over_some: Vec<String>,
 }
 
 static STALE: Mutex<BTreeMap<(u64, u64), Stale>> = Mutex::new(BTreeMap::new());
@@ -189,8 +220,9 @@ pub(super) fn record(
             std::ptr::copy_nonoverlapping(taken.was.as_ptr(), to.add(at), n);
             std::ptr::copy_nonoverlapping(taken.new.as_ptr(), to.add(at + n), n);
             list.SetComputeRootShaderResourceView(1, shadow.buffer.GetGPUVirtualAddress());
-            let constants = [taken.at as u32, (n / 4) as u32, at as u32, (at + n) as u32, (i as u64 * ANSWER) as u32];
-            list.SetComputeRoot32BitConstants(0, 5, constants.as_ptr().cast(), 0);
+            let constants =
+                [taken.at as u32, (n / 4) as u32, at as u32, (at + n) as u32, (i as u64 * ANSWER) as u32, u32::from(taken.merged)];
+            list.SetComputeRoot32BitConstants(0, 6, constants.as_ptr().cast(), 0);
             list.Dispatch((n / 4).div_ceil(64) as u32, 1, 1);
             at += 2 * n;
         }
@@ -206,31 +238,46 @@ pub(super) fn record(
     Some(Looks {
         found: (found, answers as usize),
         _bytes: bytes,
-        of: all.into_iter().map(|(s, t)| (s, t.was.len())).collect(),
+        of: all.into_iter().map(|(s, t)| (s, t.was.len(), t.merged)).collect(),
     })
 }
 
 impl Looks {
     /// Whether `shadow` was looked at: it is left in `COPY_DEST`.
     pub(super) fn hold(&self, shadow: &Shadow) -> bool {
-        self.of.iter().any(|(s, _)| s.id() == shadow.id())
+        self.of.iter().any(|(s, ..)| s.id() == shadow.id())
     }
 
     /// The submission has run: what it found is counted.
     pub(super) fn read(self) {
         // SAFETY: the mapping holds an answer for each; the card has run.
-        let answers = unsafe { std::slice::from_raw_parts(self.found.1 as *const [u32; 4], self.of.len()) };
+        let answers = unsafe { std::slice::from_raw_parts(self.found.1 as *const [u32; 8], self.of.len()) };
         let mut stale = STALE.lock().unwrap_or_else(|e| e.into_inner());
-        for ((shadow, bytes), &[words, at, card, cpu]) in self.of.iter().zip(answers) {
+        for ((shadow, bytes, merged), &[words, at, card, cpu, over, over_at, over_card, title]) in self.of.iter().zip(answers) {
             let (start, len) = shadow.span();
             let e = stale.entry((start, len)).or_default();
             e.looked += 1;
             e.bytes += *bytes as u64;
+            e.merged += u64::from(*merged);
             if words > 0 {
                 e.sends += 1;
                 e.words += u64::from(words);
                 if e.some.len() < 4 {
                     e.some.push(format!("{words} words from +{at:#x} (card {card:#x}, sent {cpu:#x}; {})", known(shadow.id(), at as usize)));
+                }
+            }
+            if over > 0 {
+                if *merged {
+                    e.over_merged += u64::from(over);
+                } else {
+                    e.over_other += u64::from(over);
+                }
+                if e.over_some.len() < 4 {
+                    e.over_some.push(format!(
+                        "{over} words from +{over_at:#x}{} (card {over_card:#x}, title {title:#x}; {})",
+                        if *merged { ", merged" } else { "" },
+                        known(shadow.id(), over_at as usize)
+                    ));
                 }
             }
         }
@@ -250,13 +297,27 @@ fn line(stale: &mut BTreeMap<(u64, u64), Stale>) {
     let sum = |f: fn(&Stale) -> u64| all.values().map(f).sum::<u64>();
     tracing::info!(
         frame = crate::frame::current(),
-        "up-copy check: {} pieces ({} KB) sent up again in {} buffers; {} of them put an older value over {} words the card had written",
+        "up-copy check: {} pieces ({} KB, {} merged under flights' writes) sent up again in {} buffers; {} of them put an older value \
+         over {} words the card had written; the title's value went over {} words the card wrote since they were alike ({} merged)",
         sum(|s| s.looked),
         sum(|s| s.bytes) >> 10,
+        sum(|s| s.merged),
         all.len(),
         sum(|s| s.sends),
         sum(|s| s.words),
+        sum(|s| s.over_merged + s.over_other),
+        sum(|s| s.over_merged),
     );
+    let mut over: Vec<_> = all.iter().filter(|(_, s)| s.over_merged + s.over_other > 0).collect();
+    over.sort_by_key(|(_, s)| std::cmp::Reverse(s.over_merged + s.over_other));
+    for ((start, len), s) in over.into_iter().take(12) {
+        tracing::warn!(
+            "up-copy check: the title's values went over the card's at {start:#x}+{len:#x}: {} words merged, {} in other sends: {}",
+            s.over_merged,
+            s.over_other,
+            s.over_some.join(", ")
+        );
+    }
     let mut worst: Vec<_> = all.into_iter().filter(|(_, s)| s.words > 0).collect();
     worst.sort_by_key(|(_, s)| std::cmp::Reverse(s.words));
     for ((start, len), s) in worst.into_iter().take(12) {
@@ -592,14 +653,14 @@ fn look(host: &Host) -> Option<u64> {
                     list.SetComputeRootShaderResourceView(2, staging.GetGPUVirtualAddress());
                 }
                 let at = *at as u32;
-                let constants = [at, (*n / 4) as u32, at, at, (i as u64 * ANSWER) as u32];
-                list.SetComputeRoot32BitConstants(0, 5, constants.as_ptr().cast(), 0);
+                let constants = [at, (*n / 4) as u32, at, at, (i as u64 * ANSWER) as u32, 0];
+                list.SetComputeRoot32BitConstants(0, 6, constants.as_ptr().cast(), 0);
                 list.Dispatch((*n / 4).div_ceil(64) as u32, 1, 1);
             }
         }
     })?;
     // SAFETY: the mapping holds an answer for each; the card has run.
-    let answers = unsafe { std::slice::from_raw_parts(answers as *const [u32; 4], pieces.len()) };
+    let answers = unsafe { std::slice::from_raw_parts(answers as *const [u32; 8], pieces.len()) };
     let differs: Vec<Differs> = pieces
         .iter()
         .zip(answers)

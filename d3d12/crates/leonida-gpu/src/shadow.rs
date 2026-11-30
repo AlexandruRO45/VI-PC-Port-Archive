@@ -4831,7 +4831,7 @@ impl Shadow {
                     held[r..r + m].copy_from_slice(&title[r..r + m]);
                 }
                 if let Some(was) = was {
-                    crate::host::upcheck::note(self.id, at, &was, held);
+                    crate::host::upcheck::note_merged(self.id, at, &was, held);
                 }
                 return Ok(Some(runs));
             }
@@ -5190,7 +5190,13 @@ impl Shadow {
                         ECHO[0].fetch_add((next - at) as u64, Ordering::Relaxed);
                     } else {
                         ECHO[1].fetch_add((next - at) as u64, Ordering::Relaxed);
+                        // (The up-copy check looks at what goes up here as at
+                        // any other refresh.)
+                        let was = crate::host::upcheck::on().then(|| held.to_vec());
                         held.copy_from_slice(title);
+                        if let Some(was) = was {
+                            crate::host::upcheck::note(self.id, at - start, &was, held);
+                        }
                         self.changed(at - start, next - start);
                         self.card_changed(at - start, next - start);
                     }
@@ -5209,7 +5215,7 @@ impl Shadow {
             static TITLE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
         }
         let Some(card) = self.card.as_ref().filter(|_| self.changes_only.load(Ordering::Relaxed) || send_changed()) else {
-            if known && self.card.is_some() && self.landing.load(Ordering::Acquire) && land_echo() && !crate::host::upcheck::on() {
+            if known && self.card.is_some() && self.landing.load(Ordering::Acquire) && land_echo() {
                 return self.take_landed(from, to);
             }
             return self.copy(from, to);
