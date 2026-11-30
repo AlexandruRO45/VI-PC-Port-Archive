@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T06:48:20Z",
+  "generated_at": "2026-11-30T06:54:45Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 412,
-    "needing_tests": 165,
+    "gate_passing_candidates": 413,
+    "needing_tests": 166,
     "ready_to_merge": 3,
-    "llm_cached": 165,
+    "llm_cached": 166,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -3848,6 +3848,34 @@
         "Diff and test text are truncated mid-sentence, so the second test's coverage cannot be confirmed",
         "PR text names copy_committed_region and ReadProcessMemory, but the code calls copy_committed_pages and copy_committed_region_keeping; the na",
         "sync_activity returns [u64; 10] while SYNC_COUNTS holds 9 entries, so the trailing element logic needs review"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2410,
+      "title": "XAudio2: GetState keeps the title's context for a buffer that just ended",
+      "url": "https://github.com/xcl-dev/xcl/pull/2410",
+      "author": "treybertram06",
+      "base": "main",
+      "head_sha": "4767b1a3a3506e6597044152996c5b1ec1ebe01d",
+      "updated_at": "2026-11-30T06:53:14Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xcl xaudio2 unit tests, especially get_state_context_survives_buffer_end and ended_token_is_not_reused_by_a_later_buffer. Confirm GetState returns the title's context for a buffer that has just ended.",
+      "red_flags": [
+        "Correctness depends on a fixed 64-entry ended window; if more than 64 buffers end between GetState and the lookup, a stale raw token can sti",
+        "destroy_voice clears the ended ring without checking whether decoded buffer-end callbacks are still in flight.",
+        "The ABA test's allocator-reuse assertion is probabilistic; the guarantee comes from holding the allocation, not from the test."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
