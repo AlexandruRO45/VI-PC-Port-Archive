@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T16:34:01Z",
+  "generated_at": "2026-11-30T16:38:58Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 512,
@@ -845,6 +845,39 @@
       "disagrees": false,
       "testing_hint": "Run the xcl unit tests, especially decodes_the_console_only_instructions, and confirm CLWB and RDPID still decode for valid encodings while the conflicting-prefix #UD cases return None.",
       "red_flags": [],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1306,
+      "title": "Recompiler: v_cmp_class_f32 takes abs / neg on the sign bit (#1281)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1306",
+      "author": "tiagonogueiraa-bit",
+      "base": "main",
+      "head_sha": "5b4069cdf0c1bb53886dca234ff9ef6888638fa2",
+      "updated_at": "2026-11-30T16:37:17Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "saintwolf"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run gpu_cmp_class_f32_modifiers_keep_the_bits in both wave32 and wave64, and confirm abs/neg on -denormal and sNaN match the expected class masks. Also check that the f16/f64 class paths are unchanged.",
+      "red_flags": [
+        "fclass changed from float to uint parameter; confirm all other emitted call sites were updated",
+        "Test covers only four class cases; no coverage of +/-inf, zero, or qNaN with neg"
+      ],
       "triaged_by": "claude-haiku-5-5"
     },
     {
@@ -5122,7 +5155,7 @@
       "author": "fixgep",
       "base": "main",
       "head_sha": "f5a93c3696aa6075f67a516fb989e3c8a9f8183d",
-      "updated_at": "2026-11-30T14:58:48Z",
+      "updated_at": "2026-11-30T16:37:03Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5372,37 +5405,6 @@
         "commit_if_ok moves commit_rel inside a Fn closure via 'if let Some(rel) = commit_rel'; this likely fails to compile and needs as_ref/as_dere",
         "A failed CreateFile* leaves the staged overlay copy on disk; verify it cannot make the deleted original visible again.",
         "Unit test failed_create_file_preserves_whiteout_and_last_error is cut off in the diff, so its assertions cannot be reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1306,
-      "title": "Recompiler: v_cmp_class_f32 takes abs / neg on the sign bit (#1281)",
-      "url": "https://github.com/xcl-dev/xcl/pull/1306",
-      "author": "tiagonogueiraa-bit",
-      "base": "main",
-      "head_sha": "5b4069cdf0c1bb53886dca234ff9ef6888638fa2",
-      "updated_at": "2026-11-30T16:24:47Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run gpu_cmp_class_f32_modifiers_keep_the_bits in both wave32 and wave64, and confirm abs/neg on -denormal and sNaN match the expected class masks. Also check that the f16/f64 class paths are unchanged.",
-      "red_flags": [
-        "fclass changed from float to uint parameter; confirm all other emitted call sites were updated",
-        "Test covers only four class cases; no coverage of +/-inf, zero, or qNaN with neg"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
