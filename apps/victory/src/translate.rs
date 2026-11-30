@@ -593,6 +593,19 @@ fn translate(
     }
 }
 
+fn dump_filename(label: &str, dxil: &[u8]) -> String {
+    let sanitized: String = label
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let suffix = &sanitized[sanitized.len().saturating_sub(80)..];
+    let mut hash = blake3::Hasher::new();
+    hash.update(&(label.len() as u64).to_le_bytes());
+    hash.update(label.as_bytes());
+    hash.update(dxil);
+    format!("{suffix}-{}.dxil", &hash.finalize().to_hex()[..24])
+}
+
 /// Validates an emitted shader if asked to.
 fn check(
     mut shader: emit::HostShader,
@@ -607,14 +620,8 @@ fn check(
     if t.list
         && let Ok(dir) = std::env::var("VICTORY_EMIT_DUMP")
     {
-        let name: String = label()
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-            .collect();
-        let _ = std::fs::write(
-            format!("{dir}/{}.dxil", &name[name.len().saturating_sub(100)..]),
-            &shader.dxil,
-        );
+        let file = Path::new(&dir).join(dump_filename(&label(), &shader.dxil));
+        let _ = std::fs::write(file, &shader.dxil);
     }
     if let Some((h, stub_ps)) = &checks.host {
         let made = match shader.stage {
@@ -854,6 +861,20 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn listed_shader_dump_names_survive_truncation_and_normalization() {
+        use super::dump_filename;
+
+        let tail = "a".repeat(120);
+        assert_ne!(
+            dump_filename(&format!("other-file/{tail}"), b"dxil"),
+            dump_filename(&format!("some-file/{tail}"), b"dxil")
+        );
+        assert_ne!(dump_filename("a-b", b"dxil"), dump_filename("a_b", b"dxil"));
+        assert_ne!(dump_filename("a", b"one"), dump_filename("a", b"two"));
+        assert!(dump_filename(&tail, b"dxil").len() < 120);
+    }
+
     /// Shader dumps are game-derived, so a dump directory in the repo is refused.
     #[test]
     fn emit_dump_inside_repo_is_refused() {
