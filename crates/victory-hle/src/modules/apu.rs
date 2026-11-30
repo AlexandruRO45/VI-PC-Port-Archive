@@ -135,6 +135,7 @@ struct State {
     /// Results not yet dequeued, per stream.
     queued: Vec<u32>,
     results: VecDeque<ApuResult>,
+    pcm: Vec<f32>,
     commands: u32,
     dequeued: u32,
 }
@@ -208,6 +209,7 @@ pub extern "system" fn XApuConnect(
             streams: (0..streams).map(|_| None).collect(),
             queued: vec![0; streams],
             results: VecDeque::new(),
+            pcm: Vec::new(),
             commands: 0,
             dequeued: 0,
         }),
@@ -248,7 +250,8 @@ pub extern "system" fn XApuEnqueueCommand(
     }
     // SAFETY: a connection from `XApuConnect`; every command starts with an id.
     let (connection, id) = unsafe { (&*handle, command.read_unaligned()) };
-    let mut state = lock(connection);
+    let mut locked = lock(connection);
+    let state = &mut *locked;
     let stream = id.stream as usize;
     if stream >= state.streams.len() {
         return INVALID_STREAM;
@@ -300,7 +303,7 @@ pub extern "system" fn XApuEnqueueCommand(
             // SAFETY: a process command is this struct.
             let command = unsafe { command.cast::<Process>().read_unaligned() };
             match decoder {
-                Some(d) => process(d, connection.options, &command, &mut result),
+                Some(d) => process(d, &mut state.pcm, connection.options, &command, &mut result),
                 None => result.error = INVALID_STREAM,
             }
         }
@@ -322,7 +325,7 @@ pub extern "system" fn XApuEnqueueCommand(
 
 /// Decodes one packet into the command's output buffer, keeping the frames
 /// from `first_frame` on, at most `frame_count` of them.
-fn process(decoder: &mut OpusDecoder, options: u32, command: &Process, result: &mut ApuResult) {
+fn process(decoder: &mut OpusDecoder, pcm: &mut Vec<f32>, options: u32, command: &Process, result: &mut ApuResult) {
     let channels = decoder.channels();
     let (input, input_length) = (command.input, command.input_length);
     let (output, output_length) = (command.output, command.output_length);
@@ -335,8 +338,11 @@ fn process(decoder: &mut OpusDecoder, options: u32, command: &Process, result: &
     }
     // SAFETY: the title's packet in its connection memory.
     let packet = unsafe { std::slice::from_raw_parts(input, input_length as usize) };
-    let mut pcm = vec![0f32; MAX_FRAMES * channels];
-    let decoded = match decoder.decode(packet, MAX_FRAMES, &mut pcm) {
+    let needed = MAX_FRAMES * channels;
+    if pcm.len() < needed {
+        pcm.resize(needed, 0.0);
+    }
+    let decoded = match decoder.decode(packet, MAX_FRAMES, &mut pcm[..needed]) {
         Ok(n) => n,
         Err(_) => {
             result.error = BAD_PACKET;
@@ -674,5 +680,113 @@ mod tests {
             );
             assert_eq!(XApuDisconnect(handle), S_OK);
         }
+    }
+
+    #[test]
+    fn alternating_mono_and_stereo_match_independent_decoders() {
+        let input = ConnectInput {
+            process: DECODE_OPUS,
+            streams: 4,
+            commands_per_stream: 4,
+            memory: 0x4_0000,
+            frames_per_output: 0,
+            options: 0,
+        };
+        let mut output = ConnectOutput {
+            memory: std::ptr::null_mut(),
+            result_event: std::ptr::null_mut(),
+        };
+        let mut handle = std::ptr::null_mut();
+        assert_eq!(XApuConnect(&input, &mut output, &mut handle), S_OK);
+        let base = output.memory.cast::<u8>();
+
+        // Activate stream 0 as mono and stream 1 as stereo.
+        for (stream, channels) in [(0u32, 1u32), (1u32, 2u32)] {
+            let activate = Activate {
+                id: id(ACTIVATE, stream),
+                channels,
+                init_length: 0,
+                init: std::ptr::null(),
+                start_pitch: 1.0,
+                processing_length: 0,
+                processing: std::ptr::null_mut(),
+            };
+            assert_eq!(
+                XApuEnqueueCommand(handle, (&raw const activate).cast(), std::ptr::null_mut()),
+                S_OK
+            );
+            let mut res = std::mem::MaybeUninit::<ApuResult>::zeroed();
+            assert_eq!(XApuDequeueResult(handle, res.as_mut_ptr()), S_OK);
+            // SAFETY: written by XApuDequeueResult.
+            let err = unsafe { res.assume_init() }.error;
+            assert_eq!(err, S_OK);
+        }
+
+        // Encode a 20 ms mono packet and a 20 ms stereo packet.
+        let mono_tone: Vec<f32> = (0..960)
+            .map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5)
+            .collect();
+        let stereo_tone: Vec<f32> = (0..960 * 2)
+            .map(|i| ((i / 2) as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5)
+            .collect();
+        let mut mono_enc = OpusEncoder::new(48_000, 1, Application::Audio).unwrap();
+        let mut stereo_enc = OpusEncoder::new(48_000, 2, Application::Audio).unwrap();
+        let mut mono_pkt = [0u8; 1500];
+        let mut stereo_pkt = [0u8; 1500];
+        let mono_len = mono_enc.encode(&mono_tone, 960, &mut mono_pkt).unwrap();
+        let stereo_len = stereo_enc
+            .encode(&stereo_tone, 960, &mut stereo_pkt)
+            .unwrap();
+
+        let mono_in = base;
+        let stereo_in = base.wrapping_add(0x1000);
+        let pcm_out = base.wrapping_add(0x10000);
+        // SAFETY: all offsets lie within the 0x4_0000-byte connection buffer.
+        unsafe {
+            std::ptr::copy_nonoverlapping(mono_pkt.as_ptr(), mono_in, mono_len);
+            std::ptr::copy_nonoverlapping(stereo_pkt.as_ptr(), stereo_in, stereo_len);
+        }
+
+        let mut refs = [OpusDecoder::new(48_000, 1).unwrap(), OpusDecoder::new(48_000, 2).unwrap()];
+        // Compare each stream with its own decoder.
+        for iter in 0..16u32 {
+            let (stream, channels, pkt_ptr, pkt_len) = if iter % 2 == 0 {
+                (0u32, 1u32, mono_in, mono_len)
+            } else {
+                (1u32, 2u32, stereo_in, stereo_len)
+            };
+            let proc_cmd = Process {
+                id: id(PROCESS, stream),
+                pitch_ramp: 0.0,
+                target_pitch: 1.0,
+                first_frame: 0,
+                frame_count: 960,
+                input_length: pkt_len as u32,
+                input: pkt_ptr,
+                output_length: 960 * 4 * channels,
+                output: pcm_out,
+            };
+            assert_eq!(
+                XApuEnqueueCommand(handle, (&raw const proc_cmd).cast(), std::ptr::null_mut()),
+                S_OK
+            );
+            let mut res = std::mem::MaybeUninit::<ApuResult>::zeroed();
+            assert_eq!(XApuDequeueResult(handle, res.as_mut_ptr()), S_OK);
+            // SAFETY: written by XApuDequeueResult.
+            let decoded = unsafe { res.assume_init() };
+            let (err, frames, out_len) = (decoded.error, decoded.frames, decoded.output_length);
+            assert_eq!((err, frames, out_len), (S_OK, 960, 960 * 4 * channels));
+
+            let packet = if stream == 0 { &mono_pkt[..mono_len] } else { &stereo_pkt[..stereo_len] };
+            let mut expected = vec![0.0; MAX_FRAMES * channels as usize];
+            let frames = refs[stream as usize].decode(packet, MAX_FRAMES, &mut expected).unwrap();
+            assert_eq!(frames, 960);
+            // SAFETY: the successful command wrote out_len bytes into connection memory.
+            let actual = unsafe { std::slice::from_raw_parts(pcm_out, out_len as usize) };
+            let expected: Vec<u8> = expected[..frames * channels as usize].iter().flat_map(|v| v.to_le_bytes()).collect();
+            assert_eq!(actual, expected, "stream {stream} packet {iter}");
+        }
+
+        assert_eq!(XApuDisconnect(handle), S_OK);
     }
 }
