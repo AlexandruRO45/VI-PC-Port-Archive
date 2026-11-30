@@ -992,6 +992,17 @@
       "test_tier": 3,
       "testing_hint": "Verify that constant depth bias on a depth buffer from console format 118 shows about 256x the previous offset, while other formats are unchanged. Check that pipeline switches and RSSetDepthBias resync the bias correctly"
     },
+    "2864:eaddb65729dd4aab1dd08ff6ada655fcb2b4ef89": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-test; the index file lock and the remaining unit tests cannot be reviewed from the excerpt",
+        "No eviction and a 32 GiB default cap could fill disk without warning",
+        "Cache validity depends only on path, size and mtime; same-mtime content changes or CACHE_VERIFY=0 could serve stale bytes"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run a DirectStorage zlib/BCPack request twice with XCL_DSTORAGE_CACHE set and confirm identical output, a hit on the second run, and E_FILE_HANDLE on a closed file. Corrupt one stored entry and confirm it is decoded agai"
+    },
     "3027:dd6ea9199a0568ea9e5be9afeb7495e272183fda": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",

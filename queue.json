@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T06:13:42Z",
+  "generated_at": "2026-11-30T06:20:22Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 407,
-    "needing_tests": 160,
+    "gate_passing_candidates": 408,
+    "needing_tests": 161,
     "ready_to_merge": 3,
-    "llm_cached": 160,
-    "llm_calls_this_run": 0
+    "llm_cached": 161,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2617,6 +2617,35 @@
         "Diff is truncated mid-statement inside fault_dump::log (the lock and recursion guard are cut off), so the final logging path cannot be revie",
         "Memory reads via ReadProcessMemory run inside the unhandled exception filter on possibly corrupted state; the reentrancy guard that handles ",
         "The 'fault under upper half' candidate rule and 256-byte window are only covered by pure-function unit tests; no end-to-end test of the filt"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2864,
+      "title": "DirectStorage: keep unpacked file requests on disk (XCL_DSTORAGE_CACHE)",
+      "url": "https://github.com/xcl-dev/xcl/pull/2864",
+      "author": "ozimchuk",
+      "base": "main",
+      "head_sha": "eaddb65729dd4aab1dd08ff6ada655fcb2b4ef89",
+      "updated_at": "2026-11-30T06:10:21Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:directstorage",
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run a DirectStorage zlib/BCPack request twice with XCL_DSTORAGE_CACHE set and confirm identical output, a hit on the second run, and E_FILE_HANDLE on a closed file. Corrupt one stored entry and confirm it is decoded agai",
+      "red_flags": [
+        "Diff is truncated mid-test; the index file lock and the remaining unit tests cannot be reviewed from the excerpt",
+        "No eviction and a 32 GiB default cap could fill disk without warning",
+        "Cache validity depends only on path, size and mtime; same-mtime content changes or CACHE_VERIFY=0 could serve stale bytes"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
