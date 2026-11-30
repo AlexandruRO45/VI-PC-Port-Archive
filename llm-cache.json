@@ -2272,6 +2272,18 @@
       "test_tier": 3,
       "testing_hint": "On an AMD RDNA2 GPU, run gpu_f32_compares_with_nan, gpu_float_compares_random and f32_programs_on_the_gpu and confirm they pass; also confirm the new float_compare_tests unit test passes on a machine without a GPU."
     },
+    "3540:3ef4593deff1d8484c763040b75416143d70cb59": {
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Default behavior change: compute-list timings disappear from XCL_GPU_PROFILE and XCL_GPU_TIMES output unless the new env var is set.",
+        "The fix is justified by a single NVIDIA driver version and GPU; no reproduction or regression check is included for other vendors or driver "
+      ],
+      "test_tier": 2,
+      "testing_hint": "Confirm direct-list GPU profiling still emits timings by default, and that compute lists are untimed unless XCL_GPU_PROFILE_COMPUTE=1 is set. Run the timed_list unit test and a 60s smoke run on NVIDIA."
+    },
     "3543:6597afd4e076419018f4b29d5756c1d64eae00f6": {
       "gpu_targets": [
         "nvidia"

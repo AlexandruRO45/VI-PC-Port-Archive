@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T21:24:42Z",
+  "generated_at": "2026-11-30T21:33:36Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 530,
-    "needing_tests": 197,
+    "gate_passing_candidates": 531,
+    "needing_tests": 198,
     "ready_to_merge": 33,
-    "llm_cached": 197,
-    "llm_calls_this_run": 0
+    "llm_cached": 198,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1154,6 +1154,36 @@
         "Title says 'tests only', but the diff adds non-test code in lower_fold.rs, kernel.rs, lower.rs and lanes.rs.",
         "THIRD_PARTY.md attributes lane primitives to a GPL-3.0-or-later project's fold.rs at a pinned commit while stating the code was written anew",
         "Diff is truncated, so the full lower_fold.rs refusal paths and the 2N+16 register-limit check could not be fully reviewed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3540,
+      "title": "D3D12.X: GPU profilers time only direct lists unless asked for compute",
+      "url": "https://github.com/xcl-dev/xcl/pull/3540",
+      "author": "KOLESNiii",
+      "base": "main",
+      "head_sha": "3ef4593deff1d8484c763040b75416143d70cb59",
+      "updated_at": "2026-11-30T21:30:00Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm direct-list GPU profiling still emits timings by default, and that compute lists are untimed unless XCL_GPU_PROFILE_COMPUTE=1 is set. Run the timed_list unit test and a 60s smoke run on NVIDIA.",
+      "red_flags": [
+        "Default behavior change: compute-list timings disappear from XCL_GPU_PROFILE and XCL_GPU_TIMES output unless the new env var is set.",
+        "The fix is justified by a single NVIDIA driver version and GPU; no reproduction or regression check is included for other vendors or driver "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
