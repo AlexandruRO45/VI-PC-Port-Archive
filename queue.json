@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T08:02:12Z",
+  "generated_at": "2026-11-30T08:10:20Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 426,
+    "gate_passing_candidates": 425,
     "needing_tests": 179,
     "ready_to_merge": 3,
     "llm_cached": 179,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -5317,7 +5317,7 @@
       "author": "Michael-Glaser",
       "base": "main",
       "head_sha": "a9ce85eaf70e082b55b3b0180755e39c5a79418c",
-      "updated_at": "2026-11-30T07:56:26Z",
+      "updated_at": "2026-11-30T08:05:05Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
