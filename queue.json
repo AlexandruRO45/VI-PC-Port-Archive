@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T03:35:24Z",
+  "generated_at": "2026-11-30T03:36:45Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 383,
@@ -822,7 +822,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "4a777f160e25fa5723e5dccdf6d6e44a70e576e4",
-      "updated_at": "2026-11-29T22:40:07Z",
+      "updated_at": "2026-11-30T03:35:23Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
