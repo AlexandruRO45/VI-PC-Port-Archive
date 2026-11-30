@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T08:23:38Z",
+  "generated_at": "2026-11-30T08:25:58Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 430,
+    "gate_passing_candidates": 431,
     "needing_tests": 184,
-    "ready_to_merge": 3,
+    "ready_to_merge": 4,
     "llm_cached": 184,
-    "llm_calls_this_run": 2
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -107,39 +107,6 @@
         "lazy::mark visibility widened from pub(crate) to pub, expanding the crate's exported API surface",
         "ensure_segments issues a ReadProcessMemory syscall per segment entry on hot file I/O paths, with lazy-lock overhead on every call",
         "Hooks add a shared-lock ensure on every ReadFileEx/WriteFile call, including non-lazy buffers, so the cost on normal I/O is unmeasured"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1221,
-      "title": "kernelx: unmark lazy away mappings in FreeTitlePhysicalPages",
-      "url": "https://github.com/xcl-dev/xcl/pull/1221",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "34035fc1b010450d4c2cb04835fd03c01aabb8fc",
-      "updated_at": "2026-11-30T05:32:46Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "tiagonleal"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the two new kernelx tests on a host with a sparse UMA window, then confirm a freed away-mapped page is not committed by lazy::ensure and that writes survive a remap back home. Check that the existing away-mapping tes",
-      "red_flags": [
-        "Both new tests return early when the UMA window is not sparse, so they pass vacuously on such hosts without exercising the fix.",
-        "Assertions run before the cleanup calls, so a failure mid-test can leak the VirtualAlloc reservation and the physical pages.",
-        "Scope is limited to one unmark call; the change does not show that lazy::unmark is safe when the page is still referenced by another mapping"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1007,7 +974,7 @@
       "author": "Pipodi",
       "base": "main",
       "head_sha": "466b75c54d3e28b3895c491b1ccef43b38f2db4d",
-      "updated_at": "2026-11-30T07:47:54Z",
+      "updated_at": "2026-11-30T08:23:15Z",
       "goal": false,
       "gpu_targets": [
         "amd"
@@ -2129,6 +2096,39 @@
         "clear pointer is read via read_unaligned in the fallback without a readable check, unlike the desc read",
         "The new tests rely on a child-process re-exec via an env var and skip when no WARP device is available, so coverage may silently skip",
         "Diff is truncated, so the full test suite contents and their assertions could not be reviewed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3282,
+      "title": "D3D12.X: XCL_PAIR_PAGES=1 puts a GPU-owned texture on pages at an address its layout allows",
+      "url": "https://github.com/xcl-dev/xcl/pull/3282",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "475a5325cb58454390f8c98aa5b4283b6d970cf8",
+      "updated_at": "2026-11-30T08:10:31Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_PAIR_PAGES=1, confirm GPU-owned UAV textures not 64 KiB-aligned land on shared pages and that overlapping views are capped. With the flag unset, behaviour should match main. Run the new placements and device_x u",
+      "red_flags": [
+        "Expected alignment and size values come from measuring a proprietary DLL; confirm the provenance and licensing of those test expectations.",
+        "The change applies to every UAV texture with a known console size when the flag is set, which is broader than the single case described.",
+        "The diff and the summary are truncated mid-sentence, so the full behaviour of the stacked commits cannot be fully verified."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5542,6 +5542,16 @@
       "head_sha": "8d0176d9b8099092d2c9809bf25630be68e7d7ee",
       "checked_by": [
         "throny",
+        "tiagonleal"
+      ]
+    },
+    {
+      "number": 1221,
+      "title": "kernelx: unmark lazy away mappings in FreeTitlePhysicalPages",
+      "url": "https://github.com/xcl-dev/xcl/pull/1221",
+      "head_sha": "34035fc1b010450d4c2cb04835fd03c01aabb8fc",
+      "checked_by": [
+        "Elytes",
         "tiagonleal"
       ]
     },
