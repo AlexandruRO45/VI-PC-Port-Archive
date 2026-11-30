@@ -1,15 +1,21 @@
 # The title's ray tracing on RT cores (DXR 1.1 RayQuery, opt-in)
 
-Status, 2026-11-29: **off by default.** With `VICTORY_NATIVE_RT=1` (launcher: `-RayTracing`) the title's
-indirect light and ray-traced shadows run on the card's ray-tracing hardware: rooms are lit by their lamps and
-windows, not by the estimate. Measured on an RTX 4090 only. It costs about a quarter of the frame rate in the city.
+Status, 2026-11-30: **off by default.** With `VICTORY_NATIVE_RT=1` (launcher: `-RayTracing`) the title's
+indirect light, reflections and ray-traced shadows run on the card's ray-tracing hardware: every traversal of the
+trace programs a house or city frame runs is a ray query, but `CS_TraceShadowRays_Checkerboard`. Measured on one
+RTX 4090 under Windows only. It costs about half the frame rate in the city and about a third in a house
+(numbers below).
 
 The code is a port of the work of **aleksesipenko** in
 [VIctory-RTX](https://github.com/aleksesipenko/VIctory-RTX) (GPL-3.0), which builds on
 **maren-halv**'s VIctory-DXR (GPL-3.0; the ABI of the title's builder, the instance patching and the ray loop
 policy). Ported commits: d9e411e, 32a6462, 6bfcaee/32f6686, 41d8a1e, 16d0f76, c695a0f (799fba8), 3e75555,
 123009c, 43e5a29, bbc3f6c. New here: the decoder for the console's compressed index streams, wave64 trace
-programs, the texture queue keeping room for the structures, and the launcher switch.
+programs, the texture queue keeping room for the structures, and the launcher switch. Since the first version of
+this pull request: the root-word guard (no peeled query had ever started in 21 programs), all five traversals of the
+binned screen-probe trace, the gather programs' AnyHit traversals, every shared-form traversal of a program
+(the sun's and the distant shadows), the reflection traces with a hit normal from the host, and the lane-mask fix
+of soldier16 (fdd64a29) for three `CS_RaytracingResolve` programs.
 
 ## How it works
 
@@ -32,6 +38,17 @@ emulate that. It does two things instead:
    a recognized loop is lowered to an SM 6.6 inline ray query against the sidecar's top level (root SRV slots
    249-251, the `RAYTRACING_1_1` flag). What it does not prove stays the software loop. A program the RT
    translation refuses is translated as with the switch off, so turning it on never drops a program.
+3. **The title's root word.** A peeled traversal keeps the title's test "the top level's root word is positive" in
+   front of the ray query. Only the title's builder programs write that word, and with the sidecar they do not run.
+   The peel notes the loads it proved (`rayquery_lower::set_root_loads`, the per-lane and the scalar form) and, while
+   the host says the title's structures are not built (the user-data word `USER_BVH_EMPTY`, answered by the draw
+   state as "the builder does not run"), such a load gives the word a built structure would have. Without this, 21
+   programs whose loops were lifted never traced a ray.
+4. **Hit normals (`VICTORY_NATIVE_RT_NORMALS=1`).** The reflection traces build the hit triangle's geometric normal
+   from the console node's vertices, which DXR does not have. The sidecar keeps one packed normal per triangle of
+   each bottom level (`dxr/normals.rs`, `normal.hlsl`), an instance table per top level (`patch.hlsl`) and a table by
+   view-heap slot beside the structure's descriptor; the recognizer proves the code that makes the normal and gives
+   it vertices made from the table (`rayquery_lift/normal.rs`).
 
 **Compressed index streams.** Most of the title's geometry gives the builder an R16_TYPELESS "index buffer" that
 is a compressed meshlet stream, not indices. `VICTORY_NATIVE_RT_DECODE=1` expands it on the card
@@ -63,10 +80,14 @@ rejected triangles) and where its own bytes are (`own_mb`, `blas_live_mb`, `tlas
 .\scripts\play-foxhound.ps1 -Exe ... -RayTracing
 ```
 
-sets `VICTORY_NATIVE_RT=1`, `VICTORY_NATIVE_RT_DECODE=1` and `VICTORY_DXR_VRAM_CAP_MB=22000`. The run needs a card
+sets `VICTORY_NATIVE_RT=1`, `VICTORY_NATIVE_RT_DECODE=1`, `VICTORY_NATIVE_RT_NORMALS=1` and
+`VICTORY_DXR_VRAM_CAP_MB=22000`. The run needs a card
 and driver with DXR 1.1 (the host refuses to start without it when asked) and the title's `XboxBvhBuilder.dll`. The
 shader cache keys on the switch, so the first run with it translates the trace programs again (the launcher's
-prepare step does that). The light estimate (`VICTORY_AMBIENT`) stays as it is; compare with `VICTORY_AMBIENT=0`.
+prepare step does that). The screen-space stand-ins (`VICTORY_AMBIENT`, `VICTORY_AMBIENT_SPECULAR`,
+`VICTORY_AMBIENT_AIR`) stay as they are; under native RT the diffuse one keeps the traced light in a band
+(`VICTORY_AMBIENT_RT`). To see the traced light alone: `VICTORY_AMBIENT=0`, `VICTORY_AMBIENT_SPECULAR=0`,
+`VICTORY_AMBIENT_AIR=0`.
 
 | variable | default | does |
 |---|---|---|
@@ -75,7 +96,12 @@ prepare step does that). The light estimate (`VICTORY_AMBIENT`) stays as it is; 
 | `VICTORY_DXR_VRAM_CAP_MB` | 12800 | the most of the card the sidecar's own bytes take |
 | `VICTORY_CARD_ROOM_FOR_DXR_MB` | 2048 | what the texture queue leaves for the sidecar (`0`: nothing) |
 | `VICTORY_NATIVE_RT_FILTER=<id>,..` | all | lift only these programs (16 hex digits of the container's BLAKE3, or a part of its DXBC digest) |
-| `VICTORY_NATIVE_RT_ANYHIT=1` | off | also lift traversals with an AnyHit body |
+| `VICTORY_NATIVE_RT_ANYHIT=0` | on | leave traversals with an AnyHit body in software |
+| `VICTORY_NATIVE_RT_NORMALS=1` | off (`-RayTracing`: on) | the hit-normal tables; the reflection traces lift whole |
+| `VICTORY_NATIVE_RT_NORMAL_FLIP=1` | off | the other orientation of those normals (an A/B switch) |
+| `VICTORY_NATIVE_RT_SHARED_ONE=1` | off | version one shared-form traversal a program, as before |
+| `VICTORY_AMBIENT_RT=<least>[,<most>]` | 1,4 | under native RT the diffuse stand-in keeps the traced light between least and most times its estimate; `0`: no stand-in for it |
+| `VICTORY_BVH_BUILDER=1` | off | the title's own builder runs; the root word is then left as the title has it |
 | `VICTORY_NATIVE_RT_TWO_PASS=0` | on | no two-pass (opaque, then non-opaque) candidate loop |
 | `VICTORY_NATIVE_RT_FBT_TWOPASS=1` | off | the two-pass loop for front/back-tracking traversals too |
 | `VICTORY_NATIVE_RT_REFIT=1`, `_REFIT_PERIOD=<n>` | off, 64 | refit dynamic bottom levels instead of building them again |
@@ -84,46 +110,80 @@ prepare step does that). The light estimate (`VICTORY_AMBIENT`) stays as it is; 
 | `VICTORY_NATIVE_RT_TYPELESS_AS_UINT=1` | off | a refuted experiment: typeless streams taken as plain indices, clamped (65 % of the triangles came out degenerate) |
 | `VICTORY_WAVE_WHY=1` | off | the translator says per program what was lifted, and why not |
 
-## Measured (RTX 4090, 24 GB, DLSS Quality, nothing else running)
+## Measured (RTX 4090, 24 GB, DLSS Quality, no frame cap, nothing else running)
 
-| where | RT off | `-RayTracing` |
-|---|---|---|
-| city, standing (two runs each, alternating) | 23.6 / 23.9 fps | 18.4 / 18.3 fps (-23 %) |
-| city, 10 minutes, with the texture room | | 18.5 fps; 517,225 structures built, 2,349 refused (0.45 %), own 1.9 GB |
-| boat | | 26.5 fps; 319,883 built, 544 refused; picture clean |
-| an interior (a house, standing) | 27.9 fps, the room black but for a lamp and the TV | 19.7 fps; 346,093 built, 0 refused; lit by its lamps and the window, soft shadows, geometry in place |
+Release build of this branch, the character standing, one run each (good to about 2 fps); the frame time is
+1000 / fps mean. "Stand-ins off" is `VICTORY_AMBIENT=0`, `VICTORY_AMBIENT_SPECULAR=0`, `VICTORY_AMBIENT_AIR=0`;
+"on" is the launcher's default. The city is a save 70 % into the story, the house an interior.
 
-- 53 of the title's 64 trace programs are lifted to ray queries (the 46 VIctory-RTX lifts, the particles'
-  collision program through the wave64 peel, the two deferred-gather programs, and two of the three traversals
-  of the four screen-probe BVH traces). The rest stay software loops (with this layer's empty-structure answer:
-  a miss), see below.
-- The decoder: 1.49 billion triangles decoded in a city run, 0 rejected; all 200 streams of a dump decode
-  (94,021 triangles, every index below the vertex count, every vertex used).
-- No device hang or removal in any run.
-- RT off: `victory translate --list` over the title's `shaders.rpf` gives the same 52,192 program lines (outcome
-  and DXIL hash of every program) as FoxHound v0.8.1 without this code.
+| where | stand-ins | RT off | `-RayTracing` | RT costs |
+|---|---|---|---|---|
+| house | off | r320: 26.7 fps (37.5 ms), p10 23.5 | r332: 21.5 fps (46.5 ms), p10 18.8 | 9.1 ms, -19 % |
+| house | on (default) | r322: 25.7 fps (38.9 ms), p10 22.2 | r333: 19.6 fps (51.0 ms), p10 18.0 | 12.1 ms, -24 % |
+| city | off | r334: 24.7 fps (40.5 ms), p10 21.2 | r335: 11.1 fps (90.1 ms), p10 7.5 | 49.6 ms, -55 % |
+| city | on (default) | r336: 23.6 fps (42.4 ms), p10 17.6 | r337: 11.5 fps (87.0 ms), p10 7.4 | 44.6 ms, -51 % |
+
+- No device removal, hang or exception in any of these runs; `failed=0` structures in every RT run.
+- Pictures (diagnostics build of this branch, `VICTORY_CAPTURE` with `VICTORY_CAPTURE_AT`, stand-ins off): in the
+  house with RT off the room is black but for the window (the character a silhouette); with `-RayTracing` it is lit
+  by the traced light alone (face, shoulders and back lit from the window side, walls bright, soft dark patches on
+  them). In the city with RT off the street is clean and sunlit; with `-RayTracing` it is clean too, with deeper shade
+  on the car's side and under it, and sharp shadows of the pole and the character.
+- With `-RayTracing` a submission is prepared and sent by one thread (`VICTORY_SUBMIT_SPLIT`, a launcher default since
+  v0.8.2, is not used with the sidecar), so the RT columns also pay for that.
+- What runs on the RT cores, by program (the trace programs of a house or city frame; traversals lifted as opaque /
+  front-back / AnyHit, from `VICTORY_WAVE_WHY=1 victory translate`):
+
+| program | traversals on ray queries |
+|---|---|
+| `CS_ScreenProbes_TraceRays_RayBinning_BVH_Mixed_ShaderBinning_WithFar` (indirect light) | 5 of 5 (0/2/3) |
+| `CS_Primary_GatherVBuffer_WithFar` | 8 of 8 (0/1/7) |
+| `CS_IrradianceCache_GatherVBuffer_WithFar` | 8 of 8 (0/1/7) |
+| `CS_GatherAlphaVBuffer_WithFar` | 4 of 4 (0/0/4) |
+| `CS_IrradianceCache_ShadowTrace_WithFar` | 2 of 2 (2/0/0) |
+| `sr_tracing:CS_RaytraceShadows_Mixed` | 3 of 3 (3/0/0) |
+| `sr_tracing:CS_RaytraceVBuffer_RayBinning_ShaderBinning_Mixed_WithFar` (reflections) | 7 of 7 (0/1/6) |
+| `rtdirectionalshadows:CS_RTDistantShadowTrace32_Tiled` | 4 of 4 (0/0/4) |
+| `rtdirectionalshadows:CS_RTDistantShadowTraceTemporalUpsample4X32_Tiled` | 2 of 2 (0/0/2) |
+| `rtdirectionalshadows:CS_RTDistantShadowTraceLeakPlug32_Tiled` | 5 of 5 (1/0/4) |
+| `rtdirectionalshadows:CS_RTDistantShadowTraceLeakPlugTemporalUpsample4X32_Tiled` | 3 of 3 (1/0/2) |
+| `deferred_tiled:CS_LaserLightShadowRaytracing` | 1 of 1 (1/0/0) |
+| `shadowmask:CS_TraceShadowRays_Checkerboard` | 0 of 1: refused for its LDS use (`ds_read_b32` that may reach the traversal's stack ring) |
+
+In all, 55 of the title's programs have traversals on ray queries. Behind the traces about 250
+`<material>:CS_RaytracingResolve` programs shade the hits; they trace nothing.
 
 ## Known gaps
 
-- **17 of 64 trace programs are not lifted.** Two are refused for their LDS use (a later read of the group's
-  shared memory might see the traversal's stack words; proving it cannot is not done). The rest are not
-  recognized: AnyHit shapes, front/back tracking the recognizer does not take, ray flags it cannot prove, or
-  scratch values of the traversal live through a later loop. Five shadow-mask programs do not translate at all,
-  with RT on or off (a structure's descriptor used only as an address).
-- **Cost.** About 5.4 fps in the city (-23 %).
-- **Speckles.** A few warm single-sample spots of indirect light on dark surfaces (the denoiser leaves some).
+- **Cost.** About half the frame rate in the city and about a third in the house (table above). Not yet broken down
+  by pipeline.
+- **Interiors with the stand-ins off.** The traced diffuse light is right in direction (the window side lit, the far
+  side darker) but shows soft light and dark patches on walls; with the stand-ins on (the default) it is clean.
+- **Not on the RT cores:** `CS_TraceShadowRays_Checkerboard` (its own LDS data may reach the traversal's stack ring;
+  proving it cannot is not done), the five computed-index `CS_TraceShadowRays_*` programs (they do not translate with
+  RT on or off: a structure's descriptor used only as an address), and the four shared-form `CS_RaytraceVBuffer_*`
+  reflection variants beyond their front/back loop (`shared-TLAS instance filter not recognized`; not used by the
+  house or city frames measured).
+- **Hit normals.** Their orientation rests on DXR's rule and one A/B comparison, not on the console's vertex order.
 - **Not ported from VIctory-RTX:** its paired-lane Wave64 form (this layer runs a console wave64 as two host
   waves with a lane a thread, so each lane's query is its own; the wave64 parity test runs all 64 lanes), the
   frame recorder's DXR packets, budget admission of title-buffer copies, reusable-list replay, and its software
   twin of the replay kernel.
-- Measured on one card. Other vendors' DXR 1.1 should work but have not been tried.
+- Tested on one RTX 4090 under Windows only. Other vendors' DXR 1.1, Proton/vkd3d-proton and cards with 8 GB have
+  not been tried.
 
 ## Off by default, and what it changes when off
 
 With `VICTORY_NATIVE_RT` unset: no program is lifted (`rt_selected` is false, the lift plan empty), there is no
 sidecar (`Host::dxr` is `None`, every submission is the `ExecuteCommandLists` it was), no title structure view is
-treated differently, no native slot map is made, the shader cache key is unchanged and the thin stream never holds
-a DXR op. What remains is one `OnceLock` check in `joinable` and in descriptor creation.
+treated differently, no native slot map is made, the shader cache key's switch part is unchanged and the thin stream
+never holds a DXR op; submissions are split between two threads as the launcher asks. What remains is one `OnceLock`
+check in `joinable`, `split_send` and in descriptor creation.
+
+RT off, `victory translate --list` over the title's `shaders.rpf` (52,203 lines, outcome and DXIL hash of every
+program) is the same before and after the RT fixes of this branch but for three `CS_RaytracingResolve` programs
+(`ped_standard_lod_skin`, `ped_standard_muv_diffraction`, `ped_standard_muv_diffraction_secmo`): the lane-mask fix
+from soldier16 fdd64a29 applies with RT on and off.
 
 ## Tests
 
@@ -131,6 +191,7 @@ a DXR op. What remains is one `OnceLock` check in `joinable` and in descriptor c
   compared, on a card with SM 6.6), the RayQuery GPU tests and DXIL validation.
 - `cargo test --release -p victory-gpu --lib -- dxr native_rt`: the sidecar on the card under the D3D12 debug
   layer (builds, compaction, top level, rehydrate, refit, inline traces, the decoder against synthetic streams
-  with two corrupted triangles, steady rebuilds keeping the sidecar's memory flat).
+  with two corrupted triangles, steady rebuilds keeping the sidecar's memory flat, the hit-normal tables), and the
+  shader cache key's native-RT part.
 
 The hardware tests skip without a card that has DXR 1.1.
