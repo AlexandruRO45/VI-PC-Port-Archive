@@ -1323,14 +1323,25 @@ static BACK_CLASS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 pub(crate) fn back_line(frames: f64) {
     let mb = |v: f64| v / (1 << 20) as f64;
     // Declared ranges no shader marked (`crate::host::marked_compare`).
-    let [left_out, missed] = &crate::host::MARKS_LEFT_OUT;
-    let (left_out, missed) = (left_out.swap(0, Ordering::Relaxed), missed.swap(0, Ordering::Relaxed));
-    if left_out != 0 || missed != 0 {
+    let [left_out, missed, checked, checks] =
+        crate::host::MARKS_LEFT_OUT.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
+    if crate::host::marks_verify() {
+        // At every line, nothing checked or nothing differing included: a
+        // line printed only for differences cannot tell a check that found
+        // nothing from no check at all. Counts, not rates: one piece a
+        // second is 0.0 a frame.
+        tracing::info!(
+            "shader writes looked for at marked pages, checked whole (VICTORY_MARKS_VERIFY=1), in the {frames:.0} \
+             frames since the last line: {checks} submissions checked, {:.2} MB of declared ranges no shader marked \
+             looked through, {missed} pieces there differed (writes the marks missed: exact with VICTORY_RELAY=0; \
+             with the relay a flight still in the air can add some or hide some)",
+            mb(checked as f64),
+        );
+    } else if left_out != 0 {
         tracing::info!(
             "shader writes looked for at marked pages only, per frame: {:.1} MB of declared ranges left out (no shader \
-             marked their pages); {:.1} pieces there differed all the same (counted with VICTORY_MARKS_VERIFY=1)",
+             marked their pages)",
             mb(left_out as f64 / frames),
-            missed as f64 / frames,
         );
     }
     let c: Vec<f64> = BACK_CLASS.iter().map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames).collect();

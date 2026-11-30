@@ -2698,7 +2698,7 @@ mod relay_tests {
         use super::*;
         use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
 
-        let Some(host) = host() else { return };
+        let host = host().expect("a D3D12 device to land the submission on");
         const PAGE: usize = 1 << 16;
         // Title memory below 128 GiB, which the shaders' directory covers.
         let at = (0x1600..0x1700usize)
@@ -2781,6 +2781,19 @@ mod relay_tests {
             assert!(MARKS_LEFT_OUT[0].load(Ordering::Relaxed).saturating_sub(left_before) >= 2 * PAGE as u64);
             assert_eq!(run(true, late), [0x97, 0x97], "a page declared plainly as well is looked through (late {late})");
         }
+        // `VICTORY_MARKS_VERIFY=1` (here for this thread's waited landing):
+        // the pages nothing marked are looked through whole as well, and
+        // the check is counted: the submission, the bytes it looked through
+        // there, and the card's write it found there (one the marks missed).
+        let before = MARKS_LEFT_OUT.each_ref().map(|c| c.load(Ordering::Relaxed));
+        VERIFY_HERE.with(|v| v.set(true));
+        let verified = run(false, false);
+        VERIFY_HERE.with(|v| v.set(false));
+        let after = MARKS_LEFT_OUT.each_ref().map(|c| c.load(Ordering::Relaxed));
+        assert_eq!(verified, [0x97, 0x97], "checked, the page nothing marked is looked through too");
+        assert!(after[3] > before[3], "the checked submission is counted");
+        assert!(after[2].saturating_sub(before[2]) >= 2 * PAGE as u64, "the unmarked pages looked through are counted");
+        assert!(after[1] > before[1], "the write in an unmarked page is counted as one the marks missed");
     }
 
     #[test]
@@ -3907,17 +3920,33 @@ struct MarkedWrites {
 
 /// `VICTORY_MARKS_VERIFY=1`: every declared range is looked through whole,
 /// as without marks, and the pieces that differ in parts no shader marked
-/// are counted (they should be none).
-fn marks_verify() -> bool {
+/// are counted (they should be none), with what was looked through to find
+/// them ([`MARKS_LEFT_OUT`]). Exact when submissions are waited for
+/// (`VICTORY_RELAY=0`): with the relay, a flight still in the air can write
+/// a page a landing one declared (a piece counted that its own marks name),
+/// or have its write taken into the snapshot by an earlier landing.
+pub(crate) fn marks_verify() -> bool {
+    #[cfg(test)]
+    if VERIFY_HERE.with(std::cell::Cell::get) {
+        return true;
+    }
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_MARKS_VERIFY").is_some_and(|v| v == "1"))
 }
 
-/// Of the declared ranges of submissions looked through since the last
-/// frame-rate line: bytes left out because no shader marked their pages,
-/// and (with [`marks_verify`]) pieces that differed there all the same.
-pub(crate) static MARKS_LEFT_OUT: [std::sync::atomic::AtomicU64; 2] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+#[cfg(test)]
+thread_local! {
+    /// Tests: [`marks_verify`] on for what this thread lands.
+    static VERIFY_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Of the declared ranges of submissions landed since the last frame-rate
+/// line: bytes left out because no shader marked their pages; and with
+/// [`marks_verify`], the pieces that differed there all the same, the bytes
+/// there looked through to find them, and the submissions so checked. The
+/// last two say how much was checked when nothing differed.
+pub(crate) static MARKS_LEFT_OUT: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
 /// The parts of `[from, to)` (title addresses) in pages `marked` names
 /// (with `in_page` true) or does not (false), joined, onto `out`. A page is
@@ -3991,6 +4020,8 @@ fn marked_compare(back: &[Declared], runs: &[&HostList], bitmaps: &[&[u32]]) -> 
             .collect();
         let differing: usize = crate::shadow::find_all(&work).iter().map(Vec::len).sum();
         MARKS_LEFT_OUT[1].fetch_add(differing as u64, Ordering::Relaxed);
+        MARKS_LEFT_OUT[2].fetch_add(left_out, Ordering::Relaxed);
+        MARKS_LEFT_OUT[3].fetch_add(1, Ordering::Relaxed);
         if differing != 0 {
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| {
