@@ -1490,7 +1490,11 @@ either a rendered one (mean grey difference 0.05 to 0.3 of 255 against its own r
   And at rest 16 million words of 3,444 copies in the card's memory are not their CPU side's, title memory being the
   CPU side's (0x7fffffff, 0x7fff7fff: what the card filled and nobody brings back): harmless until the title writes
   such a page. (The check's "no shader was declared to write the buffer" says nothing with the relay: only the
-  landing without it notes what was declared.)
+  landing without it notes what was declared.) With the check on the game's own path for landed pages (run d259)
+  the older values sent are as many, 66,000 words a second, in the same buffers (the two of 2 MiB had moved). With
+  `LEONIDA_FETCH_CHECK=1` as well (run d260: 356 to 362 fetched pieces checked a frame, 13 to 17 of them caught while
+  a later flight was at them and fetched again whole), 61,000: the pieces caught in between are a small part of
+  it, and what else puts card bytes there that never come back is not found yet.
 
 ## Mesh programs on 32-lane waves, and their own output counts (2026-11-28)
 
