@@ -280,18 +280,6 @@
       "test_tier": 3,
       "testing_hint": "On a GPU reporting conservative rasterization NOT_SUPPORTED (RX 580), confirm pipelines requesting it are created without E_INVALIDARG and draw. On a supporting GPU, confirm output and pipeline creation are unchanged."
     },
-    "2058:30457b210086c924df4be115feaded0128cfcc2e": {
-      "gpu_targets": [
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Correctness rests on external hardware-oracle references (AnyPS5 issues) that cannot be verified from this PR",
-        "The new tests exercise the recompiler path; the dxil/lower_valu.rs changes have no direct test coverage shown"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run gpu_shift_add_abs_neg_act_on_the_sign_bit and gpu_align_abs_neg_act_on_the_sign_bit, then confirm existing VOP3 integer tests with no abs/neg modifiers are unchanged. Check that the DXIL lowering matches the recompil"
-    },
     "2066:b81d47c33ef0529b6707496ce44de3b43a1d1850": {
       "gpu_targets": [
         "nvidia",

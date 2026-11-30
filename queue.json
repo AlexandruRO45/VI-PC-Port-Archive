@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T02:11:21Z",
+  "generated_at": "2026-11-30T02:12:40Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 398,
-    "needing_tests": 172,
-    "ready_to_merge": 12,
-    "llm_cached": 172,
-    "llm_calls_this_run": 1
+    "needing_tests": 171,
+    "ready_to_merge": 13,
+    "llm_cached": 171,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -847,38 +847,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2058,
-      "title": "Recompiler: VOP3 abs / neg on the shift-add and align ops act on the sign bit",
-      "url": "https://github.com/xcl-dev/xcl/pull/2058",
-      "author": "upipibi",
-      "base": "main",
-      "head_sha": "30457b210086c924df4be115feaded0128cfcc2e",
-      "updated_at": "2026-11-30T02:08:58Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run gpu_shift_add_abs_neg_act_on_the_sign_bit and gpu_align_abs_neg_act_on_the_sign_bit, then confirm existing VOP3 integer tests with no abs/neg modifiers are unchanged. Check that the DXIL lowering matches the recompil",
-      "red_flags": [
-        "Correctness rests on external hardware-oracle references (AnyPS5 issues) that cannot be verified from this PR",
-        "The new tests exercise the recompiler path; the dxil/lower_valu.rs changes have no direct test coverage shown"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1872,
       "title": "Tests: isolate the default data folder per process",
       "url": "https://github.com/xcl-dev/xcl/pull/1872",
@@ -916,7 +884,7 @@
       "author": "emirduran707",
       "base": "main",
       "head_sha": "dbf5dd9d83624f846accccb6f57a0b34f3eacc3c",
-      "updated_at": "2026-11-28T16:48:35Z",
+      "updated_at": "2026-11-30T02:11:11Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1160,7 +1128,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "7d1c008da9127bde6076023cd3856a92dbb04c40",
-      "updated_at": "2026-11-28T17:48:13Z",
+      "updated_at": "2026-11-30T02:11:14Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5331,6 +5299,16 @@
       "head_sha": "71f2ceb5a05951f8d3d1f6aebe92c13eec240317",
       "checked_by": [
         "KOLESNiii",
+        "throny"
+      ]
+    },
+    {
+      "number": 2058,
+      "title": "Recompiler: VOP3 abs / neg on the shift-add and align ops act on the sign bit",
+      "url": "https://github.com/xcl-dev/xcl/pull/2058",
+      "head_sha": "30457b210086c924df4be115feaded0128cfcc2e",
+      "checked_by": [
+        "relativespace2K",
         "throny"
       ]
     }
