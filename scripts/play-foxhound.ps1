@@ -28,6 +28,10 @@ param(
     [ValidateSet('off', 'dlaa', 'quality', 'balanced', 'performance')][string]$Dlss = 'balanced',
     # DLSS Frame Generation (RTX 40 or later, hardware-accelerated GPU scheduling on); needs DLSS.
     [switch]$FrameGen,
+    # Card memory budget in MB for this process when frame generation is on (0: 9000). Frame
+    # generation needs room for the extra frames: at the full budget a 12 GB card's Streamline
+    # reports "Exceeded VRAM budget", its upscaler starts failing and no generated frame is shown.
+    [ValidateRange(0, 65536)][int]$VramBudgetMB = 0,
     # Frames begin every 1/Fps s whatever the title asks (it asks 1/30); the frame time is the layer's limit.
     [ValidateRange(1, 1000)][int]$Fps = 0,
     [switch]$PrepareOnly,
@@ -81,7 +85,11 @@ if ($Dlss -ne 'off') {
     $sl = if ($env:VICTORY_STREAMLINE_DIR) { $env:VICTORY_STREAMLINE_DIR } else { 'C:\dev\sdk\streamline-sdk-v2.14.16\bin\x64' }
     if (Test-Path (Join-Path $sl 'sl.interposer.dll')) {
         $settings.VICTORY_DLSS = '1'; $settings.VICTORY_DLSS_MODE = $Dlss; $settings.VICTORY_STREAMLINE_DIR = $sl
-        if ($FrameGen) { $settings.VICTORY_FRAMEGEN = '1' }
+        if ($FrameGen) {
+            $settings.VICTORY_FRAMEGEN = '1'
+            if ($VramBudgetMB -eq 0) { $VramBudgetMB = 9000 }
+            $settings.VICTORY_VRAM_BUDGET_MB = [string]$VramBudgetMB
+        }
     } else {
         Write-Host "No NVIDIA Streamline in $sl (set VICTORY_STREAMLINE_DIR, see README): running without DLSS."
     }
