@@ -2141,6 +2141,25 @@ if(BUILD_TESTING)
   add_test(NAME spirv_capability COMMAND spirv_capability_test)
 endif()
 
+# CPU-only header tests (no Vulkan or Windows headers): indirect draw stats, dev-overlay build status,
+# title image census, and compute warm-up pipeline wait window.
+add_executable(indirect_draw_stats_test test/indirect_draw_stats_test.cpp)
+add_executable(dev_status_test test/dev_status_test.cpp)
+add_executable(d3d12_title_image_census_test test/d3d12_title_image_census_test.cpp)
+add_executable(pipeline_wait_test test/pipeline_wait_test.cpp)
+if(MSVC)
+  target_compile_definitions(indirect_draw_stats_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+  foreach(_cpu_test indirect_draw_stats_test dev_status_test d3d12_title_image_census_test pipeline_wait_test)
+    target_compile_options(${_cpu_test} PRIVATE /W4 /permissive- /EHsc /utf-8)
+  endforeach()
+endif()
+if(BUILD_TESTING)
+  add_test(NAME indirect_draw_stats COMMAND indirect_draw_stats_test)
+  add_test(NAME dev_status COMMAND dev_status_test)
+  add_test(NAME d3d12_title_image_census COMMAND d3d12_title_image_census_test)
+  add_test(NAME pipeline_wait COMMAND pipeline_wait_test)
+endif()
+
 # GPU test and pipeline tools load Vulkan at run time, so only the Vulkan headers are needed at build time.
 # Nothing is downloaded unless asked: set VULKAN_SDK, install the Vulkan headers, pass
 # -DLEONIDA_VULKAN_HEADERS_FETCH=ON to download the pinned Khronos Vulkan-Headers release once at configure time
@@ -2193,6 +2212,15 @@ if(TARGET Vulkan::Headers)
   add_executable(vulkan_device_markers_test test/vulkan_device_markers_test.cpp)
   target_link_libraries(vulkan_device_markers_test PRIVATE Vulkan::Headers)
   add_test(NAME vulkan_device_markers COMMAND vulkan_device_markers_test)
+  # Queue-family selection, slot load balancing and timestamp support (src/queue_families.h), on the CPU.
+  add_executable(queue_families_test test/queue_families_test.cpp)
+  target_link_libraries(queue_families_test PRIVATE Vulkan::Headers)
+  if(MSVC)
+    target_compile_options(queue_families_test PRIVATE /W4 /permissive- /utf-8)
+  endif()
+  if(BUILD_TESTING)
+    add_test(NAME queue_families COMMAND queue_families_test)
+  endif()
   # The submit lock's owner tracking, waiter count, submit handoff and compile gate (SubmitMutex), on the CPU.
   if(WIN32)
     add_executable(submit_mutex_test test/submit_mutex_test.cpp)

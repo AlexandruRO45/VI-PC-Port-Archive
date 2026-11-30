@@ -18,6 +18,8 @@ SOURCE = Path(os.environ.get("LEONIDA_RUNTIME_TEST_SOURCE",
 
 # d3d12_clear_test is deliberately run by hand until #521's tie rounding lands.
 NOT_IN_CTEST = {"d3d12_clear_test"}
+# Every runtime/test/*_test.cpp on disk must be wired into runtime/CMakeLists.txt.
+UNWIRED_TEST_SOURCES = set()
 
 
 def strip_cmake_comments(text):
@@ -32,6 +34,72 @@ def strip_cmake_comments(text):
         return re.sub(r"[^\r\n]", " ", token) if token.startswith("#") else token
 
     return tokens.sub(replace, text)
+
+
+def expand_cmake_foreach(text):
+    """Expand literal-item foreach(...)/endforeach() blocks in comment-stripped CMake text."""
+    pattern = re.compile(r"\b(foreach|endforeach)\s*\(([^)]*)\)", re.IGNORECASE | re.S)
+    stack = [(None, [])]
+    pos = 0
+    for match in pattern.finditer(text):
+        stack[-1][1].append(text[pos:match.start()])
+        pos = match.end()
+        kind = match.group(1).lower()
+        if kind == "foreach":
+            stack.append((match.group(2), []))
+            continue
+        if len(stack) == 1:
+            stack[0][1].append(match.group(0))
+            continue
+        header, body_parts = stack.pop()
+        body = "".join(body_parts)
+        args = re.findall(r'"(?:\\.|[^"\\])*"|\S+', header)
+        if not args:
+            stack[-1][1].append(body)
+            continue
+        var, rest = args[0], args[1:]
+        if not re.fullmatch(r"[A-Za-z0-9_]+", var):
+            stack[-1][1].append(body)
+            continue
+        upper_rest = [tok.upper() for tok in rest]
+        if upper_rest and upper_rest[0] == "RANGE":
+            stack[-1][1].append(body)
+            continue
+        if upper_rest and upper_rest[0] == "IN":
+            if len(upper_rest) >= 2 and upper_rest[1] == "ITEMS":
+                items = [tok.strip('"') for tok in rest[2:]]
+            else:
+                stack[-1][1].append(body)
+                continue
+        else:
+            items = [tok.strip('"') for tok in rest]
+        placeholder = f"${{{var}}}"
+        for item in items:
+            stack[-1][1].append(body.replace(placeholder, item))
+    stack[-1][1].append(text[pos:])
+    while len(stack) > 1:
+        _, body_parts = stack.pop()
+        stack[-1][1].extend(body_parts)
+    return "".join(stack[0][1])
+
+
+def referenced_test_sources(text):
+    """Relative ``test/.../*_test.cpp`` paths wired into build targets in CMakeLists.txt."""
+    expanded = expand_cmake_foreach(strip_cmake_comments(text))
+    sources = set()
+    for match in re.finditer(r"\b(?:add_executable|add_library|target_sources)\s*\(([^)]*)\)",
+                             expanded, re.IGNORECASE | re.S):
+        for src in re.findall(r"(?:^|[\s\"'/])(test/[A-Za-z0-9_./-]*_test\.cpp)\b", match.group(1)):
+            sources.add(src)
+    return sources
+
+
+def disk_test_sources(runtime_dir):
+    """Relative ``test/.../*_test.cpp`` paths present on disk under ``runtime_dir / 'test'``."""
+    test_dir = Path(runtime_dir) / "test"
+    if not test_dir.is_dir():
+        return set()
+    return {p.relative_to(runtime_dir).as_posix() for p in test_dir.rglob("*_test.cpp")}
 
 
 def built_test_executables(text):
@@ -56,6 +124,51 @@ class CTestRegistrationTest(unittest.TestCase):
     def test_the_exception_is_still_the_only_one(self):
         # An allowlist that grows unnoticed is how this bug happens again.
         self.assertEqual(NOT_IN_CTEST & built_test_executables(self.cmake), {"d3d12_clear_test"})
+
+    def test_all_test_sources_on_disk_are_wired_in_cmake(self):
+        on_disk = disk_test_sources(ROOT / "runtime")
+        self.assertTrue(on_disk, "expected runtime/test/*_test.cpp files on disk")
+        wired = referenced_test_sources(self.cmake)
+        unwired = on_disk - wired - UNWIRED_TEST_SOURCES
+        self.assertEqual(
+            unwired,
+            set(),
+            f"runtime/test/*_test.cpp files not wired in runtime/CMakeLists.txt: {sorted(unwired)}",
+        )
+
+    def test_referenced_test_sources_handles_foreach_and_ignores_comments(self):
+        text = (
+            "add_executable(direct_test test/direct_test.cpp)\n"
+            "target_sources(direct_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test/extra_test.cpp)\n"
+            "foreach(_context_test alpha beta)\n"
+            "  add_executable(${_context_test}_test test/${_context_test}_test.cpp)\n"
+            "endforeach()\n"
+            "foreach(target IN ITEMS gamma_test delta_test)\n"
+            "  add_executable(${target} test/${target}.cpp)\n"
+            "endforeach()\n"
+            "# add_executable(commented_test test/commented_test.cpp)\n"
+            'message(STATUS "test/message_only_test.cpp")\n'
+        )
+        self.assertEqual(
+            referenced_test_sources(text),
+            {
+                "test/direct_test.cpp",
+                "test/extra_test.cpp",
+                "test/alpha_test.cpp",
+                "test/beta_test.cpp",
+                "test/gamma_test.cpp",
+                "test/delta_test.cpp",
+            },
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp) / "test"
+            tdir.mkdir()
+            (tdir / "direct_test.cpp").write_text("int main() { return 0; }\n", encoding="utf-8", newline="\n")
+            (tdir / "orphan_test.cpp").write_text("int main() { return 0; }\n", encoding="utf-8", newline="\n")
+            self.assertEqual(
+                disk_test_sources(Path(tmp)) - referenced_test_sources(text),
+                {"test/orphan_test.cpp"},
+            )
 
     def test_comments_do_not_build_or_register_tests(self):
         text = (
