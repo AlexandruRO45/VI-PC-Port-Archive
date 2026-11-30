@@ -149,7 +149,10 @@ impl Heap {
         self.host
             .get_or_init(|| {
                 let step = u64::from(increment(self.desc.kind)?);
-                let mut h = std::sync::Arc::new(host::HostHeap::new(self.samplers(), self.desc.count)?);
+                let mut h = std::sync::Arc::new(host::HostHeap::new(
+                    self.samplers(),
+                    self.desc.count,
+                )?);
                 {
                     let mut batch = host::QueueFlusher::new_unpublished(
                         std::sync::Arc::get_mut(&mut h).expect("new host heap has one owner"),
@@ -158,6 +161,9 @@ impl Heap {
                         batch.mirror(i, self.start + u64::from(i) * step, false);
                     }
                 }
+                std::sync::Arc::get_mut(&mut h)
+                    .expect("new host heap has one owner")
+                    .bind_title(std::ptr::from_ref(self) as usize);
                 Some(h)
             })
             .as_ref()
@@ -984,6 +990,24 @@ pub(crate) fn with_heap<T>(
     std::sync::Arc::ptr_eq(host, expected).then(|| f(heap, host))
 }
 
+/// `f` of the registered title heap and host heap with `expected_id`, while
+/// title descriptor memory remains live.
+#[cfg(windows)]
+pub(crate) fn with_heap_id<T>(
+    heap: usize,
+    expected_id: u64,
+    f: impl FnOnce(&Heap, &host::HostHeap) -> T,
+) -> Option<T> {
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: registered heaps are live (removed when dropped).
+    let heap = heaps
+        .iter()
+        .any(|&(_, _, h)| h == heap)
+        .then(|| unsafe { &*(heap as *const Heap) })?;
+    let host = heap.host.get()?.as_ref()?;
+    (host.id() == expected_id).then(|| f(heap, host))
+}
+
 /// Gives back a batch of dynamic slot ranges under a single `SHADER_HEAPS`
 /// read lock, grouping consecutive runs belonging to the same heap and `id`.
 #[cfg(windows)]
@@ -1032,8 +1056,10 @@ pub(crate) fn with_view_heap<T>(f: impl FnOnce(&host::HostHeap) -> T) -> Option<
         .map(|&(_, _, at)| unsafe { &*(at as *const Heap) })
         .filter(|heap| !heap.samplers())
         .filter_map(|heap| heap.host.get()?.as_ref())
-        .max_by_key(|host| host.count())?;
-    Some(f(host))
+        .max_by_key(|host| host.count())?
+        .clone();
+    drop(heaps);
+    Some(f(&host))
 }
 
 /// A constant-buffer view in slot `index` of the shader heap `heap`, if it

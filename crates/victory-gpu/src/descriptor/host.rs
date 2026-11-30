@@ -128,6 +128,11 @@ pub(crate) struct HostHeap {
     /// list resetting after a title heap was replaced at the same address does
     /// not free slots belonging to the new heap.
     id: u64,
+    /// Registered title heap that owns the descriptor records.
+    title: usize,
+    /// A lifetime token copied into deferred work without retaining this
+    /// heap.
+    owner: Option<std::sync::Arc<()>>,
     pub(crate) buffer_sweep: Mutex<crate::draw::BufferSweep>,
     pub(crate) buffer_frame: std::sync::atomic::AtomicU64,
     pub(crate) heap: ID3D12DescriptorHeap,
@@ -321,9 +326,11 @@ static RESHOWN_AFTER: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 struct Flip {
     /// The submission to wait for.
     after: u64,
-    /// The heap (its address), the slot, where its record is and which
-    /// record it was.
-    heap: usize,
+    /// The heap identity and lifetime, the slot, where its record is and
+    /// which record it was.
+    heap_id: u64,
+    title: usize,
+    owner: std::sync::Weak<()>,
     index: u32,
     handle: u64,
     key: u64,
@@ -369,7 +376,7 @@ pub(crate) fn show_new_later() -> bool {
 
 /// Slots [`show_new_later`] holds back now: heap, slot, record. (A slot
 /// held back is held once, not again at each draw that reads it.)
-static NEW_PENDING: std::sync::LazyLock<Mutex<std::collections::HashSet<(usize, u32, u64)>>> =
+static NEW_PENDING: std::sync::LazyLock<Mutex<std::collections::HashSet<(u64, u32, u64)>>> =
     std::sync::LazyLock::new(Default::default);
 
 /// Slots held back by [`show_new_later`] since the start.
@@ -531,6 +538,9 @@ static FLIPS: Mutex<Vec<Flip>> = Mutex::new(Vec::new());
 /// promote them out of the `neutral()` gray stand-in before sampling them.
 pub(crate) struct PendingListFlip {
     id: u64,
+    /// 0: active, 1: cancelled, 2+: its originating list submitted after
+    /// this value minus two.
+    state: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub(crate) origin: (usize, u64),
     flip: Flip,
 }
@@ -553,6 +563,7 @@ static NEXT_PENDING_FLIP: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 static PENDING_LIST_FLIPS: Mutex<Vec<PendingListFlip>> = Mutex::new(Vec::new());
 static PENDING_LIST_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+#[cfg(test)]
 fn take_pending_list_flip(id: u64) -> Option<Flip> {
     if PENDING_LIST_COUNT.load(std::sync::atomic::Ordering::Acquire) == 0 {
         return None;
@@ -564,8 +575,93 @@ fn take_pending_list_flip(id: u64) -> Option<Flip> {
     Some(entry.flip)
 }
 
+#[cfg(test)]
 fn remove_pending_list_flip(id: u64) {
     let _ = take_pending_list_flip(id);
+}
+
+fn cancel_pending_list_flip(id: u64, state: &std::sync::atomic::AtomicU64) {
+    let mut pending = PENDING_LIST_FLIPS.lock().unwrap_or_else(|e| e.into_inner());
+    if state
+        .compare_exchange(
+            0,
+            1,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
+        .is_ok()
+        && let Some(pos) = pending.iter().position(|p| p.id == id)
+    {
+        pending.swap_remove(pos);
+        PENDING_LIST_COUNT.store(pending.len(), std::sync::atomic::Ordering::Release);
+    }
+}
+
+fn submit_pending_list_flip(
+    id: u64,
+    state: &std::sync::atomic::AtomicU64,
+    after: u64,
+) -> Option<Flip> {
+    let mut pending = PENDING_LIST_FLIPS.lock().unwrap_or_else(|e| e.into_inner());
+    state.store(
+        after.saturating_add(2),
+        std::sync::atomic::Ordering::Release,
+    );
+    let pos = pending.iter().position(|p| p.id == id)?;
+    let entry = pending.swap_remove(pos);
+    PENDING_LIST_COUNT.store(pending.len(), std::sync::atomic::Ordering::Release);
+    Some(entry.flip)
+}
+
+fn restore_pending_list_flip_state(item: PendingListFlip) {
+    let submitted = {
+        let mut pending = PENDING_LIST_FLIPS.lock().unwrap_or_else(|e| e.into_inner());
+        match item.state.load(std::sync::atomic::Ordering::Acquire) {
+            0 => {
+                pending.push(item);
+                PENDING_LIST_COUNT.store(pending.len(), std::sync::atomic::Ordering::Release);
+                return;
+            }
+            1 => return,
+            after => {
+                let mut flip = item.flip;
+                flip.after = after - 2;
+                flip
+            }
+        }
+    };
+    push_live_flip(submitted);
+}
+
+fn push_live_flip(flip: Flip) {
+    let push = |flip: Flip| {
+        let mut flips = FLIPS.lock().unwrap_or_else(|e| e.into_inner());
+        if flip.owner.upgrade().is_some() {
+            flips.push(flip);
+        }
+    };
+    if flip.title == 0 {
+        push(flip);
+    } else {
+        let (title, id) = (flip.title, flip.heap_id);
+        let _ = super::with_heap_id(title, id, |_, _| push(flip));
+    }
+}
+
+fn remove_heap_flip_state(id: u64) {
+    FLIPS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|flip| flip.heap_id != id);
+    {
+        let mut pending = PENDING_LIST_FLIPS.lock().unwrap_or_else(|e| e.into_inner());
+        pending.retain(|item| item.flip.heap_id != id);
+        PENDING_LIST_COUNT.store(pending.len(), std::sync::atomic::Ordering::Release);
+    }
+    NEW_PENDING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|&(heap_id, _, _)| heap_id != id);
 }
 
 /// Makes the slots whose new texture's upload has run
@@ -2138,14 +2234,14 @@ pub(crate) fn slot_story(slot: u32) -> String {
 
 /// Host heaps' GPU ranges (start, bytes, bytes per slot, sampler), for
 /// device-removed reports: a shader indexing a heap past its end faults.
-static GPU_RANGES: Mutex<Vec<(u64, u64, u64, bool)>> = Mutex::new(Vec::new());
+static GPU_RANGES: Mutex<Vec<(u64, u64, u64, u64, bool)>> = Mutex::new(Vec::new());
 
 /// For device-removed reports: where host GPU address `va` lies against
 /// the host descriptor heaps.
 pub(crate) fn near_heaps(va: u64) -> String {
     let ranges = GPU_RANGES.lock().unwrap_or_else(|e| e.into_inner());
     let mut text = String::new();
-    for &(start, bytes, step, sampler) in ranges.iter() {
+    for &(_, start, bytes, step, sampler) in ranges.iter() {
         let kind = if sampler { "sampler" } else { "view" };
         let place = if va < start {
             format!("{:#x} below", start - va)
@@ -2157,6 +2253,13 @@ pub(crate) fn near_heaps(va: u64) -> String {
         text.push_str(&format!("; {kind} heap {start:#x}+{bytes:#x}: {place}"));
     }
     text
+}
+
+fn remove_gpu_range(id: u64) {
+    GPU_RANGES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|&(heap_id, ..)| heap_id != id);
 }
 
 /// The host's limit for shader-visible view heaps on resource binding
@@ -2386,7 +2489,9 @@ impl HostHeap {
         tracing::debug!(count, sampler, "host descriptor heap");
         // SAFETY: a live shader-visible heap.
         let gpu = unsafe { heap.GetGPUDescriptorHandleForHeapStart().ptr };
+        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         GPU_RANGES.lock().unwrap_or_else(|e| e.into_inner()).push((
+            id,
             gpu,
             u64::from(size) * u64::from(step),
             u64::from(step),
@@ -2407,7 +2512,9 @@ impl HostHeap {
             .flatten();
         let marks = std::sync::Arc::new(QueueMarks::new(if sampler { 0 } else { count as usize }));
         let h = HostHeap {
-            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            id,
+            title: 0,
+            owner: Some(std::sync::Arc::new(())),
             buffer_sweep: Mutex::default(),
             buffer_frame: std::sync::atomic::AtomicU64::new(u64::MAX),
             heap,
@@ -2464,6 +2571,44 @@ impl HostHeap {
         Some(h)
     }
 
+    pub(crate) fn bind_title(&mut self, title: usize) {
+        debug_assert_eq!(self.title, 0);
+        self.title = title;
+    }
+
+    fn weak_owner(&self) -> std::sync::Weak<()> {
+        std::sync::Arc::downgrade(self.owner.as_ref().expect("live host heap has an owner"))
+    }
+
+    fn owns_flip(&self, flip: &Flip) -> bool {
+        flip.heap_id == self.id && std::sync::Weak::ptr_eq(&flip.owner, &self.weak_owner())
+    }
+
+    fn record_key(&self, handle: u64) -> u64 {
+        if self.title == 0 {
+            return record_key(handle);
+        }
+        super::with_heap_id(self.title, self.id, |_, _| record_key(handle)).unwrap_or(0)
+    }
+
+    fn checked_view_at_slot(&self, handle: u64) -> Option<Option<(View, u64)>> {
+        let read = || {
+            let key = record_key(handle);
+            let view = (key != 0)
+                .then(|| view_at(key as u32, (key >> 32) as u32))
+                .flatten();
+            view.map(|view| (view, key))
+        };
+        if self.title == 0 {
+            return Some(read());
+        }
+        super::with_heap_id(self.title, self.id, |_, _| read())
+    }
+
+    fn view_at_slot(&self, handle: u64) -> Option<(View, u64)> {
+        self.checked_view_at_slot(handle).flatten()
+    }
+
     /// Makes the first `total` slots null: one null slot in a CPU-side heap,
     /// doubled by copies to a block, the block copied over the heap.
     fn fill_null(&self, kind: D3D12_DESCRIPTOR_HEAP_TYPE, total: u32) -> windows::core::Result<()> {
@@ -2516,6 +2661,14 @@ impl HostHeap {
     fn null_sampler(&self, index: u32) {
         null_sampler(self.at(index));
         self.put(index);
+    }
+}
+
+impl Drop for HostHeap {
+    fn drop(&mut self) {
+        self.owner.take();
+        remove_heap_flip_state(self.id);
+        remove_gpu_range(self.id);
     }
 }
 
@@ -2981,12 +3134,7 @@ impl HostHeap {
         if index >= self.count {
             return false;
         }
-        // SAFETY: the handle is a descriptor slot in title memory.
-        let [tag, i, generation] = unsafe { (handle as *const [u32; 3]).read_unaligned() };
-        let key = u64::from(generation) << 32 | u64::from(i);
-        if tag != VIEW_TAG {
-            return false;
-        }
+        let key = self.record_key(handle);
         // And the slot holds a host resource: a slot is also noted as made
         // from a view the host could not make (`make` gave nothing, the
         // slot is null and keeps nothing). The host copy of such a
@@ -3152,7 +3300,7 @@ impl HostHeap {
     /// Whether host slot `index` shows the placed texture the title's record
     /// at `handle` views, by an earlier view of it.
     pub(crate) fn texture_slot_shows_other(&self, index: u32, handle: u64) -> bool {
-        let key = record_key(handle);
+        let key = self.record_key(handle);
         let Some(shown) = self.made.get(index) else {
             return false;
         };
@@ -3184,7 +3332,7 @@ impl HostHeap {
     /// is shown. False: it shows it, or there is none.
     fn show_later(&self, index: u32, handle: u64) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
-        let key = record_key(handle);
+        let key = self.record_key(handle);
         let view = view_at(key as u32, (key >> 32) as u32);
         let (true, Some(view)) = (key != 0, view) else {
             return false;
@@ -3227,11 +3375,18 @@ impl HostHeap {
         if !self.show_later(index, handle) {
             return;
         }
-        let (heap, key) = (std::ptr::from_ref(self) as usize, record_key(handle));
-        let late = Some(crate::frame::current());
+        let flip = Flip {
+            after: 0,
+            heap_id: self.id,
+            title: self.title,
+            owner: self.weak_owner(),
+            index,
+            handle,
+            key: self.record_key(handle),
+            late: Some(crate::frame::current()),
+        };
         job.then(move || {
-            let flip = Flip { after: 0, heap, index, handle, key, late };
-            FLIPS.lock().unwrap_or_else(|e| e.into_inner()).push(flip);
+            push_live_flip(flip);
         });
     }
 
@@ -3243,7 +3398,7 @@ impl HostHeap {
             && !crate::texture::BAKING.get()
             && index < self.count
             && !self.texture_slot_made_from(index, handle)
-            && let Some(view) = super::view(handle)
+            && let Some((view, _)) = self.view_at_slot(handle)
             && let Some(View::Shader(resource, _)) = placed_texture(&view).or(Some(view))
             && crate::resource::buffer_bytes(resource as crate::object::This).is_none()
             && crate::resource::host_resource(resource as crate::object::This).is_some_and(crate::pool::fresh)
@@ -3256,19 +3411,30 @@ impl HostHeap {
 
     fn flip(&self, list: &crate::host::HostList, index: u32, handle: u64, late: Option<u64>) {
         use std::sync::atomic::Ordering::{Relaxed, Release};
-        let (heap, key) = (std::ptr::from_ref(self) as usize, record_key(handle));
+        let key = self.record_key(handle);
         let id = NEXT_PENDING_FLIP.fetch_add(1, Relaxed);
+        let state = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let origin = (std::ptr::from_ref(list) as usize, list.epoch());
         {
             let mut pending = PENDING_LIST_FLIPS.lock().unwrap_or_else(|e| e.into_inner());
             pending.push(PendingListFlip {
                 id,
+                state: state.clone(),
                 origin,
-                flip: Flip { after: 0, heap, index, handle, key, late },
+                flip: Flip {
+                    after: 0,
+                    heap_id: self.id,
+                    title: self.title,
+                    owner: self.weak_owner(),
+                    index,
+                    handle,
+                    key,
+                    late,
+                },
             });
             PENDING_LIST_COUNT.store(pending.len(), Release);
         }
-        struct PendingGuard(u64);
+        struct PendingGuard(u64, std::sync::Arc<std::sync::atomic::AtomicU64>);
         impl PendingGuard {
             fn id(&self) -> u64 {
                 self.0
@@ -3276,19 +3442,20 @@ impl HostHeap {
         }
         impl Drop for PendingGuard {
             fn drop(&mut self) {
-                remove_pending_list_flip(self.0);
+                cancel_pending_list_flip(self.0, &self.1);
             }
         }
-        let guard = PendingGuard(id);
+        let guard = PendingGuard(id, state);
         list.defer_host(move || {
             // Call a `&self` method so Rust 2021+ moves the whole `guard`
             // into this closure rather than copying `guard.0` and dropping
             // `guard` immediately at the end of `flip()`.
-            let Some(mut flip) = take_pending_list_flip(guard.id()) else {
+            let Some(flip) =
+                submit_pending_list_flip(guard.id(), &guard.1, crate::host::submissions().0)
+            else {
                 return;
             };
-            flip.after = crate::host::submissions().0;
-            FLIPS.lock().unwrap_or_else(|e| e.into_inner()).push(flip);
+            push_live_flip(flip);
         });
     }
 
@@ -3296,17 +3463,19 @@ impl HostHeap {
     /// settling in-flight GPU submissions before exposing real textures to a
     /// one-shot decoration bake draw.
     pub(crate) fn needs_gpu_settle_for_bake(&self) -> bool {
-        let own = std::ptr::from_ref(self) as usize;
         let finished = crate::host::submissions().1;
         if PENDING_LIST_COUNT.load(std::sync::atomic::Ordering::Acquire) > 0 {
             let pending = PENDING_LIST_FLIPS.lock().unwrap_or_else(|e| e.into_inner());
-            if pending.iter().any(|p| p.flip.heap == own) {
+            if pending.iter().any(|p| self.owns_flip(&p.flip)) {
                 return true;
             }
         }
         {
             let flips = FLIPS.lock().unwrap_or_else(|e| e.into_inner());
-            if flips.iter().any(|f| f.heap == own && f.after > finished) {
+            if flips
+                .iter()
+                .any(|f| self.owns_flip(f) && f.after > finished)
+            {
                 return true;
             }
         }
@@ -3322,10 +3491,9 @@ impl HostHeap {
         if PENDING_LIST_COUNT.load(std::sync::atomic::Ordering::Acquire) == 0 {
             return Vec::new();
         }
-        let own = std::ptr::from_ref(self) as usize;
         let mut pending = PENDING_LIST_FLIPS.lock().unwrap_or_else(|e| e.into_inner());
         let (mine, rest): (Vec<PendingListFlip>, Vec<PendingListFlip>) =
-            pending.drain(..).partition(|p| p.flip.heap == own);
+            pending.drain(..).partition(|p| self.owns_flip(&p.flip));
         *pending = rest;
         PENDING_LIST_COUNT.store(pending.len(), std::sync::atomic::Ordering::Release);
         mine
@@ -3335,14 +3503,20 @@ impl HostHeap {
     /// [`HostHeap::take_pending_list_flips`] so its originating command list
     /// still flips it out of `neutral()` once submitted.
     pub(crate) fn restore_pending_list_flip(&self, item: PendingListFlip) {
-        let mut pending = PENDING_LIST_FLIPS.lock().unwrap_or_else(|e| e.into_inner());
-        pending.push(item);
-        PENDING_LIST_COUNT.store(pending.len(), std::sync::atomic::Ordering::Release);
+        if !self.owns_flip(&item.flip) {
+            return;
+        }
+        restore_pending_list_flip_state(item);
     }
 
-    /// Whether title descriptor slot `handle` still holds record `key`.
-    pub(crate) fn slot_still_at(&self, handle: u64, key: u64) -> bool {
-        key != 0 && record_key(handle) == key
+    /// The live view at title descriptor slot `handle`, if it still holds
+    /// `key`.
+    pub(crate) fn view_still_at(&self, handle: u64, key: u64) -> Option<View> {
+        if key == 0 {
+            return None;
+        }
+        let (view, current) = self.view_at_slot(handle)?;
+        (current == key).then_some(view)
     }
 
     /// Looks up `(view, key)` for slot `index` prior to a synchronous bake
@@ -3353,9 +3527,7 @@ impl HostHeap {
         if index >= self.count {
             return None;
         }
-        let key = record_key(handle);
-        let view = (key != 0).then(|| view_at(key as u32, (key >> 32) as u32)).flatten()?;
-        Some((view, key))
+        self.view_at_slot(handle)
     }
 
     /// Exposes the real host descriptor for slot `index` after its synchronous
@@ -3370,7 +3542,7 @@ impl HostHeap {
             if self.made.get(index) == Some(key) {
                 return false;
             }
-            if record_key(handle) != key {
+            if self.record_key(handle) != key {
                 return false;
             }
             let Some(view) = view_at(key as u32, (key >> 32) as u32) else {
@@ -3402,9 +3574,9 @@ impl HostHeap {
             if flips.is_empty() {
                 return 0;
             }
-            let own = std::ptr::from_ref(self) as usize;
-            let (ready, wait): (Vec<Flip>, Vec<Flip>) =
-                flips.drain(..).partition(|f| f.after <= finished && f.heap == own);
+            let (ready, wait): (Vec<Flip>, Vec<Flip>) = flips
+                .drain(..)
+                .partition(|f| f.after <= finished && self.owns_flip(f));
             *flips = wait;
             ready
         };
@@ -3413,7 +3585,7 @@ impl HostHeap {
             let mut pending = NEW_PENDING.lock().unwrap_or_else(|e| e.into_inner());
             if !pending.is_empty() {
                 for f in &ready {
-                    pending.remove(&(f.heap, f.index, f.key));
+                    pending.remove(&(f.heap_id, f.index, f.key));
                 }
             }
         }
@@ -3431,7 +3603,11 @@ impl HostHeap {
             // (A slot shown late is null until now.)
             let view = view_at(f.key as u32, (f.key >> 32) as u32);
             let there = shown != 0 || f.late.is_some();
-            let (true, true, Some(view)) = (f.key != 0 && record_key(f.handle) == f.key, there, view) else {
+            let (true, true, Some(view)) = (
+                f.key != 0 && self.record_key(f.handle) == f.key,
+                there,
+                view,
+            ) else {
                 FLIPPED[1].fetch_add(1, Relaxed);
                 LATE[4].fetch_add(u64::from(f.late.is_some()), Relaxed);
                 continue;
@@ -4523,25 +4699,23 @@ impl HostHeap {
             }
             return None;
         }
-        // SAFETY: the handle is a descriptor slot in title memory.
-        let [tag, i, generation] = unsafe { (handle as *const [u32; 3]).read_unaligned() };
-        // Generations start at 1, so a made slot's key is never 0.
-        let key = u64::from(generation) << 32 | u64::from(i);
+        let Some(record) = self.checked_view_at_slot(handle) else {
+            return None;
+        };
+        let key = record.as_ref().map_or(0, |&(_, key)| key);
         // Made from this record, and nothing has changed it: most of the
         // asks, from five recording threads, behind one lock while another
         // held it to make a descriptor (15 % of a recording thread's time in
         // the opening, profile cpu-1).
-        if tag == VIEW_TAG
-            && quick_mirror()
+        if quick_mirror()
             && self.quick.get(index as usize).is_some_and(|k| k.load(std::sync::atomic::Ordering::Acquire) == key)
-            && let Some(view) = view_at(i, generation)
+            && let Some((view, _)) = record.as_ref()
         {
-            return Some(view);
+            return Some(view.clone());
         }
         let held = self.made.lock(index);
         let shown = self.made.get(index).unwrap_or(0);
-        let view = (tag == VIEW_TAG).then(|| view_at(i, generation)).flatten();
-        let Some(view) = view else {
+        let Some((view, _)) = record else {
             // Not a view of ours (never written, or of a resource the
             // title released): nothing to read.
             if shown != 0 {
@@ -4613,8 +4787,12 @@ impl HostHeap {
             {
                 // Asked again (each draw that reads the slot, each pass)
                 // while it waits: nothing more to do.
-                let own = (std::ptr::from_ref(self) as usize, index, key);
-                if !NEW_PENDING.lock().unwrap_or_else(|e| e.into_inner()).insert(own) {
+                let own = (self.id, index, key);
+                if !NEW_PENDING
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(own)
+                {
                     drop(held);
                     self.unmake_stale(index, stale);
                     return Some(view);
@@ -4635,8 +4813,17 @@ impl HostHeap {
                     self.keep(index, kept);
                 }
                 let late = Some(crate::frame::current());
-                let flip = Flip { after, heap: std::ptr::from_ref(self) as usize, index, handle, key, late };
-                FLIPS.lock().unwrap_or_else(|e| e.into_inner()).push(flip);
+                let flip = Flip {
+                    after,
+                    heap_id: self.id,
+                    title: self.title,
+                    owner: self.weak_owner(),
+                    index,
+                    handle,
+                    key,
+                    late,
+                };
+                push_live_flip(flip);
                 NEW_LATER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 drop(held);
                 self.unmake_stale(index, stale);
@@ -8020,22 +8207,38 @@ mod zero_alloc_tests {
 mod bake_flip_tests {
     use super::*;
 
+    fn flip(heap_id: u64, owner: &std::sync::Arc<()>, index: u32, key: u64) -> Flip {
+        Flip {
+            after: 0,
+            heap_id,
+            title: 0,
+            owner: std::sync::Arc::downgrade(owner),
+            index,
+            handle: 0,
+            key,
+            late: Some(1),
+        }
+    }
+
     #[test]
     fn pending_list_flips_promote_once_and_clean_up() {
-        let heap = 0xdead_beefusize;
+        let heap = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let owner = std::sync::Arc::new(());
         let id1 = NEXT_PENDING_FLIP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let id2 = NEXT_PENDING_FLIP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         {
             let mut pending = PENDING_LIST_FLIPS.lock().unwrap_or_else(|e| e.into_inner());
             pending.push(PendingListFlip {
                 id: id1,
+                state: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 origin: (1, 1),
-                flip: Flip { after: 0, heap, index: 7, handle: 0, key: 11, late: Some(1) },
+                flip: flip(heap, &owner, 7, 11),
             });
             pending.push(PendingListFlip {
                 id: id2,
+                state: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 origin: (2, 1),
-                flip: Flip { after: 0, heap, index: 8, handle: 0, key: 12, late: Some(1) },
+                flip: flip(heap, &owner, 8, 12),
             });
             PENDING_LIST_COUNT.store(pending.len(), std::sync::atomic::Ordering::Release);
         }
@@ -8048,7 +8251,8 @@ mod bake_flip_tests {
 
     #[test]
     fn deferred_flip_closure_keeps_pending_entry_alive_until_called_or_dropped() {
-        let heap = 0xcafe_babeusize;
+        let heap = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let owner = std::sync::Arc::new(());
         let id1 = NEXT_PENDING_FLIP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let id2 = NEXT_PENDING_FLIP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         {
@@ -8056,8 +8260,9 @@ mod bake_flip_tests {
             for (id, idx) in [(id1, 10), (id2, 11)] {
                 pending.push(PendingListFlip {
                     id,
+                    state: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
                     origin: (3, 1),
-                    flip: Flip { after: 0, heap, index: idx, handle: 0, key: 20, late: Some(1) },
+                    flip: flip(heap, &owner, idx, 20),
                 });
             }
             PENDING_LIST_COUNT.store(pending.len(), std::sync::atomic::Ordering::Release);
@@ -8084,6 +8289,167 @@ mod bake_flip_tests {
         assert_eq!(cb1(), None);
         drop(cb2);
         assert!(take_pending_list_flip(id2).is_none(), "dropping uncalled closure cleans up entry");
+    }
+
+    #[test]
+    fn heap_teardown_removes_only_its_flip_state() {
+        let heap = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let other = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let owner = std::sync::Arc::new(());
+        let other_owner = std::sync::Arc::new(());
+        let pending_id = NEXT_PENDING_FLIP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        FLIPS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend([flip(heap, &owner, 1, 10), flip(other, &other_owner, 2, 20)]);
+        {
+            let mut pending = PENDING_LIST_FLIPS.lock().unwrap_or_else(|e| e.into_inner());
+            pending.push(PendingListFlip {
+                id: pending_id,
+                state: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                origin: (4, 1),
+                flip: flip(heap, &owner, 3, 30),
+            });
+            PENDING_LIST_COUNT.store(pending.len(), std::sync::atomic::Ordering::Release);
+        }
+        NEW_PENDING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend([(heap, 4, 40), (other, 5, 50)]);
+
+        remove_heap_flip_state(heap);
+
+        assert!(
+            !FLIPS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .any(|f| f.heap_id == heap)
+        );
+        assert!(take_pending_list_flip(pending_id).is_none());
+        assert!(
+            !NEW_PENDING
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .any(|&(id, _, _)| id == heap)
+        );
+        let mut flips = FLIPS.lock().unwrap_or_else(|e| e.into_inner());
+        let other_flip = flips
+            .iter()
+            .position(|f| f.heap_id == other)
+            .expect("other heap flip survives");
+        flips.swap_remove(other_flip);
+        NEW_PENDING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(other, 5, 50));
+    }
+
+    #[test]
+    fn late_flip_callback_cannot_recreate_destroyed_heap_state() {
+        let heap = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let owner = std::sync::Arc::new(());
+        let queued = flip(heap, &owner, 9, 90);
+        drop(owner);
+
+        push_live_flip(queued);
+
+        assert!(
+            !FLIPS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .any(|f| f.heap_id == heap)
+        );
+    }
+
+    #[test]
+    fn bake_restore_observes_list_submission_and_cancellation() {
+        let heap = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let owner = std::sync::Arc::new(());
+        let id1 = NEXT_PENDING_FLIP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let id2 = NEXT_PENDING_FLIP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let id3 = NEXT_PENDING_FLIP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let state1 = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let state2 = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let state3 = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        {
+            let mut pending = PENDING_LIST_FLIPS.lock().unwrap_or_else(|e| e.into_inner());
+            pending.extend([
+                PendingListFlip {
+                    id: id1,
+                    state: state1.clone(),
+                    origin: (5, 1),
+                    flip: flip(heap, &owner, 6, 60),
+                },
+                PendingListFlip {
+                    id: id2,
+                    state: state2.clone(),
+                    origin: (6, 1),
+                    flip: flip(heap, &owner, 7, 70),
+                },
+                PendingListFlip {
+                    id: id3,
+                    state: state3.clone(),
+                    origin: (7, 1),
+                    flip: flip(heap, &owner, 8, 80),
+                },
+            ]);
+            PENDING_LIST_COUNT.store(pending.len(), std::sync::atomic::Ordering::Release);
+        }
+        let mut pending = PENDING_LIST_FLIPS.lock().unwrap_or_else(|e| e.into_inner());
+        let checked1_pos = pending.iter().position(|p| p.id == id1).unwrap();
+        let checked1 = pending.swap_remove(checked1_pos);
+        let checked2_pos = pending.iter().position(|p| p.id == id2).unwrap();
+        let checked2 = pending.swap_remove(checked2_pos);
+        let checked3_pos = pending.iter().position(|p| p.id == id3).unwrap();
+        let checked3 = pending.swap_remove(checked3_pos);
+        PENDING_LIST_COUNT.store(pending.len(), std::sync::atomic::Ordering::Release);
+        drop(pending);
+
+        assert!(submit_pending_list_flip(id1, &state1, 41).is_none());
+        cancel_pending_list_flip(id2, &state2);
+        restore_pending_list_flip_state(checked1);
+        restore_pending_list_flip_state(checked2);
+        restore_pending_list_flip_state(checked3);
+
+        {
+            let mut flips = FLIPS.lock().unwrap_or_else(|e| e.into_inner());
+            let submitted = flips
+                .iter()
+                .position(|f| f.heap_id == heap && f.index == 6)
+                .expect("submitted checked-out flip moves to ready state");
+            assert_eq!(flips[submitted].after, 41);
+            flips.swap_remove(submitted);
+        }
+        assert!(take_pending_list_flip(id2).is_none());
+        assert_eq!(
+            take_pending_list_flip(id3)
+                .expect("active origin is restored")
+                .index,
+            8
+        );
+    }
+
+    #[test]
+    fn gpu_range_teardown_is_by_heap_identity() {
+        let heap = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let other = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        GPU_RANGES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend([(heap, 100, 10, 1, false), (other, 100, 10, 1, false)]);
+
+        remove_gpu_range(heap);
+
+        let mut ranges = GPU_RANGES.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(!ranges.iter().any(|&(id, ..)| id == heap));
+        let other_range = ranges
+            .iter()
+            .position(|&(id, ..)| id == other)
+            .expect("other heap range survives");
+        ranges.swap_remove(other_range);
     }
 }
 

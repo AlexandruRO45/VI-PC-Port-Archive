@@ -2635,11 +2635,9 @@ impl State {
                 slot: 0,
             };
             for item in pending {
-                let (origin, index, handle, key) = (item.origin, item.index(), item.handle(), item.key());
-                if !host.slot_still_at(handle, key) {
-                    continue;
-                }
-                let Some(view) = crate::descriptor::view(handle) else {
+                let (origin, index, handle, key) =
+                    (item.origin, item.index(), item.handle(), item.key());
+                let Some(view) = host.view_still_at(handle, key) else {
                     continue;
                 };
                 if let View::Placed(_, resource, desc) = &view {
