@@ -41,6 +41,14 @@ Direct compute admits the remaining nine integer/bit and three floating-point VO
 lowered by the translator. Graphics translation continues to refuse those SDWA forms.
 [Experiment and checks](experiments/native-sdwa-lowered-vop1-vop2.md)
 
+## SDWA profiles for lowered binary16, frexp and conversion ops
+
+A further 34 VOP1/VOP2 SDWA profiles, covering 21 opcodes, are admitted for binary16 unary, conversion and binary ops and for
+binary32 frexp and conversion ops whose base operations already have direct-compute lowering, with per-operand
+float-versus-integer modifier validation. This removes the `unimplemented direct SDWA operand profile`
+diagnostic, ranked #8 in the #3224 census at 24,469 dispatches, for those ops.
+[Experiment and checks](experiments/direct-sdwa-profiles.md)
+
 ## Guest logical 64-bit shift sources in direct compute
 
 Logical 64-bit shifts accept sign-extended inline integers, zero-extended
@@ -84,6 +92,16 @@ Raw buffer stores accept a descriptor with a cleared stride, a byte count
 derived from that descriptor's clamped stride, and the raw OOB selector.
 The compute fixture reads back all four store widths across two workgroups.
 [Experiment and reproduction commands](experiments/native-bytewin-store.md)
+
+## Sub-DWORD global loads in direct compute
+
+`global_load_ubyte`, `global_load_sbyte`, `global_load_ushort` and `global_load_sshort` lower in the
+`saddr` form through a root SRV or root UAV, with any signed 12-bit byte offset. The byte or halfword is
+extracted from the aligned DWORD at ADDR & ~3, with a cross-DWORD halfword combining byte 3 of the first
+DWORD with byte 0 of the next, and the 32-bit wrap guard covers the last byte. The fixture checks all four
+opcodes, all four byte alignments, boundary bytes and halfwords, odd negative and positive offsets, both
+wrap guards and a `vdst == vaddr` alias.
+[Experiment and reproduction commands](experiments/native-direct-global-subdword-load.md)
 
 ## Guest row mirrors and masked branches in the direct DXIL frontend
 

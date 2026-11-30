@@ -158,9 +158,10 @@ def refusal_programs():
         # High-half op_sel on non-VGPR source.
         (vop3_fract_f16(4, 10, op_sel=0b0001) + [0xBF810000],
          'unsupported v_fract_f16 high-half op_sel on non-VGPR source'),
-        # DPP16 and SDWA forms.
+        # DPP16 and SDWA forms. The SDWA form is refused for its DWORD
+        # destination select, now that v_fract_f16 SDWA itself is admitted.
         (vop1_fract_f16(4, 250) + [0xFF00E401, 0xBF810000], 'unsupported DPP arithmetic'),
-        (vop1_fract_f16(4, 249) + [0x06060601, 0xBF810000], 'unimplemented direct SDWA operand profile'),
+        (vop1_fract_f16(4, 249) + [0x06060601, 0xBF810000], 'unsupported SDWA destination modifier'),
         # Special scalar source (vcc_lo).
         (vop1_fract_f16(4, 106) + [0xBF810000], 'unsupported v_fract_f16 source'),
         # Unsupported binary16 rounding/denorm modes and dynamic conditional MODE write.

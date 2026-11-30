@@ -2,14 +2,23 @@
 
 use crate::Dxbc;
 
+/// The parts of a serialized ray state object TuxBox translates.
 pub struct State<'a> {
+    /// The three traversal programs.
     pub traversal: [&'a [u8]; 3],
+    /// The ray generation program.
     pub program: &'a [u8],
+    /// The serialized root signature.
     pub root: &'a [u8],
+    /// The symbol table naming the exports.
     pub symbols: &'a [u8],
+    /// The export's name.
     pub name: String,
+    /// The export's kind.
     pub kind: u32,
+    /// The hit group the export belongs to, if any.
     pub hit_group: Option<String>,
+    /// The any-hit export, if any.
     pub any_hit: Option<String>,
 }
 
@@ -27,15 +36,9 @@ fn name(bytes: &mut &[u8]) -> Option<String> {
     if data.len() > 8192 || data.len() % 2 != 0 {
         return None;
     }
-    char::decode_utf16(
-        data.as_chunks::<2>()
-            .0
-            .iter()
-            .copied()
-            .map(u16::from_le_bytes),
-    )
-    .map(|ch| ch.ok().filter(|ch| *ch != '\0'))
-    .collect()
+    char::decode_utf16(data.as_chunks::<2>().0.iter().copied().map(u16::from_le_bytes))
+        .map(|ch| ch.ok().filter(|ch| *ch != '\0'))
+        .collect()
 }
 
 struct Exports {
@@ -94,20 +97,10 @@ fn exports(metadata: &[u8]) -> Option<Exports> {
         {
             return None;
         }
-        Some(Exports {
-            primary,
-            kind: 2,
-            group: Some(group),
-            any_hit,
-        })
+        Some(Exports { primary, kind: 2, group: Some(group), any_hit })
     } else if functions.len() == 1 {
         let (primary, kind) = functions.pop()?;
-        Some(Exports {
-            primary,
-            kind,
-            group: None,
-            any_hit: None,
-        })
+        Some(Exports { primary, kind, group: None, any_hit: None })
     } else {
         None
     }
@@ -115,6 +108,7 @@ fn exports(metadata: &[u8]) -> Option<Exports> {
 
 impl<'a> State<'a> {
     /// Parses a raw state object, after the UE archive wrapper has been removed.
+    #[must_use]
     pub fn parse(mut bytes: &'a [u8]) -> Option<Self> {
         if word(&mut bytes)? != 2 {
             return None;

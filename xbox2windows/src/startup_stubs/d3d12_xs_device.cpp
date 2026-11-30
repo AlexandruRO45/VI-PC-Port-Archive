@@ -106,6 +106,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cstdarg>
 #include <cstdio>
@@ -422,6 +423,105 @@ void log(const char* format, ...)
     x2w_trap::write_all(GetStdHandle(STD_ERROR_HANDLE), line, static_cast<DWORD>(n));
     x2w_trap::append_log(line, static_cast<DWORD>(n), false);
 }
+
+#ifdef X2W_NATIVE_SHADERS
+struct NativeShaderTotals {
+    std::atomic<u64> compiles{0}, compile_ticks{0}, max_ticks{0}, locked_ticks{0};
+};
+NativeShaderTotals native_compute_totals, native_graphics_totals;
+
+// Both native translation paths already hold draw_lock. The presenter samples the counters atomically.
+struct NativeShaderTimer {
+    NativeShaderTotals& totals;
+    bool compile;
+    LARGE_INTEGER start{};
+
+    explicit NativeShaderTimer(NativeShaderTotals& totals, bool compile = false)
+        : totals(totals), compile(compile) { QueryPerformanceCounter(&start); }
+
+    ~NativeShaderTimer()
+    {
+        LARGE_INTEGER end{};
+        QueryPerformanceCounter(&end);
+        const auto ticks = static_cast<u64>(end.QuadPart - start.QuadPart);
+        if (compile) {
+            totals.compile_ticks.fetch_add(ticks, std::memory_order_relaxed);
+            if (ticks > totals.max_ticks.load(std::memory_order_relaxed))
+                totals.max_ticks.store(ticks, std::memory_order_relaxed);
+            totals.compiles.fetch_add(1, std::memory_order_release);
+        } else {
+            totals.locked_ticks.fetch_add(ticks, std::memory_order_relaxed);
+        }
+    }
+};
+
+// Count calls to the compiler, including cache lookups and failures. Graphics calls it once per stage.
+x2w::CompiledShader compile_native_shader(NativeShaderTotals& totals, x2w::ShaderDxilCompiler& compiler,
+                                         const std::string& ir, const wchar_t* profile, const std::filesystem::path& cache)
+{
+    NativeShaderTimer timer(totals, true);
+    return compiler.compile(ir, profile, cache, x2w::ShaderSourceFormat::dxil_ir);
+}
+
+struct NativeComputeRefusal {
+    char reason[72]{};
+    std::atomic<u64> count{0};
+};
+NativeComputeRefusal native_compute_refusals[12];  // All entries and counts fit in one log line.
+std::atomic<u64> native_compute_refusal_overflow{0};
+
+void count_native_compute_refusal(std::string_view reason)
+{
+    // The instruction PC is context for the detail log. Group the same compiler reason across PCs.
+    const auto separator = reason.find(": ");
+    if (reason.rfind("native compute +0x", 0) == 0 && separator != std::string_view::npos)
+        reason.remove_prefix(separator + 2);
+    for (auto& entry : native_compute_refusals) {
+        if (reason.size() >= sizeof(entry.reason)) break;
+        if (!entry.count.load(std::memory_order_relaxed)) {
+            std::memcpy(entry.reason, reason.data(), reason.size());
+            entry.count.store(1, std::memory_order_release);  // Publish the immutable reason to the presenter.
+            return;
+        }
+        if (reason == entry.reason) {
+            entry.count.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+    }
+    native_compute_refusal_overflow.fetch_add(1, std::memory_order_relaxed);
+}
+
+void log_native_shader_totals()
+{
+    LARGE_INTEGER frequency{};
+    QueryPerformanceFrequency(&frequency);
+    const double ms = 1000.0 / frequency.QuadPart;
+    char line[1534] = "x2w-render native shader totals:";
+    std::size_t used = std::strlen(line);
+    const auto append = [&](const char* name, const NativeShaderTotals& totals) {
+        const auto count = totals.compiles.load(std::memory_order_acquire);
+        used += std::snprintf(line + used, sizeof(line) - used,
+            " %s compiles=%llu total_ms=%.3f max_ms=%.3f draw_lock_ms=%.3f;", name, count,
+            totals.compile_ticks.load(std::memory_order_relaxed) * ms,
+            totals.max_ticks.load(std::memory_order_relaxed) * ms,
+            totals.locked_ticks.load(std::memory_order_relaxed) * ms);
+    };
+    append("compute", native_compute_totals);
+    append("graphics", native_graphics_totals);
+    used += std::snprintf(line + used, sizeof(line) - used, " compute refusal_overflow=%llu",
+                         native_compute_refusal_overflow.load(std::memory_order_relaxed));
+    for (const auto& entry : native_compute_refusals) {
+        const auto count = entry.count.load(std::memory_order_acquire);
+        if (!count) break;
+        char label[sizeof(entry.reason)];
+        std::memcpy(label, entry.reason, sizeof(label));
+        for (char* c = label; *c; ++c)
+            if (static_cast<unsigned char>(*c) < ' ' || *c == '"') *c = '?';
+        used += std::snprintf(line + used, sizeof(line) - used, " \"%s\"=%llu", label, count);
+    }
+    log("%s", line);
+}
+#endif
 
 void guid_text(const GUID* g, char* out, std::size_t size)
 {
@@ -8067,6 +8167,11 @@ HRESULT __stdcall queue_present(Wrapper* self, UINT planes, const void* plane_pa
         }
         log("%s", line);
     }
+#ifdef X2W_NATIVE_SHADERS
+    if ((frame % 300 == 0 || now - last_report >= 5000) && render_mode() &&
+        GetEnvironmentVariableW(L"X2W_NATIVE_SHADERS", nullptr, 0))
+        log_native_shader_totals();
+#endif
     if (now - last_report >= 5000) {
         last_report = now;
         log("x2w-d3d12 views noted %lld (distinct %lld), descriptors copied %lld, heaps %llu, placed buffers %lld "

@@ -32,6 +32,7 @@ const SEGMENTS: usize = MAX_SYMBOL_BITS as usize + 1;
 pub(crate) const LOWER: u32 = 1 << 24;
 const TOTAL: u32 = 1 << 16;
 
+/// Why a rANS stream could not be decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     /// The model's frequencies are zero where used or do not total 65536.
@@ -64,12 +65,22 @@ pub struct Model {
 impl Model {
     /// `freq[s]` is the frequency of each symbol of segment `s`; a model for a
     /// `bits`-bit alphabet has `bits + 1` segments.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadAlphabet`] when `freq` has fewer than 2 or more than `SEGMENTS` segments;
+    /// [`Error::BadModel`] when a used frequency is zero (or below 2 for symbol 0) or the frequencies do not
+    /// total 65536.
+    ///
+    /// # Panics
+    ///
+    /// Never: each `expect` converts a value the function has already bounded.
     pub fn new(freq: &[u16]) -> Result<Model, Error> {
         if freq.len() < 2 || freq.len() > SEGMENTS {
             return Err(Error::BadAlphabet);
         }
         let mut model = Model {
-            bits: (freq.len() - 1) as u8,
+            bits: u8::try_from(freq.len() - 1).expect("below SEGMENTS (checked above)"),
             base: [0; SEGMENTS],
             freq: [0; SEGMENTS],
         };
@@ -89,23 +100,22 @@ impl Model {
         Ok(model)
     }
 
+    /// Width of the model's alphabet in bits.
+    #[must_use]
     pub fn bits(&self) -> u8 {
         self.bits
     }
 
     /// Cumulative start and frequency of `symbol`, as the decoder subtracts
     /// them: what an encoder must use.
+    #[must_use]
     pub fn interval(&self, symbol: u16) -> Option<(u32, u32)> {
         let s = segment_of(symbol);
         if s > usize::from(self.bits) {
             return None;
         }
         let start = self.base[s] + self.freq[s] * (u32::from(symbol) - segment_start(s));
-        Some(if start == 0 {
-            (1, self.freq[s] - 1)
-        } else {
-            (start, self.freq[s])
-        })
+        Some(if start == 0 { (1, self.freq[s] - 1) } else { (start, self.freq[s]) })
     }
 
     /// Symbol whose slot holds the low state word `slot`, decoding at most
@@ -115,7 +125,7 @@ impl Model {
         while s > 0 && slot < self.base[s] {
             s -= 1;
         }
-        (segment_start(s) + (slot - self.base[s]) / self.freq[s]) as u16
+        u16::try_from(segment_start(s) + (slot - self.base[s]) / self.freq[s]).expect("a symbol of at most 9 bits")
     }
 }
 
@@ -124,9 +134,7 @@ impl Model {
     /// computes it (modulo 2^32).
     pub(crate) fn advance(&self, state: u32, symbol: u16) -> u32 {
         let (start, freq) = self.interval(symbol).unwrap_or((0, 0));
-        freq.wrapping_mul(state >> 16)
-            .wrapping_add(state & (TOTAL - 1))
-            .wrapping_sub(start)
+        freq.wrapping_mul(state >> 16).wrapping_add(state & (TOTAL - 1)).wrapping_sub(start)
     }
 }
 
@@ -149,6 +157,7 @@ pub struct Models {
 }
 
 impl Models {
+    /// Add `model` as model `index` for its alphabet width.
     pub fn insert(&mut self, index: u8, model: Model) {
         let bits = usize::from(model.bits);
         if self.by_width.len() <= bits {
@@ -158,15 +167,18 @@ impl Models {
     }
 
     pub(crate) fn get(&self, bits: u8, index: u8) -> Option<&Model> {
-        self.by_width
-            .get(usize::from(bits))?
-            .get(usize::from(index))?
-            .as_ref()
+        self.by_width.get(usize::from(bits))?.get(usize::from(index))?.as_ref()
     }
 }
 
 /// Decodes one lane: `out.len()` symbols of at most `bits` bits each, from
 /// fragments read through `input`. Returns the bytes consumed.
+///
+/// # Errors
+///
+/// [`Error::BadAlphabet`] for a width above `bits`, [`Error::MissingModel`] when a fragment selects a model
+/// not supplied, [`Error::Truncated`] when the input ends inside a fragment, and [`Error::Stalled`] or a
+/// state error when the stream is corrupt.
 pub fn decode(
     input: &mut impl Iterator<Item = u8>,
     bits: u8,
@@ -186,17 +198,10 @@ pub fn decode(
     while written < out.len() {
         let header = next()?;
         let narrow = header >> 6;
-        let width = bits
-            .checked_sub(narrow)
-            .filter(|&w| w >= 1)
-            .ok_or(Error::BadAlphabet)?;
+        let width = bits.checked_sub(narrow).filter(|&w| w >= 1).ok_or(Error::BadAlphabet)?;
         let model = models.get(width, header & 15).ok_or(Error::MissingModel)?;
         let low = usize::from(next()?);
-        let mut remaining = if header & 0x20 != 0 {
-            (usize::from(next()?) << 8 | low) + 257
-        } else {
-            low + 1
-        };
+        let mut remaining = if header & 0x20 != 0 { (usize::from(next()?) << 8 | low) + 257 } else { low + 1 };
         // Payload: one byte in while the state is low, one symbol out while
         // it is high, as the hardware's processing state does each cycle.
         while remaining > 0 {

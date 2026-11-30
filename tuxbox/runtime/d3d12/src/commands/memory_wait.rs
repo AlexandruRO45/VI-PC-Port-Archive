@@ -27,7 +27,7 @@ pub(super) enum Comparison {
 
 impl Comparison {
     pub(super) fn from_raw(raw: u32) -> Result<Self> {
-        match D3D12_COMPARISON_FUNC(raw as i32) {
+        match D3D12_COMPARISON_FUNC(raw.cast_signed()) {
             D3D12_COMPARISON_FUNC_NEVER => Ok(Self::Never),
             D3D12_COMPARISON_FUNC_LESS => Ok(Self::Less),
             D3D12_COMPARISON_FUNC_EQUAL => Ok(Self::Equal),
@@ -131,11 +131,7 @@ impl WrittenRanges {
         }
         let end = address.saturating_add(bytes);
         let range = address..end;
-        if let Some(existing) = self
-            .ranges
-            .iter_mut()
-            .find(|r| r.start <= range.end && range.start <= r.end)
-        {
+        if let Some(existing) = self.ranges.iter_mut().find(|r| r.start <= range.end && range.start <= r.end) {
             existing.start = existing.start.min(range.start);
             existing.end = existing.end.max(range.end);
             return;
@@ -174,9 +170,7 @@ impl WrittenRanges {
             return true;
         }
         let end = address.saturating_add(8);
-        self.ranges
-            .iter()
-            .any(|r| r.start < end && address < r.end)
+        self.ranges.iter().any(|r| r.start < end && address < r.end)
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -218,6 +212,7 @@ static IN_FLIGHT_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 fn prune_in_flight(entries: &mut Vec<InFlightWrite>) {
     entries.retain(|entry| {
+        // SAFETY: the entry's fence is live; the call only reads its value.
         let done = unsafe { entry.fence.GetCompletedValue() };
         done < entry.value && done != u64::MAX
     });
@@ -227,12 +222,7 @@ fn prune_in_flight(entries: &mut Vec<InFlightWrite>) {
 /// Track writes belonging to a submitted batch until its progress fence retires.
 /// Prevents a later submission from eliding a monotone wait while an earlier
 /// GPU write to the same address is still in flight.
-pub(super) fn record_in_flight_writes(
-    device: usize,
-    fence: ID3D12Fence,
-    value: u64,
-    writes: WrittenRanges,
-) {
+pub(super) fn record_in_flight_writes(device: usize, fence: ID3D12Fence, value: u64, writes: WrittenRanges) {
     if writes.is_empty() {
         return;
     }
@@ -240,22 +230,14 @@ pub(super) fn record_in_flight_writes(
     let mut entries = IN_FLIGHT_WRITES.lock().unwrap_or_else(|e| e.into_inner());
     prune_in_flight(&mut entries);
     if entries.len() >= MAX_IN_FLIGHT_WRITES
-        && let Some(existing) = entries
-            .iter_mut()
-            .find(|e| e.device == device && e.fence_key == fence_key)
+        && let Some(existing) = entries.iter_mut().find(|e| e.device == device && e.fence_key == fence_key)
     {
         existing.value = existing.value.max(value);
         existing.writes.extend_from(&writes);
         IN_FLIGHT_COUNT.store(entries.len(), Ordering::Release);
         return;
     }
-    entries.push(InFlightWrite {
-        device,
-        fence_key,
-        fence,
-        value,
-        writes,
-    });
+    entries.push(InFlightWrite { device, fence_key, fence, value, writes });
     IN_FLIGHT_COUNT.store(entries.len(), Ordering::Release);
 }
 
@@ -265,9 +247,7 @@ fn has_in_flight_write(device: usize, address: u64) -> bool {
     }
     let mut entries = IN_FLIGHT_WRITES.lock().unwrap_or_else(|e| e.into_inner());
     prune_in_flight(&mut entries);
-    entries
-        .iter()
-        .any(|entry| entry.device == device && entry.writes.overlaps_word(address))
+    entries.iter().any(|entry| entry.device == device && entry.writes.overlaps_word(address))
 }
 
 struct Word {
@@ -277,6 +257,7 @@ struct Word {
 
 impl Drop for Word {
     fn drop(&mut self) {
+        // SAFETY: `map` mapped this resource, and the `Word` owns that mapping, released once here.
         unsafe { self.resource.Unmap(0, Some(&D3D12_RANGE::default())) };
     }
 }
@@ -287,30 +268,32 @@ impl Word {
             return Err(E_INVALIDARG.into());
         }
         let (buffer, gpu) =
+            // SAFETY: `parent(&list.parent)` is the list's live guest device (commands module docs).
             unsafe { device::command_buffer_address(parent(&list.parent), address, 8)? };
         let resource = buffer.ok_or(E_NOTIMPL)?;
         let offset = gpu
+            // SAFETY: `resource` is a live buffer; the call only reads its address.
             .checked_sub(unsafe { resource.GetGPUVirtualAddress() })
-            .ok_or(E_INVALIDARG)? as usize;
-        let range = D3D12_RANGE {
-            Begin: offset,
-            End: offset.checked_add(8).ok_or(E_INVALIDARG)?,
-        };
+            .ok_or(E_INVALIDARG)?;
+        let offset = usize::try_from(offset).expect("64-bit usize");
+        let range = D3D12_RANGE { Begin: offset, End: offset.checked_add(8).ok_or(E_INVALIDARG)? };
         let mut base = ptr::null_mut();
+        // SAFETY: `resource` is a live buffer, and `range` and `base` are locals.
         unsafe { resource.Map(0, Some(&range), Some(&mut base))? };
         if base.is_null() {
+            // SAFETY: the mapping was made just above and is not used.
             unsafe { resource.Unmap(0, Some(&D3D12_RANGE::default())) };
             return Err(E_FAIL.into());
         }
-        Ok(Self {
-            resource,
-            mapped: base.addr() + offset,
-        })
+        Ok(Self { resource, mapped: base.addr() + offset })
     }
 
     fn value(&self) -> u64 {
         // X64 aligned 64-bit load. The COM resource and its CPU mapping stay alive
         // until all queued waits release their segment.
+        // SAFETY: `mapped` is the 8-aligned word `map` mapped (the address and the buffer's base both are),
+        // mapped while this `Word` lives; its other writers are the GPU and title code, and an aligned 64-bit
+        // load is atomic on x64.
         unsafe { AtomicU64::from_ptr(self.mapped as *mut u64).load(Ordering::Acquire) }
     }
 
@@ -355,12 +338,7 @@ impl Segment {
     }
 }
 
-fn can_elide_wait(
-    has_prefix: bool,
-    comparison: Comparison,
-    prior_write_overlaps: bool,
-    already_reached: bool,
-) -> bool {
+fn can_elide_wait(has_prefix: bool, comparison: Comparison, prior_write_overlaps: bool, already_reached: bool) -> bool {
     !has_prefix && comparison.is_monotone() && !prior_write_overlaps && already_reached
 }
 
@@ -375,19 +353,11 @@ pub(super) struct Label {
 
 impl Label {
     pub(super) fn write(address: u64, value: u64) -> Self {
-        Self {
-            wait: None,
-            address,
-            value,
-        }
+        Self { wait: None, address, value }
     }
 
     fn wait(holds: bool, comparison: Comparison, address: u64, value: u64) -> Self {
-        Self {
-            wait: Some((holds, comparison)),
-            address,
-            value,
-        }
+        Self { wait: Some((holds, comparison)), address, value }
     }
 }
 
@@ -400,138 +370,6 @@ pub(super) enum Fate {
     Dropped(i32),
 }
 
-struct Seen {
-    order: u64,
-    list: usize,
-    fate: Fate,
-    labels: Vec<Label>,
-}
-
-/// The most recent lists that wrote or waited on a label, oldest first.
-static HISTORY: std::sync::Mutex<std::collections::VecDeque<Seen>> =
-    std::sync::Mutex::new(std::collections::VecDeque::new());
-
-pub(super) fn note_list(list: usize, fate: Fate, labels: &[Label]) {
-    if labels.is_empty() {
-        return;
-    }
-    static ORDER: AtomicU64 = AtomicU64::new(0);
-    let mut history = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
-    if history.len() >= 4096 {
-        history.pop_front();
-    }
-    history.push_back(Seen {
-        order: ORDER.fetch_add(1, Ordering::Relaxed),
-        list,
-        fate,
-        labels: labels.to_vec(),
-    });
-}
-
-fn fate(seen: &Seen) -> String {
-    match seen.fate {
-        Fate::Submitted(kind) => format!("submitted to a type {kind} queue"),
-        Fate::Dropped(status) => format!("rejected at Close ({status:#010x})"),
-    }
-}
-
-/// Say which lists should have satisfied a stalled wait, and which waits stand
-/// before it: the one waiting and the one writing.
-fn explain(address: u64, comparison: Comparison, target: u64) {
-    let history = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
-    let mut found = 0;
-    for seen in history.iter() {
-        for (at, label) in seen.labels.iter().enumerate() {
-            let matches = label.address == address
-                && match label.wait {
-                    None => comparison.matches(label.value, target),
-                    Some((_, cmp)) => cmp == comparison && label.value == target,
-                };
-            if !matches || found >= 6 {
-                continue;
-            }
-            found += 1;
-            let earlier: Vec<_> = seen.labels[..at]
-                .iter()
-                .filter_map(|l| match l.wait {
-                    Some((true, cmp)) => Some(format!("{:#x}{}{:#x}", l.address, cmp.symbol(), l.value)),
-                    _ => None,
-                })
-                .collect();
-            crate::diagnostics::log(&format!(
-                "stalled label {address:#x} {} {target:#x}: {} by list {:#x} (order {}), {}, after waits [{}]",
-                comparison.symbol(),
-                if label.wait.is_some() { "waited" } else { "written" },
-                seen.list,
-                seen.order,
-                fate(seen),
-                earlier.join(" "),
-            ));
-        }
-    }
-    if !history.iter().any(|seen| {
-        seen.labels
-            .iter()
-            .any(|l| l.wait.is_none() && l.address == address && comparison.matches(l.value, target))
-    }) {
-        crate::diagnostics::log(&format!(
-            "stalled label {address:#x} {} {target:#x}: no submitted or rejected list writes it",
-            comparison.symbol(),
-        ));
-    }
-}
-
-/// Guest addresses the title has waited on, so writes to them can be logged.
-static WAITED: std::sync::Mutex<Vec<(u64, u64)>> = std::sync::Mutex::new(Vec::new());
-
-/// Log the first waits on each address, then each power of two.
-fn trace_wait(
-    address: u64,
-    comparison: Comparison,
-    target: u64,
-    value: u64,
-    list_type: i32,
-    mid_list: bool,
-) {
-    let mut waited = WAITED.lock().unwrap_or_else(|e| e.into_inner());
-    let count = if let Some((_, count)) = waited.iter_mut().find(|(known, _)| *known == address) {
-        *count += 1;
-        *count
-    } else if waited.len() < 256 {
-        waited.push((address, 1));
-        1
-    } else {
-        return;
-    };
-    drop(waited);
-    if count <= 4 || count.is_power_of_two() {
-        crate::diagnostics::log(&format!(
-            "memory wait trace #{count} address={address:#x} op={} target={target:#x} value={value:#x} list_type={list_type} mid_list={mid_list}",
-            comparison.symbol()
-        ));
-    }
-}
-
-/// Report a guest command that writes a waited-on address.
-pub(super) fn trace_write(source: &str, address: u64, bytes: u64, value: u64) {
-    let hit = WAITED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .any(|(waited, _)| {
-            address < waited.saturating_add(8) && *waited < address.saturating_add(bytes)
-        });
-    if hit {
-        static COUNT: AtomicU64 = AtomicU64::new(0);
-        let count = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
-        if count <= 32 || count.is_power_of_two() {
-            crate::diagnostics::log(&format!(
-                "memory wait write #{count} {source} address={address:#x} bytes={bytes:#x} value={value:#x}"
-            ));
-        }
-    }
-}
-
 static FENCES_CREATED: AtomicU64 = AtomicU64::new(0);
 static WAITS_SUBMITTED: AtomicU64 = AtomicU64::new(0);
 static WAITS_ELIDED: AtomicU64 = AtomicU64::new(0);
@@ -541,6 +379,9 @@ pub(super) fn note_elided() {
     WAITS_ELIDED.fetch_add(1, Ordering::Relaxed);
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn wait_value64(
     list: &List,
     address: u64,
@@ -570,9 +411,7 @@ pub(super) unsafe extern "system" fn wait_value64(
                 let prior_write_in_list = state.written_ranges.overlaps_word(address);
                 let closed = state.split_active()?;
                 MID_LIST_SPLITS.fetch_add(1, Ordering::Relaxed);
-                state
-                    .labels
-                    .push(Label::wait(true, comparison, address, target));
+                state.labels.push(Label::wait(true, comparison, address, target));
                 state.segments.push(Arc::new(Segment {
                     prefix: Some(closed),
                     word,
@@ -583,9 +422,7 @@ pub(super) unsafe extern "system" fn wait_value64(
                 }));
                 return Ok(());
             }
-            state
-                .labels
-                .push(Label::wait(false, comparison, address, target));
+            state.labels.push(Label::wait(false, comparison, address, target));
             if state.list_type != D3D12_COMMAND_LIST_TYPE_COPY {
                 let barrier = D3D12_RESOURCE_BARRIER {
                     Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
@@ -611,23 +448,12 @@ pub(super) unsafe extern "system" fn wait_value64(
         }
         state.segments.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
         let prior_write_in_list = state.written_ranges.overlaps_word(address);
-        state
-            .labels
-            .push(Label::wait(true, comparison, address, target));
-        state.segments.push(Arc::new(Segment {
-            prefix: None,
-            word,
-            address,
-            comparison,
-            target,
-            prior_write_in_list,
-        }));
+        state.labels.push(Label::wait(true, comparison, address, target));
+        state.segments.push(Arc::new(Segment { prefix: None, word, address, comparison, target, prior_write_in_list }));
         Ok(())
     })();
     if let Err(error) = result {
-        let op = Comparison::from_raw(comparison_raw)
-            .map(Comparison::symbol)
-            .unwrap_or("INVALID");
+        let op = Comparison::from_raw(comparison_raw).map(Comparison::symbol).unwrap_or("INVALID");
         crate::diagnostics::recording_error(format_args!(
             "64-bit GPU memory wait {address:#x} {op} {target:#x} ({:?})",
             error.code()
@@ -644,10 +470,7 @@ struct Notifier {
 
 impl Notifier {
     const fn new() -> Self {
-        Self {
-            epoch: Mutex::new(0),
-            ready: Condvar::new(),
-        }
+        Self { epoch: Mutex::new(0), ready: Condvar::new() }
     }
 
     fn epoch(&self) -> u64 {
@@ -675,7 +498,9 @@ static ACTIVE_WAITERS: AtomicUsize = AtomicUsize::new(0);
 // D3D12 can retain SetEventOnCompletion registrations across queue lifetimes.
 // Keep one process-lifetime event handle valid forever and bridge it into NOTIFIER.
 static WAKE_EVENT: LazyLock<Result<OwnedHandle>> = LazyLock::new(|| {
+    // SAFETY: no security attributes or name; the event is new.
     let handle = unsafe { CreateEventW(None, false, false, None)? };
+    // SAFETY: `handle` is the new event, owned by nothing else.
     Ok(unsafe { OwnedHandle::from_raw_handle(handle.0) })
 });
 
@@ -683,20 +508,19 @@ fn wake_event() -> Option<HANDLE> {
     static BRIDGE: Once = Once::new();
     let handle = WAKE_EVENT.as_ref().ok().map(|e| HANDLE(e.as_raw_handle()))?;
     BRIDGE.call_once(|| {
-        let _ = std::thread::Builder::new()
-            .name("TuxBox wait wakeup".into())
-            .spawn(move || {
-                let Some(event) = WAKE_EVENT.as_ref().ok().map(|e| HANDLE(e.as_raw_handle())) else {
-                    return;
-                };
-                loop {
-                    if unsafe { WaitForSingleObject(event, INFINITE) } == WAIT_FAILED {
-                        std::thread::sleep(Duration::from_millis(1));
-                        continue;
-                    }
-                    notify_waiters();
+        let _ = std::thread::Builder::new().name("TuxBox wait wakeup".into()).spawn(move || {
+            let Some(event) = WAKE_EVENT.as_ref().ok().map(|e| HANDLE(e.as_raw_handle())) else {
+                return;
+            };
+            loop {
+                // SAFETY: `event` is `WAKE_EVENT`'s handle, which lives as long as the process.
+                if unsafe { WaitForSingleObject(event, INFINITE) } == WAIT_FAILED {
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
                 }
-            });
+                notify_waiters();
+            }
+        });
     });
     Some(handle)
 }
@@ -710,8 +534,7 @@ pub(crate) fn notify_waiters() {
 }
 
 /// Waits the queue workers are polling right now: queue type, label, comparison, target.
-static ACTIVE: std::sync::Mutex<Vec<(i32, u64, Comparison, u64)>> =
-    std::sync::Mutex::new(Vec::new());
+static ACTIVE: std::sync::Mutex<Vec<(i32, u64, Comparison, u64)>> = std::sync::Mutex::new(Vec::new());
 
 fn active() -> std::sync::MutexGuard<'static, Vec<(i32, u64, Comparison, u64)>> {
     ACTIVE.lock().unwrap_or_else(|e| e.into_inner())
@@ -741,7 +564,10 @@ impl Drop for ActiveWaitGuard {
 }
 
 mod fence_poll;
+mod history;
 mod recorded_writes;
+use history::{explain, trace_wait};
+pub(super) use history::{note_list, trace_write};
 pub(super) use recorded_writes::{LabelWrites, note as note_recorded_write};
 
 /// `queue` was given the lists of `writes` in a batch that has run once
@@ -755,6 +581,7 @@ pub(super) fn label_writes_submitted(
     struct Progress(ID3D12Fence, u64);
     // SAFETY: D3D12 fences are free-threaded.
     unsafe impl Send for Progress {}
+    // SAFETY: D3D12 fences are free-threaded, and the value is a plain integer.
     unsafe impl Sync for Progress {}
     impl Progress {
         fn done(&self) -> bool {
@@ -776,40 +603,41 @@ struct WorkerEvent(Option<OwnedHandle>);
 
 impl WorkerEvent {
     fn new() -> Result<Self> {
+        // SAFETY: no security attributes or name; the event is new.
         let handle = unsafe { CreateEventW(None, false, false, None)? };
+        // SAFETY: `handle` is the new event, owned by nothing else.
         Ok(Self(Some(unsafe { OwnedHandle::from_raw_handle(handle.0) })))
     }
 
     fn handle(&self) -> HANDLE {
-        self.0
-            .as_ref()
-            .map_or(HANDLE::default(), |h| HANDLE(h.as_raw_handle()))
+        self.0.as_ref().map_or(HANDLE::default(), |h| HANDLE(h.as_raw_handle()))
     }
 
-    fn wait_for_fence(
-        &mut self,
-        fence: &ID3D12Fence,
-        value: u64,
-        device: &ID3D12Device,
-    ) -> Result<()> {
+    fn wait_for_fence(&mut self, fence: &ID3D12Fence, value: u64, device: &ID3D12Device) -> Result<()> {
+        // SAFETY: `fence` is live; the call only reads its value.
         let completed = unsafe { fence.GetCompletedValue() };
         if completed == u64::MAX {
-            return Err(unsafe { device.GetDeviceRemovedReason() }
-                .err()
-                .unwrap_or_else(|| E_FAIL.into()));
+            // SAFETY: `device` is live; the call only reads its state.
+            return Err(unsafe { device.GetDeviceRemovedReason() }.err().unwrap_or_else(|| E_FAIL.into()));
         }
         if completed >= value {
+            // SAFETY: `device` is live; the call only reads its state.
             return unsafe { device.GetDeviceRemovedReason() };
         }
         let event = self.handle();
         if event.is_invalid() {
             return Err(E_FAIL.into());
         }
+        // SAFETY: `fence` is live, and `event` is this worker's event, kept (or leaked below) for as long as
+        // the fence may signal it.
         unsafe { fence.SetEventOnCompletion(value, event)? };
         let result = fence_poll::poll(
             value,
+            // SAFETY: `fence` is live; the call only reads its value.
             || unsafe { fence.GetCompletedValue() },
+            // SAFETY: `device` is live; the call only reads its state.
             || unsafe { device.GetDeviceRemovedReason() },
+            // SAFETY: `event` is this worker's live event.
             || match unsafe { WaitForSingleObject(event, PREFIX_POLL_MS) } {
                 WAIT_OBJECT_0 | WAIT_TIMEOUT => Ok(()),
                 _ => Err(E_FAIL.into()),
@@ -821,6 +649,7 @@ impl WorkerEvent {
             // fails. Preserve its handle until process exit, just as on the
             // old WAIT_FAILED path. The worker stops after this error.
             // MAX is removal, not evidence that the registered value retired.
+            // SAFETY: `fence` is live; the call only reads its value.
             let observed = unsafe { fence.GetCompletedValue() };
             if observed == u64::MAX || observed < value {
                 std::mem::forget(self.0.take());
@@ -871,10 +700,7 @@ pub(super) struct PendingWaits {
 }
 
 impl PendingWaits {
-    pub(super) fn new(
-        waits: Option<crate::device::placement::held::Waits>,
-        remaining: usize,
-    ) -> Self {
+    pub(super) fn new(waits: Option<crate::device::placement::held::Waits>, remaining: usize) -> Self {
         Self { waits, remaining }
     }
 
@@ -907,12 +733,7 @@ fn next_monotonic_pair(counter: &AtomicU64) -> Result<(u64, u64)> {
         if current >= u64::MAX - 2 {
             return Err(E_FAIL.into());
         }
-        match counter.compare_exchange_weak(
-            current,
-            current + 2,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        ) {
+        match counter.compare_exchange_weak(current, current + 2, Ordering::Relaxed, Ordering::Relaxed) {
             Ok(_) => return Ok((current + 1, current + 2)),
             Err(observed) => current = observed,
         }
@@ -921,6 +742,7 @@ fn next_monotonic_pair(counter: &AtomicU64) -> Result<(u64, u64)> {
 
 impl Worker {
     fn new(device: &ID3D12Device, error: Arc<AtomicI32>) -> Result<Self> {
+        // SAFETY: `device` is live, and the call takes values only.
         let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
         FENCES_CREATED.fetch_add(1, Ordering::Relaxed);
         let mut fence_event = WorkerEvent::new()?;
@@ -933,12 +755,7 @@ impl Worker {
                         fence_event.wait_for_fence(&job.fence, job.signal_val, &job.device)?;
                         if !job.segment.reached() {
                             let started = Instant::now();
-                            let held = (
-                                job.kind,
-                                job.segment.address,
-                                job.segment.comparison,
-                                job.segment.target,
-                            );
+                            let held = (job.kind, job.segment.address, job.segment.comparison, job.segment.target);
                             let _guard = ActiveWaitGuard::enter(held);
                             // When to look for the list that writes the value: once
                             // the wait is `STALL` old, then every `WRITER_CHECK`
@@ -947,6 +764,7 @@ impl Worker {
                             let mut held_reported = false;
                             let mut released = false;
                             while !job.segment.reached() {
+                                // SAFETY: the job's device is live; the call only reads its state.
                                 unsafe {
                                     job.device.GetDeviceRemovedReason()?;
                                 }
@@ -975,11 +793,7 @@ impl Worker {
                                     }
                                     look_at = elapsed + WRITER_CHECK;
                                 }
-                                wait_for_progress(
-                                    &job.segment,
-                                    elapsed,
-                                    look_at.saturating_sub(elapsed),
-                                );
+                                wait_for_progress(&job.segment, elapsed, look_at.saturating_sub(elapsed));
                             }
                             let held_ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
                             crate::diagnostics::frame_breakdown::memory_wait(held_ns, released, || {
@@ -993,6 +807,7 @@ impl Worker {
                                 )
                             });
                         }
+                        // SAFETY: the job's fence is the worker's live fence, and the call takes a value.
                         unsafe {
                             job.fence.Signal(job.release_val)?;
                         }
@@ -1011,14 +826,11 @@ impl Worker {
                     if let Err(cause) = result {
                         // Drop of `job` and any remaining queued `Job`s in `jobs`
                         // releases every outstanding `placement::held::Waits` count.
-                        let _ = error.compare_exchange(
-                            S_OK.0,
-                            cause.code().0,
-                            Ordering::AcqRel,
-                            Ordering::Acquire,
-                        );
+                        let _ = error.compare_exchange(S_OK.0, cause.code().0, Ordering::AcqRel, Ordering::Acquire);
                         // Fail the device rather than releasing work behind a broken gate.
                         if let Ok(device) = job.device.cast::<ID3D12Device5>() {
+                            // SAFETY: `device` is live; removing it is deliberate here, and only makes later
+                            // calls on it fail.
                             unsafe { device.RemoveDevice() };
                         }
                         break;
@@ -1026,11 +838,7 @@ impl Worker {
                 }
             })
             .map_err(|_| E_OUTOFMEMORY)?;
-        Ok(Self {
-            sender,
-            fence,
-            next_pair: AtomicU64::new(0),
-        })
+        Ok(Self { sender, fence, next_pair: AtomicU64::new(0) })
     }
 
     fn next_gate(&self) -> Result<(u64, u64)> {
@@ -1114,6 +922,9 @@ fn report_stall(address: u64, comparison: Comparison, target: u64, value: u64) {
 
 pub(super) type Splits = Vec<(usize, Arc<Segment>)>;
 
+/// # Safety
+///
+/// `host` must hold live, closed native command lists of this queue's type.
 pub(super) unsafe fn submit(
     queue: &Queue,
     host: &[*mut c_void],
@@ -1122,10 +933,12 @@ pub(super) unsafe fn submit(
 ) -> Result<()> {
     let run = |lists: &[*mut c_void]| {
         if !lists.is_empty() {
+            // SAFETY: `lists` holds live, closed native lists of this queue's type (`# Safety`), and the
+            // queue is live.
             unsafe {
                 (queue.native.vtable().ExecuteCommandLists)(
                     queue.native.as_raw(),
-                    lists.len() as u32,
+                    u32::try_from(lists.len()).expect("a batch of command lists"),
                     lists.as_ptr(),
                 )
             };
@@ -1136,6 +949,7 @@ pub(super) unsafe fn submit(
         return Ok(());
     }
     let mut device: Option<ID3D12Device> = None;
+    // SAFETY: the queue is live, and `device` a local `Option` the call fills.
     unsafe {
         queue.native.GetDevice(&mut device)?;
     }
@@ -1158,6 +972,7 @@ pub(super) unsafe fn submit(
         WAITS_SUBMITTED.fetch_add(1, Ordering::Relaxed);
         // `signal_val` retires the prefix before the CPU reads the guest word.
         // `release_val` holds the suffix on the GPU without blocking the submission thread.
+        // SAFETY: the queue and the worker's fence are live, and the call takes a value.
         unsafe {
             queue.native.Signal(&worker.fence, signal_val)?;
         }
@@ -1172,14 +987,10 @@ pub(super) unsafe fn submit(
             waits: pending.take_one(),
         };
         worker.sender.send(job).map_err(|_| E_FAIL)?;
+        // SAFETY: the queue and the worker's fence are live, and the wait takes a value.
         unsafe {
             queue.native.Wait(&worker.fence, release_val)?;
-            super::queue_trace::waited(
-                &queue.native,
-                "hold for a title fence label",
-                &worker.fence,
-                release_val,
-            );
+            super::queue_trace::waited(&queue.native, "hold for a title fence label", &worker.fence, release_val);
         }
     }
     run(&host[start..]);

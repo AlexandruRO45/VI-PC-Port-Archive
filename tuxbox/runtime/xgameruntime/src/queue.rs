@@ -3,18 +3,18 @@
 use super::{ABORT, INVALID, OK, Object, POINTER};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
-use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Weak};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-type Callback = unsafe extern "system" fn(*mut c_void, bool);
+pub(super) type Callback = unsafe extern "system" fn(*mut c_void, bool);
 type Terminated = unsafe extern "system" fn(*mut c_void);
 type Handle = usize;
 const MANUAL: u32 = 0;
 const SERIAL: u32 = 2;
 const IMMEDIATE: u32 = 3;
 const INFINITE: u32 = u32::MAX;
-const OUT_OF_MEMORY: i32 = 0x8007000eu32 as i32;
+const OUT_OF_MEMORY: i32 = 0x8007000eu32.cast_signed();
 
 struct Job {
     callback: Callback,
@@ -62,12 +62,7 @@ struct Handles {
     queues: HashMap<Handle, Arc<Queue>>,
 }
 
-static HANDLES: LazyLock<Mutex<Handles>> = LazyLock::new(|| {
-    Mutex::new(Handles {
-        last: 0,
-        queues: HashMap::new(),
-    })
-});
+static HANDLES: LazyLock<Mutex<Handles>> = LazyLock::new(|| Mutex::new(Handles { last: 0, queues: HashMap::new() }));
 static PROCESS_QUEUE: LazyLock<Arc<Queue>> = LazyLock::new(|| Queue::new([1, 1]));
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -78,6 +73,9 @@ fn lookup(handle: Handle) -> Option<Arc<Queue>> {
     lock(&HANDLES).queues.get(&handle).cloned()
 }
 
+/// # Safety
+///
+/// `out` must be null or writable for one `Handle`.
 unsafe fn publish(out: *mut Handle, queue: Arc<Queue>) -> i32 {
     if out.is_null() {
         return POINTER;
@@ -88,6 +86,7 @@ unsafe fn publish(out: *mut Handle, queue: Arc<Queue>) -> i32 {
     };
     registry.last = id;
     registry.queues.insert(id, queue);
+    // SAFETY: `out` was checked non-null and is writable for one `Handle` (`# Safety`).
     unsafe {
         out.write(id);
     }
@@ -103,10 +102,7 @@ impl Queue {
     fn new(modes: [u32; 2]) -> Arc<Self> {
         Arc::new(Self {
             modes,
-            state: Mutex::new(State {
-                ports: Default::default(),
-                ending: Ending::Open,
-            }),
+            state: Mutex::new(State { ports: Default::default(), ending: Ending::Open }),
             changed: Condvar::new(),
         })
     }
@@ -140,10 +136,7 @@ impl Queue {
     }
 
     fn settle(&self, s: &mut State) {
-        if matches!(s.ending, Ending::Draining(None))
-            && s.ports
-                .iter()
-                .all(|p| p.running == 0 && p.pending.is_empty())
+        if matches!(s.ending, Ending::Draining(None)) && s.ports.iter().all(|p| p.running == 0 && p.pending.is_empty())
         {
             s.ending = Ending::Finished;
         }
@@ -157,6 +150,8 @@ impl Queue {
             Run::Job(mut job, canceled) => {
                 // Ownership transfers to `job.callback`; do not run `cleanup` on drop.
                 job.cleanup = None;
+                // SAFETY: whoever submitted the job promised `callback` may be called once with `context` on
+                // a queue thread (`submit_delayed` and `submit_port`), and a dequeued job runs once.
                 unsafe {
                     (job.callback)(job.context as *mut c_void, canceled);
                 }
@@ -165,6 +160,8 @@ impl Queue {
                 self.settle(&mut s);
             }
             Run::Final(cb, ctx) => {
+                // SAFETY: `terminate`'s caller promised `cb` may be called once with `ctx` on a queue thread,
+                // and the final callback runs once (`Ending::FinalCallback`).
                 unsafe {
                     cb(ctx as *mut c_void);
                 }
@@ -195,9 +192,7 @@ impl Queue {
             if automatic && p.pending.is_empty() && !waiting_final {
                 return false;
             }
-            let next = if matches!(s.ending, Ending::Open)
-                && !(self.modes[port] == SERIAL && p.running != 0)
-            {
+            let next = if matches!(s.ending, Ending::Open) && !(self.modes[port] == SERIAL && p.running != 0) {
                 p.pending.iter().map(|j| j.due).min()
             } else {
                 None
@@ -232,71 +227,80 @@ impl Queue {
     }
 }
 
-pub(super) unsafe extern "system" fn create(
-    _: &Object,
-    work: u32,
-    completion: u32,
-    out: *mut Handle,
-) -> i32 {
+/// # Safety
+///
+/// The slot contract (`services` module docs).
+pub(super) unsafe extern "system" fn create(_: &Object, work: u32, completion: u32, out: *mut Handle) -> i32 {
     if out.is_null() {
         return POINTER;
     }
+    // SAFETY: `out` was checked non-null and is writable for one `Handle` (the slot contract).
     unsafe {
         out.write(0);
     }
     if work > IMMEDIATE || completion > IMMEDIATE {
         return INVALID;
     }
+    // SAFETY: `out` is non-null and writable (the slot contract), as `publish` requires.
     unsafe { publish(out, Queue::new([work, completion])) }
 }
-pub(super) unsafe extern "system" fn duplicate(
-    _: &Object,
-    handle: Handle,
-    out: *mut Handle,
-) -> i32 {
+/// # Safety
+///
+/// The slot contract (`services` module docs).
+pub(super) unsafe extern "system" fn duplicate(_: &Object, handle: Handle, out: *mut Handle) -> i32 {
     if out.is_null() {
         return POINTER;
     }
+    // SAFETY: `out` was checked non-null and is writable for one `Handle` (the slot contract).
     unsafe {
         out.write(0);
     }
     let Some(q) = lookup(handle) else {
         return INVALID;
     };
+    // SAFETY: `out` is non-null and writable (the slot contract), as `publish` requires.
     unsafe { publish(out, q) }
 }
+/// # Safety
+///
+/// The slot contract (`services` module docs).
 pub(super) unsafe extern "system" fn process_queue(_: &Object, out: *mut Handle) -> bool {
+    // SAFETY: `out` is null or writable for one `Handle` (the slot contract), as `publish` requires.
     unsafe { publish(out, Arc::clone(&PROCESS_QUEUE)) == OK }
 }
 pub(super) extern "system" fn close(_: &Object, handle: Handle) {
     lock(&HANDLES).queues.remove(&handle);
 }
-pub(super) extern "system" fn dispatch(
-    _: &Object,
-    handle: Handle,
-    port: u32,
-    timeout: u32,
-) -> bool {
+pub(super) extern "system" fn dispatch(_: &Object, handle: Handle, port: u32, timeout: u32) -> bool {
     let Some(q) = lookup(handle) else {
         return false;
     };
     if port > 1 {
         return false;
     }
-    let deadline =
-        (timeout != INFINITE).then(|| Instant::now() + Duration::from_millis(timeout.into()));
+    let deadline = (timeout != INFINITE).then(|| Instant::now() + Duration::from_millis(timeout.into()));
     q.drive(port as usize, deadline, false)
 }
-pub(super) extern "system" fn submit(
+/// # Safety
+///
+/// The slot contract (`services` module docs): `callback` must be safe to call once with `context` on a queue
+/// thread until the queue ends.
+pub(super) unsafe extern "system" fn submit(
     this: &Object,
     handle: Handle,
     port: u32,
     context: *mut c_void,
     callback: Option<Callback>,
 ) -> i32 {
-    submit_delayed(this, handle, port, 0, context, callback)
+    // SAFETY: the caller's promise for `callback` and `context` (`# Safety`) is the one
+    // `submit_delayed` needs.
+    unsafe { submit_delayed(this, handle, port, 0, context, callback) }
 }
-pub(super) extern "system" fn submit_delayed(
+/// # Safety
+///
+/// The slot contract (`services` module docs): `callback` must be safe to call once with `context` on a queue
+/// thread until the queue ends.
+pub(super) unsafe extern "system" fn submit_delayed(
     _: &Object,
     handle: Handle,
     port: u32,
@@ -336,7 +340,11 @@ pub(super) extern "system" fn submit_delayed(
     }
     OK
 }
-pub(super) extern "system" fn terminate(
+/// # Safety
+///
+/// The slot contract (`services` module docs): `callback` must be safe to call once with `context` on a queue
+/// thread until the queue ends.
+pub(super) unsafe extern "system" fn terminate(
     _: &Object,
     handle: Handle,
     wait: bool,
@@ -358,22 +366,27 @@ pub(super) extern "system" fn terminate(
     s.ending = Ending::Draining(callback.map(|cb| (cb, context as usize)));
     q.settle(&mut s);
     if wait {
-        drop(
-            q.changed
-                .wait_while(s, |s| !matches!(s.ending, Ending::Finished))
-                .unwrap_or_else(|e| e.into_inner()),
-        );
+        drop(q.changed.wait_while(s, |s| !matches!(s.ending, Ending::Finished)).unwrap_or_else(|e| e.into_inner()));
     }
     OK
 }
 
 /// Run `callback(context, false)` on the completion port of a queue handle,
 /// or of the process queue for a null handle (XAsyncBlock semantics).
+///
+/// # Safety
+///
+/// As `submit_port`, without a `cleanup`.
 pub(super) unsafe fn submit_completion(handle: Handle, context: *mut c_void, callback: Callback) -> i32 {
+    // SAFETY: the caller's promise for `callback` and `context` (`# Safety`) is the one `submit_port` needs.
     unsafe { submit_port(handle, 1, context, callback, Duration::ZERO, None) }
 }
 
 /// As `submit_completion`, due after `delay`.
+///
+/// # Safety
+///
+/// As `submit_port`.
 pub(super) unsafe fn submit_completion_after(
     handle: Handle,
     context: *mut c_void,
@@ -381,10 +394,17 @@ pub(super) unsafe fn submit_completion_after(
     delay: Duration,
     cleanup: Option<unsafe fn(usize)>,
 ) -> i32 {
+    // SAFETY: the caller's promise for `callback`, `context` and `cleanup` (`# Safety`) is the one
+    // `submit_port` needs.
     unsafe { submit_port(handle, 1, context, callback, delay, cleanup) }
 }
 
 /// Queue `callback(context, false)` on port 0 (work) or 1 (completion).
+///
+/// # Safety
+///
+/// `callback` must be safe to call once with `context` on a queue thread until the queue ends. If the job is
+/// dropped unrun, `cleanup`, when given, is called with `context` instead and must be safe to call then.
 pub(super) unsafe fn submit_port(
     handle: Handle,
     port: usize,
@@ -425,6 +445,10 @@ static PORTS: LazyLock<Mutex<HashMap<usize, (Weak<Queue>, u32)>>> = LazyLock::ne
 static NEXT_PORT_ID: AtomicUsize = AtomicUsize::new(0x5000_0000);
 
 /// XTaskQueueGetPort (threading slot 14).
+///
+/// # Safety
+///
+/// The slot contract (`services` module docs).
 pub(super) unsafe extern "system" fn get_port(_: &Object, handle: Handle, port: u32, out: *mut usize) -> i32 {
     if out.is_null() {
         return POINTER;
@@ -435,27 +459,38 @@ pub(super) unsafe extern "system" fn get_port(_: &Object, handle: Handle, port: 
     ports.retain(|_, (weak, _)| weak.strong_count() > 0);
     let id = NEXT_PORT_ID.fetch_add(2, Ordering::Relaxed) + port as usize;
     ports.insert(id, (Arc::downgrade(&q), port));
+    // SAFETY: `out` was checked non-null and is writable for one `usize` (the slot contract).
     unsafe { out.write(id) };
     OK
 }
 
 /// XTaskQueueCreateComposite (threading slot 13).
-pub(super) unsafe extern "system" fn create_composite(_: &Object, work: usize, completion: usize, out: *mut Handle) -> i32 {
+///
+/// # Safety
+///
+/// The slot contract (`services` module docs).
+pub(super) unsafe extern "system" fn create_composite(
+    _: &Object,
+    work: usize,
+    completion: usize,
+    out: *mut Handle,
+) -> i32 {
     if out.is_null() {
         return POINTER;
     }
+    // SAFETY: `out` was checked non-null and is writable for one `Handle` (the slot contract).
     unsafe { out.write(0) };
     let mut ports = lock(&PORTS);
     ports.retain(|_, (weak, _)| weak.strong_count() > 0);
-    let (Some(work_queue), Some(_completion_queue)) = (
-        ports.get(&work).and_then(|(w, _)| w.upgrade()),
-        ports.get(&completion).and_then(|(w, _)| w.upgrade()),
-    ) else {
+    let (Some(work_queue), Some(_completion_queue)) =
+        (ports.get(&work).and_then(|(w, _)| w.upgrade()), ports.get(&completion).and_then(|(w, _)| w.upgrade()))
+    else {
         return INVALID;
     };
     if !Arc::ptr_eq(&work_queue, &_completion_queue) {
         super::report(format_args!("composite queue from ports of two queues uses the work queue for both"));
     }
     drop(ports);
+    // SAFETY: `out` is non-null and writable (the slot contract), as `publish` requires.
     unsafe { publish(out, work_queue) }
 }

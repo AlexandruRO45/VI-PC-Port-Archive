@@ -43,7 +43,7 @@ impl Composer {
             let heap = |kind, count: usize, flags| {
                 device.CreateDescriptorHeap::<ID3D12DescriptorHeap>(&D3D12_DESCRIPTOR_HEAP_DESC {
                     Type: kind,
-                    NumDescriptors: count as u32,
+                    NumDescriptors: u32::try_from(count).expect("a few descriptors"),
                     Flags: flags,
                     NodeMask: 0,
                 })
@@ -57,9 +57,7 @@ impl Composer {
                     D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                 )?,
                 targets: heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, FRAMES, D3D12_DESCRIPTOR_HEAP_FLAG_NONE)?,
-                view_step: device
-                    .GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
-                    as usize,
+                view_step: device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) as usize,
                 target_step: device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) as usize,
                 root,
             })
@@ -97,7 +95,12 @@ impl Composer {
                 MaxDepth: 1.0,
                 ..Default::default()
             }]);
-            list.RSSetScissorRects(&[RECT { left: 0, top: 0, right: width as i32, bottom: height as i32 }]);
+            list.RSSetScissorRects(&[RECT {
+                left: 0,
+                top: 0,
+                right: width.cast_signed(),
+                bottom: height.cast_signed(),
+            }]);
             list.SetDescriptorHeaps(&[Some(self.views.clone())]);
             list.SetGraphicsRootSignature(&self.root);
             list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
@@ -106,9 +109,7 @@ impl Composer {
                 device.CreateShaderResourceView(
                     layer.source,
                     None,
-                    D3D12_CPU_DESCRIPTOR_HANDLE {
-                        ptr: self.views.GetCPUDescriptorHandleForHeapStart().ptr + slot,
-                    },
+                    D3D12_CPU_DESCRIPTOR_HANDLE { ptr: self.views.GetCPUDescriptorHandleForHeapStart().ptr + slot },
                 );
                 let desc = layer.source.GetDesc();
                 let (w, h) = (desc.Width as f32, desc.Height as f32);
@@ -131,12 +132,7 @@ impl Composer {
     }
 }
 
-unsafe fn transition(
-    list: &ID3D12GraphicsCommandList,
-    sources: &[&ID3D12Resource],
-    buffer: &ID3D12Resource,
-    begin: bool,
-) {
+fn transition(list: &ID3D12GraphicsCommandList, sources: &[&ID3D12Resource], buffer: &ID3D12Resource, begin: bool) {
     let barrier = |resource: &ID3D12Resource, idle, busy| D3D12_RESOURCE_BARRIER {
         Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
         Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
@@ -163,7 +159,7 @@ unsafe fn transition(
     }
 }
 
-unsafe fn root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature> {
+fn root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature> {
     let range = D3D12_DESCRIPTOR_RANGE {
         RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
         NumDescriptors: 1,
@@ -197,7 +193,7 @@ unsafe fn root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature> {
         ..Default::default()
     };
     let desc = D3D12_ROOT_SIGNATURE_DESC {
-        NumParameters: parameters.len() as u32,
+        NumParameters: u32::try_from(parameters.len()).expect("a few root parameters"),
         pParameters: parameters.as_ptr(),
         NumStaticSamplers: 1,
         pStaticSamplers: &sampler,
@@ -208,14 +204,11 @@ unsafe fn root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature> {
         let mut blob = None;
         D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut blob, None)?;
         let blob = blob.ok_or(E_POINTER)?;
-        device.CreateRootSignature(
-            0,
-            std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()),
-        )
+        device.CreateRootSignature(0, std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()))
     }
 }
 
-unsafe fn pipeline(
+fn pipeline(
     device: &ID3D12Device,
     root: &ID3D12RootSignature,
     format: DXGI_FORMAT,
@@ -245,7 +238,7 @@ unsafe fn pipeline(
         SrcBlendAlpha: D3D12_BLEND_ONE,
         DestBlendAlpha: D3D12_BLEND_INV_SRC_ALPHA,
         BlendOpAlpha: D3D12_BLEND_OP_ADD,
-        RenderTargetWriteMask: D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8,
+        RenderTargetWriteMask: (D3D12_COLOR_WRITE_ENABLE_ALL.0 & 0xf) as u8,
         ..Default::default()
     };
     const _: () = assert!(size_of::<[[f32; 4]; 2]>() == 32);

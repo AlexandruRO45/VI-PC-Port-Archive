@@ -3,6 +3,9 @@ use super::Computer;
 use core::ptr;
 use windows_sys::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, S_OK};
 
+/// # Safety
+///
+/// As for `transfer`, with `source` as the linear data.
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe extern "system" fn into(
     this: &Computer,
@@ -13,23 +16,15 @@ pub(super) unsafe extern "system" fn into(
     row: u32,
     slice: u32,
 ) -> i32 {
-    unsafe {
-        transfer(
-            this,
-            plane,
-            subresource,
-            texture,
-            source.cast_mut(),
-            row,
-            slice,
-            0,
-            true,
-        )
-    }
+    // SAFETY: the caller's buffers, under the contract `transfer` shares with this method.
+    unsafe { transfer(this, plane, subresource, texture, source.cast_mut(), row, slice, 0, true) }
 }
 
 // The fifth argument is the sample index. In particular, the source address
 // and both pitches occupy different slots from the write method.
+/// # Safety
+///
+/// As for `transfer`, with `dest` as the texture's backing.
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe extern "system" fn from(
     this: &Computer,
@@ -41,28 +36,17 @@ pub(super) unsafe extern "system" fn from(
     row: u32,
     slice: u32,
 ) -> i32 {
-    if sample
-        >= this
-            .depth_stencil
-            .map_or_else(|| this.plane.color_samples(), |depth| depth.samples())
-    {
+    if sample >= this.depth_stencil.map_or_else(|| this.plane.color_samples(), |depth| depth.samples()) {
         return E_INVALIDARG;
     }
-    unsafe {
-        transfer(
-            this,
-            plane,
-            subresource,
-            source.cast_mut(),
-            dest,
-            row,
-            slice,
-            sample,
-            false,
-        )
-    }
+    // SAFETY: as above.
+    unsafe { transfer(this, plane, subresource, source.cast_mut(), dest, row, slice, sample, false) }
 }
 
+/// # Safety
+///
+/// `texture` must cover the whole layout and `linear` the subresource at the
+/// given pitches, both valid for the direction of the copy and disjoint.
 #[allow(clippy::too_many_arguments)]
 unsafe fn transfer(
     this: &Computer,
@@ -95,11 +79,7 @@ unsafe fn transfer(
             return E_NOTIMPL;
         }
     } else if plane != 0 {
-        return if plane == 1 && this.color_metadata != 0 {
-            E_NOTIMPL
-        } else {
-            E_INVALIDARG
-        };
+        return if plane == 1 && this.color_metadata != 0 { E_NOTIMPL } else { E_INVALIDARG };
     } else {
         &this.plane
     };
@@ -129,9 +109,7 @@ unsafe fn transfer(
             let row_start = z as usize * slice_pitch + y as usize * row_pitch;
             for x in (0..width).step_by(copy_width as usize) {
                 let offset = if let Some(depth) = this.depth_stencil {
-                    depth
-                        .offset(plane, x.into(), y, layer)
-                        .map(|offset| offset + u64::from(sample) * bpe as u64)
+                    depth.offset(plane, x.into(), y, layer).map(|offset| offset + u64::from(sample) * bpe as u64)
                 } else if surface.color_samples() > 1 {
                     surface.color_sample_offset(layer, x.into(), y, sample)
                 } else if this.dimension == 4 {
@@ -148,8 +126,10 @@ unsafe fn transfer(
                 }
                 // The caller supplies disjoint backing buffers covering the layout
                 // and pitched subresource. The plane equation bounds each tiled span.
+                // SAFETY: the caller's buffers cover the layout and the pitched subresource (the contract),
+                // and the checks above keep this span inside both.
                 unsafe {
-                    let tiled = texture.add((base + offset) as usize);
+                    let tiled = texture.add(usize::try_from(base + offset).expect("64-bit usize"));
                     let cpu = linear.add(row_start + x as usize * bpe);
                     if upload {
                         ptr::copy_nonoverlapping(cpu, tiled, count);

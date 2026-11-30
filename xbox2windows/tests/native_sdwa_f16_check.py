@@ -150,8 +150,8 @@ def refusals():
         (sdwa(add, WORD_0, PAD, WORD_0, WORD_0, dst_mod=1 << 14), dest_error),
         (cvt_sdwa(WORD_0, 1 << 14), dest_error),
         (cvt_sdwa(WORD_1, CLAMP | (1 << 14)), dest_error),
-        (sdwa(0x39, WORD_0, PAD, WORD_0, WORD_0), 'unimplemented direct SDWA operand profile'),  # max
-        (sdwa(0x3a, WORD_0, PAD, WORD_0, WORD_0), 'unimplemented direct SDWA operand profile'),  # min
+        (sdwa(0x2b, WORD_0, PAD, WORD_0, WORD_0), 'unimplemented direct SDWA operand profile'),  # v_fmac_f32: VOP2_SDWA_UNSUPPORTED_OPS
+        (sdwa(0x36, WORD_0, PAD, WORD_0, WORD_0), 'unimplemented direct SDWA operand profile'),  # v_fmac_f16: VOP2_SDWA_UNSUPPORTED_OPS
         (sdwa(0x55, WORD_0, PAD, DWORD, dst_mod=1 << 13, unary=True), dest_error),
     ] + [
         (sdwa(op, WORD_0, PAD, DWORD, DWORD, dst_mod=1 << modifier), dest_error)

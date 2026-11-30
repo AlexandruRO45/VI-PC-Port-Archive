@@ -1,8 +1,8 @@
 use super::{available, copy, recover};
 use windows::Win32::System::Diagnostics::Debug::CONTEXT;
 use windows::Win32::System::Memory::{
-    MEM_COMMIT, MEM_DECOMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, PAGE_PROTECTION_FLAGS,
-    PAGE_READONLY, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect,
+    MEM_COMMIT, MEM_DECOMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, PAGE_PROTECTION_FLAGS, PAGE_READONLY,
+    PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect,
 };
 
 const PAGE: usize = 4096;
@@ -31,6 +31,7 @@ impl Drop for Pages {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn copies_into_writable_pages() {
     let pages = Pages::new(2);
     let source: Vec<u8> = (0..PAGE + 100).map(|i| (i * 7 + 1) as u8).collect();
@@ -43,6 +44,7 @@ fn copies_into_writable_pages() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetModuleHandleW, which Miri cannot emulate")]
 fn a_fault_in_the_destination_fails_the_copy() {
     assert!(available());
     let source = vec![0x5au8; 2 * PAGE];
@@ -69,9 +71,12 @@ fn a_fault_in_the_destination_fails_the_copy() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "calls extern static `tuxbox_guarded_copy_store` is not supported by Miri, which Miri cannot emulate"
+)]
 fn only_a_fault_at_the_store_is_recovered() {
-    let mut context = CONTEXT::default();
-    context.Rip = copies_into_writable_pages as fn() as usize as u64;
+    let mut context = CONTEXT { Rip: copies_into_writable_pages as fn() as usize as u64, ..Default::default() };
     let before = context.Rip;
     assert!(!recover(&mut context));
     assert_eq!(context.Rip, before);

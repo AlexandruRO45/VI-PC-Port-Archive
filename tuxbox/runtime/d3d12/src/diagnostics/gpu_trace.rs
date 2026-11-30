@@ -132,15 +132,7 @@ pub(crate) fn current_marker(owner: usize) -> Option<Arc<str>> {
         return None;
     }
     let stacks = MARKERS.lock().unwrap_or_else(|poison| poison.into_inner());
-    stacks
-        .iter()
-        .find(|stack| stack.owner == owner)?
-        .names
-        .iter()
-        .rev()
-        .flatten()
-        .next()
-        .cloned()
+    stacks.iter().find(|stack| stack.owner == owner)?.names.iter().rev().flatten().next().cloned()
 }
 
 #[derive(Clone, Default)]
@@ -184,7 +176,7 @@ impl Ring {
 
     /// A value that changes when any marker lands.
     fn fingerprint(&self) -> u64 {
-        (0..SLOTS as u32).fold(0u64, |sum, id| {
+        (0..u32::try_from(SLOTS).expect("2^20 slots")).fold(0u64, |sum, id| {
             let (started, finished) = self.slot(id);
             sum.wrapping_mul(31).wrapping_add(u64::from(started) << 32 | u64::from(finished))
         })
@@ -207,7 +199,12 @@ fn create(device: &ID3D12Device) -> windows::core::Result<Ring> {
     // SAFETY: D3D12 only borrows the descriptions during creation.
     unsafe {
         device.CreateCommittedResource(
-            &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut buffer,
+            &heap,
+            D3D12_HEAP_FLAG_NONE,
+            &desc,
+            D3D12_RESOURCE_STATE_COPY_DEST,
+            None,
+            &mut buffer,
         )?;
     }
     let buffer = buffer.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))?;
@@ -218,6 +215,7 @@ fn create(device: &ID3D12Device) -> windows::core::Result<Ring> {
     // SAFETY: the whole buffer is mapped and no list names it yet.
     unsafe { core::ptr::write_bytes(mapped.cast::<u8>(), 0, SLOTS * 8) };
     Ok(Ring {
+        // SAFETY: the resource is live; the call only reads its GPU address.
         address: unsafe { buffer.GetGPUVirtualAddress() },
         _buffer: buffer,
         words: mapped.addr(),
@@ -294,13 +292,8 @@ pub(crate) fn around(
     let Some((ring, markers)) = marked else { return command() };
     let id = ring.next.fetch_add(1, Ordering::Relaxed);
     let slot = id as usize % SLOTS;
-    ring.commands.lock().unwrap_or_else(|e| e.into_inner())[slot] = Command {
-        id,
-        list: owner,
-        kind,
-        pipeline: pipeline.cloned(),
-        marker: current_marker(owner),
-    };
+    ring.commands.lock().unwrap_or_else(|e| e.into_inner())[slot] =
+        Command { id, list: owner, kind, pipeline: pipeline.cloned(), marker: current_marker(owner) };
     let address = ring.address + (slot * 8) as u64;
     write(&markers, address, id, D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_IN);
     command();

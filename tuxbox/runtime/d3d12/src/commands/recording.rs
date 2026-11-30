@@ -17,9 +17,7 @@ pub(super) struct ActiveList {
 
 impl ActiveList {
     pub(super) fn new(native: ID3D12GraphicsCommandList, compact: bool) -> Self {
-        let raytracing = (!compact)
-            .then(|| native.cast::<ID3D12GraphicsCommandList4>().ok())
-            .flatten();
+        let raytracing = (!compact).then(|| native.cast::<ID3D12GraphicsCommandList4>().ok()).flatten();
         Self {
             native,
             extended: OnceLock::new(),
@@ -33,21 +31,15 @@ impl ActiveList {
     }
 
     pub(super) fn extended(&self) -> Option<&ID3D12GraphicsCommandList1> {
-        self.extended
-            .get_or_init(|| self.native.cast::<ID3D12GraphicsCommandList1>().ok())
-            .as_ref()
+        self.extended.get_or_init(|| self.native.cast::<ID3D12GraphicsCommandList1>().ok()).as_ref()
     }
 
     pub(super) fn enhanced_barriers(&self) -> Option<&ID3D12GraphicsCommandList7> {
-        self.enhanced_barriers
-            .get_or_init(|| enhanced_barriers(&self.native))
-            .as_ref()
+        self.enhanced_barriers.get_or_init(|| enhanced_barriers(&self.native)).as_ref()
     }
 
     pub(super) fn mesh(&self) -> Option<&ID3D12GraphicsCommandList6> {
-        self.mesh
-            .get_or_init(|| self.native.cast::<ID3D12GraphicsCommandList6>().ok())
-            .as_ref()
+        self.mesh.get_or_init(|| self.native.cast::<ID3D12GraphicsCommandList6>().ok()).as_ref()
     }
 
     pub(super) fn raytracing(&self) -> Option<&ID3D12GraphicsCommandList4> {
@@ -84,20 +76,20 @@ impl RenderTargetSnapshot {
                 Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
                 NodeMask: 0,
             };
+            // SAFETY: `desc` is a local heap description.
             unsafe { device.CreateDescriptorHeap(&desc) }
         };
-        let rtv_heap = create(
-            D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-            D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT,
-        )?;
+        let rtv_heap = create(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT)?;
         let dsv_heap = create(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1)?;
+        // SAFETY: `device` is a live device; the call only reads a constant.
         let stride = unsafe { device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) } as usize;
+        // SAFETY: the heap is live; the call only reads its start handle.
         let base = unsafe { rtv_heap.GetCPUDescriptorHandleForHeapStart() }.ptr;
-        let mut rtv_handles = [D3D12_CPU_DESCRIPTOR_HANDLE::default();
-            D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT as usize];
+        let mut rtv_handles = [D3D12_CPU_DESCRIPTOR_HANDLE::default(); D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT as usize];
         for (i, slot) in rtv_handles.iter_mut().enumerate() {
             slot.ptr = base + i * stride;
         }
+        // SAFETY: the heap is live; the call only reads its start handle.
         let dsv_handle = unsafe { dsv_heap.GetCPUDescriptorHandleForHeapStart() };
         Ok(Self {
             device,
@@ -115,6 +107,10 @@ impl RenderTargetSnapshot {
         self.has_dsv = false;
     }
 
+    /// # Safety
+    ///
+    /// `rtvs` must be null or point to `count` handles (one when `contiguous`), and `dsv` null or point to
+    /// one handle, as for `OMSetRenderTargets`.
     unsafe fn capture(
         &mut self,
         count: u32,
@@ -127,10 +123,13 @@ impl RenderTargetSnapshot {
         }
         if count > 0 {
             if contiguous {
+                // SAFETY: `count` is not zero, so `rtvs` points to at least one handle (`# Safety`).
                 let first = unsafe { *rtvs };
                 if first.ptr == 0 {
                     return false;
                 }
+                // SAFETY: `first` begins `count` contiguous RTV handles of the title's (`# Safety`), and
+                // `rtv_handles` holds eight local handles.
                 unsafe {
                     self.device.CopyDescriptorsSimple(
                         count,
@@ -141,32 +140,27 @@ impl RenderTargetSnapshot {
                 }
             } else {
                 for i in 0..count as usize {
+                    // SAFETY: `i < count`, and `rtvs` points to `count` handles (`# Safety`).
                     let src = unsafe { *rtvs.add(i) };
                     if src.ptr == 0 {
                         return false;
                     }
+                    // SAFETY: `src` is a non-null RTV handle of the title's, and `rtv_handles[i]` a local
+                    // handle (`i < count <= 8`).
                     unsafe {
-                        self.device.CopyDescriptorsSimple(
-                            1,
-                            self.rtv_handles[i],
-                            src,
-                            D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-                        );
+                        self.device.CopyDescriptorsSimple(1, self.rtv_handles[i], src, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
                     }
                 }
             }
         }
+        // SAFETY: `dsv` is null or points to one handle (`# Safety`).
         let has_dsv = if let Some(src) = unsafe { dsv.as_ref() } {
             if src.ptr == 0 {
                 return false;
             }
+            // SAFETY: `src` is a non-null DSV handle of the title's, and `dsv_handle` a local handle.
             unsafe {
-                self.device.CopyDescriptorsSimple(
-                    1,
-                    self.dsv_handle,
-                    *src,
-                    D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
-                );
+                self.device.CopyDescriptorsSimple(1, self.dsv_handle, *src, D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
             }
             true
         } else {
@@ -177,8 +171,13 @@ impl RenderTargetSnapshot {
         true
     }
 
+    /// # Safety
+    ///
+    /// `native` must be open for recording on the device that created the captured descriptors.
     unsafe fn replay(&self, native: &ID3D12GraphicsCommandList) {
         if self.rtv_count > 0 || self.has_dsv {
+            // SAFETY: `native` is open for recording on the device that made the snapshot's descriptors (`#
+            // Safety`), and the handles are this snapshot's.
             unsafe {
                 native.OMSetRenderTargets(
                     self.rtv_count,
@@ -196,10 +195,8 @@ impl RenderTargetSnapshot {
 pub(super) struct GraphicsState {
     pub(super) topology: Option<D3D_PRIMITIVE_TOPOLOGY>,
     pub(super) index_buffer: Option<D3D12_INDEX_BUFFER_VIEW>,
-    pub(super) vertex_buffers:
-        [Option<D3D12_VERTEX_BUFFER_VIEW>; D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT as usize],
-    pub(super) stream_output:
-        [Option<D3D12_STREAM_OUTPUT_BUFFER_VIEW>; D3D12_SO_BUFFER_SLOT_COUNT as usize],
+    pub(super) vertex_buffers: [Option<D3D12_VERTEX_BUFFER_VIEW>; D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT as usize],
+    pub(super) stream_output: [Option<D3D12_STREAM_OUTPUT_BUFFER_VIEW>; D3D12_SO_BUFFER_SLOT_COUNT as usize],
     pub(super) viewports: Vec<D3D12_VIEWPORT>,
     pub(super) scissors: Vec<RECT>,
     pub(super) shading_rate: Option<(D3D12_SHADING_RATE, Option<[D3D12_SHADING_RATE_COMBINER; 2]>)>,
@@ -228,6 +225,9 @@ impl GraphicsState {
         self.rt_unknown = false;
     }
 
+    /// # Safety
+    ///
+    /// As `capture`, and `native` must be open for recording.
     pub(super) unsafe fn set_render_targets(
         &mut self,
         native: &ID3D12GraphicsCommandList,
@@ -245,13 +245,15 @@ impl GraphicsState {
         }
         if self.render_targets.is_none() {
             let mut device: Option<ID3D12Device> = None;
+            // SAFETY: `native` is a live command list; `GetDevice` only writes an interface to `device`.
             let created = unsafe { native.GetDevice(&mut device) }
                 .ok()
-                .and_then(|()| device)
+                .and(device)
                 .and_then(|dev| RenderTargetSnapshot::new(dev).ok());
             self.render_targets = created;
         }
         if let Some(rt) = &mut self.render_targets {
+            // SAFETY: `rtvs` and `dsv` are the title's handles, valid as `capture` requires (`# Safety`).
             if unsafe { rt.capture(count, rtvs, contiguous, dsv) } {
                 self.rt_unknown = false;
             } else {
@@ -263,8 +265,13 @@ impl GraphicsState {
         }
     }
 
+    /// # Safety
+    ///
+    /// `native` must be open for recording on the device that created the captured descriptors.
     pub(super) unsafe fn replay(&self, active: &ActiveList) {
         let native = &active.native;
+        // SAFETY: `native` is open for recording (`# Safety`), and every state replayed was recorded on its
+        // device.
         unsafe {
             if let Some(topology) = self.topology {
                 native.IASetPrimitiveTopology(topology);
@@ -274,14 +281,17 @@ impl GraphicsState {
             }
             for (slot, view) in self.vertex_buffers.iter().enumerate() {
                 if let Some(view) = view {
-                    native.IASetVertexBuffers(slot as u32, Some(slice::from_ref(view)));
+                    native.IASetVertexBuffers(
+                        u32::try_from(slot).expect("one of 32 vertex buffer slots"),
+                        Some(slice::from_ref(view)),
+                    );
                 }
             }
             for (slot, view) in self.stream_output.iter().enumerate() {
                 if let Some(view) = view {
                     (native.vtable().SOSetTargets)(
                         native.as_raw(),
-                        slot as u32,
+                        u32::try_from(slot).expect("one of 32 vertex buffer slots"),
                         1,
                         ptr::from_ref(view),
                     );
@@ -357,13 +367,9 @@ impl Recording {
 
     pub(super) fn can_split_mid_list(&self) -> bool {
         match self.list_type {
-            D3D12_COMMAND_LIST_TYPE_COPY | D3D12_COMMAND_LIST_TYPE_COMPUTE => {
-                self.active_queries == 0
-            }
+            D3D12_COMMAND_LIST_TYPE_COPY | D3D12_COMMAND_LIST_TYPE_COMPUTE => self.active_queries == 0,
             D3D12_COMMAND_LIST_TYPE_DIRECT => {
-                self.active_queries == 0
-                    && !self.bundle_executed
-                    && !self.graphics_state.rt_unknown
+                self.active_queries == 0 && !self.bundle_executed && !self.graphics_state.rt_unknown
             }
             _ => false,
         }
@@ -385,24 +391,27 @@ impl Recording {
 
     /// Close the currently active native segment, open a fresh segment on the
     /// guest's command allocator, and replay all tracked bound state onto it.
-    pub(super) fn split_active(
-        &mut self,
-    ) -> windows::core::Result<(ID3D12CommandList, ID3D12CommandAllocator)> {
+    pub(super) fn split_active(&mut self) -> windows::core::Result<(ID3D12CommandList, ID3D12CommandAllocator)> {
         let mut device: Option<ID3D12Device> = None;
+        // SAFETY: `native` is a live command list; `GetDevice` only writes an interface to `device`.
         unsafe { self.active.native.GetDevice(&mut device)? };
         let device = device.ok_or(E_FAIL)?;
+        // SAFETY: the active list is live and open; closing it is valid.
         let close = unsafe { self.active.native.Close() };
         self.phase = ListState::Open { native_open: false };
         close?;
         let next: ID3D12GraphicsCommandList =
+            // SAFETY: `self.allocator` is the title's live allocator, which the closed list released.
             unsafe { device.CreateCommandList(0, self.list_type, &self.allocator, None)? };
         let closed: ID3D12CommandList = self.active.native.clone().into();
         self.active = ActiveList::new(next, self.compact);
         self.phase = ListState::Open { native_open: true };
         match self.list_type {
+            // SAFETY: the new active list was just created open for recording, as `replay` requires.
             D3D12_COMMAND_LIST_TYPE_COMPUTE => unsafe {
                 self.bindings.replay(&self.active, false)?;
             },
+            // SAFETY: the new active list was just created open for recording, as `replay` requires.
             D3D12_COMMAND_LIST_TYPE_DIRECT => unsafe {
                 self.bindings.replay(&self.active, true)?;
                 self.graphics_state.replay(&self.active);
@@ -410,19 +419,15 @@ impl Recording {
             _ => {}
         }
         if let Some(pred) = &self.predication {
+            // SAFETY: the new active list is open, and the predication buffer is retained by this list.
             unsafe {
-                self.active
-                    .native
-                    .SetPredication(&pred.resource, pred.offset, pred.operation);
+                self.active.native.SetPredication(&pred.resource, pred.offset, pred.operation);
             }
         }
         Ok((closed, self.allocator.clone()))
     }
 
-    pub(super) fn track_texture(
-        accesses: &mut Vec<Arc<Texture>>,
-        texture: &Arc<Texture>,
-    ) -> Result<(), HRESULT> {
+    pub(super) fn track_texture(accesses: &mut Vec<Arc<Texture>>, texture: &Arc<Texture>) -> Result<(), HRESULT> {
         if !accesses.iter().any(|known| Arc::ptr_eq(known, texture)) {
             accesses.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
             accesses.push(Arc::clone(texture));
@@ -438,10 +443,7 @@ impl Recording {
         if let Some(texture) = destination {
             texture.note_write(crate::device::placement::WriteSource::Copy);
         }
-        for (accesses, texture) in [
-            (&mut self.placed_reads, source),
-            (&mut self.placed_writes, destination),
-        ] {
+        for (accesses, texture) in [(&mut self.placed_reads, source), (&mut self.placed_writes, destination)] {
             if let Some(texture) = texture {
                 Self::track_texture(accesses, texture)?;
             }
@@ -468,8 +470,11 @@ impl Recording {
     // exhaustion still fails Close; other refusals skip only this consumer,
     // preserving the list's later work and queue-label completion.
     fn table_refusal(&mut self, what: &str, error: HRESULT) {
-        if error == E_OUTOFMEMORY { self.error = error; }
-        else { Self::skip(what, error); }
+        if error == E_OUTOFMEMORY {
+            self.error = error;
+        } else {
+            Self::skip(what, error);
+        }
     }
 
     pub(super) fn consume_tables<const COMPUTE: bool>(&mut self, what: &str) -> bool {
@@ -480,7 +485,9 @@ impl Recording {
             return false;
         }
         if let Err(error) = self.bindings.refresh_tables::<COMPUTE>(
-            &self.active.native, self.descriptor_arena.as_ref(), &mut self.descriptor_leases,
+            &self.active.native,
+            self.descriptor_arena.as_ref(),
+            &mut self.descriptor_leases,
         ) {
             self.table_refusal(&format!("{what}: descriptor table refresh"), error.code());
             return false;
@@ -488,18 +495,16 @@ impl Recording {
         true
     }
 
-    pub(super) fn compute_dispatch(
-        &mut self,
-        list: &List,
-        dispatch: impl FnOnce(&ID3D12GraphicsCommandList),
-    ) {
+    pub(super) fn compute_dispatch(&mut self, list: &List, dispatch: impl FnOnce(&ID3D12GraphicsCommandList)) {
         self.record_unknown_write();
         let null_usage = self.bindings.null_usage.clone();
         let native = self.active.native.clone();
         let trace_name = self.bindings.trace_name.clone();
         let owner = core::ptr::from_ref(list).addr();
         let dispatch = move || {
-            crate::diagnostics::gpu_trace::around(&native, owner, "dispatch", trace_name.as_ref(), || dispatch(&native));
+            crate::diagnostics::gpu_trace::around(&native, owner, "dispatch", trace_name.as_ref(), || {
+                dispatch(&native)
+            });
             if let Some(tag) = &null_usage {
                 crate::diagnostics::display::record_null(tag, false);
             }
@@ -523,10 +528,7 @@ impl Recording {
             // arena the program indexes.
             if table.index_map.is_some()
                 && let Some(arena) = &self.descriptor_arena
-                && !self
-                    .indexed_arenas
-                    .iter()
-                    .any(|used| Arc::ptr_eq(used, arena))
+                && !self.indexed_arenas.iter().any(|used| Arc::ptr_eq(used, arena))
             {
                 if self.indexed_arenas.try_reserve(1).is_err() {
                     self.error = E_OUTOFMEMORY;
@@ -534,9 +536,9 @@ impl Recording {
                 }
                 self.indexed_arenas.push(arena.clone());
             }
-            let scene = scenes.as_ref().and_then(|(vas, geometry)| {
-                self.bindings.scene_root().map(|root| (root, vas.as_slice(), *geometry))
-            });
+            let scene = scenes
+                .as_ref()
+                .and_then(|(vas, geometry)| self.bindings.scene_root().map(|root| (root, vas.as_slice(), *geometry)));
             if let Err(error) = self.bindings.with_reflected_table::<true>(
                 table,
                 list,
@@ -556,7 +558,8 @@ impl Recording {
                 crate::diagnostics::log_once(&root.program.first_dispatch, || {
                     format!(
                         "recorded inline compute shader {} dispatch with scene GPU VA {:#x} through a reflected table",
-                        root.program.source_hash, vas.first().copied().unwrap_or(0)
+                        root.program.source_hash,
+                        vas.first().copied().unwrap_or(0)
                     )
                 });
             }
@@ -567,12 +570,14 @@ impl Recording {
         }
         self.sample_tables::<true>();
         if let Some(root) = self.bindings.sampler_root() {
+            // SAFETY: `list.native` is the open active list, as `dispatch_with_root` requires.
             unsafe { self.bindings.dispatch_with_root(&list.native, root, dispatch) };
             return;
         }
         if self.bindings.scene_root().is_none() {
             match self.bindings.split_root.clone() {
                 // A split dispatch extends the bound root (see `compute::record_split_dispatch`).
+                // SAFETY: the active list is open, as `dispatch_with_root` requires.
                 Some(root) => unsafe { self.bindings.dispatch_with_root(&self.active.native, &root, dispatch) },
                 None => dispatch(),
             }
@@ -580,14 +585,13 @@ impl Recording {
         }
         let result = self.inline_scenes(list).map(|(vas, geometry)| {
             let Some(root) = self.bindings.scene_root() else { return };
-            unsafe {
-                self.bindings
-                    .dispatch_scene(&self.active.native, root, &vas, geometry, dispatch)
-            };
+            // SAFETY: the active list is open, as `dispatch_scene` requires.
+            unsafe { self.bindings.dispatch_scene(&self.active.native, root, &vas, geometry, dispatch) };
             crate::diagnostics::log_once(&root.program.first_dispatch, || {
                 format!(
                     "recorded inline compute shader {} dispatch with scene GPU VA {:#x}",
-                    root.program.source_hash, vas.first().copied().unwrap_or(0)
+                    root.program.source_hash,
+                    vas.first().copied().unwrap_or(0)
                 )
             });
         });
@@ -601,7 +605,9 @@ impl Recording {
     /// order, and the geometry tables of a single scene.
     fn inline_scenes(&mut self, list: &List) -> windows::core::Result<(Vec<u64>, Option<[u64; 2]>)> {
         let scene = self.bindings.scene_resource(list, self.descriptor_arena.as_ref(), &mut self.descriptor_leases)?;
-        let bvh: Vec<ID3D12Resource> = self.bindings.scene_root()
+        let bvh: Vec<ID3D12Resource> = self
+            .bindings
+            .scene_root()
             .and_then(|root| root.bvh.as_ref())
             .map(|bvh| bvh.resources().into_iter().cloned().collect())
             .unwrap_or_default();
@@ -610,31 +616,20 @@ impl Recording {
         held.extend(&bvh);
         raytracing::retain(self, &held)?;
         let vas: Vec<u64> = scene.scenes.iter().map(|s| s.1).collect();
-        let geometry = scene
-            .geometry
-            .as_ref()
-            .map(|[instances, normals]| [instances.1, normals.1]);
+        let geometry = scene.geometry.as_ref().map(|[instances, normals]| [instances.1, normals.1]);
         if scene.recheck_on_submit()
             && !matches!(
                 self.scene_commands.last(),
                 Some(raytracing::SceneCommand::Check(last)) if *last == scene
             )
         {
-            self.scene_commands
-                .try_reserve(1)
-                .map_err(|_| E_OUTOFMEMORY)?;
-            self.scene_commands
-                .push(raytracing::SceneCommand::Check(scene));
+            self.scene_commands.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
+            self.scene_commands.push(raytracing::SceneCommand::Check(scene));
         }
         Ok((vas, geometry))
     }
 
-    pub(super) fn draw(
-        &mut self,
-        list: &List,
-        rasterizes: bool,
-        draw: impl FnOnce(&ID3D12GraphicsCommandList),
-    ) {
+    pub(super) fn draw(&mut self, list: &List, rasterizes: bool, draw: impl FnOnce(&ID3D12GraphicsCommandList)) {
         // A pipeline with a shader named in TUXBOX_SKIP_SHADERS draws nothing.
         if self.bindings.skip_draws {
             return;
@@ -698,15 +693,11 @@ impl Recording {
                 // General direct-indexed roots (`scalar_mask == 0`) only need
                 // the paged index map and arena retention.
                 if binding.scalar_mask != 0 {
-                    let descriptor = self
-                        .bindings
-                        .graphics_constant(1, binding.scalar_word)
-                        .and_then(|word| {
-                            self.resource_heap.as_ref()?.scalar_descriptor(
-                                word & binding.scalar_mask,
-                                self.descriptor_arena.as_deref(),
-                            )
-                        });
+                    let descriptor = self.bindings.graphics_constant(1, binding.scalar_word).and_then(|word| {
+                        self.resource_heap
+                            .as_ref()?
+                            .scalar_descriptor(word & binding.scalar_mask, self.descriptor_arena.as_deref())
+                    });
                     let Some(descriptor) = descriptor else {
                         Self::skip("draw: no scalar descriptor for the indexed load", E_INVALIDARG);
                         return;
@@ -718,10 +709,7 @@ impl Recording {
                     self.scalar_descriptors.insert(descriptor);
                 }
                 if let Some(arena) = &self.descriptor_arena
-                    && !self
-                        .indexed_arenas
-                        .iter()
-                        .any(|used| Arc::ptr_eq(used, arena))
+                    && !self.indexed_arenas.iter().any(|used| Arc::ptr_eq(used, arena))
                 {
                     if self.indexed_arenas.try_reserve(1).is_err() {
                         self.error = E_OUTOFMEMORY;
@@ -775,10 +763,7 @@ impl Recording {
 
     pub(super) fn sample_tables<const COMPUTE: bool>(&mut self) {
         if let Some(heap) = &self.resource_heap
-            && self
-                .bindings
-                .sample_tables::<COMPUTE>(heap, &mut self.sampled_heaps)
-                .is_none()
+            && self.bindings.sample_tables::<COMPUTE>(heap, &mut self.sampled_heaps).is_none()
         {
             // A program that indexes the heap can reach any view in it, but its
             // image stores, when they all trace to table slots, write only the
@@ -827,8 +812,9 @@ impl Recording {
             ListState::Fresh(allocator, initial) => {
                 // The factory closed the empty native list to release its allocator.
                 // Reopen with its original bindings when the first operation records.
-                if let Err(error) = unsafe { self.active.native.Reset(allocator, initial.as_ref()) }
-                {
+                // SAFETY: `allocator` and `initial` are the live objects the list was created with, held in
+                // its fresh state.
+                if let Err(error) = unsafe { self.active.native.Reset(allocator, initial.as_ref()) } {
                     self.error = error.code();
                     return false;
                 }

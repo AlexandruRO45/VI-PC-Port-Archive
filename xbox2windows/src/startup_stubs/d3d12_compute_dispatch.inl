@@ -475,6 +475,7 @@ bool translate_compute_natively(ComputeTranslation& tr)
     wchar_t sdk[MAX_PATH], path[MAX_PATH];
     const DWORD length = GetEnvironmentVariableW(L"X2W_NATIVE_SHADERS", sdk, MAX_PATH);
     if (!length || length >= MAX_PATH) return false;
+    NativeShaderTimer native_work(native_compute_totals);
     if (!cache_path(path, L"req_", tr.key, L".c67")) return false;
     auto refuse_native = [&](const char* reason) {
         tr.uds.clear();
@@ -483,6 +484,7 @@ bool translate_compute_natively(ComputeTranslation& tr)
         tr.samplers = {};  // a published manifest read next numbers its sampler lines from 0
         tr.root.Reset();
         tr.pipeline.Reset();
+        count_native_compute_refusal(reason);
         static LONG logged;
         if (first_calls(logged, 16))
             log("x2w-draw compute pipeline %016llx not translated natively: %s", tr.key, reason);
@@ -583,8 +585,8 @@ bool translate_compute_natively(ComputeTranslation& tr)
         // Never released: a static destructor would release DXC after its module may have detached.
         static x2w::ShaderDxilCompiler* const compiler =
             new x2w::ShaderDxilCompiler(x2w::ShaderDxilCompiler::runtime_worker(sdk));
-        const auto shader = compiler->compile(program.dxil_ir, L"cs_6_6", std::filesystem::path(path).parent_path() / L"native",
-                                              x2w::ShaderSourceFormat::dxil_ir);
+        const auto shader = compile_native_shader(native_compute_totals, *compiler, program.dxil_ir, L"cs_6_6",
+                                                  std::filesystem::path(path).parent_path() / L"native");
         if (const char* failure = create_compute_pipeline(tr, shader.dxil.data(), shader.dxil.size()))
             throw std::runtime_error(failure);
         log("x2w-draw compute pipeline %016llx translated natively: %zu entry values, %zu inputs, %zu outputs (frontend %s)", tr.key,
@@ -694,7 +696,12 @@ const char* compute_token_output(Wrapper* list, const std::uint32_t* words, Comp
     output.guest_resource = record.resource;
     output.description_bytes = record.desc_bytes;
     output.counter = record.counter;
-    if (record.desc_bytes >= sizeof(output.view)) std::memcpy(&output.view, record.desc, sizeof(output.view));
+    // The guest record is ViewRecord::uav_desc_bytes wide whatever the desktop struct is: the Agility
+    // SDK 1.620.2 header makes D3D12_UNORDERED_ACCESS_VIEW_DESC 48 bytes where the in-box header and
+    // the record use 40. Zero-initialised view{} keeps the tail defined, and the static_asserts below
+    // hold the desktop struct to at least the record width.
+    if (record.desc_bytes >= ViewRecord::uav_desc_bytes)
+        std::memcpy(&output.view, record.desc, ViewRecord::uav_desc_bytes);
     auto* owner = as_wrapper(reinterpret_cast<void*>(record.resource));
     auto* resource = owner && owner->own().kind == resource_kind ? static_cast<ID3D12Resource*>(owner->own().real) : nullptr;
     const ResourceInfo* info = owner && owner->own().kind == resource_kind ? resource_info(owner) : nullptr;
@@ -703,7 +710,7 @@ const char* compute_token_output(Wrapper* list, const std::uint32_t* words, Comp
         output.guest_base = reinterpret_cast<u64>(owner->own().title_memory);
         output.backing = info->console;
     }
-    if (!output.created || !record.resource || record.counter || record.desc_bytes < sizeof(output.view))
+    if (!output.created || !record.resource || record.counter || record.desc_bytes < ViewRecord::uav_desc_bytes)
         return "an output token lacks a materialized explicit counterless UAV";
     if (output.view.ViewDimension != D3D12_UAV_DIMENSION_BUFFER || !info ||
         info->console.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER)
@@ -731,7 +738,11 @@ const char* compute_token_output(Wrapper* list, const std::uint32_t* words, Comp
     // Each refused interval has its own reason. The width test comes first: the end test subtracts the offset.
     if (!output.bytes) return "an output UAV interval is empty";
     if (output.bytes % 4) return "an output UAV interval is not whole dwords";
-    if (output.bytes > (16u << 20)) return "an output UAV interval is over 16 MiB";
+    // The token's buffer is bound in place (no copy), so the limit is the D3D12 buffer view element count, as for the
+    // input views of #2477: for the title's own view, and for the R32 raw UAV of bytes / 4 elements made from it.
+    constexpr u64 max_elements = u64{1} << D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP;
+    if (view.NumElements > max_elements || output.bytes / 4 > max_elements)
+        return "an output UAV interval exceeds the D3D12 buffer view element limit";
     if (output.offset % D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT) return "an output UAV interval is not 16-byte aligned in its buffer";
     if (output.offset > output.backing.Width) return "an output UAV interval starts past its buffer";
     if (output.bytes > output.backing.Width - output.offset) return "an output UAV interval crosses the end of its buffer";

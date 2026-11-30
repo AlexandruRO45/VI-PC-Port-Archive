@@ -242,17 +242,20 @@ with tempfile.TemporaryDirectory() as tmp:
         for name, data in [("GameInput.dll", b"MZ package GameInput"), ("XMEM.dll", b"MZ package xmem")]:
             (package / "bin" / name).write_bytes(data)
 
+    # Include a parent segment so the mount line tests resolution even with a long temp path.
+    package_arg = package / "bin" / ".."
     out = io.StringIO()
     rp.os.environ["X2W_PRESET_CHECK_CALLER"] = "1"
     try:
         with contextlib.redirect_stdout(out):
-            code = rp.main(["--package", str(package), "--console", "s", "--gpu", "amd", "--os", "win11", "--print",
+            code = rp.main(["--package", str(package_arg), "--console", "s", "--gpu", "amd", "--os", "win11", "--print",
                             "--runs", str(Path(tmp) / "runs")])
     finally:
         del rp.os.environ["X2W_PRESET_CHECK_CALLER"]
-    check(code == 0 and "X2W_DEVICE_TYPE=6" in out.getvalue() and "run.ps1" in out.getvalue()
-          and f"mount: subst G: {package}" in out.getvalue()
-          and "X2W_PRESET_CHECK_CALLER=1 (from the caller's shell)" in out.getvalue(), "--print output")
+    printed = out.getvalue()
+    check(code == 0 and "X2W_DEVICE_TYPE=6" in printed and "run.ps1" in printed
+          and f"\n  mount: subst G: {package.resolve()}\n" in printed
+          and "X2W_PRESET_CHECK_CALLER=1 (from the caller's shell)" in printed, "--print output")
     check(not (Path(tmp) / "runs").exists(), "--print creates nothing")
 
     # A run with the child start replaced: the environment it gets and what settings.json records.

@@ -57,10 +57,13 @@ pub(super) unsafe extern "system" fn compute_texture_2d(desc: *const Texture2DDe
         return E_INVALIDARG;
     }
     library::initialize();
+    // SAFETY: `desc` was checked non-null and is the caller's readable descriptor (the contract).
     let plane = match texture_2d_plane(unsafe { &*desc }) {
         Ok(plane) => plane,
         Err(hr) => return hr,
     };
+    // SAFETY: `out` was checked non-null and is a writable layout disjoint from the descriptor, as
+    // `write_texture_layout` requires.
     unsafe { write_texture_layout(out, plane, 3) };
     S_OK
 }
@@ -69,20 +72,21 @@ pub(super) unsafe extern "system" fn compute_texture_2d(desc: *const Texture2DDe
 /// Non-null pointers must reference a readable descriptor and a disjoint,
 /// writable output pointer. Release a successful object through slot 1.
 #[unsafe(export_name = "XGCreateTexture2DComputer")]
-pub(super) unsafe extern "system" fn create_texture_2d(
-    desc: *const Texture2DDesc,
-    out: *mut *mut Computer,
-) -> i32 {
+pub(super) unsafe extern "system" fn create_texture_2d(desc: *const Texture2DDesc, out: *mut *mut Computer) -> i32 {
     let _guard = library::Guard::acquire();
     if desc.is_null() || out.is_null() {
         return E_INVALIDARG;
     }
+    // SAFETY: `out` was checked non-null and is writable (the contract).
     unsafe { out.write(ptr::null_mut()) };
     library::initialize();
+    // SAFETY: `desc` was checked non-null and is the caller's readable descriptor (the contract).
     let plane = match texture_2d_plane(unsafe { &*desc }) {
         Ok(plane) => plane,
         Err(hr) => return hr,
     };
+    // SAFETY: `desc` is readable and `out` writable, both checked non-null above, as `allocate_computer`
+    // requires.
     unsafe { allocate_computer(plane, 3, 0, (*desc).misc_flags, descriptor::Image::Typed((*desc).format), out) }
 }
 
@@ -131,10 +135,13 @@ pub(super) unsafe extern "system" fn compute_texture_1d(desc: *const Texture1DDe
         return E_INVALIDARG;
     }
     library::initialize();
+    // SAFETY: `desc` was checked non-null and is the caller's readable descriptor (the contract).
     let plane = match texture_1d_plane(unsafe { &*desc }) {
         Ok(plane) => plane,
         Err(hr) => return hr,
     };
+    // SAFETY: `out` was checked non-null and is a writable layout disjoint from the descriptor, as
+    // `write_texture_layout` requires.
     unsafe { write_texture_layout(out, plane, 2) };
     S_OK
 }
@@ -143,20 +150,21 @@ pub(super) unsafe extern "system" fn compute_texture_1d(desc: *const Texture1DDe
 /// Non-null pointers must reference a readable descriptor and a disjoint,
 /// writable output pointer. Release a successful object through slot 1.
 #[unsafe(export_name = "XGCreateTexture1DComputer")]
-pub(super) unsafe extern "system" fn create_texture_1d(
-    desc: *const Texture1DDesc,
-    out: *mut *mut Computer,
-) -> i32 {
+pub(super) unsafe extern "system" fn create_texture_1d(desc: *const Texture1DDesc, out: *mut *mut Computer) -> i32 {
     let _guard = library::Guard::acquire();
     if desc.is_null() || out.is_null() {
         return E_INVALIDARG;
     }
+    // SAFETY: `out` was checked non-null and is writable (the contract).
     unsafe { out.write(ptr::null_mut()) };
     library::initialize();
+    // SAFETY: `desc` was checked non-null and is the caller's readable descriptor (the contract).
     let plane = match texture_1d_plane(unsafe { &*desc }) {
         Ok(plane) => plane,
         Err(hr) => return hr,
     };
+    // SAFETY: `desc` is readable and `out` writable, both checked non-null above, as `allocate_computer`
+    // requires.
     unsafe { allocate_computer(plane, 2, 0, (*desc).misc_flags, descriptor::Image::Typed((*desc).format), out) }
 }
 
@@ -197,11 +205,7 @@ pub(super) fn texture_3d_plane(desc: &Texture3DDesc) -> Result<Plane, i32> {
         layout: 256 + desc.swizzle,
         flags: 0,
     };
-    if desc.swizzle == 0 {
-        Plane::compute_linear_volume(&base)
-    } else {
-        Plane::compute_4k_volume(&base)
-    }
+    if desc.swizzle == 0 { Plane::compute_linear_volume(&base) } else { Plane::compute_4k_volume(&base) }
 }
 
 /// # Safety
@@ -214,10 +218,13 @@ pub(super) unsafe extern "system" fn compute_texture_3d(desc: *const Texture3DDe
         return E_INVALIDARG;
     }
     library::initialize();
+    // SAFETY: `desc` was checked non-null and is the caller's readable descriptor (the contract).
     let plane = match texture_3d_plane(unsafe { &*desc }) {
         Ok(plane) => plane,
         Err(hr) => return hr,
     };
+    // SAFETY: `out` was checked non-null and is a writable layout disjoint from the descriptor, as
+    // `write_texture_layout` requires.
     unsafe { write_texture_layout(out, plane, 4) };
     S_OK
 }
@@ -226,19 +233,20 @@ pub(super) unsafe extern "system" fn compute_texture_3d(desc: *const Texture3DDe
 /// Non-null pointers must reference a readable descriptor and a disjoint,
 /// writable output pointer. Release a successful object through slot 1.
 #[unsafe(export_name = "XGCreateTexture3DComputer")]
-pub(super) unsafe extern "system" fn create_texture_3d(
-    desc: *const Texture3DDesc,
-    out: *mut *mut Computer,
-) -> i32 {
+pub(super) unsafe extern "system" fn create_texture_3d(desc: *const Texture3DDesc, out: *mut *mut Computer) -> i32 {
     let _guard = library::Guard::acquire();
     if desc.is_null() || out.is_null() {
         return E_INVALIDARG;
     }
+    // SAFETY: `out` was checked non-null and is writable (the contract).
     unsafe { out.write(ptr::null_mut()) };
     library::initialize();
+    // SAFETY: `desc` was checked non-null and is the caller's readable descriptor (the contract).
     let plane = match texture_3d_plane(unsafe { &*desc }) {
         Ok(plane) => plane,
         Err(hr) => return hr,
     };
+    // SAFETY: `desc` is readable and `out` writable, both checked non-null above, as `allocate_computer`
+    // requires.
     unsafe { allocate_computer(plane, 4, 0, (*desc).misc_flags, descriptor::Image::Typed((*desc).format), out) }
 }

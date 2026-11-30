@@ -64,6 +64,7 @@ fn a_panicking_compile_frees_its_slot() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn small_shaders_never_take_a_slot() {
     assert!(large_compile(LARGE_BYTES - 1, |_| panic!("no wait")).is_none());
     assert!(large_compile(LARGE_BYTES, |_| {}).is_some());
@@ -78,7 +79,6 @@ fn slot_count_comes_from_the_environment_value() {
     assert_eq!(parse_slots(Some("-1")), None);
 }
 
-
 #[test]
 fn memory_budget_leaves_room_and_never_disables_progress() {
     for (available, slots) in [(0, 1), (2, 1), (4, 1), (6, 2), (8, 3), (10, 4), (32, 4)] {
@@ -88,6 +88,7 @@ fn memory_budget_leaves_room_and_never_disables_progress() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "measures thread concurrency, which Miri's scheduler does not reproduce")]
 fn memory_pressure_serializes_large_compiles() {
     let low = Gate::with_limit(Limit::Adaptive(|| Some(3 * GIB)));
     let medium = Gate::with_limit(Limit::Adaptive(|| Some(6 * GIB)));
@@ -109,10 +110,14 @@ fn adaptive_gate_rechecks_memory_after_a_slot_is_freed() {
     let (entered, received) = std::sync::mpsc::channel();
     let (early, eventually) = std::thread::scope(|scope| {
         scope.spawn(|| {
-            let _slot = gate.acquire(|slots| { waited.store(slots, SeqCst); });
+            let _slot = gate.acquire(|slots| {
+                waited.store(slots, SeqCst);
+            });
             entered.send(()).unwrap();
         });
-        while waited.load(SeqCst) == 0 { std::thread::yield_now(); }
+        while waited.load(SeqCst) == 0 {
+            std::thread::yield_now();
+        }
         drop(first);
         let early = received.recv_timeout(Duration::from_millis(100)).is_ok();
         drop(second);
@@ -122,9 +127,9 @@ fn adaptive_gate_rechecks_memory_after_a_slot_is_freed() {
     assert!(!early && eventually);
 }
 
-
 #[cfg(windows)]
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn host_memory_query_is_available() {
     let bytes = available_memory().expect("GlobalMemoryStatusEx failed");
     let slots = memory_slots(Some(bytes));
@@ -150,18 +155,25 @@ fn growing_budget_admits_all_newly_available_slots() {
             let release = &release;
             let released = &released;
             scope.spawn(move || {
-                let _slot = gate.acquire(|_| { waiting.fetch_add(1, SeqCst); });
+                let _slot = gate.acquire(|_| {
+                    waiting.fetch_add(1, SeqCst);
+                });
                 entered.send(()).unwrap();
                 let _guard = released.wait_while(release.lock().unwrap(), |go| !*go).unwrap();
             });
         }
-        while waiting.load(SeqCst) != 3 { std::thread::yield_now(); }
+        while waiting.load(SeqCst) != 3 {
+            std::thread::yield_now();
+        }
         AVAILABLE.store(16 * GIB, SeqCst);
         drop(first);
         let mut count = 0;
         for _ in 0..3 {
-            if received.recv_timeout(Duration::from_secs(2)).is_ok() { count += 1; }
-            else { break; }
+            if received.recv_timeout(Duration::from_secs(2)).is_ok() {
+                count += 1;
+            } else {
+                break;
+            }
         }
         *release.lock().unwrap() = true;
         released.notify_all();

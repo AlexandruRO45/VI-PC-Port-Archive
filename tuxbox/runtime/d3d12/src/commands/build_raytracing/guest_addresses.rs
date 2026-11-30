@@ -19,6 +19,8 @@ pub(super) fn scratch(state: &Recording, owner: &IUnknown, address: u64, bytes: 
         Ok(None) => "not committed".to_string(),
         Err(error) => format!("{:#010x}", error.code().0),
     };
+    // SAFETY: `owner` is a guest device (the owner rule, `commands` module docs), as `private_scratch`
+    // requires.
     let private = unsafe { crate::device::blas::private_scratch(owner, bytes) }?;
     retain(state, &[&private])?;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -29,6 +31,7 @@ pub(super) fn scratch(state: &Recording, owner: &IUnknown, address: u64, bytes: 
             "acceleration structure scratch at {address:#x}+{bytes:#x} is out of the host's reach ({why}, #{count}); building with private scratch"
         ));
     }
+    // SAFETY: the resource is live; the call only reads its GPU address.
     Ok(unsafe { private.GetGPUVirtualAddress() })
 }
 
@@ -39,6 +42,8 @@ fn title_memory(address: u64) -> bool {
         MEM_COMMIT, MEM_MAPPED, MEM_PRIVATE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, VirtualQuery,
     };
     let mut region = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: the query writes at most the size passed into the local `MEMORY_BASIC_INFORMATION`, for any
+    // address.
     if unsafe { VirtualQuery(Some(address as _), &mut region, size_of_val(&region)) } == 0 {
         return false;
     }
@@ -69,9 +74,10 @@ pub(in crate::commands) fn imported(
     if address == 0 || bytes == 0 {
         return Ok(None);
     }
-    let (buffer, native) = unsafe {
-        crate::device::command_buffer_address_flags(owner.as_raw(), address, bytes, flags)
-    }?;
+    // SAFETY: `owner` is a guest device (the owner rule, `commands` module docs), so its pointer is a live
+    // `Device`, as `command_buffer_address_flags` requires.
+    let (buffer, native) =
+        unsafe { crate::device::command_buffer_address_flags(owner.as_raw(), address, bytes, flags) }?;
     let Some(buffer) = buffer else { return Ok(None) };
     retain(state, &[&buffer])?;
     Ok(Some(native))
@@ -104,7 +110,7 @@ fn title_vertices_named(address: u64, bytes: u64, width: u64) -> Option<u32> {
     if bytes > INDEX_LIMIT {
         return None;
     }
-    let mut indices = vec![0u8; bytes as usize];
+    let mut indices = vec![0u8; usize::try_from(bytes).expect("64-bit usize")];
     // The address is the one the title gives the GPU, which need not be
     // where its CPU wrote the indices.
     crate::device::read_title_bytes(address, &mut indices).then(|| vertices_named(&indices, width)).flatten()
@@ -112,12 +118,8 @@ fn title_vertices_named(address: u64, bytes: u64, width: u64) -> Option<u32> {
 
 fn vertex_bytes(format: DXGI_FORMAT) -> u64 {
     match format {
-        DXGI_FORMAT_R32G32B32A32_FLOAT
-        | DXGI_FORMAT_R32G32B32A32_UINT
-        | DXGI_FORMAT_R32G32B32A32_SINT => 16,
-        DXGI_FORMAT_R32G32B32_FLOAT
-        | DXGI_FORMAT_R32G32B32_UINT
-        | DXGI_FORMAT_R32G32B32_SINT => 12,
+        DXGI_FORMAT_R32G32B32A32_FLOAT | DXGI_FORMAT_R32G32B32A32_UINT | DXGI_FORMAT_R32G32B32A32_SINT => 16,
+        DXGI_FORMAT_R32G32B32_FLOAT | DXGI_FORMAT_R32G32B32_UINT | DXGI_FORMAT_R32G32B32_SINT => 12,
         DXGI_FORMAT_R32G32_FLOAT
         | DXGI_FORMAT_R16G16B16A16_FLOAT
         | DXGI_FORMAT_R16G16B16A16_SNORM
@@ -155,8 +157,10 @@ impl Late {
     pub(in crate::commands) fn decode(&self, owner: &IUnknown) -> core::result::Result<(), &'static str> {
         let title = |address, bytes| {
             // SAFETY: `owner` is the list's controlling guest device.
-            unsafe { crate::device::command_buffer_address_flags(owner.as_raw(), address, bytes, D3D12_RESOURCE_FLAG_NONE) }
-                .is_ok_and(|(buffer, _)| buffer.is_some())
+            unsafe {
+                crate::device::command_buffer_address_flags(owner.as_raw(), address, bytes, D3D12_RESOURCE_FLAG_NONE)
+            }
+            .is_ok_and(|(buffer, _)| buffer.is_some())
         };
         let mut vertices = self.vertices;
         let mut indices = None;
@@ -201,6 +205,7 @@ fn late_upload(state: &Recording, owner: &IUnknown, bytes: u64) -> Result<(ID3D1
     // SAFETY: `owner` is the list's controlling guest device.
     let buffer = unsafe { crate::device::blas::instance_buffer(owner, bytes) }?;
     retain(state, &[&buffer])?;
+    // SAFETY: the resource is live; the call only reads its GPU address.
     let address = unsafe { buffer.GetGPUVirtualAddress() };
     Ok((buffer, address))
 }
@@ -234,7 +239,7 @@ pub(super) fn geometry_with(
                 // whatever the title's VertexCount says, so the vertex range
                 // is sized by the largest index. Indices in a format the host
                 // cannot read are decoded first.
-                let decoded = triangles.IndexFormat.0 as u32 == super::meshlet_indices::FORMAT;
+                let decoded = triangles.IndexFormat.0.cast_unsigned() == super::meshlet_indices::FORMAT;
                 let mut pending = Late { indices: None, positions: None, vertices: triangles.VertexCount };
                 if decoded && late.is_some() {
                     // A meshlet lists its vertices as 16-bit indices, so the
@@ -248,12 +253,13 @@ pub(super) fn geometry_with(
                 } else if decoded {
                     // Only a stream in title memory can be read on the CPU at its address.
                     imported(state, owner, triangles.IndexBuffer, 12, D3D12_RESOURCE_FLAG_NONE)?.ok_or(E_NOTIMPL)?;
-                    let indices = super::meshlet_indices::at(triangles.IndexBuffer, triangles.IndexCount)
-                        .ok_or(E_NOTIMPL)?;
+                    let indices =
+                        super::meshlet_indices::at(triangles.IndexBuffer, triangles.IndexCount).ok_or(E_NOTIMPL)?;
                     let bytes: Vec<u8> = indices.iter().flat_map(|index| index.to_le_bytes()).collect();
                     // SAFETY: `owner` is the list's controlling guest device.
                     let buffer = unsafe { crate::device::blas::geometry_upload(owner, &bytes) }?;
                     retain(state, &[&buffer])?;
+                    // SAFETY: the resource is live; the call only reads its GPU address.
                     triangles.IndexBuffer = unsafe { buffer.GetGPUVirtualAddress() };
                     triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
                     triangles.VertexCount = indices.iter().max().map_or(0, |last| last + 1);
@@ -267,7 +273,9 @@ pub(super) fn geometry_with(
                         _ => return Err(E_NOTIMPL.into()),
                     };
                     let bytes = u64::from(triangles.IndexCount) * width;
-                    if let Some(native) = imported(state, owner, triangles.IndexBuffer, bytes, D3D12_RESOURCE_FLAG_NONE)? {
+                    if let Some(native) =
+                        imported(state, owner, triangles.IndexBuffer, bytes, D3D12_RESOURCE_FLAG_NONE)?
+                    {
                         // Read as they are when the build is recorded. A count
                         // never shrinks, so indices written later that stay
                         // within the title's VertexCount still fit.
@@ -278,8 +286,9 @@ pub(super) fn geometry_with(
                     }
                 }
                 let vertices = &mut triangles.VertexBuffer;
-                let bytes = span(triangles.VertexCount.into(), vertices.StrideInBytes, vertex_bytes(triangles.VertexFormat))
-                    .ok_or(E_INVALIDARG)?;
+                let bytes =
+                    span(triangles.VertexCount.into(), vertices.StrideInBytes, vertex_bytes(triangles.VertexFormat))
+                        .ok_or(E_INVALIDARG)?;
                 let packed = triangles.VertexFormat == DXGI_FORMAT_R32G32_FLOAT && triangles.VertexCount != 0;
                 if packed && late.is_some() {
                     let (buffer, address) = late_upload(state, owner, u64::from(triangles.VertexCount) * 12)?;
@@ -299,20 +308,21 @@ pub(super) fn geometry_with(
                     let header = vertices.StartAddress.checked_sub(super::packed_positions::HEADER).ok_or(E_NOTIMPL)?;
                     let whole = bytes.checked_add(super::packed_positions::HEADER).ok_or(E_INVALIDARG)?;
                     imported(state, owner, header, whole, D3D12_RESOURCE_FLAG_NONE)?.ok_or(E_NOTIMPL)?;
-                    let positions =
-                        super::packed_positions::at(vertices.StartAddress, triangles.VertexCount, stride)
-                            .ok_or(E_NOTIMPL)?;
+                    let positions = super::packed_positions::at(vertices.StartAddress, triangles.VertexCount, stride)
+                        .ok_or(E_NOTIMPL)?;
                     let bytes: Vec<u8> = positions.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
                     // SAFETY: `owner` is the list's controlling guest device.
                     let buffer = unsafe { crate::device::blas::geometry_upload(owner, &bytes) }?;
                     retain(state, &[&buffer])?;
+                    // SAFETY: the resource is live; the call only reads its GPU address.
                     vertices.StartAddress = unsafe { buffer.GetGPUVirtualAddress() };
                     vertices.StrideInBytes = 12;
                     triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
                 } else {
                     // An import of title memory refuses a range with a page
                     // the title has not committed.
-                    vertices.StartAddress = native(state, owner, vertices.StartAddress, bytes, D3D12_RESOURCE_FLAG_NONE)?;
+                    vertices.StartAddress =
+                        native(state, owner, vertices.StartAddress, bytes, D3D12_RESOURCE_FLAG_NONE)?;
                 }
                 triangles.Transform3x4 = native(state, owner, triangles.Transform3x4, 48, D3D12_RESOURCE_FLAG_NONE)?;
                 if let Some(late) = late.as_deref_mut()
@@ -326,7 +336,8 @@ pub(super) fn geometry_with(
                 // SAFETY: the descriptor's discriminant selects AABBs.
                 let boxes = unsafe { &mut geometry.Anonymous.AABBs };
                 let bytes = span(boxes.AABBCount, boxes.AABBs.StrideInBytes, 24).ok_or(E_INVALIDARG)?;
-                boxes.AABBs.StartAddress = native(state, owner, boxes.AABBs.StartAddress, bytes, D3D12_RESOURCE_FLAG_NONE)?;
+                boxes.AABBs.StartAddress =
+                    native(state, owner, boxes.AABBs.StartAddress, bytes, D3D12_RESOURCE_FLAG_NONE)?;
             }
             _ => return Err(E_NOTIMPL.into()),
         }

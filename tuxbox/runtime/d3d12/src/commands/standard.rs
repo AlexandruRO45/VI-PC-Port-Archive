@@ -5,27 +5,27 @@ use core::ffi::c_void;
 
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY};
 use windows::Win32::Graphics::Direct3D12::*;
-use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_B4G4R4A4_UNORM, DXGI_FORMAT_UNKNOWN,
-};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_B4G4R4A4_UNORM, DXGI_FORMAT_UNKNOWN};
 use windows::core::{HRESULT, Interface};
 
 use super::{List, ListState, Recording, parent, recording};
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn clear_state(list: &List, pipeline: *mut c_void) {
     let mut state = recording(list);
     if !state.prepare_state() {
         return;
     }
     // Bundles and copy lists have no graphics state to restore.
-    if !matches!(
-        state.list_type,
-        D3D12_COMMAND_LIST_TYPE_DIRECT | D3D12_COMMAND_LIST_TYPE_COMPUTE
-    ) {
+    if !matches!(state.list_type, D3D12_COMMAND_LIST_TYPE_DIRECT | D3D12_COMMAND_LIST_TYPE_COMPUTE) {
         state.error = E_INVALIDARG;
         return;
     }
     // A null pipeline is the cleared state. An unknown object is not.
+    // SAFETY: `pipeline` is null or a live guest pipeline (the proxy contract), and the device is the list's
+    // device (commands module docs).
     let pipeline = match unsafe { crate::device::compute::pipeline(pipeline, parent(&list.parent)) } {
         Ok(pipeline) => pipeline,
         Err(error) => {
@@ -54,12 +54,17 @@ pub(super) unsafe extern "system" fn clear_state(list: &List, pipeline: *mut c_v
     // so descriptor_leases stays pinned until Reset() or Drop.
     // Desktop ClearState takes no pipeline. The guest argument is bound after
     // the reset so a following draw sees that pipeline.
+    // SAFETY: the list's native list is open, and no pipeline is passed.
     unsafe { state.native().ClearState(None::<&ID3D12PipelineState>) };
     if let Some((native, _)) = pipeline {
+        // SAFETY: the list's native list is open, and `native` is a live pipeline state.
         unsafe { state.native().SetPipelineState(native) };
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn copy_texture_region(
     list: &List,
     dst: *const super::CopyLocation,
@@ -69,14 +74,15 @@ pub(super) unsafe extern "system" fn copy_texture_region(
     src: *const super::CopyLocation,
     region: *const D3D12_BOX,
 ) {
+    // SAFETY: the arguments are this slot's own (the proxy contract), as `copy_texture` requires.
     unsafe { super::copy_texture(list, dst, x, y, z, src, region, 0) }
 }
 
-pub(super) unsafe extern "system" fn copy_whole_resource(
-    list: &List,
-    dst: *mut c_void,
-    src: *mut c_void,
-) {
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
+pub(super) unsafe extern "system" fn copy_whole_resource(list: &List, dst: *mut c_void, src: *mut c_void) {
+    // SAFETY: the arguments are this slot's own (the proxy contract), as `copy_resource` requires.
     unsafe { super::copy_resource(list, dst, src, 0) }
 }
 
@@ -114,6 +120,7 @@ fn tile_count(size: &D3D12_TILE_REGION_SIZE) -> Result<u64, HRESULT> {
 fn reserved_resource(resource: &ID3D12Resource) -> Result<bool, HRESULT> {
     let mut properties = D3D12_HEAP_PROPERTIES::default();
     // A reserved resource has no heap. GetHeapProperties reports that as E_INVALIDARG.
+    // SAFETY: `resource` is live, and `properties` a local the call fills.
     match unsafe { resource.GetHeapProperties(Some(core::ptr::from_mut(&mut properties)), None) } {
         Err(error) if error.code() == E_INVALIDARG => Ok(true),
         Ok(()) => Ok(false),
@@ -121,6 +128,9 @@ fn reserved_resource(resource: &ID3D12Resource) -> Result<bool, HRESULT> {
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn copy_tiles(
     list: &List,
     tiled: *mut c_void,
@@ -142,6 +152,7 @@ pub(super) unsafe extern "system" fn copy_tiles(
         state.error = error;
         return;
     }
+    // SAFETY: `region` is null or one tile region (the proxy contract).
     let Some(region) = (unsafe { region.as_ref() }) else {
         state.error = E_INVALIDARG;
         return;
@@ -164,7 +175,11 @@ pub(super) unsafe extern "system" fn copy_tiles(
     }
     let owner = parent(&list.parent);
     let (Some(tiled), Some(buffer)) = (
+        // SAFETY: `tiled` is null or a live guest resource (the proxy contract), and `owner` the list's
+        // device (commands module docs).
         unsafe { crate::device::resource_proxy(tiled, owner) },
+        // SAFETY: `buffer` is null or a live guest resource (the proxy contract), and `owner` the list's
+        // device (commands module docs).
         unsafe { crate::device::resource_proxy(buffer, owner) },
     ) else {
         state.error = E_INVALIDARG;
@@ -199,22 +214,18 @@ pub(super) unsafe extern "system" fn copy_tiles(
             state.record_unknown_write();
         }
     }
-    unsafe {
-        state.native().CopyTiles(
-            &tiled.native,
-            coordinate,
-            region,
-            &buffer.native,
-            offset,
-            flags,
-        )
-    };
+    // SAFETY: both resources are live, the coordinate and region are the title's own (the proxy contract),
+    // and the list's native list is open.
+    unsafe { state.native().CopyTiles(&tiled.native, coordinate, region, &buffer.native, offset, flags) };
 }
 
 fn resolve_format(format: DXGI_FORMAT) -> bool {
     format == DXGI_FORMAT_UNKNOWN || (1..=DXGI_FORMAT_B4G4R4A4_UNORM.0).contains(&format.0)
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn resolve_subresource(
     list: &List,
     dst: *mut c_void,
@@ -233,12 +244,17 @@ pub(super) unsafe extern "system" fn resolve_subresource(
     }
     let owner = parent(&list.parent);
     let (Some(dst), Some(src)) = (
+        // SAFETY: `dst` is null or a live guest resource (the proxy contract), and `owner` the list's device
+        // (commands module docs).
         unsafe { crate::device::resource_proxy(dst, owner) },
+        // SAFETY: `src` is null or a live guest resource (the proxy contract), and `owner` the list's device
+        // (commands module docs).
         unsafe { crate::device::resource_proxy(src, owner) },
     ) else {
         state.error = E_INVALIDARG;
         return;
     };
+    // SAFETY: both native resources are live; `GetDesc` only reads them.
     let (destination, source) = unsafe { (dst.native.GetDesc(), src.native.GetDesc()) };
     if dst.native == src.native
         || destination.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER
@@ -255,24 +271,21 @@ pub(super) unsafe extern "system" fn resolve_subresource(
         state.error = error;
         return;
     }
-    unsafe {
-        state
-            .native()
-            .ResolveSubresource(&dst.native, dst_subresource, &src.native, src_subresource, format)
-    };
+    // SAFETY: both native resources are live, and the list's native list is open.
+    unsafe { state.native().ResolveSubresource(&dst.native, dst_subresource, &src.native, src_subresource, format) };
 }
 
 fn predication_op(operation: D3D12_PREDICATION_OP) -> Result<(), HRESULT> {
-    if matches!(
-        operation,
-        D3D12_PREDICATION_OP_EQUAL_ZERO | D3D12_PREDICATION_OP_NOT_EQUAL_ZERO
-    ) {
+    if matches!(operation, D3D12_PREDICATION_OP_EQUAL_ZERO | D3D12_PREDICATION_OP_NOT_EQUAL_ZERO) {
         Ok(())
     } else {
         Err(E_INVALIDARG)
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn set_predication(
     list: &List,
     buffer: *mut c_void,
@@ -289,9 +302,12 @@ pub(super) unsafe extern "system" fn set_predication(
     }
     if buffer.is_null() {
         state.predication = None;
+        // SAFETY: the list's native list is open, and no buffer is passed.
         unsafe { state.native().SetPredication(None::<&ID3D12Resource>, offset, operation) };
         return;
     }
+    // SAFETY: `buffer` is non-null here and a live guest resource (the proxy contract), and the device is the
+    // list's device (commands module docs).
     let Some(buffer) = (unsafe { crate::device::resource_proxy(buffer, parent(&list.parent)) }) else {
         state.error = E_INVALIDARG;
         return;
@@ -305,11 +321,8 @@ pub(super) unsafe extern "system" fn set_predication(
         state.error = E_INVALIDARG;
         return;
     };
-    state.predication = Some(super::recording::Predication {
-        resource: buffer.native.clone(),
-        offset,
-        operation,
-    });
+    state.predication = Some(super::recording::Predication { resource: buffer.native.clone(), offset, operation });
+    // SAFETY: the list's native list is open, and the buffer is a live native resource.
     unsafe { state.native().SetPredication(&buffer.native, offset, operation) };
 }
 
@@ -321,6 +334,9 @@ fn stream_output_range(start: u32, count: u32) -> Result<(), HRESULT> {
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn stream_output(
     list: &List,
     start: u32,
@@ -342,20 +358,20 @@ pub(super) unsafe extern "system" fn stream_output(
             }
         }
         let cmd = state.native();
+        // SAFETY: `views` is null or `count` zero here, so the call reads no views (the proxy contract);
+        // `cmd` is open.
         unsafe { (cmd.vtable().SOSetTargets)(cmd.as_raw(), start, count, views) };
         return;
     }
     let mut translated = [D3D12_STREAM_OUTPUT_BUFFER_VIEW::default(); D3D12_SO_BUFFER_SLOT_COUNT as usize];
     let host = &mut translated[..count as usize];
+    // SAFETY: `views` is non-null with a non-zero `count` here and holds `count` views (the proxy contract).
     host.copy_from_slice(unsafe { core::slice::from_raw_parts(views, count as usize) });
     for view in host.iter_mut() {
         if view.BufferLocation == 0 && view.SizeInBytes == 0 && view.BufferFilledSizeLocation == 0 {
             continue;
         }
-        if view.BufferLocation == 0
-            || view.SizeInBytes == 0
-            || !view.BufferLocation.is_multiple_of(4)
-        {
+        if view.BufferLocation == 0 || view.SizeInBytes == 0 || !view.BufferLocation.is_multiple_of(4) {
             state.error = E_INVALIDARG;
             return;
         }
@@ -378,6 +394,7 @@ pub(super) unsafe extern "system" fn stream_output(
         state.graphics_state.stream_output[start as usize + i] = Some(view);
     }
     let cmd = state.native();
+    // SAFETY: `host` holds the `count` translated views, and `cmd` is open.
     unsafe { (cmd.vtable().SOSetTargets)(cmd.as_raw(), start, count, host.as_ptr()) };
 }
 
@@ -387,18 +404,11 @@ fn adopt_bundle(parent_state: &mut Recording, bundle: &Recording) -> Result<(), 
     if !bundle.segments.is_empty() || !bundle.scene_commands.is_empty() {
         static FIRST: std::sync::Once = std::sync::Once::new();
         crate::diagnostics::log_once(&FIRST, || {
-            format!(
-                "ExecuteBundle has {} waits, {} scene commands",
-                bundle.segments.len(),
-                bundle.scene_commands.len()
-            )
+            format!("ExecuteBundle has {} waits, {} scene commands", bundle.segments.len(), bundle.scene_commands.len())
         });
         return Err(E_NOTIMPL);
     }
-    parent_state
-        .sampled_heaps
-        .try_reserve(bundle.sampled_heaps.len())
-        .map_err(|_| E_OUTOFMEMORY)?;
+    parent_state.sampled_heaps.try_reserve(bundle.sampled_heaps.len()).map_err(|_| E_OUTOFMEMORY)?;
     for texture in &bundle.placed_reads {
         Recording::track_texture(&mut parent_state.placed_reads, texture)?;
     }
@@ -408,10 +418,7 @@ fn adopt_bundle(parent_state: &mut Recording, bundle: &Recording) -> Result<(), 
     for range in &bundle.sampled_heaps {
         super::descriptors::include_range(&mut parent_state.sampled_heaps, range.clone());
     }
-    parent_state
-        .read_heaps
-        .try_reserve(bundle.read_heaps.len())
-        .map_err(|_| E_OUTOFMEMORY)?;
+    parent_state.read_heaps.try_reserve(bundle.read_heaps.len()).map_err(|_| E_OUTOFMEMORY)?;
     for range in &bundle.read_heaps {
         super::descriptors::include_range(&mut parent_state.read_heaps, range.clone());
     }
@@ -422,23 +429,18 @@ fn adopt_bundle(parent_state: &mut Recording, bundle: &Recording) -> Result<(), 
         parent_state.indexed_arenas.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
         parent_state.indexed_arenas.push(std::sync::Arc::clone(arena));
     }
-    parent_state
-        .descriptor_leases
-        .extend_from(&bundle.descriptor_leases)?;
-    parent_state
-        .scalar_descriptors
-        .try_reserve(bundle.scalar_descriptors.len())
-        .map_err(|_| E_OUTOFMEMORY)?;
+    parent_state.descriptor_leases.extend_from(&bundle.descriptor_leases)?;
+    parent_state.scalar_descriptors.try_reserve(bundle.scalar_descriptors.len()).map_err(|_| E_OUTOFMEMORY)?;
     parent_state.scalar_descriptors.extend(bundle.scalar_descriptors.iter().copied());
-    parent_state
-        .trace_samples
-        .try_reserve(bundle.trace_samples.len())
-        .map_err(|_| E_OUTOFMEMORY)?;
+    parent_state.trace_samples.try_reserve(bundle.trace_samples.len()).map_err(|_| E_OUTOFMEMORY)?;
     parent_state.trace_samples.extend(bundle.trace_samples.iter().cloned());
     parent_state.written_ranges.extend_from(&bundle.written_ranges);
     Ok(())
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn execute_bundle(list: &List, bundle: *mut c_void) {
     let mut state = recording(list);
     if !state.can_record() {
@@ -448,6 +450,8 @@ pub(super) unsafe extern "system" fn execute_bundle(list: &List, bundle: *mut c_
         state.error = E_INVALIDARG;
         return;
     }
+    // SAFETY: `bundle` is null or a live guest list (the proxy contract), and the device is the list's device
+    // (commands module docs).
     let Some(bundle) = (unsafe { super::guest_list(bundle, parent(&list.parent)) }) else {
         state.error = E_INVALIDARG;
         return;
@@ -475,23 +479,18 @@ pub(super) unsafe extern "system" fn execute_bundle(list: &List, bundle: *mut c_
         return;
     }
     state.bundle_executed = true;
+    // SAFETY: the bundle's native list is live and closed, and this list's native list is open.
     unsafe { state.native().ExecuteBundle(bundle_state.native()) };
 }
 
 fn event_data(data: *const c_void, size: u32) -> Result<(), HRESULT> {
-    if size != 0 && data.is_null() {
-        Err(E_INVALIDARG)
-    } else {
-        Ok(())
-    }
+    if size != 0 && data.is_null() { Err(E_INVALIDARG) } else { Ok(()) }
 }
 
-pub(super) unsafe extern "system" fn set_marker(
-    list: &List,
-    _metadata: u32,
-    data: *const c_void,
-    size: u32,
-) {
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
+pub(super) unsafe extern "system" fn set_marker(list: &List, _metadata: u32, data: *const c_void, size: u32) {
     let mut state = recording(list);
     if !state.prepare_state() {
         return;
@@ -500,15 +499,14 @@ pub(super) unsafe extern "system" fn set_marker(
         state.error = error;
         return;
     }
-    super::markers::note(core::ptr::from_ref(list).addr(), super::markers::EVENT_SET_MARKER, data, size);
+    // SAFETY: `event_data` found `data` non-null and sized, and it holds `size` bytes (the proxy contract).
+    unsafe { super::markers::note(core::ptr::from_ref(list).addr(), super::markers::EVENT_SET_MARKER, data, size) };
 }
 
-pub(super) unsafe extern "system" fn begin_event(
-    list: &List,
-    _metadata: u32,
-    data: *const c_void,
-    size: u32,
-) {
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
+pub(super) unsafe extern "system" fn begin_event(list: &List, _metadata: u32, data: *const c_void, size: u32) {
     let mut state = recording(list);
     if !state.prepare_state() {
         return;
@@ -517,13 +515,18 @@ pub(super) unsafe extern "system" fn begin_event(
         state.error = error;
         return;
     }
-    super::markers::note(core::ptr::from_ref(list).addr(), super::markers::EVENT_BEGIN, data, size);
+    // SAFETY: `event_data` found `data` non-null and sized, and it holds `size` bytes (the proxy contract).
+    unsafe { super::markers::note(core::ptr::from_ref(list).addr(), super::markers::EVENT_BEGIN, data, size) };
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn end_event(list: &List) {
     let mut state = recording(list);
     let _ = state.prepare_state();
-    super::markers::note(core::ptr::from_ref(list).addr(), super::markers::EVENT_END, core::ptr::null(), 0);
+    // SAFETY: no data is passed.
+    unsafe { super::markers::note(core::ptr::from_ref(list).addr(), super::markers::EVENT_END, core::ptr::null(), 0) };
 }
 
 #[cfg(test)]

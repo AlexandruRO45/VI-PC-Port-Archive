@@ -7,5 +7,13 @@ if(TARGET x2w_shader_compiler AND TARGET startup_stream_consumer AND EXISTS "${I
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_compute_dispatch_native_check.py"
             "$<TARGET_FILE:startup_stream_consumer>" "${DXC_BIN_DIR}" ${adapter})
         set_tests_properties(startup_compute_dispatch_native_${adapter} PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+        add_test(NAME startup_native_shader_totals_compile_${adapter} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_compute_dispatch_native_check.py"
+            "$<TARGET_FILE:startup_stream_consumer>" "${DXC_BIN_DIR}" ${adapter} compile)
+        set_tests_properties(startup_native_shader_totals_compile_${adapter} PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
     endforeach()
+    add_test(NAME startup_native_shader_totals_refusals_warp COMMAND "${INTAKE_PYTHON}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_compute_dispatch_native_check.py"
+        "$<TARGET_FILE:startup_stream_consumer>" "${DXC_BIN_DIR}" warp refusals)
+    set_tests_properties(startup_native_shader_totals_refusals_warp PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
 endif()

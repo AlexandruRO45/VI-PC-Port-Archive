@@ -74,6 +74,10 @@ CREATE TABLE IF NOT EXISTS grants (user_id TEXT PRIMARY KEY, level INTEGER NOT N
 -- The bot's warnings (automod or !warn). Every third in 30 days mutes. Also created by the API on first use.
 CREATE TABLE IF NOT EXISTS warnings (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, reason TEXT NOT NULL, by TEXT, at INTEGER NOT NULL);
 
+-- The Lab's ban list (!labban, and bans on the Fluxer server passed on by the bot): no forms at all, no
+-- sign-in, and they're marked untrusted. Also created by the API on first use.
+CREATE TABLE IF NOT EXISTS bans (user_id TEXT PRIMARY KEY, reason TEXT, by TEXT, at INTEGER NOT NULL);
+
 -- Role changes waiting to be sent to Fluxer (its API allows about 2 a second).
 CREATE TABLE IF NOT EXISTS role_queue (user_id TEXT PRIMARY KEY, level INTEGER NOT NULL, at INTEGER NOT NULL);
 

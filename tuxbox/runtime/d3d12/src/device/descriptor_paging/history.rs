@@ -9,7 +9,9 @@
 //! Versions are unique across the device: a ring indexed by version keeps the
 //! views most recently replaced.
 use super::{Arena, INLINE_BYTES, RetiredViews};
-use crate::device::{Device, blas::SceneView, placement::DescriptorRange, placement::PlacedView, views::DescriptorBacking};
+use crate::device::{
+    Device, blas::SceneView, placement::DescriptorRange, placement::PlacedView, views::DescriptorBacking,
+};
 use std::sync::Mutex;
 use windows::Win32::Foundation::E_INVALIDARG;
 use windows::Win32::Graphics::Direct3D12::*;
@@ -41,12 +43,15 @@ impl History {
         let device = &owner.native;
         let desc = D3D12_DESCRIPTOR_HEAP_DESC {
             Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            NumDescriptors: KEPT as u32,
+            NumDescriptors: u32::try_from(KEPT).expect("2^16 descriptors"),
             Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
             NodeMask: 0,
         };
+        // SAFETY: `device` is live, and the description is a local.
         let heap: ID3D12DescriptorHeap = unsafe { device.CreateDescriptorHeap(&desc)? };
+        // SAFETY: the heap is live; the call only reads its start.
         let start = unsafe { heap.GetCPUDescriptorHandleForHeapStart() }.ptr;
+        // SAFETY: the device is live; the call only reads a constant.
         let stride = unsafe { device.GetDescriptorHandleIncrementSize(desc.Type) } as usize;
         // The kept views carry the same tracking as a heap slot's.
         let state = &owner.state;
@@ -62,7 +67,7 @@ impl History {
     }
 
     fn entry(&self, version: u64) -> (usize, D3D12_CPU_DESCRIPTOR_HANDLE) {
-        let ring = (version % KEPT as u64) as usize;
+        let ring = usize::try_from(version % KEPT as u64).expect("below KEPT");
         (ring, D3D12_CPU_DESCRIPTOR_HANDLE { ptr: self.start + ring * self.stride })
     }
 

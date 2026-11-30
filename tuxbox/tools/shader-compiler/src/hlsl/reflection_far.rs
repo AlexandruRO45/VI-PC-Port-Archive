@@ -1,6 +1,6 @@
 //! Far-field Lumen reflection permutations share the world-ray, geometry,
 //! normal and budget contract. The guest keeps its material and sky paths.
-use super::{packed_root::matches_program, Emitter, Enc, Insn, Opnd, ShaderExtract};
+use super::{Emitter, Enc, Insn, Opnd, ShaderExtract, packed_root::matches_program};
 
 pub(super) fn matches(ex: &ShaderExtract) -> bool {
     if ex.entry.as_deref() != Some("LumenReflectionHardwareRayTracingCS")
@@ -45,9 +45,9 @@ pub(super) fn prepare(ops: &mut Vec<Insn>) {
     let bvh = ops
         .iter()
         .find(|op| op.mnemonic == "image_bvh64_intersect_ray")
-        .unwrap();
+        .expect("the program `matches` identified has this query");
     let mut src = bvh.src[3..9].to_vec();
-    src.extend([Opnd::Vgpr(26), bvh.src[2].clone(), Opnd::Sgpr(54)]);
+    src.extend([Opnd::Vgpr(26), bvh.src[2], Opnd::Sgpr(54)]);
     ops.retain(|op| {
         if op.offset < 0x5e0 {
             return !(op.mnemonic == "s_load_dwordx4" && op.aux.imm == 480
@@ -55,7 +55,7 @@ pub(super) fn prepare(ops: &mut Vec<Insn>) {
         }
         op.offset == 0x5e0 || op.offset == 0xda4 || op.offset > 0x1258
     });
-    let query = ops.iter_mut().find(|op| op.offset == 0x5e0).unwrap();
+    let query = ops.iter_mut().find(|op| op.offset == 0x5e0).expect("the query at 0x5e0 is kept above");
     query.enc = Enc::Vop1;
     query.mnemonic = "tb_reflection_far_query".into();
     query.src = src;
@@ -64,8 +64,17 @@ pub(super) fn prepare(ops: &mut Vec<Insn>) {
 }
 
 pub(super) fn emit(em: &mut Emitter<'_>, ins: &Insn) {
-    let [Opnd::Vgpr(x), Opnd::Vgpr(y), Opnd::Vgpr(z), Opnd::Vgpr(dx), Opnd::Vgpr(dy), Opnd::Vgpr(dz), Opnd::Vgpr(near), Opnd::Vgpr(far), Opnd::Sgpr(budget)] =
-        ins.src.as_slice()
+    let [
+        Opnd::Vgpr(x),
+        Opnd::Vgpr(y),
+        Opnd::Vgpr(z),
+        Opnd::Vgpr(dx),
+        Opnd::Vgpr(dy),
+        Opnd::Vgpr(dz),
+        Opnd::Vgpr(near),
+        Opnd::Vgpr(far),
+        Opnd::Sgpr(budget),
+    ] = ins.src.as_slice()
     else {
         unreachable!()
     };

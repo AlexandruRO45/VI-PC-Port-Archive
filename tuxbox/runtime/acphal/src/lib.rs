@@ -1,4 +1,16 @@
 //! Rust provider for the Xbox audio processor heap and AcpHal entry points Frosty imports.
+// Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::undocumented_unsafe_blocks,
+        clippy::unwrap_used,
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss,
+        clippy::cast_lossless
+    )
+)]
 
 use core::{ffi::c_void, mem::size_of, ptr};
 use std::collections::BTreeMap;
@@ -7,14 +19,14 @@ use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
 
 const S_OK: i32 = 0;
-const E_INVALIDARG: i32 = 0x8007_0057u32 as i32;
-const E_NOTIMPL: i32 = 0x8000_4001u32 as i32;
-const E_OUTOFMEMORY: i32 = 0x8007_000Eu32 as i32;
+const E_INVALIDARG: i32 = 0x8007_0057u32.cast_signed();
+const E_NOTIMPL: i32 = 0x8000_4001u32.cast_signed();
+const E_OUTOFMEMORY: i32 = 0x8007_000Eu32.cast_signed();
 // apu.h: APUERROR(n) is MAKE_HRESULT(SEVERITY_ERROR, FACILITY_APU = 0xACA, n). Compiling
 // `static_assert(APU_E_HEAP_ALREADY_ALLOCATED == 0x8ACA0001)` against the 26100 header fixes
 // the encoding: the facility sits in bits 16-27, so the value is 0x8ACA0001, not 0x800ACA01.
-const APU_E_HEAP_ALREADY_ALLOCATED: i32 = 0x8ACA_0001u32 as i32;
-const APU_E_HEAP_NOT_ALLOCATED: i32 = 0x8ACA_0002u32 as i32;
+const APU_E_HEAP_ALREADY_ALLOCATED: i32 = 0x8ACA_0001u32.cast_signed();
+const APU_E_HEAP_NOT_ALLOCATED: i32 = 0x8ACA_0002u32.cast_signed();
 // apu.h: the two allocation flags, each naming one heap.
 const APU_ALLOC_CACHED: u32 = 0x1;
 const APU_ALLOC_NONCACHED: u32 = 0x2;
@@ -29,13 +41,19 @@ const SHAPE_XMA_APU_ARRAY_OFFSET: usize = 0x58;
 const SHAPE_XMA_CONTEXT_SIZE: usize = 64;
 const HAL_VTABLE_SLOTS: usize = 32;
 
+/// The state `ApuHeapGetState` reports for one heap.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ApuHeapState {
+    /// Bytes not allocated.
     pub bytes_free: u32,
+    /// Bytes allocated.
     pub bytes_allocated: u32,
+    /// Bytes lost to fragmentation; always 0 here.
     pub bytes_lost: u32,
+    /// The largest block that can still be allocated.
     pub maximum_block_size_available: u32,
+    /// Number of live allocations.
     pub allocation_count: u32,
 }
 
@@ -62,14 +80,7 @@ impl ApuHeap {
         if size > 0 {
             free.insert(start, size);
         }
-        Self {
-            base,
-            size,
-            used: 0,
-            allocations: BTreeMap::new(),
-            free,
-            shape_xma_offset: None,
-        }
+        Self { base, size, used: 0, allocations: BTreeMap::new(), free, shape_xma_offset: None }
     }
 
     fn alloc(&mut self, size: usize, alignment: usize) -> Option<(usize, u32)> {
@@ -177,8 +188,7 @@ impl ApuHeaps {
 #[cfg(windows)]
 fn host_alloc(size: usize) -> Option<usize> {
     // SAFETY: A null base requests a fresh region; size and protection are valid Win32 values.
-    let base = unsafe { VirtualAlloc(ptr::null(), size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) }
-        as usize;
+    let base = unsafe { VirtualAlloc(ptr::null(), size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as usize;
     (base != 0).then_some(base)
 }
 
@@ -205,7 +215,10 @@ fn create_apu_heaps(
     let cached_size = cached_size_bytes as usize;
     let non_cached_size = match non_cached_size_bytes {
         0 => DEFAULT_NON_CACHED_SIZE,
-        size => size as usize,
+        // A title's size is for its own blocks. ProjectScarlett leaves 0x4000 bytes over, and
+        // then takes 0x5780 of SHAPE contexts (#554), so it doesn't count them: they get the
+        // default heap's room on top.
+        size => (size as usize).saturating_add(DEFAULT_NON_CACHED_SIZE),
     };
     let Some(base) = allocate(cached_size.saturating_add(non_cached_size)) else {
         return E_OUTOFMEMORY;
@@ -223,10 +236,7 @@ fn create_apu_heaps(
 /// The address queries and ApuFree answer "nothing is allocated" without allocating, which
 /// matches what a fresh default heap would answer and leaves a later ApuCreateHeap able to
 /// honour the sizes a title asks for.
-fn ensure_default_heaps(
-    heaps: &mut Option<ApuHeaps>,
-    allocate: impl FnOnce(usize) -> Option<usize>,
-) -> bool {
+fn ensure_default_heaps(heaps: &mut Option<ApuHeaps>, allocate: impl FnOnce(usize) -> Option<usize>) -> bool {
     heaps.is_some() || create_apu_heaps(heaps, DEFAULT_CACHED_SIZE, 0, allocate) == S_OK
 }
 
@@ -236,9 +246,7 @@ fn allocate_block(
     flags: u32,
     allocate: impl FnOnce(usize) -> Option<usize>,
 ) -> Option<(usize, u32)> {
-    let mut heaps = APU_HEAPS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut heaps = APU_HEAPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if !ensure_default_heaps(&mut heaps, allocate) {
         return None;
     }
@@ -247,19 +255,9 @@ fn allocate_block(
 
 /// Create the host-backed memory region shared by the cached and non-cached APU heaps.
 #[unsafe(export_name = "ApuCreateHeap")]
-pub extern "system" fn apu_create_heap(
-    cached_size_bytes: u32,
-    non_cached_size_bytes: u32,
-) -> i32 {
-    let mut heaps = APU_HEAPS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    create_apu_heaps(
-        &mut heaps,
-        cached_size_bytes,
-        non_cached_size_bytes,
-        host_alloc,
-    )
+pub extern "system" fn apu_create_heap(cached_size_bytes: u32, non_cached_size_bytes: u32) -> i32 {
+    let mut heaps = APU_HEAPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    create_apu_heaps(&mut heaps, cached_size_bytes, non_cached_size_bytes, host_alloc)
 }
 
 /// Allocate a block from the heap the flags name and return its 32-bit APU address.
@@ -300,9 +298,7 @@ pub unsafe extern "system" fn apu_alloc(
 }
 
 fn apu_offset(block: *const c_void, size: usize) -> Option<u32> {
-    let heaps = APU_HEAPS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let heaps = APU_HEAPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let heaps = heaps.as_ref()?;
     for heap in [&heaps.cached, &heaps.non_cached] {
         let Some(offset) = (block as usize).checked_sub(heap.base) else {
@@ -315,11 +311,11 @@ fn apu_offset(block: *const c_void, size: usize) -> Option<u32> {
     None
 }
 
+/// Whether `block` lies in an APU heap and, for an alignment above 1, whether its APU address is a
+/// multiple of `physical_alignment`.
 #[unsafe(export_name = "ApuIsVirtualAddressValid")]
-pub extern "system" fn apu_is_virtual_address_valid(
-    block: *const c_void,
-    physical_alignment: u32,
-) -> bool {
+#[must_use]
+pub extern "system" fn apu_is_virtual_address_valid(block: *const c_void, physical_alignment: u32) -> bool {
     let Some(apu_addr) = apu_offset(block, 1) else {
         return false;
     };
@@ -329,16 +325,17 @@ pub extern "system" fn apu_is_virtual_address_valid(
     physical_alignment.is_power_of_two() && (apu_addr & (physical_alignment - 1)) == 0
 }
 
+/// The APU address of `block`, or 0 when it is not in an APU heap.
 #[unsafe(export_name = "ApuMapVirtualAddress")]
+#[must_use]
 pub extern "system" fn apu_map_virtual_address(block: *const c_void) -> u32 {
     apu_offset(block, 1).unwrap_or(0)
 }
 
+/// The CPU address of APU address `address`, or null when no heap holds it.
 #[unsafe(export_name = "ApuMapApuAddress")]
 pub extern "system" fn apu_map_apu_address(address: u32) -> *mut c_void {
-    let heaps = APU_HEAPS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let heaps = APU_HEAPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(heaps) = heaps.as_ref() else {
         return ptr::null_mut();
     };
@@ -368,11 +365,11 @@ fn heap_state(
     }
     match heaps.as_ref().and_then(|heaps| heaps.heap(flags)) {
         Some(heap) => Ok(ApuHeapState {
-            bytes_free: heap.size.saturating_sub(heap.used).min(u32::MAX as usize) as u32,
-            bytes_allocated: heap.used.min(u32::MAX as usize) as u32,
+            bytes_free: u32::try_from(heap.size.saturating_sub(heap.used)).unwrap_or(u32::MAX),
+            bytes_allocated: u32::try_from(heap.used).unwrap_or(u32::MAX),
             bytes_lost: 0,
-            maximum_block_size_available: heap.max_free_span().min(u32::MAX as usize) as u32,
-            allocation_count: heap.allocations.len().min(u32::MAX as usize) as u32,
+            maximum_block_size_available: u32::try_from(heap.max_free_span()).unwrap_or(u32::MAX),
+            allocation_count: u32::try_from(heap.allocations.len()).unwrap_or(u32::MAX),
         }),
         None => Err(APU_E_HEAP_NOT_ALLOCATED),
     }
@@ -381,16 +378,11 @@ fn heap_state(
 /// # Safety
 /// `state_out`, when non-null, must point to a writable 20-byte `ApuHeapState`.
 #[unsafe(export_name = "ApuHeapGetState")]
-pub unsafe extern "system" fn apu_heap_get_state(
-    state_out: *mut ApuHeapState,
-    flags: u32,
-) -> i32 {
+pub unsafe extern "system" fn apu_heap_get_state(state_out: *mut ApuHeapState, flags: u32) -> i32 {
     if state_out.is_null() {
         return E_INVALIDARG;
     }
-    let mut heaps = APU_HEAPS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut heaps = APU_HEAPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let state = match heap_state(&mut heaps, flags, host_alloc) {
         Ok(state) => state,
         Err(status) => return status,
@@ -406,9 +398,7 @@ pub extern "system" fn apu_free(block: *mut c_void) -> i32 {
     if block.is_null() {
         return S_OK;
     }
-    let mut heaps = APU_HEAPS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut heaps = APU_HEAPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(heaps) = heaps.as_mut() else {
         return S_OK;
     };
@@ -443,10 +433,7 @@ pub unsafe extern "system" fn acp_hal_allocate_shape_contexts(contexts: *mut u8)
     if xma == 0 {
         // SAFETY: The caller promises a writable 0x60-byte SHAPE context record.
         unsafe {
-            ptr::write_unaligned(
-                contexts.add(SHAPE_XMA_ARRAY_OFFSET).cast::<*mut c_void>(),
-                ptr::null_mut(),
-            );
+            ptr::write_unaligned(contexts.add(SHAPE_XMA_ARRAY_OFFSET).cast::<*mut c_void>(), ptr::null_mut());
             ptr::write_unaligned(contexts.add(SHAPE_XMA_APU_ARRAY_OFFSET).cast::<u32>(), 0);
         }
         return S_OK;
@@ -456,9 +443,7 @@ pub unsafe extern "system" fn acp_hal_allocate_shape_contexts(contexts: *mut u8)
         return E_OUTOFMEMORY;
     };
     let (array, apu_address) = {
-        let mut heaps = APU_HEAPS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut heaps = APU_HEAPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // acphal.h: the context arrays come from the non-cached heap, whose default size is
         // large enough for the maximum number of each context type.
         if !ensure_default_heaps(&mut heaps, host_alloc) {
@@ -480,26 +465,18 @@ pub unsafe extern "system" fn acp_hal_allocate_shape_contexts(contexts: *mut u8)
     };
     // SAFETY: The caller promises the context record is writable; `array` is in the live APU heap.
     unsafe {
-        ptr::write_unaligned(
-            contexts.add(SHAPE_XMA_ARRAY_OFFSET).cast::<*mut c_void>(),
-            array as *mut c_void,
-        );
-        ptr::write_unaligned(
-            contexts.add(SHAPE_XMA_APU_ARRAY_OFFSET).cast::<u32>(),
-            apu_address,
-        );
+        ptr::write_unaligned(contexts.add(SHAPE_XMA_ARRAY_OFFSET).cast::<*mut c_void>(), array as *mut c_void);
+        ptr::write_unaligned(contexts.add(SHAPE_XMA_APU_ARRAY_OFFSET).cast::<u32>(), apu_address);
     }
     S_OK
 }
 
 type HalMethod = unsafe extern "system" fn(*mut c_void, usize, usize, usize) -> i32;
 
-unsafe extern "system" fn inert_hal_method(
-    _this: *mut c_void,
-    _first: usize,
-    _second: usize,
-    _third: usize,
-) -> i32 {
+/// # Safety
+///
+/// Only a HAL vtable calls this, through a slot whose arguments it ignores.
+unsafe extern "system" fn inert_hal_method(_this: *mut c_void, _first: usize, _second: usize, _third: usize) -> i32 {
     S_OK
 }
 
@@ -521,9 +498,7 @@ pub unsafe extern "system" fn acp_hal_create(object_out: *mut *mut c_void) -> i3
         return E_INVALIDARG;
     }
     let object = *HAL_OBJECT.get_or_init(|| {
-        let object = Box::new(HalObject {
-            vtable: HAL_VTABLE.as_ptr(),
-        });
+        let object = Box::new(HalObject { vtable: HAL_VTABLE.as_ptr() });
         Box::leak(object) as *mut HalObject as usize
     });
     // SAFETY: The caller's contract provides a writable pointer-sized output.
@@ -534,9 +509,7 @@ pub unsafe extern "system" fn acp_hal_create(object_out: *mut *mut c_void) -> i3
 /// Release any SHAPE XMA context allocation back into the non-cached APU heap.
 #[unsafe(export_name = "AcpHalReleaseShapeContexts")]
 pub extern "system" fn acp_hal_release_shape_contexts() -> i32 {
-    let mut heaps = APU_HEAPS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut heaps = APU_HEAPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(heaps) = heaps.as_mut() {
         let heap = &mut heaps.non_cached;
         if let Some(offset) = heap.shape_xma_offset.take() {
@@ -547,8 +520,7 @@ pub extern "system" fn acp_hal_release_shape_contexts() -> i32 {
 }
 
 const _: () = assert!(
-    SHAPE_XMA_ARRAY_OFFSET + size_of::<*mut c_void>() == 0x40
-        && SHAPE_XMA_APU_ARRAY_OFFSET + size_of::<u32>() == 0x5c
+    SHAPE_XMA_ARRAY_OFFSET + size_of::<*mut c_void>() == 0x40 && SHAPE_XMA_APU_ARRAY_OFFSET + size_of::<u32>() == 0x5c
 );
 
 #[cfg(test)]

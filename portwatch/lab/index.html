@@ -44,7 +44,8 @@
             <ul>
               <li><b>NVIDIA:</b> NVIDIA App → Graphics → Global settings → DSR - Factors (or NVIDIA Control Panel → Manage 3D settings → DSR - Factors). On a 1440p screen tick <b>2.25x DL</b> (<b>2.25x</b> on GTX cards); on a 1080p screen tick <b>4.00x</b>. Both give 3840×2160.</li>
               <li><b>AMD:</b> AMD Software → Gaming → Display → turn on <b>Virtual Super Resolution</b>.</li>
-              <li><b>Intel Arc:</b> Intel's driver has no setting like this as far as we know, so Arc cards need a 4K screen.</li>
+              <li><b>Intel Arc:</b> Intel's Windows driver has no setting like this as far as we know, so Arc cards need a 4K screen there. On Linux, gamescope (below) works with any card.</li>
+              <li><b>Linux:</b> run the game in <a href="https://github.com/ValveSoftware/gamescope" target="_blank" rel="noopener">gamescope</a>, which gives the game a 4K output and shrinks it to your screen. On a 1440p screen: <code>gamescope -w 3840 -h 2160 -W 2560 -H 1440 -f -- (command)</code>. On a 1080p screen: <code>gamescope -w 3840 -h 2160 -W 1920 -H 1080 -f -- (command)</code>. In Steam's launch options, use <code>%command%</code> for (command). Take the screenshot with gamescope's own <b>Super+S</b>: it saves a PNG to <code>/tmp/gamescope_*.png</code> that stays 4K.</li>
             </ul></li>
           <li><b>Set the game to 3840×2160</b> with DLSS or FSR on Quality, or XeSS on Ultra Quality. If the game only offers your screen's size, set Windows to 3840×2160 first (Settings → System → Display → Display resolution) and start the game again.</li>
           <li><b>Take the screenshot in the world with your fps overlay showing</b>, using Steam (F12), the NVIDIA overlay (Alt+F1), AMD Software (Ctrl+Shift+I) or Xbox Game Bar (Win+Alt+PrtScn). They all save the whole 3840×2160 frame. Check the file is 3840×2160 before you post it.</li>

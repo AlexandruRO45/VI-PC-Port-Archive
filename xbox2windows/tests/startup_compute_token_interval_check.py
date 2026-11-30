@@ -10,12 +10,16 @@ replaced through X2W_TEST_DISPATCH_UAV, one condition at a time, and each dispat
 the log and the census and writes no output word:
 
 - an R16_UINT view of one element (2 bytes) at byte 16;
-- a raw view of 4 Mi + 4 elements (16 MiB + 16 bytes) of a committed buffer 64 KiB over 16 MiB;
 - an R32_UINT view at byte 4, inside the buffer.
 
-The other three reasons (an empty interval, one that starts past the buffer and one that crosses its end) need a
-view that D3D12 itself rejects when it is created; with the debug layer on, that removes the device. Exit 77 when
-the adapter is not available.
+A raw view of 4 Mi + 4 elements (16 MiB + 16 bytes) of a committed buffer 64 KiB over 16 MiB is bound: the buffer is
+used in place, so the limit is the D3D12 buffer view element count (2^27), not the 16 MiB of the snapshot copies.
+The check is the logged binding and the absence of a refusal; that buffer is not read back, and the placed output
+stays untouched either way.
+
+The other reasons (an empty interval, one that starts past the buffer, one that crosses its end, and one over the
+D3D12 buffer view element limit) need a view that D3D12 itself rejects when it is created; with the debug layer on,
+that removes the device. Exit 77 when the adapter is not available.
 """
 from pathlib import Path
 import os
@@ -39,9 +43,9 @@ def view(first, elements, fmt=RAW):
 
 CONTROLS = (
     ('raw', view(8, 1, R16_UINT), 'an output UAV interval is not whole dwords'),
-    ('large', view(0, (4 << 20) + 4), 'an output UAV interval is over 16 MiB'),
     ('raw', view(1, 300, R32_UINT), 'an output UAV interval is not 16-byte aligned in its buffer'),
 )
+LARGE = view(0, (4 << 20) + 4)  # 16 MiB + 16 bytes, bound in place
 
 
 def main(consumer, dxc, adapter):
@@ -69,6 +73,12 @@ def main(consumer, dxc, adapter):
         bound = untouched[:4] + expected[:-8] + untouched[-4:]
         assert got == bound and not lines(result, 'refused'), result.stderr[-3000:]
         assert lines(result, 'offset=16 bytes=1248 result=bound'), result.stderr[-3000:]
+
+        (directory / 'uav').write_bytes(LARGE)
+        got, result = dispatch(directory, consumer, dict(env, X2W_TEST_DISPATCH_UAV=str(directory / 'uav')),
+                               'dispatch-uav-token-large')
+        assert got == untouched and not lines(result, 'refused'), f'large:\n{result.stderr[-3000:]}'
+        assert lines(result, f'offset=0 bytes={(16 << 20) + 16} result=bound'), f'large:\n{result.stderr[-3000:]}'
 
         for backing, desc, reason in CONTROLS:
             (directory / 'uav').write_bytes(desc)

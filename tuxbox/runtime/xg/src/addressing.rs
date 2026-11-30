@@ -1,6 +1,9 @@
 //! Where an element of a surface is stored.
 use super::*;
 
+/// # Safety
+///
+/// `this` must be alive, and each output null or writable.
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe extern "system" fn coordinates(
     this: &Computer,
@@ -21,6 +24,7 @@ pub(super) unsafe extern "system" fn coordinates(
     let Some((level, column, row, layer)) = result else {
         return E_INVALIDARG;
     };
+    // SAFETY: each output is null or the caller's writable value (the contract).
     unsafe {
         if !plane.is_null() {
             plane.write(0);
@@ -44,6 +48,9 @@ pub(super) unsafe extern "system" fn coordinates(
     S_OK
 }
 
+/// # Safety
+///
+/// `bit` must be null or writable.
 pub(super) unsafe extern "system" fn element_offset(
     this: &Computer,
     plane: u32,
@@ -55,9 +62,7 @@ pub(super) unsafe extern "system" fn element_offset(
     bit: *mut u32,
 ) -> u64 {
     if let Some(depth) = this.depth_stencil {
-        let Some((sample_offset, address)) = depth
-            .query_sample(plane, sample)
-            .zip(depth.offset(plane, x, y, slice))
+        let Some((sample_offset, address)) = depth.query_sample(plane, sample).zip(depth.offset(plane, x, y, slice))
         else {
             return u64::MAX;
         };
@@ -65,6 +70,7 @@ pub(super) unsafe extern "system" fn element_offset(
             return u64::MAX;
         }
         if !bit.is_null() {
+            // SAFETY: `bit` is non-null here and the caller's writable output.
             unsafe { bit.write(0) };
         }
         return address + sample_offset;
@@ -75,6 +81,7 @@ pub(super) unsafe extern "system" fn element_offset(
             return u64::MAX;
         }
         if !bit.is_null() {
+            // SAFETY: as above.
             unsafe { bit.write(0) };
         }
         return if plane == 0 && mip == 0 {
@@ -83,12 +90,7 @@ pub(super) unsafe extern "system" fn element_offset(
             u64::MAX
         };
     }
-    if plane == 1
-        && this.color_metadata != 0
-        && sample == 0
-        && mip == 0
-        && slice < this.plane.array_size()
-    {
+    if plane == 1 && this.color_metadata != 0 && sample == 0 && mip == 0 && slice < this.plane.array_size() {
         if x >= 16384 || y >= 16384 {
             return u64::MAX;
         }
@@ -114,10 +116,9 @@ pub(super) unsafe extern "system" fn element_offset(
                     &[0, 0, 0, 0x10, 0x1000, 0x2040, 0x880, 0x200, 0x4000],
                     &[0, 0, 8, 0x20, 0x1800, 0x2000, 0x900, 0x400, 0],
                 ),
-                (_, 16) => (
-                    &[0, 0, 8, 0x20, 0x1000, 0x2080, 0x900, 0x400],
-                    &[0, 0, 0x10, 0x40, 0x1800, 0x2000, 0xa00, 0x4000],
-                ),
+                (_, 16) => {
+                    (&[0, 0, 8, 0x20, 0x1000, 0x2080, 0x900, 0x400], &[0, 0, 0x10, 0x40, 0x1800, 0x2000, 0xa00, 0x4000])
+                }
                 _ => return u64::MAX,
             }
         } else if this.color_metadata == 2 {
@@ -176,6 +177,7 @@ pub(super) unsafe extern "system" fn element_offset(
         }
         bits += u64::from(slice) * stride * u64::from(height.div_ceil(th)) * block_bits;
         if !bit.is_null() {
+            // SAFETY: as above.
             unsafe { bit.write((bits % 8) as u32) };
         }
         return bits / 8;
@@ -186,8 +188,7 @@ pub(super) unsafe extern "system" fn element_offset(
     let offset = if this.dimension == 4 {
         this.plane.element_offset_in_volume(slice, mip, x, y)
     } else {
-        this.plane
-            .element_offset_for_hardware(slice, mip, x, y, this.version_four)
+        this.plane.element_offset_for_hardware(slice, mip, x, y, this.version_four)
     };
     let Some(offset) = offset else {
         return u64::MAX;
@@ -195,6 +196,7 @@ pub(super) unsafe extern "system" fn element_offset(
     if !bit.is_null() {
         // Color elements address whole bytes; a failed query leaves the bit
         // output untouched.
+        // SAFETY: as above.
         unsafe { bit.write(0) };
     }
     offset

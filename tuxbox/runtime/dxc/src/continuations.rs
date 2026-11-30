@@ -44,10 +44,7 @@ impl Leaf {
             return Err(E_NOTIMPL.into());
         }
         let declaration = format!("{payload} = type {{ ");
-        let fields = module
-            .lines()
-            .find_map(|s| s.strip_prefix(&declaration)?.strip_suffix(" }"))
-            .ok_or(E_NOTIMPL)?;
+        let fields = module.lines().find_map(|s| s.strip_prefix(&declaration)?.strip_suffix(" }")).ok_or(E_NOTIMPL)?;
         let words = fields.split(", ").count();
         if words > 5 || !fields.split(", ").all(|ty| matches!(ty, "i32" | "float")) {
             return Err(E_NOTIMPL.into());
@@ -86,43 +83,43 @@ impl Leaf {
 
     fn append(&self, ir: &mut String, index: usize) {
         let ty = format!("%tuxbox.payload.{index}");
-        writeln!(ir, "{ty} = type {{ {} }}", self.fields).unwrap();
+        let _ = writeln!(ir, "{ty} = type {{ {} }}", self.fields);
         let parameter = self.parameter.replace(&self.payload, &ty);
         let body = self.body.replace(&self.payload, &ty);
-        writeln!(
+        let _ = writeln!(
             ir,
             r#"define internal void @tuxbox.body.{index}({parameter}) alwaysinline {{{body}
 }}"#
-        )
-        .unwrap();
+        );
         let runtime = "%struct.RuntimeDataStruct* %runtime";
-        writeln!(ir, "define cc804 void @{}.ss_0({runtime}, [256 x i32]* %stack) noinline \"state_function\"=\"true\" \"xdxr.shaderkind\"=\"miss\" \"xdxr_indirect_callable\" {{", self.name).unwrap();
-        writeln!(
+        let _ = writeln!(
+            ir,
+            "define cc804 void @{}.ss_0({runtime}, [256 x i32]* %stack) noinline \"state_function\"=\"true\" \"xdxr.shaderkind\"=\"miss\" \"xdxr_indirect_callable\" {{",
+            self.name
+        );
+        let _ = writeln!(
             ir,
             r#"entry:
   %payload = alloca {ty}, align 4
   %base = bitcast {ty}* %payload to i32*"#
-        )
-        .unwrap();
+        );
         for i in 0..self.words {
-            writeln!(
+            let _ = writeln!(
                 ir,
                 r#"  %ptr{i} = getelementptr i32, i32* %base, i32 {i}
   %in{i} = call i32 @payloadDword({runtime}, i32 {i})
   store i32 %in{i}, i32* %ptr{i}"#
-            )
-            .unwrap();
+            );
         }
-        writeln!(ir, "  call void @tuxbox.body.{index}({ty}* %payload)").unwrap();
+        let _ = writeln!(ir, "  call void @tuxbox.body.{index}({ty}* %payload)");
         for i in 0..self.words {
-            writeln!(
+            let _ = writeln!(
                 ir,
                 r#"  %out{i} = load i32, i32* %ptr{i}
   call void @setPayloadDword({runtime}, i32 {i}, i32 %out{i})"#
-            )
-            .unwrap();
+            );
         }
-        writeln!(
+        let _ = writeln!(
             ir,
             r#"  %off = call i32 @stackFrameOffset({runtime})
   %next = call i32* @stackIntPtr({runtime}, [256 x i32]* %stack, i32 %off, i32 0)
@@ -130,11 +127,14 @@ impl Leaf {
   call void @__xdxr_impl_XDXR_SetStateId({runtime}, i32 %id)
   ret void
 }}"#
-        )
-        .unwrap();
+        );
     }
 }
 
+/// # Safety
+///
+/// The callback object installed on `compiler`, if any, must be alive, with a
+/// first virtual method that returns its runtime module as a NUL-terminated string.
 unsafe fn driver_module(compiler: &Compiler) -> Result<String> {
     let driver = compiler.callback.load(Ordering::Acquire);
     if driver.is_null() {
@@ -144,13 +144,14 @@ unsafe fn driver_module(compiler: &Compiler) -> Result<String> {
     // SAFETY: The object installed through slot 10 lives through the call. Its
     // first virtual method returns a NUL-terminated runtime module.
     let table = unsafe { *driver.cast::<*const Runtime>() };
+    // SAFETY: as above.
     let source = unsafe { (*table)(driver) };
     if source.is_null() {
         return Err(E_POINTER.into());
     }
-    let runtime = unsafe { CStr::from_ptr(source) }
-        .to_str()
-        .map_err(|_| E_INVALIDARG)?;
+    // SAFETY: `source` is non-null and NUL-terminated (above), and the driver object keeps it alive for the
+    // call.
+    let runtime = unsafe { CStr::from_ptr(source) }.to_str().map_err(|_| E_INVALIDARG)?;
     let state_id_is_u32 = runtime.lines().any(|line| {
         line.strip_prefix("define void @__xdxr_impl_XDXR_SetStateId(%struct.RuntimeDataStruct* ")
             .and_then(|args| args.split_once(','))
@@ -162,22 +163,34 @@ unsafe fn driver_module(compiler: &Compiler) -> Result<String> {
     Ok(runtime.to_owned())
 }
 
+/// # Safety
+///
+/// As for `driver_module`; each library's data must hold its stated length,
+/// each name must be null or a NUL-terminated wide string, and `info` must be
+/// null or hold one writable record per name.
 pub(super) unsafe fn compile(
     compiler: &Compiler,
     libraries: &[Bytecode],
     names: &[PCWSTR],
     info: *mut ShaderInfo,
 ) -> Result<IDxcOperationResult> {
+    // SAFETY: `compiler` is the caller's live compiler, whose callback object `driver_module` requires to be
+    // alive.
     let mut ir = unsafe { driver_module(compiler)? };
+    // SAFETY: creates a DXC object with the compiler's allocator; no other pointers are passed.
     let utils: IDxcUtils = unsafe { DxcCreateInstance2(&compiler.allocator, &CLSID_DxcUtils)? };
     let frontend: IDxcCompiler =
+        // SAFETY: as above.
         unsafe { DxcCreateInstance2(&compiler.allocator, &CLSID_DxcCompiler)? };
     let mut inputs = Vec::with_capacity(libraries.len());
     for code in libraries {
         if code.data.is_null() {
             return Err(E_POINTER.into());
         }
+        // SAFETY: `code.data` was checked non-null and holds `code.len` bytes of the caller's bytecode, alive
+        // for the call.
         let blob = unsafe { utils.CreateBlob(code.data, code.len, DXC_CP_ACP)? };
+        // SAFETY: `blob` is live.
         let listing = unsafe { frontend.Disassemble(&blob)? };
         inputs.push(listing);
     }
@@ -187,12 +200,12 @@ pub(super) unsafe fn compile(
         if name.is_null() {
             return Err(E_POINTER.into());
         }
+        // SAFETY: checked non-null; the caller's NUL-terminated wide name.
         let name = unsafe { name.to_string() }.map_err(|_| E_INVALIDARG)?;
         let mut found = None;
         for (index, blob) in inputs.iter().enumerate() {
-            let bytes = unsafe {
-                core::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize())
-            };
+            // SAFETY: `blob` is live, and its pointer and size describe its buffer while `bytes` is used.
+            let bytes = unsafe { core::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()) };
             let listing = core::str::from_utf8(bytes).map_err(|_| E_INVALIDARG)?;
             if let Ok(leaf) = Leaf::read(listing, &name) {
                 if found.is_some() {
@@ -216,7 +229,7 @@ pub(super) unsafe fn compile(
 !dx.entryPoints = !{!3"#,
     );
     for i in 0..leaves.len() {
-        write!(ir, ", !{}", 6 + 2 * i).unwrap();
+        let _ = write!(ir, ", !{}", 6 + 2 * i);
     }
     ir.push_str(
         r#"}
@@ -231,42 +244,51 @@ pub(super) unsafe fn compile(
     for (i, leaf) in leaves.iter().enumerate() {
         let id = 6 + 2 * i;
         let name = &leaf.name;
-        writeln!(ir,r#"!{id} = !{{void (%struct.RuntimeDataStruct*, [256 x i32]*)* @{name}.ss_0, !"{name}.ss_0", null, null, !{}}}
-!{} = !{{i32 8, i32 11, i32 6, i32 {}, i32 5, !5}}"#, id+1, id+1, leaf.words * 4).unwrap();
+        let _ = writeln!(
+            ir,
+            r#"!{id} = !{{void (%struct.RuntimeDataStruct*, [256 x i32]*)* @{name}.ss_0, !"{name}.ss_0", null, null, !{}}}
+!{} = !{{i32 8, i32 11, i32 6, i32 {}, i32 5, !5}}"#,
+            id + 1,
+            id + 1,
+            leaf.words * 4
+        );
     }
     let size = ir.len().try_into().map_err(|_| E_INVALIDARG)?;
+    // SAFETY: `ir` is alive for the call, and `size` is its length.
     let source = unsafe { utils.CreateBlob(ir.as_ptr().cast(), size, DXC_CP_UTF8)? };
     let assembler: IDxcAssembler =
+        // SAFETY: as for `utils`.
         unsafe { DxcCreateInstance2(&compiler.allocator, &CLSID_DxcAssembler)? };
+    // SAFETY: `source` is live.
     let mut result = unsafe { assembler.AssembleToContainer(&source)? };
+    // SAFETY: `result` is live.
     if unsafe { result.GetStatus()? }.is_err() {
         return Ok(result);
     }
-    let mut support: Vec<_> = libraries
-        .iter()
-        .zip(&selected)
-        .filter_map(|(lib, used)| (!used).then_some(*lib))
-        .collect();
+    let mut support: Vec<_> =
+        libraries.iter().zip(&selected).filter_map(|(lib, used)| (!used).then_some(*lib)).collect();
     if !support.is_empty() {
         // The UMD contributes traversal helpers and a scheduling entry as ordinary
         // library inputs. Preserve their actual implementations in the collection.
+        // SAFETY: as above.
         let collection = unsafe { result.GetResult()? };
         support.push(Bytecode {
+            // SAFETY: `collection` is live, and stays alive in this scope through the link below.
             data: unsafe { collection.GetBufferPointer() },
-            len: unsafe { collection.GetBufferSize() }
-                .try_into()
-                .map_err(|_| E_INVALIDARG)?,
+            // SAFETY: as above.
+            len: unsafe { collection.GetBufferSize() }.try_into().map_err(|_| E_INVALIDARG)?,
         });
+        // SAFETY: `support` points to the caller's bytecode and to `collection`, both alive for the call.
         result = unsafe { super::rename_libraries(&compiler.allocator, &support, &[])? };
     }
+    // SAFETY: `result` is live.
     if !info.is_null() && unsafe { result.GetStatus()? }.is_ok() {
         for i in 0..leaves.len() {
             // The only stack word in these leaf states is their caller's return ID.
+            // SAFETY: a non-null `info` holds one record per requested name (the contract), and `i` is below
+            // that count.
             unsafe {
-                info.add(i).write(ShaderInfo {
-                    state: 0,
-                    stack_bytes: 4,
-                });
+                info.add(i).write(ShaderInfo { state: 0, stack_bytes: 4 });
             }
         }
     }

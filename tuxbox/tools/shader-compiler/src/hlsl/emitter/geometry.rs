@@ -31,7 +31,7 @@ impl<'a> Emitter<'a> {
         let emits = self
             .insns
             .iter()
-            .filter(|i| i.enc == Enc::Sopp && i.op == 0x10 && (i.aux.imm as u32 & 0xf) == 2 && (i.aux.imm as u32 >> 4) & 2 != 0)
+            .filter(|i| i.enc == Enc::Sopp && i.op == 0x10 && (i.aux.imm & 0xf) == 2 && (i.aux.imm >> 4) & 2 != 0)
             .count();
         (self.ex.gs_info.map(|g| g.max_vertex_count as usize).unwrap_or(0)).max(emits).max(1)
     }
@@ -39,16 +39,13 @@ impl<'a> Emitter<'a> {
     pub(in crate::hlsl) fn emit_gs_lds(&mut self, ins: &Insn) -> Result<(), String> {
         let (nv, in_dw, out_dw, _, _) = self.gs_dims()?;
         let gs_dw = out_dw * self.gs_max_vertices();
-        let off = ins.aux.imm as u32;
+        let off = crate::rdna2::low_word(ins.aux.imm);
         let (off0, off1) = (off & 0xff, (off >> 8) & 0xff);
         let addr = r(&ins.src[0])?;
         let t = self.tmp;
         self.tmp += 1;
         let in_at = |a: String| format!("tb_in[({a} >> 12) % {nv}u][(({a} & 0xfffu) >> 2) % {in_dw}u]");
-        let vd = match ins.dst[0] {
-            Opnd::Vgpr(v) => v,
-            _ => return Err("bad vdst".into()),
-        };
+        let Opnd::Vgpr(vd) = ins.dst[0] else { return Err("bad vdst".into()) };
         match ins.mnemonic.as_str() {
             "ds_read_b32" => {
                 self.line(&format!("uint t{t} = {};", in_at(format!("({addr} + {:#x}u)", off & 0xffff))));
@@ -91,7 +88,7 @@ impl<'a> Emitter<'a> {
         if !self.is_gs {
             return Err("s_sendmsg outside a geometry shader".into());
         }
-        let imm = ins.aux.imm as u32 & 0xffff;
+        let imm = crate::rdna2::low_word(ins.aux.imm) & 0xffff;
         let (msg, op, stream) = (imm & 0xf, (imm >> 4) & 3, (imm >> 8) & 3);
         match msg {
             3 => Ok(()),
@@ -102,7 +99,10 @@ impl<'a> Emitter<'a> {
                 let (_, _, out_dw, _, _) = self.gs_dims()?;
                 let maxv = self.gs_max_vertices();
                 if op & 2 != 0 {
-                    let mut body = format!("if (exec_lo & 1u) {{ SOut o = (SOut)0; uint tb_b = min(tb_emit, {}u) * {out_dw}u;", maxv - 1);
+                    let mut body = format!(
+                        "if (exec_lo & 1u) {{ SOut o = (SOut)0; uint tb_b = min(tb_emit, {}u) * {out_dw}u;",
+                        maxv - 1
+                    );
                     for (ei, e) in self.ex.output_sig.iter().enumerate() {
                         let (ty, _) = sig_type(e);
                         let comps: Vec<String> = (0..4)
@@ -112,7 +112,11 @@ impl<'a> Emitter<'a> {
                                 if e.comp_type == 3 { format!("asfloat({w})") } else { w }
                             })
                             .collect();
-                        let _ = write!(body, " o.o{ei} = ({ty}){};", if comps.len() == 1 { comps[0].clone() } else { format!("{ty}({})", comps.join(", ")) });
+                        let _ = write!(
+                            body,
+                            " o.o{ei} = ({ty}){};",
+                            if comps.len() == 1 { comps[0].clone() } else { format!("{ty}({})", comps.join(", ")) }
+                        );
                     }
                     body.push_str(" stream.Append(o); tb_emit++; }");
                     self.line(&body);

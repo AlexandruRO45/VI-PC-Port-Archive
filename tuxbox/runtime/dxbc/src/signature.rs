@@ -10,17 +10,26 @@ use crate::container::{take, word};
 // Each record owns its name even when several records share a string offset.
 const MAX_DECODED_BYTES: usize = 64 << 20;
 
+/// One element of an input, output or patch-constant signature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SigElement {
+    /// Semantic name.
     pub name: String,
+    /// Semantic index.
     pub index: u32,
+    /// System value type.
     pub sysval: u32,
+    /// Component type.
     pub comp_type: u32,
+    /// Register.
     pub register: u32,
+    /// Component mask.
     pub mask: u8,
+    /// Mask of components the shader reads or writes.
     pub rw_mask: u8,
 }
 
+#[derive(Clone, Copy)]
 enum Layout {
     Legacy,
     WithStream,
@@ -38,6 +47,10 @@ pub fn parse_signature(body: &[u8]) -> Result<Vec<SigElement>, String> {
 }
 
 /// Reads shader signature records in their original declaration order.
+///
+/// # Errors
+///
+/// Returns a message for an unknown signature part tag or a truncated or malformed record.
 pub fn parse_signature_part(tag: &[u8; 4], body: &[u8]) -> Result<Vec<SigElement>, String> {
     match tag {
         b"ISGN" | b"OSGN" => read_parameters(body, Layout::Legacy, MAX_DECODED_BYTES),
@@ -47,11 +60,7 @@ pub fn parse_signature_part(tag: &[u8; 4], body: &[u8]) -> Result<Vec<SigElement
     }
 }
 
-fn read_parameters(
-    body: &[u8],
-    layout: Layout,
-    byte_limit: usize,
-) -> Result<Vec<SigElement>, String> {
+fn read_parameters(body: &[u8], layout: Layout, byte_limit: usize) -> Result<Vec<SigElement>, String> {
     let mut header = body;
     let count = word(&mut header)? as usize;
     let start = word(&mut header)? as usize;
@@ -69,9 +78,7 @@ fn read_parameters(
         .checked_mul(stride)
         .and_then(|n| start.checked_add(n))
         .ok_or("signature parameter table size overflow")?;
-    let table = body
-        .get(start..end)
-        .ok_or("truncated signature parameter table")?;
+    let table = body.get(start..end).ok_or("truncated signature parameter table")?;
     let mut name_bytes_left = count
         .checked_mul(size_of::<SigElement>())
         .and_then(|bytes| byte_limit.checked_sub(bytes))
@@ -83,9 +90,7 @@ fn read_parameters(
         if name_offset < end {
             return Err("semantic name overlaps the signature header or parameters".into());
         }
-        let tail = body
-            .get(name_offset..)
-            .ok_or("semantic name offset out of range")?;
+        let tail = body.get(name_offset..).ok_or("semantic name offset out of range")?;
         let scan_len = tail.len().min(name_bytes_left.saturating_add(1));
         let name = std::ffi::CStr::from_bytes_until_nul(&tail[..scan_len])
             .map_err(|_| "unterminated semantic name or decoded size limit exceeded")?
@@ -100,15 +105,7 @@ fn read_parameters(
         let register = word(&mut fields)?;
         let [mask, rw_mask] = take(&mut fields)?;
         name_bytes_left -= name.len();
-        parameters.push(SigElement {
-            name: name.to_owned(),
-            index,
-            sysval,
-            comp_type,
-            register,
-            mask,
-            rw_mask,
-        });
+        parameters.push(SigElement { name: name.to_owned(), index, sysval, comp_type, register, mask, rw_mask });
     }
     Ok(parameters)
 }

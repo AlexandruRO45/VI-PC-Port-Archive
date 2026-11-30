@@ -7,6 +7,9 @@ use windows::Win32::Foundation::{E_INVALIDARG, RECT};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::Interface;
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn clear(
     list: &List,
     handle: D3D12_CPU_DESCRIPTOR_HANDLE,
@@ -29,19 +32,14 @@ pub(super) unsafe extern "system" fn clear(
         return;
     }
     let cmd = recording.native();
-    unsafe {
-        (cmd.vtable().ClearDepthStencilView)(
-            cmd.as_raw(),
-            handle,
-            flags,
-            depth,
-            stencil,
-            count,
-            rects,
-        )
-    };
+    // SAFETY: `rects` holds `count` rectangles, checked present above (`# Safety`), and `handle` is the
+    // title's CPU descriptor handle.
+    unsafe { (cmd.vtable().ClearDepthStencilView)(cmd.as_raw(), handle, flags, depth, stencil, count, rects) };
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn clear_uav<const FLOAT: bool>(
     list: &List,
     gpu: D3D12_GPU_DESCRIPTOR_HANDLE,
@@ -55,6 +53,9 @@ pub(super) unsafe extern "system" fn clear_uav<const FLOAT: bool>(
     if !recording.can_record() {
         return;
     }
+    // SAFETY: the object is null or a live COM object the title passed (`# Safety`), and
+    // `parent(&list.parent)` is the list's live guest device (`commands` module docs), as the lookup
+    // requires.
     let Some(resource) = (unsafe { resource_proxy(resource, parent(&list.parent)) }) else {
         recording.error = E_INVALIDARG;
         return;
@@ -87,14 +88,21 @@ pub(super) unsafe extern "system" fn clear_uav<const FLOAT: bool>(
     // The view to clear with may be in this heap, in another arena, or in a
     // CPU-only heap: map it wherever it lives. A guest handle passed raw to the
     // driver is read as a host pointer (FSR4's first clear faulted there).
+    // SAFETY: `parent(&list.parent)` is the list's live guest device (`commands` module docs), as
+    // `host_handle` requires.
     let cpu = unsafe { crate::device::descriptor_paging::host_handle(parent(&list.parent), cpu) };
     if let Err(error) = recording.prepare_copy(resource.state.placed(), None) {
         recording.error = error;
         return;
     }
+    // SAFETY: `parent(&list.parent)` is the list's live guest device (`commands` module docs), as
+    // `clear_buffer_alias` requires.
     let alias = match unsafe { crate::device::clear_buffer_alias(parent(&list.parent), cpu.ptr, resource) } {
         Ok(alias) => alias,
-        Err(error) => { recording.error = error.code(); return; }
+        Err(error) => {
+            recording.error = error.code();
+            return;
+        }
     };
     if let Some(target) = &alias
         && let Err(error) = super::raytracing::retain(&recording, &[target])
@@ -102,10 +110,12 @@ pub(super) unsafe extern "system" fn clear_uav<const FLOAT: bool>(
         recording.error = error.code();
         return;
     }
-    let target = alias.as_ref().unwrap_or_else(|| resource.state.depth()
-        .map_or(&resource.native, |pair| &pair.image)).as_raw();
+    let target =
+        alias.as_ref().unwrap_or_else(|| resource.state.depth().map_or(&resource.native, |pair| &pair.image)).as_raw();
     recording.record_unknown_write();
     let native = recording.native();
+    // SAFETY: `values` points to four values and `rects` to `count` rectangles, checked present above (`#
+    // Safety`); `target` is a live native resource and the handles are the title's.
     unsafe {
         if FLOAT {
             (native.vtable().ClearUnorderedAccessViewFloat)(
@@ -118,15 +128,7 @@ pub(super) unsafe extern "system" fn clear_uav<const FLOAT: bool>(
                 rects,
             )
         } else {
-            (native.vtable().ClearUnorderedAccessViewUint)(
-                native.as_raw(),
-                gpu,
-                cpu,
-                target,
-                values,
-                count,
-                rects,
-            )
+            (native.vtable().ClearUnorderedAccessViewUint)(native.as_raw(), gpu, cpu, target, values, count, rects)
         }
     }
 }
@@ -147,6 +149,8 @@ fn transition(
             before,
             after,
         };
+        // SAFETY: `host` is a local transition barrier laid out as D3D12_RESOURCE_BARRIER, and the list is
+        // open.
         unsafe { (list.vtable().ResourceBarrier)(list.as_raw(), 1, ptr::from_ref(&host).cast()) };
     }
 }
@@ -161,22 +165,15 @@ fn copy_plane(
     let texture = CopyLocation {
         resource: image.as_raw(),
         kind: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-        data: D3D12_TEXTURE_COPY_LOCATION_0 {
-            SubresourceIndex: 0,
-        },
+        data: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
     };
     let buffer = CopyLocation {
         resource: pair.transfer.as_raw(),
         kind: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-        data: D3D12_TEXTURE_COPY_LOCATION_0 {
-            PlacedFootprint: footprint,
-        },
+        data: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
     };
-    let (dst, src) = if to_buffer {
-        (&buffer, &texture)
-    } else {
-        (&texture, &buffer)
-    };
+    let (dst, src) = if to_buffer { (&buffer, &texture) } else { (&texture, &buffer) };
+    // SAFETY: `dst` and `src` are local copy locations naming live resources, and `list` is open.
     unsafe {
         (list.vtable().CopyTextureRegion)(
             list.as_raw(),
@@ -190,6 +187,9 @@ fn copy_plane(
     };
 }
 
+/// # Safety
+///
+/// `list` must be open for recording, and `depth` and the pair's resources must belong to its device.
 pub(super) unsafe fn handoff(
     list: &ID3D12GraphicsCommandList,
     depth: &ID3D12Resource,
@@ -204,11 +204,7 @@ pub(super) unsafe fn handoff(
         // There is no unordered stencil view. Park that hardware plane in
         // COMMON until the logical resource leaves unordered access.
         let common = D3D12_RESOURCE_STATE_COMMON;
-        let (before, after) = if entering {
-            (barrier.before, common)
-        } else {
-            (common, barrier.after)
-        };
+        let (before, after) = if entering { (barrier.before, common) } else { (common, barrier.after) };
         transition(list, depth, 1, before, after);
         if barrier.subresource == 1 {
             return;
@@ -238,11 +234,7 @@ pub(super) unsafe fn handoff(
 // The primary uses the guest's enhanced layouts. The private float image and
 // transfer buffer stay under the legacy barrier API for their whole lifetime.
 #[derive(Clone, Copy)]
-struct Scope(
-    D3D12_BARRIER_SYNC,
-    D3D12_BARRIER_ACCESS,
-    D3D12_BARRIER_LAYOUT,
-);
+struct Scope(D3D12_BARRIER_SYNC, D3D12_BARRIER_ACCESS, D3D12_BARRIER_LAYOUT);
 
 fn texture_plane(
     api: &ID3D12GraphicsCommandList7,
@@ -260,23 +252,18 @@ fn texture_plane(
         LayoutBefore: before.2,
         LayoutAfter: after.2,
         pResource: core::mem::ManuallyDrop::new(None),
-        Subresources: D3D12_BARRIER_SUBRESOURCE_RANGE {
-            IndexOrFirstMipLevel: plane,
-            ..Default::default()
-        },
+        Subresources: D3D12_BARRIER_SUBRESOURCE_RANGE { IndexOrFirstMipLevel: plane, ..Default::default() },
         Flags: flags,
     };
     let mut barrier = barrier;
+    // SAFETY: `barrier` is a local; writing the raw pointer leaves the `ManuallyDrop` field without taking a
+    // reference, and `res` outlives the recorded barrier.
     unsafe {
-        ptr::from_mut(&mut barrier.pResource)
-            .cast::<*mut c_void>()
-            .write(res.as_raw());
+        ptr::from_mut(&mut barrier.pResource).cast::<*mut c_void>().write(res.as_raw());
         api.Barrier(&[D3D12_BARRIER_GROUP {
             Type: D3D12_BARRIER_TYPE_TEXTURE,
             NumBarriers: 1,
-            Anonymous: D3D12_BARRIER_GROUP_0 {
-                pTextureBarriers: &barrier,
-            },
+            Anonymous: D3D12_BARRIER_GROUP_0 { pTextureBarriers: &barrier },
         }]);
     }
 }
@@ -294,9 +281,7 @@ fn selected_planes(range: &D3D12_BARRIER_SUBRESOURCE_RANGE) -> windows::core::Re
     let (first, count) = match (range.NumMipLevels, range.IndexOrFirstMipLevel) {
         (0, u32::MAX) => (0, 2),
         (0, index @ 0..=1) => (index, 1),
-        (1, 0) if range.FirstArraySlice == 0 && range.NumArraySlices == 1 => {
-            (range.FirstPlane, range.NumPlanes)
-        }
+        (1, 0) if range.FirstArraySlice == 0 && range.NumArraySlices == 1 => (range.FirstPlane, range.NumPlanes),
         _ => return Err(E_INVALIDARG.into()),
     };
     if count == 0 || first.checked_add(count).is_none_or(|end| end > 2) {
@@ -328,28 +313,15 @@ pub(super) fn enhanced_handoff(
     }
     if before.0 == D3D12_BARRIER_SYNC_SPLIT
         || after.0 == D3D12_BARRIER_SYNC_SPLIT
-        || (b.Flags != D3D12_TEXTURE_BARRIER_FLAG_NONE
-            && b.Flags != D3D12_TEXTURE_BARRIER_FLAG_DISCARD)
+        || (b.Flags != D3D12_TEXTURE_BARRIER_FLAG_NONE && b.Flags != D3D12_TEXTURE_BARRIER_FLAG_DISCARD)
     {
         return Err(E_NOTIMPL.into());
     }
     let (float, stencil) = selected_planes(&b.Subresources)?;
     let none = D3D12_TEXTURE_BARRIER_FLAG_NONE;
-    let common = Scope(
-        D3D12_BARRIER_SYNC_ALL,
-        D3D12_BARRIER_ACCESS_COMMON,
-        D3D12_BARRIER_LAYOUT_COMMON,
-    );
-    let source = Scope(
-        D3D12_BARRIER_SYNC_COPY,
-        D3D12_BARRIER_ACCESS_COPY_SOURCE,
-        D3D12_BARRIER_LAYOUT_COPY_SOURCE,
-    );
-    let dest = Scope(
-        D3D12_BARRIER_SYNC_COPY,
-        D3D12_BARRIER_ACCESS_COPY_DEST,
-        D3D12_BARRIER_LAYOUT_COPY_DEST,
-    );
+    let common = Scope(D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_ACCESS_COMMON, D3D12_BARRIER_LAYOUT_COMMON);
+    let source = Scope(D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_ACCESS_COPY_SOURCE, D3D12_BARRIER_LAYOUT_COPY_SOURCE);
+    let dest = Scope(D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_ACCESS_COPY_DEST, D3D12_BARRIER_LAYOUT_COPY_DEST);
     // The guest's sync scopes may name work unrelated to the two private
     // resources. Keep the execution dependency across the injected copies.
     let sync = D3D12_GLOBAL_BARRIER {
@@ -361,10 +333,9 @@ pub(super) fn enhanced_handoff(
     let global = D3D12_BARRIER_GROUP {
         Type: D3D12_BARRIER_TYPE_GLOBAL,
         NumBarriers: 1,
-        Anonymous: D3D12_BARRIER_GROUP_0 {
-            pGlobalBarriers: &sync,
-        },
+        Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: &sync },
     };
+    // SAFETY: `global` and the barrier it points at are locals that outlive the call.
     unsafe {
         api.Barrier(&[global]);
     }
@@ -414,6 +385,7 @@ pub(super) fn enhanced_handoff(
             }
         }
     }
+    // SAFETY: `global` and the barrier it points at are locals that outlive the call.
     unsafe {
         api.Barrier(&[global]);
     }

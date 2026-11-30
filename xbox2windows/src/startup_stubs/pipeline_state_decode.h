@@ -2,12 +2,12 @@
 // device slot 57, decoded from the register words in its state block A (#1999, item A).
 //
 // State block A holds DB_DEPTH_CONTROL at +0xB8, DB_STENCIL_CONTROL at +0xBC and DB_STENCILREFMASK /
-// DB_STENCILREFMASK_BF at +0xC0 / +0xC4, before the CB_BLENDn_CONTROL words at +0xD0 (#1216). The
-// positions were measured locally on the vertex-pipeline layout, whose word at +0x004 is 4.
+// DB_STENCILREFMASK_BF at +0xC0 / +0xC4 before the CB_BLENDn_CONTROL words (#1216). These are the
+// measured vertex-pipeline offsets when the layout tag at +0x004 is 4.
 //
 // Mesh pipelines use a second layout, told apart by the word at +0x004 being 6: every field from +0x058
-// on sits 0x54 bytes later (so DB_DEPTH_CONTROL is at +0x10C), and the words before +0x058 keep their
-// offsets. Also measured locally; a block with any other value at +0x004 is read at the vertex offsets.
+// on sits 0x54 bytes later (DB_DEPTH_CONTROL at +0x10C, CB_BLEND0_CONTROL at +0x124), and the words
+// before +0x058 keep their offsets. The depth-stencil reader uses vertex offsets for other tags.
 //
 // Field layouts and enumerations follow Mesa's src/amd/registers/gfx10.json (MIT): DB_DEPTH_CONTROL
 // STENCIL_ENABLE [0], Z_ENABLE [1], Z_WRITE_ENABLE [2], DEPTH_BOUNDS_ENABLE [3], ZFUNC [6:4],
@@ -26,6 +26,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 
 namespace x2w_pipeline_state {
 
@@ -33,17 +34,19 @@ namespace x2w_pipeline_state {
 constexpr std::size_t a_depth = 0x0b8, a_stencil = 0x0bc, a_refmask = 0x0c0, a_refmask_bf = 0x0c4;
 // The mesh-pipeline layout: the word at +0x004 and the shift applied from +0x058 on.
 constexpr std::size_t a_layout = 0x004, a_mesh_shift_from = 0x058, a_mesh_shift = 0x54;
-constexpr std::uint32_t a_layout_mesh = 6;
+constexpr std::uint32_t a_layout_vertex = 4, a_layout_mesh = 6;
 
 constexpr std::uint32_t bits(std::uint32_t v, unsigned lo, unsigned hi) { return (v >> lo) & ((1u << (hi - lo + 1)) - 1); }
 
-// Bytes to add to a vertex-layout offset at or after +0x058 for this block (0 or a_mesh_shift).
-inline std::size_t state_block_a_shift(const unsigned char* a, std::size_t bytes)
+// Bytes to add to a vertex-layout offset at or after +0x058. An absent or unknown tag has no shift value.
+inline std::optional<std::size_t> state_block_a_shift(const unsigned char* a, std::size_t bytes)
 {
-    if (!a || bytes < a_layout + 4) return 0;
     std::uint32_t layout;
-    std::memcpy(&layout, a + a_layout, 4);
-    return layout == a_layout_mesh ? a_mesh_shift : 0;
+    if (!a || bytes < a_layout + sizeof(layout)) return std::nullopt;
+    std::memcpy(&layout, a + a_layout, sizeof(layout));
+    if (layout == a_layout_vertex) return 0;
+    if (layout == a_layout_mesh) return a_mesh_shift;
+    return std::nullopt;
 }
 
 // The depth-stencil register words of one state block A.
@@ -55,7 +58,7 @@ struct DepthStencilWords {
 // False, leaving w alone, when the block is too short for the words at its layout's offsets.
 inline bool read_depth_stencil_words(const unsigned char* a, std::size_t bytes, DepthStencilWords& w)
 {
-    const std::size_t s = state_block_a_shift(a, bytes);
+    const std::size_t s = state_block_a_shift(a, bytes).value_or(0);
     if (!a || bytes < a_refmask_bf + s + 4) return false;
     w.mesh_layout = s != 0;
     auto u = [&](std::size_t off) { std::uint32_t v; std::memcpy(&v, a + off + s, 4); return v; };

@@ -34,8 +34,12 @@ pub(crate) struct Variant {
 
 impl GroupBase {
     pub(super) fn new(
-        device: &ID3D12Device, shader: &[u8], root: RootSource, node_mask: u32,
-        flags: D3D12_PIPELINE_STATE_FLAGS, waves: Option<(u32, u32)>,
+        device: &ID3D12Device,
+        shader: &[u8],
+        root: RootSource,
+        node_mask: u32,
+        flags: D3D12_PIPELINE_STATE_FLAGS,
+        waves: Option<(u32, u32)>,
     ) -> Self {
         Self { device: device.clone(), shader: shader.into(), root, node_mask, flags, waves, variant: OnceLock::new() }
     }
@@ -46,13 +50,19 @@ impl GroupBase {
     }
 
     fn make(&self) -> std::result::Result<Variant, String> {
-        let (root, slot, layout) = unsafe { with_group_base(&self.device, &self.root, self.node_mask) }
+        let (root, slot, layout) = with_group_base(&self.device, &self.root, self.node_mask)
             .map_err(|error| format!("the root cannot take the group base ({:#010x})", error.code().0))?;
         let translation = super::shader_cache::compute_with_root(&self.shader, layout.payload())
             .ok_or("the program has no translation for the root with the group base")?;
         let (code, request) = match self.waves {
-            Some(host) if super::compute::needs_narrow_waves(super::shader_cache::portable_wave_range(&translation.code), host) => {
-                super::shader_cache::narrow_wave_variant(&translation.code).unwrap_or((translation.code, translation.request))
+            Some(host)
+                if super::compute::needs_narrow_waves(
+                    super::shader_cache::portable_wave_range(&translation.code),
+                    host,
+                ) =>
+            {
+                super::shader_cache::narrow_wave_variant(&translation.code)
+                    .unwrap_or((translation.code, translation.request))
             }
             _ => (translation.code, translation.request),
         };
@@ -62,10 +72,12 @@ impl GroupBase {
             return Err(refusal.detail);
         }
         let short = super::shader_cache::source_digest(&self.shader).and_then(|hash| hash.get(..8).map(str::to_owned));
-        let label = format!("CS {} group base request={request} bytes={}", short.as_deref().unwrap_or("unknown"), code.len());
-        let (device, signature, flags, node_mask) = (self.device.clone(), Some(root.clone()), self.flags, self.node_mask);
+        let label =
+            format!("CS {} group base request={request} bytes={}", short.as_deref().unwrap_or("unknown"), code.len());
+        let (device, signature, flags, node_mask) =
+            (self.device.clone(), Some(root.clone()), self.flags, self.node_mask);
         let pipeline = crate::big_stack::run_logged(&label, move || {
-            super::compute::owned_compile(device, signature, code, node_mask, flags)
+            super::compute::owned_compile(&device, signature, &code, node_mask, flags)
         })
         .map_err(|error| format!("the driver refused the variant ({:#010x})", error.code().0))?;
         crate::diagnostics::log(&format!("created the group base variant of {label}"));
@@ -75,12 +87,17 @@ impl GroupBase {
 
 /// `root` with the group base constants appended as its last parameter,
 /// the native root, that parameter's index and the serialized form.
-unsafe fn with_group_base(
-    device: &ID3D12Device, root: &RootSource, node_mask: u32,
+fn with_group_base(
+    device: &ID3D12Device,
+    root: &RootSource,
+    node_mask: u32,
 ) -> Result<(ID3D12RootSignature, u32, RootSource)> {
     use tuxbox_dxbc::group_base::{REGISTER, SPACE, WORDS};
     let bytes = root.serialized();
     let mut reader = None::<ID3D12VersionedRootSignatureDeserializer>;
+    // SAFETY: `bytes` is a serialized root signature that outlives the call and `reader` a local it fills;
+    // every pointer in the description it returns belongs to `reader`, which outlives the reads, and each
+    // union is read by the version or parameter type it carries.
     unsafe {
         D3D12CreateVersionedRootSignatureDeserializer(
             bytes.as_ptr().cast(),
@@ -111,14 +128,18 @@ unsafe fn with_group_base(
             ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
             ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
             Anonymous: D3D12_ROOT_PARAMETER1_0 {
-                Constants: D3D12_ROOT_CONSTANTS { ShaderRegister: REGISTER, RegisterSpace: SPACE, Num32BitValues: WORDS },
+                Constants: D3D12_ROOT_CONSTANTS {
+                    ShaderRegister: REGISTER,
+                    RegisterSpace: SPACE,
+                    Num32BitValues: WORDS,
+                },
             },
         });
         if desc.Version == D3D_ROOT_SIGNATURE_VERSION_1_2 {
-            desc.Anonymous.Desc_1_2.NumParameters = params.len() as u32;
+            desc.Anonymous.Desc_1_2.NumParameters = u32::try_from(params.len()).expect("a few root parameters");
             desc.Anonymous.Desc_1_2.pParameters = params.as_ptr();
         } else {
-            desc.Anonymous.Desc_1_1.NumParameters = params.len() as u32;
+            desc.Anonymous.Desc_1_1.NumParameters = u32::try_from(params.len()).expect("a few root parameters");
             desc.Anonymous.Desc_1_1.pParameters = params.as_ptr();
         }
         // The serializer refuses a root that would cost more than 64 DWORDs.

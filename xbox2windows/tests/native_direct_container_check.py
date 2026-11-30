@@ -826,27 +826,45 @@ def main():
         subprocess.run([pathlib.Path(sdk)/"dxc.exe","-T","rootsig_1_1","-E","RS",waterfall_root,
                         "-Fo",folder/"waterfall.root"],check=True)
         (folder/"waterfall.pslayout").write_text("meshps1 256 256 64 guest_root\n")
-        def waterfall_pixel(byte_key=False,modifier=None):
-            code=[0x7e000f00,0x362e0081,0x7e040280,0x7e060280,0x7e080280,
-                  0xbebc047e,0xbeb4047e]  # two distinct copies of entering EXEC
+        def waterfall_pixel(byte_key=False, modifier=None, *, sample_x=None):
+            key = 0x7e2e0300 if modifier == "unbounded" else 0x362e0081
+            remaining = 0xbeb4046a if modifier == "wrong-mask" else 0xbeb4047e
+            code = [0x7e000f00, key]
+            if sample_x is None:
+                code.extend([0x7e040280, 0x7e060280, 0x7e080280])
+                image = [0xf0000108, 0x00100002]
+            else:
+                # Save U before converting v0 to an integer. V is 0.5 in both
+                # cases, and s[28:31] hold the fine-LOD draw's point sampler.
+                code.insert(0, sample_x)
+                code.extend([0x7e0602f0, 0xbe9c0380, 0xbe9d03ff, 0x00fff000,
+                             0xbe9e03ff, 0x04000000, 0xbe9f0380])
+                image = [0xf0800108, 0x00f00002]
+            code.extend([0xbebc047e, remaining])  # two distinct copies of entering EXEC in the valid cases
             if byte_key: code.append(0x342e2e85)
-            if modifier=="unbounded": code[1]=0x7e2e0300
-            if modifier=="wrong-mask": code[6]=0xbeb4046a  # seed remaining lanes from VCC
             head=len(code)
             code.extend([0x7e1e0517,0x7d242e0f])
             if modifier=="wrong-key": code[-1]+=1
             if not byte_key: code.append(0x8f0f850f)
-            code.extend([0xf40c1004,15<<25,0xf0000108,0x00100002,0xbeb43a34])
+            code.extend([0xf40c1004,15<<25,*image,0xbeb43a34])
             if modifier=="effect": code.append(0x7e0a0281)
             code.append((0xbf890000 if byte_key else 0xbf850000) | ((head-len(code)-1)&65535))
             code.extend([0xbefe043c,0xf800180f,0,0xbf810000])
             if modifier=="last-scalar": code.insert(-3,0x7e00020f)
             return words(*code)
+        nonuniform_handle = r"call %dx.types.Handle @dx.op.createHandleFromHeap\([^\n]+i1 false, i1 true\)"
         for byte_key in (False,True):
             check("waterfall","gfx1013-raw-mesh-ps",waterfall_pixel(byte_key))
             dump=subprocess.check_output([pathlib.Path(sdk)/"dxc.exe","-dumpbin",folder/"waterfall.cso"],text=True)
-            assert re.search(r"call %dx.types.Handle @dx.op.createHandleFromHeap\([^\n]+i1 false, i1 true\)",dump),dump
+            assert re.search(nonuniform_handle, dump), dump
             assert dump.count("call %dx.types.ResRet.f32 @dx.op.textureLoad")==1,dump
+        for sample_x, expected, absent in ((0x7e0402f0, "sampleLevel", "sampleGrad"),
+                                            (0x7e040300, "sampleGrad", "sampleLevel")):
+            check("waterfall", "gfx1013-raw-mesh-ps", waterfall_pixel(sample_x=sample_x))
+            dump = subprocess.check_output([pathlib.Path(sdk)/"dxc.exe", "-dumpbin", folder/"waterfall.cso"], text=True)
+            assert re.search(nonuniform_handle, dump), dump
+            assert dump.count(f"call %dx.types.ResRet.f32 @dx.op.{expected}.f32(") == 1, dump
+            assert f"@dx.op.{absent}.f32(" not in dump, dump
         for reason in ("wrong-key","wrong-mask","effect","unbounded","last-scalar"):
             source=folder/"waterfall"
             source.write_bytes(waterfall_pixel(modifier=reason))

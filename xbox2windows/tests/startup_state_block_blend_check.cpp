@@ -1,5 +1,5 @@
 // Checks src/startup_stubs/state_block_blend.h without a device: synthetic slot 57 state blocks
-// carrying the four CB_BLENDn_CONTROL words measured on #1216, and the refusals.
+// covering the four CB_BLENDn_CONTROL words measured on #1216, both layouts, and the refusals.
 #include "startup_stubs/state_block_blend.h"
 
 #include <cstdio>
@@ -7,10 +7,14 @@
 
 namespace {
 int failures;
+constexpr std::uint32_t vertex_tag = 4, mesh_tag = 6;
+constexpr std::size_t tag_offset = 0x004;
 
 std::vector<unsigned char> block_with(std::uint32_t target0, std::uint32_t others = 0, std::size_t bytes = 388)
 {
     std::vector<unsigned char> block(bytes, 0xA5);  // unrelated state around the words
+    if (bytes >= tag_offset + sizeof(vertex_tag))
+        std::memcpy(block.data() + tag_offset, &vertex_tag, sizeof(vertex_tag));
     for (unsigned target = 0; target < 8; ++target) {
         const std::uint32_t word = target ? others : target0;
         if (x2w_startup::state_block_blend_offset + 4 * target + 4 <= bytes)
@@ -43,6 +47,61 @@ void expect_target0(const char* name, std::uint32_t word, D3D12_BLEND src, D3D12
             return fail(name, "a disabled target is blended or masked");
     if (refused) fail(name, "a target was reported refused");
 }
+
+void layout_cases()
+{
+    constexpr std::size_t mesh_offset = 0x124, mesh_end = 0x144;
+    constexpr D3D12_BLEND mesh_sources[] = {D3D12_BLEND_ONE, D3D12_BLEND_SRC_COLOR, D3D12_BLEND_INV_SRC_COLOR, D3D12_BLEND_SRC_ALPHA,
+                                            D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_DEST_ALPHA, D3D12_BLEND_INV_DEST_ALPHA, D3D12_BLEND_DEST_COLOR};
+    // Both windows decode successfully and yield different states. The mesh window ends at the block boundary.
+    auto block = block_with(0xE5040504, 0x80000000, mesh_end);
+    for (unsigned target = 0; target < 8; ++target) {
+        // ENABLE and DISABLE_ROP3, ADD, destination ONE, and a distinct source factor for each target.
+        const std::uint32_t word = 0xC0000100u | (target + 1);
+        std::memcpy(block.data() + mesh_offset + target * sizeof(word), &word, sizeof(word));
+    }
+
+    D3D12_BLEND_DESC blend{};
+    const char* reason = nullptr;
+    unsigned refused = 0;
+    std::size_t offset = 0;
+    std::memcpy(block.data() + tag_offset, &mesh_tag, sizeof(mesh_tag));
+    if (!x2w_startup::state_block_blend(block.data(), block.size(), false, &blend, &reason, &refused, &offset) ||
+        !blend.IndependentBlendEnable || offset != mesh_offset || reason || refused) {
+        fail("mesh layout", "shifted blend words were refused or the reported offset differs");
+    } else {
+        for (unsigned target = 0; target < 8; ++target) {
+            const auto& t = blend.RenderTarget[target];
+            if (!t.BlendEnable || t.SrcBlend != mesh_sources[target] || t.DestBlend != D3D12_BLEND_ONE || t.BlendOp != D3D12_BLEND_OP_ADD ||
+                t.RenderTargetWriteMask != D3D12_COLOR_WRITE_ENABLE_ALL)
+                fail("mesh layout", "a target differs from its shifted blend word");
+        }
+    }
+
+    // Check the refusal outputs against sentinels as well as the return value.
+    D3D12_BLEND_DESC untouched{};
+    untouched.AlphaToCoverageEnable = 77;
+    offset = 1;
+    refused = 0xFF;
+    if (x2w_startup::state_block_blend(block.data(), block.size() - 1, false, &untouched, &reason, &refused, &offset) ||
+        untouched.AlphaToCoverageEnable != 77 || offset != 1 || !reason || refused)
+        fail("short mesh block", "missing blend bytes were accepted or a refusal output differs");
+
+    std::memcpy(block.data() + tag_offset, &vertex_tag, sizeof(vertex_tag));
+    if (!x2w_startup::state_block_blend(block.data(), block.size(), false, &blend, &reason, &refused, &offset) || offset != 0xD0 ||
+        !blend.RenderTarget[0].BlendEnable || blend.RenderTarget[0].SrcBlend != D3D12_BLEND_SRC_ALPHA ||
+        blend.RenderTarget[0].DestBlend != D3D12_BLEND_INV_SRC_ALPHA || blend.RenderTarget[7].BlendEnable || reason || refused)
+        fail("vertex layout", "vertex blend words were refused or the shifted decoy was used");
+
+    const std::uint32_t unknown_tag = 5;
+    std::memcpy(block.data() + tag_offset, &unknown_tag, sizeof(unknown_tag));
+    untouched.AlphaToCoverageEnable = 77;
+    offset = 1;
+    refused = 0xFF;
+    if (x2w_startup::state_block_blend(block.data(), block.size(), false, &untouched, &reason, &refused, &offset) ||
+        untouched.AlphaToCoverageEnable != 77 || offset != 1 || !reason || refused)
+        fail("unknown layout", "unknown tag was accepted or a refusal output differs");
+}
 }  // namespace
 
 int main()
@@ -56,6 +115,7 @@ int main()
     // device-independent read (no alpha blend factor feature) expresses as BLEND_FACTOR / INV_BLEND_FACTOR.
     expect_target0("constant alpha on the alpha channel", x2w_cb_blend::control_word(4, 0, 5, 19, 0, 20, true, true), D3D12_BLEND_SRC_ALPHA,
                    D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_BLEND_FACTOR, D3D12_BLEND_INV_BLEND_FACTOR);
+    layout_cases();
 
     D3D12_BLEND_DESC blend{};
     const char* reason = nullptr;
@@ -69,9 +129,11 @@ int main()
     // Offset control: the same block read four bytes late sees target 1's word (0, unblended) as
     // target 0, so a hookup at the wrong offset cannot answer the measured state.
     block = block_with(0xE5040504);
+    // Keep the tag valid for the shifted pointer so this still checks the word position.
+    std::memcpy(block.data() + tag_offset + 4, &vertex_tag, sizeof(vertex_tag));
     D3D12_BLEND_DESC shifted{};
-    if (x2w_startup::state_block_blend(block.data() + 4, block.size() - 4, false, &shifted, &reason) && shifted.RenderTarget[0].BlendEnable)
-        fail("offset control", "a block read at the wrong offset gave a blended target 0");
+    if (!x2w_startup::state_block_blend(block.data() + 4, block.size() - 4, false, &shifted, &reason) || shifted.RenderTarget[0].BlendEnable)
+        fail("offset control", "a block read at the wrong offset did not give an unblended target 0");
 
     // A block that ends before the eighth word, and no block.
     block = block_with(0xE5040504, 0, x2w_startup::state_block_blend_offset + 31);
@@ -146,6 +208,6 @@ int main()
         std::printf("startup_state_block_blend: %d FAILED\n", failures);
         return 1;
     }
-    std::printf("startup_state_block_blend: PASS (4 measured words, constant alpha, enable clear, 5 controls, dual source)\n");
+    std::printf("startup_state_block_blend: PASS (4 measured words, vertex and mesh layouts, refusals, dual source)\n");
     return 0;
 }

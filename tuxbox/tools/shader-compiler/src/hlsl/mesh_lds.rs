@@ -17,7 +17,7 @@ const MAX_BYTES: u32 = 28672;
 /// A 256-vertex group evaluates two lanes per thread one after the other, so
 /// their accesses could not meet at a barrier.
 pub(super) fn fits(vertices: u16, bytes: u32) -> bool {
-    vertices == 128 && bytes <= MAX_BYTES && bytes % 4 == 0
+    vertices == 128 && bytes <= MAX_BYTES && bytes.is_multiple_of(4)
 }
 
 /// Whether `ins` reads (false) or writes (true) the group's LDS allocation.
@@ -33,12 +33,12 @@ pub(super) fn access(ins: &Insn) -> Option<bool> {
 
 /// Whether a loop (or, with `skips`, a forward branch over it) encloses `index`.
 fn enclosed(body: &[Insn], index: usize, skips: bool) -> bool {
-    let at = body[index].offset as i64;
+    let at = body[index].pc();
     body.iter().any(|b| {
         if b.enc != Enc::Sopp || Emitter::branch_cond(b.op).is_none() {
             return false;
         }
-        let pc = b.offset as i64;
+        let pc = b.pc();
         let target = pc + 4 + 4 * b.aux.imm;
         (target <= at && at <= pc) || (skips && pc < at && at < target)
     })

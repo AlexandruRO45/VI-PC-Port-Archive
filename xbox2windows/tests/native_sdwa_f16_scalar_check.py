@@ -14,6 +14,27 @@ SGPR = 9
 WORDS = {SGPR: 0x44004000, 256 + 1: 0x48003c00, 256 + 2: 0x45004200}
 SOURCE_WORDS = {**WORDS, **fixture.INLINE_F16, 128: 0}
 
+# f16_packed_model.half_op only covers add/sub/mul/fma, so min/max need
+# their own model: NaN yields the other operand (both NaN yields the
+# canonical quiet NaN), otherwise the ordered half wins, matching the
+# sign-magnitude key the direct lowering compares.
+OP_CODE = {**fixture.OP_CODE, 'max': 0x39, 'min': 0x3A}
+
+
+def half_minmax(op, a, b):
+    def key(bits):
+        return (-1 - (bits & 0x7FFF)) if bits & 0x8000 else bits
+
+    if model.is_nan(a) and model.is_nan(b):
+        return 0x7E00
+    if model.is_nan(a):
+        return b
+    if model.is_nan(b):
+        return a
+    if op == 'min':
+        return a if key(a) < key(b) else b
+    return a if key(a) > key(b) else b
+
 
 def instruction(op, unused, left, left_sel, right, right_sel):
     def control(source, selector):
@@ -27,12 +48,14 @@ class Case:
     dest = 3
 
     def __init__(self, op, unused, left, left_sel, right, right_sel):
-        self.instruction = instruction(fixture.OP_CODE[op], unused, left, left_sel, right, right_sel)
+        self.instruction = instruction(OP_CODE[op], unused, left, left_sel, right, right_sel)
 
         def half(source, selector):
             return model.pick(SOURCE_WORDS[source], selector == WORD_1)
 
-        result = fixture.binary16(op, half(left, left_sel), half(right, right_sel))
+        result = (half_minmax(op, half(left, left_sel), half(right, right_sel))
+                  if op in ('max', 'min')
+                  else fixture.binary16(op, half(left, left_sel), half(right, right_sel)))
         self.want = (OLD & 0xffff0000 if unused == PRESERVE else 0) | result
 
     def emit(self):
@@ -48,6 +71,8 @@ def cases():
         Case('mul', PRESERVE, 257, WORD_0, SGPR, WORD_1),
         Case('sub', PAD, 257, WORD_1, SGPR, DWORD),
         Case('subrev', PAD, 257, WORD_1, SGPR, WORD_0),
+        Case('max', PRESERVE, SGPR, DWORD, 258, WORD_1),
+        Case('min', PAD, 257, WORD_0, 258, WORD_0),
     ]
 
 
@@ -57,9 +82,14 @@ def refusals():
         (instruction(add, PAD, 255, WORD_0, 258, WORD_0), 'literal is unavailable in SDWA'),
         (instruction(add, PAD, 257, WORD_0, SGPR, WORD_1 | 8), 'invalid SDWA source modifier'),
         (instruction(add, PAD, 258, WORD_0, 242, WORD_1), 'unsupported SDWA binary16 inline constant selection'),
-        # These captured min/max forms also need an arithmetic lowering.
-        (instruction(0x39, PRESERVE, SGPR, DWORD, 258, WORD_1), 'unimplemented direct SDWA operand profile'),
-        (instruction(0x3a, PAD, 257, WORD_0, 258, WORD_0), 'unimplemented direct SDWA operand profile'),
+        # The min/max forms are admitted now (see cases()); the fmac forms
+        # stay unimplemented in SDWA.
+        (instruction(0x2b, PRESERVE, SGPR, DWORD, 258, WORD_1), 'unimplemented direct SDWA operand profile'),
+        (instruction(0x36, PAD, 257, WORD_0, 258, WORD_0), 'unimplemented direct SDWA operand profile'),
+        # A MODE write that moves the binary16 rounding bits is still refused
+        # now that v_max_f16 counts as binary16 arithmetic.
+        ([0xBFA40004] + fixture.program([Case('max', PRESERVE, SGPR, DWORD, 258, WORD_1)])[0],
+         'unsupported binary16 rounding or denormal mode'),
     ]
 
 

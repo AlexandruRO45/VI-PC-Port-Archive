@@ -20,19 +20,14 @@ struct DebugMethods {
 
 #[repr(C)]
 struct DebugUnknown {
-    query:
-        unsafe extern "system" fn(*const DebugInterface, *const GUID, *mut *mut c_void) -> HRESULT,
+    query: unsafe extern "system" fn(*const DebugInterface, *const GUID, *mut *mut c_void) -> HRESULT,
     add_ref: extern "system" fn(*const DebugInterface) -> u32,
     release: extern "system" fn(*const DebugInterface) -> u32,
 }
 
 static DEBUG: DebugInterface = DebugInterface {
     methods: &DebugMethods { set_flags },
-    unknown: &DebugUnknown {
-        query: debug_query,
-        add_ref,
-        release,
-    },
+    unknown: &DebugUnknown { query: debug_query, add_ref, release },
 };
 
 extern "system" fn set_flags(_: *const DebugInterface, flags: u32) -> HRESULT {
@@ -47,11 +42,10 @@ extern "system" fn release(_: *const DebugInterface) -> u32 {
     0
 }
 
-unsafe extern "system" fn debug_query(
-    _: *const DebugInterface,
-    iid: *const GUID,
-    out: *mut *mut c_void,
-) -> HRESULT {
+/// # Safety
+///
+/// As `D3D12GetDebugInterface`, reached through the debug object's `QueryInterface` slot.
+unsafe extern "system" fn debug_query(_: *const DebugInterface, iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
     // SAFETY: Both interfaces take the same IID and output pointer contract.
     unsafe { get_debug_interface(iid, out) }
 }
@@ -61,10 +55,7 @@ unsafe extern "system" fn debug_query(
 /// # Safety
 /// The caller supplies a readable IID and a writable output pointer on success.
 #[unsafe(export_name = "D3D12GetDebugInterface")]
-pub unsafe extern "system" fn get_debug_interface(
-    iid: *const GUID,
-    out: *mut *mut c_void,
-) -> HRESULT {
+pub unsafe extern "system" fn get_debug_interface(iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
     if iid.is_null() {
         return E_POINTER;
     }
@@ -153,10 +144,12 @@ pub unsafe extern "system" fn configure_virtual_memory(record: *mut u32) -> HRES
     if flags & !1 != 0 {
         return E_INVALIDARG;
     }
+    // SAFETY: `record` is non-null and readable for its 32-byte header (`# Safety`).
     let entries = unsafe { record.add(1).read_unaligned() };
     if entries > 33 {
         return E_INVALIDARG;
     }
+    // SAFETY: `record` is non-null and readable for its 32-byte header (`# Safety`).
     let preserve = unsafe { record.add(2).read_unaligned() };
     FRAMEBUFFER_PRESERVE_BYTES.store(preserve, Ordering::Relaxed);
     // A nonzero first request also needs a dedicated framebuffer allocation.
@@ -171,6 +164,7 @@ pub unsafe extern "system" fn configure_virtual_memory(record: *mut u32) -> HRES
         }
     };
     let bytes = record.cast::<u8>();
+    // SAFETY: `record`'s output fields at bytes 16..32 are writable (`# Safety`); the writes are unaligned.
     unsafe {
         bytes.add(16).cast::<u64>().write_unaligned(if limit == 0 { 0 } else { VM_START });
         bytes.add(24).cast::<u64>().write_unaligned(limit);
@@ -195,6 +189,10 @@ struct ClearWorkspace {
 
 // In the Series DLL bit 0 selects a synchronous CPU clear. The default mode
 // sets up a GPU operation, even when some ranges are cleared on the CPU.
+/// # Safety
+///
+/// `ranges` must be null or hold `count` readable records apart from the memory they name, and each range
+/// must be title memory the caller may clear.
 #[unsafe(export_name = "D3D12ZeroMemoryX")]
 unsafe extern "system" fn zero_memory(
     count: u32,

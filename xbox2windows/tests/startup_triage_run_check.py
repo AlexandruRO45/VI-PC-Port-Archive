@@ -431,11 +431,13 @@ def check_allowlist_covers_source_reasons(failures: list[str]) -> None:
 
     dispatch_path = REPO_ROOT / "src" / "startup_stubs" / "d3d12_compute_dispatch.inl"
     draw_path = REPO_ROOT / "src" / "startup_stubs" / "d3d12_draw.inl"
-    if not dispatch_path.exists() or not draw_path.exists():
+    token_path = REPO_ROOT / "src" / "startup_stubs" / "input_view_token.h"
+    if not dispatch_path.exists() or not draw_path.exists() or not token_path.exists():
         failures.append("compute Dispatch source files not found")
         return
     found = literals(dispatch_path.read_text(encoding="utf-8"))
     found |= literals(function_body(draw_path.read_text(encoding="utf-8"), "indirect_table_buffer"))
+    found |= literals(function_body(token_path.read_text(encoding="utf-8"), "input_view_token_refusal"))
     missing = sorted(s for s in found if s not in triage_run.COMPUTE_DISPATCH_REASONS)
     if missing:
         failures.append("source reasons missing from COMPUTE_DISPATCH_REASONS: " + ", ".join(repr(s) for s in missing))

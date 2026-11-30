@@ -19,7 +19,7 @@ fn pair_primary(desc: &D3D12_RESOURCE_DESC) -> Option<D3D12_RESOURCE_DESC> {
     let writable = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL.0 | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0;
     (desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
         && (desc.Format == DXGI_FORMAT_R32G8X24_TYPELESS
-            && matches!(desc.Flags.0 as u32, 0x0100_0006 | 0x8030_0006)
+            && matches!(desc.Flags.0.cast_unsigned(), 0x0100_0006 | 0x8030_0006)
             || desc.Format == super::format::D16_UNORM_S8_UINT && desc.Flags.0 & super::format::HOST_FLAGS == writable)
         && desc.MipLevels == 1
         && desc.DepthOrArraySize == 1
@@ -48,6 +48,7 @@ fn footprint(
 ) -> Result<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> {
     let mut layout = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
     let (mut rows, mut row_bytes, mut bytes) = (0, 0, 0);
+    // SAFETY: `desc` is a description borrowed for the call, and the outputs are locals.
     unsafe {
         device.GetCopyableFootprints(
             desc,
@@ -87,10 +88,7 @@ impl Pair {
         };
         let mut depth_plane = footprint(device, primary, DXGI_FORMAT_R32_TYPELESS)?;
         let mut image_plane = footprint(device, &companion, DXGI_FORMAT_R32_FLOAT)?;
-        let pitch = depth_plane
-            .Footprint
-            .RowPitch
-            .max(image_plane.Footprint.RowPitch);
+        let pitch = depth_plane.Footprint.RowPitch.max(image_plane.Footprint.RowPitch);
         depth_plane.Footprint.RowPitch = pitch;
         image_plane.Footprint.RowPitch = pitch;
         let staging = D3D12_RESOURCE_DESC {
@@ -100,24 +98,13 @@ impl Pair {
             DepthOrArraySize: 1,
             MipLevels: 1,
             Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
             ..Default::default()
         };
         let allocate = |desc: &D3D12_RESOURCE_DESC, state| {
             let mut result = None;
-            unsafe {
-                device.CreateCommittedResource(
-                    heap,
-                    D3D12_HEAP_FLAG_NONE,
-                    desc,
-                    state,
-                    None,
-                    &mut result,
-                )?
-            };
+            // SAFETY: the heap properties and description are locals, and `result` a local output.
+            unsafe { device.CreateCommittedResource(heap, D3D12_HEAP_FLAG_NONE, desc, state, None, &mut result)? };
             let result: ID3D12Resource = result.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
             crate::device::charges::committed(device, &result, heap, crate::device::charges::Category::DepthStencil);
             Ok::<_, windows::core::Error>(result)
@@ -132,6 +119,9 @@ impl Pair {
     }
 }
 
+/// # Safety
+///
+/// `out` must be null or writable, as for `CreateCommittedResource` (the proxy contract).
 pub(super) unsafe fn wrap<const CONSOLE_LAYOUT: bool>(
     device: &Device,
     heap: &D3D12_HEAP_PROPERTIES,
@@ -154,9 +144,8 @@ pub(super) unsafe fn wrap<const CONSOLE_LAYOUT: bool>(
         },
     };
     let mut state = super::ResourceState::from(backing);
-    state.blas_buffer = device
-        .state
-        .blas
-        .register(&native, heap.Type, guest, initial);
+    state.blas_buffer = device.state.blas.register(&native, heap.Type, guest, initial);
+    // SAFETY: `out` is null or the title's writable output (`# Safety`), and `RESOURCE` matches the resource
+    // proxy, as `wrap_pageable` requires.
     unsafe { wrap_pageable(Ok(native), &RESOURCE, device, state, out) }
 }

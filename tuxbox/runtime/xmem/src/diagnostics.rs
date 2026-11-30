@@ -1,17 +1,20 @@
 //! Guest memory diagnostics for a single desktop title partition.
 use core::{ffi::c_char, mem::size_of};
 use std::fmt::Write;
-use windows_sys::Win32::Foundation::{ERROR_OBJECT_NOT_FOUND, FILETIME, SetLastError};
+use windows_sys::Win32::Foundation::{ERROR_OBJECT_NOT_FOUND, FILETIME};
 use windows_sys::Win32::System::ProcessStatus::{K32GetPerformanceInfo, PERFORMANCE_INFORMATION};
 use windows_sys::Win32::System::Threading::GetSystemTimes;
 
 #[unsafe(export_name = "XMemIsToolsMemAvailable")]
 extern "system" fn tools_memory_available() -> i32 {
     // The retail check forwards an absent tools partition to xbthunk.
-    unsafe { SetLastError(ERROR_OBJECT_NOT_FOUND) };
+    crate::set_last_error(ERROR_OBJECT_NOT_FOUND);
     0
 }
 
+/// # Safety
+///
+/// `out` must be null or writable for `capacity` bytes.
 #[unsafe(export_name = "XMemDumpMemoryStats")]
 unsafe extern "system" fn dump(out: *mut c_char, capacity: usize) {
     if out.is_null() || capacity == 0 || capacity > i32::MAX as usize {
@@ -22,11 +25,15 @@ unsafe extern "system" fn dump(out: *mut c_char, capacity: usize) {
     let mut idle = FILETIME::default();
     let mut kernel = FILETIME::default();
     let mut user = FILETIME::default();
+    // SAFETY: the three outputs are locals.
     if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } != 0 {
         let ticks = u64::from(idle.dwHighDateTime) << 32 | u64::from(idle.dwLowDateTime);
         let _ = writeln!(text, "IdleProcessTime: {ticks}");
     }
-    if unsafe { K32GetPerformanceInfo(&mut perf, size_of::<PERFORMANCE_INFORMATION>() as u32) } != 0
+    // SAFETY: `perf` is a local of the size passed.
+    if unsafe {
+        K32GetPerformanceInfo(&mut perf, u32::try_from(size_of::<PERFORMANCE_INFORMATION>()).expect("a small record"))
+    } != 0
     {
         let _ = writeln!(
             text,
@@ -49,11 +56,15 @@ unsafe extern "system" fn dump(out: *mut c_char, capacity: usize) {
     );
     if text.len() >= capacity {
         // The console formatter requests fill-on-failure with byte 0x58.
+        // SAFETY: `out` is non-null and holds `capacity` writable bytes (`# Safety`), and `capacity >= 1`
+        // (checked above).
         unsafe {
             out.write_bytes(b'X', capacity - 1);
             out.add(capacity - 1).write(0);
         }
     } else {
+        // SAFETY: `text.len() < capacity` here, so the text and its NUL fit in the `capacity` writable bytes
+        // at `out` (`# Safety`).
         unsafe {
             text.as_ptr().copy_to_nonoverlapping(out.cast(), text.len());
             out.add(text.len()).write(0);
@@ -75,16 +86,25 @@ pub(crate) fn watch(kind: &str, start: usize, len: usize, detail: impl FnOnce() 
         Some((hex(at)?, hex(radius)?))
     });
     let Some((address, radius)) = *ADDRESS else { return };
-    if start == 0 || !(start <= address.saturating_add(radius) && address.saturating_sub(radius) < start.saturating_add(len)) {
+    if start == 0
+        || !(start <= address.saturating_add(radius) && address.saturating_sub(radius) < start.saturating_add(len))
+    {
         return;
     }
+    // SAFETY: a null name asks for the process image; the handle is only used as an address.
     let image = unsafe { GetModuleHandleW(core::ptr::null()) } as usize;
     let mut frames = [core::ptr::null_mut(); 24];
+    // SAFETY: `frames` holds the 24 entries the call may write, and the hash output is optional (null).
     let count = unsafe { RtlCaptureStackBackTrace(0, 24, frames.as_mut_ptr(), core::ptr::null_mut()) } as usize;
     // The executable's image is the first module above its base in practice;
     // report the first frame within 512 MiB of it.
-    let rva = frames[..count].iter().map(|&pc| pc as usize)
-        .find(|&pc| pc >= image && pc - image < 0x2000_0000).map_or(0, |pc| pc - image);
-    let line = format!("TuxBox xmem: watch {address:#x}: {kind} {start:#x}+{len:#x} {} from title RVA {rva:#x}\n\0", detail());
+    let rva = frames[..count]
+        .iter()
+        .map(|&pc| pc as usize)
+        .find(|&pc| pc >= image && pc - image < 0x2000_0000)
+        .map_or(0, |pc| pc - image);
+    let line =
+        format!("TuxBox xmem: watch {address:#x}: {kind} {start:#x}+{len:#x} {} from title RVA {rva:#x}\n\0", detail());
+    // SAFETY: `line` ends in a NUL (formatted above) and outlives the call.
     unsafe { OutputDebugStringA(line.as_ptr()) };
 }

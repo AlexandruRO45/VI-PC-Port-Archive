@@ -7,6 +7,7 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstring>
 #include <deque>
 #include <iomanip>
@@ -33,6 +34,19 @@ static bool binary16_unary(std::string_view name) {
     return name == "v_rcp_f16" || name == "v_sqrt_f16" || name == "v_exp_f16" ||
            name == "v_rsq_f16" || name == "v_log_f16" || name == "v_sin_f16" || name == "v_cos_f16";
 }
+
+// Direct-compute SDWA operand profile for one VOP1/VOP2 op, mirroring
+// tools/disasm_rdna2.py::_vop1_sdwa_spec / _vop2_sdwa_spec. Only ops whose
+// base operation already has a direct lowering that honours i.subword and
+// place_subword are listed. v_sin_f16 /
+// v_cos_f16 have no direct lowering, VOP3-only ops (v_fma_f16, v_min3_f16,
+// v_med3_f16, v_cvt_pknorm_*) have no SDWA encoding, and the
+// VOP2_SDWA_UNSUPPORTED_OPS (v_fmac_f32, v_dot2c_f32_f16, _f64/_b64, ...)
+// are never listed.
+struct SdwaProfile {
+    bool src0_float = false, src1_float = false, dst_float = false;
+    bool src0_16 = false, src1_16 = false, dst_16 = false;
+};
 
 [[noreturn]] void refuse(unsigned pc, const string &reason) {
     std::ostringstream out;
@@ -95,6 +109,37 @@ struct Inst {
     unsigned target() const { return next + 4 * static_cast<int16_t>(a & 65535); }
 };
 unsigned memory_count(const Inst &i) { return 1u << (i.op & 7); }
+
+static bool sdwa_profile(Name name, Encoding enc, SdwaProfile &profile) {
+    const bool f16f16 = name == "v_floor_f16" || name == "v_ceil_f16" || name == "v_trunc_f16" ||
+                        name == "v_rndne_f16" || name == "v_fract_f16" || name == "v_frexp_mant_f16";
+    const bool f16i16 = name == "v_frexp_exp_i16_f16" || name == "v_cvt_u16_f16" ||
+                        name == "v_cvt_i16_f16" || name == "v_cvt_norm_i16_f16" ||
+                        name == "v_cvt_norm_u16_f16";
+    const bool i16f16 = name == "v_cvt_f16_u16" || name == "v_cvt_f16_i16";
+    const bool f32f32 = name == "v_frexp_mant_f32";
+    const bool f32i32 = name == "v_frexp_exp_i32_f32" || name == "v_cvt_flr_i32_f32" ||
+                        name == "v_cvt_rpi_i32_f32";
+    const bool i4f32 = name == "v_cvt_off_f32_i4";
+    if (enc == Encoding::Vop1 && (f16f16 || f16i16 || i16f16 || f32f32 || f32i32 || i4f32)) {
+        profile.src0_float = f16f16 || f16i16 || f32f32 || f32i32;
+        profile.dst_float = f16f16 || i16f16 || f32f32 || i4f32;
+        profile.src0_16 = f16f16 || f16i16 || i16f16;
+        profile.dst_16 = f16f16 || f16i16 || i16f16;
+        return true;
+    }
+    if (enc == Encoding::Vop2 && (name == "v_max_f16" || name == "v_min_f16")) {
+        profile = SdwaProfile{true, true, true, true, true, true};
+        return true;
+    }
+    if (enc == Encoding::Vop2 && name == "v_ldexp_f16") {
+        // disasm_rdna2 special case: src0 is float16, src1 is int16, dst is float16.
+        profile = SdwaProfile{true, false, true, true, true, true};
+        return true;
+    }
+    return false;
+}
+
 // Direct compute stores both VCC words in scalar registers.
 unsigned smem_sgpr_limit(bool direct_compute) { return direct_compute ? 108 : 106; }
 
@@ -279,6 +324,7 @@ Inst decode(const string &bytes, unsigned pc,bool direct=false, bool graphics=fa
         const unsigned segment = (a >> 14) & 3;
         const bool dword_load = i.op >= 12 && i.op <= 15;
         const bool dword_store = i.op >= 0x1c && i.op <= 0x1f;
+        const bool subdword_load = i.op >= 8 && i.op <= 11;
         if (segment != 2)
             refuse(pc, "direct flat or scratch memory is not a global root access");
         if (a & 0x2000u)
@@ -287,7 +333,7 @@ Inst decode(const string &bytes, unsigned pc,bool direct=false, bool graphics=fa
             refuse(pc, "direct global memory with a VGPR address pair is not a root buffer offset");
         if (saddr == 127)
             refuse(pc, "direct global memory scalar address is not an SGPR pair");
-        if (!(dword_load || dword_store))
+        if (!(dword_load || dword_store || subdword_load))
             refuse(pc, "direct global memory supports only DWORD loads and stores with a scalar address pair");
         i.enc = Encoding::Mubuf;
         i.name = encoded.name;
@@ -360,7 +406,12 @@ Inst decode(const string &bytes, unsigned pc,bool direct=false, bool graphics=fa
                                   (sdwa_compare && (name.substr(name.size()-4) == "_f32" || name.substr(name.size()-4) == "_f16"));
             const bool conversion = name == "v_cvt_f32_i32" || name == "v_cvt_f32_u32" ||
                                     name.substr(0,15) == "v_cvt_f32_ubyte";
-            if (!(fp_input || conversion || bits.count(name) || (!graphics && compute_bits.count(name)) || sdwa_compare) ||
+            // New profiles are compute-only: graphics keeps its existing
+            // refusal, so the pixel translator's SDWA behaviour is untouched.
+            SdwaProfile sdwa{};
+            const bool sdwa_new = !graphics && sdwa_profile(name, i.enc, sdwa);
+            if (!(fp_input || conversion || bits.count(name) || (!graphics && compute_bits.count(name)) || sdwa_compare ||
+                  sdwa_new) ||
                 (graphics && (name == "v_cvt_pkrtz_f16_f32" || name == "v_add_co_ci_u32")))
                 refuse(pc, "unimplemented direct SDWA operand profile");
             const Word ext = take();
@@ -374,12 +425,23 @@ Inst decode(const string &bytes, unsigned pc,bool direct=false, bool graphics=fa
                 i.dst_unused = (ext >> 11) & 3;
                 i.scale = (ext >> 14) & 3;
                 i.clamp = (ext & (1u << 13)) != 0;
-                if (half_alu && ((i.dst_select != 4 && i.dst_select != 5) ||
-                                 (i.dst_unused != 0 && i.dst_unused != 2)))
+                // A 16-bit destination (binary16 or int16) only takes a
+                // WORD_0/WORD_1 placement with PAD or PRESERVE in the unused
+                // half; UNUSED_SEXT is refused, as for binary16 ALU.
+                const bool dst_16 = half_alu || (sdwa_new && sdwa.dst_16);
+                if (dst_16 && ((i.dst_select != 4 && i.dst_select != 5) ||
+                                (i.dst_unused != 0 && i.dst_unused != 2)))
                     refuse(pc, "unsupported SDWA destination modifier");
                 const bool clamp_only = !graphics && name == "v_cvt_f32_f16";
+                // omod (scale) is only valid for a float destination, per
+                // disasm_rdna2; clamp is allowed for a float destination and
+                // left to the lowering to refuse per op (e.g. binary16 ALU).
+                // Integer destinations refuse both here.
+                const bool dst_allows_clamp = float_profile || conversion || clamp_only ||
+                                              (sdwa_new && sdwa.dst_float);
+                const bool dst_allows_scale = float_profile || conversion;
                 if (i.dst_select == 7 || i.dst_unused == 3 ||
-                    ((i.scale || (i.clamp && !clamp_only)) && !float_profile && !conversion) ||
+                    (i.scale && !dst_allows_scale) || (i.clamp && !dst_allows_clamp) ||
                     (sources == 1 && (ext & 0xbf000000u)))
                     refuse(pc, "unsupported SDWA destination modifier");
             }
@@ -387,9 +449,16 @@ Inst decode(const string &bytes, unsigned pc,bool direct=false, bool graphics=fa
                 const unsigned control = (ext >> (16 + 8*j)) & 255;
                 i.src_select[j] = control & 7;
                 i.src_sext[j] = (control & 8) != 0;
-                if (half_alu && i.src_select[j] < 4)
+                // Per-operand float vs integer, per disasm_rdna2: a float
+                // source forbids sext and allows abs/neg; an integer source
+                // allows sext and forbids abs/neg. A 16-bit source (binary16
+                // or int16/uint16) only takes a WORD_0/WORD_1/DWORD pick.
+                const bool src_float = sdwa_new ? (j ? sdwa.src1_float : sdwa.src0_float) : fp_input;
+                const bool src_16 = half_alu || (sdwa_new && (j ? sdwa.src1_16 : sdwa.src0_16));
+                if (src_16 && i.src_select[j] < 4)
                     refuse(pc, "invalid SDWA source modifier");
-                if (i.src_select[j] == 7 || (control & 64) || (fp_input && i.src_sext[j]) || (!fp_input && (control & 0x30)))
+                if (i.src_select[j] == 7 || (control & 64) || (src_float && i.src_sext[j]) ||
+                    (!src_float && (control & 0x30)))
                     refuse(pc, "invalid SDWA source modifier");
                 i.abs |= ((control >> 5) & 1) << j;
                 i.neg |= ((control >> 4) & 1) << j;

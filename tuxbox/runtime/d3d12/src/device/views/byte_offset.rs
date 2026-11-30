@@ -18,6 +18,8 @@ struct VulkanInterop(IUnknown);
 
 // The vkd3d-proton device's DXVK interoperability interface identifies its
 // descriptor implementation. We need only QueryInterface/Release.
+// SAFETY: `VulkanInterop` is a transparent `IUnknown`, the interface's vtable starts with IUnknown's, and
+// this is its IID; only QueryInterface and Release are called through it.
 unsafe impl Interface for VulkanInterop {
     type Vtable = IUnknown_Vtbl;
     const IID: GUID = GUID::from_u128(0x39da4e09_bd1c_4198_9fae_86bbe3be41fd);
@@ -27,11 +29,12 @@ impl AddressViews {
     pub(super) fn get(device: &Device) -> &Self {
         device.state.byte_offset_views.get_or_init(|| {
             let mut options = [0u32; 4]; // D3D12_FEATURE_DATA_D3D12_OPTIONS22
+            // SAFETY: `options` is a local of the size passed, the 16-byte OPTIONS22 record.
             if unsafe {
                 device.native.CheckFeatureSupport(
                     D3D12_FEATURE(65),
                     options.as_mut_ptr().cast(),
-                    size_of_val(&options) as u32,
+                    u32::try_from(size_of_val(&options)).expect("a small record"),
                 )
             }
             .is_ok()
@@ -40,30 +43,17 @@ impl AddressViews {
             {
                 return Self::ByteOffsets(host);
             }
-            if device.native.cast::<VulkanInterop>().is_ok() {
-                Self::VulkanDescriptorSets
-            } else {
-                Self::Elements
-            }
+            if device.native.cast::<VulkanInterop>().is_ok() { Self::VulkanDescriptorSets } else { Self::Elements }
         })
     }
 
-    pub(super) fn supports(
-        &self,
-        format: i32,
-        flags: i32,
-        structure_stride: u32,
-        count: u32,
-    ) -> bool {
+    pub(super) fn supports(&self, format: i32, flags: i32, structure_stride: u32, count: u32) -> bool {
         count != 0
             && match self {
                 Self::ByteOffsets(_) => true,
                 Self::Elements => false,
                 Self::VulkanDescriptorSets => {
-                    format == 0
-                        && flags == 0
-                        && structure_stride >= 4
-                        && structure_stride.is_multiple_of(4)
+                    format == 0 && flags == 0 && structure_stride >= 4 && structure_stride.is_multiple_of(4)
                 }
             }
     }
@@ -77,6 +67,8 @@ impl AddressViews {
         stride: u32,
         handle: D3D12_CPU_DESCRIPTOR_HANDLE,
     ) -> Result<()> {
+        // SAFETY: callers only pass buffer views (they reach this through a byte view, set for buffers), so
+        // the union holds the buffer variant.
         let b = unsafe { view.Anonymous.Buffer };
         let bytes = ByteRange::new(prefix, stride, b.FirstElement, b.NumElements, b.Flags.0)?;
         if let Self::ByteOffsets(host) = self {
@@ -88,26 +80,20 @@ impl AddressViews {
             };
             view.ViewDimension = D3D12_SRV_DIMENSION(12); // D3D12_SRV_DIMENSION_BUFFER_BYTE_OFFSET
             // BufferByteOffset fits the SDK's existing SRV union.
+            // SAFETY: `BufferSrvByteOffset` fits the SRV union, and the device's byte-offset interface takes
+            // the live resource, the local view and the title's descriptor handle.
             unsafe {
-                (&raw mut view.Anonymous)
-                    .cast::<BufferSrvByteOffset>()
-                    .write(native);
-                return (host.vtable().try_create_srv)(
-                    host.as_raw(),
-                    resource.as_raw(),
-                    &view,
-                    handle,
-                )
-                .ok();
+                (&raw mut view.Anonymous).cast::<BufferSrvByteOffset>().write(native);
+                return (host.vtable().try_create_srv)(host.as_raw(), resource.as_raw(), &view, handle).ok();
             }
         }
+        // SAFETY: callers only pass buffer views (they reach this through a byte view, set for buffers), so
+        // the union holds the buffer variant.
         let b = unsafe { &mut view.Anonymous.Buffer };
         (b.FirstElement, b.NumElements, b.StructureByteStride) = bytes.storage_elements(stride)?;
-        unsafe {
-            device
-                .native
-                .CreateShaderResourceView(resource, Some(&view), handle)
-        };
+        // SAFETY: the native device and resource are live, the view is a local, and `handle` the title's
+        // descriptor.
+        unsafe { device.native.CreateShaderResourceView(resource, Some(&view), handle) };
         Ok(())
     }
 
@@ -121,6 +107,8 @@ impl AddressViews {
         stride: u32,
         handle: D3D12_CPU_DESCRIPTOR_HANDLE,
     ) -> Result<()> {
+        // SAFETY: callers only pass buffer views (they reach this through a byte view, set for buffers), so
+        // the union holds the buffer variant.
         let b = unsafe { view.Anonymous.Buffer };
         let bytes = ByteRange::new(prefix, stride, b.FirstElement, b.NumElements, b.Flags.0)?;
         if let Self::ByteOffsets(host) = self {
@@ -134,6 +122,8 @@ impl AddressViews {
                 counter_offset: b.CounterOffsetInBytes,
                 flags: b.Flags,
             };
+            // SAFETY: the device's byte-offset interface takes the live resource and counter, the local view
+            // and the title's descriptor handle.
             return unsafe {
                 (host.vtable().try_create_uav)(
                     host.as_raw(),
@@ -145,13 +135,13 @@ impl AddressViews {
                 .ok()
             };
         }
+        // SAFETY: callers only pass buffer views (they reach this through a byte view, set for buffers), so
+        // the union holds the buffer variant.
         let b = unsafe { &mut view.Anonymous.Buffer };
         (b.FirstElement, b.NumElements, b.StructureByteStride) = bytes.storage_elements(stride)?;
-        unsafe {
-            device
-                .native
-                .CreateUnorderedAccessView(resource, counter, Some(&view), handle)
-        };
+        // SAFETY: the native device, resource and counter are live, the view is a local, and `handle` the
+        // title's descriptor.
+        unsafe { device.native.CreateUnorderedAccessView(resource, counter, Some(&view), handle) };
         Ok(())
     }
 
@@ -230,17 +220,10 @@ struct ByteRange {
 impl ByteRange {
     fn new(prefix: u64, stride: u32, first: u64, count: u32, flags: i32) -> Result<Self> {
         let stride = u64::from(stride);
-        let offset = first
-            .checked_mul(stride)
-            .and_then(|first| prefix.checked_add(first))
-            .ok_or(E_INVALIDARG)?;
+        let offset = first.checked_mul(stride).and_then(|first| prefix.checked_add(first)).ok_or(E_INVALIDARG)?;
         let size = u64::from(count) * stride;
         // A zero Size means "to the resource end" in the byte-offset API.
-        let alignment = if flags & 1 != 0 {
-            16
-        } else {
-            (1 << stride.trailing_zeros()).min(16)
-        };
+        let alignment = if flags & 1 != 0 { 16 } else { (1 << stride.trailing_zeros()).min(16) };
         if size == 0 || !offset.is_multiple_of(alignment) {
             return Err(E_INVALIDARG.into());
         }
@@ -260,7 +243,7 @@ impl ByteRange {
         Ok((
             self.offset / unit,
             (self.size / unit).try_into().map_err(|_| E_INVALIDARG)?,
-            unit as u32,
+            u32::try_from(unit).map_err(|_| E_INVALIDARG)?,
         ))
     }
 }

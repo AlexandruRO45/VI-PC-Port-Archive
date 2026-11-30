@@ -103,8 +103,26 @@ class DxilModule {
         decl += ") " + attr;
         call += ")";
         auto [it, ok] = declarations.emplace(name, decl);
-        if (!ok && it->second != decl)
-            throw std::logic_error("inconsistent DXIL declaration");
+        if (!ok && it->second != decl) {
+            // A load from a resource the module also stores must not be readonly, but the same
+            // intrinsic may already have been declared readonly for a read-only load (a root SRV
+            // load followed by a root UAV load, or the reverse). The two declarations differ
+            // only in the trailing " readonly" attribute, and dxc accepts a single shared
+            // "nounwind" declaration for both ByteAddressBuffer and RWByteAddressBuffer loads.
+            // Downgrade to the non-readonly form (or keep it); any other attribute or signature
+            // mismatch still throws.
+            const Text readonly_attr = " readonly", plain_attr = " nounwind", readonly_decl = " nounwind readonly";
+            const auto ends_with = [](const Text &s, const Text &suffix) {
+                return s.size() >= suffix.size() &&
+                       s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+            };
+            if (ends_with(it->second, readonly_decl) && decl + readonly_attr == it->second)
+                it->second = decl;
+            else if (ends_with(it->second, plain_attr) && it->second + readonly_attr == decl)
+                ; // keep the existing non-readonly declaration
+            else
+                throw std::logic_error("inconsistent DXIL declaration");
+        }
         if (type != "void")
             return value(call);
         body << "  " << call << "\n";

@@ -597,9 +597,12 @@ struct DirectCompute {
     // Global DWORD memory in the saddr form: ADDR = SADDR + zext(VADDR) + sext(OFFSET[11:0]) (RDNA 2 ISA,
     // FLAT/GLOBAL addressing). SADDR is the unadvanced root address. A CBV or SRV is read; a UAV is read or
     // written. Guard the first and last DWORD against 32-bit wrap. The low two address bits are dropped,
-    // as for buffer_load_dword in this path (DWORD alignment mode).
-    void global_root(const Inst &i, const State &s, bool store, unsigned count, string &handle, string &aligned,
-                     string &in_range) {
+    // as for buffer_load_dword in this path (DWORD alignment mode). Sub-DWORD loads pass transfer_bytes
+    // as the byte width (1 or 2) and subdword=true: their immediate offset may be any signed 12-bit byte
+    // value, the binding span covers the aligned DWORD(s) the access touches, and the wrap guard covers
+    // the last byte (offset + width - 1) instead of the last DWORD start.
+    void global_root(const Inst &i, const State &s, bool store, unsigned transfer_bytes, string &handle,
+                     string &aligned, string &in_range, bool subdword, string &addr) {
         const char *what = store ? "global store" : "global load";
         const unsigned base = (i.b >> 16) & 127;
         if (base > 104 || (base & 1))
@@ -613,9 +616,11 @@ struct DirectCompute {
         if (store && low.index_mask != 1)
             refuse(i.pc, "global store base is not a root UAV");
         const int offset = int(Word(i.a) << 20) >> 20;
-        if (offset % 4)
+        if (!subdword && offset % 4)
             refuse(i.pc, string(what) + " at an unaligned immediate offset");
-        const unsigned span = static_cast<unsigned>((std::max)(offset, 0)) + count * 4u;
+        const unsigned span =
+            subdword ? ((static_cast<unsigned>((std::max)(offset, 0)) + transfer_bytes + 3u) & ~3u)
+                     : static_cast<unsigned>((std::max)(offset, 0)) + transfer_bytes;
         const bool uav = low.index_mask == 1;
         const auto kind = uav ? ComputeViewKind::root_buffer_uav : ComputeViewKind::root_buffer_srv;
         auto &bindings = analysis.result.bindings;
@@ -633,12 +638,13 @@ struct DirectCompute {
         const auto vaddr = read(256 + (i.b & 255));
         if (offset < 0)
             in_range = cmp("uge", vaddr, to_string(-offset));
-        const int last_offset = offset + static_cast<int>((count - 1) * 4);
+        const int last_offset =
+            subdword ? offset + static_cast<int>(transfer_bytes) - 1 : offset + static_cast<int>(transfer_bytes) - 4;
         if (last_offset > 0) {
             const auto upper = cmp("ule", vaddr, to_string(0xffffffffu - static_cast<unsigned>(last_offset)));
             in_range = in_range.empty() ? upper : ir.value("and i1 " + in_range + ", " + upper);
         }
-        const auto addr = offset ? ir.binary("add", vaddr, to_string(offset)) : vaddr;
+        addr = offset ? ir.binary("add", vaddr, to_string(offset)) : vaddr;
         aligned = ir.binary("and", addr, "4294967292");
     }
     void global_load(const Inst &i, const State &s) {
@@ -646,8 +652,8 @@ struct DirectCompute {
         const unsigned count = widths[i.op - 12];
         if (i.dst + count > 256)
             refuse(i.pc, "global load destination register range");
-        string handle, aligned, in_range;
-        global_root(i, s, false, count, handle, aligned, in_range);
+        string handle, aligned, in_range, addr;
+        global_root(i, s, false, count * 4u, handle, aligned, in_range, false, addr);
         const bool uav_load = s.at((i.b >> 16) & 127).index_mask == 1;
         const auto ret = load_buffer(handle, aligned, true, count, !uav_load);
         for (unsigned j = 0; j < count; ++j) {
@@ -657,14 +663,61 @@ struct DirectCompute {
             vector_write(256 + i.dst + j, value);
         }
     }
+    void global_subdword_load(const Inst &i, const State &s) {
+        // GFX10 opcodes 8..11: ubyte, sbyte, ushort, sshort. One VGPR is written. The byte (width 1) or
+        // halfword (width 2) is extracted from the aligned DWORD at addr & ~3. A halfword at addr & 3 == 3
+        // straddles two DWORDs: its low byte is byte 3 of the first DWORD and its high byte is byte 0 of
+        // the next DWORD, whose load runs only on a cross-DWORD lane; the result is still selected to 0
+        // when the wrap guard fails, so that load needs no extra guard of its own.
+        const unsigned width = i.op == 8 || i.op == 9 ? 1u : 2u;
+        const bool sign_extend = i.op == 9 || i.op == 11;
+        string handle, aligned, in_range, addr;
+        global_root(i, s, false, width, handle, aligned, in_range, true, addr);
+        const bool uav_load = s.at((i.b >> 16) & 127).index_mask == 1;
+        const auto ret = load_buffer(handle, aligned, true, 1, !uav_load);
+        auto word0 = ir.value("extractvalue %dx.types.ResRet.i32 " + ret + ", 0");
+        const auto byte_lane = ir.binary("and", addr, "3");
+        const auto shift = ir.binary("mul", byte_lane, "8");
+        string value;
+        if (width == 1) {
+            value = ir.binary("and", ir.binary("lshr", word0, shift), "255");
+            if (sign_extend)
+                value = ir.binary("ashr", ir.binary("shl", value, "24"), "24");
+        } else {
+            const auto in_word = ir.binary("and", ir.binary("lshr", word0, shift), "65535");
+            const auto cross = cmp("eq", byte_lane, "3");
+            // The load needs no extra in_range conjunct: a wrapped or
+            // out-of-range lane still loads a raw buffer word that is
+            // discarded by the in_range select below.
+            const string &load_pred = cross;
+            const auto tag = to_string(label_number++);
+            ir.body << "  br i1 " << load_pred << ", label %subdwordCross" << tag << ", label %subdwordNoCross"
+                    << tag << "\nsubdwordCross" << tag << ":\n";
+            const auto aligned1 = ir.binary("and", ir.binary("add", addr, "1"), "4294967292");
+            const auto ret1 = load_buffer(handle, aligned1, true, 1, !uav_load);
+            const auto word1 = ir.value("extractvalue %dx.types.ResRet.i32 " + ret1 + ", 0");
+            ir.body << "  br label %subdwordCrossEnd" << tag << "\nsubdwordNoCross" << tag
+                    << ":\n  br label %subdwordCrossEnd" << tag << "\nsubdwordCrossEnd" << tag << ":\n";
+            const auto word1_merged = ir.value("phi i32 [ " + word1 + ", %subdwordCross" + tag + " ], [ 0, %subdwordNoCross" +
+                                               tag + " ]");
+            const auto cross_value = ir.binary("or", ir.binary("lshr", word0, "24"),
+                                               ir.binary("shl", ir.binary("and", word1_merged, "255"), "8"));
+            value = select(cross, cross_value, in_word);
+            if (sign_extend)
+                value = ir.binary("ashr", ir.binary("shl", value, "16"), "16");
+        }
+        if (!in_range.empty())
+            value = select(in_range, value, "0");
+        vector_write(256 + i.dst, value);
+    }
     void global_store(const Inst &i, const State &s) {
         constexpr unsigned widths[]{1u, 2u, 4u, 3u}; // GFX10 opcodes 0x1c..0x1f.
         const unsigned count = widths[i.op - 0x1c];
         const unsigned data = (i.b >> 8) & 255;
         if (data + count > 256)
             refuse(i.pc, "global store data register range");
-        string handle, aligned, in_range;
-        global_root(i, s, true, count, handle, aligned, in_range);
+        string handle, aligned, in_range, addr;
+        global_root(i, s, true, count * 4u, handle, aligned, in_range, false, addr);
         std::array<string, 4> values;
         for (unsigned j = 0; j < count; ++j)
             values[j] = read(256 + data + j);
@@ -683,6 +736,11 @@ struct DirectCompute {
         ir.body << "  br label %gstoreEnd" << tag << "\ngstoreEnd" << tag << ":\n";
     }
     void memory(const Inst &i, const State &s) {
+        if (i.name == "global_load_ubyte" || i.name == "global_load_sbyte" || i.name == "global_load_ushort" ||
+            i.name == "global_load_sshort") {
+            global_subdword_load(i, s);
+            return;
+        }
         if (i.name.substr(0, 17) == "global_load_dword") {
             global_load(i, s);
             return;
@@ -1270,10 +1328,7 @@ struct DirectCompute {
             if (dim != 1 || lod || (i.a & 6) || (sample && i.op != 32 && i.op != 39) || gather ||
                 (graphics_input && store && !half))
                 refuse(i.pc, "packed image addressing");
-            // AMD RDNA 2 Shader ISA, MIMG A16: loads/stores pack unsigned 16-bit texel coordinates.
-            auto packed = coordinate(0);
-            c[0] = ir.binary("and", packed, "65535");
-            c[1] = ir.binary("lshr", packed, "16");
+            c[0] = coordinate(0);
         } else {
             for (unsigned j = 0; j < coords; ++j)
                 c[j] = coordinate(j + unsigned(bias || compare || gather_offset) + (gradient ? 2 * spatial : 0));
@@ -1281,6 +1336,28 @@ struct DirectCompute {
                 level = coordinate(0);
             if (lod || dim >= 6)
                 level = coordinate(coords);
+        }
+        // Plain waterfall IMAGE_SAMPLE has no per-instruction bias or LOD clamp.
+        // Finite literal coordinates have zero gradients. SampleLevel at the
+        // view's base level keeps the same sampler LOD limits and avoids issuing
+        // a zero-gradient SampleGrad through the nonuniform handle.
+        const bool sample_at_base_level = quad_gradient &&
+            std::all_of(c.begin(), c.begin() + (a16 ? 1 : coords), [a16](const string &operand) {
+                Word bits = 0;
+                const auto end = operand.data() + operand.size();
+                const auto parsed = std::from_chars(operand.data(), end, bits);
+                if (parsed.ec != std::errc{} || parsed.ptr != end)
+                    return false;
+                return a16 ? (bits & 0x7c00u) != 0x7c00u && (bits & 0x7c000000u) != 0x7c000000u
+                           : (bits & 0x7f800000u) != 0x7f800000u;
+            });
+        const bool sample_grad = gradient || (quad_gradient && !sample_at_base_level);
+        const bool implicit_lod = implicit && !sample_at_base_level;
+        if (a16) {
+            // AMD RDNA 2 Shader ISA, MIMG A16: loads/stores pack unsigned 16-bit texel coordinates.
+            const auto packed = c[0];
+            c[0] = ir.binary("and", packed, "65535");
+            c[1] = ir.binary("lshr", packed, "16");
         }
         if (!store) {
             string r;
@@ -1371,7 +1448,7 @@ struct DirectCompute {
                     args.emplace_back("float", ir.value("bitcast i32 " + level + " to float"));
                     if (implicit)
                         args.emplace_back("float", "undef");
-                } else if (gradient || quad_gradient) {
+                } else if (sample_grad) {
                     // Victory emit/lower.rs: d/dx and then d/dy of spatial
                     // coordinates precede the coordinates, excluding array slices.
                     for (unsigned axis = 0; axis < 2; ++axis) {
@@ -1385,7 +1462,7 @@ struct DirectCompute {
                         for (const auto &component : d) args.emplace_back("float", component);
                     }
                     args.emplace_back("float", "undef");
-                } else if (implicit) {
+                } else if (implicit_lod) {
                     if (bias)
                         args.emplace_back("float", ir.value("bitcast i32 " + level + " to float"));
                     args.emplace_back("float", "undef"); // no per-instruction minimum LOD clamp
@@ -1393,10 +1470,10 @@ struct DirectCompute {
                     args.emplace_back("float", lod ? ir.value("bitcast i32 " + level + " to float") : "0.0");
                 const char *method = compare_gather ? "textureGatherCmp.f32" :
                                      compare ? (implicit ? "sampleCmp.f32" : "sampleCmpLevelZero.f32") :
-                                     gather ? "textureGather.f32" : (gradient || quad_gradient) ? "sampleGrad.f32" :
-                                     bias ? "sampleBias.f32" : implicit ? "sample.f32" : "sampleLevel.f32";
+                                     gather ? "textureGather.f32" : sample_grad ? "sampleGrad.f32" :
+                                     bias ? "sampleBias.f32" : implicit_lod ? "sample.f32" : "sampleLevel.f32";
                 const unsigned opcode = compare_gather ? 74 : compare ? (implicit ? 64 : 65) : gather ? 73 :
-                                        (gradient || quad_gradient) ? 63 : bias ? 61 : implicit ? 60 : 62;
+                                        sample_grad ? 63 : bias ? 61 : implicit_lod ? 60 : 62;
                 r = ir.invoke("%dx.types.ResRet.f32", method, opcode, args, "nounwind readonly");
             } else
                 r = ir.invoke("%dx.types.ResRet.f32", "textureLoad.f32", 66,
@@ -1591,6 +1668,25 @@ struct DirectCompute {
         if (i.dst_unused == 2)
             result = ir.binary("or", result, ir.binary("and", read(i.dst), to_string(~(mask << bit))));
         return result;
+    }
+    // SDWA pick of a 16-bit source half, zero-extended to 32 bits: WORD_0 /
+    // WORD_1 select the half, DWORD reads the low half. The decoder already
+    // refused BYTE picks for 16-bit sources. An inline constant only carries
+    // its low half, so a high-half pick stays refused, as in binary16_alu.
+    // The SDWA sext bit is not applied here: a 16-bit operation reads the
+    // picked half, and each handler sign-extends it itself when its operand
+    // is signed (v_cvt_f16_i16). v_ldexp_f16 src1 is the exception: it reads
+    // the low half of the materialized 32-bit word via subword(operand32),
+    // so an inline float constant keeps its f32 pattern, as in the plain
+    // path, instead of its binary16 pattern.
+    string sdwa_half(const Inst &i, unsigned j) {
+        const unsigned r = i.src[j];
+        auto inline_word = packed_f16_inline_constant(r);
+        auto word = inline_word ? to_string(*inline_word) : operand32(i, r);
+        const unsigned sel = i.src_select[j];
+        if (inline_word && sel != 4 && sel != 6)
+            refuse(i.pc, "unsupported SDWA binary16 inline constant selection");
+        return subword(word, sel == 6 ? 4 : sel, false);
     }
     string cube_alu(Name op, const string &x, const string &y, const string &z) {
         auto magnitude = [&](const string &v) {
@@ -1940,12 +2036,13 @@ struct DirectCompute {
             return true;
         }
         if (n == "v_floor_f16" || n == "v_ceil_f16" || n == "v_trunc_f16" || n == "v_rndne_f16") {
-            if (i.subword || i.dpp_control || permuted || i.scale ||
+            if (i.dpp_control || permuted || i.scale ||
                 (i.wide && ((i.a & 0x7800) || ((i.abs | i.neg) & 6) || i.src[1] || i.src[2])))
                 refuse(i.pc, "unsupported " + string(n) + " operand modifiers");
             const unsigned r = i.src[0];
-            auto bits = r >= 240 && r <= 248 ? to_string(inline_half_words[r - 240])
-                                             : ir.binary("and", operand32(i, r), "65535");
+            auto bits = i.subword ? sdwa_half(i, 0)
+                                  : r >= 240 && r <= 248 ? to_string(inline_half_words[r - 240])
+                                                         : ir.binary("and", operand32(i, r), "65535");
             if (i.abs & 1) bits = ir.binary("and", bits, "32767");
             if (i.neg & 1) bits = ir.binary("xor", bits, "32768");
             auto sign = ir.binary("and", bits, "32768");
@@ -1987,8 +2084,9 @@ struct DirectCompute {
                 auto low = ir.value("or i1 " + nan + ", " + cmp("ne", ir.binary("and", result, "32768"), "0"));
                 result = select(low, "0", select(cmp("ugt", result, "15359"), "15360", result));
             }
-            auto kept = ir.binary("and", read(i.dst), "4294901760");
-            vector_write(i.dst, ir.binary("or", kept, ir.binary("and", result, "65535")));
+            vector_write(i.dst, i.subword ? place_subword(i, result)
+                                          : ir.binary("or", ir.binary("and", read(i.dst), "4294901760"),
+                                                      ir.binary("and", result, "65535")));
             return true;
         }
         if (n == "v_pack_b32_f16") {
@@ -2021,13 +2119,14 @@ struct DirectCompute {
         }
         if (n == "v_frexp_exp_i16_f16" || n == "v_frexp_mant_f16") {
             const bool exp_op = n == "v_frexp_exp_i16_f16";
-            if (i.subword || i.dpp_control || permuted || i.scale || (exp_op && i.clamp) ||
+            if (i.dpp_control || permuted || i.scale || (exp_op && i.clamp) ||
                 (i.wide && ((i.a & 0x7800) || ((i.abs | i.neg) & 6) || i.src[1] || i.src[2])))
                 refuse(i.pc, "unsupported " + string(n) + " operand modifiers");
             // An inline float (240-248) reads its binary16 value, as v_add_f16 does.
             const unsigned r = i.src[0];
-            auto bits = r >= 240 && r <= 248 ? to_string(inline_half_words[r - 240])
-                                             : ir.binary("and", operand32(i, r), "65535");
+            auto bits = i.subword ? sdwa_half(i, 0)
+                                  : r >= 240 && r <= 248 ? to_string(inline_half_words[r - 240])
+                                                         : ir.binary("and", operand32(i, r), "65535");
             if (i.abs & 1) bits = ir.binary("and", bits, "32767");
             if (i.neg & 1) bits = ir.binary("xor", bits, "32768");
             auto sign = ir.binary("and", bits, "32768");
@@ -2055,8 +2154,9 @@ struct DirectCompute {
                     result = select(low, "0", select(cmp("ugt", result, "15359"), "15360", result));
                 }
             }
-            auto kept = ir.binary("and", read(i.dst), "4294901760");
-            vector_write(i.dst, ir.binary("or", kept, ir.binary("and", result, "65535")));
+            vector_write(i.dst, i.subword ? place_subword(i, result)
+                                          : ir.binary("or", ir.binary("and", read(i.dst), "4294901760"),
+                                                      ir.binary("and", result, "65535")));
             return true;
         }
         if (n == "v_cvt_f16_u16" || n == "v_cvt_f16_i16" || n == "v_cvt_u16_f16" || n == "v_cvt_i16_f16") {
@@ -2066,8 +2166,6 @@ struct DirectCompute {
             const bool is_signed = n == "v_cvt_f16_i16" || n == "v_cvt_i16_f16";
             if (i.dpp_control || permuted)
                 refuse(i.pc, "unsupported " + string(n) + " DPP form");
-            if (i.subword)
-                refuse(i.pc, "unsupported " + string(n) + " SDWA form");
             if (i.scale || (!to_f16 && i.clamp))
                 refuse(i.pc, "unsupported " + string(n) + " clamp or omod");
             if (i.wide && (i.a & 0x7800))
@@ -2078,7 +2176,13 @@ struct DirectCompute {
                 refuse(i.pc, "unsupported binary16 rounding or denormal mode");
             const unsigned r = i.src[0];
             string bits;
-            if (r >= 240 && r <= 248) {
+            if (i.subword) {
+                // The picked half, zero-extended; the signed branch below
+                // sign-extends it from bit 15, the unsigned branch uses it
+                // as-is. The SDWA sext bit only affects bits the 16-bit
+                // operation ignores, so it is not applied here.
+                bits = sdwa_half(i, 0);
+            } else if (r >= 240 && r <= 248) {
                 constexpr unsigned halves[]{0x3800, 0xb800, 0x3c00, 0xbc00, 0x4000,
                                             0xc000, 0x4400, 0xc400, 0x3118};
                 bits = to_string(halves[r - 240]);
@@ -2122,8 +2226,9 @@ struct DirectCompute {
                 auto ordered = ir.value("fcmp ord float " + f + ", " + f);
                 result = ir.binary("and", select(ordered, bounded, "0"), "65535");
             }
-            auto kept = ir.binary("and", read(i.dst), "4294901760");
-            vector_write(i.dst, ir.binary("or", kept, ir.binary("and", result, "65535")));
+            vector_write(i.dst, i.subword ? place_subword(i, result)
+                                          : ir.binary("or", ir.binary("and", read(i.dst), "4294901760"),
+                                                      ir.binary("and", result, "65535")));
             return true;
         }
         if (n == "v_div_fixup_f32") {
@@ -2175,7 +2280,7 @@ struct DirectCompute {
         const bool fract = n == "v_fract_f16";
         const bool cvt_norm = n == "v_cvt_norm_i16_f16" || n == "v_cvt_norm_u16_f16";
         if (fract || cvt_norm) {
-            if (i.enc != Encoding::Vop1 || i.subword || i.dpp_control || permuted)
+            if (i.enc != Encoding::Vop1 || i.dpp_control || permuted)
                 refuse(i.pc, "unsupported " + string(n) + " encoding");
             if (fract ? i.scale : (i.clamp || i.scale))
                 refuse(i.pc, fract ? "unsupported v_fract_f16 omod" : ("unsupported " + string(n) + " clamp or omod"));
@@ -2188,7 +2293,9 @@ struct DirectCompute {
                 refuse(i.pc, "unsupported binary16 rounding or denormal mode");
             const unsigned r = i.src[0];
             string bits;
-            if (op_sel & 1u) {
+            if (i.subword) {
+                bits = sdwa_half(i, 0);
+            } else if (op_sel & 1u) {
                 bits = ir.binary("lshr", operand32(i, r), "16");
             } else if (r >= 240 && r <= 248) {
                 bits = to_string(inline_half_words[r - 240]);
@@ -2254,7 +2361,7 @@ struct DirectCompute {
             auto packed_dst = (op_sel & 8u)
                 ? ir.binary("or", ir.binary("and", dst_old, "65535"), ir.binary("shl", result, "16"))
                 : ir.binary("or", ir.binary("and", dst_old, "4294901760"), result);
-            vector_write(i.dst, packed_dst);
+            vector_write(i.dst, i.subword ? place_subword(i, result) : packed_dst);
             return true;
         }
         if (n == "v_ldexp_f32") {
@@ -2312,10 +2419,13 @@ struct DirectCompute {
         }
         if (n == "v_frexp_exp_i32_f32" || n == "v_frexp_mant_f32") {
             const bool exp_op = n == "v_frexp_exp_i32_f32";
-            if (i.subword || i.dpp_control || permuted || i.scale || (exp_op && i.clamp) ||
+            if (i.dpp_control || permuted || i.scale || (exp_op && i.clamp) ||
                 (i.wide && ((i.a & 0x7800) || ((i.abs | i.neg) & 6) || i.src[1] || i.src[2])))
                 refuse(i.pc, "unsupported " + string(n) + " operand modifiers");
-            auto bits = operand32(i, i.src[0]);
+            // SDWA picks a subword of the f32 source, as the generic ALU
+            // source() does; abs/neg then apply to the picked word.
+            auto bits = i.subword ? subword(operand32(i, i.src[0]), i.src_select[0], i.src_sext[0])
+                                  : operand32(i, i.src[0]);
             if (i.abs & 1) bits = ir.binary("and", bits, "2147483647");
             if (i.neg & 1) bits = ir.binary("xor", bits, "2147483648");
             auto sign = ir.binary("and", bits, "2147483648");
@@ -2343,7 +2453,7 @@ struct DirectCompute {
                     result = select(low, "0", select(cmp("sgt", result, "1065353215"), "1065353216", result));
                 }
             }
-            vector_write(i.dst, result);
+            vector_write(i.dst, i.subword ? place_subword(i, result) : result);
             return true;
         }
         if (n == "v_cvt_pkrtz_f16_f32") {
@@ -2481,16 +2591,26 @@ struct DirectCompute {
         if (n == "v_ldexp_f16") {
             if (graphics_input)
                 return false;
-            if (i.subword || i.dpp_control || permuted || i.scale ||
+            if (i.dpp_control || permuted || i.scale ||
                 (i.wide && ((i.a & 0x7800) || ((i.abs | i.neg) & 6) || i.src[2])))
                 refuse(i.pc, "unsupported v_ldexp_f16 operand modifiers");
             if (!half_mode_known || ((mode_bits ^ 0xf0u) & 0x8000ccu))
                 refuse(i.pc, "unsupported binary16 rounding or denormal mode");
             auto inline_s0 = i.src[0] >= 240 && i.src[0] <= 248 ? packed_f16_inline_constant(i.src[0]) : std::nullopt;
-            auto bits = inline_s0 ? to_string(*inline_s0) : ir.binary("and", operand32(i, i.src[0]), "65535");
+            auto bits = i.subword ? sdwa_half(i, 0)
+                                  : inline_s0 ? to_string(*inline_s0)
+                                              : ir.binary("and", operand32(i, i.src[0]), "65535");
             if (i.abs & 1) bits = ir.binary("and", bits, "32767");
             if (i.neg & 1) bits = ir.binary("xor", bits, "32768");
-            auto delta = ir.binary("ashr", ir.binary("shl", operand32(i, i.src[1]), "16"), "16");
+            // src1 is a signed int16: the decoder already refused abs/neg on
+            // it, and the sext bit only affects bits the operation ignores.
+            // The delta is the low half of the materialized 32-bit source
+            // word in both forms, so the SDWA path picks a subword of
+            // operand32 (as the f32 frexp handler does) instead of
+            // sdwa_half: an inline float constant reads its f32 pattern's
+            // half, matching the plain path, rather than its binary16
+            // pattern. A register source reads the same word either way.
+            auto delta = ir.binary("ashr", ir.binary("shl", i.subword ? subword(operand32(i, i.src[1]), i.src_select[1], i.src_sext[1]) : operand32(i, i.src[1]), "16"), "16");
             auto sign = ir.binary("and", bits, "32768");
             auto exponent = ir.binary("and", ir.binary("lshr", bits, "10"), "31");
             auto mantissa = ir.binary("and", bits, "1023");
@@ -2525,8 +2645,11 @@ struct DirectCompute {
                 auto low = ir.value("or i1 " + nan + ", " + cmp("ne", ir.binary("and", result, "32768"), "0"));
                 result = select(low, "0", select(cmp("ugt", result, "15359"), "15360", result));
             }
-            auto kept = ir.binary("and", read(i.dst), "4294901760");
-            vector_write(i.dst, ir.binary("or", kept, ir.binary("and", result, "65535")));
+            // SDWA places the 16-bit result with place_subword; the plain
+            // form keeps the destination's high half, as before.
+            vector_write(i.dst, i.subword ? place_subword(i, result)
+                                          : ir.binary("or", ir.binary("and", read(i.dst), "4294901760"),
+                                                      ir.binary("and", result, "65535")));
             return true;
         }
         if (binary16_alu(n) || binary16_unary(n)) {
@@ -2645,13 +2768,15 @@ struct DirectCompute {
         if (n == "v_min_f16" || n == "v_max_f16") {
             if (graphics_input)
                 return false;
-            if (i.subword || i.dpp_control || permuted || i.scale ||
+            if (i.dpp_control || permuted || i.scale ||
                 (i.wide && ((i.a & 0x7800) || ((i.abs | i.neg) & 4) || i.src[2])))
                 refuse(i.pc, "unsupported " + string(n) + " operand modifiers");
             auto half_src = [&](unsigned j) {
                 const unsigned r = i.src[j];
                 auto inline_f = r >= 240 && r <= 248 ? packed_f16_inline_constant(r) : std::nullopt;
-                auto bits = inline_f ? to_string(*inline_f) : ir.binary("and", operand32(i, r), "65535");
+                auto bits = i.subword ? sdwa_half(i, j)
+                                      : inline_f ? to_string(*inline_f)
+                                                 : ir.binary("and", operand32(i, r), "65535");
                 if (i.abs & (1u << j)) bits = ir.binary("and", bits, "32767");
                 if (i.neg & (1u << j)) bits = ir.binary("xor", bits, "32768");
                 return bits;
@@ -2671,8 +2796,9 @@ struct DirectCompute {
                 auto low = ir.value("or i1 " + nan + ", " + cmp("ne", ir.binary("and", result, "32768"), "0"));
                 result = select(low, "0", select(cmp("ugt", result, "15359"), "15360", result));
             }
-            auto kept = ir.binary("and", read(i.dst), "4294901760");
-            vector_write(i.dst, ir.binary("or", kept, ir.binary("and", result, "65535")));
+            vector_write(i.dst, i.subword ? place_subword(i, result)
+                                          : ir.binary("or", ir.binary("and", read(i.dst), "4294901760"),
+                                                      ir.binary("and", result, "65535")));
             return true;
         }
         if (n == "v_fma_f16" || n == "v_fmac_f16" || n == "v_fmamk_f16" || n == "v_fmaak_f16") {
@@ -5172,6 +5298,14 @@ struct DirectCompute {
             op.name == "v_fmaak_f16" ||
             op.name == "v_fract_f16" ||
             op.name == "v_ldexp_f16" ||
+            op.name == "v_frexp_mant_f16" ||
+            op.name == "v_frexp_exp_i16_f16" ||
+            op.name == "v_floor_f16" ||
+            op.name == "v_ceil_f16" ||
+            op.name == "v_trunc_f16" ||
+            op.name == "v_rndne_f16" ||
+            op.name == "v_max_f16" ||
+            op.name == "v_min_f16" ||
             op.name == "v_cvt_norm_i16_f16" ||
             op.name == "v_cvt_norm_u16_f16" ||
             op.name == "v_cvt_pknorm_i16_f16" ||

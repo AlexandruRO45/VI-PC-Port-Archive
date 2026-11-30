@@ -9,7 +9,7 @@ fn committed_regions_are_summed_by_kind_and_allocation() {
     let regions = [
         (0x1000, p, c, MIB / 2),
         (0x10000, p, c, 32 * MIB),
-        (0x10000, p, c, 40 * MIB), // the same allocation, so 72 MiB: larger
+        (0x10000, p, c, 40 * MIB),  // the same allocation, so 72 MiB: larger
         (0x10000, p, r, 512 * MIB), // reserved only
         (0x90000, m, c, 7 * MIB),
         (0xa0000, i, c, 3 * MIB),
@@ -23,6 +23,7 @@ fn committed_regions_are_summed_by_kind_and_allocation() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualQuery, which Miri cannot emulate")]
 fn this_process_has_committed_private_memory_and_images() {
     let r = tally(walk(), 4);
     assert!(r.private > 0 && r.image > 0, "{r:?}");

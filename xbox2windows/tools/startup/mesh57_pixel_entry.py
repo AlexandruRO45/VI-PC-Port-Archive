@@ -4,32 +4,13 @@ from pathlib import Path
 import struct
 import sys
 
-from gfx2hlsl import fnv, mesh57_key
+from mesh57_profile import read_creation
 
 
 def pixel_entry(request, archive, profile):
-    ms, ps, root = (request.with_suffix(ext).read_bytes() for ext in (".m57", ".ps57", ".root"))
-    key = mesh57_key(ms, ps, root)
-    if request.name != f"req_{key:016x}.ps57":
-        raise ValueError("raw MS, PS or creation root disagrees with request key")
-    data = archive.read_bytes()
-    if len(data) < 20:
-        raise ValueError("truncated fixed creation archive")
-    recorded, desc_size, a_size, b_size = struct.unpack_from("<Q3I", data)
-    if recorded != key or desc_size != 0x300 or max(a_size,b_size) > 0x1000 or len(data) != 20 + desc_size + a_size + b_size:
-        raise ValueError("creation archive key or lengths disagree")
-    desc = data[20:20 + desc_size]
-    a = data[20 + desc_size:20 + desc_size + a_size]
-    b = data[20 + desc_size + a_size:]
-    fields = struct.unpack_from("<15Q", desc)
-    if (any(fields[i] for i in (0,1,3,5,9,10,13)) or
-            (fields[2], fields[4], fields[6], fields[14]) != (len(a), len(b), len(ps), len(ms))):
-        raise ValueError("normalized mesh descriptor disagrees with request and state lengths")
-    variant = key
-    for part in (desc, a, b):
-        variant = fnv(part, fnv(struct.pack("<Q", len(part)), variant))
-    if archive.name != f"req_{variant:016x}.s57" or profile.name != f"{variant:016x}.mesh57-state":
-        raise ValueError("fixed-state variant disagrees with archive or profile name")
+    variant, parts = read_creation(archive, request)
+    if profile.name != f"{variant:016x}.mesh57-state":
+        raise ValueError("fixed-state variant disagrees with profile name")
     data = profile.read_bytes()
     # Mesh57Profile has a fixed Win32 ABI; the static assertion in mesh57_profile.h protects this offset.
     header_size = 532
@@ -38,7 +19,6 @@ def pixel_entry(request, archive, profile):
     enable, address, wave = struct.unpack_from("<3I", data, header_size)
     if address > 0xffff or enable & ~address or wave not in (32, 64):
         raise ValueError("invalid reviewed pixel entry")
-    parts = (desc, a, b, root, ms, ps)
     if struct.unpack_from("<6I", data, 8) != tuple(map(len, parts)):
         raise ValueError("profile span lengths disagree")
     offset = header_size + 12

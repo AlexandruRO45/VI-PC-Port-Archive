@@ -19,7 +19,7 @@
 //! The endpoint reference is `d = (x + unzigzag(lane 0)) mod 256`. A block's
 //! endpoint fields are those of the block `d` back plus the residuals, each
 //! modulo its width; a reference before the first block reads slot
-//! `(i - d) mod 256` of the format's window ([`crate::tables::bc1`]). The
+//! `(i - d) mod 256` of the format's window (`crate::tables::bc1`). The
 //! index codes are the codebook's residuals added, as positions along the
 //! endpoint line (codes 0, 2, 3, 1), to block `i - x`; an index reference
 //! before the first block has no known table and reads zero.
@@ -43,8 +43,7 @@ static QUAD_BITS: LazyLock<[[u32; 256]; 4]> = LazyLock::new(|| {
     for (quadrant, (ox, oy)) in [(0, 0), (2, 0), (0, 2), (2, 2)].into_iter().enumerate() {
         for (symbol, codes) in QUADS.iter().enumerate() {
             for (k, (dx, dy)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
-                bits[quadrant][symbol] |=
-                    u32::from(codes[k] & 3) << (2 * (4 * (oy + dy) + ox + dx));
+                bits[quadrant][symbol] |= u32::from(codes[k] & 3) << (2 * (4 * (oy + dy) + ox + dx));
             }
         }
     }
@@ -52,19 +51,20 @@ static QUAD_BITS: LazyLock<[[u32; 256]; 4]> = LazyLock::new(|| {
 });
 
 fn map(word: u32, table: &[u32; 4]) -> u32 {
-    (0..16).fold(0, |w, p| {
-        w | table[(word >> (2 * p) & 3) as usize] << (2 * p)
-    })
+    (0..16).fold(0, |w, p| w | table[(word >> (2 * p) & 3) as usize] << (2 * p))
 }
 
 fn add_lines(a: u32, b: u32) -> u32 {
-    (0..16).fold(0, |w, p| {
-        w | ((a >> (2 * p)).wrapping_add(b >> (2 * p)) & 3) << (2 * p)
-    })
+    (0..16).fold(0, |w, p| w | ((a >> (2 * p)).wrapping_add(b >> (2 * p)) & 3) << (2 * p))
 }
 
 /// Decodes a BCPack BC1 stream into `out`, which holds `out.len() / 8`
 /// blocks in stream order. Only zero bytes may follow the stream.
+///
+/// # Errors
+///
+/// As [`record::decode`]: an [`Error`] when the stream is truncated or corrupt, or followed by bytes other
+/// than zero padding.
 pub fn decode(data: &[u8], out: &mut [u8]) -> Result<Report, Error> {
     record::decode(Format::Bc1, data, out)
 }
@@ -75,8 +75,8 @@ pub fn assemble(lanes: &Symbols, out: &mut [u8]) -> Report {
     let mut fields = [[0u8; 6]; 256];
     let mut lines = [0u32; 256];
     let mut report = Report::default();
-    for (i, block) in out.chunks_exact_mut(BLOCK_BYTES).enumerate() {
-        let (d, x) = references(lanes.lane(0)[i] as u8, lanes.lane(1)[i] as u8);
+    for (i, block) in out.as_chunks_mut::<BLOCK_BYTES>().0.iter_mut().enumerate() {
+        let (d, x) = references((lanes.lane(0)[i] & 0xff) as u8, (lanes.lane(1)[i] & 0xff) as u8);
         let prediction = if d == 0 {
             [0; 6]
         } else if d <= i {
@@ -88,7 +88,7 @@ pub fn assemble(lanes: &Symbols, out: &mut [u8]) -> Report {
         let mut e = [0u8; 6];
         for k in 0..6 {
             let mask = (1i32 << FIELD_BITS[k]) - 1;
-            e[k] = ((i32::from(prediction[k]) + unzigzag(lanes.lane(2 + k)[i])) & mask) as u8;
+            e[k] = (((i32::from(prediction[k]) + unzigzag(lanes.lane(2 + k)[i])) & mask).cast_unsigned() & 0xff) as u8;
         }
         fields[i & 255] = e;
         let mut residual = 0u32;

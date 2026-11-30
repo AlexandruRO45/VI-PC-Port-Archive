@@ -1,9 +1,25 @@
 //! Scarlett Texture2D layout and array addressing for single-sample color textures.
+// Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::undocumented_unsafe_blocks,
+        clippy::unwrap_used,
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss,
+        clippy::cast_lossless
+    )
+)]
+// TuxBox runs on 64-bit hosts only, so a u64 converts to usize without loss
+// (`usize::try_from(..).expect("64-bit usize")` cannot fail).
+const _: () = assert!(usize::BITS == 64);
+
 mod addresses;
-mod tiled;
-mod volume;
 mod element;
 mod pattern;
+mod tiled;
+mod volume;
 
 mod depth;
 mod msaa_color;
@@ -92,6 +108,7 @@ fn format_class(format: u32) -> Option<(u32, u32, u32, u32)> {
 /// Unpadded size of mip 0 in bytes, with a block-compressed element counted as
 /// one block. This is the per-slice surface size the swizzle-mode choice is
 /// compared to.
+#[must_use]
 pub fn mip_zero_bytes(desc: &Desc) -> Option<u64> {
     let (block, element_bytes, ..) = format_class(desc.format)?;
     let block = u64::from(block);
@@ -115,6 +132,7 @@ pub(crate) fn uav_64k_format(format: u32) -> bool {
 /// Whether a UAV-only descriptor takes the 64 KiB swizzle. It must need more
 /// than one 64 KiB bank in mip 0; the render and metadata flag values force
 /// the swizzle instead and are checked by the entry point.
+#[must_use]
 pub fn uav_64k(desc: &Desc) -> bool {
     desc.flags & 0x4 != 0
         && desc.flags & 0x1 == 0
@@ -122,19 +140,31 @@ pub fn uav_64k(desc: &Desc) -> bool {
         && mip_zero_bytes(desc).is_some_and(|bytes| bytes > 65536)
 }
 
+/// A texture description, as a title passes it to the layout functions.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Desc {
+    /// Resource dimension: 1D, 2D or 3D.
     pub dimension: u32,
+    /// Requested alignment in bytes; 0 for the default.
     pub alignment: u64,
+    /// Width in texels.
     pub width: u64,
+    /// Height in texels.
     pub height: u32,
+    /// Array size, or depth for 3D.
     pub slices: u16,
+    /// Mip level count.
     pub mips: u16,
+    /// `DXGI_FORMAT` value.
     pub format: u32,
+    /// Sample count.
     pub samples: u32,
+    /// Sample quality.
     pub quality: u32,
+    /// Tiling layout code.
     pub layout: u32,
+    /// Resource flags.
     pub flags: u32,
 }
 
@@ -163,14 +193,17 @@ struct Mip {
     padding: [u32; 2],
 }
 
+/// One plane's placement: its size, alignment and mip chain.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Plane {
     color_plane: u32,
     padding: u32,
+    /// Plane size in bytes.
     pub size: u64,
     slice_bytes: u64,
     offset: u64,
+    /// Plane alignment in bytes.
     pub alignment: u64,
     element_bytes: u32,
     unpacked_mips: u32,
@@ -179,13 +212,20 @@ pub struct Plane {
     mips: [Mip; MAX_MIPS],
 }
 
+/// A whole resource's layout, laid out as the title's structure expects.
 #[repr(C)]
 pub struct Layout {
+    /// Total size in bytes.
     pub bytes: u64,
+    /// Required alignment in bytes.
     pub alignment: u64,
+    /// Mip level count.
     pub mips: u32,
+    /// Number of planes in use.
     pub plane_count: u32,
+    /// Each plane's layout.
     pub planes: [Plane; 4],
+    /// Resource dimension.
     pub dimension: u32,
     reserved: u32,
 }
@@ -199,6 +239,10 @@ const _: () = {
 
 impl Layout {
     /// Append the bounded color metadata plane used by the 64 KiB profile.
+    ///
+    /// # Panics
+    ///
+    /// Never: each `expect` converts a value the function has already bounded.
     pub fn append_color_metadata(&mut self, kind: u8) {
         let size = self.planes[0].color_metadata_size(kind);
         let (tile_width, tile_rows, block_bytes) = self.planes[0].metadata_block(kind);
@@ -218,7 +262,7 @@ impl Layout {
         // per-slice mip size; the color-mask plane keeps the whole-plane mip
         // size and reports only the per-slice size on the plane.
         metadata.mips[0].size = if kind == 2 { per_slice } else { size };
-        metadata.mips[0].alignment = alignment as u32;
+        metadata.mips[0].alignment = u32::try_from(alignment).expect("64 KiB or a block's bytes");
         if kind == 2 {
             metadata.mips[0].pitch_elements = tile_width;
             metadata.mips[0].padded_rows = tile_rows;
@@ -234,6 +278,8 @@ impl Layout {
 }
 
 impl Plane {
+    /// Bytes of color metadata of `kind` the base mip needs; 0 for none.
+    #[must_use]
     pub fn color_metadata_size(&self, kind: u8) -> u64 {
         if kind == 0 {
             return 0;
@@ -249,6 +295,11 @@ impl Plane {
     /// a block-compressed format depends on the resource usage, which a
     /// `Desc` does not carry: the console rejects it for a default resource and
     /// places it for a staging one. The check belongs to the XG entry point.
+    ///
+    /// # Errors
+    ///
+    /// `E_NOTIMPL` for a layout this crate does not model, and `E_INVALIDARG` for a width, height or slice
+    /// count out of range.
     pub fn compute(desc: &Desc) -> Result<Self, i32> {
         Self::place(desc)
     }
@@ -262,19 +313,14 @@ impl Plane {
         // A linear uncompressed render target with disabled color metadata
         // uses the same pitch, mip offsets and array stride as a shader resource.
         let placement_supported = if linear {
-            let disabled_metadata_target = block == 1
-                && desc.flags & 0x0030_0000 != 0
-                && desc.flags & !0x0030_0005 == 0;
+            let disabled_metadata_target =
+                block == 1 && desc.flags & 0x0030_0000 != 0 && desc.flags & !0x0030_0005 == 0;
             (desc.flags & !0x0030_0004 == 0 || disabled_metadata_target)
                 && matches!(desc.alignment, 0 | 256 | 4096 | 65536)
         } else {
             desc.layout == TILE_4K && desc.flags == 0 && matches!(desc.alignment, 0 | 4096)
         };
-        if desc.dimension != 3
-            || desc.samples != 1
-            || desc.quality != 0
-            || !placement_supported
-        {
+        if desc.dimension != 3 || desc.samples != 1 || desc.quality != 0 || !placement_supported {
             return Err(E_NOTIMPL);
         }
         if !(1..=16384).contains(&desc.width)
@@ -283,7 +329,7 @@ impl Plane {
         {
             return Err(E_INVALIDARG);
         }
-        let width = desc.width as u32;
+        let width = u32::try_from(desc.width).expect("at most 16384 (checked above)");
         let levels = u32::from(desc.mips);
         if levels == 0 || levels > 1 + width.max(desc.height).ilog2() {
             return Err(E_INVALIDARG);
@@ -310,19 +356,9 @@ impl Plane {
             } else if in_tail {
                 // Small mips share one 4 KiB tile, down to a 256-byte microtile.
                 let index = level - plane.unpacked_mips;
-                (
-                    (tile_width >> (index + 1)).max(tile_width / 4),
-                    (tile_height >> index).max(tile_height / 4),
-                    256,
-                    1,
-                )
+                ((tile_width >> (index + 1)).max(tile_width / 4), (tile_height >> index).max(tile_height / 4), 256, 1)
             } else {
-                (
-                    w.next_multiple_of(tile_width),
-                    h.next_multiple_of(tile_height),
-                    4096,
-                    5,
-                )
+                (w.next_multiple_of(tile_width), h.next_multiple_of(tile_height), 4096, 5)
             };
             let size = u64::from(pitch * element_bytes) * u64::from(rows);
             let width_texels = (width >> level).max(1);
@@ -345,14 +381,7 @@ impl Plane {
                 swizzle,
                 samples: 1,
                 packed_tail: u32::from(in_tail),
-                padding: [
-                    if in_tail {
-                        tail_offset_4k(tail_index, tile_width, tile_height)
-                    } else {
-                        0
-                    },
-                    0,
-                ],
+                padding: [if in_tail { tail_offset_4k(tail_index, tile_width, tile_height) } else { 0 }, 0],
                 ..Mip::default()
             };
             if !in_tail {
@@ -399,6 +428,7 @@ impl Plane {
     /// The plane as `XG_RESOURCE_LAYOUT` reports it. The mode stored for a
     /// microtiled mip tail marks our own decoding path and is not one of the
     /// ABI's swizzle modes, so every level is translated here.
+    #[must_use]
     pub fn into_abi(mut self) -> Self {
         let alignment = self.alignment;
         for mip in &mut self.mips {
@@ -408,54 +438,57 @@ impl Plane {
     }
 
     /// Visible dimensions in storage elements (blocks for BC formats).
+    #[must_use]
     pub fn mip_extent(&self, level: u32) -> Option<(u32, u32, u32, bool)> {
         let mip = self.mips.get(level as usize)?;
-        (level < self.mip_count()).then_some((
-            mip.width_elements,
-            mip.height_elements,
-            mip.depth,
-            mip.swizzle == 0,
-        ))
+        (level < self.mip_count()).then_some((mip.width_elements, mip.height_elements, mip.depth, mip.swizzle == 0))
     }
 
     /// Logical texel dimensions and primary hardware image swizzle.
+    #[must_use]
     pub fn image_extent(&self) -> (u32, u32, u32) {
         let mip = &self.mips[0];
-        (
-            mip.width_texels,
-            mip.height_texels,
-            abi_swizzle_mode(self.alignment, mip.swizzle),
-        )
+        (mip.width_texels, mip.height_texels, abi_swizzle_mode(self.alignment, mip.swizzle))
     }
 
+    /// Byte offset of mip `level` in the plane.
+    #[must_use]
     pub fn mip_offset(&self, level: u32) -> Option<u64> {
-        self.mips
-            .get(level as usize)
-            .filter(|_| level < self.mip_count())
-            .map(|m| m.offset)
+        self.mips.get(level as usize).filter(|_| level < self.mip_count()).map(|m| m.offset)
     }
 
+    /// Mips laid out on their own, before the packed tail.
+    #[must_use]
     pub fn unpacked_mip_count(&self) -> u32 {
         self.unpacked_mips
     }
 
+    /// Every mip, the packed tail included.
+    #[must_use]
     pub fn mip_count(&self) -> u32 {
         self.unpacked_mips + self.tail_mips
     }
 
+    /// Array size, or depth for 3D.
+    #[must_use]
     pub fn array_size(&self) -> u32 {
         self.mips[0].depth
     }
 
+    /// Bytes per element: a texel, or a 4×4 block for BC formats.
+    #[must_use]
     pub fn element_bytes(&self) -> u32 {
         self.element_bytes
     }
 
     /// BC formats address 4×4 texel blocks. Other single-plane formats address texels.
+    #[must_use]
     pub fn texels_per_element_axis(&self) -> u32 {
         self.mips[0].pitch_texels / self.mips[0].pitch_elements
     }
 
+    /// Texels covered by one metadata tile, `(width, height)`.
+    #[must_use]
     pub fn metadata_tile_shape(&self) -> (u32, u32) {
         match self.element_bytes {
             16 => (512, 256),
@@ -466,19 +499,20 @@ impl Plane {
         }
     }
 
+    /// Metadata tiles across the base mip.
+    #[must_use]
     pub fn metadata_tile_stride(&self) -> u32 {
-        self.mips[0]
-            .width_texels
-            .div_ceil(self.metadata_tile_shape().0)
+        self.mips[0].width_texels.div_ceil(self.metadata_tile_shape().0)
     }
 
+    /// Metadata tile rows down the base mip.
+    #[must_use]
     pub fn metadata_tile_rows(&self) -> u32 {
-        self.mips[0]
-            .height_texels
-            .div_ceil(self.metadata_tile_shape().1)
+        self.mips[0].height_texels.div_ceil(self.metadata_tile_shape().1)
     }
 
     /// Range within the Xbox allocation occupied by this mip, including padding.
+    #[must_use]
     pub fn mip_range_in_slice(&self, slice: u32, level: u32) -> Option<core::ops::Range<u64>> {
         if slice >= self.array_size() || level >= self.mip_count() {
             return None;
@@ -488,14 +522,17 @@ impl Plane {
         Some(base + mip.offset..base + mip.offset + mip.size)
     }
 
+    /// Byte offset of element `(x, y)` of mip `level` in slice 0.
+    #[must_use]
     pub fn element_offset(&self, level: u32, x: u64, y: u32) -> Option<u64> {
         self.element_offset_in_slice(0, level, x, y)
     }
 
+    /// Byte offset of element `(x, y)` of mip `level` in `slice`.
+    #[must_use]
     pub fn element_offset_in_slice(&self, slice: u32, level: u32, x: u64, y: u32) -> Option<u64> {
         self.element_offset_for_hardware(slice, level, x, y, false)
     }
-
 }
 
 type VolumeTile = (u32, u32, u32, &'static [u8], &'static [u8], &'static [u8]);
@@ -527,8 +564,5 @@ fn microtile_bits(bytes: u32, mode: u32) -> Option<(&'static [u8], &'static [u8]
 }
 
 fn scatter(value: u32, positions: &[u8]) -> u32 {
-    positions
-        .iter()
-        .enumerate()
-        .fold(0, |bits, (i, bit)| bits | (((value >> i) & 1) << bit))
+    positions.iter().enumerate().fold(0, |bits, (i, bit)| bits | (((value >> i) & 1) << bit))
 }

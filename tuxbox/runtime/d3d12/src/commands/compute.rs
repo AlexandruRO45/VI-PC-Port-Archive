@@ -29,11 +29,7 @@ fn resolve_flagged_groups(
     has_regular_pipeline: bool,
 ) -> Result<FlaggedGroups, HRESULT> {
     if flags & DISPATCH_USE_THREAD_DIMENSIONS == 0 {
-        return Ok(FlaggedGroups {
-            groups: dims,
-            used_threads: false,
-            partial: false,
-        });
+        return Ok(FlaggedGroups { groups: dims, used_threads: false, partial: false });
     }
     let Some(group_size) = compute_threads else {
         return Err(if has_regular_pipeline { E_NOTIMPL } else { E_INVALIDARG });
@@ -41,19 +37,14 @@ fn resolve_flagged_groups(
     if group_size.contains(&0) {
         return Err(E_NOTIMPL);
     }
-    let groups = [
-        dims[0].div_ceil(group_size[0]),
-        dims[1].div_ceil(group_size[1]),
-        dims[2].div_ceil(group_size[2]),
-    ];
+    let groups = [dims[0].div_ceil(group_size[0]), dims[1].div_ceil(group_size[1]), dims[2].div_ceil(group_size[2])];
     let partial = !dims.contains(&0) && (0..3).any(|i| !dims[i].is_multiple_of(group_size[i]));
-    Ok(FlaggedGroups {
-        groups,
-        used_threads: true,
-        partial,
-    })
+    Ok(FlaggedGroups { groups, used_threads: true, partial })
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn bind_root(list: &List, signature: *mut c_void) {
     let mut state = recording(list);
     if !state.prepare_state() {
@@ -65,16 +56,29 @@ pub(super) unsafe extern "system" fn bind_root(list: &List, signature: *mut c_vo
         Ok(root) => {
             let native = root.map(|r| &r.native);
             state.bindings.compute_root(native, root.map(|r| &r.state));
+            // SAFETY: `native` is a live root signature borrowed for this call, and the list is open.
             unsafe { state.native().SetComputeRootSignature(native) };
         }
         Err(error) => state.error = error,
     }
 }
 
-pub(super) unsafe extern "system" fn one_constant<const COMPUTE: bool>(list: &List, index: u32, data: u32, offset: u32) {
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
+pub(super) unsafe extern "system" fn one_constant<const COMPUTE: bool>(
+    list: &List,
+    index: u32,
+    data: u32,
+    offset: u32,
+) {
+    // SAFETY: `data` is a local holding the one constant passed.
     unsafe { constants::<COMPUTE>(list, index, 1, (&raw const data).cast(), offset) };
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn constants<const COMPUTE: bool>(
     list: &List,
     index: u32,
@@ -94,10 +98,16 @@ pub(super) unsafe extern "system" fn constants<const COMPUTE: bool>(
     let words = unsafe { core::slice::from_raw_parts(data.cast(), count as usize) };
     if COMPUTE {
         state.bindings.constants(index, offset, words);
-        unsafe { state.native().SetComputeRoot32BitConstants(index, count, data, offset); }
+        // SAFETY: `data` points to `count` constants (`# Safety`), and the list is open.
+        unsafe {
+            state.native().SetComputeRoot32BitConstants(index, count, data, offset);
+        }
     } else {
         state.bindings.graphics_constants(index, offset, words);
-        unsafe { state.native().SetGraphicsRoot32BitConstants(index, count, data, offset); }
+        // SAFETY: `data` points to `count` constants (`# Safety`), and the list is open.
+        unsafe {
+            state.native().SetGraphicsRoot32BitConstants(index, count, data, offset);
+        }
     }
 }
 
@@ -111,13 +121,18 @@ fn root_buffer<const COMPUTE: bool>(list: &List, index: u32, guest: u64, view: f
         // which NVIDIA rejects (Xid 13, SKEDCHECK23_CONSTANT_BUFFER_SIZE).
         // Import the whole 64 KiB window a shader can read when it is mapped.
         let cbv = matches!(view(0), BufferView::Cbv(_));
-        let wide = cbv.then(|| unsafe {
-            device::command_buffer_address(parent(&list.parent), guest, 65536)
-        }).and_then(Result::ok);
+        // SAFETY: `parent(&list.parent)` is the list's live guest device (`commands` module docs), as
+        // `command_buffer_address` requires.
+        let wide = cbv
+            .then(|| unsafe { device::command_buffer_address(parent(&list.parent), guest, 65536) })
+            .and_then(Result::ok);
         let address = match wide {
             Some((buffer, va)) => {
-                if let Some(buffer) = buffer {
-                    if let Err(e) = super::raytracing::retain(&mut state, &[&buffer]) { state.error = e.code(); return; }
+                if let Some(buffer) = buffer
+                    && let Err(e) = super::raytracing::retain(&state, &[&buffer])
+                {
+                    state.error = e.code();
+                    return;
                 }
                 va
             }
@@ -127,31 +142,47 @@ fn root_buffer<const COMPUTE: bool>(list: &List, index: u32, guest: u64, view: f
                     static SHORT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                     let n = SHORT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                     if n.is_power_of_two() {
-                        crate::diagnostics::log_once(&std::sync::Once::new(), || format!(
-                            "root CBV {guest:#x} has no mapped 64 KiB window; bound with a short range ({n} so far)"));
+                        crate::diagnostics::log_once(&std::sync::Once::new(), || {
+                            format!(
+                                "root CBV {guest:#x} has no mapped 64 KiB window; bound with a short range ({n} so far)"
+                            )
+                        });
                     }
                 }
                 va
             }
         };
         let view = view(address);
+        // SAFETY: the list is open and the view names a buffer this list retains, as `apply` requires.
         unsafe { view.apply::<COMPUTE>(state.native(), index) };
         state.bindings.buffer::<COMPUTE>(index, view);
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn constant_buffer<const COMPUTE: bool>(list: &List, index: u32, guest: u64) {
     root_buffer::<COMPUTE>(list, index, guest, BufferView::Cbv);
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn shader_resource<const COMPUTE: bool>(list: &List, index: u32, guest: u64) {
     root_buffer::<COMPUTE>(list, index, guest, BufferView::Srv);
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn unordered_access<const COMPUTE: bool>(list: &List, index: u32, guest: u64) {
     root_buffer::<COMPUTE>(list, index, guest, BufferView::Uav);
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn async_compute_budget(list: &List, budget: *const [u8; 24]) {
     let mut state = recording(list);
     if !state.prepare_state() {
@@ -165,18 +196,17 @@ pub(super) unsafe extern "system" fn async_compute_budget(list: &List, budget: *
     // SetAsyncComputeBudgetInternal passes six zero DWORDs at RVA 0x5765a97.
     // Host queues already use their existing scheduling policy for this default.
     if *budget != [0; 24] {
-        crate::diagnostics::recording_error(format_args!(
-            "nonzero asynchronous compute budget {budget:02x?}"
-        ));
+        crate::diagnostics::recording_error(format_args!("nonzero asynchronous compute budget {budget:02x?}"));
         state.error = E_NOTIMPL;
         return;
     }
     static FIRST: std::sync::Once = std::sync::Once::new();
-    crate::diagnostics::log_once(&FIRST, || {
-        "accepted default asynchronous compute budget (list slot 96)".into()
-    });
+    crate::diagnostics::log_once(&FIRST, || "accepted default asynchronous compute budget (list slot 96)".into());
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn dispatch(list: &List, x: u32, y: u32, z: u32) {
     let mut state = recording(list);
     if !state.can_record() {
@@ -185,6 +215,9 @@ pub(super) unsafe extern "system" fn dispatch(list: &List, x: u32, y: u32, z: u3
     record_dispatch(list, &mut state, x, y, z);
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn dispatch_flagged(list: &List, x: u32, y: u32, z: u32, flags: u32) {
     let mut state = recording(list);
     if !state.can_record() {
@@ -192,15 +225,12 @@ pub(super) unsafe extern "system" fn dispatch_flagged(list: &List, x: u32, y: u3
     }
     if flags & !(DISPATCH_USE_THREAD_DIMENSIONS | DISPATCH_CS_W32_EN) != 0 {
         static UNKNOWN_FLAGS: std::sync::Once = std::sync::Once::new();
-        crate::diagnostics::log_once(&UNKNOWN_FLAGS, || format!(
-            "slot 80 dispatch observed unexpected COMPUTE_DISPATCH_INITIATOR flags {flags:#x}"
-        ));
+        crate::diagnostics::log_once(&UNKNOWN_FLAGS, || {
+            format!("slot 80 dispatch observed unexpected COMPUTE_DISPATCH_INITIATOR flags {flags:#x}")
+        });
     }
     let compute_threads = state.bindings.compute_threads();
-    let has_regular_pipeline = matches!(
-        state.bindings.pipeline,
-        Some(super::compute_bindings::Pipeline::Regular(..))
-    );
+    let has_regular_pipeline = matches!(state.bindings.pipeline, Some(super::compute_bindings::Pipeline::Regular(..)));
     let resolved = match resolve_flagged_groups([x, y, z], flags, compute_threads, has_regular_pipeline) {
         Ok(resolved) => resolved,
         Err(error) => {
@@ -213,16 +243,24 @@ pub(super) unsafe extern "system" fn dispatch_flagged(list: &List, x: u32, y: u3
     };
     let [gx, gy, gz] = resolved.groups;
     static FIRST: std::sync::Once = std::sync::Once::new();
-    crate::diagnostics::log_once(&FIRST, || if let Some([nx, ny, nz]) = compute_threads.filter(|_| resolved.used_threads) {
-        format!("slot 80 dispatch threads=({x},{y},{z}) numthreads=({nx},{ny},{nz}) -> groups=({gx},{gy},{gz}) flags={flags:#x}")
-    } else {
-        format!("slot 80 dispatch groups=({gx},{gy},{gz}) flags={flags:#x}")
+    crate::diagnostics::log_once(&FIRST, || {
+        if let Some([nx, ny, nz]) = compute_threads.filter(|_| resolved.used_threads) {
+            format!(
+                "slot 80 dispatch threads=({x},{y},{z}) numthreads=({nx},{ny},{nz}) -> groups=({gx},{gy},{gz}) flags={flags:#x}"
+            )
+        } else {
+            format!("slot 80 dispatch groups=({gx},{gy},{gz}) flags={flags:#x}")
+        }
     });
-    if resolved.partial && let Some([nx, ny, nz]) = compute_threads {
+    if resolved.partial
+        && let Some([nx, ny, nz]) = compute_threads
+    {
         static PARTIAL: std::sync::Once = std::sync::Once::new();
-        crate::diagnostics::log_once(&PARTIAL, || format!(
-            "slot 80 thread-dimension dispatch ({x},{y},{z}) rounded up for [numthreads({nx},{ny},{nz})] to ({gx},{gy},{gz}); desktop Dispatch does not mask surplus threads in the boundary group"
-        ));
+        crate::diagnostics::log_once(&PARTIAL, || {
+            format!(
+                "slot 80 thread-dimension dispatch ({x},{y},{z}) rounded up for [numthreads({nx},{ny},{nz})] to ({gx},{gy},{gz}); desktop Dispatch does not mask surplus threads in the boundary group"
+            )
+        });
     }
     record_dispatch(list, &mut state, gx, gy, gz);
 }
@@ -258,7 +296,9 @@ fn record_split_dispatch(list: &List, state: &mut super::Recording, groups: [u32
         ));
         state.error = E_INVALIDARG;
     };
-    let Some(parts) = tuxbox_dxbc::group_base::split(groups, D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION, MAX_SPLIT_PARTS) else {
+    let Some(parts) =
+        tuxbox_dxbc::group_base::split(groups, D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION, MAX_SPLIT_PARTS)
+    else {
         return refuse(state, &format!("it needs more than {MAX_SPLIT_PARTS} dispatches"));
     };
     if state.bindings.scene_root().is_some() {
@@ -286,12 +326,13 @@ fn record_split_dispatch(list: &List, state: &mut super::Recording, groups: [u32
     });
     state.bindings.split_root = None;
     static FIRST: std::sync::Once = std::sync::Once::new();
-    crate::diagnostics::log_once(&FIRST, || format!(
-        "split compute dispatch list={list:p} groups={groups:?} into {count} dispatches"
-    ));
+    crate::diagnostics::log_once(&FIRST, || {
+        format!("split compute dispatch list={list:p} groups={groups:?} into {count} dispatches")
+    });
 }
 
 pub(super) fn buffer_offset(resource: &device::Resource, offset: u64, bytes: u64) -> Option<u64> {
+    // SAFETY: the resource is live; the call only reads its description.
     let desc = unsafe { resource.native.GetDesc() };
     let (base, length) = resource.state.buffer_window().unwrap_or((0, desc.Width));
     if desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || offset.checked_add(bytes)? > length {
@@ -301,15 +342,31 @@ pub(super) fn buffer_offset(resource: &device::Resource, offset: u64, bytes: u64
 }
 
 pub(super) fn address(list: &List, state: &mut super::Recording, guest: u64, bytes: u64) -> Option<u64> {
-    if guest == 0 { return Some(0); }
-    let result = unsafe { device::command_buffer_address(parent(&list.parent), guest, bytes.max(1)) }
-        .and_then(|(buffer, va)| {
-            if let Some(buffer) = buffer { super::raytracing::retain(state, &[&buffer])?; }
+    if guest == 0 {
+        return Some(0);
+    }
+    // SAFETY: `parent(&list.parent)` is the list's live guest device (`commands` module docs), as
+    // `command_buffer_address` requires.
+    let result = unsafe { device::command_buffer_address(parent(&list.parent), guest, bytes.max(1)) }.and_then(
+        |(buffer, va)| {
+            if let Some(buffer) = buffer {
+                super::raytracing::retain(state, &[&buffer])?;
+            }
             Ok(va)
-        });
-    match result { Ok(va) => Some(va), Err(e) => { state.error = e.code(); None } }
+        },
+    );
+    match result {
+        Ok(va) => Some(va),
+        Err(e) => {
+            state.error = e.code();
+            None
+        }
+    }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn copy_buffer(
     list: &List,
     dst: *mut c_void,
@@ -324,14 +381,16 @@ pub(super) unsafe extern "system" fn copy_buffer(
     }
     let owner = parent(&list.parent);
     // SAFETY: resource validates each guest proxy and its owning device.
-    let (Some(dst), Some(src)) = (unsafe { device::resource_proxy(dst, owner) }, unsafe {
-        device::resource_proxy(src, owner)
-    }) else {
+    let (Some(dst), Some(src)) =
+        (unsafe { device::resource_proxy(dst, owner) }, unsafe { device::resource_proxy(src, owner) })
+    else {
         state.error = E_INVALIDARG;
         return;
     };
     let guest_dst_offset = dst_offset;
-    let (Some(dst_offset), Some(src_offset)) = (buffer_offset(dst, dst_offset, bytes), buffer_offset(src, src_offset, bytes)) else {
+    let (Some(dst_offset), Some(src_offset)) =
+        (buffer_offset(dst, dst_offset, bytes), buffer_offset(src, src_offset, bytes))
+    else {
         state.error = E_INVALIDARG;
         return;
     };
@@ -341,11 +400,7 @@ pub(super) unsafe extern "system" fn copy_buffer(
         state.record_unknown_write();
     }
     // SAFETY: both native buffers belong to the list and contain the requested range.
-    unsafe {
-        state
-            .native()
-            .CopyBufferRegion(&dst.native, dst_offset, &src.native, src_offset, bytes)
-    };
+    unsafe { state.native().CopyBufferRegion(&dst.native, dst_offset, &src.native, src_offset, bytes) };
 }
 
 #[cfg(test)]

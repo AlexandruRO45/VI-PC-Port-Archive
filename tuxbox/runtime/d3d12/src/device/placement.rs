@@ -5,14 +5,15 @@ mod check_pool;
 mod descriptors;
 mod digest;
 pub(crate) mod gpu_writes;
-mod heap_writes;
 mod guarded_copy;
 mod guarded_digest;
 mod guest_read;
+mod heap_writes;
 mod mips;
 mod narrowed;
 mod overlap;
 mod pending;
+mod planes;
 mod publication;
 mod readback_stats;
 mod regions;
@@ -24,17 +25,18 @@ mod waits;
 mod writeback;
 pub(crate) use descriptors::{DescriptorMap, DescriptorRange, HeapViews, PlacedView, Views};
 pub(in crate::device) use digest::{Digest, Hasher};
-pub(in crate::device) use guarded_copy::{available as guarded_copy_available, read as guarded_copy_read};
 pub(crate) use guarded_copy::recover as recover_guarded_copy;
+pub(in crate::device) use guarded_copy::{available as guarded_copy_available, read as guarded_copy_read};
+pub(super) use planes::{color_plane, console_layout, nv12_pitch};
 pub(crate) use publication::QueueAccess;
 pub(crate) use readback_stats::Source as WriteSource;
 use waits::Timeline;
 
 use super::Device;
 use crate::submit_profile::{Step, Tally};
-use std::sync::atomic::AtomicU64;
 use core::{ffi::c_void, ops::Range};
 use std::collections::{BTreeMap, btree_map::Entry};
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use tuxbox_xg_layout::{Desc, Plane};
@@ -79,21 +81,18 @@ fn committed(
     initial: D3D12_RESOURCE_STATES,
     clear: Option<&D3D12_CLEAR_VALUE>,
 ) -> Result<ID3D12Resource> {
-    let heap = D3D12_HEAP_PROPERTIES {
-        Type: kind,
-        CreationNodeMask: 1,
-        VisibleNodeMask: 1,
-        ..Default::default()
-    };
+    let heap = D3D12_HEAP_PROPERTIES { Type: kind, CreationNodeMask: 1, VisibleNodeMask: 1, ..Default::default() };
     let mut native = None;
     // SAFETY: D3D12 only borrows the input structures during creation.
     if super::allocation::needs_packed_uav_cast(device, desc.Format, desc.Flags) {
         use windows::core::Interface;
         let api: ID3D12Device10 = device.cast().map_err(|_| windows::core::Error::from(E_NOTIMPL))?;
-        let layout = super::allocation::initial_barrier_layout(initial)
-            .ok_or_else(|| windows::core::Error::from(E_NOTIMPL))?;
+        let layout =
+            super::allocation::initial_barrier_layout(initial).ok_or_else(|| windows::core::Error::from(E_NOTIMPL))?;
         let desc1 = super::allocation::resource_desc1(desc);
         let formats = super::allocation::packed_uav_formats(desc.Format, desc.Flags);
+        // SAFETY: `api` and the heap properties, description and formats are live for the call, and `native`
+        // is a local `Option` the call fills.
         unsafe {
             api.CreateCommittedResource3::<_, ID3D12Resource>(
                 &heap,
@@ -107,6 +106,8 @@ fn committed(
             )?;
         }
     } else {
+        // SAFETY: `device` and the heap properties and description are live for the call, and `native` is a
+        // local `Option` the call fills.
         unsafe {
             device.CreateCommittedResource(
                 &heap,
@@ -150,7 +151,9 @@ struct Mip {
 /// ignored: the views differ in format by definition, and a compatible view
 /// of the same subresources is exactly what the sharing is for.
 fn same_mips(a: &[Mip], b: &[Mip]) -> bool {
-    if a.len() != b.len() { return false; }
+    if a.len() != b.len() {
+        return false;
+    }
     a.iter().zip(b).all(|(x, y)| {
         let footprint = |f: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT| {
             (f.Offset, f.Footprint.Width, f.Footprint.Height, f.Footprint.Depth, f.Footprint.RowPitch)
@@ -250,9 +253,7 @@ impl Drop for Texture {
         let mut map = lock(&images.map);
         if let Entry::Occupied(mut entry) = map.entry(self.address) {
             let before = entry.get().len();
-            entry
-                .get_mut()
-                .retain(|alias| alias.texture.strong_count() != 0);
+            entry.get_mut().retain(|alias| alias.texture.strong_count() != 0);
             if entry.get().len() != before {
                 images.generation.fetch_add(1, Ordering::Release);
             }
@@ -261,74 +262,6 @@ impl Drop for Texture {
             }
         }
     }
-}
-
-// XG's linear NV12 surface contains full-height luma followed by half-height
-// interleaved chroma. Both use the same 256-byte-aligned row pitch.
-pub(super) fn nv12_pitch(desc: &D3D12_RESOURCE_DESC) -> Option<u64> {
-    (desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
-        && desc.Format == windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12
-        && desc.Layout.0 == 0x100 && desc.Flags.0 == 0x300000
-        && desc.Width > 0 && desc.Width <= 16384 && desc.Width.is_multiple_of(2)
-        && desc.Height > 0 && desc.Height <= 16384 && desc.Height.is_multiple_of(2)
-        && desc.DepthOrArraySize == 1 && desc.MipLevels == 1
-        && desc.SampleDesc.Count == 1 && desc.SampleDesc.Quality == 0)
-        .then(|| desc.Width.next_multiple_of(256))
-}
-
-/// Xbox layouts whose byte size comes from the XG plane calculator.
-pub(super) fn console_layout(layout: i32) -> bool {
-    matches!(layout, 0x100..=0x102 | 0x105 | 0x109..=0x10a | 0x111 | 0x112)
-}
-
-pub(super) fn color_plane(desc: &D3D12_RESOURCE_DESC) -> Result<Plane> {
-    let flags = if (desc.Layout.0 == 0x105 && desc.Flags.0 & !0x300004 == 0)
-        || (desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D && desc.Layout.0 == 0x105
-            && desc.Flags.0 & !0x300005 == 0 && !matches!(desc.Format.0, 70..=84 | 94..=99))
-    {
-        0
-    } else {
-        desc.Flags.0 as u32
-    };
-    let layout = Desc {
-            dimension: desc.Dimension.0 as _,
-            alignment: desc.Alignment,
-            width: desc.Width,
-            height: desc.Height,
-            slices: desc.DepthOrArraySize,
-            mips: desc.MipLevels,
-            format: desc.Format.0 as _,
-            samples: desc.SampleDesc.Count,
-            quality: desc.SampleDesc.Quality,
-            layout: desc.Layout.0 as _,
-            flags,
-        };
-    if matches!(layout.layout, 257 | 258) {
-        return Plane::compute_microtile(&layout).map_err(|status| HRESULT(status).into());
-    }
-    if matches!(layout.layout, 265 | 266 | 273 | 274) {
-        // 64 KiB display swizzle. Layout 266 is the mip-chain form; 265 is one mip.
-        return Plane::compute_sparse_64k(&layout).map_err(|status| HRESULT(status).into());
-    }
-    if desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE1D && desc.Layout.0 == 0x100
-        && desc.Height == 1 && matches!(desc.Alignment, 0 | 256 | 4096 | 65536) {
-        let linear = Desc { dimension: 3, alignment: 0, ..layout };
-        return Plane::compute(&linear).map_err(|status| HRESULT(status).into());
-    }
-    if desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D && desc.Layout.0 == 0x100
-        && desc.Alignment == 0 && desc.Flags.0 & !0x300004 == 0 && !matches!(desc.Format.0, 70..=84 | 94..=99)
-        && desc.Width <= 2048 && desc.Height <= 2048 {
-        // Same selection as XGCreateTextureComputer for a linear volume.
-        let volume = Desc { dimension: 3, alignment: 0, flags: 0, ..layout };
-        return Plane::compute_linear_volume(&volume).map_err(|status| HRESULT(status).into());
-    }
-    if desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D && desc.Layout.0 == 0x105
-        && matches!(desc.Alignment, 0 | 4096) && desc.Width <= 2048 && desc.Height <= 2048 {
-        // The XG volume tile calculator takes a 2D base plane and its physical depth.
-        let volume = Desc { dimension: 3, alignment: 0, ..layout };
-        return Plane::compute_4k_volume(&volume).map_err(|status| HRESULT(status).into());
-    }
-    Plane::compute(&layout).or_else(|_| Plane::compute_64k_color(&layout)).map_err(|status| HRESULT(status).into())
 }
 
 impl Texture {
@@ -354,9 +287,9 @@ impl Texture {
         let plane = if pitch.is_some() { None } else { Some(color_plane(desc)?) };
         let luma_bytes = pitch.unwrap_or_default() * u64::from(desc.Height);
         let volume = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
-        let (size, alignment, count) = plane.as_ref().map_or(
-            (luma_bytes + luma_bytes / 2, 256, 2),
-            |p| (p.size, p.alignment, if volume { p.mip_count() } else { p.mip_count() * p.array_size() }));
+        let (size, alignment, count) = plane.as_ref().map_or((luma_bytes + luma_bytes / 2, 256, 2), |p| {
+            (p.size, p.alignment, if volume { p.mip_count() } else { p.mip_count() * p.array_size() })
+        });
         // A simultaneous-access texture implicitly promotes on first use and
         // decays to COMMON after ExecuteCommandLists, including copy-queue uploads.
         let host = D3D12_RESOURCE_DESC {
@@ -371,7 +304,12 @@ impl Texture {
             let (slice, level, element_bytes, source) = if let Some(p) = &plane {
                 let slice = index / p.mip_count();
                 let level = index % p.mip_count();
-                (slice, level, p.element_bytes(), if volume { 0..p.size } else { p.mip_range_in_slice(slice, level).ok_or(E_INVALIDARG)? })
+                (
+                    slice,
+                    level,
+                    p.element_bytes(),
+                    if volume { 0..p.size } else { p.mip_range_in_slice(slice, level).ok_or(E_INVALIDARG)? },
+                )
             } else if index == 0 {
                 (0, 0, 1, 0..luma_bytes)
             } else {
@@ -383,6 +321,7 @@ impl Texture {
             let footprint_desc = footprint_host.as_ref().unwrap_or(&host);
             let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
             let (mut rows, mut row_bytes, mut bytes) = (0, 0, 0);
+            // SAFETY: the description and the four outputs are locals that outlive the call.
             unsafe {
                 device.GetCopyableFootprints(
                     footprint_desc,
@@ -395,27 +334,20 @@ impl Texture {
                     Some(&mut bytes),
                 );
             }
-            let elements = u32::try_from(row_bytes / u64::from(element_bytes))
-                .map_err(|_| E_INVALIDARG)?;
+            let elements = u32::try_from(row_bytes / u64::from(element_bytes)).map_err(|_| E_INVALIDARG)?;
             if rows == 0
                 || elements == 0
                 || !row_bytes.is_multiple_of(u64::from(element_bytes))
                 || bytes == u64::MAX
-                || !volume && plane.as_ref().is_some_and(|p| p.element_offset(level, u64::from(elements - 1), rows - 1).is_none())
+                || !volume
+                    && plane
+                        .as_ref()
+                        .is_some_and(|p| p.element_offset(level, u64::from(elements - 1), rows - 1).is_none())
                 || pitch.is_some_and(|p| row_bytes > p || p * u64::from(rows) != source.end - source.start)
             {
                 return Err(E_NOTIMPL.into());
             }
-            mips.push(Mip {
-                slice,
-                level,
-                source,
-                element_bytes,
-                footprint,
-                elements,
-                rows,
-                bytes,
-            });
+            mips.push(Mip { slice, level, source, element_bytes, footprint, elements, rows, bytes });
         }
         Ok(Planned { size, alignment, pitch, plane, host, mips })
     }
@@ -429,28 +361,48 @@ impl Texture {
     ) -> Result<Arc<Self>> {
         let plan = Self::plan(device, desc)?;
         Self::validate(address, &plan, desc)?;
-        crate::diagnostics::watch("placed texture", address, plan.size, || format!(
-            "{}x{}x{} format={} layout={:#x} flags={:#x} mips={}", desc.Width, desc.Height,
-            desc.DepthOrArraySize, desc.Format.0, desc.Layout.0, desc.Flags.0, desc.MipLevels));
+        crate::diagnostics::watch("placed texture", address, plan.size, || {
+            format!(
+                "{}x{}x{} format={} layout={:#x} flags={:#x} mips={}",
+                desc.Width,
+                desc.Height,
+                desc.DepthOrArraySize,
+                desc.Format.0,
+                desc.Layout.0,
+                desc.Flags.0,
+                desc.MipLevels
+            )
+        });
         // Images that need castable formats or two planes keep committed memory.
-        let reserved = if plan.pitch.is_none() && !super::allocation::needs_packed_uav_cast(device, plan.host.Format, plan.host.Flags) {
+        let reserved = if plan.pitch.is_none()
+            && !super::allocation::needs_packed_uav_cast(device, plan.host.Format, plan.host.Flags)
+        {
             residency::reserve(device, &plan.host, clear)
         } else {
             None
         };
         let (native, residency) = match reserved {
             Some(reserved) => reserved,
-            None => (committed(
-                device,
-                crate::device::charges::Category::Placement,
-                D3D12_HEAP_TYPE_DEFAULT,
-                &plan.host,
-                D3D12_RESOURCE_STATE_COMMON,
-                clear,
-            )?, residency::Residency::Committed),
+            None => (
+                committed(
+                    device,
+                    crate::device::charges::Category::Placement,
+                    D3D12_HEAP_TYPE_DEFAULT,
+                    &plan.host,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    clear,
+                )?,
+                residency::Residency::Committed,
+            ),
         };
         Ok(Arc::new(Self::filled(
-            native, residency, *desc, address, plan.plane, plan.size, plan.mips,
+            native,
+            residency,
+            *desc,
+            address,
+            plan.plane,
+            plan.size,
+            plan.mips,
             Arc::downgrade(images),
         )))
     }
@@ -487,10 +439,18 @@ impl Texture {
             || !crate::exports::placement_fits(address, plan.size)
         {
             static RANGE: std::sync::Once = std::sync::Once::new();
-            crate::diagnostics::log_once(&RANGE, || format!(
-                "placed texture range at {address:#x}: size={:#x} alignment={:#x} fits={} {}x{} format={} layout={:#x}",
-                plan.size, plan.alignment, crate::exports::placement_fits(address, plan.size),
-                desc.Width, desc.Height, desc.Format.0, desc.Layout.0));
+            crate::diagnostics::log_once(&RANGE, || {
+                format!(
+                    "placed texture range at {address:#x}: size={:#x} alignment={:#x} fits={} {}x{} format={} layout={:#x}",
+                    plan.size,
+                    plan.alignment,
+                    crate::exports::placement_fits(address, plan.size),
+                    desc.Width,
+                    desc.Height,
+                    desc.Format.0,
+                    desc.Layout.0
+                )
+            });
             return Err(E_INVALIDARG.into());
         }
         Ok(())
@@ -506,10 +466,7 @@ impl Texture {
         mips: Vec<Mip>,
         images: std::sync::Weak<Images>,
     ) -> Self {
-        let contents = Mutex::new(Contents {
-            previous: vec![None; mips.len()],
-            ..Default::default()
-        });
+        let contents = Mutex::new(Contents { previous: vec![None; mips.len()], ..Default::default() });
         Self {
             native,
             residency,
@@ -541,24 +498,40 @@ pub(super) struct Placements {
     memory: Arc<PlacementMemory>,
 }
 
+/// # Safety
+///
+/// `device` must be the live guest device.
 pub(crate) unsafe fn render_target(device: *mut c_void, handle: usize) -> Option<Arc<Texture>> {
+    // SAFETY: `device` is the live guest device (`# Safety`), a `Device` proxy.
     let device = unsafe { &*device.cast::<Device>() };
     device.state.placements.targets.get(handle)
 }
 
+/// # Safety
+///
+/// `device` must be the live guest device, and `handles` hold `count` handles, one when `contiguous`.
 pub(crate) unsafe fn render_targets(
-    device: *mut c_void, count: u32, handles: *const D3D12_CPU_DESCRIPTOR_HANDLE, contiguous: bool,
+    device: *mut c_void,
+    count: u32,
+    handles: *const D3D12_CPU_DESCRIPTOR_HANDLE,
+    contiguous: bool,
     output: &mut Vec<Arc<Texture>>,
 ) -> Result<()> {
+    // SAFETY: `device` is the live guest device (`# Safety`), a `Device` proxy.
     let device = unsafe { &*device.cast::<Device>() };
     output.clear();
     let stride = if contiguous && count > 1 {
+        // SAFETY: the native device is live; the call only reads a constant.
         (unsafe { device.native.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) }) as usize
-    } else { 0 };
+    } else {
+        0
+    };
     for i in 0..count as usize {
         let handle = if contiguous {
+            // SAFETY: with contiguous handles, `handles` holds one (`# Safety`).
             unsafe { (*handles).ptr }.checked_add(i * stride).ok_or(E_INVALIDARG)?
         } else {
+            // SAFETY: `handles` holds `count` handles (`# Safety`), and `i < count`.
             unsafe { (*handles.add(i)).ptr }
         };
         if let Some(texture) = device.state.placements.targets.get(handle) {
@@ -586,6 +559,7 @@ static FLUSH_DEVICES: Mutex<Vec<Weak<PlacementMemory>>> = Mutex::new(Vec::new())
 
 pub(crate) fn flush_cpu_writes() {
     crate::submit_profile::flush_call();
+    // SAFETY: it only flushes the processors' write buffers.
     unsafe { windows::Win32::System::Threading::FlushProcessWriteBuffers() };
     let live: Vec<_> = {
         let mut registry = lock(&FLUSH_DEVICES);
@@ -594,9 +568,7 @@ pub(crate) fn flush_cpu_writes() {
     };
     for memory in live {
         if let Err(error) = memory.flush() {
-            crate::diagnostics::recording_error(format_args!(
-                "placed texture cache flush: {error}"
-            ));
+            crate::diagnostics::recording_error(format_args!("placed texture cache flush: {error}"));
         }
     }
 }
@@ -627,19 +599,23 @@ impl PlacementMemory {
         result
     }
 
-    fn flush_locked(&self, device: &ID3D12Device, mut textures: Vec<Arc<Texture>>, arrival: tracking::Arrival, tally: &mut Tally) -> Result<()> {
+    fn flush_locked(
+        &self,
+        device: &ID3D12Device,
+        mut textures: Vec<Arc<Texture>>,
+        arrival: tracking::Arrival,
+        tally: &mut Tally,
+    ) -> Result<()> {
         let mut slot = lock(&self.submissions);
         HRESULT(self.failed.load(Ordering::Acquire)).ok()?;
         let submissions = match slot.as_mut() {
             Some(submissions) => submissions,
             None if textures.is_empty() => return Ok(()),
-            None => slot.insert(Submissions {
-                transfer: upload::Transfer::new(device)?,
-                writes: Vec::new(),
-            }),
+            None => slot.insert(Submissions { transfer: upload::Transfer::new(device)?, writes: Vec::new() }),
         };
         // The CPU shadow of any pending GPU write is stale until publication.
         // This includes other layouts that alias the same guest pages.
+        // SAFETY: the fence is live; the call only reads its value.
         submissions.writes.retain(|write| unsafe { write.published.GetCompletedValue() } < write.tick);
         if !submissions.writes.is_empty() {
             let unpublished = pending::Overlaps::new(submissions.writes.iter().map(|write| &write.range));
@@ -659,9 +635,12 @@ impl Placements {
         self.memory.flush_textures(vec![texture.clone()], tracking::Arrival::Noted)
     }
 
-    fn find_texture(images: &BTreeMap<u64, Vec<Alias>>, address: u64, desc: &D3D12_RESOURCE_DESC) -> Option<Arc<Texture>> {
-        images.get(&address)?.iter().filter(|alias| alias.desc == *desc)
-            .find_map(|alias| alias.texture.upgrade())
+    fn find_texture(
+        images: &BTreeMap<u64, Vec<Alias>>,
+        address: u64,
+        desc: &D3D12_RESOURCE_DESC,
+    ) -> Option<Arc<Texture>> {
+        images.get(&address)?.iter().filter(|alias| alias.desc == *desc).find_map(|alias| alias.texture.upgrade())
     }
 
     /// Placed image whose guest range contains `[address, address + bytes)`.
@@ -669,9 +648,11 @@ impl Placements {
         let end = address.checked_add(bytes)?;
         let images = lock(&self.memory.images.map);
         let (_, aliases) = images.range(..=address).next_back()?;
-        aliases.iter().filter_map(|alias| alias.texture.upgrade()).filter(|texture| {
-            texture.address <= address && end <= texture.address.saturating_add(texture.size)
-        }).min_by_key(|texture| texture.size)
+        aliases
+            .iter()
+            .filter_map(|alias| alias.texture.upgrade())
+            .filter(|texture| texture.address <= address && end <= texture.address.saturating_add(texture.size))
+            .min_by_key(|texture| texture.size)
     }
 
     pub(super) fn texture(
@@ -721,10 +702,7 @@ impl Placements {
                         registry.push(Arc::downgrade(&self.memory));
                         device.clone()
                     });
-                    images.entry(address).or_default().push(Alias {
-                        desc: *desc,
-                        texture: Arc::downgrade(&texture),
-                    });
+                    images.entry(address).or_default().push(Alias { desc: *desc, texture: Arc::downgrade(&texture) });
                     return Ok(texture);
                 }
                 Err(error) => {
@@ -739,10 +717,7 @@ impl Placements {
             registry.push(Arc::downgrade(&self.memory));
             device.clone()
         });
-        images.entry(address).or_default().push(Alias {
-            desc: *desc,
-            texture: Arc::downgrade(&texture),
-        });
+        images.entry(address).or_default().push(Alias { desc: *desc, texture: Arc::downgrade(&texture) });
         self.memory.images.generation.fetch_add(1, Ordering::Release);
         Ok(texture)
     }
@@ -796,9 +771,7 @@ pub(crate) mod held {
     static HELD: Mutex<Vec<(usize, u64, Waits)>> = Mutex::new(Vec::new());
 
     pub(super) fn register(reader: &ID3D12Fence, tick: u64, waits: &Waits) {
-        HELD.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((reader.as_raw().addr(), tick, waits.clone()));
+        HELD.lock().unwrap_or_else(|e| e.into_inner()).push((reader.as_raw().addr(), tick, waits.clone()));
     }
 
     /// Whether `reader` reaching `value` needs a label wait to be released.
@@ -853,6 +826,7 @@ fn note_readers(textures: &[Arc<Texture>], reader: &ID3D12Fence, tick: u64) {
             let completed = match reached.iter().find(|(known, _)| known.same(fence)) {
                 Some((_, completed)) => *completed,
                 None => {
+                    // SAFETY: the fence is live; the call only reads its value.
                     let completed = unsafe { fence.GetCompletedValue() };
                     reached.push((fence.clone(), completed));
                     completed
@@ -871,6 +845,7 @@ fn other_readers(writes: &[Arc<Texture>], reader: &ID3D12Fence) -> Vec<(ID3D12Fe
     for texture in writes {
         for (fence, value) in &lock(&texture.order).readers {
             if !fence.same(reader)
+                // SAFETY: the fence is live; the call only reads its value.
                 && unsafe { fence.GetCompletedValue() } < *value
                 && !held::blocked(fence, *value)
             {
@@ -889,6 +864,9 @@ fn unique(textures: &mut Vec<Arc<Texture>>) {
 // Descriptor contents may change after command-list Close. Resolve SRVs in the
 // shader-visible heaps that actually participated in a draw or dispatch.
 // The batch cannot write through `read_heaps`, so a writable view there is a read.
+/// # Safety
+///
+/// `device` must be the live guest device that owns `queue`.
 pub(crate) unsafe fn submit(
     device: *mut c_void,
     queue: &ID3D12CommandQueue,
@@ -902,6 +880,7 @@ pub(crate) unsafe fn submit(
     tally: &mut Tally,
     execute: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
+    // SAFETY: `device` is the live guest device (`# Safety`), a `Device` proxy.
     let device = unsafe { &*device.cast::<Device>() };
     let placements = &device.state.placements;
     placements.memory.ledger.report(&device.native, &placements.memory.images);
@@ -912,9 +891,7 @@ pub(crate) unsafe fn submit(
         texture.note_write(WriteSource::HeapView);
     }
     unique(writes);
-    textures
-        .try_reserve(writes.len())
-        .map_err(|_| E_OUTOFMEMORY)?;
+    textures.try_reserve(writes.len()).map_err(|_| E_OUTOFMEMORY)?;
     textures.extend(writes.iter().cloned());
     // A batch with label waits is tracked even without textures, since this
     // queue's later work sits behind it.
@@ -928,7 +905,8 @@ pub(crate) unsafe fn submit(
     // back with the others.
     let mut candidates = Vec::new();
     if !bitmaps.is_empty() {
-        let ranges: Vec<Range<usize>> = bitmaps.iter().flat_map(|used| used.heaps.iter().map(|heap| heap.range.clone())).collect();
+        let ranges: Vec<Range<usize>> =
+            bitmaps.iter().flat_map(|used| used.heaps.iter().map(|heap| heap.range.clone())).collect();
         placements.views.writable(&ranges, &mut candidates);
         let written: std::collections::HashSet<*const Texture> = writes.iter().map(Arc::as_ptr).collect();
         candidates.retain(|(_, texture)| !written.contains(&Arc::as_ptr(texture)));
@@ -946,10 +924,7 @@ pub(crate) unsafe fn submit(
     // queue and fail the title's Present, which is worse. Stale descriptors
     // left in a participating heap also land here.
     for writer in writes.iter() {
-        if textures
-            .iter()
-            .any(|t| !Arc::ptr_eq(writer, t) && overlaps(&writer.range(), &t.range()))
-        {
+        if textures.iter().any(|t| !Arc::ptr_eq(writer, t) && overlaps(&writer.range(), &t.range())) {
             report_alias("overlapping placed texture layouts in one GPU write batch");
             break;
         }
@@ -960,20 +935,16 @@ pub(crate) unsafe fn submit(
     HRESULT(placements.memory.failed.load(Ordering::Acquire)).ok()?;
     let submission = match slot.as_mut() {
         Some(s) => s,
-        None => slot.insert(Submissions {
-            transfer: upload::Transfer::new(&device.native)?,
-            writes: Vec::new(),
-        }),
+        None => slot.insert(Submissions { transfer: upload::Transfer::new(&device.native)?, writes: Vec::new() }),
     };
     let reader = access.reader(&device.native)?;
     let begin = tally.begin();
     submission
         .writes
+        // SAFETY: the fence is live; the call only reads its value.
         .retain(|w| unsafe { w.published.GetCompletedValue() } < w.tick);
     let mut refresh = Vec::new();
-    refresh
-        .try_reserve(textures.len())
-        .map_err(|_| E_OUTOFMEMORY)?;
+    refresh.try_reserve(textures.len()).map_err(|_| E_OUTOFMEMORY)?;
     let mut publication_waits = Vec::new();
     let mut waits_issued = 0;
     let unpublished = pending::Overlaps::new(submission.writes.iter().map(|write| &write.range));
@@ -1009,6 +980,7 @@ pub(crate) unsafe fn submit(
     let begin = tally.begin();
     for (fence, value) in publication_waits {
         waits_issued += 1;
+        // SAFETY: `queue` and the fence are live, and the wait takes a value.
         unsafe { queue.Wait(&fence, value)? };
         crate::commands::queue_trace::waited(queue, "wait for an earlier texture publication", &fence, value);
     }
@@ -1022,13 +994,16 @@ pub(crate) unsafe fn submit(
     transfer.refresh(&device.native, &refresh, arrival, tally)?;
     let begin = tally.begin();
     let required = latest_upload(textures);
+    // SAFETY: the fence is live; the call only reads its value.
     if unsafe { transfer.fence.GetCompletedValue() } < required {
         waits_issued += 1;
+        // SAFETY: `queue` and the fence are live, and the wait takes a value.
         unsafe { queue.Wait(&transfer.fence, required)? };
         crate::commands::queue_trace::waited(queue, "wait for texture uploads", &transfer.fence, required);
     }
     for (fence, value) in other_readers(&may_write, reader) {
         waits_issued += 1;
+        // SAFETY: `queue` and the fence are live, and the wait takes a value.
         unsafe { queue.Wait(&fence, value)? };
         crate::commands::queue_trace::waited(queue, "wait for another queue's texture reads", &fence, value);
     }
@@ -1037,12 +1012,10 @@ pub(crate) unsafe fn submit(
     let publication = if may_write.is_empty() {
         None
     } else {
-        submission
-            .writes
-            .try_reserve(may_write.len())
-            .map_err(|_| E_OUTOFMEMORY)?;
+        submission.writes.try_reserve(may_write.len()).map_err(|_| E_OUTOFMEMORY)?;
         let begin = tally.begin();
         let worker = access.worker(&device.native, &placements.memory.failed)?;
+        // SAFETY: `queue` is live; `GetDesc` only reads it.
         let kind = unsafe { queue.GetDesc() }.Type;
         let readback = if writes.is_empty() {
             None
@@ -1066,6 +1039,7 @@ pub(crate) unsafe fn submit(
             None
         } else {
             let worker = access.worker(&device.native, &placements.memory.failed)?;
+            // SAFETY: `queue` is live; `GetDesc` only reads it.
             let kind = unsafe { queue.GetDesc() }.Type;
             Some((writeback::Readback::record_alone(&device.native, kind, &chosen, &worker.spares)?, held, worker))
         }
@@ -1077,18 +1051,22 @@ pub(crate) unsafe fn submit(
     }
     execute()?;
     if let Some((readback, ..)) = &check {
+        // SAFETY: `queue` is live, and the readback list was recorded and closed for it.
         unsafe { queue.ExecuteCommandLists(&[Some(readback.list.clone())]) };
     }
     if let Some((_, readback, deferred)) = &publication {
         // Separate ExecuteCommandLists calls allow simultaneous-access textures
         // to decay to COMMON between the guest batch and this copy.
         if let Some(readback) = readback {
+            // SAFETY: `queue` is live, and the readback list was recorded and closed for it.
             unsafe { queue.ExecuteCommandLists(&[Some(readback.list.clone())]) };
         }
         if let Some(deferred) = deferred {
+            // SAFETY: `queue` is live, and the deferred list was recorded and closed for it.
             unsafe { queue.ExecuteCommandLists(&[Some(deferred.list.clone())]) };
         }
     }
+    // SAFETY: `queue` and `reader` are live, and the call takes a value.
     if let Err(error) = unsafe { queue.Signal(reader, tick) } {
         transfer.failed = Some(error.code());
         // A failed signal supplies no proof that the GPU released the recording.
@@ -1098,8 +1076,10 @@ pub(crate) unsafe fn submit(
             std::mem::forget(readback);
         }
         if let Some((worker, readback, deferred)) = publication {
+            // SAFETY: `queue` and `reader` are live, and the call takes a value.
             if unsafe { queue.Signal(reader, tick) }.is_ok() {
                 worker.enqueue(readback, deferred, reader, tick)?;
+            // SAFETY: the native device is live; the call only reads its state.
             } else if unsafe { device.native.GetDeviceRemovedReason() }.is_ok() {
                 std::mem::forget((readback, deferred));
             }
@@ -1115,11 +1095,17 @@ pub(crate) unsafe fn submit(
         // publication. The submitting CPU thread remains free to signal fences.
         // The next readback of this queue may copy into the same buffer, which
         // this wait keeps until the worker has published from it.
+        // SAFETY: `queue` and the worker's fence are live, and the wait takes a value.
         if let Err(error) = unsafe { queue.Wait(&worker.published, tick) } {
             transfer.failed = Some(error.code());
             return Err(error);
         }
-        crate::commands::queue_trace::waited(queue, "wait for this batch's texture publication", &worker.published, tick);
+        crate::commands::queue_trace::waited(
+            queue,
+            "wait for this batch's texture publication",
+            &worker.published,
+            tick,
+        );
         for texture in may_write.iter() {
             submission.writes.push(PendingWrite {
                 texture: Arc::downgrade(texture),

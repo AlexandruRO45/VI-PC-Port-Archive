@@ -26,6 +26,8 @@ fn allocation(address: u64, reserved: bool) -> Option<(u64, u64)> {
     let query = |at: u64| {
         let mut region = MEMORY_BASIC_INFORMATION::default();
         let size = size_of_val(&region);
+        // SAFETY: the query writes at most the size passed into the local `MEMORY_BASIC_INFORMATION`, for any
+        // address.
         (unsafe { VirtualQuery(Some(at as _), &mut region, size) } != 0).then_some(region)
     };
     let region = query(address)?;
@@ -149,6 +151,7 @@ pub(super) fn target(
         let reusable = targets
             .get(&address)
             .and_then(Clone::clone)
+            // SAFETY: the resource is live; the call only reads its description.
             .filter(|existing| unsafe { existing.GetDesc() }.Width >= capacity);
         for other in overlapping(&extents, address, extent) {
             extents.remove(&other);
@@ -160,13 +163,13 @@ pub(super) fn target(
             Some(existing) => existing,
             None => {
                 let width = capacity
-                    .checked_next_multiple_of(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT as u64)
+                    .checked_next_multiple_of(u64::from(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT))
                     .ok_or(E_INVALIDARG)?;
                 let resource = rebuild::as_buffer(device, width)?;
                 if let Some(Some(old)) = targets.insert(address, Some(resource.clone())) {
                     evicted.push((address, old));
                 }
-                note_storage(width as i64);
+                note_storage(width.cast_signed());
                 note_range("placed", address, &resource);
                 resource
             }
@@ -176,6 +179,7 @@ pub(super) fn target(
             publish_locked(
                 pool,
                 address,
+                // SAFETY: the resource is live; the call only reads its GPU address.
                 unsafe { resource.GetGPUVirtualAddress() },
                 Some(&resource),
             );
@@ -186,15 +190,19 @@ pub(super) fn target(
         let mut geometry = lock(&registry.geometry);
         for (guest, old) in &evicted {
             note_range("taken from", *guest, old);
+            // SAFETY: the resource is live; the call only reads its GPU address.
             geometry.forget(pool, unsafe { old.GetGPUVirtualAddress() });
-            note_storage(-(unsafe { old.GetDesc() }.Width as i64));
+            // SAFETY: the resource is live; the call only reads its description.
+            note_storage(-unsafe { old.GetDesc() }.Width.cast_signed());
         }
     }
+    // SAFETY: the resource is live; the call only reads its GPU address.
     let native = unsafe { resource.GetGPUVirtualAddress() };
     let released = evicted
         .into_iter()
         .map(|(guest, storage)| Released {
             guest,
+            // SAFETY: the resource is live; the call only reads its GPU address.
             native: unsafe { storage.GetGPUVirtualAddress() },
             storage,
         })
@@ -212,10 +220,12 @@ pub(super) fn withdraw(registry: &Buffers, address: u64) -> Option<Released> {
         lock(&pool.extents).remove(&address);
         targets.remove(&address).flatten()?
     };
+    // SAFETY: the resource is live; the call only reads its GPU address.
     let native = unsafe { storage.GetGPUVirtualAddress() };
     note_range("taken from", address, &storage);
     lock(&registry.geometry).forget(&pool, native);
-    note_storage(-(unsafe { storage.GetDesc() }.Width as i64));
+    // SAFETY: the resource is live; the call only reads its description.
+    note_storage(-unsafe { storage.GetDesc() }.Width.cast_signed());
     Some(Released { guest: address, native, storage })
 }
 
@@ -226,7 +236,9 @@ fn note_range(event: &str, guest: u64, storage: &ID3D12Resource) {
     static TRACE: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| std::env::var("TUXBOX_TRACE_RAYTRACING").as_deref() == Ok("1"));
     if *TRACE {
+        // SAFETY: the resource is live; the call only reads its GPU address.
         let start = unsafe { storage.GetGPUVirtualAddress() };
+        // SAFETY: the resource is live; the call only reads its description.
         let end = start + unsafe { storage.GetDesc() }.Width;
         crate::diagnostics::log(&format!("AS storage {start:#x}..{end:#x} {event} {guest:#x}"));
     }
@@ -236,12 +248,7 @@ fn note_range(event: &str, guest: u64, storage: &ID3D12Resource) {
 // is submitted. A scene can be submitted before the list that builds one of
 // its structures, when that list waits for a title fence; its instances must
 // still reach this storage, never the guest address.
-fn publish_locked(
-    pool: &Buffer,
-    address: u64,
-    native: u64,
-    storage: Option<&ID3D12Resource>,
-) {
+fn publish_locked(pool: &Buffer, address: u64, native: u64, storage: Option<&ID3D12Resource>) {
     let mut mappings = lock(&pool.mappings);
     let addr_changed = mappings.addresses.insert(address, native) != Some(native);
     let res_changed = match storage {
@@ -272,6 +279,7 @@ impl Buffers {
             publish_locked(
                 &pool,
                 address,
+                // SAFETY: the resource is live; the call only reads its GPU address.
                 unsafe { storage.GetGPUVirtualAddress() },
                 Some(&storage),
             );
@@ -303,16 +311,14 @@ fn note_storage(change: i64) {
     static TOTAL: AtomicU64 = AtomicU64::new(0);
     static REPORTED: AtomicU64 = AtomicU64::new(0);
     let total = if change >= 0 {
-        TOTAL.fetch_add(change as u64, Ordering::Relaxed) + change as u64
+        TOTAL.fetch_add(change.cast_unsigned(), Ordering::Relaxed) + change.cast_unsigned()
     } else {
         TOTAL.fetch_sub(change.unsigned_abs(), Ordering::Relaxed) - change.unsigned_abs()
     };
     let mib = total >> 20;
     let step = mib.checked_ilog2().map_or(0, |bit| 1u64 << bit);
     if step != 0 && REPORTED.fetch_max(step, Ordering::Relaxed) < step {
-        crate::diagnostics::log(&format!(
-            "acceleration structures in guest memory hold {mib} MiB of private storage"
-        ));
+        crate::diagnostics::log(&format!("acceleration structures in guest memory hold {mib} MiB of private storage"));
     }
 }
 

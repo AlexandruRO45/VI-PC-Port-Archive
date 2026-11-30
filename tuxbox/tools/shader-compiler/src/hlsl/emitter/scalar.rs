@@ -12,7 +12,11 @@ impl<'a> Emitter<'a> {
                 // V_CVT_F16_F32 also consumes these settings.
                 let shift = if ins.op == 0x24 { 0 } else { 4 };
                 self.regs.insert("tb_fp_mode".into());
-                self.line(&format!("tb_fp_mode = (tb_fp_mode & ~{:#x}u) | {:#x}u;", 15 << shift, (ins.raw[0] & 15) << shift));
+                self.line(&format!(
+                    "tb_fp_mode = (tb_fp_mode & ~{:#x}u) | {:#x}u;",
+                    15 << shift,
+                    (ins.raw[0] & 15) << shift
+                ));
                 Ok(())
             }
             // Performance counters are guest-only: emitting nothing keeps
@@ -55,8 +59,9 @@ impl<'a> Emitter<'a> {
                     7 => Some("(vcc_lo & 1u) != 0u".into()),
                     // The recorded guard reaches every invocation before the
                     // full-mask reduction, including guest-inactive lanes.
-                    8 if self.reduction_execz_guards.contains(&idx) =>
-                        Some("!WaveActiveAnyTrue((exec_lo & 1u) != 0u)".into()),
+                    8 if self.reduction_execz_guards.contains(&idx) => {
+                        Some("!WaveActiveAnyTrue((exec_lo & 1u) != 0u)".into())
+                    }
                     8 => Some("(exec_lo & 1u) == 0u".into()),
                     9 => Some("(exec_lo & 1u) != 0u".into()),
                     // A non-final s_endpgm ends the program on this path: jump to the end label.
@@ -67,12 +72,30 @@ impl<'a> Emitter<'a> {
                 if let (Some(c), Some(t)) = (cond, br) {
                     let c = if self.paired || self.resolve_wave32 || self.lockstep.is_some() {
                         wave_cull::branch_condition(self, ins, &c)
-                    } else { c };
+                    } else {
+                        c
+                    };
                     self.skip_to(t, (c != "true").then_some(c.as_str()));
                 }
                 Ok(())
             }
-            _ => Err("unsupported encoding".into()),
+            Enc::Sop2
+            | Enc::Sopk
+            | Enc::Sop1
+            | Enc::Sopc
+            | Enc::Smem
+            | Enc::Vop2
+            | Enc::Vop1
+            | Enc::Vopc
+            | Enc::Vop3
+            | Enc::Vinterp
+            | Enc::Ds
+            | Enc::Mubuf
+            | Enc::Mtbuf
+            | Enc::Mimg
+            | Enc::Flat
+            | Enc::Exp
+            | Enc::Unknown => Err("unsupported encoding".into()),
         }
     }
 
@@ -152,7 +175,7 @@ impl<'a> Emitter<'a> {
                 self.touch(&hi(&s[0]));
                 self.touch(&hi(&s[1]));
                 let (ah, bh) = (r(&hi(&s[0]))?, r(&hi(&s[1]))?);
-                let hi_e = bit(opname, &ah, &bh).unwrap();
+                let hi_e = bit(opname, &ah, &bh).ok_or("64-bit scalar bit operation without its high half")?;
                 let t = self.tmp;
                 self.tmp += 1;
                 self.line(&format!("uint t{t}l = {lo}; uint t{t}h = {hi_e};"));
@@ -222,14 +245,18 @@ impl<'a> Emitter<'a> {
             "s_lshl3_add_u32" => Some(shift_add_carry(&a, &b, &result, 3)),
             "s_lshl4_add_u32" => Some(shift_add_carry(&a, &b, &result, 4)),
             "s_add_u32" => Some(format!("(({a} + {b}) < {a}) ? 1u : 0u")),
-            "s_addc_u32" => Some(format!("((({a} + {b}) < {a}) || (({a} + {b} + (scc & 1u)) < ({a} + {b}))) ? 1u : 0u")),
+            "s_addc_u32" => {
+                Some(format!("((({a} + {b}) < {a}) || (({a} + {b} + (scc & 1u)) < ({a} + {b}))) ? 1u : 0u"))
+            }
             "s_subb_u32" => Some(format!("(({b} > {a}) || ((scc & 1u) > ({a} - {b}))) ? 1u : 0u")),
             "s_sub_u32" => Some(format!("({b} > {a}) ? 1u : 0u")),
             "s_min_i32" => Some(format!("(asint({a}) < asint({b})) ? 1u : 0u")),
             "s_max_i32" => Some(format!("(asint({a}) > asint({b})) ? 1u : 0u")),
             "s_min_u32" => Some(format!("({a} < {b}) ? 1u : 0u")),
             "s_max_u32" => Some(format!("({a} > {b}) ? 1u : 0u")),
-            "s_lshl_b32" | "s_lshr_b32" | "s_ashr_i32" | "s_bfe_u32" | "s_bfe_i32" | "s_absdiff_i32" => Some(format!("({result} != 0u) ? 1u : 0u")),
+            "s_lshl_b32" | "s_lshr_b32" | "s_ashr_i32" | "s_bfe_u32" | "s_bfe_i32" | "s_absdiff_i32" => {
+                Some(format!("({result} != 0u) ? 1u : 0u"))
+            }
             _ => None,
         };
         if let Some(flag) = scc {
@@ -248,7 +275,9 @@ impl<'a> Emitter<'a> {
         match m {
             "s_mov_b32" => self.ws(&d, &a),
             GROUP_READ => {
-                if self.hoisted_swizzle != Some(idx) { self.emit_compute_swizzle(idx, ins, &[])?; }
+                if self.hoisted_swizzle != Some(idx) {
+                    self.emit_compute_swizzle(idx, ins, &[])?;
+                }
                 self.ws(&d, &format!("swizzle{idx}"))
             }
             ray_resolve::READ_LANE => {
@@ -296,12 +325,16 @@ impl<'a> Emitter<'a> {
                     self.line(&format!("uint t{t}l = {a} & 1u, t{t}h = 0u; scc = t{t}l;"));
                     self.line("#endif");
                 } else {
-                    let expand = |word: &str| format!("((({word} | ({word} >> 1) | ({word} >> 2) | ({word} >> 3)) & 0x11111111u) * 15u)");
+                    let expand = |word: &str| {
+                        format!("((({word} | ({word} >> 1) | ({word} >> 2) | ({word} >> 3)) & 0x11111111u) * 15u)")
+                    };
                     self.line(&format!("uint t{t}l = {};", expand(&a)));
                     let upper = if wide {
                         self.touch(&hi(&s[0]));
                         expand(&r(&hi(&s[0]))?)
-                    } else { "0u".into() };
+                    } else {
+                        "0u".into()
+                    };
                     self.line(&format!("uint t{t}h = {upper};"));
                 }
                 if !straight_entry && s[0] == Opnd::ExecLo && !self.resolve_wave32 && !self.paired && !lone_lane::on() {
@@ -310,7 +343,9 @@ impl<'a> Emitter<'a> {
                     self.line(&format!("scc = ((t{t}l | t{t}h) != 0u);"));
                 }
                 self.ws(&d, &format!("t{t}l"))?;
-                if wide { self.ws(&hi(&d), &format!("t{t}h"))?; }
+                if wide {
+                    self.ws(&hi(&d), &format!("t{t}h"))?;
+                }
                 Ok(())
             }
             "s_mov_b64" | "s_cmov_b64" | "s_not_b64" => {
@@ -324,7 +359,9 @@ impl<'a> Emitter<'a> {
                     _ => (a, ah),
                 };
                 self.line(&format!("uint t{t}l = {lo}; uint t{t}h = {upper};"));
-                if m == "s_not_b64" { self.line(&format!("scc = ((t{t}l | t{t}h) != 0u);")); }
+                if m == "s_not_b64" {
+                    self.line(&format!("scc = ((t{t}l | t{t}h) != 0u);"));
+                }
                 self.ws(&d, &format!("t{t}l"))?;
                 let dh = hi(&d);
                 self.touch(&dh);
@@ -348,15 +385,20 @@ impl<'a> Emitter<'a> {
                 // Population count of a 64-bit value — typically the number of active
                 // lanes (wave-level allocation). One invocation = one lane, so a lane
                 // mask counts as 0 or 1.
-                let a = mask_ballots::word(self, idx, &s[0]).or_else(|| lockstep::word(self, idx, &s[0], false)).unwrap_or(a);
-                let ah = mask_ballots::word(self, idx, &hi(&s[0])).or_else(|| lockstep::word(self, idx, &s[0], true))
+                let a = mask_ballots::word(self, idx, &s[0])
+                    .or_else(|| lockstep::word(self, idx, &s[0], false))
+                    .unwrap_or(a);
+                let ah = mask_ballots::word(self, idx, &hi(&s[0]))
+                    .or_else(|| lockstep::word(self, idx, &s[0], true))
                     .map_or_else(|| r(&hi(&s[0])), Ok)?;
                 self.ws(&d, &format!("(countbits({a}) + countbits({ah}))"))?;
                 self.line(&format!("scc = ({} != 0u) ? 1u : 0u;", name(&d)?));
                 Ok(())
             }
             "s_bcnt1_i32_b32" => {
-                let a = mask_ballots::word(self, idx, &s[0]).or_else(|| lockstep::word(self, idx, &s[0], false)).unwrap_or(a);
+                let a = mask_ballots::word(self, idx, &s[0])
+                    .or_else(|| lockstep::word(self, idx, &s[0], false))
+                    .unwrap_or(a);
                 self.ws(&d, &format!("countbits({a})"))?;
                 self.line(&format!("scc = ({} != 0u) ? 1u : 0u;", name(&d)?));
                 Ok(())
@@ -374,15 +416,20 @@ impl<'a> Emitter<'a> {
                 self.ws(&d, &ff0_b64_expr(&a, &ah))
             }
             "s_ff1_i32_b32" => {
-                let a = mask_ballots::word(self, idx, &s[0]).or_else(|| lockstep::word(self, idx, &s[0], false)).unwrap_or(a);
+                let a = mask_ballots::word(self, idx, &s[0])
+                    .or_else(|| lockstep::word(self, idx, &s[0], false))
+                    .unwrap_or(a);
                 self.ws(&d, &format!("firstbitlow({a})"))
             }
             // s_ff1_i32_b64 is firstbitlow over the 64-bit value: the low word
             // decides when it is nonzero, otherwise the high word.
             "s_ff1_i32_b64" => {
                 self.touch(&hi(&s[0]));
-                let a = mask_ballots::word(self, idx, &s[0]).or_else(|| lockstep::word(self, idx, &s[0], false)).unwrap_or(a);
-                let ah = mask_ballots::word(self, idx, &hi(&s[0])).or_else(|| lockstep::word(self, idx, &s[0], true))
+                let a = mask_ballots::word(self, idx, &s[0])
+                    .or_else(|| lockstep::word(self, idx, &s[0], false))
+                    .unwrap_or(a);
+                let ah = mask_ballots::word(self, idx, &hi(&s[0]))
+                    .or_else(|| lockstep::word(self, idx, &s[0], true))
                     .map_or_else(|| r(&hi(&s[0])), Ok)?;
                 self.ws(&d, &ff1_b64_expr(&a, &ah))
             }
@@ -395,7 +442,7 @@ impl<'a> Emitter<'a> {
             }
             "s_getpc_b64" => {
                 // Address of the next instruction, relative to the program start.
-                self.ws(&d, &format!("{:#x}u", ins.offset as u32 + 4))?;
+                self.ws(&d, &format!("{:#x}u", u32::try_from(ins.offset).expect("a program under 4 GiB") + 4))?;
                 let dh = hi(&d);
                 self.touch(&dh);
                 self.ws(&dh, "0u")
@@ -510,13 +557,13 @@ impl<'a> Emitter<'a> {
         let m = ins.mnemonic.as_str();
         let d = ins.dst.first().cloned();
         let d = d.ok_or("no dst")?;
-        let imm = format!("{:#x}u", ins.aux.imm as i32 as u32);
+        let imm = format!("{:#x}u", crate::rdna2::low_word(ins.aux.imm));
         let mask = modeled_hwreg_mask(ins.raw[0]);
         match m {
             "s_version" => Ok(()),
             "s_subvector_loop_end" => {
-                let target = ins.offset as i64 + 4 + 4 * ins.aux.imm;
-                if !self.insns.iter().any(|x| x.offset as i64 == target) {
+                let target = ins.pc() + 4 + 4 * ins.aux.imm;
+                if !self.insns.iter().any(|x| x.pc() == target) {
                     return Err("s_subvector_loop_end targets outside the decoded instructions".into());
                 }
                 if self.paired || self.resolve_wave32 {
@@ -528,12 +575,13 @@ impl<'a> Emitter<'a> {
             }
             "s_movk_i32" => self.ws(&d, &imm),
             "s_cmovk_i32" => self.ws(&d, &format!("((scc != 0u) ? {imm} : {})", name(&d)?)),
-            "s_setreg_imm32_b32" | "s_setreg_b32" | "s_getreg_b32"
-                if mask != 0 => {
+            "s_setreg_imm32_b32" | "s_setreg_b32" | "s_getreg_b32" if mask != 0 => {
                 let id = ins.raw[0] & 63;
                 let shift = (ins.raw[0] >> 6) & 31;
                 let width = ((ins.raw[0] >> 11) & 31) + 1;
-                if shift + width > 32 { return Err("hardware register field exceeds word".into()); }
+                if shift + width > 32 {
+                    return Err("hardware register field exceeds word".into());
+                }
                 // Reads must be known in full. Writes need only update the
                 // intersection with the modeled register.
                 if m == "s_getreg_b32" && mask != u32::MAX >> (32 - width) {
@@ -554,8 +602,8 @@ impl<'a> Emitter<'a> {
                 Ok(())
             }
             // Other hardware-register writes and counter waits do not change the modeled state.
-            "s_setreg_imm32_b32" | "s_setreg_b32" | "s_waitcnt_vscnt" | "s_waitcnt_vmcnt"
-            | "s_waitcnt_expcnt" | "s_waitcnt_lgkmcnt" => Ok(()),
+            "s_setreg_imm32_b32" | "s_setreg_b32" | "s_waitcnt_vscnt" | "s_waitcnt_vmcnt" | "s_waitcnt_expcnt"
+            | "s_waitcnt_lgkmcnt" => Ok(()),
             "s_addk_i32" => {
                 let a = name(&d)?;
                 let sum = format!("t{}", self.tmp);
@@ -588,20 +636,8 @@ impl<'a> Emitter<'a> {
         let c = match m {
             "s_bitcmp0_b32" => format!("((({} >> ({} & 31u)) & 1u) == 0u)", r(&s[0])?, r(&s[1])?),
             "s_bitcmp1_b32" => format!("((({} >> ({} & 31u)) & 1u) != 0u)", r(&s[0])?, r(&s[1])?),
-            "s_cmp_eq_u64" => format!(
-                "({} == {} && {} == {})",
-                r(&s[0])?,
-                r(&s[1])?,
-                r(&hi(&s[0]))?,
-                r(&hi(&s[1]))?
-            ),
-            "s_cmp_lg_u64" => format!(
-                "({} != {} || {} != {})",
-                r(&s[0])?,
-                r(&s[1])?,
-                r(&hi(&s[0]))?,
-                r(&hi(&s[1]))?
-            ),
+            "s_cmp_eq_u64" => format!("({} == {} && {} == {})", r(&s[0])?, r(&s[1])?, r(&hi(&s[0]))?, r(&hi(&s[1]))?),
+            "s_cmp_lg_u64" => format!("({} != {} || {} != {})", r(&s[0])?, r(&s[1])?, r(&hi(&s[0]))?, r(&hi(&s[1]))?),
             _ => self.int_compare(m, &s[0], &s[1])?,
         };
         self.line(&format!("scc = {c} ? 1u : 0u;"));

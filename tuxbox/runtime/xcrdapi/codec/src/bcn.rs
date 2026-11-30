@@ -39,7 +39,9 @@ pub const COLOUR_CODE: [u8; 4] = [0, 2, 3, 1];
 /// then colour).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct State {
+    /// Endpoint bytes.
     pub ep: [u8; 8],
+    /// Index bytes.
     pub ix: [u8; 32],
 }
 
@@ -52,24 +54,11 @@ struct Layout {
 
 fn layout(format: Format) -> Layout {
     match format {
-        Format::Bc3 => Layout {
-            ep_bits: &[8, 8, 5, 6, 5, 5, 6, 5],
-            alpha: 16,
-            colour: 16,
-            pairs: &bc3::PAIRS,
-        },
-        Format::Bc4 => Layout {
-            ep_bits: &[8, 8],
-            alpha: 16,
-            colour: 0,
-            pairs: &bc4::PAIRS,
-        },
-        _ => Layout {
-            ep_bits: &[8, 8, 8, 8],
-            alpha: 32,
-            colour: 0,
-            pairs: &bc5::PAIRS,
-        },
+        Format::Bc3 => Layout { ep_bits: &[8, 8, 5, 6, 5, 5, 6, 5], alpha: 16, colour: 16, pairs: &bc3::PAIRS },
+        Format::Bc4 => Layout { ep_bits: &[8, 8], alpha: 16, colour: 0, pairs: &bc4::PAIRS },
+        Format::Bc1 | Format::Bc5 | Format::Bc6h | Format::Bc7 => {
+            Layout { ep_bits: &[8, 8, 8, 8], alpha: 32, colour: 0, pairs: &bc5::PAIRS }
+        }
     }
 }
 
@@ -78,7 +67,7 @@ fn dictionary(format: Format, k: usize) -> State {
     let (ep, ix): (&[u8], &[u8]) = match format {
         Format::Bc3 => (&bc3::DICTIONARY[k].0, &bc3::DICTIONARY[k].1),
         Format::Bc4 => (&bc4::DICTIONARY[k].0, &bc4::DICTIONARY[k].1),
-        _ => (&bc5::DICTIONARY[k].0, &bc5::DICTIONARY[k].1),
+        Format::Bc1 | Format::Bc5 | Format::Bc6h | Format::Bc7 => (&bc5::DICTIONARY[k].0, &bc5::DICTIONARY[k].1),
     };
     st.ep[..ep.len()].copy_from_slice(ep);
     st.ix[..ix.len()].copy_from_slice(ix);
@@ -94,7 +83,7 @@ fn record(format: Format, l: &Layout, lanes: &Symbols, i: usize) -> (usize, usiz
         st.ix[base + 2 * k + 1] = p[1];
     };
     if format == Format::Bc4 {
-        let (e, x) = references(lanes.lane(0)[i] as u8, lanes.lane(1)[i] as u8);
+        let (e, x) = references((lanes.lane(0)[i] & 0xff) as u8, (lanes.lane(1)[i] & 0xff) as u8);
         st.ep[0] = residual(lanes.lane(2)[i], 8);
         st.ep[1] = residual(lanes.lane(3)[i], 8);
         for k in 0..8 {
@@ -170,7 +159,7 @@ pub fn pack(format: Format, st: &State, out: &mut [u8]) {
             pack_alpha(st.ep[0], st.ep[1], &st.ix[..16], &mut out[..8]);
             pack_alpha(st.ep[2], st.ep[3], &st.ix[16..], &mut out[8..16]);
         }
-        _ => {
+        Format::Bc1 | Format::Bc3 | Format::Bc6h | Format::Bc7 => {
             pack_alpha(st.ep[0], st.ep[1], &st.ix[..16], &mut out[..8]);
             pack_colour(&st.ep[2..8], &st.ix[16..], &mut out[8..16]);
         }
@@ -196,7 +185,7 @@ pub fn assemble(format: Format, lanes: &Symbols, out: &mut [u8]) -> Report {
         let e = get(er, &mut report);
         let x = get(xr, &mut report);
         for (k, &bits) in l.ep_bits.iter().enumerate() {
-            st.ep[k] = st.ep[k].wrapping_add(e.ep[k]) & ((1u16 << bits) - 1) as u8;
+            st.ep[k] = st.ep[k].wrapping_add(e.ep[k]) & (((1u16 << bits) - 1) & 0xff) as u8;
         }
         for p in 0..l.alpha + l.colour {
             let mask = if p < l.alpha { 7 } else { 3 };

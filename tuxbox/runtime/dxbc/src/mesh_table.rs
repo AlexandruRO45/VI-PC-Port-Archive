@@ -7,23 +7,36 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+/// A descriptor-table binding a mesh program reads through a user-data SGPR.
 #[derive(Clone, Copy)]
 pub struct MeshTableBinding {
+    /// The root parameter that holds the table.
     pub parameter: usize,
+    /// Binding class: 0 SRV, 1 UAV, 2 CBV.
     pub kind: u32,
+    /// Shader register.
     pub register: u32,
+    /// Register space.
     pub space: u32,
+    /// Structured stride in dwords, for a structured buffer.
     pub stride_words: Option<u32>,
 }
 
+/// The physical bindings of a mesh program, matched to its root signature.
 pub struct MeshLayout {
+    /// Table bindings by `(SGPR, byte offset in the table)`.
     pub tables: BTreeMap<(u8, u32), MeshTableBinding>,
+    /// Root raw buffers by SGPR: `(register, space)`.
     pub raw: BTreeMap<u8, (u32, u32)>,
+    /// Root constants by SGPR: `(register, space, count)`.
     pub constants: BTreeMap<u8, (u32, u32, u32)>,
+    /// Root parameters the program binds at a different register or space, with what it binds there.
     pub replacements: BTreeMap<usize, RootParamKind>,
 }
 
 impl MeshLayout {
+    /// The layout of the mesh program in a DXBC container, against `root`.
+    #[must_use]
     pub fn from_shader(bytes: &[u8], root: &RootSig) -> Option<Self> {
         let container = Dxbc::parse(bytes).ok()?;
         let chunk = |tag| {
@@ -42,6 +55,7 @@ impl MeshLayout {
     /// The same physical layout for the pixel program of a mesh pipeline. It
     /// receives its tables in the same scalar registers as the mesh program,
     /// and can also hold unordered-access textures.
+    #[must_use]
     pub fn from_pixel_shader(bytes: &[u8], root: &RootSig) -> Option<Self> {
         let container = Dxbc::parse(bytes).ok()?;
         let chunk = |tag| {
@@ -57,6 +71,8 @@ impl MeshLayout {
         Self::read_stage(&program, &resources, root, true)
     }
 
+    /// The layout of a raw mesh program with its PSV resources, against `root`.
+    #[must_use]
     pub fn read(program: &[u8], resources: &[[u32; 4]], root: &RootSig) -> Option<Self> {
         Self::read_stage(program, resources, root, false)
     }
@@ -72,12 +88,18 @@ impl MeshLayout {
         let mut expanded = BTreeSet::new();
         for &[ty, space, lower, upper] in resources {
             let count = upper.checked_sub(lower)?.checked_add(1)?;
-            if count > 128 || expanded.len() + count as usize > 128 { return None; }
+            if count > 128 || expanded.len() + count as usize > 128 {
+                return None;
+            }
             for register in lower..=upper {
-                if !expanded.insert((ty, space, register)) { return None; }
+                if !expanded.insert((ty, space, register)) {
+                    return None;
+                }
             }
         }
-        if used.len() != expanded.len() { return None; }
+        if used.len() != expanded.len() {
+            return None;
+        }
         let mut result = Self {
             tables: BTreeMap::new(),
             raw: BTreeMap::new(),
@@ -100,12 +122,10 @@ impl MeshLayout {
             }
             let index = (location >> 16) as usize;
             let root_param = root.params.get(index)?;
-            let sgpr = ((location >> 8) as u8).checked_add(8)?;
+            let sgpr = (((location >> 8) & 0xff) as u8).checked_add(8)?;
             if sgpr >= 104
                 || (root_param.visibility != 0 && root_param.visibility != own_visibility)
-                || parameter_sgprs
-                    .insert(index, sgpr)
-                    .is_some_and(|old| old != sgpr)
+                || parameter_sgprs.insert(index, sgpr).is_some_and(|old| old != sgpr)
             {
                 return None;
             }
@@ -148,7 +168,7 @@ impl MeshLayout {
             {
                 return None;
             }
-            for reg in sgpr..sgpr + width as u8 {
+            for reg in sgpr..sgpr + u8::try_from(width).expect("at most 104 (checked above)") {
                 if sgprs.insert(reg, index).is_some_and(|old| old != index) {
                     return None;
                 }
@@ -167,11 +187,7 @@ impl MeshLayout {
                         space,
                         stride_words: (ty == 5).then_some(shape / 4),
                     };
-                    if result
-                        .tables
-                        .insert((sgpr, offset.checked_mul(4)?), binding)
-                        .is_some()
-                    {
+                    if result.tables.insert((sgpr, offset.checked_mul(4)?), binding).is_some() {
                         return None;
                     }
                     ranges.entry(index).or_default().push(RootRange {
@@ -182,55 +198,29 @@ impl MeshLayout {
                         offset_in_table: offset / 8,
                     });
                 }
-                RootParamKind::Descriptor {
-                    kind: 3,
-                    register: original,
-                    space: original_space,
-                } if class == 0x100
-                    && offset == 0
-                    && user.contains(&[1, 0, 2, register, location >> 8]) =>
+                RootParamKind::Descriptor { kind: 3, register: original, space: original_space }
+                    if class == 0x100 && offset == 0 && user.contains(&[1, 0, 2, register, location >> 8]) =>
                 {
                     if result.raw.insert(sgpr, (register, space)).is_some() {
                         return None;
                     }
                     if (register, space) != (*original, *original_space) {
-                        result.replacements.insert(
-                            index,
-                            RootParamKind::Descriptor {
-                                kind: 3,
-                                register,
-                                space,
-                            },
-                        );
+                        result.replacements.insert(index, RootParamKind::Descriptor { kind: 3, register, space });
                     }
                 }
-                RootParamKind::Constants {
-                    register: original,
-                    space: original_space,
-                    num32,
-                } if class == 2
-                    && offset == 0
-                    && user.contains(&[0, 0, *num32, register, location >> 8]) =>
+                RootParamKind::Constants { register: original, space: original_space, num32 }
+                    if class == 2 && offset == 0 && user.contains(&[0, 0, *num32, register, location >> 8]) =>
                 {
-                    if result
-                        .constants
-                        .insert(sgpr, (register, space, *num32))
-                        .is_some()
-                    {
+                    if result.constants.insert(sgpr, (register, space, *num32)).is_some() {
                         return None;
                     }
                     if (register, space) != (*original, *original_space) {
-                        result.replacements.insert(
-                            index,
-                            RootParamKind::Constants {
-                                register,
-                                space,
-                                num32: *num32,
-                            },
-                        );
+                        result.replacements.insert(index, RootParamKind::Constants { register, space, num32: *num32 });
                     }
                 }
-                _ => return None,
+                RootParamKind::Table(_) | RootParamKind::Constants { .. } | RootParamKind::Descriptor { .. } => {
+                    return None;
+                }
             }
         }
         for (index, mut used) in ranges {
@@ -238,33 +228,25 @@ impl MeshLayout {
                 return None;
             };
             used.sort_by_key(|r| r.offset_in_table);
-            if used
-                .windows(2)
-                .any(|p| p[0].offset_in_table == p[1].offset_in_table)
-            {
+            if used.windows(2).any(|p| p[0].offset_in_table == p[1].offset_in_table) {
                 return None;
             }
-            if used.iter().any(|r| {
-                table_slot(original, r.offset_in_table)
-                    != Some((r.range_type, r.base_register, r.space))
-            }) {
-                result
-                    .replacements
-                    .insert(index, RootParamKind::Table(used));
+            if used
+                .iter()
+                .any(|r| table_slot(original, r.offset_in_table) != Some((r.range_type, r.base_register, r.space)))
+            {
+                result.replacements.insert(index, RootParamKind::Table(used));
             }
         }
         Some(result)
     }
 
+    /// Whether a table binding reads through SGPR `sgpr`.
+    #[must_use]
     pub fn takes_sgpr(&self, sgpr: u8) -> bool {
-        self.tables
-            .range((sgpr, 0)..=(sgpr, u32::MAX))
-            .next()
-            .is_some()
+        self.tables.range((sgpr, 0)..=(sgpr, u32::MAX)).next().is_some()
             || self.raw.contains_key(&sgpr)
-            || sgpr
-                .checked_sub(1)
-                .is_some_and(|low| self.raw.contains_key(&low))
+            || sgpr.checked_sub(1).is_some_and(|low| self.raw.contains_key(&low))
             || self
                 .constants
                 .range(..=sgpr)
@@ -278,14 +260,10 @@ fn table_slot(ranges: &[RootRange], index: u32) -> Option<(u32, u32, u32)> {
     let mut end = 0;
     let mut found = None;
     for r in ranges {
-        let start = if r.offset_in_table == u32::MAX {
-            end
-        } else {
-            u64::from(r.offset_in_table)
-        };
+        let start = if r.offset_in_table == u32::MAX { end } else { u64::from(r.offset_in_table) };
         end = start + u64::from(r.num);
         if (start..end).contains(&index) {
-            let register = r.base_register.checked_add((index - start) as u32)?;
+            let register = r.base_register.checked_add(u32::try_from(index - start).ok()?)?;
             if found.replace((r.range_type, register, r.space)).is_some() {
                 return None;
             }
@@ -299,6 +277,7 @@ fn word(bytes: &[u8], at: usize) -> Option<u32> {
 }
 
 /// PSV resource type, register space, and inclusive bounds for each resource.
+#[must_use]
 pub fn shader_resources(bytes: &[u8]) -> Option<Vec<[u32; 4]>> {
     let container = Dxbc::parse(bytes).ok()?;
     let psv = container.chunk(b"PSV0")?;

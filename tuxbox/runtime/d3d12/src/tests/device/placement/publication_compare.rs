@@ -67,7 +67,10 @@ impl Rig {
         let device = hardware_device()?;
         assert!(crate::survey::install_handler());
         let queue = unsafe {
-            device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })
+            device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+                Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+                ..Default::default()
+            })
         }
         .unwrap();
         let pages = Pages::new(1024, VIRTUAL_ALLOCATION_TYPE(0));
@@ -164,7 +167,8 @@ impl Rig {
 
     fn read_back(&mut self, texture: &Arc<Texture>) -> Readback {
         let readback =
-            Readback::record(&self.device, D3D12_COMMAND_LIST_TYPE_DIRECT, &[texture.clone()], &self.spares).unwrap();
+            Readback::record(&self.device, D3D12_COMMAND_LIST_TYPE_DIRECT, std::slice::from_ref(texture), &self.spares)
+                .unwrap();
         self.tick += 1;
         unsafe {
             self.queue.ExecuteCommandLists(&[Some(readback.list.clone())]);
@@ -185,6 +189,7 @@ impl Rig {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn an_unchanged_publication_is_not_re_tiled() {
     for xmem in [false, true] {
         let Some(mut rig) = Rig::new(xmem) else { return };
@@ -209,6 +214,7 @@ fn an_unchanged_publication_is_not_re_tiled() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn a_title_write_after_a_publication_is_published_over() {
     for xmem in [false, true] {
         let Some(mut rig) = Rig::new(xmem) else { return };
@@ -231,6 +237,7 @@ fn a_title_write_after_a_publication_is_published_over() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn a_changed_image_is_published() {
     let Some(mut rig) = Rig::new(false) else { return };
     for desc in [whole(), holed(), volume()] {
@@ -261,6 +268,7 @@ fn a_changed_image_is_published() {
 
 /// The usual case: the GPU drew something else, title memory is untouched.
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn a_gpu_write_over_untouched_title_memory_is_published() {
     for xmem in [false, true] {
         let Some(mut rig) = Rig::new(xmem) else { return };
@@ -287,6 +295,7 @@ fn a_gpu_write_over_untouched_title_memory_is_published() {
 
 /// The copy leaves the padding between rows as the reused buffer held it.
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn row_padding_is_not_compared() {
     let Some(rig) = Rig::new(false) else { return };
     let texture = rig.texture(&holed());
@@ -304,6 +313,7 @@ fn row_padding_is_not_compared() {
 /// The last published texels can come back by way of the title. Only title
 /// memory that holds them now may be left alone.
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn returning_texels_are_compared_with_title_memory_as_it_is() {
     let Some(mut rig) = Rig::new(false) else { return };
     for desc in [whole(), holed()] {
@@ -330,6 +340,7 @@ fn returning_texels_are_compared_with_title_memory_as_it_is() {
 
 /// Two images over one range take turns: each publication restores its own.
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn a_publication_of_an_overlapping_image_is_noticed() {
     let Some(mut rig) = Rig::new(false) else { return };
     let texture = rig.texture(&whole());
@@ -368,6 +379,7 @@ fn the_baseline_of_a_mip_with_holes_holds_the_gpus_elements() {
 /// signalled in order, for skipped and stored publications alike, and not
 /// before title memory holds the texels.
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn the_fence_follows_skipped_and_stored_publications_in_order() {
     let Some(mut rig) = Rig::new(false) else { return };
     let texture = rig.texture(&holed());
@@ -397,7 +409,8 @@ fn the_fence_follows_skipped_and_stored_publications_in_order() {
         }
         let ready: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.unwrap();
         let readback =
-            Readback::record(&device, D3D12_COMMAND_LIST_TYPE_DIRECT, &[texture.clone()], &worker.spares).unwrap();
+            Readback::record(&device, D3D12_COMMAND_LIST_TYPE_DIRECT, std::slice::from_ref(&texture), &worker.spares)
+                .unwrap();
         unsafe {
             other.Wait(&worker.published, tick).unwrap();
             other.Signal(&title, tick).unwrap();
@@ -414,6 +427,7 @@ fn the_fence_follows_skipped_and_stored_publications_in_order() {
 /// A publication into plain XMem pages takes no native write, however many
 /// runs its holes make. A page that is not plain keeps it.
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn plain_xmem_pages_take_a_store() {
     for desc in [whole(), holed(), volume()] {
         let mut expected = Vec::new();
@@ -451,6 +465,7 @@ fn plain_xmem_pages_take_a_store() {
 /// XMem's watch on its own memory does not stop a store. The title's watch on
 /// a reservation that XMem committed a page in does.
 #[test]
+#[cfg_attr(miri, ignore = "calls GetModuleHandleW, which Miri cannot emulate")]
 fn a_page_under_the_titles_own_watch_keeps_the_native_write() {
     assert!(crate::survey::install_handler());
     TEST_EXPORTS.set(Some(Exports::new(fake_acquire, fake_release)));
@@ -486,6 +501,7 @@ fn a_page_under_the_titles_own_watch_keeps_the_native_write() {
 /// waits for each publication before the next copy, as `submit` has it wait,
 /// so each publication still stores the texels its own batch left.
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn publications_in_flight_share_one_buffer() {
     for share in [true, false] {
         let Some(mut rig) = Rig::new(false) else { return };
@@ -503,9 +519,14 @@ fn publications_in_flight_share_one_buffer() {
         let clear = rig.images_to_copy(&texture);
         let mut buffers = Vec::new();
         for tick in 1..=5u64 {
-            let readback =
-                Readback::record_with(&device, D3D12_COMMAND_LIST_TYPE_DIRECT, &[texture.clone()], &worker.spares, share)
-                    .unwrap();
+            let readback = Readback::record_with(
+                &device,
+                D3D12_COMMAND_LIST_TYPE_DIRECT,
+                std::slice::from_ref(&texture),
+                &worker.spares,
+                share,
+            )
+            .unwrap();
             buffers.push(readback.parts.buffer.as_raw().addr());
             unsafe {
                 rig.queue.ExecuteCommandLists(&[Some(clear[tick as usize % 2].clone())]);
@@ -534,6 +555,7 @@ fn publications_in_flight_share_one_buffer() {
 /// Every publication through a shared buffer sees its own copy: the second
 /// and third of three are read by the worker while later ones are queued.
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn a_shared_buffer_holds_the_batch_that_is_published() {
     let Some(mut rig) = Rig::new(false) else { return };
     let texture = rig.texture(&whole());
@@ -546,7 +568,13 @@ fn a_shared_buffer_holds_the_batch_that_is_published() {
     let mut readbacks = Vec::new();
     for tick in 1..=4u64 {
         let readback = Readback::record_with(
-            &rig.device, D3D12_COMMAND_LIST_TYPE_DIRECT, &[texture.clone()], &rig.spares, true).unwrap();
+            &rig.device,
+            D3D12_COMMAND_LIST_TYPE_DIRECT,
+            std::slice::from_ref(&texture),
+            &rig.spares,
+            true,
+        )
+        .unwrap();
         unsafe {
             rig.queue.ExecuteCommandLists(&[Some(lists[tick as usize % 2].clone())]);
             rig.queue.ExecuteCommandLists(&[Some(readback.list.clone())]);

@@ -15,19 +15,15 @@ fn slot(ins: &Insn) -> Result<Option<(Slot, u8, bool)>, String> {
     };
     let operands = |vector: u8, scalar: u8, lane: i64| {
         if vector < 128 && scalar < 128 && (0..32).contains(&lane) {
-            Some(((vector, lane as u8), scalar, write))
+            Some(((vector, u8::try_from(lane).ok()?), scalar, write))
         } else {
             None
         }
     };
     match (ins.dst.as_slice(), ins.src.as_slice(), write) {
-        ([Opnd::Vgpr(v)], [Opnd::Sgpr(s), Opnd::ConstInt(i), Opnd::Sgpr(0)], true) => {
-            operands(*v, *s, *i)
-        }
+        ([Opnd::Vgpr(v)], [Opnd::Sgpr(s), Opnd::ConstInt(i), Opnd::Sgpr(0)], true) => operands(*v, *s, *i),
         // Generic VOP3 decoding labels VDST as a VGPR; READLANE writes an SGPR.
-        ([Opnd::Vgpr(s)], [Opnd::Vgpr(v), Opnd::ConstInt(i), Opnd::Sgpr(0)], false) => {
-            operands(*v, *s, *i)
-        }
+        ([Opnd::Vgpr(s)], [Opnd::Vgpr(v), Opnd::ConstInt(i), Opnd::Sgpr(0)], false) => operands(*v, *s, *i),
         _ => None,
     }
     .map(Some)
@@ -48,29 +44,53 @@ fn touches(ins: &Insn, register: u8) -> bool {
         1
     };
     let overlaps = |op: &Opnd, width: u8| match *op {
-        Opnd::Vgpr(base) => register
-            .checked_sub(base)
-            .is_some_and(|offset| offset < width),
-        _ => false,
+        Opnd::Vgpr(base) => register.checked_sub(base).is_some_and(|offset| offset < width),
+        Opnd::Sgpr(_)
+        | Opnd::VccLo
+        | Opnd::VccHi
+        | Opnd::ExecLo
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstInt(_)
+        | Opnd::ConstF32(_)
+        | Opnd::Literal(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_) => false,
     };
     let (data, addr) = match ins.enc {
         Enc::Mimg if matches!(ins.op, 0 | 8) && ins.aux.imm == 1 && ins.aux.imm2 == 0 => {
             // Non-array 2D image_load/store consumes X and Y. A16 packs both
             // into one register; neither form touches the following VGPR.
             let a16 = ins.raw.get(1).is_some_and(|word| word & (1 << 30) != 0);
-            (ins.aux.mask.count_ones() as u8, if a16 { 1 } else { 2 })
+            (u8::try_from(ins.aux.mask.count_ones()).expect("an 8-bit mask"), if a16 { 1 } else { 2 })
         }
         Enc::Mimg => (
             if ins.mnemonic.starts_with("image_gather4") {
                 4
             } else {
-                ins.aux.mask.count_ones() as u8
+                u8::try_from(ins.aux.mask.count_ones()).expect("an 8-bit mask")
             },
             4,
         ),
         Enc::Mubuf => (width, 1),
         Enc::Flat => (width, width.max(2)),
-        _ => (width, width),
+        Enc::Sop2
+        | Enc::Sopk
+        | Enc::Sop1
+        | Enc::Sopc
+        | Enc::Sopp
+        | Enc::Smem
+        | Enc::Vop2
+        | Enc::Vop1
+        | Enc::Vopc
+        | Enc::Vop3
+        | Enc::Vinterp
+        | Enc::Ds
+        | Enc::Mtbuf
+        | Enc::Exp
+        | Enc::Unknown => (width, width),
     };
     // NSA encodes each address VGPR separately, including noncontiguous
     // coordinates and LOD. Only a packed address names a contiguous tuple.
@@ -81,21 +101,12 @@ fn touches(ins: &Insn, register: u8) -> bool {
 pub(super) fn declarations(code: &[Insn], out: &mut String) -> Result<(), String> {
     let mut live = BTreeMap::new();
     let mut slots = BTreeSet::new();
-    let branches: Vec<_> = code
-        .iter()
-        .filter_map(|ins| target(ins).map(|to| (ins.offset, to)))
-        .collect();
+    let branches: Vec<_> = code.iter().filter_map(|ins| target(ins).map(|to| (ins.offset, to))).collect();
     for ins in code {
         if let Some((key, s, write)) = slot(ins)? {
             if write {
-                if live
-                    .insert(key, (s, ins.offset, false))
-                    .is_some_and(|(_, _, read)| !read)
-                {
-                    return Err(format!(
-                        "overlapping scalar lane spills at {:#x}",
-                        ins.offset
-                    ));
+                if live.insert(key, (s, ins.offset, false)).is_some_and(|(_, _, read)| !read) {
+                    return Err(format!("overlapping scalar lane spills at {:#x}", ins.offset));
                 }
                 slots.insert(key);
             } else {
@@ -104,14 +115,10 @@ pub(super) fn declarations(code: &[Insn], out: &mut String) -> Result<(), String
                 };
                 if *original != s
                     || branches.iter().any(|&(from, to)| {
-                        !(*start..ins.offset).contains(&from)
-                            && (*start + 1..=ins.offset).contains(&to)
+                        !(*start..ins.offset).contains(&from) && (*start + 1..=ins.offset).contains(&to)
                     })
                 {
-                    return Err(format!(
-                        "scalar lane restore without matching write at {:#x}",
-                        ins.offset
-                    ));
+                    return Err(format!("scalar lane restore without matching write at {:#x}", ins.offset));
                 }
                 // Separate return blocks may both reload this lane. Reading
                 // the guest VGPR leaves its saved value available.
@@ -128,26 +135,19 @@ pub(super) fn declarations(code: &[Insn], out: &mut String) -> Result<(), String
     if !vectors.is_empty() {
         for ins in code {
             if slot(ins)?.is_none() && vectors.iter().any(|&v| touches(ins, v)) {
-                return Err(format!(
-                    "vector operation overlaps scalar lane spill at {:#x}",
-                    ins.offset
-                ));
+                return Err(format!("vector operation overlaps scalar lane spill at {:#x}", ins.offset));
             }
         }
     }
     for (v, i) in slots {
-        writeln!(out, "uint savedLane{v}_{i};").unwrap();
+        let _ = writeln!(out, "uint savedLane{v}_{i};");
     }
     Ok(())
 }
 
 pub(super) fn emit(ins: &Insn) -> Result<Option<String>, String> {
     Ok(slot(ins)?.map(|((v, i), s, write)| {
-        if write {
-            format!("savedLane{v}_{i} = s[{s}];")
-        } else {
-            format!("s[{s}] = savedLane{v}_{i};")
-        }
+        if write { format!("savedLane{v}_{i} = s[{s}];") } else { format!("s[{s}] = savedLane{v}_{i};") }
     }))
 }
 

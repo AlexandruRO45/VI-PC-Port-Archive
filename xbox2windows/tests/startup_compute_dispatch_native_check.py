@@ -35,6 +35,7 @@ run as written, step 4 uses the published translation, and the check exits 77. E
 """
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -341,6 +342,51 @@ def texture_outputs(directory, consumer, dxc_dir, adapter, capability_refusal):
     assert not published, published
 
 
+def native_totals(consumer, dxc_dir, adapter, case):
+    with tempfile.TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        _, env = prepare_case(directory, adapter)
+        env.update(X2W_NATIVE_SHADERS=dxc_dir, X2W_NATIVE_SHADERS_ONLY='1')
+        env.pop('X2W_NATIVE_COMPUTE_PACK', None)
+        mode = 'dispatch-native-totals-refusals' if case == 'refusals' else 'dispatch-native-totals'
+        if case == 'compile':
+            path = directory / 'program'
+            program = path.read_bytes()
+            assert program.count(LOAD_X8) == 1
+            path.write_bytes(program.replace(LOAD_X8, LOADS_X4))
+
+        got, result = dispatch(directory, consumer, env, mode, probe=True)
+        reports = lines(result, 'x2w-render native shader totals:')
+        assert reports, result.stderr[-3000:]
+        report = reports[-1]
+        match = re.fullmatch(
+            r'x2w-render native shader totals: compute compiles=(\d+) total_ms=([\d.]+) '
+            r'max_ms=([\d.]+) draw_lock_ms=([\d.]+); '
+            r'graphics compiles=0 total_ms=0\.000 max_ms=0\.000 draw_lock_ms=0\.000; '
+            r'compute refusal_overflow=0(.*)', report)
+        assert match, report
+        count, total, maximum, locked, reasons = match.groups()
+        assert 0 <= float(maximum) <= float(total) <= float(locked) and float(locked) > 0, report
+
+        untouched = [C.SENTINEL] * C.WORDS
+        if case == 'refusals':
+            assert got == untouched and count == '0' and float(total) == 0, report
+            assert len(lines(result, 'not translated natively: ')) == 16, result.stderr[-3000:]
+            assert reasons == (' "unaligned descriptor table entry"=11'
+                               ' "compute state block A is not 28 bytes"=10'), report
+        else:
+            for diagnostic in CAPABILITY_REFUSALS:
+                if lines(result, diagnostic):
+                    assert got == untouched and count == '0', report
+                    print(f'SKIP on {adapter}: {diagnostic}')
+                    return 77
+            assert got == C.expected('A'), 'native Dispatch output differed from the CPU reference'
+            assert lines(result, 'translated natively: '), result.stderr[-3000:]
+            assert count == '1' and 0 < float(total) == float(maximum) and not reasons, report
+        print(report)
+        return 0
+
+
 def main(consumer, dxc_dir, adapter):
     scalar_window_case(consumer, dxc_dir, adapter)
     with tempfile.TemporaryDirectory() as temporary:
@@ -426,6 +472,8 @@ def main(consumer, dxc_dir, adapter):
 
 
 if __name__ == '__main__':
+    if len(sys.argv) == 5 and sys.argv[3] in ('warp', 'hardware') and sys.argv[4] in ('refusals', 'compile'):
+        sys.exit(native_totals(*sys.argv[1:]))
     if len(sys.argv) != 4 or sys.argv[3] not in ('warp', 'hardware'):
         sys.exit(__doc__)
     main(*sys.argv[1:])

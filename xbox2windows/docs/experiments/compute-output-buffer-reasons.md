@@ -77,7 +77,9 @@ failed, checked in this order:
 
 1. `an output UAV interval is empty`
 2. `an output UAV interval is not whole dwords`
-3. `an output UAV interval is over 16 MiB`
+3. `an output UAV interval exceeds the D3D12 buffer view element limit`: more than 2^27 elements in the title's
+   view, or more than 2^27 dwords in the raw UAV made from it. It was `an output UAV interval is over 16 MiB`, the
+   size of the snapshot copies; a token's buffer is bound in place and is not copied.
 4. `an output UAV interval is not 16-byte aligned in its buffer`
 5. `an output UAV interval starts past its buffer`
 6. `an output UAV interval crosses the end of its buffer`
@@ -87,10 +89,12 @@ element, element count, stride, flags, backing width, byte offset and byte count
 
 `tests/startup_compute_token_interval_check.py` publishes case A with 32-byte table records through
 `gfx2hlsl.py --pending` and binds a raw slot-19 view at byte 16 of the placed output buffer. Words 4-315 match.
-Conditions 2, 3 and 4 then each come from one replaced view description (an R16_UINT view of one element, a raw
-view of 16 MiB + 16 bytes of a committed buffer 64 KiB over 16 MiB, an R32_UINT view at byte 4), and each dispatch
-refuses with its own reason in the log and the census and leaves every word at its sentinel. Conditions 1, 5 and 6
-need a view that D3D12 rejects when it is created: with the debug layer on, the device is removed at
+Conditions 2 and 4 then each come from one replaced view description (an R16_UINT view of one element, an
+R32_UINT view at byte 4), and each dispatch refuses with its own reason in the log and the census and leaves every
+word at its sentinel. A raw view of 16 MiB + 16 bytes of a committed buffer 64 KiB over 16 MiB is bound
+(`offset=0 bytes=16777232 result=bound`, no refusal). The fixture does not read that buffer back, so it shows
+the binding, not the written values. Conditions 1, 3, 5 and 6 need a view
+that D3D12 rejects when it is created: with the debug layer on, the device is removed at
 `CreateUnorderedAccessView`, so no fixture creates one.
 
 ```powershell

@@ -42,15 +42,17 @@ impl<'a> Emitter<'a> {
         }
         let (_, n) = sig_type(&self.ex.input_sig[ei]);
         let field = if n == 1 { format!("i.i{ei}") } else { format!("i.i{ei}.{}", XYZW[k]) };
-        let raw = |index: usize| -> String {
-            format!("asuint(GetAttributeAtVertex({field}, {index}))")
-        };
+        let raw = |index: usize| -> String { format!("asuint(GetAttributeAtVertex({field}, {index}))") };
         let half = |index: usize| -> String {
             let h = raw(index);
             if high { format!("(({h} >> 16u) & 0xffffu)") } else { format!("({h} & 0xffffu)") }
         };
         let vertex = |index: usize| {
-            if packed.is_some() { format!("GetAttributeAtVertex({field}, {index})") } else { format!("f16tof32({})", half(index)) }
+            if packed.is_some() {
+                format!("GetAttributeAtVertex({field}, {index})")
+            } else {
+                format!("f16tof32({})", half(index))
+            }
         };
         let (p0, p1, p2v) = (vertex(0), vertex(1), vertex(2));
         if packed.is_some() && !self.pulled_attrs.contains(&attr) {
@@ -99,13 +101,19 @@ impl<'a> Emitter<'a> {
         let mut m = ins.mnemonic.clone();
         let s = &ins.src;
         let d = ins.dst.first().cloned().ok_or("no dst")?;
-        if self.required_wave_size == Some(64) && self.packed.as_ref().is_some_and(|p| p.lane_masks.contains(&self.cur_idx)) {
+        if self.required_wave_size == Some(64)
+            && self.packed.as_ref().is_some_and(|p| p.lane_masks.contains(&self.cur_idx))
+        {
             self.touch(&hi(&s[2]));
         }
         if m == GROUP_GATHER {
             let idx = self.cur_idx;
-            if !self.compute_swizzle { return Err("group gather outside a group exchange".into()); }
-            if self.hoisted_swizzle != Some(idx) { self.emit_compute_swizzle(idx, ins, &[])?; }
+            if !self.compute_swizzle {
+                return Err("group gather outside a group exchange".into());
+            }
+            if self.hoisted_swizzle != Some(idx) {
+                self.emit_compute_swizzle(idx, ins, &[])?;
+            }
             return self.wv(&d, &format!("swizzle{idx}"));
         }
         if m == "tb_reflection_prefix32" {
@@ -134,25 +142,31 @@ impl<'a> Emitter<'a> {
             return self.emit_lockstep_dpp_move(d, ins);
         }
         if ins.enc == Enc::Vop2 && ins.op == wave_sum::DPP8_EXCHANGE {
-            return self.emit_dpp8_exchange(m.clone(), s, d, ins);
+            return self.emit_dpp8_exchange(&m, s, d, ins);
         }
         if ins.enc == Enc::Vop2 && ins.op == wave_sum::DPP_REDUCE {
-            return self.emit_dpp_reduce(m.clone(), s, d, ins);
+            return self.emit_dpp_reduce(&m, s, d, ins);
         }
         if ins.enc == Enc::Vop3 && ins.op == wave_sum::READ_LANE {
             if self.pixel_wave {
-                if self.pixel_sum && s[1] == Opnd::ConstInt(32) { return self.ws(&d, "0u"); }
+                if self.pixel_sum && s[1] == Opnd::ConstInt(32) {
+                    return self.ws(&d, "0u");
+                }
                 return self.ws(&d, &r(&s[0])?);
             }
             let lane = r(&s[1])?;
             let lane = if matches!(s[1], Opnd::Sgpr(_)) {
                 let width = self.required_wave_size.ok_or("missing width for scan lane read")?;
                 format!("({lane} & {}u)", width - 1)
-            } else { lane };
+            } else {
+                lane
+            };
             let value = r(&s[0])?;
             let read = if self.portable_wave64 {
                 format!("tb_reduction_read({}, {value}, {lane})", wave_sum::portable_lane_id(compute_group(self.ex)))
-            } else { format!("WaveReadLaneAt({value}, {lane})") };
+            } else {
+                format!("WaveReadLaneAt({value}, {lane})")
+            };
             return self.ws(&d, &read);
         }
         if ins.enc == Enc::Vop2 && ins.op == OP_LOCAL_EXTREMA {
@@ -183,7 +197,7 @@ impl<'a> Emitter<'a> {
                 "asuint({f}((({} & 1u) != 0u) ? asfloat({}) : asfloat({:#x}u)))",
                 r(&s[1])?,
                 r(&s[0])?,
-                ins.aux.imm as u32
+                crate::rdna2::low_word(ins.aux.imm)
             );
             return self.ws(&d, &e);
         }
@@ -197,9 +211,19 @@ impl<'a> Emitter<'a> {
             return Err("unsupported 16-bit operand select".into());
         }
         // These are translated before SDWA operand selection (`emit_sdwa`) and would ignore it.
-        if ins.aux.sdwa.is_some() && matches!(m.as_str(), "v_add_co_ci_u32" | "v_sub_co_ci_u32"
-            | "v_subrev_co_ci_u32" | "v_fmac_f16" | "v_fmamk_f16" | "v_fmaak_f16"
-            | "v_movrels_b32" | "v_movreld_b32" | "v_movrelsd_b32")
+        if ins.aux.sdwa.is_some()
+            && matches!(
+                m.as_str(),
+                "v_add_co_ci_u32"
+                    | "v_sub_co_ci_u32"
+                    | "v_subrev_co_ci_u32"
+                    | "v_fmac_f16"
+                    | "v_fmamk_f16"
+                    | "v_fmaak_f16"
+                    | "v_movrels_b32"
+                    | "v_movreld_b32"
+                    | "v_movrelsd_b32"
+            )
         {
             return Err("unsupported SDWA form".into());
         }
@@ -211,22 +235,35 @@ impl<'a> Emitter<'a> {
             let mut e = match o {
                 // Inline selector 248 has distinct binary16 and binary32 values.
                 Opnd::ConstF32(value) => f(&Opnd::ConstF32(inline_half_value(*value)))?,
-                _ => format!("f16tof32(({}) & 0xffffu)", r(o)?),
+                Opnd::Sgpr(_)
+                | Opnd::Vgpr(_)
+                | Opnd::VccLo
+                | Opnd::VccHi
+                | Opnd::ExecLo
+                | Opnd::ExecHi
+                | Opnd::M0
+                | Opnd::Scc
+                | Opnd::Null
+                | Opnd::ConstInt(_)
+                | Opnd::Literal(_)
+                | Opnd::Raw(_)
+                | Opnd::Temp(_) => format!("f16tof32(({}) & 0xffffu)", r(o)?),
             };
-            if ins.enc == Enc::Vop3 {
-                if let Some(i) = s.iter().position(|x| std::ptr::eq(x, o)) {
-                    if (ins.aux.mask >> i) & 1 != 0 {
-                        e = format!("abs({e})");
-                    }
-                    if (ins.aux.mask >> (3 + i)) & 1 != 0 {
-                        e = format!("(-{e})");
-                    }
+            if ins.enc == Enc::Vop3
+                && let Some(i) = s.iter().position(|x| std::ptr::eq(x, o))
+            {
+                if (ins.aux.mask >> i) & 1 != 0 {
+                    e = format!("abs({e})");
+                }
+                if (ins.aux.mask >> (3 + i)) & 1 != 0 {
+                    e = format!("(-{e})");
                 }
             }
             Ok(e)
         };
         let hres = |e| format!("tb_f16_rne({})", Self::float_result(ins, e));
-        let half_binary = matches!(m.as_str(), "v_add_f16" | "v_sub_f16" | "v_subrev_f16" | "v_mul_f16" | "v_max_f16" | "v_min_f16");
+        let half_binary =
+            matches!(m.as_str(), "v_add_f16" | "v_sub_f16" | "v_subrev_f16" | "v_mul_f16" | "v_max_f16" | "v_min_f16");
         if ins.aux.sdwa.is_none() && half_binary {
             let (a, b) = (h16(&s[0])?, h16(&s[1])?);
             let e = match m.as_str() {
@@ -251,16 +288,22 @@ impl<'a> Emitter<'a> {
         let modified_half_bits = || -> Result<String, String> {
             let mut bits = half_operand_bits(&s[0])?;
             if ins.enc == Enc::Vop3 {
-                if ins.aux.mask & 1 != 0 { bits = format!("(({bits}) & 0x7fffu)"); }
-                if ins.aux.mask & 8 != 0 { bits = format!("(({bits}) ^ 0x8000u)"); }
+                if ins.aux.mask & 1 != 0 {
+                    bits = format!("(({bits}) & 0x7fffu)");
+                }
+                if ins.aux.mask & 8 != 0 {
+                    bits = format!("(({bits}) ^ 0x8000u)");
+                }
             }
             Ok(bits)
         };
         let half_int_src = integer_to_half(&m);
         if ins.aux.sdwa.is_none() && (unary_op.is_some() || half_int_src) {
-            return self.emit_half_unary(m.clone(), s, d, ins, unary_op, &modified_half_bits);
+            return self.emit_half_unary(&m, s, d, ins, unary_op, &modified_half_bits);
         }
-        if ins.aux.sdwa.is_none() && matches!(m.as_str(), "v_rcp_f16" | "v_sqrt_f16" | "v_rsq_f16" | "v_exp_f16" | "v_log_f16") {
+        if ins.aux.sdwa.is_none()
+            && matches!(m.as_str(), "v_rcp_f16" | "v_sqrt_f16" | "v_rsq_f16" | "v_exp_f16" | "v_log_f16")
+        {
             let a = h16(&s[0])?;
             let e = match m.as_str() {
                 "v_rcp_f16" => format!("1.0 / {a}"),
@@ -302,7 +345,11 @@ impl<'a> Emitter<'a> {
             // The trailing literal dword carries the half-float constant K in its low bits.
             let k = format!("f16tof32({:#x}u)", ins.raw.last().copied().unwrap_or(0) & 0xffff);
             let (a, b) = (h16(&s[0])?, h16(&s[1])?);
-            let e = if m == "v_fmaak_f16" { format!("tb_fma_half({a}, {b}, {k})") } else { format!("tb_fma_half({a}, {k}, {b})") };
+            let e = if m == "v_fmaak_f16" {
+                format!("tb_fma_half({a}, {b}, {k})")
+            } else {
+                format!("tb_fma_half({a}, {k}, {b})")
+            };
             return self.wv(&d, &hres(e));
         }
         if m == "v_fmac_f16" {
@@ -333,7 +380,11 @@ impl<'a> Emitter<'a> {
         if let Some(result) = int16::expression(ins)? {
             return self.wv(&d, &result);
         }
-        if self.lower_f64(ins)? || self.lower_f64_arith(ins)? || self.lower_quad_sad(ins)? || self.lower_half_exact(ins)? {
+        if self.lower_f64(ins)?
+            || self.lower_f64_arith(ins)?
+            || self.lower_quad_sad(ins)?
+            || self.lower_half_exact(ins)?
+        {
             return Ok(());
         }
         if int32::handles(ins) && self.ex.stage != Stage::Compute {
@@ -349,7 +400,9 @@ impl<'a> Emitter<'a> {
             }
             let half = |operand: &Opnd, select| {
                 if let Opnd::ConstF32(value) = operand {
-                    if select != 0 { return Err("high-half selection on inline float".into()); }
+                    if select != 0 {
+                        return Err("high-half selection on inline float".into());
+                    }
                     return Ok(format!("f32tof16({value:?}f)"));
                 }
                 int16::half(operand, select)
@@ -363,7 +416,10 @@ impl<'a> Emitter<'a> {
                 return Err("unsupported packed FMAC encoding or inline float".into());
             }
             let (a, b, acc) = (r(&s[0])?, r(&s[1])?, r(&d)?);
-            return self.wv(&d, &format!("tb_fmac_half({a}, {b}, {acc}) | (tb_fmac_half({a} >> 16, {b} >> 16, {acc} >> 16) << 16)"));
+            return self.wv(
+                &d,
+                &format!("tb_fmac_half({a}, {b}, {acc}) | (tb_fmac_half({a} >> 16, {b} >> 16, {acc} >> 16) << 16)"),
+            );
         }
         if m == "v_cvt_pknorm_u16_f32" {
             return self.emit_pack_unorm16(d, ins);
@@ -381,7 +437,7 @@ impl<'a> Emitter<'a> {
             return self.wv(&d, &format!("({} & ~(255u << t{t}shift)) | (t{t}byte << t{t}shift)", r(&s[2])?));
         }
         if matches!(m.as_str(), "v_pk_fma_f16" | "v_pk_add_f16" | "v_pk_mul_f16" | "v_pk_min_f16" | "v_pk_max_f16") {
-            return self.emit_packed_f16(m.clone(), s, d, ins);
+            return self.emit_packed_f16(&m, s, d, ins);
         }
         if matches!(m.as_str(), "v_min3_f16" | "v_max3_f16" | "v_med3_f16") {
             let (a, b, c) = (h16(&s[0])?, h16(&s[1])?, h16(&s[2])?);
@@ -428,7 +484,9 @@ impl<'a> Emitter<'a> {
             let (src_idx, dst_idx) = match m.as_str() {
                 "v_movrels_b32" => (format!("({sn}u + (m0 & 0x3ffu)) & 255u"), format!("{dn}")),
                 "v_movreld_b32" => (format!("{sn}"), format!("({dn}u + (m0 & 0x3ffu)) & 255u")),
-                "v_movrelsd_b32" => (format!("({sn}u + (m0 & 0x3ffu)) & 255u"), format!("({dn}u + (m0 & 0x3ffu)) & 255u")),
+                "v_movrelsd_b32" => {
+                    (format!("({sn}u + (m0 & 0x3ffu)) & 255u"), format!("({dn}u + (m0 & 0x3ffu)) & 255u"))
+                }
                 _ => (format!("({sn}u + (m0 & 0x3ffu)) & 255u"), format!("({dn}u + ((m0 >> 16) & 0x3ffu)) & 255u")),
             };
             let t = self.tmp;
@@ -444,21 +502,26 @@ impl<'a> Emitter<'a> {
             return Ok(());
         }
         if matches!(m.as_str(), "v_fma_mix_f32" | "v_fma_mixlo_f16" | "v_fma_mixhi_f16") {
-            return self.emit_fma_mix(m.clone(), s, d, ins);
+            return self.emit_fma_mix(&m, s, d, ins);
         }
         if m == "v_mad_u64_u32" || m == "v_mad_i64_i32" {
-            return self.emit_mad64(m.clone(), s, d, ins);
+            return self.emit_mad64(&m, s, d, ins);
         }
         if matches!(
             m.as_str(),
-            "v_add_co_u32" | "v_sub_co_u32" | "v_subrev_co_u32" | "v_add_co_ci_u32" | "v_sub_co_ci_u32" | "v_subrev_co_ci_u32"
+            "v_add_co_u32"
+                | "v_sub_co_u32"
+                | "v_subrev_co_u32"
+                | "v_add_co_ci_u32"
+                | "v_sub_co_ci_u32"
+                | "v_subrev_co_ci_u32"
         ) {
             // Add/subtract with carry. VOP3B: carry-out register in bits [14:8] of dword0 and
             // carry-in is src2; VOP2: both are VCC. Lane model: carry = this lane's bit.
             let vop3f = ins.enc == Enc::Vop3;
             let cout = if vop3f {
                 match (ins.raw[0] >> 8) & 0x7f {
-                    c @ 0..=105 => Opnd::Sgpr(c as u8),
+                    c @ 0..=105 => Opnd::Sgpr(u8::try_from(c).expect("0..=105")),
                     106 => Opnd::VccLo,
                     125 if ins.raw[1] >> 27 == 0 => Opnd::Null,
                     c => return Err(format!("carry-out register code {c} unsupported")),
@@ -475,7 +538,9 @@ impl<'a> Emitter<'a> {
                     format!("uint(tb_bit(uint2({}, {}), tb_lane))", r(&mask)?, r(&hi(&mask))?)
                 } else if self.resolve_wave32 {
                     format!("uint(({} & tb_lane_bit) != 0u)", r(&mask)?)
-                } else { r(&mask)? }
+                } else {
+                    r(&mask)?
+                }
             };
             let (mut a, mut b) = (r(&s[0])?, r(&s[1])?);
             if m.starts_with("v_subrev") {
@@ -500,7 +565,9 @@ impl<'a> Emitter<'a> {
             }
             self.wv(&d, &format!("t{t}"))?;
             // A null SDST discards the outgoing flag after the incoming mask has been read.
-            if cout == Opnd::Null { return Ok(()); }
+            if cout == Opnd::Null {
+                return Ok(());
+            }
             self.touch(&cout);
             if self.persistent_queue {
                 self.line(&format!("uint2 carry{t} = tb_ballot((exec_lo & t{t}o) != 0u);"));
@@ -511,23 +578,25 @@ impl<'a> Emitter<'a> {
                 return self.ws(&cout, &format!("WaveActiveBallot((exec_lo & tb_lane_bit) != 0u && t{t}o != 0u).x"));
             }
             self.ws(&cout, &format!("((exec_lo & 1u) != 0u) ? t{t}o : 0u"))?;
-            if self.one_word_vector_mask() { return Ok(()); }
+            if self.one_word_vector_mask() {
+                return Ok(());
+            }
             let ch = hi(&cout);
             self.touch(&ch);
             self.ws(&ch, "0u")?;
             return Ok(());
         }
         if let Some(sd) = ins.aux.sdwa {
-            return self.emit_sdwa(m.clone(), d, ins, sd, half_binary, unary_op, half_int_src, half_int_result);
+            return self.emit_sdwa(&m, d, ins, sd, half_binary, unary_op, half_int_src, half_int_result);
         }
         // V_CMPX_*: the comparison result replaces EXEC (inactive lanes give 0). On GFX10 the
         // CMPX forms write only EXEC, not VCC/SDST (LLVM's GFX10 encodings have no SDST for
         // them; the ISA reference says "write exec"). Lane model: this lane's EXEC bit.
         if m.starts_with("v_cmp_") || m.starts_with("v_cmpx_") {
-            return self.emit_compare(m.clone(), s, d, ins);
+            return self.emit_compare(&m, s, d, ins);
         }
         if matches!(m.as_str(), "v_lshlrev_b64" | "v_lshrrev_b64" | "v_ashrrev_i64") {
-            return self.emit_shift64(m.clone(), s, d);
+            return self.emit_shift64(&m, s, d);
         }
         if m == "v_swap_b32" {
             let (x, y) = (name(&d)?, name(&s[0])?);
@@ -550,11 +619,11 @@ impl<'a> Emitter<'a> {
         let fc = || self.fm(ins, 2);
         let a = self.numeric_input(&s[0])?;
         let b = s.get(1).map(|operand| self.numeric_input(operand)).transpose()?.unwrap_or_default();
-        let c = s.get(2).map(|o| r(o)).transpose().unwrap_or(None).unwrap_or_default();
+        let c = s.get(2).map(r).transpose().unwrap_or(None).unwrap_or_default();
         if m == "v_ldexp_f32" {
             let mode = if self.regs.contains("tb_fp_mode") { "tb_fp_mode" } else { "0u" };
             let bits = Self::select_source(ins, a, 0);
-            let scale = [0, 1, 2, -1][ins.aux.imm2 as usize];
+            let scale = [0, 1, 2, -1][usize::try_from(ins.aux.imm2).expect("a 2-bit OMOD field")];
             let clamp = ins.aux.imm != 0;
             return self.wv(&d, &format!("tb_ldexp_f32({bits}, asint({b}), {mode}, {scale}, {clamp})"));
         }
@@ -579,8 +648,12 @@ impl<'a> Emitter<'a> {
             "v_subrev_f32" => Some(format!("{} - {}", fb()?, fa()?)),
             // Lighting multiply saturates to the most negative finite value when S2
             // is unordered/nonpositive or S1 is NaN, -INF or -FLT_MAX.
-            "v_mullit_f32" => Some(format!("((asuint({c}) == 0u || asuint({c}) > 0x7f800000u || (asuint({b}) & 0x7fffffffu) > 0x7f800000u || asuint({b}) >= 0xff7fffffu) ? asfloat(0xff7fffffu) : tb_mull({a}, {b}))",
-                a=fa()?, b=fb()?, c=fc()?)),
+            "v_mullit_f32" => Some(format!(
+                "((asuint({c}) == 0u || asuint({c}) > 0x7f800000u || (asuint({b}) & 0x7fffffffu) > 0x7f800000u || asuint({b}) >= 0xff7fffffu) ? asfloat(0xff7fffffu) : tb_mull({a}, {b}))",
+                a = fa()?,
+                b = fb()?,
+                c = fc()?
+            )),
             "v_mul_f32" if legacy => Some(format!("tb_mull({}, {})", fa()?, fb()?)),
             "v_mul_f32" => Some(format!("{} * {}", fa()?, fb()?)),
             "v_min_f32" => Some(format!("min({}, {})", fa()?, fb()?)),
@@ -642,18 +715,24 @@ impl<'a> Emitter<'a> {
         let mask = if matches!(self.exec_snapshots.sites.get(&self.cur_idx), Some(exec_snapshot::Site::LaneMask(..))) {
             format!("select_mask{}", self.cur_idx)
         } else if self.packed.as_ref().is_some_and(|p| p.lane_masks.contains(&self.cur_idx)) {
-            let upper = if self.required_wave_size == Some(64) {
-                r(&hi(&s[2]))?
-            } else { "0u".into() };
+            let upper = if self.required_wave_size == Some(64) { r(&hi(&s[2]))? } else { "0u".into() };
             format!("(((WaveGetLaneIndex() < 32u) ? {c} : {upper}) >> (WaveGetLaneIndex() & 31u))")
-        } else if vop3 { c.clone() } else { "vcc_lo".to_string() };
+        } else if vop3 {
+            c.clone()
+        } else {
+            "vcc_lo".to_string()
+        };
         let e = match m.as_str() {
             "v_mov_b32" => a,
             "v_cndmask_b32" => {
                 // E64 permits float sign modifiers on both data sources. Apply them
                 // to the bits so signed zero and NaN payloads survive the selection.
                 let bit = if self.resolve_wave32 { "tb_lane_bit" } else { "1u" };
-                format!("(({mask} & {bit}) != 0u) ? {} : {}", Self::select_source(ins, b, 1), Self::select_source(ins, a, 0))
+                format!(
+                    "(({mask} & {bit}) != 0u) ? {} : {}",
+                    Self::select_source(ins, b, 1),
+                    Self::select_source(ins, a, 0)
+                )
             }
             "v_and_b32" => format!("({a} & {b})"),
             "v_or_b32" => format!("({a} | {b})"),
@@ -681,7 +760,9 @@ impl<'a> Emitter<'a> {
             "v_mul_lo_u32" => format!("({a} * {b})"),
             // Count the mask bits below this lane in the selected 32-bit word.
             "v_mbcnt_lo_u32_b32" | "v_mbcnt_hi_u32_b32" => {
-                if lone_lane::on() { return self.wv(&d, &b); }
+                if lone_lane::on() {
+                    return self.wv(&d, &b);
+                }
                 if self.single_wave32 && m == "v_mbcnt_lo_u32_b32" && s[0] == Opnd::ConstInt(-1) {
                     return self.wv(&d, &format!("({b} + tb_lane)"));
                 }
@@ -703,22 +784,29 @@ impl<'a> Emitter<'a> {
                 }
                 if self.ex.stage == Stage::Mesh {
                     // These forms count the low/high 32 lanes preceding this logical wave64 lane.
-                    if s[0] != Opnd::ConstInt(-1) { return Err("mesh mbcnt with a dynamic mask".into()); }
-                    let count = if m == "v_mbcnt_lo_u32_b32" { "min(lane & 63u, 32u)" } else { "max(lane & 63u, 32u) - 32u" };
+                    if s[0] != Opnd::ConstInt(-1) {
+                        return Err("mesh mbcnt with a dynamic mask".into());
+                    }
+                    let count =
+                        if m == "v_mbcnt_lo_u32_b32" { "min(lane & 63u, 32u)" } else { "max(lane & 63u, 32u) - 32u" };
                     return self.wv(&d, &format!("{} + ({count})", r(&s[1])?));
                 }
-                let lane = if m == "v_mbcnt_lo_u32_b32" { "WaveGetLaneIndex()" } else { "max(32u, WaveGetLaneIndex()) - 32u" };
+                let lane =
+                    if m == "v_mbcnt_lo_u32_b32" { "WaveGetLaneIndex()" } else { "max(32u, WaveGetLaneIndex()) - 32u" };
                 let t = self.tmp;
                 self.tmp += 1;
                 self.line("#if __SHADER_TARGET_MAJOR >= 6");
                 let a = if self.packed.as_ref().is_some_and(|p| p.scan_width == Some(64))
-                    && matches!(s[0], Opnd::VccLo | Opnd::VccHi) {
+                    && matches!(s[0], Opnd::VccLo | Opnd::VccHi)
+                {
                     format!("WaveActiveBallot((vcc_lo & 1u) != 0u).{}", if s[0] == Opnd::VccLo { "x" } else { "y" })
                 } else if matches!(s[0], Opnd::ExecLo | Opnd::ExecHi) && !self.resolve_wave32 {
                     // Each invocation holds only its own EXEC bit; the guest reads the wave mask.
                     format!("WaveActiveBallot((exec_lo & 1u) != 0u).{}", if s[0] == Opnd::ExecLo { "x" } else { "y" })
                 } else {
-                    mask_ballots::word(self, self.cur_idx, &s[0]).or_else(|| lockstep::word(self, self.cur_idx, &s[0], false)).unwrap_or(a)
+                    mask_ballots::word(self, self.cur_idx, &s[0])
+                        .or_else(|| lockstep::word(self, self.cur_idx, &s[0], false))
+                        .unwrap_or(a)
                 };
                 self.line(&format!("uint t{t} = countbits({a} & {});", low_mask(lane)));
                 self.line("#else");
@@ -728,7 +816,9 @@ impl<'a> Emitter<'a> {
             }
             "v_mul_hi_u32" => format!("tb_mulhi_u32({a}, {b})"),
             // Leading bits equal to the sign bit, from the MSB; -1 when all bits are equal.
-            "v_ffbh_i32" => format!("(((asint({a}) < 0) ? ~({a}) : ({a})) == 0u ? 0xffffffffu : (31u - firstbithigh((asint({a}) < 0) ? ~({a}) : ({a}))))"),
+            "v_ffbh_i32" => format!(
+                "(((asint({a}) < 0) ? ~({a}) : ({a})) == 0u ? 0xffffffffu : (31u - firstbithigh((asint({a}) < 0) ? ~({a}) : ({a}))))"
+            ),
             // {S0:S1} >> (8 * S2[1:0]), low 32 bits.
             "v_alignbyte_b32" => format!(
                 "((({c}) & 3u) == 0u ? {b} : (({b} >> ((({c}) & 3u) * 8u)) | ({a} << (32u - (({c}) & 3u) * 8u))))"
@@ -760,13 +850,13 @@ impl<'a> Emitter<'a> {
             "v_med3_u32" => format!("max(min({a}, {b}), min(max({a}, {b}), {c}))"),
             "v_min3_i32" => format!("asuint(min(min(asint({a}), asint({b})), asint({c})))"),
             "v_max3_i32" => format!("asuint(max(max(asint({a}), asint({b})), asint({c})))"),
-            "v_med3_i32" => format!(
-                "asuint(max(min(asint({a}), asint({b})), min(max(asint({a}), asint({b})), asint({c}))))"
-            ),
+            "v_med3_i32" => {
+                format!("asuint(max(min(asint({a}), asint({b})), min(max(asint({a}), asint({b})), asint({c}))))")
+            }
             // {S0:S1} >> S2[4:0], low 32 bits (S0 is the high word).
-            "v_alignbit_b32" => format!(
-                "((({c}) & 31u) == 0u ? {b} : (({b} >> (({c}) & 31u)) | ({a} << (32u - (({c}) & 31u)))))"
-            ),
+            "v_alignbit_b32" => {
+                format!("((({c}) & 31u) == 0u ? {b} : (({b} >> (({c}) & 31u)) | ({a} << (32u - (({c}) & 31u)))))")
+            }
             "v_cvt_u32_f32" => format!("tb_cvt_u32_f32({})", fa()?),
             "v_cvt_i32_f32" => format!("tb_cvt_i32_f32({})", fa()?),
             "v_cvt_flr_i32_f32" => format!("asuint((int)floor({}))", fa()?),
@@ -789,7 +879,8 @@ impl<'a> Emitter<'a> {
                     format!("tb_f16_rne(asfloat({source}))")
                 };
                 if modified {
-                    let scale = ["1.0", "2.0", "4.0", "0.5"][ins.aux.imm2 as usize];
+                    let scale =
+                        ["1.0", "2.0", "4.0", "0.5"][usize::try_from(ins.aux.imm2).expect("a 2-bit OMOD field")];
                     bits = format!("tb_half_output({bits}, {mode}, {scale}, {})", ins.aux.imm != 0);
                 }
                 format!("(({dn} & 0xffff0000u) | {bits})")
@@ -799,9 +890,9 @@ impl<'a> Emitter<'a> {
             "v_cvt_pkrtz_f16_f32" => format!("(tb_f16_rtz({}) | (tb_f16_rtz({}) << 16))", fa()?, fb()?),
             // Pack two signed 16-bit ints from the source into two unsigned 8-bit bytes in
             // the low 16 bits of the destination (high 16 bits cleared). ISA: V_SAT_PK_U8_I16.
-            "v_sat_pk_u8_i16" => format!(
-                "((uint)clamp(asint({a} << 16) >> 16, 0, 255) | ((uint)clamp(asint({a}) >> 16, 0, 255) << 8))"
-            ),
+            "v_sat_pk_u8_i16" => {
+                format!("((uint)clamp(asint({a} << 16) >> 16, 0, 255) | ((uint)clamp(asint({a}) >> 16, 0, 255) << 8))")
+            }
             op => mul24_expr(op, &a, &b).ok_or("unsupported vector op")?,
         };
         self.wv(&d, &e)

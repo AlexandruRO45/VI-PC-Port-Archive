@@ -17,8 +17,11 @@ pub(super) fn memory(ins: &Insn) -> bool {
 
 /// First instruction of the straight run that ends before `at`.
 pub(super) fn run_start(insns: &[Insn], at: usize) -> usize {
-    let targets: BTreeSet<usize> = insns.iter().filter(|ins| branches(ins) && ins.op != 1)
-        .map(|ins| (ins.offset as i64 + 4 + ins.aux.imm * 4) as usize).collect();
+    let targets: BTreeSet<usize> = insns
+        .iter()
+        .filter(|ins| branches(ins) && ins.op != 1)
+        .filter_map(|ins| usize::try_from(ins.pc() + 4 + ins.aux.imm * 4).ok())
+        .collect();
     (0..at).rev().find(|&i| branches(&insns[i]) || targets.contains(&insns[i + 1].offset)).map_or(0, |i| i + 1)
 }
 
@@ -67,21 +70,23 @@ pub(super) fn constant_before(insns: &[Insn], at: usize, register: u8) -> Option
     // A compare is counted as writing two registers unless the program is
     // known to have 32 lanes, where its mask is one register.
     let narrow = narrow_masks(insns);
-    let writes = |ins: &Insn| if narrow && ins.mnemonic.starts_with("v_cmp") {
-        ins.dst.contains(&Opnd::Sgpr(register))
-    } else {
-        clobbers_scalar(ins, register)
+    let writes = |ins: &Insn| {
+        if narrow && ins.mnemonic.starts_with("v_cmp") {
+            ins.dst.contains(&Opnd::Sgpr(register))
+        } else {
+            clobbers_scalar(ins, register)
+        }
     };
     let writer = (0..at).rev().find(|&index| writes(&insns[index]))?;
     let ins = &insns[writer];
     let value = match (ins.mnemonic.as_str(), &ins.dst[..], ins.src.first()) {
-        ("s_mov_b32", &[Opnd::Sgpr(n)], Some(Opnd::ConstInt(value))) if n == register => *value as u32,
+        ("s_mov_b32", &[Opnd::Sgpr(n)], Some(Opnd::ConstInt(value))) if n == register => crate::rdna2::low_word(*value),
         ("s_mov_b32", &[Opnd::Sgpr(n)], Some(Opnd::Literal(value))) if n == register => *value,
         _ => return None,
     };
-    let (first, last) = (ins.offset as i64, insns[at].offset as i64);
+    let (first, last) = (ins.pc(), insns[at].pc());
     let enters = insns.iter().filter(|jump| branches(jump)).any(|jump| {
-        let (from, to) = (jump.offset as i64, jump.offset as i64 + 4 + jump.aux.imm * 4);
+        let (from, to) = (jump.pc(), jump.pc() + 4 + jump.aux.imm * 4);
         first < to && to <= last && !(first < from && from < last)
     });
     (!enters).then_some(value)
@@ -91,10 +96,12 @@ pub(super) fn constant_before(insns: &[Insn], at: usize, register: u8) -> Option
 /// instruction on the execution or carry mask. A 32-lane program has only
 /// the low halves and uses the 32-bit forms.
 fn wide_masks(insns: &[Insn]) -> bool {
-    insns.iter().any(|ins| ins.mnemonic.starts_with("s_") && ins.mnemonic.ends_with("_b64")
+    insns.iter().any(|ins| {
+        ins.mnemonic.starts_with("s_") && ins.mnemonic.ends_with("_b64")
         // The save-and-combine forms take the execution mask without naming it.
         && (ins.mnemonic.contains("saveexec") || ins.src.iter().chain(&ins.dst)
-            .any(|operand| matches!(operand, Opnd::ExecLo | Opnd::ExecHi | Opnd::VccLo | Opnd::VccHi))))
+            .any(|operand| matches!(operand, Opnd::ExecLo | Opnd::ExecHi | Opnd::VccLo | Opnd::VccHi)))
+    })
 }
 
 /// Whether every lane mask of the program is one register: some 32-bit scalar
@@ -104,8 +111,13 @@ fn wide_masks(insns: &[Insn]) -> bool {
 pub(super) fn one_word_masks(insns: &[Insn]) -> bool {
     let mask = |operand: &Opnd| matches!(operand, Opnd::ExecLo | Opnd::VccLo);
     let upper = |operand: &Opnd| matches!(operand, Opnd::ExecHi | Opnd::VccHi);
-    let narrow = insns.iter().any(|ins| ins.mnemonic.starts_with("s_") && ins.mnemonic.ends_with("_b32")
-        && (ins.mnemonic.contains("saveexec") || ins.mnemonic.contains("wrexec") || ins.src.iter().chain(&ins.dst).any(mask)));
+    let narrow = insns.iter().any(|ins| {
+        ins.mnemonic.starts_with("s_")
+            && ins.mnemonic.ends_with("_b32")
+            && (ins.mnemonic.contains("saveexec")
+                || ins.mnemonic.contains("wrexec")
+                || ins.src.iter().chain(&ins.dst).any(mask))
+    });
     narrow && !wide_masks(insns) && !insns.iter().any(|ins| ins.src.iter().chain(&ins.dst).any(upper))
 }
 

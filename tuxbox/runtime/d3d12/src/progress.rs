@@ -130,7 +130,7 @@ impl Snapshot {
 }
 
 fn now_ms() -> u64 {
-    START.elapsed().as_millis() as u64
+    u64::try_from(START.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 fn touch() {
@@ -279,9 +279,15 @@ pub(crate) fn snapshot() -> Snapshot {
     let (compiling, queued, longest) = {
         let jobs = jobs();
         let compiling = jobs.iter().filter(|job| !job.queued);
-        let longest = compiling.clone().min_by_key(|job| job.since)
-            .map(|job| (job.program.unwrap_or(0), job.since.elapsed().as_secs() as u32));
-        (compiling.count() as u32, jobs.iter().filter(|job| job.queued).count() as u32, longest)
+        let longest = compiling
+            .clone()
+            .min_by_key(|job| job.since)
+            .map(|job| (job.program.unwrap_or(0), u32::try_from(job.since.elapsed().as_secs()).unwrap_or(u32::MAX)));
+        (
+            u32::try_from(compiling.count()).unwrap_or(u32::MAX),
+            u32::try_from(jobs.iter().filter(|job| job.queued).count()).unwrap_or(u32::MAX),
+            longest,
+        )
     };
     Snapshot {
         in_flight: IN_FLIGHT.load(Relaxed),
@@ -372,13 +378,9 @@ pub(crate) fn lines_for(snapshot: &Snapshot, locale: crate::present::overlay::Lo
     }
     let compiled = shaders.compiled();
     let shader_line = match snapshot.total {
-        0 => format!(
-            "{} {}  ({} {})",
-            grouped(compiled),
-            l.shaders_compiled,
-            grouped(shaders.translated),
-            l.new_suffix,
-        ),
+        0 => {
+            format!("{} {}  ({} {})", grouped(compiled), l.shaders_compiled, grouped(shaders.translated), l.new_suffix,)
+        }
         total => format!(
             "{} / {} shaders ({} {})",
             grouped(compiled),

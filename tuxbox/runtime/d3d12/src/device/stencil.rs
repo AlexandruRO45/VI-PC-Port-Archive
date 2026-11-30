@@ -19,18 +19,13 @@ pub(crate) struct Mirror {
     heap: ID3D12DescriptorHeap,
 }
 
-pub(super) fn supported_view(
-    res: &ID3D12Resource,
-    view: Option<&D3D12_DEPTH_STENCIL_VIEW_DESC>,
-) -> bool {
+pub(super) fn supported_view(res: &ID3D12Resource, view: Option<&D3D12_DEPTH_STENCIL_VIEW_DESC>) -> bool {
+    // SAFETY: `res` is a live resource; `GetDesc` only reads it.
     let d = unsafe { res.GetDesc() };
     let fmt = view.map_or(d.Format, |v| v.Format);
-    matches!(
-        fmt,
-        DXGI_FORMAT_D32_FLOAT_S8X24_UINT | DXGI_FORMAT_D24_UNORM_S8_UINT
-    ) && view.is_none_or(|v| {
-        v.Flags == D3D12_DSV_FLAG_NONE && v.ViewDimension == D3D12_DSV_DIMENSION_TEXTURE2D
-    }) && d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+    matches!(fmt, DXGI_FORMAT_D32_FLOAT_S8X24_UINT | DXGI_FORMAT_D24_UNORM_S8_UINT)
+        && view.is_none_or(|v| v.Flags == D3D12_DSV_FLAG_NONE && v.ViewDimension == D3D12_DSV_DIMENSION_TEXTURE2D)
+        && d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
         && d.MipLevels == 1
         && d.DepthOrArraySize == 1
         && d.SampleDesc.Count == 1
@@ -38,11 +33,7 @@ pub(super) fn supported_view(
 
 impl Surface {
     pub(super) fn new(depth: &ID3D12Resource) -> Self {
-        Self {
-            depth: depth.clone(),
-            mirror: OnceLock::new(),
-            creation: Mutex::new(()),
-        }
+        Self { depth: depth.clone(), mirror: OnceLock::new(), creation: Mutex::new(()) }
     }
 
     pub(crate) fn mirror(&self, device: &ID3D12Device) -> Result<&Mirror> {
@@ -53,10 +44,7 @@ impl Surface {
         if self.mirror.get().is_none() {
             let _ = self.mirror.set(Mirror::new(device, &self.depth)?);
         }
-        Ok(self
-            .mirror
-            .get()
-            .expect("mirror initialized under creation lock"))
+        Ok(self.mirror.get().expect("mirror initialized under creation lock"))
     }
 }
 
@@ -65,6 +53,7 @@ pub(crate) fn cpu_heap(
     kind: D3D12_DESCRIPTOR_HEAP_TYPE,
     count: u32,
 ) -> Result<ID3D12DescriptorHeap> {
+    // SAFETY: `device` is live, and the description is a local.
     unsafe {
         device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
             Type: kind,
@@ -77,13 +66,16 @@ pub(crate) fn cpu_heap(
 
 impl Mirror {
     pub(crate) fn rtv(&self) -> D3D12_CPU_DESCRIPTOR_HANDLE {
+        // SAFETY: the mirror's heap is live; the call only reads its start.
         unsafe { self.heap.GetCPUDescriptorHandleForHeapStart() }
     }
 
     fn new(device: &ID3D12Device, depth: &ID3D12Resource) -> Result<Self> {
+        // SAFETY: `depth` is a live resource; `GetDesc` only reads it.
         let desc = unsafe { depth.GetDesc() };
         let mut layout = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
         let (mut size, mut rows, mut row_bytes) = (0, 0, 0);
+        // SAFETY: the description and the outputs are locals that outlive the call.
         unsafe {
             device.GetCopyableFootprints(
                 &desc,
@@ -100,10 +92,7 @@ impl Mirror {
             || size == u64::MAX
             || rows != desc.Height
             || row_bytes != desc.Width
-            || !matches!(
-                layout.Footprint.Format,
-                DXGI_FORMAT_R8_UINT | DXGI_FORMAT_R8_TYPELESS
-            )
+            || !matches!(layout.Footprint.Format, DXGI_FORMAT_R8_UINT | DXGI_FORMAT_R8_TYPELESS)
         {
             return Err(E_NOTIMPL.into());
         }
@@ -115,15 +104,10 @@ impl Mirror {
         };
         let allocate = |desc: &D3D12_RESOURCE_DESC, state| {
             let mut out = None;
+            // SAFETY: `device` is live, the descriptions are locals, and `out` a local `Option` the call
+            // fills.
             unsafe {
-                device.CreateCommittedResource(
-                    &heap,
-                    D3D12_HEAP_FLAG_NONE,
-                    desc,
-                    state,
-                    None,
-                    &mut out,
-                )?;
+                device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, desc, state, None, &mut out)?;
             }
             let out: ID3D12Resource = out.ok_or_else(|| windows::core::Error::from(E_INVALIDARG))?;
             crate::device::charges::committed(device, &out, &heap, crate::device::charges::Category::DepthStencil);
@@ -145,33 +129,31 @@ impl Mirror {
                 Height: 1,
                 DepthOrArraySize: 1,
                 MipLevels: 1,
-                SampleDesc: DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                 Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
                 ..Default::default()
             },
             D3D12_RESOURCE_STATE_COPY_DEST,
         )?;
         let heap = cpu_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1)?;
+        // SAFETY: `device`, `color` and the new heap are live, and the handle is that heap's first slot.
         unsafe {
             device.CreateRenderTargetView(&color, None, heap.GetCPUDescriptorHandleForHeapStart());
         }
-        Ok(Self {
-            color,
-            transfer,
-            layout,
-            heap,
-        })
+        Ok(Self { color, transfer, layout, heap })
     }
 }
 
 /// The parent is the guest device retained by the command list.
+///
+/// # Safety
+///
+/// `parent` must be the live guest device retained by the command list.
 pub(crate) unsafe fn binding<'a>(
     parent: *mut core::ffi::c_void,
     dsv: usize,
 ) -> Option<(&'a ID3D12Device, Arc<Surface>)> {
+    // SAFETY: `parent` is the list's live guest device (`# Safety`), a `Device` proxy.
     let device = unsafe { &*parent.cast::<Device>() };
     if !needs_emulation(device) {
         return None;
@@ -182,11 +164,12 @@ pub(crate) unsafe fn binding<'a>(
 pub(super) fn needs_emulation(device: &Device) -> bool {
     *device.state.emulate_stencil.get_or_init(|| {
         let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
+        // SAFETY: `options` is a local of the size passed.
         unsafe {
             device.native.CheckFeatureSupport(
                 D3D12_FEATURE_D3D12_OPTIONS,
                 (&raw mut options).cast(),
-                size_of_val(&options) as u32,
+                u32::try_from(size_of_val(&options)).expect("a small record"),
             )
         }
         .is_ok()
@@ -205,23 +188,16 @@ pub(super) fn redirect(
     blend: &mut D3D12_BLEND_DESC,
 ) -> Result<Option<(u32, Vec<u8>)>> {
     use std::sync::{LazyLock, Once};
-    static TRACE: LazyLock<bool> =
-        LazyLock::new(|| std::env::var("TUXBOX_TRACE_STENCIL").as_deref() == Ok("1"));
+    static TRACE: LazyLock<bool> = LazyLock::new(|| std::env::var("TUXBOX_TRACE_STENCIL").as_deref() == Ok("1"));
     let emulated = needs_emulation(device);
-    if (!emulated && !*TRACE)
-        || !depth.StencilEnable.as_bool()
-        || !tuxbox_dxbc::exports_stencil_reference(ps)
-    {
+    if (!emulated && !*TRACE) || !depth.StencilEnable.as_bool() || !tuxbox_dxbc::exports_stencil_reference(ps) {
         return Ok(None);
     }
     let slot = formats.NumRenderTargets;
     if *TRACE {
         static FIRST: Once = Once::new();
         let face = |f: &D3D12_DEPTH_STENCILOP_DESC| {
-            format!(
-                "{}/{}/{}/{}",
-                f.StencilFunc.0, f.StencilPassOp.0, f.StencilFailOp.0, f.StencilDepthFailOp.0
-            )
+            format!("{}/{}/{}/{}", f.StencilFunc.0, f.StencilPassOp.0, f.StencilFailOp.0, f.StencilDepthFailOp.0)
         };
         crate::diagnostics::log_once(&FIRST, || {
             format!(
@@ -266,7 +242,7 @@ pub(super) fn redirect(
         DestBlendAlpha: D3D12_BLEND_ZERO,
         BlendOpAlpha: D3D12_BLEND_OP_ADD,
         LogicOp: D3D12_LOGIC_OP_NOOP,
-        RenderTargetWriteMask: D3D12_COLOR_WRITE_ENABLE_RED.0 as u8,
+        RenderTargetWriteMask: (D3D12_COLOR_WRITE_ENABLE_RED.0 & 0xf) as u8,
         ..Default::default()
     };
     formats.RTFormats[slot as usize] = DXGI_FORMAT_R8_UINT;

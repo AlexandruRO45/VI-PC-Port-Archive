@@ -10,6 +10,7 @@ use windows::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_
 use windows::Win32::System::Threading::GetCurrentThreadId;
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn check_chunk_collects_all_changes_and_merges_profile() {
     let Some(device) = crate::device::placement::tests::hardware_device() else {
         println!("no hardware adapter");
@@ -34,9 +35,8 @@ fn check_chunk_collects_all_changes_and_merges_profile() {
     assert!(!mem.is_null());
     let first = (mem as u64).next_multiple_of(65536.max(plane.alignment));
     let images = Arc::new(Images::default());
-    let textures: Vec<Arc<Texture>> = (0..count)
-        .map(|i| Texture::new(&device, &images, first + i as u64 * stride, &desc, None).unwrap())
-        .collect();
+    let textures: Vec<Arc<Texture>> =
+        (0..count).map(|i| Texture::new(&device, &images, first + i as u64 * stride, &desc, None).unwrap()).collect();
     let mut tally = Tally::on();
     let mut scratch = guest_read::Scratch::default();
     let mut spares = upload::ByteSpares::default();
@@ -103,6 +103,7 @@ impl Drop for ExportsGuard {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn check_chunk_runs_xmem_access_only_on_caller_thread() {
     let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let Some(device) = crate::device::placement::tests::hardware_device() else {
@@ -128,9 +129,8 @@ fn check_chunk_runs_xmem_access_only_on_caller_thread() {
     assert!(!mem.is_null());
     let first = (mem as u64).next_multiple_of(65536.max(plane.alignment));
     let images = Arc::new(Images::default());
-    let textures: Vec<Arc<Texture>> = (0..count)
-        .map(|i| Texture::new(&device, &images, first + i as u64 * stride, &desc, None).unwrap())
-        .collect();
+    let textures: Vec<Arc<Texture>> =
+        (0..count).map(|i| Texture::new(&device, &images, first + i as u64 * stride, &desc, None).unwrap()).collect();
 
     CALLER_TID.store(u64::from(unsafe { GetCurrentThreadId() }), Ordering::Release);
     ACCESS_CALLS.store(0, Ordering::Release);
@@ -155,6 +155,7 @@ fn check_chunk_runs_xmem_access_only_on_caller_thread() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn check_chunk_reuses_cached_runs_and_retries_active_mapping_state() {
     use super::super::tracking as d3d_tracking;
     use std::sync::atomic::AtomicU32;
@@ -164,6 +165,8 @@ fn check_chunk_reuses_cached_runs_and_retries_active_mapping_state() {
         return;
     };
     static TEST_STATE: AtomicU64 = AtomicU64::new(0);
+    // Boxed so each cell keeps its address while the vector grows: the provider holds pointers to them.
+    #[allow(clippy::vec_box)]
     static CELLS: std::sync::Mutex<Vec<Box<AtomicU32>>> = std::sync::Mutex::new(Vec::new());
     unsafe extern "system" fn fake_mapping_state() -> *const AtomicU64 {
         &TEST_STATE
@@ -214,9 +217,8 @@ fn check_chunk_reuses_cached_runs_and_retries_active_mapping_state() {
     assert!(!mem.is_null());
     let first = (mem as u64).next_multiple_of(65536.max(plane.alignment));
     let images = Arc::new(Images::default());
-    let textures: Vec<Arc<Texture>> = (0..count)
-        .map(|i| Texture::new(&device, &images, first + i as u64 * stride, &desc, None).unwrap())
-        .collect();
+    let textures: Vec<Arc<Texture>> =
+        (0..count).map(|i| Texture::new(&device, &images, first + i as u64 * stride, &desc, None).unwrap()).collect();
 
     CALLER_TID.store(u64::from(unsafe { GetCurrentThreadId() }), Ordering::Release);
     ACCESS_CALLS.store(0, Ordering::Release);

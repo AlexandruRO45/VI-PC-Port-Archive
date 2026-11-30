@@ -4,16 +4,13 @@ use super::Device;
 use core::slice;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_B5G5R5A1_UNORM, DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R32_UINT,
-    DXGI_FORMAT_R9G9B9E5_SHAREDEXP,
+    DXGI_FORMAT, DXGI_FORMAT_B5G5R5A1_UNORM, DXGI_FORMAT_R9G9B9E5_SHAREDEXP, DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R32_UINT,
 };
 use windows::core::Interface;
 
 mod trace;
 
-const _: () = assert!(
-    size_of::<D3D12_RESOURCE_DESC>() == 56 && size_of::<D3D12_RESOURCE_ALLOCATION_INFO>() == 16
-);
+const _: () = assert!(size_of::<D3D12_RESOURCE_DESC>() == 56 && size_of::<D3D12_RESOURCE_ALLOCATION_INFO>() == 16);
 
 // DCC is selected by the console. The host driver chooses compression for its
 // own image, so allocation and copy-footprint queries must match image creation.
@@ -25,7 +22,7 @@ fn host_description(desc: &D3D12_RESOURCE_DESC) -> Option<D3D12_RESOURCE_DESC> {
     // chooses its own compression for the image it creates.
     super::depth::primary(desc).or_else(|| {
         (desc.Flags.0 & !HOST_FLAGS != 0)
-            .then(|| D3D12_RESOURCE_DESC { Flags: D3D12_RESOURCE_FLAGS(desc.Flags.0 & HOST_FLAGS), ..*desc })
+            .then_some(D3D12_RESOURCE_DESC { Flags: D3D12_RESOURCE_FLAGS(desc.Flags.0 & HOST_FLAGS), ..*desc })
     })
 }
 
@@ -52,28 +49,20 @@ pub(super) fn packed_uav_formats(format: DXGI_FORMAT, flags: D3D12_RESOURCE_FLAG
 }
 
 pub(crate) fn supports_typed_uav(device: &ID3D12Device, format: DXGI_FORMAT) -> bool {
-    let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
-        Format: format,
-        ..Default::default()
-    };
+    let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT { Format: format, ..Default::default() };
+    // SAFETY: `support` is a local of the size passed, as the feature query requires.
     unsafe {
         device.CheckFeatureSupport(
             D3D12_FEATURE_FORMAT_SUPPORT,
             (&raw mut support).cast(),
-            size_of_val(&support) as u32,
+            u32::try_from(size_of_val(&support)).expect("a small record"),
         )
     }
     .is_ok()
-        && support
-            .Support1
-            .contains(D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW)
+        && support.Support1.contains(D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW)
 }
 
-pub(super) fn needs_packed_uav_cast(
-    device: &ID3D12Device,
-    format: DXGI_FORMAT,
-    flags: D3D12_RESOURCE_FLAGS,
-) -> bool {
+pub(super) fn needs_packed_uav_cast(device: &ID3D12Device, format: DXGI_FORMAT, flags: D3D12_RESOURCE_FLAGS) -> bool {
     !packed_uav_formats(format, flags).is_empty() && !supports_typed_uav(device, format)
 }
 
@@ -101,9 +90,7 @@ pub(crate) fn copy_footprint_desc(desc: &D3D12_RESOURCE_DESC) -> Option<D3D12_RE
     let candidate = base.as_ref().unwrap_or(desc);
     if !packed_uav_formats(candidate.Format, candidate.Flags).is_empty() {
         Some(D3D12_RESOURCE_DESC {
-            Flags: D3D12_RESOURCE_FLAGS(
-                candidate.Flags.0 & !D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0,
-            ),
+            Flags: D3D12_RESOURCE_FLAGS(candidate.Flags.0 & !D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0),
             ..*candidate
         })
     } else {
@@ -144,21 +131,15 @@ pub(crate) fn initial_barrier_layout(state: D3D12_RESOURCE_STATES) -> Option<D3D
     }
     let texture_read_bits = srv_bits | D3D12_RESOURCE_STATE_COPY_SOURCE.0;
     if state == D3D12_RESOURCE_STATE_GENERIC_READ
-        || (state.0 & texture_read_bits != 0
-            && state.0 & !D3D12_RESOURCE_STATE_GENERIC_READ.0 == 0)
+        || (state.0 & texture_read_bits != 0 && state.0 & !D3D12_RESOURCE_STATE_GENERIC_READ.0 == 0)
     {
         return Some(D3D12_BARRIER_LAYOUT_GENERIC_READ);
     }
     None
 }
 
-pub(super) fn valid_initial_texture_state(
-    state: D3D12_RESOURCE_STATES,
-    flags: D3D12_RESOURCE_FLAGS,
-) -> bool {
-    if state == D3D12_RESOURCE_STATE_RENDER_TARGET
-        && !flags.contains(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)
-    {
+pub(super) fn valid_initial_texture_state(state: D3D12_RESOURCE_STATES, flags: D3D12_RESOURCE_FLAGS) -> bool {
+    if state == D3D12_RESOURCE_STATE_RENDER_TARGET && !flags.contains(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) {
         return false;
     }
     initial_barrier_layout(state).is_some()
@@ -180,16 +161,18 @@ pub(super) struct InitTransition {
 
 impl InitTransition {
     fn new(device: &ID3D12Device) -> windows::core::Result<Self> {
-        let queue_desc = D3D12_COMMAND_QUEUE_DESC {
-            Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
-            ..Default::default()
-        };
+        let queue_desc = D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() };
+        // SAFETY: `device` is live, and the description is a local.
         let queue: ID3D12CommandQueue = unsafe { device.CreateCommandQueue(&queue_desc)? };
         let allocator: ID3D12CommandAllocator =
+            // SAFETY: `device` is live, and the call takes a value.
             unsafe { device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)? };
         let list: ID3D12GraphicsCommandList =
+            // SAFETY: `device` and `allocator` are live.
             unsafe { device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)? };
+        // SAFETY: `list` is the live list created just above.
         unsafe { list.Close()? };
+        // SAFETY: `device` is live, and the call takes values only.
         let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
         Ok(Self { queue, allocator, list, fence, value: 0 })
     }
@@ -197,6 +180,8 @@ impl InitTransition {
     fn wait_for_queue(&mut self) -> windows::core::Result<()> {
         use windows::Win32::Foundation::CloseHandle;
         use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
+        // SAFETY: the queue and fence are this object's own and live; the event is created here, waited on
+        // while the fence holds it, and closed once.
         unsafe {
             self.value += 1;
             self.queue.Signal(&self.fence, self.value)?;
@@ -213,11 +198,9 @@ impl InitTransition {
         Ok(())
     }
 
-    fn apply(
-        &mut self,
-        resource: &ID3D12Resource,
-        target: D3D12_RESOURCE_STATES,
-    ) -> windows::core::Result<()> {
+    fn apply(&mut self, resource: &ID3D12Resource, target: D3D12_RESOURCE_STATES) -> windows::core::Result<()> {
+        // SAFETY: every submission from this object waits for the queue before returning, so the allocator
+        // and list are idle.
         unsafe {
             self.allocator.Reset()?;
             self.list.Reset(&self.allocator, None)?;
@@ -234,6 +217,9 @@ impl InitTransition {
                 }),
             },
         };
+        // SAFETY: the barrier borrows `resource`'s pointer without a reference (the field is `ManuallyDrop`),
+        // and `resource` outlives the recording and the wait below; the list was reset above and is closed
+        // before it runs.
         unsafe {
             core::ptr::from_mut(&mut (*barrier.Anonymous.Transition).pResource)
                 .cast::<*mut core::ffi::c_void>()
@@ -246,24 +232,14 @@ impl InitTransition {
         self.wait_for_queue()
     }
 
-    fn map_tiles(
-        &mut self,
-        resource: &ID3D12Resource,
-        runs: &[(ID3D12Heap, u32)],
-    ) -> windows::core::Result<()> {
+    fn map_tiles(&mut self, resource: &ID3D12Resource, runs: &[(ID3D12Heap, u32)]) -> windows::core::Result<()> {
         let mut tile_offset = 0u32;
         for (heap, tiles) in runs {
-            let coordinate = D3D12_TILED_RESOURCE_COORDINATE {
-                X: tile_offset,
-                Y: 0,
-                Z: 0,
-                Subresource: 0,
-            };
-            let region = D3D12_TILE_REGION_SIZE {
-                NumTiles: *tiles,
-                ..Default::default()
-            };
+            let coordinate = D3D12_TILED_RESOURCE_COORDINATE { X: tile_offset, Y: 0, Z: 0, Subresource: 0 };
+            let region = D3D12_TILE_REGION_SIZE { NumTiles: *tiles, ..Default::default() };
             let range_start = 0u32;
+            // SAFETY: `resource` and `heap` are live, and each array is a one-entry local or the run's own
+            // count.
             unsafe {
                 self.queue.UpdateTileMappings(
                     resource,
@@ -278,9 +254,7 @@ impl InitTransition {
                     D3D12_TILE_MAPPING_FLAG_NONE,
                 );
             }
-            tile_offset = tile_offset
-                .checked_add(*tiles)
-                .ok_or(windows::Win32::Foundation::E_INVALIDARG)?;
+            tile_offset = tile_offset.checked_add(*tiles).ok_or(windows::Win32::Foundation::E_INVALIDARG)?;
         }
         self.wait_for_queue()
     }
@@ -309,15 +283,11 @@ pub(super) fn transition_initial_state(
     target: D3D12_RESOURCE_STATES,
     flags: D3D12_RESOURCE_FLAGS,
 ) -> Result<(), windows::core::HRESULT> {
-    if target == D3D12_RESOURCE_STATE_COMMON
-        || flags.contains(D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS)
-    {
+    if target == D3D12_RESOURCE_STATE_COMMON || flags.contains(D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) {
         return Ok(());
     }
-    with_init_transition(&device.native, &device.state.init_transition, |runner| {
-        runner.apply(resource, target)
-    })
-    .map_err(|error| error.code())
+    with_init_transition(&device.native, &device.state.init_transition, |runner| runner.apply(resource, target))
+        .map_err(|error| error.code())
 }
 
 pub(super) fn map_reserved_tiles(
@@ -330,14 +300,19 @@ pub(super) fn map_reserved_tiles(
 }
 
 pub(super) fn packed_requirements(
-    device: &ID3D12Device, visible: u32, desc: &D3D12_RESOURCE_DESC1,
+    device: &ID3D12Device,
+    visible: u32,
+    desc: &D3D12_RESOURCE_DESC1,
 ) -> Option<D3D12_RESOURCE_ALLOCATION_INFO> {
     let formats = packed_uav_formats(desc.Format, desc.Flags);
-    if formats.is_empty() { return None; }
+    if formats.is_empty() {
+        return None;
+    }
     let native = D3D12_RESOURCE_DESC1 { Flags: D3D12_RESOURCE_FLAGS(desc.Flags.0 & 0x1ff), ..*desc };
-    let count = formats.len() as u32;
+    let count = u32::try_from(formats.len()).expect("a short format list");
     let entries = formats.as_ptr();
     let api: ID3D12Device12 = device.cast().ok()?;
+    // SAFETY: the description, count and format array are locals that outlive the call.
     Some(unsafe { api.GetResourceAllocationInfo3(visible, 1, &native, Some(&count), Some(&entries), None) })
 }
 
@@ -353,6 +328,7 @@ pub(super) fn allocation_info_for(
     {
         return info;
     }
+    // SAFETY: `device` is live, and the call reads the one description.
     unsafe { device.GetResourceAllocationInfo(visible, core::slice::from_ref(desc)) }
 }
 
@@ -388,6 +364,9 @@ fn small_texture(
 
 // Like GetResourceAllocationInfo, this Xbox vtable entry places the struct
 // return pointer before the device. GTA queries default, upload and readback.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs), with the struct return pointer `out` first.
 pub(super) unsafe extern "system" fn custom_heap_properties(
     out: *mut D3D12_HEAP_PROPERTIES,
     device: &Device,
@@ -395,11 +374,15 @@ pub(super) unsafe extern "system" fn custom_heap_properties(
     heap_type: D3D12_HEAP_TYPE,
 ) -> *mut D3D12_HEAP_PROPERTIES {
     if !out.is_null() {
+        // SAFETY: `out` is non-null (checked above) and writable (the proxy contract).
         unsafe { out.write(device.native.GetCustomHeapProperties(node_mask, heap_type)) };
     }
     out
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs), with the struct return pointer `out` first.
 pub(super) unsafe extern "system" fn info(
     out: *mut D3D12_RESOURCE_ALLOCATION_INFO,
     device: &Device,
@@ -407,10 +390,14 @@ pub(super) unsafe extern "system" fn info(
     count: u32,
     descs: *const D3D12_RESOURCE_DESC,
 ) -> *mut D3D12_RESOURCE_ALLOCATION_INFO {
+    // SAFETY: the arguments are this slot's own (the proxy contract), as `info_impl` requires.
     let result = unsafe { info_impl(out, device, visible, count, descs) };
     if trace::enabled() && !result.is_null() && !descs.is_null() && count != 0 && visible <= 1 {
+        // SAFETY: `result` is non-null (checked above) and is `out`, which `info_impl` filled.
         let answer = unsafe { &*result };
         if trace::matches(answer.SizeInBytes) {
+            // SAFETY: `descs` is non-null with a non-zero `count` (checked above) and holds `count`
+            // descriptions (the proxy contract).
             let items = unsafe { slice::from_raw_parts(descs, count as usize) };
             trace::report("info", items, answer);
         }
@@ -418,6 +405,9 @@ pub(super) unsafe extern "system" fn info(
     result
 }
 
+/// # Safety
+///
+/// `out` must be null or writable for one result, and `descs` null or hold `count` descriptions.
 unsafe fn info_impl(
     out: *mut D3D12_RESOURCE_ALLOCATION_INFO,
     device: &Device,
@@ -425,21 +415,20 @@ unsafe fn info_impl(
     count: u32,
     descs: *const D3D12_RESOURCE_DESC,
 ) -> *mut D3D12_RESOURCE_ALLOCATION_INFO {
+    // SAFETY: `out` is null or writable for one result (`# Safety`).
     let Some(out) = (unsafe { out.as_mut() }) else {
         return out;
     };
-    let invalid = D3D12_RESOURCE_ALLOCATION_INFO {
-        SizeInBytes: u64::MAX,
-        Alignment: 0,
-    };
+    let invalid = D3D12_RESOURCE_ALLOCATION_INFO { SizeInBytes: u64::MAX, Alignment: 0 };
     if descs.is_null() || count == 0 || visible > 1 {
         *out = invalid;
         return out;
     }
+    // SAFETY: `descs` is non-null with a non-zero `count` (checked above) and holds `count` descriptions (`#
+    // Safety`).
     let descs = unsafe { slice::from_raw_parts(descs, count as usize) };
     let needs_packed = |d: &D3D12_RESOURCE_DESC| {
-        !packed_uav_formats(d.Format, d.Flags).is_empty()
-            && !super::dxgi::supports_native_packed_uav(device, d.Format)
+        !packed_uav_formats(d.Format, d.Flags).is_empty() && !super::dxgi::supports_native_packed_uav(device, d.Format)
     };
     let small = |d: &D3D12_RESOURCE_DESC| small_texture(&device.native, visible, d);
     if descs.iter().any(|d| super::placement::console_layout(d.Layout.0) || needs_packed(d) || small(d).is_some()) {
@@ -465,17 +454,34 @@ unsafe fn info_impl(
                 allocation_info_for(&device.native, visible, desc)
             } else {
                 let mut item = invalid;
+                // SAFETY: `item` is a local result and `desc` one description, which is what `info` reads.
                 unsafe { info(&mut item, device, visible, 1, desc) };
                 item
             };
             if layout.Alignment == 0 || layout.SizeInBytes == u64::MAX {
                 static BAD_LAYOUT: std::sync::Once = std::sync::Once::new();
-                crate::diagnostics::log_once(&BAD_LAYOUT, || format!("Xbox layout {:#x} dim={} {}x{}x{} format={} flags={:#x} alignment={} mips={} samples={}", desc.Layout.0, desc.Dimension.0, desc.Width, desc.Height, desc.DepthOrArraySize, desc.Format.0, desc.Flags.0, desc.Alignment, desc.MipLevels, desc.SampleDesc.Count));
+                crate::diagnostics::log_once(&BAD_LAYOUT, || {
+                    format!(
+                        "Xbox layout {:#x} dim={} {}x{}x{} format={} flags={:#x} alignment={} mips={} samples={}",
+                        desc.Layout.0,
+                        desc.Dimension.0,
+                        desc.Width,
+                        desc.Height,
+                        desc.DepthOrArraySize,
+                        desc.Format.0,
+                        desc.Flags.0,
+                        desc.Alignment,
+                        desc.MipLevels,
+                        desc.SampleDesc.Count
+                    )
+                });
                 *out = invalid;
                 return out;
             }
-            let Some(end) = bytes.checked_next_multiple_of(layout.Alignment)
-                .and_then(|offset| offset.checked_add(layout.SizeInBytes)) else {
+            let Some(end) = bytes
+                .checked_next_multiple_of(layout.Alignment)
+                .and_then(|offset| offset.checked_add(layout.SizeInBytes))
+            else {
                 *out = invalid;
                 return out;
             };
@@ -483,7 +489,8 @@ unsafe fn info_impl(
             alignment = alignment.max(layout.Alignment);
         }
         *out = D3D12_RESOURCE_ALLOCATION_INFO {
-            SizeInBytes: bytes.checked_next_multiple_of(alignment).unwrap_or(u64::MAX), Alignment: alignment,
+            SizeInBytes: bytes.checked_next_multiple_of(alignment).unwrap_or(u64::MAX),
+            Alignment: alignment,
         };
         return out;
     }
@@ -494,10 +501,8 @@ unsafe fn info_impl(
                 | D3D12_RESOURCE_DIMENSION_TEXTURE1D
                 | D3D12_RESOURCE_DIMENSION_TEXTURE2D
                 | D3D12_RESOURCE_DIMENSION_TEXTURE3D
-        ) && matches!(
-            d.Layout,
-            D3D12_TEXTURE_LAYOUT_UNKNOWN | D3D12_TEXTURE_LAYOUT_ROW_MAJOR
-        ) && d.Width != 0
+        ) && matches!(d.Layout, D3D12_TEXTURE_LAYOUT_UNKNOWN | D3D12_TEXTURE_LAYOUT_ROW_MAJOR)
+            && d.Width != 0
             && d.Height != 0
             && d.DepthOrArraySize != 0
             && d.SampleDesc.Count != 0
@@ -512,8 +517,10 @@ unsafe fn info_impl(
                 return out;
             }
             host.extend(descs.iter().map(|d| host_description(d).unwrap_or(*d)));
+            // SAFETY: `host` is a local array of descriptions.
             unsafe { device.native.GetResourceAllocationInfo(visible, &host) }
         } else {
+            // SAFETY: `descs` is the slice built above.
             unsafe { device.native.GetResourceAllocationInfo(visible, descs) }
         }
     } else {
@@ -522,13 +529,29 @@ unsafe fn info_impl(
     if out.SizeInBytes == u64::MAX {
         let d = descs[0];
         static INVALID: std::sync::Once = std::sync::Once::new();
-        crate::diagnostics::log_once(&INVALID, || format!("allocation requires dim={} {}x{}x{} mips={} format={} layout={:#x} flags={:#x} align={}", d.Dimension.0,d.Width,d.Height,d.DepthOrArraySize,d.MipLevels,d.Format.0,d.Layout.0,d.Flags.0,d.Alignment));
+        crate::diagnostics::log_once(&INVALID, || {
+            format!(
+                "allocation requires dim={} {}x{}x{} mips={} format={} layout={:#x} flags={:#x} align={}",
+                d.Dimension.0,
+                d.Width,
+                d.Height,
+                d.DepthOrArraySize,
+                d.MipLevels,
+                d.Format.0,
+                d.Layout.0,
+                d.Flags.0,
+                d.Alignment
+            )
+        });
     }
     out
 }
 
 // Device8 extends each description with a sampler-feedback mip region and may
 // return a placement offset, alignment and size for each individual resource.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs), with the struct return pointer `out` first.
 pub(super) unsafe extern "system" fn info2(
     out: *mut D3D12_RESOURCE_ALLOCATION_INFO,
     device: &Device,
@@ -537,23 +560,38 @@ pub(super) unsafe extern "system" fn info2(
     descs: *const D3D12_RESOURCE_DESC1,
     details: *mut D3D12_RESOURCE_ALLOCATION_INFO1,
 ) -> *mut D3D12_RESOURCE_ALLOCATION_INFO {
+    // SAFETY: `out` is null or writable for one result (the proxy contract).
     let Some(result) = (unsafe { out.as_mut() }) else { return out };
     let invalid = D3D12_RESOURCE_ALLOCATION_INFO { SizeInBytes: u64::MAX, Alignment: 0 };
     *result = invalid;
-    if descs.is_null() || count == 0 || visible > 1 { return out; }
+    if descs.is_null() || count == 0 || visible > 1 {
+        return out;
+    }
+    // SAFETY: `descs` is non-null with a non-zero `count` (checked above) and holds `count` descriptions (the
+    // proxy contract).
     let inputs = unsafe { slice::from_raw_parts(descs, count as usize) };
     let mut offset = 0u64;
     let mut alignment = 1;
     let mut placements = Vec::new();
-    if !details.is_null() && placements.try_reserve_exact(inputs.len()).is_err() { return out; }
+    if !details.is_null() && placements.try_reserve_exact(inputs.len()).is_err() {
+        return out;
+    }
     for d in inputs {
         let guest = D3D12_RESOURCE_DESC {
-            Dimension: d.Dimension, Alignment: d.Alignment, Width: d.Width, Height: d.Height,
-            DepthOrArraySize: d.DepthOrArraySize, MipLevels: d.MipLevels, Format: d.Format,
-            SampleDesc: d.SampleDesc, Layout: d.Layout, Flags: d.Flags,
+            Dimension: d.Dimension,
+            Alignment: d.Alignment,
+            Width: d.Width,
+            Height: d.Height,
+            DepthOrArraySize: d.DepthOrArraySize,
+            MipLevels: d.MipLevels,
+            Format: d.Format,
+            SampleDesc: d.SampleDesc,
+            Layout: d.Layout,
+            Flags: d.Flags,
         };
         let requirement = if d.Layout.0 >= 0x100 {
             let mut item = invalid;
+            // SAFETY: `item` is a local result and `guest` a local description.
             unsafe { info(&mut item, device, visible, 1, &guest) };
             item
         } else if let Some(item) = small_texture(&device.native, visible, &guest) {
@@ -571,20 +609,28 @@ pub(super) unsafe extern "system" fn info2(
                 native.Format = primary.Format;
                 native.Flags = primary.Flags;
             }
+            // SAFETY: `native` is a local description, and no per-resource output is asked for.
             unsafe { host.GetResourceAllocationInfo2(visible, 1, &native, None) }
-        } else { return out };
+        } else {
+            return out;
+        };
         if trace::matches(requirement.SizeInBytes) {
             trace::report("info2-item", core::slice::from_ref(&guest), &requirement);
         }
         if requirement.Alignment == 0 || requirement.SizeInBytes == u64::MAX {
-            crate::diagnostics::recording_error(format_args!("allocation info2 dim={} {}x{} format={} flags={:#x} layout={:#x} alignment={}", d.Dimension.0, d.Width, d.Height, d.Format.0, d.Flags.0, d.Layout.0, d.Alignment));
+            crate::diagnostics::recording_error(format_args!(
+                "allocation info2 dim={} {}x{} format={} flags={:#x} layout={:#x} alignment={}",
+                d.Dimension.0, d.Width, d.Height, d.Format.0, d.Flags.0, d.Layout.0, d.Alignment
+            ));
             return out;
         }
         let Some(start) = offset.checked_next_multiple_of(requirement.Alignment) else { return out };
         let Some(end) = start.checked_add(requirement.SizeInBytes) else { return out };
         if !details.is_null() {
             placements.push(D3D12_RESOURCE_ALLOCATION_INFO1 {
-                Offset: start, Alignment: requirement.Alignment, SizeInBytes: requirement.SizeInBytes,
+                Offset: start,
+                Alignment: requirement.Alignment,
+                SizeInBytes: requirement.SizeInBytes,
             });
         }
         offset = end;
@@ -593,6 +639,8 @@ pub(super) unsafe extern "system" fn info2(
     let Some(total) = offset.checked_next_multiple_of(alignment) else { return out };
     *result = D3D12_RESOURCE_ALLOCATION_INFO { SizeInBytes: total, Alignment: alignment };
     if !placements.is_empty() {
+        // SAFETY: `details` is non-null whenever `placements` has entries, and holds one per description (the
+        // proxy contract); `placements` has at most `count`.
         unsafe { core::ptr::copy_nonoverlapping(placements.as_ptr(), details, placements.len()) };
     }
     out
@@ -600,6 +648,9 @@ pub(super) unsafe extern "system" fn info2(
 
 // The shipping texture upload routine (RVA 0x57e12a1) supplies independent
 // arrays with strides 32, 4 and 8 for layout, row count and unpadded row size.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn footprints(
     device: &Device,
     desc: *const D3D12_RESOURCE_DESC,
@@ -612,6 +663,7 @@ pub(super) unsafe extern "system" fn footprints(
     total: *mut u64,
 ) {
     const _: () = assert!(size_of::<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>() == 32);
+    // SAFETY: `desc` is null or one description (the proxy contract).
     let native = unsafe { desc.as_ref() }.and_then(|d| {
         if super::dxgi::supports_native_packed_uav(device, d.Format) {
             host_description(d)
@@ -621,6 +673,8 @@ pub(super) unsafe extern "system" fn footprints(
     });
     let desc = native.as_ref().map_or(desc, core::ptr::from_ref);
     // All four output arrays are optional. Their storage is owned by the guest.
+    // SAFETY: `desc` is null, the title's description or a local, and the four outputs are null or the
+    // title's arrays of `count` entries (the proxy contract).
     unsafe {
         (device.native.vtable().GetCopyableFootprints)(
             device.native.as_raw(),

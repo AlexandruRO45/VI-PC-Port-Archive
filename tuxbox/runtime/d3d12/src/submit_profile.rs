@@ -77,8 +77,21 @@ pub(crate) enum Step {
 
 const STEPS: usize = 15;
 const STEP_NAMES: [&str; STEPS] = [
-    "gather", "pending", "resolve", "read", "digest", "upload", "detile", "waits", "readback", "flush", "scan", "readers",
-    "publish-compare", "publish-retile", "publish-store",
+    "gather",
+    "pending",
+    "resolve",
+    "read",
+    "digest",
+    "upload",
+    "detile",
+    "waits",
+    "readback",
+    "flush",
+    "scan",
+    "readers",
+    "publish-compare",
+    "publish-retile",
+    "publish-store",
 ];
 
 /// What the placement refresh met, as a count and bytes, summed per window.
@@ -150,23 +163,54 @@ pub(crate) enum Count {
 
 const COUNTS: usize = 28;
 const COUNT_LINES: [(&str, &[(Count, &str)]); 4] = [
-    ("reads", &[
-        (Count::InPlace, "in-place"), (Count::NotXmem, "not-xmem"), (Count::Refused, "refused"),
-        (Count::Faulted, "faulted"), (Count::Plane, "planes"), (Count::Mips, "mips"),
-    ]),
-    ("unread", &[
-        (Count::UnreadUnmapped, "unmapped"), (Count::UnreadRefused, "refused"), (Count::UnreadNoAccess, "noaccess"),
-        (Count::UnreadUncommitted, "uncommitted"), (Count::UnreadOther, "other"),
-    ]),
-    ("backing", &[
-        (Count::Private, "private"), (Count::Arena, "arena"), (Count::Section, "section"), (Count::Unbacked, "unbacked"),
-        (Count::Unmapped, "unmapped"), (Count::Held, "held"), (Count::Foreign, "not-xmem"),
-    ]),
-    ("watch", &[
-        (Count::Unwritten, "unwritten"), (Count::Written, "written"), (Count::Noted, "noted"), (Count::WatchHeld, "held"),
-        (Count::WatchSection, "section"), (Count::WatchUnmapped, "unmapped"), (Count::WatchUnbacked, "unbacked"),
-        (Count::Unwatched, "unwatched"), (Count::HeldUnwritten, "held-unwritten"), (Count::GpuWritten, "gpu-written"),
-    ]),
+    (
+        "reads",
+        &[
+            (Count::InPlace, "in-place"),
+            (Count::NotXmem, "not-xmem"),
+            (Count::Refused, "refused"),
+            (Count::Faulted, "faulted"),
+            (Count::Plane, "planes"),
+            (Count::Mips, "mips"),
+        ],
+    ),
+    (
+        "unread",
+        &[
+            (Count::UnreadUnmapped, "unmapped"),
+            (Count::UnreadRefused, "refused"),
+            (Count::UnreadNoAccess, "noaccess"),
+            (Count::UnreadUncommitted, "uncommitted"),
+            (Count::UnreadOther, "other"),
+        ],
+    ),
+    (
+        "backing",
+        &[
+            (Count::Private, "private"),
+            (Count::Arena, "arena"),
+            (Count::Section, "section"),
+            (Count::Unbacked, "unbacked"),
+            (Count::Unmapped, "unmapped"),
+            (Count::Held, "held"),
+            (Count::Foreign, "not-xmem"),
+        ],
+    ),
+    (
+        "watch",
+        &[
+            (Count::Unwritten, "unwritten"),
+            (Count::Written, "written"),
+            (Count::Noted, "noted"),
+            (Count::WatchHeld, "held"),
+            (Count::WatchSection, "section"),
+            (Count::WatchUnmapped, "unmapped"),
+            (Count::WatchUnbacked, "unbacked"),
+            (Count::Unwatched, "unwatched"),
+            (Count::HeldUnwritten, "held-unwritten"),
+            (Count::GpuWritten, "gpu-written"),
+        ],
+    ),
 ];
 
 impl Step {
@@ -288,17 +332,7 @@ struct StepCell {
 }
 
 const STAGES: usize = 9;
-const NAMES: [&str; STAGES] = [
-    "batch",
-    "lock",
-    "shadow",
-    "pin",
-    "placement",
-    "host",
-    "commit",
-    "gap",
-    "fence",
-];
+const NAMES: [&str; STAGES] = ["batch", "lock", "shadow", "pin", "placement", "host", "commit", "gap", "fence"];
 /// Queue types by `D3D12_COMMAND_LIST_TYPE`: direct 0, compute 2, copy 3.
 const QUEUES: [(usize, &str); 3] = [(0, "direct"), (2, "compute"), (3, "copy")];
 const WINDOW_NS: u64 = 5_000_000_000;
@@ -325,7 +359,7 @@ pub(crate) struct Profile {
 
 impl Profile {
     pub(crate) fn record(&self, queue: i32, stage: Stage, ns: u64) {
-        let cell = &self.cells[queue as usize & 3][stage as usize];
+        let cell = &self.cells[queue.cast_unsigned() as usize & 3][usize::from(stage as u8)];
         cell.count.fetch_add(1, Ordering::Relaxed);
         cell.total.fetch_add(ns, Ordering::Relaxed);
         cell.max.fetch_max(ns, Ordering::Relaxed);
@@ -353,7 +387,7 @@ impl Profile {
 
     /// Notes a batch arriving at `now`, and the gap since the last one ended.
     pub(crate) fn batch_start(&self, queue: i32, lists: u32, now: u64) {
-        let slot = queue as usize & 3;
+        let slot = queue.cast_unsigned() as usize & 3;
         self.lists[slot].fetch_add(lists.into(), Ordering::Relaxed);
         let last = self.last_end[slot].load(Ordering::Relaxed);
         if last != 0 && now > last {
@@ -362,7 +396,7 @@ impl Profile {
     }
 
     pub(crate) fn batch_end(&self, queue: i32, now: u64) {
-        self.last_end[queue as usize & 3].store(now, Ordering::Relaxed);
+        self.last_end[queue.cast_unsigned() as usize & 3].store(now, Ordering::Relaxed);
     }
 
     /// One summary line per active queue for the window ending at `now`, once
@@ -372,19 +406,11 @@ impl Profile {
     pub(crate) fn take_window(&self, now: u64) -> Option<Vec<String>> {
         let start = self.window_start.load(Ordering::Relaxed);
         if start == 0 {
-            let _ = self.window_start.compare_exchange(
-                0,
-                now.max(1),
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            );
+            let _ = self.window_start.compare_exchange(0, now.max(1), Ordering::Relaxed, Ordering::Relaxed);
             return None;
         }
         if now.saturating_sub(start) < WINDOW_NS
-            || self
-                .window_start
-                .compare_exchange(start, now, Ordering::Relaxed, Ordering::Relaxed)
-                .is_err()
+            || self.window_start.compare_exchange(start, now, Ordering::Relaxed, Ordering::Relaxed).is_err()
         {
             return None;
         }
@@ -512,13 +538,22 @@ pub(crate) fn flush_call() {
         return;
     }
     use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, GetThreadDescription};
+    // SAFETY: it only reads the calling thread's id.
     let thread = unsafe { GetCurrentThreadId() };
     PROFILE.flush_call(thread, || {
+        // SAFETY: the pseudo-handle names the calling thread, whose description the call copies into a new
+        // string.
         let name = unsafe { GetThreadDescription(GetCurrentThread()) };
         name.ok()
             .map(|name| {
+                // SAFETY: `name` is the NUL-terminated string `GetThreadDescription` returned, alive until
+                // freed below.
                 let text = unsafe { name.to_string() }.unwrap_or_default();
-                unsafe { windows::Win32::Foundation::LocalFree(Some(windows::Win32::Foundation::HLOCAL(name.0.cast()))) };
+                // SAFETY: `name` was allocated by `GetThreadDescription` for the caller to free with
+                // `LocalFree`, and is not used after.
+                unsafe {
+                    windows::Win32::Foundation::LocalFree(Some(windows::Win32::Foundation::HLOCAL(name.0.cast())))
+                };
                 text
             })
             .unwrap_or_default()
@@ -542,7 +577,7 @@ pub(crate) fn publication<T>(bytes: u64, work: impl FnOnce() -> T) -> T {
 
 fn now() -> u64 {
     // Zero means "not yet" in the profile, so time starts at 1 ns.
-    EPOCH.elapsed().as_nanos() as u64 + 1
+    u64::try_from(EPOCH.elapsed().as_nanos()).unwrap_or(u64::MAX - 1) + 1
 }
 
 /// A running measurement; `None` while profiling is off.

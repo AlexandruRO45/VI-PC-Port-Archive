@@ -3,7 +3,7 @@ use super::*;
 
 impl<'a> Emitter<'a> {
     pub(in crate::hlsl) fn emit_exp(&mut self, ins: &Insn, is_ps: bool) -> Result<(), String> {
-        let target = ins.aux.imm as u32;
+        let target = crate::rdna2::low_word(ins.aux.imm);
         let en = ins.aux.mask;
         let compr = ins.aux.imm2 & 1 != 0;
         let mut comp = vec![];
@@ -13,7 +13,10 @@ impl<'a> Emitter<'a> {
                 let on = (en >> (i / 2 * 2)) & 1 != 0 || (en >> i) & 1 != 0;
                 comp.push(if on {
                     let word = format!("(({} >> {}) & 0xffffu)", r(src)?, (i % 2) * 16);
-                    if self.cur_idx.checked_sub(1).and_then(|idx| self.insns.get(idx))
+                    if self
+                        .cur_idx
+                        .checked_sub(1)
+                        .and_then(|idx| self.insns.get(idx))
                         .is_some_and(|prior| prior.mnemonic == "v_cvt_pknorm_u16_f32" && prior.dst.first() == Some(src))
                     {
                         format!("((float){word} / 65535.0)")
@@ -37,7 +40,11 @@ impl<'a> Emitter<'a> {
                     .map(|i| {
                         let id = if i < 2 { a } else { b };
                         let on = (en >> (i / 2 * 2)) & 1 != 0 || (en >> i) & 1 != 0;
-                        if on && id != usize::MAX { format!("tb_pk{id}{}", if i % 2 == 0 { "a" } else { "b" }) } else { "0u".to_string() }
+                        if on && id != usize::MAX {
+                            format!("tb_pk{id}{}", if i % 2 == 0 { "a" } else { "b" })
+                        } else {
+                            "0u".to_string()
+                        }
                     })
                     .collect()
             })
@@ -68,7 +75,11 @@ impl<'a> Emitter<'a> {
                 self.line(&format!("if (exec_lo & 1u) o.od = {};", f(&ins.src[0])?));
             }
             if en & 2 != 0 {
-                let slot = self.ex.output_sig.iter().position(|e| e.sysval == 69 && e.comp_type == 1 && e.mask == 1)
+                let slot = self
+                    .ex
+                    .output_sig
+                    .iter()
+                    .position(|e| e.sysval == 69 && e.comp_type == 1 && e.mask == 1)
                     .ok_or("stencil export without a scalar uint SV_StencilRef output")?;
                 self.line(&format!("if (exec_lo & 1u) o.o{slot} = {};", r(&ins.src[1])?));
             }
@@ -101,15 +112,21 @@ impl<'a> Emitter<'a> {
             // Clip distances follow POS0 when there is no miscellaneous position
             // export (point size, layer, viewport, etc.). The hardware mask is
             // in plane order, independent of the D3D output register number.
-            if target == 13 && self.ex.stage == Stage::Vertex && !compr
+            if target == 13
+                && self.ex.stage == Stage::Vertex
+                && !compr
                 && osig.iter().any(|e| e.sysval == 1)
                 && !osig.iter().any(|e| e.name.eq_ignore_ascii_case("PSIZE"))
             {
                 let mut extra = osig.iter().enumerate().filter(|(_, e)| !matches!(e.sysval, 0 | 1));
                 if let Some((ei, clip)) = extra.next() {
                     // The export enables all four channels; only the declared planes are used.
-                    if matches!(clip.sysval, 2 | 3) && clip.index == 0 && clip.comp_type == 3
-                        && en & clip.mask == clip.mask && matches!(clip.mask, 1 | 3 | 7 | 15) && extra.next().is_none()
+                    if matches!(clip.sysval, 2 | 3)
+                        && clip.index == 0
+                        && clip.comp_type == 3
+                        && en & clip.mask == clip.mask
+                        && matches!(clip.mask, 1 | 3 | 7 | 15)
+                        && extra.next().is_none()
                     {
                         let swizzle = &"xyzw"[..clip.mask.count_ones() as usize];
                         self.line(&format!("if (exec_lo & 1u) o.o{ei} = {v4}.{swizzle};"));
@@ -120,13 +137,15 @@ impl<'a> Emitter<'a> {
             // RDNA2's miscellaneous position export packs the render-target
             // array index into POS1.z[10:0]. Output-signature packing describes
             // D3D registers, not the component used by the hardware export.
-            if target == 13 && self.ex.stage == Stage::Vertex && !compr && en & 4 != 0
+            if target == 13
+                && self.ex.stage == Stage::Vertex
+                && !compr
+                && en & 4 != 0
                 && osig.iter().all(|e| matches!(e.sysval, 0 | 1 | 4))
+                && let Some(ei) = osig.iter().position(|e| e.sysval == 4 && e.comp_type == 1)
             {
-                if let Some(ei) = osig.iter().position(|e| e.sysval == 4 && e.comp_type == 1) {
-                    self.line(&format!("if (exec_lo & 1u) o.o{ei} = {} & 0x7ffu;", r(&ins.src[2])?));
-                    return Ok(());
-                }
+                self.line(&format!("if (exec_lo & 1u) o.o{ei} = {} & 0x7ffu;", r(&ins.src[2])?));
+                return Ok(());
             }
             if target != 12 {
                 return Err(format!("position export {target} unsupported"));
@@ -146,17 +165,22 @@ impl<'a> Emitter<'a> {
             let Param::Full(reg) = param else {
                 let raw = raw.filter(|_| !compr).ok_or("half-float parameter fed by a packed export")?;
                 let mut lines = vec![];
-                for (ei, e) in osig.iter().enumerate().filter(|(_, e)| e.sysval == 0 && param.registers().contains(&e.register)) {
-                    let mut k = 0;
-                    for c in (0..4usize).filter(|c| e.mask >> c & 1 != 0) {
+                for (ei, e) in
+                    osig.iter().enumerate().filter(|(_, e)| e.sysval == 0 && param.registers().contains(&e.register))
+                {
+                    for (k, c) in (0..4usize).filter(|c| e.mask >> c & 1 != 0).enumerate() {
                         let (chan, high) = param.channel(e.register, c).ok_or("unmapped half-float parameter")?;
                         let shift = if high == Some(true) { 16 } else { 0 };
                         let swizzle = if e.mask.count_ones() == 1 { String::new() } else { format!(".{}", XYZW[k]) };
-                        lines.push(format!("if (exec_lo & 1u) o.o{ei}{swizzle} = f16tof32(({} >> {shift}) & 0xffffu);", raw[chan]));
-                        k += 1;
+                        lines.push(format!(
+                            "if (exec_lo & 1u) o.o{ei}{swizzle} = f16tof32(({} >> {shift}) & 0xffffu);",
+                            raw[chan]
+                        ));
                     }
                 }
-                for l in lines { self.line(&l); }
+                for l in lines {
+                    self.line(&l);
+                }
                 return Ok(());
             };
             for (ei, e) in osig.iter().enumerate() {
@@ -176,8 +200,14 @@ impl<'a> Emitter<'a> {
             let val = match (osig[ei].comp_type, &raw) {
                 (1, Some(rc)) => format!("uint4({})", rc.join(", ")),
                 (2, Some(rc)) => format!("int4(uint4({}))", rc.join(", ")),
-                (1 | 2, None) => return Err("integer output element fed by a packed export without a recognised pack epilogue".into()),
-                (_, Some(rc)) if compr => format!("float4({})", rc.iter().map(|x| format!("asfloat({x})")).collect::<Vec<_>>().join(", ")),
+                (1 | 2, None) => {
+                    return Err(
+                        "integer output element fed by a packed export without a recognised pack epilogue".into()
+                    );
+                }
+                (_, Some(rc)) if compr => {
+                    format!("float4({})", rc.iter().map(|x| format!("asfloat({x})")).collect::<Vec<_>>().join(", "))
+                }
                 _ => v4.clone(),
             };
             lines.push(format!("if (exec_lo & 1u) o.o{ei} = ({ty})({val}.{sw});"));

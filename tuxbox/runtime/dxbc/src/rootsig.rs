@@ -7,51 +7,74 @@
 // Serialized descriptor tables can share ranges. Each decoded table owns a copy.
 const MAX_DECODED_BYTES: usize = 64 << 20;
 
+/// One descriptor range of a table parameter.
 #[derive(Clone, Debug)]
 pub struct RootRange {
+    /// `D3D12_DESCRIPTOR_RANGE_TYPE`: 0 SRV, 1 UAV, 2 CBV, 3 sampler.
     pub range_type: u32,
+    /// Number of descriptors; `u32::MAX` means unbounded.
     pub num: u32,
+    /// First shader register of the range.
     pub base_register: u32,
+    /// Register space.
     pub space: u32,
+    /// Offset into the table in descriptors; `u32::MAX` appends after the previous range.
     pub offset_in_table: u32,
 }
 
+/// What a root parameter binds.
 #[derive(Clone, Debug)]
 pub enum RootParamKind {
+    /// A descriptor table of these ranges.
     Table(Vec<RootRange>),
+    /// Inline 32-bit constants.
     Constants {
+        /// First constant buffer register.
         register: u32,
+        /// Register space.
         space: u32,
+        /// Number of 32-bit values.
         num32: u32,
     },
+    /// A root descriptor bound by GPU address.
     Descriptor {
+        /// `D3D12_ROOT_PARAMETER_TYPE`: 2 CBV, 3 SRV, 4 UAV.
         kind: u32,
+        /// Shader register.
         register: u32,
+        /// Register space.
         space: u32,
     },
 }
 
+/// One root parameter.
 #[derive(Clone, Debug)]
 pub struct RootParam {
+    /// `D3D12_SHADER_VISIBILITY`: 0 for every stage.
     pub visibility: u32,
+    /// What the parameter binds.
     pub kind: RootParamKind,
 }
 
+/// A decoded RTS0 root signature.
 #[derive(Clone, Debug)]
 pub struct RootSig {
+    /// Serialized version: 1 for 1.0, 2 for 1.1.
     pub version: u32,
+    /// `D3D12_ROOT_SIGNATURE_FLAGS`.
     pub flags: u32,
+    /// Root parameters in slot order.
     pub params: Vec<RootParam>,
+    /// Number of static samplers.
     pub num_static_samplers: u32,
+    /// Each static sampler's thirteen serialized dwords.
     pub static_samplers: Vec<[u32; 13]>,
 }
 
 fn words<const N: usize>(mut record: &[u8]) -> Result<[u32; N], String> {
     let mut values = [0; N];
     for value in &mut values {
-        let (word, rest) = record
-            .split_first_chunk::<4>()
-            .ok_or("truncated RTS0 record")?;
+        let (word, rest) = record.split_first_chunk::<4>().ok_or("truncated RTS0 record")?;
         *value = u32::from_le_bytes(*word);
         record = rest;
     }
@@ -63,12 +86,9 @@ fn section(body: &[u8], offset: u32, count: u32, stride: usize) -> Result<&[u8],
         return Err("RTS0 section overlaps its header".into());
     }
     let start = offset as usize;
-    let end = (count as usize)
-        .checked_mul(stride)
-        .and_then(|n| start.checked_add(n))
-        .ok_or("RTS0 section size overflow")?;
-    body.get(start..end)
-        .ok_or_else(|| "RTS0 section out of bounds".into())
+    let end =
+        (count as usize).checked_mul(stride).and_then(|n| start.checked_add(n)).ok_or("RTS0 section size overflow")?;
+    body.get(start..end).ok_or_else(|| "RTS0 section out of bounds".into())
 }
 
 fn charge_records<T>(remaining: &mut usize, count: u32) -> Result<(), String> {
@@ -79,12 +99,7 @@ fn charge_records<T>(remaining: &mut usize, count: u32) -> Result<(), String> {
     Ok(())
 }
 
-fn read_table(
-    body: &[u8],
-    offset: u32,
-    v11: bool,
-    remaining: &mut usize,
-) -> Result<RootParamKind, String> {
+fn read_table(body: &[u8], offset: u32, v11: bool, remaining: &mut usize) -> Result<RootParamKind, String> {
     let [count, ranges_offset] = words(section(body, offset, 1, 8)?)?;
     let stride = if v11 { 24 } else { 20 };
     let records = section(body, ranges_offset, count, stride)?;
@@ -94,13 +109,7 @@ fn read_table(
         let [range_type, num, base_register, space] = words(row)?;
         // Version 1.1 inserts range flags before the table-relative offset.
         let [offset_in_table] = words(&row[stride - 4..])?;
-        ranges.push(RootRange {
-            range_type,
-            num,
-            base_register,
-            space,
-            offset_in_table,
-        });
+        ranges.push(RootRange { range_type, num, base_register, space, offset_in_table });
     }
     Ok(RootParamKind::Table(ranges))
 }
@@ -117,14 +126,7 @@ pub fn parse_rts0(body: &[u8]) -> Result<RootSig, String> {
 }
 
 fn parse_rts0_with_limit(body: &[u8], mut remaining: usize) -> Result<RootSig, String> {
-    let [
-        version,
-        num_params,
-        params_offset,
-        num_static_samplers,
-        sampler_offset,
-        flags,
-    ] = words(body)?;
+    let [version, num_params, params_offset, num_static_samplers, sampler_offset, flags] = words(body)?;
     let v11 = match version {
         1 => false,
         2 => true,
@@ -141,21 +143,13 @@ fn parse_rts0_with_limit(body: &[u8], mut remaining: usize) -> Result<RootSig, S
             0 => read_table(body, offset, v11, &mut remaining)?,
             1 => {
                 let [register, space, num32] = words(section(body, offset, 1, 12)?)?;
-                RootParamKind::Constants {
-                    register,
-                    space,
-                    num32,
-                }
+                RootParamKind::Constants { register, space, num32 }
             }
             2..=4 => {
                 // Version 1.1 appends a flags word after the register space.
                 let stride = if v11 { 12 } else { 8 };
                 let [register, space] = words(section(body, offset, 1, stride)?)?;
-                RootParamKind::Descriptor {
-                    kind: tag,
-                    register,
-                    space,
-                }
+                RootParamKind::Descriptor { kind: tag, register, space }
             }
             _ => return Err(format!("unknown RTS0 parameter type {tag}")),
         };
@@ -165,18 +159,17 @@ fn parse_rts0_with_limit(body: &[u8], mut remaining: usize) -> Result<RootSig, S
     for sampler in samplers.chunks_exact(52) {
         static_samplers.push(words(sampler)?);
     }
-    Ok(RootSig {
-        version,
-        flags,
-        params,
-        num_static_samplers,
-        static_samplers,
-    })
+    Ok(RootSig { version, flags, params, num_static_samplers, static_samplers })
 }
 
 impl RootSig {
     /// Finite ranges that can address textures from the CBV/SRV/UAV heap.
     /// Unbounded tables and direct resource heap indexing require the full heap.
+    ///
+    /// # Panics
+    ///
+    /// Never: each `expect` converts a value the function has already bounded.
+    #[must_use]
     pub fn placed_texture_tables(&self) -> Option<Vec<(u32, std::ops::Range<u32>)>> {
         const RESOURCE_HEAP_DIRECTLY_INDEXED: u32 = 0x400;
         if self.flags & RESOURCE_HEAP_DIRECTLY_INDEXED != 0 {
@@ -192,14 +185,12 @@ impl RootSig {
                 if range.num == u32::MAX {
                     return None;
                 }
-                let start = if range.offset_in_table == u32::MAX {
-                    next
-                } else {
-                    range.offset_in_table
-                };
+                let start = if range.offset_in_table == u32::MAX { next } else { range.offset_in_table };
                 next = start.checked_add(range.num)?;
                 match range.range_type {
-                    0 | 1 if start < next => tables.push((index as u32, start..next)),
+                    0 | 1 if start < next => {
+                        tables.push((u32::try_from(index).expect("a root parameter index"), start..next))
+                    }
                     0..=3 => {} // SRV, UAV, CBV, sampler.
                     _ => return None,
                 }
@@ -225,6 +216,7 @@ mod tests;
 /// growth.
 ///
 /// Returns `None` for a container without a parseable embedded RTS0 chunk.
+#[must_use]
 pub fn stride_table_variant(shader: &[u8]) -> Option<Vec<u8>> {
     appended_descriptor_variant(shader, 3, 1, 32766)
 }
@@ -232,6 +224,7 @@ pub fn stride_table_variant(shader: &[u8]) -> Option<Vec<u8>> {
 /// Append the heap write bitmap (a volatile root UAV at `u0, space32766`; see
 /// `heap_writes`) to a shader's embedded root signature, as
 /// [`stride_table_variant`] appends the stride table.
+#[must_use]
 pub fn heap_writes_variant(shader: &[u8]) -> Option<Vec<u8>> {
     appended_descriptor_variant(shader, 4, crate::heap_writes::REGISTER, crate::heap_writes::SPACE)
 }
@@ -252,17 +245,25 @@ fn appended_descriptor_variant(shader: &[u8], tag: u32, register: u32, space: u3
     let params_offset = u32_at(body, 8)? as usize;
     let num_static_samplers = u32_at(body, 12)? as usize;
     let flags = u32_at(body, 20)?;
-    if !matches!(version, 1 | 2) || params_offset < 24 { return None; }
+    if !matches!(version, 1 | 2) || params_offset < 24 {
+        return None;
+    }
     let headers_end = params_offset.checked_add(num_params.checked_mul(12)?)?;
-    if headers_end > body.len() { return None; }
+    if headers_end > body.len() {
+        return None;
+    }
     // Samplers occupy the end of the body when present. With no samplers,
     // the whole remainder is the body region.
     let sampler_offset = u32_at(body, 16)? as usize;
     let samplers_start = if num_static_samplers == 0 {
         body.len()
     } else {
-        if sampler_offset < headers_end { return None; }
-        if sampler_offset.checked_add(num_static_samplers.checked_mul(52)?)? > body.len() { return None; }
+        if sampler_offset < headers_end {
+            return None;
+        }
+        if sampler_offset.checked_add(num_static_samplers.checked_mul(52)?)? > body.len() {
+            return None;
+        }
         sampler_offset
     };
     let samplers_end = if num_static_samplers == 0 {
@@ -277,19 +278,33 @@ fn appended_descriptor_variant(shader: &[u8], tag: u32, register: u32, space: u3
         let header = body.get(at..at + 12)?;
         let tag = u32_at(header, 0)?;
         let offset = u32_at(header, 8)? as usize;
-        if offset < headers_end || offset > samplers_start { return None; }
+        if offset < headers_end || offset > samplers_start {
+            return None;
+        }
         if tag == 0 {
-            if offset.checked_add(8)? > samplers_start { return None; }
+            if offset.checked_add(8)? > samplers_start {
+                return None;
+            }
             let count = u32_at(body, offset)? as usize;
             let ranges_offset = u32_at(body, offset + 4)? as usize;
             let stride = if version == 2 { 24 } else { 20 };
-            if ranges_offset.checked_add(count.checked_mul(stride)?)? > samplers_end { return None; }
+            if ranges_offset.checked_add(count.checked_mul(stride)?)? > samplers_end {
+                return None;
+            }
             tables.push((offset, ranges_offset));
         } else {
             // Constant or descriptor bodies are small and must end before
             // the static samplers.
-            let stride = if tag == 1 { 12 } else if version == 2 { 12 } else { 8 };
-            if offset.checked_add(stride)? > samplers_start { return None; }
+            let stride = if tag == 1 {
+                12
+            } else if version == 2 {
+                12
+            } else {
+                8
+            };
+            if offset.checked_add(stride)? > samplers_start {
+                return None;
+            }
         }
     }
     // One extra param header shifts the whole body region by 12 bytes; the
@@ -300,13 +315,13 @@ fn appended_descriptor_variant(shader: &[u8], tag: u32, register: u32, space: u3
     let stride_body_len = if version == 2 { 12 } else { 8 };
     let samplers_end_new = stride_offset.checked_add(stride_body_len)?;
     let growth = 12 + stride_body_len; // one appended header + the stride body
-    let mut new_body = Vec::with_capacity(24 + 12 * (num_params + 1) + region_len + 12
-        + (samplers_end - samplers_start));
+    let mut new_body =
+        Vec::with_capacity(24 + 12 * (num_params + 1) + region_len + 12 + (samplers_end - samplers_start));
     new_body.extend_from_slice(&version.to_le_bytes());
-    new_body.extend_from_slice(&((num_params + 1) as u32).to_le_bytes());
-    new_body.extend_from_slice(&(params_offset as u32).to_le_bytes());
-    new_body.extend_from_slice(&(num_static_samplers as u32).to_le_bytes());
-    new_body.extend_from_slice(&(samplers_end_new as u32).to_le_bytes());
+    new_body.extend_from_slice(&u32::try_from(num_params + 1).ok()?.to_le_bytes());
+    new_body.extend_from_slice(&u32::try_from(params_offset).ok()?.to_le_bytes());
+    new_body.extend_from_slice(&u32::try_from(num_static_samplers).ok()?.to_le_bytes());
+    new_body.extend_from_slice(&u32::try_from(samplers_end_new).ok()?.to_le_bytes());
     new_body.extend_from_slice(&flags.to_le_bytes());
     // Old param headers, offsets shifted by one header (12 bytes).
     for index in 0..num_params {
@@ -322,13 +337,13 @@ fn appended_descriptor_variant(shader: &[u8], tag: u32, register: u32, space: u3
     // The appended parameter's header.
     new_body.extend_from_slice(&tag.to_le_bytes());
     new_body.extend_from_slice(&0u32.to_le_bytes());
-    new_body.extend_from_slice(&(stride_offset as u32).to_le_bytes());
+    new_body.extend_from_slice(&u32::try_from(stride_offset).ok()?.to_le_bytes());
     // The body region, unchanged.
     new_body.extend_from_slice(body.get(headers_end..samplers_start)?);
     // Table ranges moved by the same header shift.
     for (offset, ranges_offset) in &tables {
         let at = new_headers_end + (*offset - headers_end) + 4;
-        let shifted = (*ranges_offset as u32).saturating_add(12);
+        let shifted = u32::try_from(*ranges_offset).ok()?.saturating_add(12);
         new_body[at..at + 4].copy_from_slice(&shifted.to_le_bytes());
     }
     // Its descriptor: register, space and, in v1.1, DATA_VOLATILE.
@@ -346,23 +361,27 @@ fn appended_descriptor_variant(shader: &[u8], tag: u32, register: u32, space: u3
     let mut out = Vec::with_capacity(new_size);
     out.extend_from_slice(&shader[..tag_offset]);
     out.extend_from_slice(b"RTS0");
-    out.extend_from_slice(&(new_body_len as u32).to_le_bytes());
+    out.extend_from_slice(&u32::try_from(new_body_len).ok()?.to_le_bytes());
     out.extend_from_slice(&new_body);
     out.extend_from_slice(&shader[body_end..]);
     // Patch the size field (bytes 24..28) and the directory entries of any
     // chunks that physically follow the RTS0 chunk.
-    if out.len() < 28 { return None; }
-    out[24..28].copy_from_slice(&(new_size as u32).to_le_bytes());
+    if out.len() < 28 {
+        return None;
+    }
+    out[24..28].copy_from_slice(&u32::try_from(new_size).ok()?.to_le_bytes());
     for (index, entry) in dxbc.chunks.iter().enumerate() {
         let directory_at = 32usize.checked_add(index.checked_mul(4)?)?;
-        if directory_at + 4 > out.len() { return None; }
+        if directory_at + 4 > out.len() {
+            return None;
+        }
         let chunk_tag = entry.offset.checked_sub(8)?;
         if chunk_tag > tag_offset {
-            out[directory_at..directory_at + 4].copy_from_slice(
-                &((chunk_tag + growth) as u32).to_le_bytes(),
-            );
+            out[directory_at..directory_at + 4].copy_from_slice(&u32::try_from(chunk_tag + growth).ok()?.to_le_bytes());
         }
     }
-    if out.len() != new_size { return None; }
+    if out.len() != new_size {
+        return None;
+    }
     Some(out)
 }

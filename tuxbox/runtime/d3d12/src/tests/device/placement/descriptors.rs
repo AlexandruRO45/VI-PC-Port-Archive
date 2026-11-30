@@ -35,6 +35,7 @@ fn ranges_join_when_they_overlap_or_touch() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "takes too long under Miri")]
 fn a_heap_named_by_every_list_is_walked_once() {
     const COUNT: usize = 33_000;
     let map = DescriptorMap::<PlacedView<u32>>::default();
@@ -57,8 +58,11 @@ fn a_heap_named_by_every_list_is_walked_once() {
         reads.sort_unstable_by_key(Arc::as_ptr);
         reads.dedup_by(|a, b| Arc::ptr_eq(a, b));
         let unique = begin.elapsed();
-        println!("gather of {COUNT} views, {} sampled and {} read ranges: walk {walk:?}, unique {unique:?}",
-            sampled.len(), read.len());
+        println!(
+            "gather of {COUNT} views, {} sampled and {} read ranges: walk {walk:?}, unique {unique:?}",
+            sampled.len(),
+            read.len()
+        );
     }
 }
 

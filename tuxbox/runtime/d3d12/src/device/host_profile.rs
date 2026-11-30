@@ -14,8 +14,8 @@ use std::sync::OnceLock;
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, D3D12_FEATURE,
     D3D12_FEATURE_D3D12_OPTIONS1, D3D12_FEATURE_D3D12_OPTIONS5, D3D12_FEATURE_D3D12_OPTIONS7,
-    D3D12_FEATURE_DATA_D3D12_OPTIONS1, D3D12_FEATURE_DATA_D3D12_OPTIONS5,
-    D3D12_FEATURE_DATA_D3D12_OPTIONS7, D3D12_MESH_SHADER_TIER_1, D3D12_RAYTRACING_TIER_1_0,
+    D3D12_FEATURE_DATA_D3D12_OPTIONS1, D3D12_FEATURE_DATA_D3D12_OPTIONS5, D3D12_FEATURE_DATA_D3D12_OPTIONS7,
+    D3D12_MESH_SHADER_TIER_1, D3D12_RAYTRACING_TIER_1_0,
 };
 
 const VARIABLE: &str = "TUXBOX_HOST_PROFILE";
@@ -130,11 +130,12 @@ pub(super) fn wave_range(device: &Device) -> Option<(u32, u32)> {
 
 fn host_wave_range(device: &Device) -> Option<(u32, u32)> {
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS1::default();
+    // SAFETY: the feature record is a local of the size passed.
     let ok = unsafe {
         device.native.CheckFeatureSupport(
             D3D12_FEATURE_D3D12_OPTIONS1,
             (&raw mut options).cast(),
-            size_of_val(&options) as u32,
+            u32::try_from(size_of_val(&options)).expect("a small record"),
         )
     }
     .is_ok();
@@ -149,7 +150,11 @@ fn host_feature<T: Default>(device: &Device, feature: D3D12_FEATURE) -> Option<T
     let mut record = T::default();
     // SAFETY: the record is the desktop structure for this feature, at its exact size.
     let ok = unsafe {
-        device.native.CheckFeatureSupport(feature, (&raw mut record).cast(), size_of::<T>() as u32)
+        device.native.CheckFeatureSupport(
+            feature,
+            (&raw mut record).cast(),
+            u32::try_from(size_of::<T>()).expect("a small record"),
+        )
     }
     .is_ok();
     ok.then_some(record)
@@ -187,9 +192,11 @@ pub(crate) fn pci_ids(adapter: &windows::Win32::Graphics::Dxgi::IDXGIAdapter1) -
 /// Whether the GPU reads imported game memory. The first caller waits for the
 /// probe, which runs one small GPU copy.
 pub(super) fn section_import(device: &Device) -> SectionImport {
-    *device.state.host.section.get_or_init(|| {
-        overrides().section_import.unwrap_or_else(|| section_probe::run(&device.native))
-    })
+    *device
+        .state
+        .host
+        .section
+        .get_or_init(|| overrides().section_import.unwrap_or_else(|| section_probe::run(&device.native)))
 }
 
 /// Whether an import of game memory leaves the OS write watch on it alone, so

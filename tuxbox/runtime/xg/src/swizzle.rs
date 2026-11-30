@@ -21,11 +21,7 @@ pub(super) extern "system" fn optimal_swizzle_mode(
     }
     if bind_flags & 0x40 != 0 {
         let incompatible = has_stencil(format);
-        return if resource_flags & 0x0800_8000 != 0 && incompatible {
-            u32::MAX
-        } else {
-            24
-        };
+        return if resource_flags & 0x0800_8000 != 0 && incompatible { u32::MAX } else { 24 };
     }
     match dimension {
         3 | 4 if resource_flags & 0x0800_0000 != 0 => 10,
@@ -37,15 +33,16 @@ pub(super) extern "system" fn optimal_swizzle_mode(
 
 /// Select an explicit Series resource layout. The destination may be the
 /// layout field in the input description itself.
+///
+/// # Safety
+///
+/// `desc` must be null or readable, and `layout` null or writable.
 #[unsafe(export_name = "XGSuggestSwizzleMode")]
-pub(super) unsafe extern "system" fn suggest_swizzle(
-    desc: *const Desc,
-    options: u32,
-    layout: *mut u32,
-) -> i32 {
+pub(super) unsafe extern "system" fn suggest_swizzle(desc: *const Desc, options: u32, layout: *mut u32) -> i32 {
     if desc.is_null() || layout.is_null() {
         return E_INVALIDARG;
     }
+    // SAFETY: checked non-null; the caller's readable description, possibly unaligned.
     let resource = unsafe { desc.read_unaligned() };
     if options != 0 {
         return E_NOTIMPL;
@@ -54,11 +51,21 @@ pub(super) unsafe extern "system" fn suggest_swizzle(
         return E_INVALIDARG;
     }
     let bind_flags = (resource.flags & 3) << 5;
-    let swizzle = optimal_swizzle_mode(resource.dimension, resource.format, 0, 0, 0,
-        resource.samples, bind_flags, resource.flags);
+    let swizzle = optimal_swizzle_mode(
+        resource.dimension,
+        resource.format,
+        0,
+        0,
+        0,
+        resource.samples,
+        bind_flags,
+        resource.flags,
+    );
     if swizzle == u32::MAX {
         return E_INVALIDARG;
     }
+    // SAFETY: checked non-null; the caller's writable layout value, which may be a field of the description
+    // read above.
     unsafe { layout.write_unaligned(256 + swizzle) };
     S_OK
 }
@@ -68,6 +75,10 @@ pub(super) unsafe extern "system" fn suggest_swizzle(
 /// The 26100 library returns 24 for every depth format and flag combination
 /// the guests exercise; the earlier 19041 build rejected stencil formats when
 /// compression or tiling was requested.
+///
+/// # Safety
+///
+/// `output` must be null or writable.
 #[unsafe(export_name = "XGComputeOptimalDepthStencilSwizzleMode")]
 pub(super) unsafe extern "system" fn optimal_depth_swizzle(
     _format: u32,
@@ -82,6 +93,7 @@ pub(super) unsafe extern "system" fn optimal_depth_swizzle(
 ) -> u32 {
     let mode = 24;
     if !output.is_null() {
+        // SAFETY: `output` is non-null here and writable.
         unsafe { output.write(mode) };
     }
     mode
@@ -90,16 +102,8 @@ pub(super) unsafe extern "system" fn optimal_depth_swizzle(
 /// Validate a depth/stencil swizzle mode. This Xbox DLL's supported modes are
 /// independent of the supplied format and sample-count parameters.
 #[unsafe(export_name = "XGValidateDepthStencilSwizzleMode")]
-pub(super) extern "system" fn validate_depth_stencil_swizzle(
-    _format: u32,
-    _samples: u32,
-    swizzle: u32,
-) -> i32 {
-    if matches!(swizzle, 4 | 8 | 12 | 16 | 20 | 24 | 28) {
-        S_OK
-    } else {
-        E_FAIL
-    }
+pub(super) extern "system" fn validate_depth_stencil_swizzle(_format: u32, _samples: u32, swizzle: u32) -> i32 {
+    if matches!(swizzle, 4 | 8 | 12 | 16 | 20 | 24 | 28) { S_OK } else { E_FAIL }
 }
 
 /// Element size and the pixel extent reported by XG for a storage element.
@@ -176,27 +180,17 @@ pub(super) unsafe extern "system" fn compute_tile_shape(
     }
     // Native writes the element shape first; this also preserves the result
     // when a caller deliberately aliases the two output pointers.
+    // SAFETY: each output is null or writable; the element shape is written first, so the result is right
+    // when the caller passes the same pointer for both.
     unsafe {
         if !elements.is_null() {
-            elements.write(TileShape {
-                width,
-                height,
-                depth: 1,
-            });
+            elements.write(TileShape { width, height, depth: 1 });
         }
         if !pixels.is_null() {
             pixels.write(if format == 0 {
-                TileShape {
-                    width: 0,
-                    height: 0,
-                    depth: 0,
-                }
+                TileShape { width: 0, height: 0, depth: 0 }
             } else {
-                TileShape {
-                    width: width * pixel_width,
-                    height: height * pixel_height,
-                    depth: 1,
-                }
+                TileShape { width: width * pixel_width, height: height * pixel_height, depth: 1 }
             });
         }
     }

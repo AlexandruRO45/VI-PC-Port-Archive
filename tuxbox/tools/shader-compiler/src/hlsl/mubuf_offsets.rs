@@ -1,6 +1,6 @@
 //! Some compilers put zero in an SGPR for the MUBUF byte offset. A zero
 //! reaching every predecessor selects the same addressing as an inline zero.
-use super::{writes_scalar, Emitter};
+use super::{Emitter, writes_scalar};
 use crate::rdna2::{Enc, Insn, Opnd};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -15,7 +15,23 @@ fn offset_register(ins: &Insn) -> Option<u8> {
             let reg = ins.raw.get(1)? >> 25;
             (reg <= 105).then_some(reg as u8)
         }
-        _ => None,
+        Enc::Sop2
+        | Enc::Sopk
+        | Enc::Sop1
+        | Enc::Sopc
+        | Enc::Sopp
+        | Enc::Smem
+        | Enc::Vop2
+        | Enc::Vop1
+        | Enc::Vopc
+        | Enc::Vop3
+        | Enc::Vinterp
+        | Enc::Ds
+        | Enc::Mtbuf
+        | Enc::Mimg
+        | Enc::Flat
+        | Enc::Exp
+        | Enc::Unknown => None,
     }
 }
 
@@ -36,12 +52,7 @@ pub(super) fn proven_zero(insns: &[Insn]) -> BTreeSet<(usize, u8)> {
                 || (i.mnemonic.starts_with("s_cbranch_") && Emitter::branch_cond(i.op).is_none())
                 || matches!(
                     i.mnemonic.as_str(),
-                    "s_setpc_b64"
-                        | "s_swappc_b64"
-                        | "s_rfe_b64"
-                        | "s_call_b64"
-                        | "s_movrelsd_2_b32"
-                        | "s_trap"
+                    "s_setpc_b64" | "s_swappc_b64" | "s_rfe_b64" | "s_call_b64" | "s_movrelsd_2_b32" | "s_trap"
                 )
         })
     {
@@ -54,13 +65,14 @@ pub(super) fn proven_zero(insns: &[Insn]) -> BTreeSet<(usize, u8)> {
         for ins in insns {
             if let ("s_mov_b32", [Opnd::Sgpr(dst @ 0..=105)], [Opnd::Sgpr(src @ 0..=105)]) =
                 (ins.mnemonic.as_str(), ins.dst.as_slice(), ins.src.as_slice())
+                && used & (1u128 << dst) != 0
             {
-                if used & (1u128 << dst) != 0 {
-                    used |= 1u128 << src;
-                }
+                used |= 1u128 << src;
             }
         }
-        if used == before { break; }
+        if used == before {
+            break;
+        }
     }
     let registers: Vec<_> = (0..106).filter(|&r| used & (1u128 << r) != 0).collect();
     let mut input = vec![None; insns.len()];
@@ -91,11 +103,9 @@ pub(super) fn proven_zero(insns: &[Insn]) -> BTreeSet<(usize, u8)> {
                 zero &= !(1u128 << (ins.raw[0] & 127));
             }
         }
-        if let ("s_mov_b32", [Opnd::Sgpr(reg)], [Opnd::ConstInt(0) | Opnd::Literal(0)]) = (
-            ins.mnemonic.as_str(),
-            ins.dst.as_slice(),
-            ins.src.as_slice(),
-        ) {
+        if let ("s_mov_b32", [Opnd::Sgpr(reg)], [Opnd::ConstInt(0) | Opnd::Literal(0)]) =
+            (ins.mnemonic.as_str(), ins.dst.as_slice(), ins.src.as_slice())
+        {
             zero |= used & (1u128 << reg);
         }
 
@@ -103,10 +113,9 @@ pub(super) fn proven_zero(insns: &[Insn]) -> BTreeSet<(usize, u8)> {
         // and overlapping definitions must not use the outgoing lattice state).
         if let ("s_mov_b32", [Opnd::Sgpr(dst @ 0..=105)], [Opnd::Sgpr(src @ 0..=105)]) =
             (ins.mnemonic.as_str(), ins.dst.as_slice(), ins.src.as_slice())
+            && incoming_zero & (1u128 << src) != 0
         {
-            if incoming_zero & (1u128 << src) != 0 {
-                zero |= used & (1u128 << dst);
-            }
+            zero |= used & (1u128 << dst);
         }
 
         let mut merge = |next: usize| {
@@ -120,8 +129,8 @@ pub(super) fn proven_zero(insns: &[Insn]) -> BTreeSet<(usize, u8)> {
             }
         };
         if ins.enc == Enc::Sopp && Emitter::branch_cond(ins.op).is_some() {
-            let pc = ins.offset as i64 + 4 + 4 * ins.aux.imm;
-            let Ok(next) = insns.binary_search_by_key(&pc, |i| i.offset as i64) else {
+            let pc = ins.pc() + 4 + 4 * ins.aux.imm;
+            let Ok(next) = insns.binary_search_by_key(&pc, |i| i.pc()) else {
                 return BTreeSet::new();
             };
             merge(next);
@@ -135,10 +144,10 @@ pub(super) fn proven_zero(insns: &[Insn]) -> BTreeSet<(usize, u8)> {
     }
     let mut offsets = BTreeSet::new();
     for (ins, zero) in insns.iter().zip(input) {
-        if let Some(reg) = offset_register(ins) {
-            if zero.unwrap_or(0) & (1u128 << reg) != 0 {
-                offsets.insert((ins.offset, reg));
-            }
+        if let Some(reg) = offset_register(ins)
+            && zero.unwrap_or(0) & (1u128 << reg) != 0
+        {
+            offsets.insert((ins.offset, reg));
         }
     }
     offsets
@@ -149,7 +158,6 @@ pub(super) fn proven_smem_constants(insns: &[Insn]) -> BTreeMap<(usize, u8), u32
         if ins.enc == Enc::Smem { offset_register(ins) } else { None }
     })
 }
-
 
 #[cfg(test)]
 #[path = "../tests/hlsl/mubuf_offsets.rs"]

@@ -75,6 +75,7 @@ impl Deferred {
             unsafe { parts.list.CopyBufferRegion(&parts.buffer, index as u64 * BYTES, &used.bitmap, 0, BYTES) };
             heaps.extend(used.heaps.iter().cloned());
         }
+        // SAFETY: the list was recorded above and is closed once.
         unsafe { parts.list.Close()? };
         Ok(Self {
             list: parts.list.cast()?,
@@ -88,11 +89,17 @@ impl Deferred {
 
     /// Read the bitmaps and publish the textures they name. The batch and the
     /// bitmap copies have completed.
-    pub(super) fn publish(self, device: &ID3D12Device, copier: &mut Option<Copier>, spares: &Arc<Spares>) -> Result<()> {
+    pub(super) fn publish(
+        self,
+        device: &ID3D12Device,
+        copier: &mut Option<Copier>,
+        spares: &Arc<Spares>,
+    ) -> Result<()> {
         let Self { parts, pool, heaps, candidates, .. } = self;
         let words = (parts.bitmaps * BYTES / 4) as usize;
         let mut mapped = core::ptr::null_mut();
         let range = D3D12_RANGE { Begin: 0, End: words * 4 };
+        // SAFETY: the readback buffer is live, and `range` and `mapped` are locals.
         unsafe { parts.buffer.Map(0, Some(&range), Some(&mut mapped))? };
         // SAFETY: the copies into this readback buffer completed; it is only read.
         let data = unsafe { core::slice::from_raw_parts(mapped.cast::<u32>(), words) };
@@ -102,11 +109,15 @@ impl Deferred {
             unknown |= any;
             slots.extend(named);
         }
+        // SAFETY: the buffer was mapped above, and `data` is not used after.
         unsafe { parts.buffer.Unmap(0, Some(&D3D12_RANGE::default())) };
         super::lock(&pool).push(parts);
         let places: Vec<(Range<usize>, usize)> = heaps.iter().map(|heap| (heap.range.clone(), heap.stride)).collect();
         let written: Vec<Arc<Texture>> =
-            named(unknown, &slots, &places, |heap, slot| heaps[heap].position(slot), &candidates).into_iter().cloned().collect();
+            named(unknown, &slots, &places, |heap, slot| heaps[heap].position(slot), &candidates)
+                .into_iter()
+                .cloned()
+                .collect();
         if written.is_empty() {
             return Ok(());
         }
@@ -133,6 +144,7 @@ impl Copier {
         let desc = D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_COPY, ..Default::default() };
         // SAFETY: plain object creation on a live device.
         let queue = unsafe { device.CreateCommandQueue(&desc)? };
+        // SAFETY: `device` is live, and the call takes values only.
         let fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
         Ok(Self { queue, fence, value: 0 })
     }
@@ -140,6 +152,8 @@ impl Copier {
     /// Run `list` and wait for it.
     fn run(&mut self, list: &ID3D12CommandList) -> Result<()> {
         self.value = self.value.checked_add(1).ok_or(E_OUTOFMEMORY)?;
+        // SAFETY: the queue and fence are this copier's own and live; the list was recorded and closed for a
+        // copy queue.
         unsafe {
             self.queue.ExecuteCommandLists(&[Some(list.clone())]);
             self.queue.Signal(&self.fence, self.value)?;

@@ -120,6 +120,7 @@ impl Drop for Watch {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn unwritten_ranges_stay_clean_and_a_write_to_any_page_marks_its_ranges() {
     let _serial = crate::physical_pages::backing_mode(false);
     let pages = Pages::new(8);
@@ -176,6 +177,7 @@ fn unwritten_ranges_stay_clean_and_a_write_to_any_page_marks_its_ranges() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn kernel_writes_into_a_range_mark_it() {
     let _serial = crate::physical_pages::backing_mode(false);
     let pages = Pages::new(2);
@@ -187,13 +189,24 @@ fn kernel_writes_into_a_range_mark_it() {
     let data = vec![0x5au8; 8192];
     let mut moved = 0u32;
     unsafe {
-        let file = CreateFileW(name.as_ptr(), GENERIC_READ | GENERIC_WRITE, 0, ptr::null(), CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, ptr::null_mut());
+        let file = CreateFileW(
+            name.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            ptr::null(),
+            CREATE_ALWAYS,
+            FILE_ATTRIBUTE_TEMPORARY,
+            ptr::null_mut(),
+        );
         assert_ne!(file, INVALID_HANDLE_VALUE);
         assert_ne!(WriteFile(file, data.as_ptr(), data.len() as u32, &mut moved, ptr::null_mut()), 0);
         CloseHandle(file);
         let file = CreateFileW(name.as_ptr(), GENERIC_READ, 0, ptr::null(), OPEN_EXISTING, 0, ptr::null_mut());
         assert_ne!(file, INVALID_HANDLE_VALUE);
-        assert_ne!(ReadFile(file, pages.cpu.add(PAGE + 4096).cast(), data.len() as u32, &mut moved, ptr::null_mut()), 0);
+        assert_ne!(
+            ReadFile(file, pages.cpu.add(PAGE + 4096).cast(), data.len() as u32, &mut moved, ptr::null_mut()),
+            0
+        );
         CloseHandle(file);
         DeleteFileW(name.as_ptr());
     }
@@ -204,7 +217,9 @@ fn kernel_writes_into_a_range_mark_it() {
     // WriteProcessMemory, as the provider publishes GPU writes to title memory.
     let mut written = 0usize;
     assert_ne!(
-        unsafe { WriteProcessMemory(GetCurrentProcess(), pages.cpu.add(77).cast(), data.as_ptr().cast(), 100, &mut written) },
+        unsafe {
+            WriteProcessMemory(GetCurrentProcess(), pages.cpu.add(77).cast(), data.as_ptr().cast(), 100, &mut written)
+        },
         0
     );
     assert!(watch.check(), "WriteProcessMemory into the range");
@@ -214,6 +229,7 @@ fn kernel_writes_into_a_range_mark_it() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn a_write_during_the_check_is_seen_by_the_next_one() {
     let _serial = crate::physical_pages::backing_mode(false);
     let pages = Pages::new(1);
@@ -304,6 +320,7 @@ fn acquire_at(access: bool, address: u64, bytes: u64) -> (u64, *mut u8) {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn pages_under_an_import_hold_are_untracked_until_it_is_released() {
     let _serial = crate::physical_pages::backing_mode(false);
     let pages = Pages::new(4);
@@ -341,6 +358,7 @@ fn pages_under_an_import_hold_are_untracked_until_it_is_released() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn untracked_ranges_do_not_put_their_unheld_pages_on_the_scan_list() {
     let _serial = crate::physical_pages::backing_mode(false);
     let pages = Pages::new(3);
@@ -374,6 +392,7 @@ fn untracked_ranges_do_not_put_their_unheld_pages_on_the_scan_list() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn held_pages_are_not_bridged_when_host_does_not_watch_held_pages() {
     let _serial = crate::physical_pages::backing_mode(false);
     let pages = Pages::new(3);
@@ -399,6 +418,7 @@ fn held_pages_are_not_bridged_when_host_does_not_watch_held_pages() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn arena_slab_shares_allocation_and_tracks_holds_per_page() {
     let _serial = crate::physical_pages::backing_mode(false);
     let a = Pages::new(2);
@@ -406,8 +426,18 @@ fn arena_slab_shares_allocation_and_tracks_holds_per_page() {
     let gpu_a = aperture(2);
     let gpu_b = aperture(2);
     let range = PageRange { mode: 0, source: 0, count: 2 };
-    assert_eq!(unsafe { copy_page_mappings(1, &Batch { destination: gpu_a as usize, count: 1, ranges: &range }, a.cpu as usize, 2) }, 0);
-    assert_eq!(unsafe { copy_page_mappings(1, &Batch { destination: gpu_b as usize, count: 1, ranges: &range }, b.cpu as usize, 2) }, 0);
+    assert_eq!(
+        unsafe {
+            copy_page_mappings(1, &Batch { destination: gpu_a as usize, count: 1, ranges: &range }, a.cpu as usize, 2)
+        },
+        0
+    );
+    assert_eq!(
+        unsafe {
+            copy_page_mappings(1, &Batch { destination: gpu_b as usize, count: 1, ranges: &range }, b.cpu as usize, 2)
+        },
+        0
+    );
     a.unmap();
     b.unmap();
     let (hold_a, arena_a) = acquire_at(false, gpu_a as u64, 2 * PAGE as u64);
@@ -424,8 +454,18 @@ fn arena_slab_shares_allocation_and_tracks_holds_per_page() {
     release_physical_backing(hold_a);
     drop((watch_a, watch_b));
     let unmap = PageRange { mode: 2, source: 0, count: 2 };
-    assert_eq!(unsafe { copy_page_mappings(1, &Batch { destination: gpu_a as usize, count: 1, ranges: &unmap }, a.cpu as usize, 2) }, 0);
-    assert_eq!(unsafe { copy_page_mappings(1, &Batch { destination: gpu_b as usize, count: 1, ranges: &unmap }, b.cpu as usize, 2) }, 0);
+    assert_eq!(
+        unsafe {
+            copy_page_mappings(1, &Batch { destination: gpu_a as usize, count: 1, ranges: &unmap }, a.cpu as usize, 2)
+        },
+        0
+    );
+    assert_eq!(
+        unsafe {
+            copy_page_mappings(1, &Batch { destination: gpu_b as usize, count: 1, ranges: &unmap }, b.cpu as usize, 2)
+        },
+        0
+    );
     assert_ne!(unsafe { VirtualFree(gpu_a.cast(), 0, MEM_RELEASE) }, 0);
     assert_ne!(unsafe { VirtualFree(gpu_b.cast(), 0, MEM_RELEASE) }, 0);
     a.free(false);
@@ -433,6 +473,7 @@ fn arena_slab_shares_allocation_and_tracks_holds_per_page() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn section_backed_and_foreign_pages_are_untracked_and_unmapped_ones_wait() {
     let _serial = crate::physical_pages::backing_mode(false);
     let pages = Pages::new(2);
@@ -479,13 +520,22 @@ fn section_backed_and_foreign_pages_are_untracked_and_unmapped_ones_wait() {
     // A read of the range resolves the mapped half and names the hole.
     let mut runs = [BackingRun { address: 0, bytes: 0 }; 4];
     let (mut count, mut hold) = (4u32, 0u64);
-    assert_eq!(unsafe { acquire_physical_access(fresh.address(), 2 * PAGE as u64, runs.as_mut_ptr(), &mut count, &mut hold) }, 1);
+    assert_eq!(
+        unsafe { acquire_physical_access(fresh.address(), 2 * PAGE as u64, runs.as_mut_ptr(), &mut count, &mut hold) },
+        1
+    );
     assert_eq!(count, 2);
     assert_eq!(runs[0], BackingRun { address: fresh.address(), bytes: PAGE as u64 });
     assert_eq!(runs[1], BackingRun { address: 0, bytes: PAGE as u64 });
     release_physical_backing(hold);
     count = 4;
-    assert_eq!(unsafe { acquire_physical_backing_runs(fresh.address(), 2 * PAGE as u64, runs.as_mut_ptr(), &mut count, &mut hold) }, 0, "an import needs every page");
+    assert_eq!(
+        unsafe {
+            acquire_physical_backing_runs(fresh.address(), 2 * PAGE as u64, runs.as_mut_ptr(), &mut count, &mut hold)
+        },
+        0,
+        "an import needs every page"
+    );
     assert_eq!(mapped.cell(), 0);
     // Another page mapped into the hole marks the range, and is tracked.
     let other = Pages::unmapped(1);
@@ -523,6 +573,7 @@ fn section_backed_and_foreign_pages_are_untracked_and_unmapped_ones_wait() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn gpu_only_pages_are_tracked_in_their_arena_and_page_writes_mark_them() {
     let _serial = crate::physical_pages::backing_mode(false);
     let pages = Pages::new(2);
@@ -583,6 +634,7 @@ fn gpu_only_pages_are_tracked_in_their_arena_and_page_writes_mark_them() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn a_scan_with_a_full_buffer_still_reports_every_written_page() {
     let _serial = crate::physical_pages::backing_mode(false);
     let pages = Pages::new(6);
@@ -608,6 +660,7 @@ fn a_scan_with_a_full_buffer_still_reports_every_written_page() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn watched_pages_of_one_allocation_are_scanned_as_one_run_across_small_gaps() {
     let _serial = crate::physical_pages::backing_mode(false);
     // 40 pages in one mapping: textures on pages 0, 2 and 7, then one on
@@ -622,7 +675,12 @@ fn watched_pages_of_one_allocation_are_scanned_as_one_run_across_small_gaps() {
         scan_physical_writes();
         let pool = POOL.lock().unwrap();
         let inside = |run: &&Run| run.start >= pages.cpu as usize && run.start < pages.cpu as usize + 40 * PAGE;
-        pool.tracking.runs.iter().filter(inside).map(|run| ((run.start - pages.cpu as usize) / PAGE, run.bytes / PAGE)).collect::<Vec<_>>()
+        pool.tracking
+            .runs
+            .iter()
+            .filter(inside)
+            .map(|run| ((run.start - pages.cpu as usize) / PAGE, run.bytes / PAGE))
+            .collect::<Vec<_>>()
     };
     assert_eq!(own_runs(), [(0, 8), (30, 1)], "one call for the near pages, one for the far one");
     assert!(watches.iter().all(|watch| watch.cell() == 0));
@@ -648,6 +706,7 @@ fn watched_pages_of_one_allocation_are_scanned_as_one_run_across_small_gaps() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn held_pages_keep_their_cpu_watch_where_the_host_allows_it() {
     let _serial = crate::physical_pages::backing_mode(false);
     assert_eq!(POOL.lock().unwrap().tracking.held_watch, None, "this test alone decides it");
@@ -697,6 +756,7 @@ fn held_pages_keep_their_cpu_watch_where_the_host_allows_it() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn plain_memory_xmem_allocates_itself_is_tracked_until_the_title_frees_it() {
     use crate::virtual_memory::{get_write_watch, reset_write_watch};
     let _serial = crate::physical_pages::backing_mode(false);
@@ -800,7 +860,10 @@ fn scan_cost() {
     }
     let start = Instant::now();
     assert!(watches.iter().all(|watch| watch.rearm() == 0));
-    println!("  rearm of an unchanged range: {:.2} us each", start.elapsed().as_secs_f64() * 1e6 / watches.len() as f64);
+    println!(
+        "  rearm of an unchanged range: {:.2} us each",
+        start.elapsed().as_secs_f64() * 1e6 / watches.len() as f64
+    );
     drop(watches);
     for pages in mappings {
         pages.free(true);
@@ -808,6 +871,7 @@ fn scan_cost() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc2, which Miri cannot emulate")]
 fn chunked_private_span_shares_allocation_and_scans_across_uncommitted_gap() {
     let _serial = crate::physical_pages::backing_mode(false);
     let aperture = super::super::shared_pages::reserve(ptr::null(), 16 * PAGE);
@@ -859,6 +923,7 @@ fn chunked_private_span_shares_allocation_and_scans_across_uncommitted_gap() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn unmonitored_bit_marks_ranges_outside_xmem_monitoring() {
     use super::{UNMONITORED, UNTRACKED};
     let _serial = crate::physical_pages::backing_mode(true);
@@ -883,6 +948,7 @@ fn unmonitored_bit_marks_ranges_outside_xmem_monitoring() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn multi_page_own_allocation_rearms_detects_first_and_last_and_unmaps_on_free() {
     let _serial = crate::physical_pages::backing_mode(true);
     let base = unsafe { virtual_alloc(ptr::null_mut(), 4 * PAGE, 0x2000_3000, 0x283, 0x2404) }.cast::<u8>();

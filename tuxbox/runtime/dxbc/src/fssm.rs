@@ -5,11 +5,17 @@
 
 use super::rdna2::{Enc, instructions};
 
+/// A native program read from an FSSM record.
 pub struct Program {
+    /// The program's instructions.
     pub isa: Vec<u8>,
+    /// Where `isa` starts in the record's image.
     pub isa_offset: usize,
+    /// The four dwords before the program.
     pub preamble: [u32; 4],
+    /// The program's code region, constants included.
     pub isa_data: Vec<u8>,
+    /// Entry point name, when the record has one.
     pub entry: Option<String>,
 }
 
@@ -17,20 +23,13 @@ const ABSENT: u64 = 0xdead_beef_dead_beef;
 const CODE_END: u32 = 0xbf9f_0000;
 
 fn field<const N: usize>(bytes: &[u8], at: usize) -> Result<[u8; N], String> {
-    bytes
-        .get(at..)
-        .and_then(|rest| rest.first_chunk())
-        .copied()
-        .ok_or_else(|| "truncated FSSM record".into())
+    bytes.get(at..).and_then(|rest| rest.first_chunk()).copied().ok_or_else(|| "truncated FSSM record".into())
 }
 
 fn extent(image: &[u8], offset: u64, length: u64) -> Result<&[u8], String> {
     let start = usize::try_from(offset).map_err(|_| "FSSM offset overflow")?;
     let size = usize::try_from(length).map_err(|_| "FSSM length overflow")?;
-    image
-        .get(start..)
-        .and_then(|tail| tail.get(..size))
-        .ok_or_else(|| "FSSM section outside declared image".into())
+    image.get(start..).and_then(|tail| tail.get(..size)).ok_or_else(|| "FSSM section outside declared image".into())
 }
 
 fn entry_name(image: &[u8], descriptor: &[u8], layout: u64) -> Result<Option<String>, String> {
@@ -61,6 +60,11 @@ fn entry_name(image: &[u8], descriptor: &[u8], layout: u64) -> Result<Option<Str
 /// Follow direct control flow to distinguish executable words from lookup
 /// tables following an endpgm. A branch can lead to a block physically after
 /// an early endpgm, including a block that jumps backwards to rejoin the shader.
+///
+/// # Errors
+///
+/// Returns a message when control flow runs past the code region or into its padding, an instruction is
+/// truncated, a branch enters an operand or leaves the program, or no `s_endpgm` is reachable.
 pub fn executable_extent(program: &[u8]) -> Result<usize, String> {
     // Distinguish an instruction start from its extension words when different
     // control-flow paths meet. Each reachable instruction is decoded once.
@@ -74,17 +78,13 @@ pub fn executable_extent(program: &[u8]) -> Result<usize, String> {
         // The last instructions of this block, to resolve a PC-relative jump.
         let mut recent: Vec<crate::rdna2::Insn> = Vec::new();
         loop {
-            let ins = block
-                .next()
-                .ok_or("shader control flow falls past the code region")?;
+            let ins = block.next().ok_or("shader control flow falls past the code region")?;
             if !ins.is_complete() {
                 return Err("truncated shader instruction".into());
             }
             let at = start + ins.offset;
             let end = at + ins.dwords * 4;
-            let marks = visited
-                .get_mut(at / 4..end / 4)
-                .ok_or("truncated shader instruction")?;
+            let marks = visited.get_mut(at / 4..end / 4).ok_or("truncated shader instruction")?;
             let (head, operands) = marks.split_first_mut().ok_or("empty shader instruction")?;
             if *head == 1 {
                 break;
@@ -96,8 +96,7 @@ pub fn executable_extent(program: &[u8]) -> Result<usize, String> {
             operands.fill(2);
             if end > furthest {
                 furthest = end;
-                ends_in_transfer =
-                    matches!((ins.enc, ins.op), (Enc::Sopp, 2) | (Enc::Sop1, 32 | 34));
+                ends_in_transfer = matches!((ins.enc, ins.op), (Enc::Sopp, 2) | (Enc::Sop1, 32 | 34));
             }
             match (ins.enc, ins.op) {
                 (Enc::Sopp, 1 | 27 | 30) => {
@@ -124,7 +123,7 @@ pub fn executable_extent(program: &[u8]) -> Result<usize, String> {
                     let target = [4, 3].into_iter().filter(|&k| k <= n).find_map(|k| {
                         let seq = &recent[n - k..];
                         let from = start + seq[0].offset + 4;
-                        let to = (from as i64).checked_add(crate::rdna2::pc_relative_jump(seq)?)?;
+                        let to = (crate::rdna2::pc(from)).checked_add(crate::rdna2::pc_relative_jump(seq)?)?;
                         usize::try_from(to).ok().filter(|&t| t < program.len() && t % 4 == 0)
                     });
                     if let Some(target) = target {
@@ -154,6 +153,7 @@ pub fn executable_extent(program: &[u8]) -> Result<usize, String> {
 
 /// Native LDS allocation in bytes for the layout-6 compute stage (directory
 /// slot 11). Other stage descriptors have different layouts.
+#[must_use]
 pub fn compute_lds_bytes(program: &[u8]) -> Option<u32> {
     if program.get(..8)? != b"FSSM\x01\x01\0\0" {
         return None;
@@ -174,6 +174,10 @@ pub fn compute_lds_bytes(program: &[u8]) -> Option<u32> {
     (size <= 32768 && size % 4 == 0).then_some(size)
 }
 
+/// # Errors
+///
+/// Returns a message when the FSSM header is unrecognized, the stage descriptor is missing, repeated or out
+/// of bounds, the code region is not whole dwords, or its control flow fails [`executable_extent`].
 pub fn decode(fssm: &[u8]) -> Result<Program, String> {
     if field::<4>(fssm, 0)? != *b"FSSM" || u32::from_le_bytes(field(fssm, 4)?) != 0x101 {
         return Err("unrecognized FSSM header".into());
@@ -203,7 +207,7 @@ pub fn decode(fssm: &[u8]) -> Result<Program, String> {
     }
     let isa_bytes = executable_extent(code)?;
 
-    let isa_offset = 16 + code_offset as usize;
+    let isa_offset = 16 + usize::try_from(code_offset).map_err(|_| "FSSM code offset overflow")?;
     let mut preamble = [0; 4];
     for (index, word) in preamble.iter_mut().enumerate() {
         *word = u32::from_le_bytes(field(fssm, isa_offset - 16 + index * 4)?);

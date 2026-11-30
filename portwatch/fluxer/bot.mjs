@@ -55,7 +55,8 @@ const FOURK = [
   '1. **Turn on driver supersampling** (allowed: it scales down, not up).',
   '   • NVIDIA: NVIDIA App → Graphics → Global settings → DSR - Factors. 1440p screen: tick **2.25x DL** (2.25x on GTX). 1080p screen: tick **4.00x**.',
   '   • AMD: AMD Software → Gaming → Display → **Virtual Super Resolution** on.',
-  '   • Intel Arc: no such setting as far as we know, so you need a 4K screen.',
+  '   • Intel Arc on Windows: no such setting as far as we know, so you need a 4K screen.',
+  '   • Linux (any card): run the game in gamescope: `gamescope -w 3840 -h 2160 -W 2560 -H 1440 -f -- (command)` on a 1440p screen, or `-W 1920 -H 1080` on a 1080p one (`%command%` in Steam\'s launch options). Screenshot with gamescope\'s **Super+S**: the PNG in /tmp/gamescope_*.png stays 4K.',
   '2. **Set the game to 3840×2160** with DLSS or FSR on Quality (XeSS on Ultra Quality). If it only offers your screen size, set Windows to 3840×2160 first (Settings → System → Display) and restart the game.',
   '3. **Screenshot in the world with your fps overlay**: Steam F12, NVIDIA Alt+F1, AMD Ctrl+Shift+I or Xbox Game Bar Win+Alt+PrtScn. Check the file is 3840×2160.',
   '4. **Post it in #evidence** (I react ✅ to 4K), then Copy message link → paste it in your report.',
@@ -288,6 +289,8 @@ async function command(msg, member) {
         return reply([`<@${uid}>: ${r.count} warning${r.count === 1 ? '' : 's'} in the last ${r.days} days`, ...r.warnings.slice(0, 10).map((x) => `• ${new Date(x.at).toISOString().slice(0, 16).replace('T', ' ')} UTC, ${x.by === 'automod' ? 'automod' : `<@${x.by}>`}: ${x.reason}`)].join('\n'));
       } catch (e) { return reply(`Failed: ${e.message}`); }
     }
+    case '!labban': return act({ action: 'ban', user: user(args[0]), reason: args.slice(1).join(' ') || null, by: msg.author.id }, 'Banned from the Lab: they can\'t send anything on the site, and their reports no longer count.');
+    case '!labunban': return act({ action: 'unban', user: user(args[0]) }, 'Lab ban lifted. Their reports still don\'t count until `!trust <@user>`.');
     case '!delreport': return act({ action: 'deletereport', report: Number(args[0]) }, `Report ${args[0]} removed and its points taken back.`);
     case '!clearwarns': return act({ action: 'clearwarns', user: user(args[0]) }, 'Their warnings are cleared.');
     case '!mute': {
@@ -304,7 +307,7 @@ async function command(msg, member) {
       try { await mute(uid, null); } catch (e) { return reply(`Failed: ${e.message}`); }
       return reply('Unmuted.');
     }
-    case '!staffhelp': return reply('`!open <id> <owner/repo or -> <name>` · `!hold <id>` · `!reject <id>` · `!retire <id>` · `!untrust <@user>` · `!trust <@user>` · `!grant <@user> <tester|trusted|veteran|lead|none>` · `!verify <reportId>` · `!delreport <reportId>`\nModeration: `!warn <@user> <reason>` · `!warnings <@user>` · `!clearwarns <@user>` · `!mute <@user> [hours] [reason]` · `!unmute <@user>`. Every third warning in 30 days mutes automatically: 1 h, then 24 h, then a week.');
+    case '!staffhelp': return reply('`!open <id> <owner/repo or -> <name>` · `!hold <id>` · `!reject <id>` · `!retire <id>` · `!untrust <@user>` · `!trust <@user>` · `!grant <@user> <tester|trusted|veteran|lead|none>` · `!verify <reportId>` · `!delreport <reportId>`\nModeration: `!labban <@user> [reason]` · `!labunban <@user>` (the Lab site; a Fluxer ban also bans there) · `!warn <@user> <reason>` · `!warnings <@user>` · `!clearwarns <@user>` · `!mute <@user> [hours] [reason]` · `!unmute <@user>`. Every third warning in 30 days mutes automatically: 1 h, then 24 h, then a week.');
   }
 }
 
@@ -399,6 +402,12 @@ async function connect() {
       else if (p.t === 'MESSAGE_CREATE') await onMessage(p.d);
       else if (p.t === 'MESSAGE_UPDATE') await onEdit(p.d);
       else if (p.t === 'GUILD_MEMBER_ADD') await onMemberAdd(p.d);
+      // A ban on Fluxer goes on the Lab's ban list at once, so they can't send anything on the site either
+      // (the site also re-checks membership itself every 10 minutes). Lifting the Fluxer ban lifts it here.
+      else if ((p.t === 'GUILD_BAN_ADD' || p.t === 'GUILD_BAN_REMOVE') && p.d?.guild_id === GUILD && p.d?.user?.id) {
+        await lab('/admin/action', { method: 'POST', body: JSON.stringify({ action: p.t === 'GUILD_BAN_ADD' ? 'ban' : 'unban', user: p.d.user.id, reason: p.t === 'GUILD_BAN_ADD' ? 'Banned from the Fluxer server' : null, by: 'fluxer' }) })
+          .then(() => log(p.t === 'GUILD_BAN_ADD' ? 'lab ban' : 'lab unban', p.d.user.id)).catch((e) => log('lab ban sync failed', e.message));
+      }
     } catch (e) { log('handler error', p.t, e.message); }
   };
   // Each socket reconnects once, whichever comes first: it closes, it errors before opening, or it hasn't

@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::sync::{LazyLock, Mutex};
 use windows_sys::Win32::Foundation::{
     ERROR_BAD_LENGTH, ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY, ERROR_NOT_SUPPORTED,
-    SetLastError,
 };
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEM_DECOMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
@@ -26,38 +25,32 @@ struct Pool {
 
 impl Pool {
     fn empty_blocks(&self) -> usize {
-        self.blocks
-            .iter()
-            .filter(|b| b.as_ref().is_some_and(Block::is_empty))
-            .count()
+        self.blocks.iter().filter(|b| b.as_ref().is_some_and(Block::is_empty)).count()
     }
 
     fn commit(&mut self) -> Option<usize> {
         if !super::options::can_demote_pages() {
             // Our reserved arena commits ordinary host pages. A strict pool
             // cannot silently satisfy this request with smaller backing pages.
-            unsafe { SetLastError(ERROR_NOT_SUPPORTED) };
+            crate::set_last_error(ERROR_NOT_SUPPORTED);
             return None;
         }
-        let index = self
-            .blocks
-            .iter()
-            .position(Option::is_none)
-            .unwrap_or(self.blocks.len());
+        let index = self.blocks.iter().position(Option::is_none).unwrap_or(self.blocks.len());
         if index == ARENA / BLOCK {
-            unsafe { SetLastError(ERROR_NOT_ENOUGH_MEMORY) };
+            crate::set_last_error(ERROR_NOT_ENOUGH_MEMORY);
             return None;
         }
         if self.base == 0 {
             self.base =
+                // SAFETY: a new reservation at an address the OS picks.
                 unsafe { VirtualAlloc(ptr::null(), ARENA, MEM_RESERVE, PAGE_READWRITE) }.addr();
             if self.base == 0 {
                 return None;
             }
         }
         let address = self.base + index * BLOCK;
-        if unsafe { VirtualAlloc(address as *const _, BLOCK, MEM_COMMIT, PAGE_READWRITE) }.is_null()
-        {
+        // SAFETY: block `index < ARENA / BLOCK` (checked above) lies inside this pool's own reservation.
+        if unsafe { VirtualAlloc(address as *const _, BLOCK, MEM_COMMIT, PAGE_READWRITE) }.is_null() {
             return None;
         }
         if index == self.blocks.len() {
@@ -78,6 +71,8 @@ impl Pool {
             }
             if block.as_ref().is_some_and(Block::is_empty) {
                 let address = (self.base + index * BLOCK) as *mut c_void;
+                // SAFETY: `address` is an empty block of this pool's reservation (checked above), so no
+                // allocation lives in it.
                 if unsafe { VirtualFree(address, BLOCK, MEM_DECOMMIT) } != 0 {
                     *block = None;
                     self.decommits = self.decommits.wrapping_add(1);
@@ -92,11 +87,7 @@ impl Pool {
 static POOLS: LazyLock<[Mutex<Pool>; 32]> = LazyLock::new(|| {
     std::array::from_fn(|index| {
         Mutex::new(Pool {
-            target: if matches!(index & 15, 1..=6 | 10..=12) {
-                16
-            } else {
-                2
-            },
+            target: if matches!(index & 15, 1..=6 | 10..=12) { 16 } else { 2 },
             base: 0,
             blocks: Vec::new(),
             commits: 0,
@@ -112,6 +103,8 @@ pub(super) fn unload() {
         for pool in pools {
             let mut pool = pool.lock().unwrap_or_else(|e| e.into_inner());
             if pool.base != 0 {
+                // SAFETY: the DLL is unloading (`DllMain`), so nothing uses the pool's reservation again;
+                // clearing `base` releases it once.
                 unsafe { VirtualFree(pool.base as *mut c_void, 0, MEM_RELEASE) };
                 pool.base = 0;
             }
@@ -122,7 +115,7 @@ pub(super) fn unload() {
 
 fn pool(kind: u32, large: i32) -> Option<std::sync::MutexGuard<'static, Pool>> {
     if kind >= 16 {
-        unsafe { SetLastError(ERROR_INVALID_PARAMETER) };
+        crate::set_last_error(ERROR_INVALID_PARAMETER);
         return None;
     }
     super::options::initialize_pool();
@@ -135,7 +128,7 @@ extern "system" fn get_hysteresis(kind: u32, large: i32) -> usize {
     let Some(pool) = pool(kind, large) else {
         return usize::MAX;
     };
-    unsafe { SetLastError(0) };
+    crate::set_last_error(0);
     pool.target.wrapping_shl(22) as usize
 }
 
@@ -144,9 +137,9 @@ extern "system" fn set_hysteresis(kind: u32, large: i32, bytes: usize) -> i32 {
     let Some(mut pool) = pool(kind, large) else {
         return 0;
     };
-    pool.target = (bytes.wrapping_add(BLOCK - 1) >> 22) as u32;
+    pool.target = u32::try_from(bytes.wrapping_add(BLOCK - 1) >> 22).unwrap_or(u32::MAX);
     pool.trim();
-    unsafe { SetLastError(0) };
+    crate::set_last_error(0);
     1
 }
 
@@ -157,14 +150,14 @@ extern "system" fn preallocate(kind: u32, large: i32) -> i32 {
     };
     for _ in pool.empty_blocks()..pool.target as usize {
         if kind != 0 {
-            unsafe { SetLastError(ERROR_NOT_SUPPORTED) };
+            crate::set_last_error(ERROR_NOT_SUPPORTED);
             return 0;
         }
         if pool.commit().is_none() {
             return 0;
         }
     }
-    unsafe { SetLastError(0) };
+    crate::set_last_error(0);
     1
 }
 
@@ -178,30 +171,37 @@ struct Statistics {
     decommits: u32,
 }
 
+/// # Safety
+///
+/// `out` must be null or point to a record whose 4-byte size field is readable, and all 32 bytes of it
+/// writable when that size is 32.
 #[unsafe(export_name = "XMemGetAllocationStatistics")]
 unsafe extern "system" fn statistics(kind: u32, large: i32, out: *mut Statistics) -> i32 {
+    // SAFETY: `out` is non-null (checked first) and starts with its 4-byte size field (`# Safety`); the read
+    // is unaligned.
     if out.is_null() || unsafe { out.cast::<u32>().read_unaligned() } != 32 {
-        unsafe { SetLastError(ERROR_BAD_LENGTH) };
+        crate::set_last_error(ERROR_BAD_LENGTH);
         return 0;
     }
     let Some(pool) = pool(kind, large) else {
         return 0;
     };
     // The DWORD following Size is caller-owned padding.
+    // SAFETY: `out` is non-null and its size field says 32 (checked above), so all 32 bytes are writable (`#
+    // Safety`); the writes are unaligned.
     unsafe {
         (&raw mut (*out).extent).write_unaligned((pool.blocks.len() * BLOCK) as u64);
         (&raw mut (*out).cached).write_unaligned((pool.empty_blocks() * BLOCK) as u64);
         (&raw mut (*out).commits).write_unaligned(pool.commits);
         (&raw mut (*out).decommits).write_unaligned(pool.decommits);
-        SetLastError(0);
     }
+    crate::set_last_error(0);
     1
 }
 
 pub(super) fn is_arena(base: usize) -> bool {
-    LazyLock::get(&POOLS).is_some_and(|pools| {
-        pools.iter().any(|pool| pool.lock().unwrap_or_else(|e| e.into_inner()).base == base)
-    })
+    LazyLock::get(&POOLS)
+        .is_some_and(|pools| pools.iter().any(|pool| pool.lock().unwrap_or_else(|e| e.into_inner()).base == base))
 }
 
 pub(super) fn cpu_attributes(attr: u64) -> bool {
@@ -214,13 +214,11 @@ pub(super) fn allocate(bytes: usize, attr: u64) -> *mut c_void {
     let granularity = if large { 4096 } else { 256 };
     let alignment = granularity.max(1 << exponent);
     let length = bytes.next_multiple_of(granularity);
-    let mut pool = pool(0, i32::from(large)).unwrap();
+    let mut pool = pool(0, i32::from(large)).expect("kind 0 is a valid pool");
     let base = pool.base;
     for (index, block) in pool.blocks.iter_mut().enumerate() {
         let Some(block) = block else { continue };
-        let mut offset = block.last_key_value().map_or(0, |(&start, &size)| {
-            (start + size).next_multiple_of(alignment)
-        });
+        let mut offset = block.last_key_value().map_or(0, |(&start, &size)| (start + size).next_multiple_of(alignment));
         if offset + length > BLOCK {
             offset = 0;
             for (&start, &size) in block.iter() {
@@ -238,13 +236,13 @@ pub(super) fn allocate(bytes: usize, attr: u64) -> *mut c_void {
     let Some(index) = pool.commit() else {
         return ptr::null_mut();
     };
-    pool.blocks[index].as_mut().unwrap().insert(0, length);
+    pool.blocks[index].as_mut().expect("commit returned a committed block").insert(0, length);
     (pool.base + index * BLOCK) as *mut c_void
 }
 
 pub(super) fn release(address: usize) -> bool {
     for large in [0, 1] {
-        let mut pool = pool(0, large).unwrap();
+        let mut pool = pool(0, large).expect("kind 0 is a valid pool");
         let Some(offset) = address.checked_sub(pool.base) else {
             continue;
         };

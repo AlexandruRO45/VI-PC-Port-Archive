@@ -65,7 +65,7 @@ static bool derive(void* device, void*& pipeline, bool child)
 
 // A slot-57 description as the stand-in reads it: 64-bit words 0 (root signature), 1-2 (state block
 // A and its size), 5-6 and 9-10 (the two shaders). spec lists "offset:word" pairs in hex, written
-// into a zeroed state block A; the colour-blend words of the eight targets start at +0xD0.
+// into state block A. The vertex layout (tag 4 at +0x004) has eight blend words starting at +0xD0.
 // The shaders and the root signature are read from the files the stream pipeline was made from, so
 // both pipelines share one translation.
 static bool create_slot57(void* device, const char* vs_path, const char* ps_path, const char* root_path, const char* spec,
@@ -83,6 +83,8 @@ static bool create_slot57(void* device, const char* vs_path, const char* ps_path
                                                                                   __uuidof(ID3D12RootSignature), &root))) return false;
     alignas(8) static unsigned char desc[0x300];
     alignas(8) static unsigned char state_a[0x200];
+    const UINT vertex_layout = 4;
+    std::memcpy(state_a + 0x004, &vertex_layout, sizeof(vertex_layout));
     for (const char* at = spec; *at;) {
         char* end = nullptr;
         const unsigned long offset = std::strtoul(at, &end, 16);
@@ -180,6 +182,7 @@ static void* desktop_pipeline(void* device)
 static void* slot67_pipeline;
 static void* slot67_root;
 static void* slot67_other_root;  // a second root signature object, for the root-change controls
+static std::array<void*, 21> native_refusal_pipelines;
 
 // The stand-in gives a committed resource title memory only through the title's exported __XMemAllocationHooks__
 // (title_resource_memory). This one hands out memory only while committed_title_memory is set, so every other mode
@@ -265,6 +268,8 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
     constexpr UINT long_records = 2u << 20, long_frames = 48;
     const bool shared_uav = mode == "dispatch-read-write-uav";
     const bool typed_output_offset = mode == "dispatch-records32-output-offset";
+    const bool native_totals = mode == "dispatch-native-totals";
+    const bool native_refusals = mode == "dispatch-native-totals-refusals";
     // dispatch-records32-input-at-<bytes>: dispatch-records32 with the input descriptor that many bytes into its buffer.
     const std::string input_at = "dispatch-records32-input-at-";
     const UINT input_offset = mode.rfind(input_at, 0) == 0 ? static_cast<UINT>(std::stoul(mode.substr(input_at.size()))) : 0;
@@ -427,9 +432,9 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
         std::memcpy(reinterpret_cast<void*>(cpu + 32), descriptors[1], sizeof(descriptors[1]));
     }
     // X2W_TEST_RECORDS32=1 moves the output descriptor to byte 32 for programs whose descriptor loads are
-    // split into aligned dwordx4 loads (the D16 sample tests); every other mode keeps byte 16.
+    // split into aligned dwordx4 loads (the D16 sample tests).
     const char* records32 = std::getenv("X2W_TEST_RECORDS32");
-    if (mode == "dispatch-records32" || typed_output_offset || input_offset || shared_uav ||
+    if (mode == "dispatch-records32" || native_totals || typed_output_offset || input_offset || shared_uav ||
         mode == "dispatch-srv-token-typed" || mode == "dispatch-records32-input-null" ||
         mode.rfind("dispatch-cube", 0) == 0 ||
         (records32 && std::strcmp(records32, "1") == 0)) {  // output at byte 32, none at byte 16
@@ -900,7 +905,12 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
     }
     if (mode == "dispatch-table-offset") invoke(list, 32, 1, word(&heap));  // same heap keeps the offset table
     if (pixel) record.capture_before_consumer(adapter, device, list);
-    if (indirect) record.execute(list, mode == "dispatch-indirect-multi" ? 2 : 1,
+    if (native_refusals) {
+        for (auto* pipeline : native_refusal_pipelines) {
+            invoke(list, 25, word(pipeline));
+            invoke(list, 14, 3, 2, 2);
+        }
+    } else if (indirect) record.execute(list, mode == "dispatch-indirect-multi" ? 2 : 1,
                                  mode == "dispatch-indirect-counted", mode == "dispatch-indirect-outside");
     else if (heap_waterfall) invoke(list, 14, 1, 1, 1);
     else if (mode == "dispatch-reference-2" || mode == "dispatch-reference-5")
@@ -956,6 +966,8 @@ static int dispatch_slot67(IDXGIAdapter* adapter, void* device, const std::strin
                 if (buffers[0][i] != input[i]) return 79;
         }
     }
+    if (native_totals || native_refusals)
+        for (int frame = 0; frame < 300; ++frame) invoke(queue, 32, 0, 0, 0);
     x2w_d3d12_compute_census();
     char path[MAX_PATH];
     const DWORD n = GetEnvironmentVariableA("X2W_TEST_DISPATCH_OUT", path, MAX_PATH);
@@ -1284,6 +1296,18 @@ static bool create_slot67(void* device, const char* code_path, const char* data_
         slot67_root = root;
         return created;
     };
+    if (m == "dispatch-native-totals-refusals") {
+        if (state.size() != 28) return false;
+        for (std::size_t i = 0; i < native_refusal_pipelines.size(); ++i) {
+            // Vary the plain descriptor word so each Dispatch tries native translation for a fresh key.
+            words[11] = i;
+            words[2] = state.size() - (i % 2 ? 4 : 0);
+            std::memcpy(desc, words, sizeof(words));
+            if (!create(desc)) return false;
+            native_refusal_pipelines[i] = slot67_pipeline;
+        }
+        return true;
+    }
     if (m == "order") {
         if (!create(desc)) return false;
         UINT64 refused[12];

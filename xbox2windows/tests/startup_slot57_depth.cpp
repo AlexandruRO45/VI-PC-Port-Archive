@@ -65,6 +65,7 @@ void* make_slot57(void* device, void* root, const std::vector<char>& vs, const s
     auto* b = new Block{};
     keep.push_back(b);
     auto put = [&](std::size_t off, std::uint32_t v) { std::memcpy(b->a + off, &v, 4); };
+    put(0x004, 4);  // vertex-pipeline layout
     put(0x0b8, w.depth);
     put(0x0bc, w.stencil);
     put(0x0c0, w.refmask);

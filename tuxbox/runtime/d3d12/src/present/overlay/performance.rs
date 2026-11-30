@@ -1,15 +1,15 @@
 //! The performance panel: frame rate, processor and memory use, TuxBox's own
 //! work and a graph of recent frame times.
 
-use super::{ACCENT, Drawing, Locale, MUTED, Placement, Surface, TEXT, TRACK, WARNING, layout, rasterize};
 use super::layout::Corner;
+use super::{ACCENT, Drawing, Locale, MUTED, Placement, Surface, TEXT, TRACK, WARNING, layout, rasterize};
 use crate::performance::{Monitor, panel_wanted, stats};
 use crate::progress;
 use windows::Win32::Graphics::Direct3D12::ID3D12Device;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 
 const WIDTH: u32 = layout::panel_width_for(layout::PERF_COLUMNS);
-const HEIGHT: u32 = layout::panel_height_for(stats::LINES as u32, 64);
+const HEIGHT: u32 = layout::panel_height_for(stats::LINE_COUNT, 64);
 /// Bars in the graph, each `BAR` pixels wide at 1080p.
 const BARS: u32 = 105;
 const BAR: u32 = 3;
@@ -37,14 +37,18 @@ impl PerformancePanel {
 
     /// Redraws when the monitor has new host readings, twice a second, so the
     /// numbers stay readable and drawing costs little.
-    pub(in super::super) fn prepare(&mut self, device: &ID3D12Device, index: usize, monitor: &Monitor) -> Option<Placement> {
+    pub(in super::super) fn prepare(
+        &mut self,
+        device: &ID3D12Device,
+        index: usize,
+        monitor: &Monitor,
+    ) -> Option<Placement> {
         if !self.wanted || self.surface.origin.is_none() {
             return None;
         }
         if self.drawn != monitor.sample {
             let drawing = draw(self.surface.size, self.surface.scale, monitor);
-            // SAFETY: GDI objects are created, used and released inside the call.
-            self.surface.set(unsafe { rasterize(self.surface.size, self.surface.scale, &drawing) }?);
+            self.surface.set(rasterize(self.surface.size, self.surface.scale, &drawing)?);
             self.drawn = monitor.sample;
         }
         self.surface.place(device, index)
@@ -72,11 +76,11 @@ fn draw(size: (u32, u32), scale: u32, monitor: &Monitor) -> Drawing {
     let bottom = size.1 - 10 * scale;
     drawing.fills.push((pad, bottom - height, BARS * BAR * scale, height, TRACK));
     let recent: Vec<f32> = monitor.frames.recent(BARS as usize).collect();
-    let first = BARS - recent.len() as u32;
-    for (index, milliseconds) in recent.into_iter().enumerate() {
+    let first = BARS - u32::try_from(recent.len()).expect("at most BARS");
+    for (index, milliseconds) in (0u32..).zip(recent) {
         let bar = stats::bar(milliseconds, height);
         let colour = if milliseconds > 33.4 { WARNING } else { ACCENT };
-        drawing.fills.push((pad + (first + index as u32) * BAR * scale, bottom - bar, (BAR - 1) * scale, bar, colour));
+        drawing.fills.push((pad + (first + index) * BAR * scale, bottom - bar, (BAR - 1) * scale, bar, colour));
     }
     for mark in [16.7, 33.3] {
         drawing.fills.push((pad, bottom - stats::bar(mark, height), BARS * BAR * scale, scale, MUTED));

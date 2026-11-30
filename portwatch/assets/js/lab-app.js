@@ -63,7 +63,14 @@ async function load() {
   const box = $('#signin');
   if (me.offline) { box.innerHTML = `The Lab's server side isn't available here (${esc(me.offline)}). You can still look around.`; box.classList.remove('hidden'); }
   else if (!me.signedIn) { box.innerHTML = `<b>Sign in to report.</b> You need to be in the PortWatch Lab server on Fluxer. <a class="btn primary" href="../api/lab/login?next=${encodeURIComponent('/lab/' + location.hash)}">Log in with Fluxer</a>`; box.classList.remove('hidden'); }
-  else { box.innerHTML = `Signed in as <b>${esc(me.user.name)}</b>, ${esc(me.user.level.name)}, ${me.user.points} points. <button class="btn" id="logout" type="button">Sign out</button>`; box.classList.remove('hidden'); $('#logout').onclick = async () => { await post('logout', {}); location.reload(); }; }
+  else {
+    box.innerHTML = me.banned != null
+      ? `Signed in as <b>${esc(me.user.name)}</b>. <b>You're banned from the PortWatch Lab${me.banned ? ` (${esc(me.banned)})` : ''}</b>, so you can't send reports, PCs, nominations or flags. <button class="btn" id="logout" type="button">Sign out</button>`
+      : `Signed in as <b>${esc(me.user.name)}</b>, ${esc(me.user.level.name)}, ${me.user.points} points. <button class="btn" id="logout" type="button">Sign out</button>`;
+    box.classList.toggle('danger', me.banned != null);
+    box.classList.remove('hidden');
+    $('#logout').onclick = async () => { await post('logout', {}); location.reload(); };
+  }
   // The sign-in callback sends problems back as #error=<message>.
   const err = location.hash.match(/^#error=(.*)$/)?.[1];
   if (err) { let text = err; try { text = decodeURIComponent(err); } catch { /* keep it raw */ } flash(esc(text), true); }

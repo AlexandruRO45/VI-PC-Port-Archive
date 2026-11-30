@@ -2,8 +2,7 @@ use super::*;
 
 fn decode(words: &[u32]) -> Insn {
     let code: Vec<_> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-    let instruction = instructions(&code).next().unwrap();
-    instruction
+    instructions(&code).next().unwrap()
 }
 
 #[test]
@@ -104,18 +103,8 @@ fn recovers_traversal_address_after_private_vgpr_spill() {
 #[test]
 fn separate_slot_types_share_numbers_in_different_tables() {
     let mut layout = Layout::default();
-    assert_eq!(
-        layout.resource(SRV + 64, SRV, View::Structured).as_deref(),
-        Some("tbSrv2")
-    );
-    assert_eq!(
-        layout.resource(CBV + 64, CBV, View::Constant).as_deref(),
-        Some("tbCb2")
-    );
+    assert_eq!(layout.resource(SRV + 64, SRV, View::Structured).as_deref(), Some("tbSrv2"));
+    assert_eq!(layout.resource(CBV + 64, CBV, View::Constant).as_deref(), Some("tbCb2"));
     assert!(layout.resource(SRV + 64, SRV, View::Texture).is_none());
-    assert!(
-        layout
-            .resource(SAMPLER + 3, SAMPLER, View::Sampler)
-            .is_none()
-    );
+    assert!(layout.resource(SAMPLER + 3, SAMPLER, View::Sampler).is_none());
 }

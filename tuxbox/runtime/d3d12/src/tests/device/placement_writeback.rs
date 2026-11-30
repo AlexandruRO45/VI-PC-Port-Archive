@@ -1,9 +1,8 @@
 use super::{Digest, publish_mip, query_region, write_mapped};
 use crate::device::placement::readback_stats::Outcome;
 use windows::Win32::System::Memory::{
-    GetWriteWatch, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS,
-    PAGE_PROTECTION_FLAGS, PAGE_READONLY, PAGE_READWRITE, VIRTUAL_ALLOCATION_TYPE, VirtualAlloc,
-    VirtualFree, VirtualProtect,
+    GetWriteWatch, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, PAGE_PROTECTION_FLAGS, PAGE_READONLY,
+    PAGE_READWRITE, VIRTUAL_ALLOCATION_TYPE, VirtualAlloc, VirtualFree, VirtualProtect,
 };
 
 const PAGE: usize = 4096;
@@ -37,7 +36,14 @@ impl Pages {
         let (mut found, mut granularity) = (addresses.len(), 0u32);
         // SAFETY: the outputs are locals of the stated capacity.
         let status = unsafe {
-            GetWriteWatch(0, self.0.cast(), count * PAGE, Some(addresses.as_mut_ptr()), Some(&mut found), Some(&mut granularity))
+            GetWriteWatch(
+                0,
+                self.0.cast(),
+                count * PAGE,
+                Some(addresses.as_mut_ptr()),
+                Some(&mut found),
+                Some(&mut granularity),
+            )
         };
         assert_eq!(status, 0);
         found
@@ -58,6 +64,7 @@ fn publish(pages: &Pages, bytes: &[u8], range: std::ops::Range<usize>) -> window
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetModuleHandleW, which Miri cannot emulate")]
 fn plain_data_pages_take_a_store() {
     assert!(crate::survey::install_handler());
     let pages = Pages::new(3, VIRTUAL_ALLOCATION_TYPE(0));
@@ -70,6 +77,7 @@ fn plain_data_pages_take_a_store() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn a_write_watch_region_keeps_the_native_write() {
     let pages = Pages::new(2, MEM_WRITE_WATCH);
     assert!(!query_region(pages.0.addr()).unwrap().2);
@@ -86,6 +94,7 @@ fn a_write_watch_region_keeps_the_native_write() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn closed_and_read_only_pages_are_not_stored_into() {
     let pages = Pages::new(3, VIRTUAL_ALLOCATION_TYPE(0));
     let bytes = vec![0x33u8; 3 * PAGE];
@@ -102,13 +111,18 @@ fn closed_and_read_only_pages_are_not_stored_into() {
 }
 
 /// Publish `bytes` as a whole mip over the start of `pages`.
-fn publish_whole(pages: &Pages, bytes: &[u8], previous: Option<Digest>) -> windows::core::Result<(Option<Digest>, Outcome)> {
+fn publish_whole(
+    pages: &Pages,
+    bytes: &[u8],
+    previous: Option<Digest>,
+) -> windows::core::Result<(Option<Digest>, Outcome)> {
     let base = pages.0.addr();
     let mut region = query_region(base)?;
     publish_mip(base, bytes, None, &mut region, previous, &mut Vec::new())
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn a_publication_of_the_bytes_title_memory_holds_writes_nothing() {
     let pages = Pages::new(2, VIRTUAL_ALLOCATION_TYPE(0));
     let bytes: Vec<u8> = (0..2 * PAGE).map(|i| (i % 249) as u8).collect();
@@ -121,6 +135,7 @@ fn a_publication_of_the_bytes_title_memory_holds_writes_nothing() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetModuleHandleW, which Miri cannot emulate")]
 fn a_publication_still_writes_over_bytes_the_title_changed() {
     assert!(crate::survey::install_handler());
     let pages = Pages::new(1, VIRTUAL_ALLOCATION_TYPE(0));
@@ -139,6 +154,7 @@ fn a_publication_still_writes_over_bytes_the_title_changed() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn a_mip_with_holes_is_written_and_its_padding_kept() {
     let pages = Pages::new(1, VIRTUAL_ALLOCATION_TYPE(0));
     // SAFETY: the page is committed and writable.
@@ -177,6 +193,7 @@ fn hardware_device() -> Option<windows::Win32::Graphics::Direct3D12::ID3D12Devic
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn a_finished_readback_lends_its_buffer_and_list_to_the_next() {
     use super::{Readback, Spares};
     use crate::device::placement::{Images, Texture};
@@ -200,12 +217,23 @@ fn a_finished_readback_lends_its_buffer_and_list_to_the_next() {
     let texture = Texture::new(&device, &images, pages.0.addr() as u64, &desc, None).unwrap();
     let spares = Arc::new(Spares::default());
     let queue: ID3D12CommandQueue = unsafe {
-        device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })
-    }.unwrap();
+        device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+            Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+            ..Default::default()
+        })
+    }
+    .unwrap();
     let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.unwrap();
     let mut buffers = Vec::new();
     for tick in 1..=3 {
-        let readback = Readback::record_with(&device, D3D12_COMMAND_LIST_TYPE_DIRECT, &[texture.clone()], &spares, false).unwrap();
+        let readback = Readback::record_with(
+            &device,
+            D3D12_COMMAND_LIST_TYPE_DIRECT,
+            std::slice::from_ref(&texture),
+            &spares,
+            false,
+        )
+        .unwrap();
         buffers.push(readback.parts.buffer.as_raw().addr());
         unsafe {
             queue.ExecuteCommandLists(&[Some(readback.list.clone())]);

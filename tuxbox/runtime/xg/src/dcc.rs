@@ -4,6 +4,7 @@ use core::ptr;
 use windows_sys::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, S_OK};
 
 const BLOCK: usize = 256;
+const BLOCK_BYTES: u32 = 256;
 const SECTOR: usize = 64;
 type Block = [u8; BLOCK];
 
@@ -14,11 +15,7 @@ const PARENT: [usize; BLOCK] = {
     let mut i = 1usize;
     while i < BLOCK {
         let bit = 1usize << i.trailing_zeros();
-        let axis = if i.trailing_zeros().is_multiple_of(2) {
-            0x55
-        } else {
-            0xaa
-        };
+        let axis = if i.trailing_zeros().is_multiple_of(2) { 0x55 } else { 0xaa };
         table[i] = i - bit + ((bit - 1) & axis);
         i += 1;
     }
@@ -59,18 +56,9 @@ impl Profile {
     }
 
     fn encode_sector(&self, src: &[u8]) -> SectorEncoding {
-        let mut part = SectorEncoding {
-            header: [0; 2],
-            bases: [0; 8],
-            base_count: 0,
-            planes: [0; 64],
-            plane_count: 0,
-        };
+        let mut part = SectorEncoding { header: [0; 2], bases: [0; 8], base_count: 0, planes: [0; 64], plane_count: 0 };
         let mut values = [0; SECTOR];
-        for (pixel, dest) in src
-            .chunks_exact(self.channels)
-            .zip(values.chunks_exact_mut(self.channels))
-        {
+        for (pixel, dest) in src.chunks_exact(self.channels).zip(values.chunks_exact_mut(self.channels)) {
             dest.copy_from_slice(&self.bases(pixel)[..self.channels]);
         }
         let per_channel = 8 / self.channels;
@@ -84,8 +72,8 @@ impl Profile {
             let mut high_bit = 0;
             for (i, r) in residuals.iter_mut().enumerate().skip(1) {
                 let pixel = first + i;
-                let diff = value(pixel).wrapping_sub(value(PARENT[pixel])) as i8;
-                *r = ((diff << 1) ^ (diff >> 7)) as u8;
+                let diff = value(pixel).wrapping_sub(value(PARENT[pixel])).cast_signed();
+                *r = ((diff << 1) ^ (diff >> 7)).cast_unsigned();
                 high_bit |= *r;
             }
             let marker = if high_bit == 0 {
@@ -96,13 +84,10 @@ impl Profile {
                 base
             } else {
                 let width = (8 - high_bit.leading_zeros()) as usize;
-                let mask = ((1u16 << width) - 1) as u8;
+                let mask = (((1u16 << width) - 1) & 0xff) as u8;
                 residuals[0] = base & mask;
                 for bit in 0..width {
-                    let plane = residuals
-                        .iter()
-                        .enumerate()
-                        .fold(0, |v, (i, r)| v | (((r >> bit) & 1) << i));
+                    let plane = residuals.iter().enumerate().fold(0, |v, (i, r)| v | (((r >> bit) & 1) << i));
                     part.planes[part.plane_count] = plane;
                     part.plane_count += 1;
                 }
@@ -124,10 +109,9 @@ impl Profile {
                 packed[..pixel_bytes].copy_from_slice(pixel);
                 return (packed, 0x10, 32);
             }
-            return (*src, 0xff, BLOCK as u32);
+            return (*src, 0xff, BLOCK_BYTES);
         }
-        let parts: [_; 4] =
-            core::array::from_fn(|i| self.encode_sector(&src[i * SECTOR..(i + 1) * SECTOR]));
+        let parts: [_; 4] = core::array::from_fn(|i| self.encode_sector(&src[i * SECTOR..(i + 1) * SECTOR]));
         let mut costs = [0usize; 5];
         let mut groups = [(1, 3u8); 4];
         for first in (0..4).rev() {
@@ -169,19 +153,17 @@ impl Profile {
                     pos += 2;
                 }
                 for part in group {
-                    packed[pos..pos + part.base_count]
-                        .copy_from_slice(&part.bases[..part.base_count]);
+                    packed[pos..pos + part.base_count].copy_from_slice(&part.bases[..part.base_count]);
                     pos += part.base_count;
                 }
                 for part in group {
-                    packed[pos..pos + part.plane_count]
-                        .copy_from_slice(&part.planes[..part.plane_count]);
+                    packed[pos..pos + part.plane_count].copy_from_slice(&part.planes[..part.plane_count]);
                     pos += part.plane_count;
                 }
             }
             first += sectors;
         }
-        (packed, key, costs[0] as u32)
+        (packed, key, u32::try_from(costs[0]).expect("a cost is at most a block's bytes"))
     }
 
     // Each group uses two key bits per 64-byte sector. A single sector with
@@ -262,13 +244,13 @@ impl Profile {
                     }
                     let mut base = 0;
                     if reset {
-                        base = bases.next().unwrap();
+                        base = bases.next().expect("one base per reset bit, counted above");
                         if delta {
                             if base == 0 {
                                 return false;
                             }
                             width = base.trailing_zeros() as usize + 1;
-                            base &= !((1u16 << width) - 1) as u8;
+                            base &= (!((1u16 << width) - 1) & 0xff) as u8;
                         }
                     }
                     let count = if delta { width } else { 0 };
@@ -287,10 +269,7 @@ impl Profile {
                     }
                     for i in 0..8 {
                         let pixel = first + i;
-                        let code = bits
-                            .iter()
-                            .enumerate()
-                            .fold(0u8, |v, (b, plane)| v | (((plane >> i) & 1) << b));
+                        let code = bits.iter().enumerate().fold(0u8, |v, (b, plane)| v | (((plane >> i) & 1) << b));
                         let value = if i == 0 && reset {
                             base | code
                         } else {
@@ -330,14 +309,10 @@ impl Profile {
             if key == 0x10 {
                 pixel[..bytes].copy_from_slice(&src[..bytes]);
             } else if let Some((rgb, alpha)) = self.packed_clear {
-                let value = (if key & 0x80 != 0 { rgb } else { 0 })
-                    | (if key & 0x40 != 0 { alpha } else { 0 });
+                let value = (if key & 0x80 != 0 { rgb } else { 0 }) | (if key & 0x40 != 0 { alpha } else { 0 });
                 pixel[..bytes].copy_from_slice(&value.to_le_bytes()[..bytes]);
             } else {
-                for (i, dst) in pixel[..bytes]
-                    .chunks_exact_mut(self.component_bytes)
-                    .enumerate()
-                {
+                for (i, dst) in pixel[..bytes].chunks_exact_mut(self.component_bytes).enumerate() {
                     let bit = if i + 1 == self.channels { 0x40 } else { 0x80 };
                     if key & bit != 0 {
                         dst.copy_from_slice(&self.one.to_le_bytes()[..self.component_bytes]);
@@ -356,23 +331,16 @@ impl Profile {
     }
 }
 
-unsafe fn profile(
-    format: u32,
-    swizzle: u32,
-    dimension: u32,
-    settings: *const u32,
-) -> Result<Profile, i32> {
+/// # Safety
+///
+/// `settings` must be null or point to two readable DWORDs.
+unsafe fn profile(format: u32, swizzle: u32, dimension: u32, settings: *const u32) -> Result<Profile, i32> {
     if settings.is_null() || !(1..=120).contains(&format) || swizzle > 31 {
         return Err(E_INVALIDARG);
     }
     // SAFETY: The guest supplies the two DWORDs of DCC configuration.
-    let [block_size, independent_channels] =
-        unsafe { settings.cast::<[u32; 2]>().read_unaligned() };
-    if block_size > 2
-        || independent_channels > 1
-        || !swizzle.is_multiple_of(4)
-        || !matches!(dimension, 0 | 3 | 4)
-    {
+    let [block_size, independent_channels] = unsafe { settings.cast::<[u32; 2]>().read_unaligned() };
+    if block_size > 2 || independent_channels > 1 || !swizzle.is_multiple_of(4) || !matches!(dimension, 0 | 3 | 4) {
         return Err(E_NOTIMPL);
     }
     let (channels, component_bytes) = match format {
@@ -430,13 +398,18 @@ unsafe extern "system" fn encode(
     if src.is_null() || dst.is_null() || keys.is_null() {
         return E_INVALIDARG;
     }
+    // SAFETY: `settings` is null or holds the two DWORDs `profile` reads (the contract).
     let profile = match unsafe { profile(format, swizzle, dimension, settings) } {
         Ok(p) => p,
         Err(hr) => return hr,
     };
     for i in 0..count as usize {
+        // SAFETY: `src` holds `count` readable blocks (the contract) and `i` is below `count`.
         let raw = unsafe { src.add(i).read() };
         let (packed, key, size) = profile.encode(&raw);
+        // SAFETY: `dst` and `keys`, and `sizes` when non-null, hold `count` writable entries
+        // and `i` is below `count`; the block was read into `raw` first, so writing in
+        // place is fine.
         unsafe {
             dst.add(i).write(packed);
             keys.add(i).write(key);
@@ -464,24 +437,31 @@ unsafe extern "system" fn decode(
     if src.is_null() || dst.is_null() || keys.is_null() {
         return E_INVALIDARG;
     }
+    // SAFETY: as in `encode`: `settings` is null or holds two DWORDs.
     let profile = match unsafe { profile(format, swizzle, dimension, settings) } {
         Ok(p) => p,
         Err(hr) => return hr,
     };
     // Validate every key and header before publishing any of the batch.
     for i in 0..count as usize {
+        // SAFETY: `src` and `keys` hold `count` readable entries and `i` is below `count`.
         if !profile.supports(unsafe { &*src.add(i) }, unsafe { keys.add(i).read() }) {
             return E_NOTIMPL;
         }
     }
     for i in 0..count as usize {
+        // SAFETY: as above.
         let key = unsafe { keys.add(i).read() };
         if key == 0xff {
+            // SAFETY: both arrays hold `count` blocks and `i` is below it; `ptr::copy` allows them to be the
+            // same buffer.
             unsafe {
                 ptr::copy(src.add(i), dst.add(i), 1);
             }
         } else {
+            // SAFETY: as above; the reference ends when `decode` returns, before `dst[i]` is written.
             let raw = profile.decode(unsafe { &*src.add(i) }, key);
+            // SAFETY: `dst` holds `count` writable blocks and `i` is below `count`.
             unsafe {
                 dst.add(i).write(raw);
             }

@@ -23,8 +23,9 @@ loads of this path already use. A root UAV is `root_buffer_uav`. The load become
   the size the scalar loads need.
 
 Refused by name: the `off` form (a VGPR address pair, not a root offset), the FLAT and scratch segments,
-sub-DWORD opcodes and atomics, the `lds` form, an SADDR that is not a root address, a replaced high half, and an
-unaligned immediate offset. DWORD stores through a root UAV are a separate lowering
+atomics, the `lds` form, an SADDR that is not a root address, a replaced high half, and an
+unaligned immediate offset. Sub-DWORD loads are lowered separately
+([sub-DWORD global loads](native-direct-global-subdword-load.md)). DWORD stores through a root UAV are a separate lowering
 ([root-UAV global stores](native-direct-global-store.md)). An SADDR advanced by scalar arithmetic is refused
 earlier, as an unbound numeric SGPR; `gfx2hlsl.py` accepts a pointer advanced by a known literal. Graphics stages
 never decode the FLAT encoding and keep `unsupported instruction` (not covered by the fixture).

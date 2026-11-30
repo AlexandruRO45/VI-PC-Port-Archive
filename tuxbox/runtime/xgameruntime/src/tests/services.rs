@@ -2,6 +2,7 @@ use super::*;
 use core::ffi::c_void;
 
 #[test]
+#[cfg_attr(miri, ignore = "calls OutputDebugStringA, which Miri cannot emulate")]
 fn package_progress_writes_the_full_32_byte_layout() {
     let mut buf = [0xAAu8; 32];
     unsafe { package_progress(&super::super::SYSTEM_OBJECT, core::ptr::null(), buf.as_mut_ptr()) };
@@ -21,7 +22,10 @@ fn store_context_and_game_license_are_local_and_honest() {
     assert_eq!(unsafe { store_create_context(&super::super::SYSTEM_OBJECT, user_handle(), &mut context) }, OK);
     assert!(!context.is_null());
     assert_eq!(unsafe { store_create_context(&super::super::SYSTEM_OBJECT, core::ptr::null_mut(), &mut context) }, OK);
-    assert_eq!(unsafe { store_create_context(&super::super::SYSTEM_OBJECT, 0x1234 as *mut c_void, &mut context) }, INVALID);
+    assert_eq!(
+        unsafe { store_create_context(&super::super::SYSTEM_OBJECT, 0x1234 as *mut c_void, &mut context) },
+        INVALID
+    );
 
     // XStoreQueryGameLicenseAsync then XStoreQueryGameLicenseResult. An
     // XAsyncBlock with no queue and no callback completes in place.
@@ -92,10 +96,10 @@ fn closed_captions_are_28_bytes_and_follow_set_enabled() {
     // Leave the process-wide flag as the default for the other tests.
     assert_eq!(captions_set_enabled(&super::super::SYSTEM_OBJECT, false), OK);
 
-    let mut mode = [0xAAu8; 8];
-    assert_eq!(unsafe { high_contrast_mode(&super::super::SYSTEM_OBJECT, mode.as_mut_ptr().cast()) }, OK);
-    assert_eq!(u32::from_ne_bytes(mode[..4].try_into().unwrap()), 0);
-    assert_eq!(&mode[4..], &[0xAAu8; 4]);
+    // The title's XHighContrastMode is an aligned 4-byte value; the second word catches an overrun.
+    let mut mode = [0xAAAA_AAAAu32; 2];
+    assert_eq!(unsafe { high_contrast_mode(&super::super::SYSTEM_OBJECT, mode.as_mut_ptr()) }, OK);
+    assert_eq!(mode, [0, 0xAAAA_AAAA]);
 }
 
 #[test]
@@ -126,17 +130,11 @@ fn gamertag_components_and_hdr_and_storage_info_match_the_declared_layout() {
     assert_eq!(gamertag_bytes(4), None);
 
     let mut hdr = [0xFFu8; 12];
-    assert_eq!(
-        unsafe { display_try_hdr(&super::super::SYSTEM_OBJECT, 0, hdr.as_mut_ptr().cast::<c_void>()) },
-        2
-    );
+    assert_eq!(unsafe { display_try_hdr(&super::super::SYSTEM_OBJECT, 0, hdr.as_mut_ptr().cast::<c_void>()) }, 2);
     assert_eq!(hdr, [0u8; 12]);
 
     let mut space = [0u8; 32];
-    assert_eq!(
-        unsafe { storage_get_space_info(&super::super::SYSTEM_OBJECT, space.as_mut_ptr()) },
-        OK
-    );
+    assert_eq!(unsafe { storage_get_space_info(&super::super::SYSTEM_OBJECT, space.as_mut_ptr()) }, OK);
     let info = unsafe { space.as_ptr().cast::<PersistentLocalStorageSpaceInfo>().read_unaligned() };
     assert_eq!(info.total_bytes, 1 << 30);
     assert_eq!(info.available_free_bytes, 1 << 30);
@@ -147,6 +145,7 @@ fn gamertag_components_and_hdr_and_storage_info_match_the_declared_layout() {
 /// A packaged launch reports the identifier it also hands out, but content can
 /// only be mounted at the drive root once the launcher has claimed it there.
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDirectoryW, which Miri cannot emulate")]
 fn packaged_process_mounts_its_own_identifier_at_the_drive_root() {
     let _environment = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let base = std::env::temp_dir().join(format!("tuxbox-mount-{}", std::process::id()));
@@ -216,6 +215,7 @@ fn packaged_process_mounts_its_own_identifier_at_the_drive_root() {
 /// Persistent local storage mounts its folder through the same handle table, so
 /// XPackageGetMountPath* reads a path for a handle another class produced.
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDirectoryW, which Miri cannot emulate")]
 fn storage_mount_shares_the_handle_table_with_the_package_mount() {
     let _environment = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let base = std::env::temp_dir().join(format!("tuxbox-storage-mount-{}", std::process::id()));

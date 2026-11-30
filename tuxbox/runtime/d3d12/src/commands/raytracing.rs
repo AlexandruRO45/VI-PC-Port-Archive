@@ -52,69 +52,33 @@ pub(super) enum SceneCommand {
 impl SceneCommand {
     pub(super) fn prepare(&self, list: &List) -> Result<()> {
         let owner = list.parent.as_ref().ok_or(E_INVALIDARG)?;
+        // SAFETY: `owner` is the list's parent, the guest device that recorded these commands (`commands`
+        // module docs), as the `blas` and `prepare` functions require.
         unsafe {
             match self {
-                Self::Native {
-                    guest,
-                    native,
-                    storage,
-                    build,
-                    bytes,
-                } => {
+                Self::Native { guest, native, storage, build, bytes } => {
                     build.prepare(owner);
                     blas::bind_tlas_dependencies(owner, *guest, false);
-                    blas::publish_destination(
-                        owner,
-                        *guest,
-                        *native,
-                        storage.as_ref(),
-                        Some(*bytes),
-                    );
+                    blas::publish_destination(owner, *guest, *native, storage.as_ref(), Some(*bytes));
                 }
                 Self::Fixup(instances) => instances.prepare(owner)?,
                 Self::Cooked(input) => input.prepare(owner)?,
                 Self::Rehydrate(deferred) => deferred.prepare(owner),
-                Self::Instances {
-                    guest,
-                    native,
-                    storage,
-                    records,
-                    pin_blas,
-                    bytes,
-                } => {
+                Self::Instances { guest, native, storage, records, pin_blas, bytes } => {
                     blas::bind_tlas_dependencies(owner, *guest, *pin_blas);
                     blas::set_inline_instances(owner, *guest, *native, records.clone());
-                    blas::publish_destination(
-                        owner,
-                        *guest,
-                        *native,
-                        storage.as_ref(),
-                        Some(*bytes),
-                    );
+                    blas::publish_destination(owner, *guest, *native, storage.as_ref(), Some(*bytes));
                 }
-                Self::Source {
-                    guest,
-                    native,
-                    storage,
-                } => {
+                Self::Source { guest, native, storage } => {
                     validate_source(owner, *guest, *native, storage.as_ref())?;
                 }
-                Self::Copy {
-                    guest,
-                    native,
-                    storage,
-                    source_guest,
-                    source_native,
-                    source_storage,
-                    capacity,
-                } => {
+                Self::Copy { guest, native, storage, source_guest, source_native, source_storage, capacity } => {
                     // A replaced source's size belongs to its successor. The
                     // destination was sized for the storage the list copies.
-                    let bytes =
-                        match validate_source(owner, *source_guest, *source_native, source_storage.as_ref())? {
-                            Source::Current => blas::submitted_size(owner, *source_guest, *source_native),
-                            Source::Replaced => *capacity,
-                        };
+                    let bytes = match validate_source(owner, *source_guest, *source_native, source_storage.as_ref())? {
+                        Source::Current => blas::submitted_size(owner, *source_guest, *source_native),
+                        Source::Replaced => *capacity,
+                    };
                     if let Some(capacity) = capacity
                         && bytes.is_none_or(|needed| needed > *capacity)
                     {
@@ -134,8 +98,7 @@ impl SceneCommand {
                 Self::Check(check) => check.validate(list).inspect_err(|_| {
                     static FIRST: std::sync::Once = std::sync::Once::new();
                     crate::diagnostics::log_once(&FIRST, || {
-                        "inline ray scene or geometry changed after recording, rejecting submission"
-                            .into()
+                        "inline ray scene or geometry changed after recording, rejecting submission".into()
                     });
                 })?,
             }
@@ -175,20 +138,24 @@ fn source_state(
     }
 }
 
-fn validate_source(
+/// # Safety
+///
+/// `owner` must be the controlling unknown of the live guest device that created the list being recorded.
+unsafe fn validate_source(
     owner: &IUnknown,
     guest: u64,
     recorded: u64,
     storage: Option<&ID3D12Resource>,
 ) -> Result<Source> {
+    // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
     let submitted = unsafe { blas::submitted_address(owner, guest) };
-    let state = source_state(guest, recorded, submitted, || unsafe {
-        blas::published_when_recorded(owner, guest)
-    });
+    // SAFETY: `owner` is the recording device (`# Safety`), as `published_when_recorded` requires.
+    let state = source_state(guest, recorded, submitted, || unsafe { blas::published_when_recorded(owner, guest) });
     match state {
         Some(Source::Replaced) => {
             // The rest of this list, and lists submitted before the one that
             // replaced the storage, mean the structure this storage holds.
+            // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
             unsafe { blas::publish_recorded(owner, guest, recorded, storage) };
             static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -213,10 +180,7 @@ fn validate_source(
 /// alive until the list completes, and withdraw those structures in
 /// submission order: lists recorded earlier and submitted later still use it.
 pub(super) fn release(recording: &mut Recording, released: Vec<blas::Released>) -> Result<()> {
-    recording
-        .scene_commands
-        .try_reserve(released.len())
-        .map_err(|_| E_OUTOFMEMORY)?;
+    recording.scene_commands.try_reserve(released.len()).map_err(|_| E_OUTOFMEMORY)?;
     for blas::Released { guest, native, storage } in released {
         retain(recording, &[&storage])?;
         recording.scene_commands.push(SceneCommand::Release { guest, native });
@@ -225,12 +189,8 @@ pub(super) fn release(recording: &mut Recording, released: Vec<blas::Released>) 
 }
 
 pub(super) fn retain(recording: &Recording, resources: &[&ID3D12Resource]) -> Result<()> {
-    let mut held = recording
-        .resources
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    held.try_reserve(resources.len())
-        .map_err(|_| E_OUTOFMEMORY)?;
+    let mut held = recording.resources.lock().unwrap_or_else(|e| e.into_inner());
+    held.try_reserve(resources.len()).map_err(|_| E_OUTOFMEMORY)?;
     held.extend(resources.iter().map(|r| ID3D12Pageable::from((*r).clone())));
     Ok(())
 }
@@ -261,7 +221,12 @@ fn unbuilt(source: (bool, bool), destination: (bool, bool)) -> Option<Unbuilt> {
     }
 }
 
-fn note_unbuilt_copy(why: Unbuilt, source: u64, destination: u64, mode: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE) {
+fn note_unbuilt_copy(
+    why: Unbuilt,
+    source: u64,
+    destination: u64,
+    mode: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE,
+) {
     static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     if count <= 64 || count.is_power_of_two() {
@@ -276,7 +241,10 @@ fn note_unbuilt_copy(why: Unbuilt, source: u64, destination: u64, mode: D3D12_RA
     }
 }
 
-fn record(
+/// # Safety
+///
+/// `owner` must be the controlling unknown of the live guest device that created the list being recorded.
+unsafe fn record(
     state: &mut Recording,
     host: &ID3D12GraphicsCommandList4,
     owner: &IUnknown,
@@ -285,11 +253,7 @@ fn record(
     mode: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE,
 ) -> Result<()> {
     let alignment = u64::from(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
-    if source == 0
-        || destination == 0
-        || !source.is_multiple_of(alignment)
-        || !destination.is_multiple_of(alignment)
-    {
+    if source == 0 || destination == 0 || !source.is_multiple_of(alignment) || !destination.is_multiple_of(alignment) {
         return Err(E_INVALIDARG.into());
     }
     match mode {
@@ -297,36 +261,44 @@ fn record(
         | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT => {
             // SAFETY: owner is the controlling device retained by the list.
             let resolve = |address, role| {
+                // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
                 unsafe { blas::resolve(owner, address) }.inspect_err(|err| {
-                static FIRST: std::sync::Once = std::sync::Once::new();
-                crate::diagnostics::log_once(&FIRST, || format!(
-                    "AS copy {source:#x} to {destination:#x}: {role} registration at {address:#x}: {:?}", err.code()
-                ));
-            })
+                    static FIRST: std::sync::Once = std::sync::Once::new();
+                    crate::diagnostics::log_once(&FIRST, || {
+                        format!(
+                            "AS copy {source:#x} to {destination:#x}: {role} registration at {address:#x}: {:?}",
+                            err.code()
+                        )
+                    });
+                })
             };
             let source_as = resolve(source, "source")?;
             let destination_as = resolve(destination, "destination")?;
             if source == destination {
                 return Err(E_INVALIDARG.into());
             }
+            // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
             let title = |address| unsafe { blas::published_when_recorded(owner, address) };
-            if let Some(why) = unbuilt(
-                (source_as.is_some(), title(source)),
-                (destination_as.is_some(), title(destination)),
-            ) {
+            if let Some(why) =
+                unbuilt((source_as.is_some(), title(source)), (destination_as.is_some(), title(destination)))
+            {
                 note_unbuilt_copy(why, source, destination, mode);
                 // What the destination held is written over on the console. A
                 // scene submitted after this list finds no structure there.
+                // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
                 let released = unsafe { blas::withdraw(owner, destination) };
                 return release(state, released.into_iter().collect());
             }
             let (src, dst, source_storage, dest_storage, capacity) = if let Some(backing) = source_as {
+                // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
                 let (dst_res, va, released) = unsafe { blas::copy_dest(owner, destination, &backing) }?;
                 retain(state, &[&backing, &dst_res])?;
                 release(state, released)?;
+                // SAFETY: the resource is live; the call only reads its description.
                 let cap = unsafe { dst_res.GetDesc() }.Width;
                 let dest_storage = (va != destination).then_some(dst_res);
                 (
+                    // SAFETY: the resource is live; the call only reads its GPU address.
                     unsafe { backing.GetGPUVirtualAddress() },
                     va,
                     Some(backing),
@@ -334,6 +306,7 @@ fn record(
                     Some(cap),
                 )
             } else if let Some(backing) = destination_as {
+                // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
                 let direct = unsafe { blas::direct_source(owner, source) }.map_err(|err| {
                     static FIRST: std::sync::Once = std::sync::Once::new();
                     crate::diagnostics::log_once(&FIRST, || format!(
@@ -342,17 +315,18 @@ fn record(
                     if err.code() == E_INVALIDARG { windows::core::Error::from(E_NOTIMPL) } else { err }
                 })?;
                 retain(state, &[&direct, &backing])?;
+                // SAFETY: the resource is live; the call only reads its GPU address.
                 let va = unsafe { backing.GetGPUVirtualAddress() };
+                // SAFETY: the resource is live; the call only reads its description.
                 let cap = unsafe { backing.GetDesc() }.Width;
                 let dest_storage = (va != destination).then_some(backing);
                 (source, va, None, dest_storage, Some(cap))
             } else {
                 (source, destination, None, None, None)
             };
-            state
-                .scene_commands
-                .try_reserve(1)
-                .map_err(|_| E_OUTOFMEMORY)?;
+            state.scene_commands.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
+            // SAFETY: `host` is the open recording list, and the source and destination are native addresses
+            // whose storage this list retains.
             unsafe {
                 let label = crate::diagnostics::gpu_trace::enabled().then(|| {
                     std::sync::Arc::<str>::from(format!(
@@ -360,13 +334,9 @@ fn record(
                         mode.0
                     ))
                 });
-                crate::diagnostics::gpu_trace::around(
-                    &host,
-                    host.as_raw().addr(),
-                    "copy_as",
-                    label.as_ref(),
-                    || host.CopyRaytracingAccelerationStructure(dst, src, mode),
-                );
+                crate::diagnostics::gpu_trace::around(host, host.as_raw().addr(), "copy_as", label.as_ref(), || {
+                    host.CopyRaytracingAccelerationStructure(dst, src, mode)
+                });
                 blas::copy_geometry(owner, destination, dst, src);
             }
             state.scene_commands.push(SceneCommand::Copy {
@@ -380,16 +350,12 @@ fn record(
             });
         }
         D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_DESERIALIZE => {
-            state
-                .scene_commands
-                .try_reserve(1)
-                .map_err(|_| E_OUTOFMEMORY)?;
+            state.scene_commands.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
+            // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
             let mut result = unsafe { blas::deserialize(owner, source, destination) }?;
             retain(state, &[&result.source, &result.destination])?;
             release(state, std::mem::take(&mut result.released))?;
-            state
-                .scene_commands
-                .push(SceneCommand::Cooked(result.input));
+            state.scene_commands.push(SceneCommand::Cooked(result.input));
             // SAFETY: the private build is complete, the copy fits the checked
             // guest suballocation or its dedicated backing. The guest allocator
             // retains both resources until all executions using it have completed.
@@ -402,7 +368,7 @@ fn record(
                     ))
                 });
                 crate::diagnostics::gpu_trace::around(
-                    &host,
+                    host,
                     host.as_raw().addr(),
                     "copy_as_deserialize",
                     label.as_ref(),
@@ -421,6 +387,9 @@ fn record(
     Ok(())
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn copy(
     list: &List,
     destination: u64,
@@ -439,7 +408,8 @@ pub(super) unsafe extern "system" fn copy(
         state.error = E_POINTER;
         return;
     };
-    if let Err(error) = record(&mut state, &host, owner, destination, source, mode) {
+    // SAFETY: `owner` is the list's parent, the guest device recording it (`commands` module docs).
+    if let Err(error) = unsafe { record(&mut state, &host, owner, destination, source, mode) } {
         crate::diagnostics::recording_error(format_args!(
             "slot 119 AS copy mode {}, source {source:#x}, destination {destination:#x}: {:?}",
             mode.0,
@@ -451,9 +421,7 @@ pub(super) unsafe extern "system" fn copy(
     }
 }
 
-pub(super) fn validate_size_output(
-    desc: &D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC,
-) -> Result<()> {
+pub(super) fn validate_size_output(desc: &D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC) -> Result<()> {
     if !matches!(
         desc.InfoType,
         D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE
@@ -486,13 +454,23 @@ fn runs(sources: &[Option<u64>]) -> Vec<(usize, Sizes)> {
             let at = first;
             first += run.len();
             let natives: Vec<u64> = run.iter().flatten().copied().collect();
-            (at, if natives.is_empty() { Sizes::Zero(run.len() as u32) } else { Sizes::Host(natives) })
+            (
+                at,
+                if natives.is_empty() {
+                    Sizes::Zero(u32::try_from(run.len()).expect("a short list"))
+                } else {
+                    Sizes::Host(natives)
+                },
+            )
         })
         .collect()
 }
 
 // FD3D12RayTracingCompactionRequestHandler::Update passes a destination,
 // count and array of BLAS GPU addresses to Xbox list slot 118 (RVA 0x57a95d5).
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn postbuild(
     list: &List,
     desc: *const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC,
@@ -504,6 +482,7 @@ pub(super) unsafe extern "system" fn postbuild(
         return;
     }
     let result = (|| -> Result<()> {
+        // SAFETY: `desc` is null or the title's postbuild description (`# Safety`).
         let desc = unsafe { desc.as_ref() }.ok_or(E_POINTER)?;
         let host = state.raytracing().cloned().ok_or(E_NOTIMPL)?;
         let owner = list.parent.as_ref().ok_or(E_POINTER)?;
@@ -514,26 +493,22 @@ pub(super) unsafe extern "system" fn postbuild(
         if addresses.is_null() {
             return Err(E_POINTER.into());
         }
+        // SAFETY: `addresses` was checked non-null and points to the title's `count` addresses (`# Safety`).
         let sources = unsafe { std::slice::from_raw_parts(addresses, count as usize) };
         let alignment = u64::from(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
-        if sources
-            .iter()
-            .any(|&va| va == 0 || !va.is_multiple_of(alignment))
-        {
+        if sources.iter().any(|&va| va == 0 || !va.is_multiple_of(alignment)) {
             return Err(E_INVALIDARG.into());
         }
         let mut patched: Vec<Option<u64>> = Vec::new();
-        patched
-            .try_reserve_exact(sources.len())
-            .map_err(|_| E_OUTOFMEMORY)?;
-        state
-            .scene_commands
-            .try_reserve(sources.len())
-            .map_err(|_| E_OUTOFMEMORY)?;
+        patched.try_reserve_exact(sources.len()).map_err(|_| E_OUTOFMEMORY)?;
+        state.scene_commands.try_reserve(sources.len()).map_err(|_| E_OUTOFMEMORY)?;
         for &guest in sources {
+            // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
             let (native, storage) = if let Some(target) = unsafe { blas::resolve(owner, guest) }? {
                 retain(&state, &[&target])?;
+                // SAFETY: the resource is live; the call only reads its GPU address.
                 (unsafe { target.GetGPUVirtualAddress() }, Some(target))
+            // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
             } else if unsafe { blas::published_when_recorded(owner, guest) } {
                 // Title memory without storage: there is no structure to ask
                 // the host about, as in `unbuilt`.
@@ -543,11 +518,7 @@ pub(super) unsafe extern "system" fn postbuild(
                 (guest, None)
             };
             patched.push(Some(native));
-            state.scene_commands.push(SceneCommand::Source {
-                guest,
-                native,
-                storage,
-            });
+            state.scene_commands.push(SceneCommand::Source { guest, native, storage });
         }
         let mut output = *desc;
         output.DestBuffer = super::build_raytracing::guest_addresses::native(
@@ -576,21 +547,30 @@ pub(super) unsafe extern "system" fn postbuild(
                         host.as_raw().addr(),
                         "postbuild_as",
                         label.as_ref(),
+                        // SAFETY: `host` is the open recording list, and `output` and `natives` are locals
+                        // naming retained storage.
                         || unsafe { host.EmitRaytracingAccelerationStructurePostbuildInfo(&output, &natives) },
                     );
                 }
                 Sizes::Zero(count) => {
                     let zero: Vec<_> = (0..u64::from(count) * 2)
-                        .map(|word| D3D12_WRITEBUFFERIMMEDIATE_PARAMETER { Dest: output.DestBuffer + word * 4, Value: 0 })
+                        .map(|word| D3D12_WRITEBUFFERIMMEDIATE_PARAMETER {
+                            Dest: output.DestBuffer + word * 4,
+                            Value: 0,
+                        })
                         .collect();
                     // The title's barrier after a query is for an unordered
                     // access write; this one is a copy.
-                    let after = D3D12_RESOURCE_BARRIER {
-                        Type: D3D12_RESOURCE_BARRIER_TYPE_ALIASING,
-                        ..Default::default()
-                    };
+                    let after =
+                        D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_ALIASING, ..Default::default() };
+                    // SAFETY: `zero` is a local array of the length passed, and `host` is the open recording
+                    // list.
                     unsafe {
-                        host.WriteBufferImmediate(zero.len() as u32, zero.as_ptr(), None);
+                        host.WriteBufferImmediate(
+                            u32::try_from(zero.len()).expect("a short list"),
+                            zero.as_ptr(),
+                            None,
+                        );
                         host.ResourceBarrier(&[after]);
                     }
                 }
@@ -600,10 +580,7 @@ pub(super) unsafe extern "system" fn postbuild(
     })();
     if let Err(error) = result {
         state.error = error.code();
-        crate::diagnostics::recording_error(format_args!(
-            "slot 118 AS size query: {:?}",
-            error.code()
-        ));
+        crate::diagnostics::recording_error(format_args!("slot 118 AS size query: {:?}", error.code()));
     }
 }
 

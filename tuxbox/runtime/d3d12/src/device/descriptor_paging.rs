@@ -1,13 +1,13 @@
 //! A writable Xbox descriptor arena can exceed the shader-visible heap limit.
 //! Store all native descriptors in CPU heaps and materialize bounded root
 //! tables in a shader-visible heap when the command list references them.
-mod spans;
-mod staging;
 mod leases;
 mod lookup;
-use spans::FreeSpans;
+mod spans;
+mod staging;
 pub(crate) use leases::DescriptorLeases;
 pub(crate) use leases::PendingSubmissions;
+use spans::FreeSpans;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
@@ -46,14 +46,12 @@ impl Registry {
         let arena = entries.range(..=address).next_back()?.1.upgrade()?;
         (address - arena.base() < arena.count as usize * arena.guest_stride()).then_some(arena)
     }
-    pub(super) fn copy_source(
-        &self,
-        handle: D3D12_CPU_DESCRIPTOR_HANDLE,
-    ) -> D3D12_CPU_DESCRIPTOR_HANDLE {
+    pub(super) fn copy_source(&self, handle: D3D12_CPU_DESCRIPTOR_HANDLE) -> D3D12_CPU_DESCRIPTOR_HANDLE {
         let Some(arena) = self.find(handle.ptr) else {
             return handle;
         };
-        if arena.inline && (handle.ptr - arena.base()).is_multiple_of(arena.guest_stride())
+        if arena.inline
+            && (handle.ptr - arena.base()).is_multiple_of(arena.guest_stride())
             && let Some(source) = arena.resolve_inline(arena.inline_record(handle.ptr))
         {
             return source;
@@ -84,6 +82,7 @@ pub(crate) enum RetireFence {
 impl RetireFence {
     fn completed_value(&self) -> u64 {
         match self {
+            // SAFETY: the fence is live; the call only reads its value.
             Self::Native(fence) => unsafe { fence.GetCompletedValue() },
             #[cfg(test)]
             Self::Mock(value) => value.load(Ordering::Acquire),
@@ -170,11 +169,7 @@ impl Tables {
 
     /// Insert a new resident table.
     fn insert_entry(&mut self, arena: &Arena, key: (u32, u32), entry: TableEntry) {
-        arena
-            .pins
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(entry.id, entry.pins.clone());
+        arena.pins.lock().unwrap_or_else(|e| e.into_inner()).insert(entry.id, entry.pins.clone());
         self.by_id.insert(entry.id, key);
         self.lru.insert((entry.last_used, key));
         self.longest = self.longest.max(key.1);
@@ -209,12 +204,7 @@ impl Tables {
         Some(slot)
     }
 
-    fn allocate_contiguous(
-        &mut self,
-        arena: &Arena,
-        length: u32,
-        retired: &mut RetiredViews,
-    ) -> Result<u32> {
+    fn allocate_contiguous(&mut self, arena: &Arena, length: u32, retired: &mut RetiredViews) -> Result<u32> {
         if let Some(slot) = self.try_alloc_contiguous(arena.limit, length) {
             return Ok(slot);
         }
@@ -224,9 +214,8 @@ impl Tables {
         }
         let started = Instant::now();
         let mut cost = EvictionCost::default();
-        let result = self.evict_until(arena, retired, &mut cost, |tables| {
-            tables.try_alloc_contiguous(arena.limit, length)
-        });
+        let result =
+            self.evict_until(arena, retired, &mut cost, |tables| tables.try_alloc_contiguous(arena.limit, length));
         self.log_slow_eviction("table", length, started.elapsed(), &cost);
         if result.is_none() {
             self.log_exhausted(arena, length);
@@ -248,11 +237,9 @@ impl Tables {
         loop {
             let next = match cursor {
                 None => self.lru.iter().next().copied(),
-                Some(after) => self
-                    .lru
-                    .range((std::ops::Bound::Excluded(after), std::ops::Bound::Unbounded))
-                    .next()
-                    .copied(),
+                Some(after) => {
+                    self.lru.range((std::ops::Bound::Excluded(after), std::ops::Bound::Unbounded)).next().copied()
+                }
             };
             let (used, key) = next?;
             cost.visited += 1;
@@ -276,9 +263,7 @@ impl Tables {
         if arena.inline && !self.resident_records.is_empty() {
             let start = slot as usize;
             let end = start + len as usize;
-            self.resident_records
-                .extract_if(start..end, |_, _| true)
-                .for_each(drop);
+            self.resident_records.extract_if(start..end, |_, _| true).for_each(drop);
         }
         arena.clear_host_tracking(slot, len, retired);
         self.free.free(slot, len, &mut self.used);
@@ -303,12 +288,7 @@ impl Tables {
         }
     }
 
-    fn ensure_direct_capacity(
-        &mut self,
-        arena: &Arena,
-        needed: u32,
-        retired: &mut RetiredViews,
-    ) -> Result<()> {
+    fn ensure_direct_capacity(&mut self, arena: &Arena, needed: u32, retired: &mut RetiredViews) -> Result<()> {
         let has_space = |tables: &Self| {
             u64::from(tables.free.free_slots()) + u64::from(arena.limit.saturating_sub(tables.used))
                 >= u64::from(needed)
@@ -416,34 +396,19 @@ pub(crate) struct Arena {
 impl Drop for Arena {
     fn drop(&mut self) {
         let mut entries = self.registry.arenas.lock().unwrap_or_else(|e| e.into_inner());
-        if entries
-            .get(&self.base())
-            .is_some_and(|entry| std::ptr::eq(entry.as_ptr(), self))
-        {
+        if entries.get(&self.base()).is_some_and(|entry| std::ptr::eq(entry.as_ptr(), self)) {
             entries.remove(&self.base());
-            self.registry
-                .count
-                .store(entries.len(), Ordering::Release);
+            self.registry.count.store(entries.len(), Ordering::Release);
         }
     }
 }
 
 impl Arena {
-    pub(super) fn create(
-        owner: &super::Device,
-        desc: &D3D12_DESCRIPTOR_HEAP_DESC,
-        limit: u32,
-    ) -> Result<Arc<Self>> {
+    pub(super) fn create(owner: &super::Device, desc: &D3D12_DESCRIPTOR_HEAP_DESC, limit: u32) -> Result<Arc<Self>> {
         let registry = &owner.state.descriptor_arenas;
         let device = &owner.native;
-        let cpu = D3D12_DESCRIPTOR_HEAP_DESC {
-            Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
-            ..*desc
-        };
-        let gpu = D3D12_DESCRIPTOR_HEAP_DESC {
-            NumDescriptors: limit,
-            ..*desc
-        };
+        let cpu = D3D12_DESCRIPTOR_HEAP_DESC { Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE, ..*desc };
+        let gpu = D3D12_DESCRIPTOR_HEAP_DESC { NumDescriptors: limit, ..*desc };
         let shader_visible = desc.Flags == D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         let most = super::host_profile::cpu_view_heap();
         // Only a shader-visible arena keeps a separate visible heap; otherwise
@@ -453,6 +418,7 @@ impl Arena {
                 return Err(E_OUTOFMEMORY.into());
             }
             let chunk = D3D12_DESCRIPTOR_HEAP_DESC { NumDescriptors: count, ..cpu };
+            // SAFETY: `device` is live, and the description is a local.
             unsafe { device.CreateDescriptorHeap::<ID3D12DescriptorHeap>(&chunk) }
         })?;
         if staging.len() > 1 {
@@ -463,21 +429,19 @@ impl Arena {
             ));
         }
         let visible = if shader_visible {
+            // SAFETY: `device` is live, and the description is a local.
             unsafe { device.CreateDescriptorHeap(&gpu)? }
         } else {
             staging[0].clone()
         };
+        // SAFETY: the device is live; the call only reads a constant.
         let stride = unsafe { device.GetDescriptorHandleIncrementSize(desc.Type) } as usize;
-        let inline = owner.state.device11_queue
-            && stride >= INLINE_BYTES
-            && stride.is_multiple_of(INLINE_BYTES);
+        let inline = owner.state.device11_queue && stride >= INLINE_BYTES && stride.is_multiple_of(INLINE_BYTES);
         let guest_stride = if inline { INLINE_BYTES } else { stride };
         if inline {
             registry.history.get_or_init(|| history::History::new(owner).ok());
         }
-        let bytes = guest_stride
-            .checked_mul(desc.NumDescriptors as usize)
-            .ok_or(E_OUTOFMEMORY)?;
+        let bytes = guest_stride.checked_mul(desc.NumDescriptors as usize).ok_or(E_OUTOFMEMORY)?;
         let memory = GuestMemory::allocate(bytes, 0x0480_0004)?;
         let base_address = memory.address;
         // The title's allocator need not clear what it returns. A slot nobody
@@ -486,21 +450,25 @@ impl Arena {
         // such a slot would be refused whole.
         // SAFETY: the allocation above is `bytes` long and owned by this arena.
         unsafe { core::ptr::write_bytes(base_address as *mut u8, 0, bytes) };
+        // SAFETY: the heap is live; the call only reads its start.
         let visible_cpu_start = unsafe { visible.GetCPUDescriptorHandleForHeapStart() }.ptr;
         let visible_gpu_start = if desc.Flags == D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE {
+            // SAFETY: the heap is live; the call only reads its start.
             unsafe { visible.GetGPUDescriptorHandleForHeapStart() }.ptr
         } else {
             0
         };
         let starts = staging
             .iter()
+            // SAFETY: the heap is live; the call only reads its start.
             .map(|heap| unsafe { heap.GetCPUDescriptorHandleForHeapStart() }.ptr)
             .collect();
         let mut views = staging
             .iter()
             .enumerate()
             .map(|(index, heap)| {
-                let held = chunk.min(desc.NumDescriptors - index as u32 * chunk);
+                let held = chunk
+                    .min(desc.NumDescriptors - u32::try_from(index).expect("a heap index of a 32-bit count") * chunk);
                 ChunkViews::new(owner, heap, &D3D12_DESCRIPTOR_HEAP_DESC { NumDescriptors: held, ..cpu })
                     .ok_or(E_INVALIDARG)
             })
@@ -551,7 +519,7 @@ impl Arena {
     pub(crate) fn contains(&self, address: u64) -> bool {
         address
             .checked_sub(self.base() as u64)
-            .is_some_and(|offset| offset < self.count as u64 * self.guest_stride() as u64)
+            .is_some_and(|offset| offset < u64::from(self.count) * self.guest_stride() as u64)
     }
 
     pub(crate) fn visible(&self) -> &ID3D12DescriptorHeap {
@@ -561,7 +529,7 @@ impl Arena {
     pub(crate) fn cpu(&self, address: usize) -> D3D12_CPU_DESCRIPTOR_HANDLE {
         let slot = (address - self.base()) / self.guest_stride();
         let ptr = match &self.native {
-            Some(native) => native.staging.handle(slot as u32, self.stride),
+            Some(native) => native.staging.handle(u32::try_from(slot).expect("a slot of a 32-bit heap"), self.stride),
             None => 0x3000_0000 + slot * self.stride,
         };
         D3D12_CPU_DESCRIPTOR_HANDLE { ptr }
@@ -570,6 +538,9 @@ impl Arena {
     fn inline_record(&self, address: usize) -> InlineDescriptor {
         // The arena owns this committed memory. Bounds are checked by callers
         // for the whole record, and the title synchronizes descriptor writes.
+        // SAFETY: callers pass a slot of this arena (`find`, stride-aligned), and each slot holds a whole
+        // record (`inline` needs `stride >= INLINE_BYTES`) in the arena's committed memory; the read is
+        // unaligned.
         unsafe { (address as *const InlineDescriptor).read_unaligned() }
     }
 
@@ -587,12 +558,10 @@ impl Arena {
             let source = address + slot * guest_stride;
             let version = self.registry.next_version.fetch_add(1, Ordering::Relaxed) + 1;
             versions.insert(source, version);
-            let record = InlineDescriptor {
-                source,
-                version,
-                reserved: [0; 2],
-            };
+            let record = InlineDescriptor { source, version, reserved: [0; 2] };
             // The caller validated the destination span through the heap API.
+            // SAFETY: the checks above put each slot inside this arena's committed memory, and each slot
+            // holds a whole record; the write is unaligned.
             unsafe { (source as *mut InlineDescriptor).write_unaligned(record) };
         }
     }
@@ -638,21 +607,13 @@ impl Arena {
             return;
         };
         let stride = self.stride;
-        retired
-            .imported
-            .extend(native.imported.copy_to_deferred(stride, to.ptr, from.ptr, 1));
-        retired
-            .placed
-            .extend(native.placed.copy_to_deferred(stride, to.ptr, from.ptr, 1));
-        retired
-            .scenes
-            .extend(native.scenes.copy_to_deferred(stride, to.ptr, from.ptr, 1));
+        retired.imported.extend(native.imported.copy_to_deferred(stride, to.ptr, from.ptr, 1));
+        retired.placed.extend(native.placed.copy_to_deferred(stride, to.ptr, from.ptr, 1));
+        retired.scenes.extend(native.scenes.copy_to_deferred(stride, to.ptr, from.ptr, 1));
         crate::diagnostics::display::copy_texture_views(to.ptr, from.ptr, 1, stride);
-        unsafe {
-            native
-                .device
-                .CopyDescriptorsSimple(1, to, from, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
-        };
+        // SAFETY: `to` is a slot of this arena's live visible heap, and `from` a live descriptor its caller
+        // found.
+        unsafe { native.device.CopyDescriptorsSimple(1, to, from, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
     }
 
     // An empty record has no resource. Use a valid null SRV rather than
@@ -672,6 +633,7 @@ impl Arena {
         retired.placed.extend(native.placed.clear_deferred(self.stride, to.ptr, 1));
         retired.scenes.extend(native.scenes.clear_deferred(self.stride, to.ptr, 1));
         crate::diagnostics::display::texture_view(to.ptr, None, None);
+        // SAFETY: `to` is a slot of this arena's live visible heap, and `null` a local view description.
         unsafe { native.device.CreateShaderResourceView(None, Some(&null), to) };
     }
 
@@ -686,30 +648,15 @@ impl Arena {
     }
 
     fn copy_run(&self, native: &NativeArena, src: u32, dst: u32, count: u32, retired: &mut RetiredViews) {
-        let from = D3D12_CPU_DESCRIPTOR_HANDLE {
-            ptr: native.staging.handle(src, self.stride),
-        };
-        let to = D3D12_CPU_DESCRIPTOR_HANDLE {
-            ptr: native.visible_cpu_start + dst as usize * self.stride,
-        };
-        retired
-            .imported
-            .extend(native.imported.copy_to_deferred(self.stride, to.ptr, from.ptr, count));
-        retired
-            .placed
-            .extend(native.placed.copy_to_deferred(self.stride, to.ptr, from.ptr, count));
-        retired
-            .scenes
-            .extend(native.scenes.copy_to_deferred(self.stride, to.ptr, from.ptr, count));
+        let from = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: native.staging.handle(src, self.stride) };
+        let to = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: native.visible_cpu_start + dst as usize * self.stride };
+        retired.imported.extend(native.imported.copy_to_deferred(self.stride, to.ptr, from.ptr, count));
+        retired.placed.extend(native.placed.copy_to_deferred(self.stride, to.ptr, from.ptr, count));
+        retired.scenes.extend(native.scenes.copy_to_deferred(self.stride, to.ptr, from.ptr, count));
         crate::diagnostics::display::copy_texture_views(to.ptr, from.ptr, count, self.stride);
-        unsafe {
-            native.device.CopyDescriptorsSimple(
-                count,
-                to,
-                from,
-                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            )
-        };
+        // SAFETY: `from` is a run of this arena's staging heaps and `to` the same run of its visible heap
+        // (`staging.runs` keeps a run in one piece), both live while the arena is.
+        unsafe { native.device.CopyDescriptorsSimple(count, to, from, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
     }
 
     fn clear_host_tracking(&self, slot: u32, count: u32, retired: &mut RetiredViews) {
@@ -717,15 +664,9 @@ impl Arena {
             return;
         };
         let dst = native.visible_cpu_start + slot as usize * self.stride;
-        retired
-            .imported
-            .extend(native.imported.clear_deferred(self.stride, dst, count));
-        retired
-            .placed
-            .extend(native.placed.clear_deferred(self.stride, dst, count));
-        retired
-            .scenes
-            .extend(native.scenes.clear_deferred(self.stride, dst, count));
+        retired.imported.extend(native.imported.clear_deferred(self.stride, dst, count));
+        retired.placed.extend(native.placed.clear_deferred(self.stride, dst, count));
+        retired.scenes.extend(native.scenes.clear_deferred(self.stride, dst, count));
         if crate::diagnostics::display::trace_views() {
             for i in 0..count as usize {
                 crate::diagnostics::display::texture_view(dst + i * self.stride, None, None);
@@ -781,14 +722,11 @@ impl Arena {
         };
         debug_assert_eq!(pins.len(), ids.len());
         self.retire_completed();
-        self.in_flight
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push_back(InFlightBatch { fence, value, pins });
+        self.in_flight.lock().unwrap_or_else(|e| e.into_inner()).push_back(InFlightBatch { fence, value, pins });
     }
 
     pub(crate) fn publish(&self, address: usize, count: u32) {
-        let first = ((address - self.base()) / self.guest_stride()) as u32;
+        let first = u32::try_from((address - self.base()) / self.guest_stride()).expect("a slot of a 32-bit heap");
         let end = first.saturating_add(count);
         if end > self.count || count == 0 {
             return;
@@ -802,23 +740,13 @@ impl Arena {
                 if missing > 0 && tables.ensure_direct_capacity(self, missing, &mut retired).is_err() {
                     tables.direct.set_exhausted();
                 } else {
-                    let Tables {
-                        direct,
-                        free,
-                        used,
-                        ..
-                    } = tables;
+                    let Tables { direct, free, used, .. } = tables;
                     direct.publish_resident(self, first..end, free, used, &mut retired);
                 }
             } else {
                 tables.direct.record_written(first..end);
             }
-            let Tables {
-                ranges,
-                resident_records,
-                longest,
-                ..
-            } = tables;
+            let Tables { ranges, resident_records, longest, .. } = tables;
             // Only tables that start less than the longest table's length
             // before `first` can reach it. Walking every table made each
             // descriptor write cost as much as the whole table set.
@@ -840,7 +768,6 @@ impl Arena {
         }
         drop(retired);
     }
-
 }
 
 // Keep the logical slot and publish descriptor writes after the host call.
@@ -887,7 +814,11 @@ mod tests;
 ///
 /// # Safety
 /// `device` is a live provider device.
-pub(crate) unsafe fn host_handle(device: *mut core::ffi::c_void, handle: D3D12_CPU_DESCRIPTOR_HANDLE) -> D3D12_CPU_DESCRIPTOR_HANDLE {
+pub(crate) unsafe fn host_handle(
+    device: *mut core::ffi::c_void,
+    handle: D3D12_CPU_DESCRIPTOR_HANDLE,
+) -> D3D12_CPU_DESCRIPTOR_HANDLE {
+    // SAFETY: `device` is a live provider device (`# Safety`).
     let device = unsafe { &*device.cast::<super::Device>() };
     device.state.descriptor_arenas.copy_source(handle)
 }

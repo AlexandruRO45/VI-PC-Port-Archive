@@ -33,8 +33,8 @@
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicU64;
 use windows::Win32::Foundation::{
-    E_FAIL, E_INVALIDARG, E_OUTOFMEMORY, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_ADDRESS,
-    ERROR_MORE_DATA, ERROR_NOT_FOUND, ERROR_NOT_SUPPORTED, GetLastError,
+    E_FAIL, E_INVALIDARG, E_OUTOFMEMORY, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_ADDRESS, ERROR_MORE_DATA,
+    ERROR_NOT_FOUND, ERROR_NOT_SUPPORTED, GetLastError,
 };
 use windows::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
@@ -51,8 +51,7 @@ pub(in super::super) struct BackingRun {
 }
 
 type Acquire = unsafe extern "system" fn(u64, u64, *mut u64, *mut u64) -> i32;
-type AcquireRuns =
-    unsafe extern "system" fn(u64, u64, *mut BackingRun, *mut u32, *mut u64) -> i32;
+type AcquireRuns = unsafe extern "system" fn(u64, u64, *mut BackingRun, *mut u32, *mut u64) -> i32;
 type Release = unsafe extern "system" fn(u64);
 type IsBacked = unsafe extern "system" fn(u64, u64) -> i32;
 type Classify = unsafe extern "system" fn(u64, u64, *mut [u64; CLASSIFY_KINDS]) -> i32;
@@ -60,8 +59,7 @@ type Classify = unsafe extern "system" fn(u64, u64, *mut [u64; CLASSIFY_KINDS]) 
 /// Kinds `TuxBoxClassifyPhysicalRange` reports, in its order: private CPU
 /// view, private arena, shared section, unbacked, not mapped, held.
 pub(in super::super) const CLASSIFY_KINDS: usize = 6;
-type SetInvalidationCallback =
-    unsafe extern "system" fn(Option<unsafe extern "system" fn(u64, u64)>);
+type SetInvalidationCallback = unsafe extern "system" fn(Option<unsafe extern "system" fn(u64, u64)>);
 type MappingStateFn = unsafe extern "system" fn() -> *const AtomicU64;
 
 /// Low 16 bits of `TuxBoxPhysicalMappingState` count active mapping mutations.
@@ -83,12 +81,25 @@ pub(in super::super) struct Exports {
 impl Exports {
     #[cfg(test)]
     pub(in super::super) fn new(acquire: Acquire, release: Release) -> Self {
-        Self { acquire, acquire_runs: None, release, is_backed: None, classify: None, access: None, mapping_state: None }
+        Self {
+            acquire,
+            acquire_runs: None,
+            release,
+            is_backed: None,
+            classify: None,
+            access: None,
+            mapping_state: None,
+        }
     }
 
     /// With `TuxBoxAcquirePhysicalAccess` too.
     #[cfg(test)]
-    pub(in super::super) fn with_access(acquire: Acquire, acquire_runs: AcquireRuns, access: AcquireRuns, release: Release) -> Self {
+    pub(in super::super) fn with_access(
+        acquire: Acquire,
+        acquire_runs: AcquireRuns,
+        access: AcquireRuns,
+        release: Release,
+    ) -> Self {
         Self { access: Some(access), ..Self::with_runs(acquire, acquire_runs, release) }
     }
 
@@ -110,7 +121,15 @@ impl Exports {
 
     #[cfg(test)]
     pub(in super::super) fn with_runs(acquire: Acquire, acquire_runs: AcquireRuns, release: Release) -> Self {
-        Self { acquire, acquire_runs: Some(acquire_runs), release, is_backed: None, classify: None, access: None, mapping_state: None }
+        Self {
+            acquire,
+            acquire_runs: Some(acquire_runs),
+            release,
+            is_backed: None,
+            classify: None,
+            access: None,
+            mapping_state: None,
+        }
     }
 }
 
@@ -119,21 +138,16 @@ fn lookup() -> Option<Exports> {
     unsafe {
         let module = GetModuleHandleW(w!("xmem.dll")).ok()?;
         let acquire = GetProcAddress(module, s!("TuxBoxAcquirePhysicalBacking"))?;
-        let acquire_runs = GetProcAddress(module, s!("TuxBoxAcquirePhysicalBackingRuns")).map(
-            |symbol| core::mem::transmute::<unsafe extern "system" fn() -> isize, AcquireRuns>(symbol),
-        );
+        let acquire_runs = GetProcAddress(module, s!("TuxBoxAcquirePhysicalBackingRuns"))
+            .map(|symbol| core::mem::transmute::<unsafe extern "system" fn() -> isize, AcquireRuns>(symbol));
         let release = GetProcAddress(module, s!("TuxBoxReleasePhysicalBacking"))?;
-        let is_backed = GetProcAddress(module, s!("TuxBoxIsPhysicalBacked")).map(
-            |symbol| core::mem::transmute::<unsafe extern "system" fn() -> isize, IsBacked>(symbol),
-        );
-        let classify = GetProcAddress(module, s!("TuxBoxClassifyPhysicalRange")).map(
-            |symbol| core::mem::transmute::<unsafe extern "system" fn() -> isize, Classify>(symbol),
-        );
+        let is_backed = GetProcAddress(module, s!("TuxBoxIsPhysicalBacked"))
+            .map(|symbol| core::mem::transmute::<unsafe extern "system" fn() -> isize, IsBacked>(symbol));
+        let classify = GetProcAddress(module, s!("TuxBoxClassifyPhysicalRange"))
+            .map(|symbol| core::mem::transmute::<unsafe extern "system" fn() -> isize, Classify>(symbol));
         if let Some(register) = GetProcAddress(module, s!("TuxBoxSetBackingInvalidationCallback")) {
-            let set_cb: SetInvalidationCallback = core::mem::transmute::<
-                unsafe extern "system" fn() -> isize,
-                SetInvalidationCallback,
-            >(register);
+            let set_cb: SetInvalidationCallback =
+                core::mem::transmute::<unsafe extern "system" fn() -> isize, SetInvalidationCallback>(register);
             set_cb(Some(crate::commands::page_mapping::retire_from_xmem));
         }
         Some(Exports {
@@ -142,12 +156,10 @@ fn lookup() -> Option<Exports> {
             release: core::mem::transmute::<unsafe extern "system" fn() -> isize, Release>(release),
             is_backed,
             classify,
-            access: GetProcAddress(module, s!("TuxBoxAcquirePhysicalAccess")).map(
-                |symbol| core::mem::transmute::<unsafe extern "system" fn() -> isize, AcquireRuns>(symbol),
-            ),
-            mapping_state: GetProcAddress(module, s!("TuxBoxPhysicalMappingState")).map(
-                |symbol| core::mem::transmute::<unsafe extern "system" fn() -> isize, MappingStateFn>(symbol),
-            ),
+            access: GetProcAddress(module, s!("TuxBoxAcquirePhysicalAccess"))
+                .map(|symbol| core::mem::transmute::<unsafe extern "system" fn() -> isize, AcquireRuns>(symbol)),
+            mapping_state: GetProcAddress(module, s!("TuxBoxPhysicalMappingState"))
+                .map(|symbol| core::mem::transmute::<unsafe extern "system" fn() -> isize, MappingStateFn>(symbol)),
         })
     }
 }
@@ -195,18 +207,13 @@ pub(super) struct Backing {
 /// Contiguous or piece-wise private host backing behind a guest range.
 pub(super) enum AcquiredBacking {
     Contiguous(Backing),
-    Scattered {
-        runs: Vec<BackingRun>,
-        hold: Hold,
-    },
+    Scattered { runs: Vec<BackingRun>, hold: Hold },
 }
 
 fn log_redirect(base: u64, address: u64) {
     if address != base {
         static REDIRECTED: std::sync::Once = std::sync::Once::new();
-        crate::diagnostics::log_once(&REDIRECTED, || {
-            "game memory is imported through its XMem backing".into()
-        });
+        crate::diagnostics::log_once(&REDIRECTED, || "game memory is imported through its XMem backing".into());
     }
 }
 
@@ -221,17 +228,20 @@ fn acquire_runs_list(
 ) -> Result<Option<AcquiredBacking>> {
     let mut inline = [BackingRun { address: 0, bytes: 0 }; INLINE_RUNS];
     let mut overflow = Vec::new();
-    let mut count = inline.len() as u32;
+    let mut count = u32::try_from(inline.len()).expect("a short inline list");
     let mut cookie = 0u64;
     // SAFETY: `inline` has `count` writable `BackingRun` slots.
     let slice = if unsafe { (acquire_runs)(base, size, inline.as_mut_ptr(), &mut count, &mut cookie) } != 0 {
         &inline[..]
     } else {
+        // SAFETY: it only reads the calling thread's error code.
         let error = unsafe { GetLastError() };
         if error == ERROR_NOT_FOUND {
             return Ok(None);
         }
-        if !matches!(error, ERROR_MORE_DATA | ERROR_INSUFFICIENT_BUFFER) || count <= inline.len() as u32 {
+        if !matches!(error, ERROR_MORE_DATA | ERROR_INSUFFICIENT_BUFFER)
+            || count <= u32::try_from(inline.len()).expect("a short inline list")
+        {
             return Err(HRESULT::from_win32(error.0).into());
         }
         if u64::from(count) > size / 65536 {
@@ -241,6 +251,7 @@ fn acquire_runs_list(
         overflow.resize(count as usize, BackingRun { address: 0, bytes: 0 });
         // SAFETY: `overflow` has `count` writable `BackingRun` slots.
         if unsafe { (acquire_runs)(base, size, overflow.as_mut_ptr(), &mut count, &mut cookie) } == 0 {
+            // SAFETY: it only reads the calling thread's error code.
             let retry_error = unsafe { GetLastError() };
             return if retry_error == ERROR_NOT_FOUND {
                 Ok(None)
@@ -280,9 +291,7 @@ fn acquire_runs_list(
     runs.try_reserve_exact(slice.len()).map_err(|_| E_OUTOFMEMORY)?;
     runs.extend_from_slice(slice);
     static SCATTERED: std::sync::Once = std::sync::Once::new();
-    crate::diagnostics::log_once(&SCATTERED, || {
-        "game memory is imported through non-contiguous XMem backings".into()
-    });
+    crate::diagnostics::log_once(&SCATTERED, || "game memory is imported through non-contiguous XMem backings".into());
     Ok(Some(AcquiredBacking::Scattered { runs, hold }))
 }
 
@@ -300,6 +309,7 @@ pub(super) fn acquire_backing(base: u64, size: u64) -> Result<AcquiredBacking> {
         log_redirect(base, address);
         return Ok(AcquiredBacking::Contiguous(Backing { address, hold: Some(hold) }));
     }
+    // SAFETY: it only reads the calling thread's error code.
     let error = unsafe { GetLastError() };
     if error == ERROR_NOT_FOUND {
         return Ok(identity());
@@ -307,7 +317,8 @@ pub(super) fn acquire_backing(base: u64, size: u64) -> Result<AcquiredBacking> {
     if error == ERROR_NOT_SUPPORTED
         && let Some(acquire_runs) = exports.acquire_runs
     {
-        return acquire_runs_list(acquire_runs, exports.release, base, size, false).map(|found| found.unwrap_or_else(identity));
+        return acquire_runs_list(acquire_runs, exports.release, base, size, false)
+            .map(|found| found.unwrap_or_else(identity));
     }
     Err(HRESULT::from_win32(error.0).into())
 }
@@ -336,6 +347,7 @@ pub(in super::super) fn mapping_state() -> Option<&'static AtomicU64> {
     let get = exports()?.mapping_state?;
     // SAFETY: XMem exports a static atomic whose lifetime covers D3D12.
     let ptr = unsafe { get() };
+    // SAFETY: the pointer is non-null here and is XMem's static atomic, alive as long as D3D12 is.
     (!ptr.is_null()).then(|| unsafe { &*ptr })
 }
 
@@ -351,11 +363,7 @@ impl RunMap {
     /// Identity host mapping covering `address..address + bytes` (for non-XMem ranges).
     pub(in super::super) fn identity(address: u64, bytes: usize) -> Result<Self> {
         let end = address.checked_add(bytes as u64).ok_or(E_INVALIDARG)?;
-        Ok(Self {
-            start: address,
-            end,
-            runs: vec![BackingRun { address, bytes: bytes as u64 }],
-        })
+        Ok(Self { start: address, end, runs: vec![BackingRun { address, bytes: bytes as u64 }] })
     }
 
     /// Whether every page of `address..address + bytes`, which must lie in the
@@ -393,8 +401,8 @@ impl RunMap {
                     // Nothing is mapped here; see `mapped`.
                     return None;
                 }
-                let len = (copy_hi - copy_lo) as usize;
-                let offset = (copy_lo - address) as usize;
+                let len = usize::try_from(copy_hi - copy_lo).expect("64-bit usize");
+                let offset = usize::try_from(copy_lo - address).expect("64-bit usize");
                 if let Err(error) = f(run.address + (copy_lo - guest_cursor), offset, len) {
                     return Some(Err(error));
                 }
@@ -444,7 +452,9 @@ impl GuestRuns {
 /// for example because one of them is not mapped.
 pub(in super::super) fn guest_runs(address: u64, bytes: usize) -> Result<Option<GuestRuns>> {
     match guest_runs_mapped(address, bytes)? {
-        Some(runs) if runs.map.runs.iter().any(|run| run.address == 0) => Err(HRESULT::from_win32(ERROR_INVALID_ADDRESS.0).into()),
+        Some(runs) if runs.map.runs.iter().any(|run| run.address == 0) => {
+            Err(HRESULT::from_win32(ERROR_INVALID_ADDRESS.0).into())
+        }
         runs => Ok(runs),
     }
 }
@@ -472,11 +482,7 @@ pub(in super::super) fn guest_runs_mapped(address: u64, bytes: usize) -> Result<
     Ok(runs.map(|(runs, hold)| GuestRuns { map: RunMap { start, end, runs }, _hold: hold }))
 }
 
-fn visit_xmem_runs(
-    address: u64,
-    bytes: usize,
-    f: impl FnMut(u64, usize, usize) -> Result<()>,
-) -> Option<Result<()>> {
+fn visit_xmem_runs(address: u64, bytes: usize, f: impl FnMut(u64, usize, usize) -> Result<()>) -> Option<Result<()>> {
     if bytes == 0 {
         return Some(Ok(()));
     }
@@ -499,6 +505,8 @@ pub(in super::super) fn is_backed_range(start: u64, end: u64) -> bool {
         return false;
     };
     if let Some(is_backed) = exports.is_backed {
+        // SAFETY: xmem exports `TuxBoxIsPhysicalBacked` with this signature, and it takes only an address
+        // range.
         return unsafe { is_backed(page_start, page_end - page_start) != 0 };
     }
     matches!(acquired_runs(page_start, page_end - page_start), Ok(Some(_)))
@@ -516,6 +524,8 @@ pub(in super::super) enum Unread {
 
 fn read_host(host: u64, dst: &mut [u8]) -> core::result::Result<(), Unread> {
     let mut got = 0usize;
+    // SAFETY: ReadProcessMemory fails instead of faulting on an inaccessible address, and writes at most
+    // `dst.len()` bytes into `dst`, with `got` a local.
     let read = unsafe {
         ReadProcessMemory(GetCurrentProcess(), host as *const _, dst.as_mut_ptr().cast(), dst.len(), Some(&mut got))
     };
@@ -579,6 +589,8 @@ pub(in super::super) fn write_host_slice(host_addr: u64, slice: &[u8]) -> Result
     #[cfg(test)]
     NATIVE_WRITES.set(NATIVE_WRITES.get() + 1);
     let mut written = 0usize;
+    // SAFETY: WriteProcessMemory fails instead of faulting, and `host_addr` is title memory backing a guest
+    // page, where no Rust value lives; `slice` is readable and `written` a local.
     unsafe {
         WriteProcessMemory(
             GetCurrentProcess(),
@@ -605,7 +617,8 @@ pub(in super::super) fn try_write_xmem_bytes(address: u64, src: &[u8]) -> Option
             for page in (page_start..page_end).step_by(65536) {
                 let copy_lo = page.max(address);
                 let copy_hi = (page + 65536).min(end);
-                let slice = &src[(copy_lo - address) as usize..(copy_hi - address) as usize];
+                let slice = &src[usize::try_from(copy_lo - address).expect("64-bit usize")
+                    ..usize::try_from(copy_hi - address).expect("64-bit usize")];
                 match acquired_runs(page, 65536) {
                     Ok(Some((runs, _hold))) => {
                         if let Some(run) = runs.first()

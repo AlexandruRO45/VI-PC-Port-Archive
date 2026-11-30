@@ -21,6 +21,7 @@ fn repeats_are_counted_and_sorted_by_frequency() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "takes too long under Miri")]
 fn rows_past_the_limit_are_still_counted() {
     let mut record = Record::default();
     for index in 0..LIMIT + 3 {
@@ -33,6 +34,7 @@ fn rows_past_the_limit_are_still_counted() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "starts the failure-log thread, which calls CreateDirectoryW, which Miri cannot emulate")]
 fn a_failed_pipeline_reaches_the_file() {
     let code = *b"shader";
     begin();
@@ -50,6 +52,7 @@ fn a_failed_pipeline_reaches_the_file() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "starts the failure-log thread, which calls CreateDirectoryW, which Miri cannot emulate")]
 fn wave_refusal_records_stage_reason() {
     let code = *b"shader";
     begin();
@@ -60,13 +63,11 @@ fn wave_refusal_records_stage_reason() {
     // SAFETY: `code` stays live across `finish`.
     let _ = unsafe { finish("slot62", 0, |bytes| Some(format!("len{}", bytes.len()))) };
     let rendered = RECORD.lock().unwrap_or_else(|e| e.into_inner()).render();
-    assert!(
-        rendered.contains("stand-in\tslot62\tCS=len6 CS.used=key CS.refused=host-lacks-wave64\n"),
-        "{rendered}"
-    );
+    assert!(rendered.contains("stand-in\tslot62\tCS=len6 CS.used=key CS.refused=host-lacks-wave64\n"), "{rendered}");
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "starts the failure-log thread, which calls CreateDirectoryW, which Miri cannot emulate")]
 fn driver_failure_records_the_stand_in_reason() {
     let code = *b"shader";
     begin();

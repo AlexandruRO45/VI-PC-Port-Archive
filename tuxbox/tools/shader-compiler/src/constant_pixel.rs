@@ -2,7 +2,7 @@
 //! discard every sample. AMD's RDNA 2 ISA manual describes compressed exports
 //! and the EXEC valid mask in section 11.1.
 
-use crate::rdna2::{instructions, Enc, Opnd};
+use crate::rdna2::{Enc, Opnd, instructions};
 use crate::{ShaderExtract, Stage};
 use std::fmt::Write;
 
@@ -14,11 +14,20 @@ enum Value {
 
 fn value(op: Opnd, registers: &[Option<Value>; 256]) -> Option<Value> {
     match op {
-        Opnd::ConstInt(n) => Some(Value::Bits(n as u32)),
+        Opnd::ConstInt(n) => Some(Value::Bits(crate::rdna2::low_word(n))),
         Opnd::ConstF32(f) => Some(Value::Bits(f.to_bits())),
         Opnd::Literal(bits) => Some(Value::Bits(bits)),
         Opnd::Vgpr(r) => registers[r as usize],
-        _ => None,
+        Opnd::Sgpr(_)
+        | Opnd::VccLo
+        | Opnd::VccHi
+        | Opnd::ExecLo
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::Raw(_)
+        | Opnd::Temp(_) => None,
     }
 }
 
@@ -47,7 +56,19 @@ impl Wave {
             Opnd::ExecLo => Some(self.exec),
             Opnd::Sgpr(r) if r % 2 == 0 => *self.pairs.get(usize::from(r / 2))?,
             Opnd::ConstInt(0) => Some(Mask::Empty),
-            _ => None,
+            Opnd::Sgpr(_)
+            | Opnd::Vgpr(_)
+            | Opnd::VccLo
+            | Opnd::VccHi
+            | Opnd::ExecHi
+            | Opnd::M0
+            | Opnd::Scc
+            | Opnd::Null
+            | Opnd::ConstInt(_)
+            | Opnd::ConstF32(_)
+            | Opnd::Literal(_)
+            | Opnd::Raw(_)
+            | Opnd::Temp(_) => None,
         }
     }
 
@@ -55,7 +76,19 @@ impl Wave {
         match dst {
             Opnd::ExecLo => self.exec = mask,
             Opnd::Sgpr(r) if r % 2 == 0 => *self.pairs.get_mut(usize::from(r / 2))? = Some(mask),
-            _ => return None,
+            Opnd::Sgpr(_)
+            | Opnd::Vgpr(_)
+            | Opnd::VccLo
+            | Opnd::VccHi
+            | Opnd::ExecHi
+            | Opnd::M0
+            | Opnd::Scc
+            | Opnd::Null
+            | Opnd::ConstInt(_)
+            | Opnd::ConstF32(_)
+            | Opnd::Literal(_)
+            | Opnd::Raw(_)
+            | Opnd::Temp(_) => return None,
         }
         Some(())
     }
@@ -74,11 +107,7 @@ fn exports(isa: &[u8], widths: &[u8]) -> Option<PixelOutput> {
     let mut registers = [None; 256];
     let mut colors = Vec::with_capacity(widths.len());
     let mut done = false;
-    let mut wave = Wave {
-        exec: Mask::Entry,
-        pairs: [None; 53],
-        scc_is_zero: false,
-    };
+    let mut wave = Wave { exec: Mask::Entry, pairs: [None; 53], scc_is_zero: false };
     let mut stream = instructions(isa).peekable();
     let mut discard = false;
     while let Some(ins) = stream.next() {
@@ -107,9 +136,7 @@ fn exports(isa: &[u8], widths: &[u8]) -> Option<PixelOutput> {
                 let ([Opnd::Vgpr(dst)], &[lo, hi]) = (&ins.dst[..], &ins.src[..]) else {
                     return None;
                 };
-                let (Value::Bits(lo), Value::Bits(hi)) =
-                    (value(lo, &registers)?, value(hi, &registers)?)
-                else {
+                let (Value::Bits(lo), Value::Bits(hi)) = (value(lo, &registers)?, value(hi, &registers)?) else {
                     return None;
                 };
                 if !exact_half(lo) || !exact_half(hi) {
@@ -129,8 +156,7 @@ fn exports(isa: &[u8], widths: &[u8]) -> Option<PixelOutput> {
                 };
                 let (a, b) = (wave.read(a)?, wave.read(b)?);
                 let mask = match (a, b, ins.mnemonic.as_str()) {
-                    (Mask::Entry, Mask::Empty, "s_andn2_b64")
-                    | (Mask::Entry, Mask::Entry, "s_and_b64") => Mask::Entry,
+                    (Mask::Entry, Mask::Empty, "s_andn2_b64") | (Mask::Entry, Mask::Entry, "s_and_b64") => Mask::Entry,
                     _ => Mask::Empty,
                 };
                 wave.write(dst, mask)?;
@@ -144,8 +170,7 @@ fn exports(isa: &[u8], widths: &[u8]) -> Option<PixelOutput> {
                 if !wave.scc_is_zero {
                     return None;
                 }
-                let target =
-                    (ins.offset + 4).checked_add(usize::try_from(ins.aux.imm).ok()? * 4)?;
+                let target = (ins.offset + 4).checked_add(usize::try_from(ins.aux.imm).ok()? * 4)?;
                 while stream.peek()?.offset < target {
                     if !stream.next()?.is_complete() {
                         return None;
@@ -175,7 +200,7 @@ fn exports(isa: &[u8], widths: &[u8]) -> Option<PixelOutput> {
                 let flags = if last { 0x1c00 } else { 0x0400 };
                 // Compressed EXP packs R/G and B/A into register pairs. DONE
                 // and VM must occur on the last target, after all earlier MRTs.
-                if ins.raw[0] != (0xf800_0000 | flags | (target as u32) << 4 | enabled) {
+                if ins.raw[0] != (0xf800_0000 | flags | u32::try_from(target).ok()? << 4 | enabled) {
                     return None;
                 }
                 let &[rg, ba, _, _] = ins.src.as_slice() else {
@@ -241,8 +266,7 @@ pub(super) fn hlsl(shader: &ShaderExtract) -> Option<String> {
     let mut widths = [0; 8];
     for (i, out) in shader.output_sig.iter().enumerate() {
         if !out.name.eq_ignore_ascii_case("SV_Target")
-            || out.index != i as u32
-            || out.register != i as u32
+            || u32::try_from(i).ok().is_none_or(|i| out.index != i || out.register != i)
             || out.sysval != 64
             || out.comp_type != 3
             || !matches!(out.mask, 1 | 3 | 7 | 15)
@@ -250,7 +274,7 @@ pub(super) fn hlsl(shader: &ShaderExtract) -> Option<String> {
         {
             return None;
         }
-        widths[i] = out.mask.count_ones() as u8;
+        widths[i] = u8::try_from(out.mask.count_ones()).expect("a 4-bit mask");
     }
     let widths = &widths[..shader.output_sig.len()];
     let (kill, colors) = match exports(&shader.isa, widths)? {

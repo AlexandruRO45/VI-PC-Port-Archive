@@ -43,10 +43,10 @@ impl<'a> Emitter<'a> {
                         && matches!(bytes[k], b'+' | b'-' | b'&' | b'|' | b'^' | b'*')
                         && bytes[k + 1] == b'=';
                     let plain = bytes.get(k) == Some(&b'=') && bytes.get(k + 1) != Some(&b'=');
-                    if compound || plain {
-                        if let Ok(reg) = stmt[i + 1..j].parse::<u16>() {
-                            self.heap_bound.retain(|&(_, sgpr)| sgpr != reg);
-                        }
+                    if (compound || plain)
+                        && let Ok(reg) = stmt[i + 1..j].parse::<u16>()
+                    {
+                        self.heap_bound.retain(|&(_, sgpr)| sgpr != reg);
                     }
                     i = j;
                     continue;
@@ -71,7 +71,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// Assign `ResourceDescriptorHeap[sN]` into one local of this view.
-    /// The same SGPR keeps that local until [`note_sgpr_stores`] or [`drop_heap_handles`].
+    /// The same SGPR keeps that local until `note_sgpr_stores` or `drop_heap_handles`.
     pub(in crate::hlsl) fn bind_heap(&mut self, view: HeapView, sgpr: u16) -> String {
         let local = view.local(sgpr);
         self.heap_locals.insert((view, sgpr));
@@ -83,7 +83,7 @@ impl<'a> Emitter<'a> {
         local
     }
 
-    /// Function-scoped declarations for [`bind_heap`]. Each local is assigned
+    /// Function-scoped declarations for `bind_heap`. Each local is assigned
     /// before any method call. DXC accepts the declaration without an initializer.
     pub(in crate::hlsl) fn heap_handle_decls(&self) -> String {
         let mut out = String::new();
@@ -104,10 +104,10 @@ impl<'a> Emitter<'a> {
     }
 
     pub(in crate::hlsl) fn touch(&mut self, o: &Opnd) {
-        if let Opnd::Sgpr(_) | Opnd::Vgpr(_) = o {
-            if let Ok(n) = name(o) {
-                self.regs.insert(n);
-            }
+        if let Opnd::Sgpr(_) | Opnd::Vgpr(_) = o
+            && let Ok(n) = name(o)
+        {
+            self.regs.insert(n);
         }
     }
 

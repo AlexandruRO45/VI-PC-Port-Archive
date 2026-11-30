@@ -1,6 +1,9 @@
 //! Host copies of constant and shader resource buffers.
 use super::*;
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(in super::super) unsafe extern "system" fn cbv(
     device: &Device,
     desc: *const D3D12_CONSTANT_BUFFER_VIEW_DESC,
@@ -16,6 +19,7 @@ pub(in super::super) unsafe extern "system" fn cbv(
     // 256-byte units. Keep the address at the start chosen by the guest.
     // A failed import used to fail-fast (Scarlett 0xbb305ff70). Mirror that
     // one view into an upload buffer instead of failing the call.
+    // SAFETY: `desc` is null or the title's view description (the proxy contract).
     let mut aligned = unsafe { desc.as_ref() }.copied();
     let mut owner = None;
     if let Some(value) = &mut aligned {
@@ -26,6 +30,7 @@ pub(in super::super) unsafe extern "system" fn cbv(
             match buffer_at(device, address, u64::from(value.SizeInBytes), 1, false, D3D12_RESOURCE_FLAG_NONE) {
                 Ok(found) => {
                     if let Some(buffer) = &found {
+                        // SAFETY: the buffer is live; the call only reads its address.
                         value.BufferLocation = unsafe { buffer.native.GetGPUVirtualAddress() } + buffer.offset(address);
                     }
                     owner = found;
@@ -34,18 +39,17 @@ pub(in super::super) unsafe extern "system" fn cbv(
                     Ok(created) => value.BufferLocation = created.gpu_address(),
                     Err(mirror_error) => fail_call(format_args!(
                         "CBV buffer {address:#x}, {} bytes: {:?} (import {:?})",
-                        value.SizeInBytes, mirror_error.code(), error.code()
+                        value.SizeInBytes,
+                        mirror_error.code(),
+                        error.code()
                     )),
                 },
             }
         }
     }
     device.state.imported_views.store(handle.ptr, Some(DescriptorBacking::ConstantBuffer { _address: owner }));
-    unsafe {
-        device
-            .native
-            .CreateConstantBufferView(aligned.as_ref().map(core::ptr::from_ref), handle)
-    };
+    // SAFETY: the native device is live, the view is a local, and `handle` the title's descriptor.
+    unsafe { device.native.CreateConstantBufferView(aligned.as_ref().map(core::ptr::from_ref), handle) };
 }
 
 // A guest CBV that ends too close to a 64 KiB page cannot be a desktop view
@@ -63,6 +67,7 @@ pub(in super::super) struct CbvMirror {
 
 impl CbvMirror {
     pub(super) fn gpu_address(&self) -> u64 {
+        // SAFETY: the mirror's buffer is live; the call only reads its address.
         unsafe { self.buffer.GetGPUVirtualAddress() }
     }
 
@@ -105,7 +110,9 @@ impl Drop for CbvMirror {
 }
 
 pub(super) fn readable_prefix(address: u64, bytes: usize) -> usize {
-    use windows::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, VirtualQuery};
+    use windows::Win32::System::Memory::{
+        MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, VirtualQuery,
+    };
     let mut got = 0usize;
     while got < bytes {
         let mut info = MEMORY_BASIC_INFORMATION::default();
@@ -113,14 +120,15 @@ pub(super) fn readable_prefix(address: u64, bytes: usize) -> usize {
         // SAFETY: VirtualQuery only reads the process memory map.
         let queried = unsafe { VirtualQuery(Some(at as _), &mut info, size_of_val(&info)) };
         let protect = info.Protect.0;
-        if queried == 0 || info.State != MEM_COMMIT || protect & PAGE_GUARD.0 != 0 || protect & 0xff == PAGE_NOACCESS.0 {
+        if queried == 0 || info.State != MEM_COMMIT || protect & PAGE_GUARD.0 != 0 || protect & 0xff == PAGE_NOACCESS.0
+        {
             break;
         }
         let region_end = (info.BaseAddress as u64).saturating_add(info.RegionSize as u64);
         if region_end <= at {
             break;
         }
-        let room = (region_end - at) as usize;
+        let room = usize::try_from(region_end - at).expect("64-bit usize");
         got += room.min(bytes - got);
     }
     got
@@ -132,7 +140,12 @@ pub(super) fn cbv_mirrors() -> &'static std::sync::Mutex<Vec<std::sync::Arc<CbvM
     &MIRRORS
 }
 
-pub(super) fn cbv_mirror(device: &Device, address: u64, guest_bytes: u32, desktop_bytes: u32) -> windows::core::Result<std::sync::Arc<CbvMirror>> {
+pub(super) fn cbv_mirror(
+    device: &Device,
+    address: u64,
+    guest_bytes: u32,
+    desktop_bytes: u32,
+) -> windows::core::Result<std::sync::Arc<CbvMirror>> {
     use std::sync::atomic::{AtomicU32, Ordering};
     use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
     static NOTED: AtomicU32 = AtomicU32::new(0);
@@ -178,12 +191,7 @@ pub(super) fn cbv_mirror(device: &Device, address: u64, guest_bytes: u32, deskto
     let capacity = desktop_bytes as usize;
     // SAFETY: Map returned a writable pointer of the committed width.
     unsafe { core::ptr::write_bytes(mapped.cast::<u8>(), 0, capacity) };
-    let mirror = std::sync::Arc::new(CbvMirror {
-        guest: address,
-        mapped: mapped as usize,
-        capacity,
-        buffer,
-    });
+    let mirror = std::sync::Arc::new(CbvMirror { guest: address, mapped: mapped as usize, capacity, buffer });
     let copied = mirror.snapshot();
     if NOTED.fetch_add(1, Ordering::Relaxed) < 4 {
         crate::diagnostics::log(&format!(
@@ -254,6 +262,8 @@ impl SrvMirror {
             return self.capacity;
         }
         let readable = readable_prefix(self.guest, self.capacity);
+        // SAFETY: `readable_prefix` found the first `readable` bytes at `guest` committed and readable, and
+        // the mapping holds `capacity >= readable` bytes.
         unsafe {
             let dst = self.mapped as *mut u8;
             if readable < self.capacity {
@@ -273,7 +283,11 @@ pub(super) fn srv_mirrors() -> &'static std::sync::Mutex<Vec<std::sync::Arc<SrvM
     &MIRRORS
 }
 
-pub(super) fn srv_mirror(device: &Device, address: u64, bytes: u64) -> windows::core::Result<std::sync::Arc<TextureAddress>> {
+pub(super) fn srv_mirror(
+    device: &Device,
+    address: u64,
+    bytes: u64,
+) -> windows::core::Result<std::sync::Arc<TextureAddress>> {
     use std::sync::atomic::Ordering;
     use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
     // A multi-gigabyte view of uncommitted VA is not a mirror candidate.
@@ -297,6 +311,7 @@ pub(super) fn srv_mirror(device: &Device, address: u64, bytes: u64) -> windows::
         ..Default::default()
     };
     let mut native: Option<ID3D12Resource> = None;
+    // SAFETY: the descriptions are locals, and `native` a local `Option` the call fills.
     unsafe {
         device.native.CreateCommittedResource(
             &heap,
@@ -313,26 +328,22 @@ pub(super) fn srv_mirror(device: &Device, address: u64, bytes: u64) -> windows::
     crate::device::charges::committed(&device.native, &buffer, &heap, crate::device::charges::Category::Mirror);
     let mut mapped = core::ptr::null_mut();
     let unread = D3D12_RANGE { Begin: 0, End: 0 };
+    // SAFETY: `buffer` is a live upload buffer, and `unread` and `mapped` are locals.
     unsafe { buffer.Map(0, Some(&unread), Some(&mut mapped))? };
     if mapped.is_null() {
         return Err(windows::Win32::Foundation::E_FAIL.into());
     }
-    let capacity = bytes as usize;
+    let capacity = usize::try_from(bytes).expect("64-bit usize");
+    // SAFETY: the mapping holds `capacity` writable bytes.
     unsafe { core::ptr::write_bytes(mapped.cast::<u8>(), 0, capacity) };
-    let mirror = std::sync::Arc::new(SrvMirror {
-        guest: address,
-        mapped: mapped as usize,
-        capacity,
-        buffer: buffer.clone(),
-    });
+    let mirror =
+        std::sync::Arc::new(SrvMirror { guest: address, mapped: mapped as usize, capacity, buffer: buffer.clone() });
     let copied = mirror.snapshot();
     static NOTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     if NOTED.fetch_add(1, Ordering::Relaxed) < 4 {
-        crate::diagnostics::log(&format!(
-            "SRV mirror {address:#x} bytes={bytes} copied={copied}"
-        ));
+        crate::diagnostics::log(&format!("SRV mirror {address:#x} bytes={bytes} copied={copied}"));
     }
     srv_mirrors().lock().unwrap_or_else(|error| error.into_inner()).push(mirror);
     mirror_count().fetch_add(1, Ordering::Release);
-    Ok(TextureAddress::at(device, &buffer, address as usize, false, None))
+    Ok(TextureAddress::at(device, &buffer, usize::try_from(address).expect("64-bit usize"), false, None))
 }

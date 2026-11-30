@@ -3,7 +3,9 @@ use super::{Desc, Layout, Mip, Plane};
 use windows_sys::Win32::Foundation::E_NOTIMPL;
 
 const TILE_BYTES: u64 = 65536;
+const TILE_ALIGNMENT: u32 = 65536;
 
+/// The layout of a depth-stencil surface.
 #[derive(Clone, Copy)]
 pub struct DepthStencil {
     width: u32,
@@ -16,10 +18,19 @@ pub struct DepthStencil {
 }
 
 impl DepthStencil {
+    /// Whether a description with `flags` is a depth-stencil surface this layout handles.
+    #[must_use]
     pub fn supports_flags(flags: u32) -> bool {
         matches!(flags, 0x0100_0002 | 0x0100_0006 | 0x0100_000a | 0x8130_0002)
     }
 
+    /// # Errors
+    ///
+    /// `E_NOTIMPL` for a description outside the depth-stencil layouts this crate models.
+    ///
+    /// # Panics
+    ///
+    /// Never: each `expect` converts a value the function has already bounded.
     pub fn compute(desc: &Desc) -> Result<Self, i32> {
         if desc.dimension != 3
             || desc.layout != 0
@@ -41,7 +52,7 @@ impl DepthStencil {
             _ => return Err(E_NOTIMPL),
         };
         Ok(Self {
-            width: desc.width as u32,
+            width: u32::try_from(desc.width).expect("at most 16384 (checked above)"),
             height: desc.height,
             slices: u32::from(desc.slices),
             htile: desc.flags != 0x8130_0002,
@@ -52,15 +63,9 @@ impl DepthStencil {
     }
 
     fn tile_shape(self, bytes: u32) -> (u32, u32) {
-        let (width, height) = (
-            if bytes == 4 { 128 } else { 256 },
-            if bytes == 1 { 256 } else { 128 },
-        );
+        let (width, height) = (if bytes == 4 { 128 } else { 256 }, if bytes == 1 { 256 } else { 128 });
         let log_samples = self.samples.trailing_zeros();
-        (
-            width >> log_samples.div_ceil(2),
-            height >> (log_samples / 2),
-        )
+        (width >> log_samples.div_ceil(2), height >> (log_samples / 2))
     }
 
     fn geometry(self, stencil: bool) -> (u32, u32, u32, u64) {
@@ -68,24 +73,21 @@ impl DepthStencil {
         let (tile_width, tile_height) = self.tile_shape(bytes);
         let pitch = self.width.next_multiple_of(tile_width);
         let rows = self.height.next_multiple_of(tile_height);
-        (
-            pitch,
-            rows,
-            bytes,
-            u64::from(pitch) * u64::from(rows) * u64::from(bytes * self.samples),
-        )
+        (pitch, rows, bytes, u64::from(pitch) * u64::from(rows) * u64::from(bytes * self.samples))
     }
 
+    /// Bytes of HTILE metadata; 0 without it.
+    #[must_use]
     pub fn htile_bytes(self) -> u64 {
         if self.htile {
-            u64::from(self.width.div_ceil(1024) * self.height.div_ceil(1024))
-                * TILE_BYTES
-                * u64::from(self.slices)
+            u64::from(self.width.div_ceil(1024) * self.height.div_ceil(1024)) * TILE_BYTES * u64::from(self.slices)
         } else {
             0
         }
     }
 
+    /// Sample count.
+    #[must_use]
     pub fn samples(self) -> u32 {
         self.samples
     }
@@ -94,6 +96,7 @@ impl DepthStencil {
     /// when the data planes are MSAA, so its sample stride is zero. The packaged
     /// query accepts every sample below the resource's count on all planes and
     /// rejects only the count itself.
+    #[must_use]
     pub fn query_sample(self, plane: u32, sample: u32) -> Option<u64> {
         if sample >= self.samples {
             return None;
@@ -108,10 +111,14 @@ impl DepthStencil {
         Some(u64::from(bytes * sample))
     }
 
+    /// Index of the depth plane: 1 after an HTILE plane, else 0.
+    #[must_use]
     pub fn depth_index(self) -> u32 {
         u32::from(self.htile)
     }
 
+    /// Byte offset of plane `index`, if the surface has it.
+    #[must_use]
     pub fn base(self, index: u32) -> Option<u64> {
         let depth = self.depth_index();
         if index == 0 {
@@ -125,25 +132,23 @@ impl DepthStencil {
         }
     }
 
+    /// Total size in bytes.
+    #[must_use]
     pub fn size(self) -> u64 {
         self.htile_bytes()
             + self.geometry(false).3 * u64::from(self.slices)
-            + if self.stencil {
-                self.geometry(true).3 * u64::from(self.slices)
-            } else {
-                0
-            }
+            + if self.stencil { self.geometry(true).3 * u64::from(self.slices) } else { 0 }
     }
 
+    /// The depth plane, or the stencil plane when `stencil`.
+    #[must_use]
     pub fn data_plane(self, stencil: bool) -> Plane {
         let (pitch, rows, bytes, size) = self.geometry(stencil);
         let mut result = Plane {
             color_plane: if stencil { 8 } else { 7 },
             size: size * u64::from(self.slices),
             slice_bytes: size,
-            offset: self
-                .base(self.depth_index() + u32::from(stencil))
-                .unwrap_or(0),
+            offset: self.base(self.depth_index() + u32::from(stencil)).unwrap_or(0),
             alignment: TILE_BYTES,
             element_bytes: bytes,
             unpacked_mips: 1,
@@ -154,7 +159,7 @@ impl DepthStencil {
             slice_bytes: size,
             pitch_texels: pitch,
             pitch_bytes: pitch * bytes,
-            alignment: TILE_BYTES as u32,
+            alignment: TILE_ALIGNMENT,
             pitch_elements: pitch,
             padded_rows: rows,
             padded_depth: self.slices,
@@ -172,34 +177,32 @@ impl DepthStencil {
         result
     }
 
+    /// Write this surface's planes into `layout`.
     pub fn write_planes(self, layout: &mut Layout) {
-        let depth = self.depth_index() as usize;
+        let depth = usize::from(self.htile);
         if self.htile {
-            let mut htile = Plane {
-                color_plane: 4,
-                size: self.htile_bytes(),
-                alignment: TILE_BYTES,
-                ..Plane::default()
-            };
+            let mut htile =
+                Plane { color_plane: 4, size: self.htile_bytes(), alignment: TILE_BYTES, ..Plane::default() };
             htile.mips[0].size = htile.size;
-            htile.mips[0].alignment = TILE_BYTES as u32;
+            htile.mips[0].alignment = TILE_ALIGNMENT;
             layout.planes[0] = htile;
         }
         layout.planes[depth] = self.data_plane(false);
         if self.stencil {
             layout.planes[depth + 1] = self.data_plane(true);
         }
-        layout.plane_count = depth as u32 + 1 + u32::from(self.stencil);
+        layout.plane_count = self.depth_index() + 1 + u32::from(self.stencil);
         layout.bytes = self.size();
     }
 
     /// XG returns a byte offset relative to the selected plane. The tiled
     /// data planes XOR their coordinate bits within a 64 KiB macrotile.
+    #[must_use]
     pub fn offset(self, index: u32, x: u64, y: u32, slice: u32) -> Option<u64> {
         if x >= u64::from(self.width) || y >= self.height || slice >= self.slices {
             return None;
         }
-        let x = x as u32;
+        let x = u32::try_from(x).ok()?;
         let depth = self.depth_index();
         let (xb, yb, tw, th): (&[u32], &[u32], u32, u32) = if self.htile && index == 0 {
             (
@@ -255,10 +258,9 @@ fn depth_equation(bytes: u32, samples: u32) -> Option<(&'static [u32], &'static 
             &[8, 0x20, 0x80, 0x2000, 0x200, 0x800, 0x9400, 0x100],
             &[0x10, 0x40, 0x8000, 0x4000, 0x300, 0x400, 0x1800, 0x8100],
         ),
-        (1, 2) => (
-            &[2, 8, 0x20, 0x80, 0x200, 0x800, 0x5400, 0x8100],
-            &[4, 0x10, 0x40, 0x2000, 0x300, 0x400, 0x1800, 0x8100],
-        ),
+        (1, 2) => {
+            (&[2, 8, 0x20, 0x80, 0x200, 0x800, 0x5400, 0x8100], &[4, 0x10, 0x40, 0x2000, 0x300, 0x400, 0x1800, 0x8100])
+        }
         (4, 4) | (2, 8) => (
             &[0x10, 0x40, 0x8000, 0x2000, 0x200, 0x800, 0x9400, 0x100],
             &[0x20, 0x80, 0x1000, 0x4000, 0x300, 0x400, 0x9800, 0x100],
@@ -267,10 +269,9 @@ fn depth_equation(bytes: u32, samples: u32) -> Option<(&'static [u32], &'static 
             &[0x20, 0x80, 0x1000, 0x2000, 0x200, 0x800, 0x9400, 0x100],
             &[0x40, 0x8000, 0x800, 0x4000, 0x300, 0x400, 0x9800, 0x100],
         ),
-        (2, 1) => (
-            &[2, 8, 0x20, 0x80, 0x200, 0x800, 0x1400, 0x8100],
-            &[4, 0x10, 0x40, 0x2000, 0x300, 0x400, 0x5800, 0x8100],
-        ),
+        (2, 1) => {
+            (&[2, 8, 0x20, 0x80, 0x200, 0x800, 0x1400, 0x8100], &[4, 0x10, 0x40, 0x2000, 0x300, 0x400, 0x5800, 0x8100])
+        }
         (2, 2) => (
             &[4, 0x10, 0x40, 0x2000, 0x200, 0x800, 0x9400, 0x100],
             &[8, 0x20, 0x80, 0x4000, 0x300, 0x400, 0x1800, 0x8100],

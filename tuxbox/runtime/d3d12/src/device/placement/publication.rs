@@ -29,32 +29,41 @@ pub(super) struct Worker {
 
 impl Worker {
     pub(super) fn enqueue(
-        &self, readback: Option<Readback>, deferred: Option<Deferred>, ready: &ID3D12Fence, tick: u64,
+        &self,
+        readback: Option<Readback>,
+        deferred: Option<Deferred>,
+        ready: &ID3D12Fence,
+        tick: u64,
     ) -> Result<()> {
         self.send(readback, deferred, ready, tick, None)
     }
 
     /// Has a copy compared with what its textures `held`. The worker's fence
     /// reaches `tick` once more when it is done, which nothing waits for.
-    pub(super) fn check(&self, readback: Readback, held: super::narrowed::Held, ready: &ID3D12Fence, tick: u64) -> Result<()> {
+    pub(super) fn check(
+        &self,
+        readback: Readback,
+        held: super::narrowed::Held,
+        ready: &ID3D12Fence,
+        tick: u64,
+    ) -> Result<()> {
         self.send(Some(readback), None, ready, tick, Some(held))
     }
 
     fn send(
-        &self, readback: Option<Readback>, deferred: Option<Deferred>, ready: &ID3D12Fence, tick: u64,
+        &self,
+        readback: Option<Readback>,
+        deferred: Option<Deferred>,
+        ready: &ID3D12Fence,
+        tick: u64,
         check: Option<super::narrowed::Held>,
     ) -> Result<()> {
-        let job = Job {
-            readback,
-            deferred,
-            ready: ready.clone(),
-            tick,
-            check,
-        };
+        let job = Job { readback, deferred, ready: ready.clone(), tick, check };
         // Losing the worker is fatal to this queue. Keep the recording alive
         // until the driver retires the already-issued work.
         if let Err(error) = self.sender.send(job) {
             let job = error.0;
+            // SAFETY: the job's fence is live; the call only reads its value.
             if unsafe { job.ready.GetCompletedValue() } < tick {
                 std::mem::forget(job);
             }
@@ -76,6 +85,7 @@ impl QueueAccess {
         if let Some(fence) = self.reader.get() {
             return Ok(fence);
         }
+        // SAFETY: `device` is live, and the call takes values only.
         let created = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
         Ok(self.reader.get_or_init(|| created))
     }
@@ -84,6 +94,7 @@ impl QueueAccess {
         if let Some(worker) = self.worker.get() {
             return Ok(worker);
         }
+        // SAFETY: `device` is live, and the call takes values only.
         let published: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
         let gate = published.clone();
         let error = self.error.clone();
@@ -96,12 +107,7 @@ impl QueueAccess {
                 let remember = |result: Result<()>| {
                     if let Err(cause) = result {
                         for slot in [&error, &failed] {
-                            let _ = slot.compare_exchange(
-                                S_OK.0,
-                                cause.code().0,
-                                Ordering::AcqRel,
-                                Ordering::Acquire,
-                            );
+                            let _ = slot.compare_exchange(S_OK.0, cause.code().0, Ordering::AcqRel, Ordering::Acquire);
                         }
                         crate::diagnostics::recording_error(format_args!(
                             "placed texture publication failed: {:?}",
@@ -118,13 +124,13 @@ impl QueueAccess {
                     let _ = ready.wait("texture_readback", &job.ready, job.tick);
                     // Event registration can fail or wake spuriously. Never complete
                     // readback or release the pool buffer while the GPU still owns it.
+                    // SAFETY: the job's fence is live; the call only reads its value.
                     while unsafe { job.ready.GetCompletedValue() } < job.tick {
                         std::thread::sleep(std::time::Duration::from_millis(2));
                     }
+                    // SAFETY: the job's fence is live; the call only reads its value.
                     if unsafe { job.ready.GetCompletedValue() } == u64::MAX {
-                        crate::diagnostics::gpu_trace::flush_on_device_lost(
-                            "fence signaled UINT64_MAX (device lost)",
-                        );
+                        crate::diagnostics::gpu_trace::flush_on_device_lost("fence signaled UINT64_MAX (device lost)");
                         remember(Err(E_FAIL.into()));
                     } else if let Some(held) = job.check.as_ref() {
                         if let Some(readback) = job.readback {
@@ -154,6 +160,7 @@ impl QueueAccess {
                     }
                     // Release this queue's GPU gate even after failed mapping or
                     // publication, so guest fence waiters can observe its error.
+                    // SAFETY: the gate is this worker's live fence, and the call takes a value.
                     remember(unsafe { gate.Signal(job.tick) });
                 }
             })

@@ -1,12 +1,12 @@
 use super::*;
-use core::ffi::c_void;
 use crate::physical_pages::copy_mappings::{Batch, PageRange, copy_page_mappings};
 use crate::physical_pages::{allocate, free, map};
 use crate::virtual_memory::virtual_alloc;
+use core::ffi::c_void;
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT as M_COMMIT, MEM_MAPPED, MEM_PRIVATE, MEM_RESERVE as M_RESERVE,
-    MEMORY_BASIC_INFORMATION, PAGE_NOACCESS, PAGE_READONLY, VirtualQuery,
+    MEM_COMMIT as M_COMMIT, MEM_MAPPED, MEM_PRIVATE, MEM_RESERVE as M_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_NOACCESS,
+    PAGE_READONLY, VirtualQuery,
 };
 
 fn reserve_aperture(pages: usize) -> *mut c_void {
@@ -20,15 +20,13 @@ fn query(addr: usize) -> MEMORY_BASIC_INFORMATION {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn cpu_view_is_private_and_acquired_directly_while_foreign_is_not_found() {
     let _guard = crate::physical_pages::backing_mode(false);
     let plain = unsafe { VirtualAlloc(ptr::null(), PAGE, M_RESERVE | M_COMMIT, PAGE_READWRITE) };
     assert!(!plain.is_null());
     let (mut addr, mut hold) = (0u64, 0u64);
-    assert_eq!(
-        unsafe { acquire_physical_backing(plain.addr() as u64, PAGE as u64, &mut addr, &mut hold) },
-        0
-    );
+    assert_eq!(unsafe { acquire_physical_backing(plain.addr() as u64, PAGE as u64, &mut addr, &mut hold) }, 0);
     assert_eq!(unsafe { GetLastError() }, ERROR_NOT_FOUND);
     assert_ne!(unsafe { VirtualFree(plain, 0, MEM_RELEASE) }, 0);
 
@@ -44,10 +42,7 @@ fn cpu_view_is_private_and_acquired_directly_while_foreign_is_not_found() {
     assert_eq!(info.Type, MEM_PRIVATE);
     assert_eq!(info.Protect, PAGE_READWRITE);
 
-    assert_eq!(
-        unsafe { acquire_physical_backing(cpu.addr() as u64, (2 * PAGE) as u64, &mut addr, &mut hold) },
-        1
-    );
+    assert_eq!(unsafe { acquire_physical_backing(cpu.addr() as u64, (2 * PAGE) as u64, &mut addr, &mut hold) }, 1);
     assert_eq!(addr, cpu.addr() as u64);
     assert_ne!(hold, 0);
 
@@ -62,6 +57,7 @@ fn cpu_view_is_private_and_acquired_directly_while_foreign_is_not_found() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn gpu_alias_resolves_to_held_cpu_view_even_after_cpu_unmap_and_free() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut tokens = [0u64; 2];
@@ -82,10 +78,7 @@ fn gpu_alias_resolves_to_held_cpu_view_even_after_cpu_unmap_and_free() {
     assert_eq!(query(gpu.addr()).Type, MEM_PRIVATE);
 
     let (mut addr, mut hold) = (0u64, 0u64);
-    assert_eq!(
-        unsafe { acquire_physical_backing(gpu.addr() as u64, (2 * PAGE) as u64, &mut addr, &mut hold) },
-        1
-    );
+    assert_eq!(unsafe { acquire_physical_backing(gpu.addr() as u64, (2 * PAGE) as u64, &mut addr, &mut hold) }, 1);
     assert_eq!(addr, cpu.addr() as u64);
 
     // Unmap CPU view & free physical tokens while GPU hold lives: backing must stay readable!
@@ -103,6 +96,7 @@ fn gpu_alias_resolves_to_held_cpu_view_even_after_cpu_unmap_and_free() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn gpu_alias_only_and_conflicting_runs_allocate_private_arena_and_split_runs() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut tokens = [0u64; 3];
@@ -120,10 +114,7 @@ fn gpu_alias_only_and_conflicting_runs_allocate_private_arena_and_split_runs() {
     assert_eq!(unsafe { copy_page_mappings(1, &b0, cpu.addr(), 3) }, 0);
 
     // Second alias maps in conflicting order [2, 0, 1].
-    let r1 = [
-        PageRange { mode: 0, source: 2, count: 1 },
-        PageRange { mode: 0, source: 0, count: 2 },
-    ];
+    let r1 = [PageRange { mode: 0, source: 2, count: 1 }, PageRange { mode: 0, source: 0, count: 2 }];
     let b1 = Batch { destination: gpu_b.addr(), count: 2, ranges: r1.as_ptr() };
     assert_eq!(unsafe { copy_page_mappings(1, &b1, cpu.addr(), 3) }, 0);
 
@@ -144,10 +135,7 @@ fn gpu_alias_only_and_conflicting_runs_allocate_private_arena_and_split_runs() {
     // Acquiring conflicting order gpu_b fails contiguous query with ERROR_NOT_SUPPORTED,
     // and returns 2 coalesced runs ([page 2], [page 0, page 1]) via Runs + ERROR_MORE_DATA check.
     let (mut dummy, mut hold_b) = (0u64, 0u64);
-    assert_eq!(
-        unsafe { acquire_physical_backing(gpu_b.addr() as u64, (3 * PAGE) as u64, &mut dummy, &mut hold_b) },
-        0
-    );
+    assert_eq!(unsafe { acquire_physical_backing(gpu_b.addr() as u64, (3 * PAGE) as u64, &mut dummy, &mut hold_b) }, 0);
     assert_eq!(unsafe { GetLastError() }, ERROR_NOT_SUPPORTED);
 
     let mut runs = [BackingRun { address: 0, bytes: 0 }; 4];
@@ -197,6 +185,7 @@ fn gpu_alias_only_and_conflicting_runs_allocate_private_arena_and_split_runs() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn mapping_second_cpu_view_promotes_token_from_private_to_shared_section() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut token = 0u64;
@@ -228,6 +217,7 @@ fn mapping_second_cpu_view_promotes_token_from_private_to_shared_section() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn partial_unmap_of_contiguous_private_span_preserves_live_siblings_and_holds() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -299,6 +289,7 @@ fn partial_unmap_of_contiguous_private_span_preserves_live_siblings_and_holds() 
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn copy_page_mappings_can_unmap_and_remap_inside_contiguous_private_span() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut tokens = [0u64; 3];
@@ -332,7 +323,9 @@ fn copy_page_mappings_can_unmap_and_remap_inside_contiguous_private_span() {
     assert_eq!(unsafe { gpu.cast::<u8>().add(PAGE).cast::<u32>().read() }, 0xcccc_3333);
     let (mut remapped_backing, mut remapped_hold) = (0u64, 0u64);
     assert_eq!(
-        unsafe { acquire_physical_backing((gpu.addr() + PAGE) as u64, PAGE as u64, &mut remapped_backing, &mut remapped_hold) },
+        unsafe {
+            acquire_physical_backing((gpu.addr() + PAGE) as u64, PAGE as u64, &mut remapped_backing, &mut remapped_hold)
+        },
         1
     );
     assert_eq!(remapped_backing, (cpu.addr() + 2 * PAGE) as u64);
@@ -350,6 +343,7 @@ fn copy_page_mappings_can_unmap_and_remap_inside_contiguous_private_span() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn gpu_pool_then_plain_cpu_view_upgrades_backing_and_keeps_mem_private() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut tokens = [0u64; 4];
@@ -407,6 +401,7 @@ fn gpu_pool_then_plain_cpu_view_upgrades_backing_and_keeps_mem_private() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn remapping_held_deferred_slot_as_secondary_alias_keeps_page_readwrite() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut tokens = [0u64; 2];
@@ -420,10 +415,7 @@ fn remapping_held_deferred_slot_as_secondary_alias_keeps_page_readwrite() {
     // Pin gpu_slot with token 0, then unmap gpu_slot so it enters deferred_unmaps while held.
     assert_eq!(unsafe { map(gpu_slot, 1, &tokens[0]) }, gpu_slot);
     let (mut addr, mut hold) = (0u64, 0u64);
-    assert_eq!(
-        unsafe { acquire_physical_backing(gpu_slot.addr() as u64, PAGE as u64, &mut addr, &mut hold) },
-        1
-    );
+    assert_eq!(unsafe { acquire_physical_backing(gpu_slot.addr() as u64, PAGE as u64, &mut addr, &mut hold) }, 1);
     assert_eq!(addr, gpu_slot.addr() as u64);
     assert_ne!(hold, 0);
     assert_eq!(unsafe { map(gpu_slot, 1, ptr::null()) }, gpu_slot);
@@ -445,6 +437,7 @@ fn remapping_held_deferred_slot_as_secondary_alias_keeps_page_readwrite() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn deferred_unmapped_held_page_returns_invalid_address_not_not_found() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut token = 0u64;
@@ -456,10 +449,7 @@ fn deferred_unmapped_held_page_returns_invalid_address_not_not_found() {
     assert_eq!(unsafe { map(aperture, 1, &token) }, aperture);
 
     let (mut addr, mut hold) = (0u64, 0u64);
-    assert_eq!(
-        unsafe { acquire_physical_backing(aperture.addr() as u64, PAGE as u64, &mut addr, &mut hold) },
-        1
-    );
+    assert_eq!(unsafe { acquire_physical_backing(aperture.addr() as u64, PAGE as u64, &mut addr, &mut hold) }, 1);
     assert_ne!(hold, 0);
 
     // Unmap while held: page remains committed in `deferred_unmaps` until `hold` drops.
@@ -468,14 +458,7 @@ fn deferred_unmapped_held_page_returns_invalid_address_not_not_found() {
     assert_eq!(unsafe { map(aperture, 1, ptr::null()) }, aperture);
     let (mut second_addr, mut second_hold) = (0u64, 0u64);
     assert_eq!(
-        unsafe {
-            acquire_physical_backing(
-                aperture.addr() as u64,
-                PAGE as u64,
-                &mut second_addr,
-                &mut second_hold,
-            )
-        },
+        unsafe { acquire_physical_backing(aperture.addr() as u64, PAGE as u64, &mut second_addr, &mut second_hold,) },
         0
     );
     assert_eq!(unsafe { GetLastError() }, ERROR_INVALID_ADDRESS);
@@ -490,6 +473,7 @@ fn deferred_unmapped_held_page_returns_invalid_address_not_not_found() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn resolve_backings_does_not_coalesce_across_private_view_and_shared_section() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut tokens = [0u64; 2];
@@ -538,6 +522,7 @@ fn resolve_backings_does_not_coalesce_across_private_view_and_shared_section() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn unheld_private_arena_adopts_new_cpu_view_without_section_promotion() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut token = 0u64;
@@ -557,10 +542,7 @@ fn unheld_private_arena_adopts_new_cpu_view_without_section_promotion() {
     assert_eq!(unsafe { map(initial, 1, ptr::null()) }, initial);
 
     let (mut backing, mut hold) = (0u64, 0u64);
-    assert_eq!(
-        unsafe { acquire_physical_backing(gpu.addr() as u64, PAGE as u64, &mut backing, &mut hold) },
-        1
-    );
+    assert_eq!(unsafe { acquire_physical_backing(gpu.addr() as u64, PAGE as u64, &mut backing, &mut hold) }, 1);
     assert_ne!(backing, gpu.addr() as u64);
     unsafe { (backing as *mut u32).write(0xaabb_ccdd) };
     release_physical_backing(hold);
@@ -574,10 +556,7 @@ fn unheld_private_arena_adopts_new_cpu_view_without_section_promotion() {
     assert_eq!(unsafe { cpu.cast::<u32>().read() }, 0xaabb_ccdd);
 
     let (mut next, mut next_hold) = (0u64, 0u64);
-    assert_eq!(
-        unsafe { acquire_physical_backing(gpu.addr() as u64, PAGE as u64, &mut next, &mut next_hold) },
-        1
-    );
+    assert_eq!(unsafe { acquire_physical_backing(gpu.addr() as u64, PAGE as u64, &mut next, &mut next_hold) }, 1);
     assert_eq!(next, cpu.addr() as u64);
     unsafe { (next as *mut u32).write(0x55aa_55aa) };
     assert_eq!(unsafe { cpu.cast::<u32>().read() }, 0x55aa_55aa);
@@ -592,6 +571,7 @@ fn unheld_private_arena_adopts_new_cpu_view_without_section_promotion() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn held_private_arena_promotion_notifies_invalidation_and_keeps_hold_live() {
     use std::sync::Mutex as StdMutex;
     static EVENTS: StdMutex<Vec<(u64, u64)>> = StdMutex::new(Vec::new());
@@ -601,7 +581,7 @@ fn held_private_arena_promotion_notifies_invalidation_and_keeps_hold_live() {
 
     let _guard = crate::physical_pages::backing_mode(false);
     EVENTS.lock().unwrap().clear();
-    set_backing_invalidation_callback(Some(record));
+    unsafe { set_backing_invalidation_callback(Some(record)) };
 
     let mut token = 0u64;
     let mut count = 1usize;
@@ -620,10 +600,7 @@ fn held_private_arena_promotion_notifies_invalidation_and_keeps_hold_live() {
     assert_eq!(unsafe { map(initial, 1, ptr::null()) }, initial);
 
     let (mut backing, mut hold) = (0u64, 0u64);
-    assert_eq!(
-        unsafe { acquire_physical_backing(gpu.addr() as u64, PAGE as u64, &mut backing, &mut hold) },
-        1
-    );
+    assert_eq!(unsafe { acquire_physical_backing(gpu.addr() as u64, PAGE as u64, &mut backing, &mut hold) }, 1);
     assert_ne!(backing, gpu.addr() as u64);
 
     // Map `cpu` while the PrivateArena hold is still live and touch it to promote to SharedSection.
@@ -644,15 +621,12 @@ fn held_private_arena_promotion_notifies_invalidation_and_keeps_hold_live() {
 
     // Re-acquiring the GPU alias now resolves to the promoted SharedSection view, coherent with `cpu`.
     let (mut next, mut next_hold) = (0u64, 0u64);
-    assert_eq!(
-        unsafe { acquire_physical_backing(gpu.addr() as u64, PAGE as u64, &mut next, &mut next_hold) },
-        1
-    );
+    assert_eq!(unsafe { acquire_physical_backing(gpu.addr() as u64, PAGE as u64, &mut next, &mut next_hold) }, 1);
     assert_eq!(next, gpu.addr() as u64);
     unsafe { (next as *mut u32).write(0x55aa_55aa) };
     assert_eq!(unsafe { cpu.cast::<u32>().read() }, 0x55aa_55aa);
 
-    set_backing_invalidation_callback(None);
+    unsafe { set_backing_invalidation_callback(None) };
     release_physical_backing(next_hold);
     release_physical_backing(hold);
     assert_eq!(unsafe { map(gpu, 1, ptr::null()) }, gpu);
@@ -664,6 +638,7 @@ fn held_private_arena_promotion_notifies_invalidation_and_keeps_hold_live() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn is_physical_backed_does_not_allocate_private_arena_for_unbacked_gpu_alias() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut token = 0u64;
@@ -685,8 +660,8 @@ fn is_physical_backed_does_not_allocate_private_arena_for_unbacked_gpu_alias() {
 
     // Unmapping `initial` leaves `token` Unbacked while `gpu` remains mapped.
     assert_eq!(unsafe { map(initial, 1, ptr::null()) }, initial);
-    assert_eq!(unsafe { is_physical_backed(gpu.addr() as u64, PAGE as u64) }, 1);
-    assert_eq!(unsafe { is_physical_backed(initial.addr() as u64, PAGE as u64) }, 0);
+    assert_eq!(is_physical_backed(gpu.addr() as u64, PAGE as u64), 1);
+    assert_eq!(is_physical_backed(initial.addr() as u64, PAGE as u64), 0);
 
     // Because `is_physical_backed` is read-only and did not allocate a PrivateArena,
     // mapping `cpu` adopts the token directly as MEM_PRIVATE zero-copy.
@@ -697,10 +672,7 @@ fn is_physical_backed_does_not_allocate_private_arena_for_unbacked_gpu_alias() {
     assert_eq!(unsafe { cpu.cast::<u32>().read() }, 0x1234_5678);
 
     let (mut backing, mut hold) = (0u64, 0u64);
-    assert_eq!(
-        unsafe { acquire_physical_backing(gpu.addr() as u64, PAGE as u64, &mut backing, &mut hold) },
-        1
-    );
+    assert_eq!(unsafe { acquire_physical_backing(gpu.addr() as u64, PAGE as u64, &mut backing, &mut hold) }, 1);
     assert_eq!(backing, cpu.addr() as u64);
 
     release_physical_backing(hold);
@@ -713,6 +685,7 @@ fn is_physical_backed_does_not_allocate_private_arena_for_unbacked_gpu_alias() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn classify_counts_pages_by_backing_and_hold_without_changing_them() {
     let _guard = crate::physical_pages::backing_mode(false);
     let classify = |at: *mut c_void, pages: usize| {
@@ -766,6 +739,7 @@ fn classify_counts_pages_by_backing_and_hold_without_changing_them() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn second_mapping_of_a_held_page_is_the_same_memory_with_section_backing() {
     let _guard = crate::physical_pages::backing_mode(true);
     let mut token = 0u64;
@@ -779,10 +753,7 @@ fn second_mapping_of_a_held_page_is_the_same_memory_with_section_backing() {
 
     // A host import holds the page before the title maps it again.
     let (mut backing, mut hold) = (0u64, 0u64);
-    assert_eq!(
-        unsafe { acquire_physical_backing(a.addr() as u64, PAGE as u64, &mut backing, &mut hold) },
-        1
-    );
+    assert_eq!(unsafe { acquire_physical_backing(a.addr() as u64, PAGE as u64, &mut backing, &mut hold) }, 1);
     assert_eq!(unsafe { map(b, 1, &token) }, b);
     assert_eq!(query(b.addr()).Type, MEM_MAPPED);
     assert_ne!(query(b.addr()).Protect, PAGE_NOACCESS, "the second mapping needs no promotion");
@@ -799,6 +770,7 @@ fn second_mapping_of_a_held_page_is_the_same_memory_with_section_backing() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn mapping_state_seqlock_tracks_active_and_completed_mutations() {
     let _guard = crate::physical_pages::backing_mode(true);
     let state = unsafe { &*super::physical_mapping_state() };
@@ -847,6 +819,7 @@ fn mapping_state_seqlock_tracks_active_and_completed_mutations() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn second_cpu_aperture_mapping_eagerly_promotes_unheld_page_to_section() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut token = 0u64;
@@ -873,10 +846,7 @@ fn second_cpu_aperture_mapping_eagerly_promotes_unheld_page_to_section() {
 
     // A later host import hold on cpu1 does not break access through cpu2.
     let (mut backing, mut hold) = (0u64, 0u64);
-    assert_eq!(
-        unsafe { acquire_physical_backing(cpu1.addr() as u64, PAGE as u64, &mut backing, &mut hold) },
-        1
-    );
+    assert_eq!(unsafe { acquire_physical_backing(cpu1.addr() as u64, PAGE as u64, &mut backing, &mut hold) }, 1);
     assert_eq!(unsafe { cpu2.cast::<u32>().read() }, 0x3344_ccdd);
     unsafe { cpu2.cast::<u32>().write(0x5566_eeff) };
     assert_eq!(unsafe { cpu1.cast::<u32>().read() }, 0x5566_eeff);
@@ -890,6 +860,7 @@ fn second_cpu_aperture_mapping_eagerly_promotes_unheld_page_to_section() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn transient_access_hold_does_not_block_secondary_alias_promotion() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut token = 0u64;
@@ -908,15 +879,7 @@ fn transient_access_hold_does_not_block_secondary_alias_promotion() {
     let mut run_count = 1u32;
     let mut access_hold = 0u64;
     assert_eq!(
-        unsafe {
-            acquire_physical_access(
-                cpu1.addr() as u64,
-                PAGE as u64,
-                &mut run,
-                &mut run_count,
-                &mut access_hold,
-            )
-        },
+        unsafe { acquire_physical_access(cpu1.addr() as u64, PAGE as u64, &mut run, &mut run_count, &mut access_hold) },
         1
     );
     assert_ne!(access_hold, 0);
@@ -947,6 +910,7 @@ fn transient_access_hold_does_not_block_secondary_alias_promotion() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn adjacent_private_views_in_separate_spans_are_not_merged() {
     const SPAN_CHUNK: usize = 64 * PAGE;
     let _guard = crate::physical_pages::backing_mode(false);
@@ -998,6 +962,7 @@ fn adjacent_private_views_in_separate_spans_are_not_merged() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn secondary_alias_read_succeeds_via_readonly_mirror_while_canonical_span_is_import_held() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut token = 0u64;
@@ -1013,10 +978,7 @@ fn secondary_alias_read_succeeds_via_readonly_mirror_while_canonical_span_is_imp
 
     // Hold cpu1 with a real GPU import hold so eager/fault promotion hits ERROR_BUSY.
     let (mut backing, mut hold) = (0u64, 0u64);
-    assert_eq!(
-        unsafe { acquire_physical_backing(cpu1.addr() as u64, PAGE as u64, &mut backing, &mut hold) },
-        1
-    );
+    assert_eq!(unsafe { acquire_physical_backing(cpu1.addr() as u64, PAGE as u64, &mut backing, &mut hold) }, 1);
     assert_ne!(hold, 0);
 
     assert_eq!(unsafe { map(cpu2, 1, &token) }, cpu2);

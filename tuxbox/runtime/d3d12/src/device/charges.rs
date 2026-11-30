@@ -144,6 +144,9 @@ pub(crate) fn system_heap(properties: &D3D12_HEAP_PROPERTIES) -> bool {
 
 const CHARGE: GUID = GUID::from_u128(0x5b0c_93f1_4a2e_4c6b_9d1e_7f30_a8c2_e641);
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn charge_query(
     this: *mut crate::proxy::Proxy<(), Charge>,
     iid: *const GUID,
@@ -152,10 +155,13 @@ unsafe extern "system" fn charge_query(
     if out.is_null() {
         return E_POINTER;
     }
+    // SAFETY: `out` is non-null (checked above) and writable (the proxy contract).
     unsafe { out.write(core::ptr::null_mut()) };
+    // SAFETY: `iid` is non-null here and points to a GUID (the proxy contract).
     if iid.is_null() || unsafe { iid.read_unaligned() } != IUnknown::IID {
         return E_NOINTERFACE;
     }
+    // SAFETY: `this` is a live proxy, and `out` non-null and writable (the proxy contract).
     unsafe {
         crate::proxy::add_ref(this);
         out.write(this.cast());
@@ -195,7 +201,12 @@ pub(crate) fn heap(heap: &ID3D12Heap, category: Category) {
 
 /// Charge a committed resource the provider created on a heap with these
 /// properties.
-pub(crate) fn committed(device: &ID3D12Device, resource: &ID3D12Resource, properties: &D3D12_HEAP_PROPERTIES, category: Category) {
+pub(crate) fn committed(
+    device: &ID3D12Device,
+    resource: &ID3D12Resource,
+    properties: &D3D12_HEAP_PROPERTIES,
+    category: Category,
+) {
     // SAFETY: plain queries of live objects.
     let bytes = unsafe {
         let desc = resource.GetDesc();

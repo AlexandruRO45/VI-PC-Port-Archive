@@ -33,20 +33,118 @@ pub(crate) struct ModeDesc {
 }
 
 pub(crate) const MODES: [ModeDesc; 14] = [
-    ModeDesc { code: 0x00, transformed: true, base_bits: 10, deltas: [5, 5, 5], regions: 2, layout: "gy4 by4 bz4 rw10 gw10 bw10 rx5 gz4 gy4_ gx5 bz0 gz4_ bx5 bz1 by4_ ry5 bz2 rz5 bz3 d" },
-    ModeDesc { code: 0x01, transformed: true, base_bits: 7, deltas: [6, 6, 6], regions: 2, layout: "gy5 gz4 gz5 rw7 bz0 bz1 by4 gw7 by5 bz2 gy4 bw7 bz3 bz5 bz4 rx6 gy4_ gx6 gz4_ bx6 by4_ ry6 rz6 d" },
-    ModeDesc { code: 0x02, transformed: true, base_bits: 11, deltas: [5, 4, 4], regions: 2, layout: "rw10 gw10 bw10 rx5 rw:10 gy4_ gx4 gw:10 bz0 gz4_ bx4 bw:10 bz1 by4_ ry5 bz2 rz5 bz3 d" },
-    ModeDesc { code: 0x06, transformed: true, base_bits: 11, deltas: [4, 5, 4], regions: 2, layout: "rw10 gw10 bw10 rx4 rw:10 gz4 gy4_ gx5 gw:10 gz4_ bx4 bw:10 bz1 by4_ ry4 bz0 bz2 rz4 gy4 bz3 d" },
-    ModeDesc { code: 0x0A, transformed: true, base_bits: 11, deltas: [4, 4, 5], regions: 2, layout: "rw10 gw10 bw10 rx4 rw:10 by4 gy4_ gx4 gw:10 bz0 gz4_ bx5 bw:10 by4_ ry4 bz1 bz2 rz4 bz4 bz3 d" },
-    ModeDesc { code: 0x0E, transformed: true, base_bits: 9, deltas: [5, 5, 5], regions: 2, layout: "rw9 by4 gw9 gy4 bw9 bz4 rx5 gz4 gy4_ gx5 bz0 gz4_ bx5 bz1 by4_ ry5 bz2 rz5 bz3 d" },
-    ModeDesc { code: 0x12, transformed: true, base_bits: 8, deltas: [6, 5, 5], regions: 2, layout: "rw8 gz4 by4 gw8 bz2 gy4 bw8 bz3 bz4 rx6 gy4_ gx5 bz0 gz4_ bx5 bz1 by4_ ry6 rz6 d" },
-    ModeDesc { code: 0x16, transformed: true, base_bits: 8, deltas: [5, 6, 5], regions: 2, layout: "rw8 bz0 by4 gw8 gy5 gy4 bw8 gz5 bz4 rx5 gz4 gy4_ gx6 gz4_ bx5 bz1 by4_ ry5 bz2 rz5 bz3 d" },
-    ModeDesc { code: 0x1A, transformed: true, base_bits: 8, deltas: [5, 5, 6], regions: 2, layout: "rw8 bz1 by4 gw8 by5 gy4 bw8 bz5 bz4 rx5 gz4 gy4_ gx5 bz0 gz4_ bx6 by4_ ry5 bz2 rz5 bz3 d" },
-    ModeDesc { code: 0x1E, transformed: false, base_bits: 6, deltas: [6, 6, 6], regions: 2, layout: "rw6 gz4 bz0 bz1 by4 gw6 gy5 by5 bz2 gy4 bw6 gz5 bz3 bz5 bz4 rx6 gy4_ gx6 gz4_ bx6 by4_ ry6 rz6 d" },
-    ModeDesc { code: 0x03, transformed: false, base_bits: 10, deltas: [10, 10, 10], regions: 1, layout: "rw10 gw10 bw10 rx10 gx10 bx10" },
-    ModeDesc { code: 0x07, transformed: true, base_bits: 11, deltas: [9, 9, 9], regions: 1, layout: "rw10 gw10 bw10 rx9 rw:10 gx9 gw:10 bx9 bw:10" },
-    ModeDesc { code: 0x0B, transformed: true, base_bits: 12, deltas: [8, 8, 8], regions: 1, layout: "rw10 gw10 bw10 rx8 rw:11-10 gx8 gw:11-10 bx8 bw:11-10" },
-    ModeDesc { code: 0x0F, transformed: true, base_bits: 16, deltas: [4, 4, 4], regions: 1, layout: "rw10 gw10 bw10 rx4 rw:15-10 gx4 gw:15-10 bx4 bw:15-10" },
+    ModeDesc {
+        code: 0x00,
+        transformed: true,
+        base_bits: 10,
+        deltas: [5, 5, 5],
+        regions: 2,
+        layout: "gy4 by4 bz4 rw10 gw10 bw10 rx5 gz4 gy4_ gx5 bz0 gz4_ bx5 bz1 by4_ ry5 bz2 rz5 bz3 d",
+    },
+    ModeDesc {
+        code: 0x01,
+        transformed: true,
+        base_bits: 7,
+        deltas: [6, 6, 6],
+        regions: 2,
+        layout: "gy5 gz4 gz5 rw7 bz0 bz1 by4 gw7 by5 bz2 gy4 bw7 bz3 bz5 bz4 rx6 gy4_ gx6 gz4_ bx6 by4_ ry6 rz6 d",
+    },
+    ModeDesc {
+        code: 0x02,
+        transformed: true,
+        base_bits: 11,
+        deltas: [5, 4, 4],
+        regions: 2,
+        layout: "rw10 gw10 bw10 rx5 rw:10 gy4_ gx4 gw:10 bz0 gz4_ bx4 bw:10 bz1 by4_ ry5 bz2 rz5 bz3 d",
+    },
+    ModeDesc {
+        code: 0x06,
+        transformed: true,
+        base_bits: 11,
+        deltas: [4, 5, 4],
+        regions: 2,
+        layout: "rw10 gw10 bw10 rx4 rw:10 gz4 gy4_ gx5 gw:10 gz4_ bx4 bw:10 bz1 by4_ ry4 bz0 bz2 rz4 gy4 bz3 d",
+    },
+    ModeDesc {
+        code: 0x0A,
+        transformed: true,
+        base_bits: 11,
+        deltas: [4, 4, 5],
+        regions: 2,
+        layout: "rw10 gw10 bw10 rx4 rw:10 by4 gy4_ gx4 gw:10 bz0 gz4_ bx5 bw:10 by4_ ry4 bz1 bz2 rz4 bz4 bz3 d",
+    },
+    ModeDesc {
+        code: 0x0E,
+        transformed: true,
+        base_bits: 9,
+        deltas: [5, 5, 5],
+        regions: 2,
+        layout: "rw9 by4 gw9 gy4 bw9 bz4 rx5 gz4 gy4_ gx5 bz0 gz4_ bx5 bz1 by4_ ry5 bz2 rz5 bz3 d",
+    },
+    ModeDesc {
+        code: 0x12,
+        transformed: true,
+        base_bits: 8,
+        deltas: [6, 5, 5],
+        regions: 2,
+        layout: "rw8 gz4 by4 gw8 bz2 gy4 bw8 bz3 bz4 rx6 gy4_ gx5 bz0 gz4_ bx5 bz1 by4_ ry6 rz6 d",
+    },
+    ModeDesc {
+        code: 0x16,
+        transformed: true,
+        base_bits: 8,
+        deltas: [5, 6, 5],
+        regions: 2,
+        layout: "rw8 bz0 by4 gw8 gy5 gy4 bw8 gz5 bz4 rx5 gz4 gy4_ gx6 gz4_ bx5 bz1 by4_ ry5 bz2 rz5 bz3 d",
+    },
+    ModeDesc {
+        code: 0x1A,
+        transformed: true,
+        base_bits: 8,
+        deltas: [5, 5, 6],
+        regions: 2,
+        layout: "rw8 bz1 by4 gw8 by5 gy4 bw8 bz5 bz4 rx5 gz4 gy4_ gx5 bz0 gz4_ bx6 by4_ ry5 bz2 rz5 bz3 d",
+    },
+    ModeDesc {
+        code: 0x1E,
+        transformed: false,
+        base_bits: 6,
+        deltas: [6, 6, 6],
+        regions: 2,
+        layout: "rw6 gz4 bz0 bz1 by4 gw6 gy5 by5 bz2 gy4 bw6 gz5 bz3 bz5 bz4 rx6 gy4_ gx6 gz4_ bx6 by4_ ry6 rz6 d",
+    },
+    ModeDesc {
+        code: 0x03,
+        transformed: false,
+        base_bits: 10,
+        deltas: [10, 10, 10],
+        regions: 1,
+        layout: "rw10 gw10 bw10 rx10 gx10 bx10",
+    },
+    ModeDesc {
+        code: 0x07,
+        transformed: true,
+        base_bits: 11,
+        deltas: [9, 9, 9],
+        regions: 1,
+        layout: "rw10 gw10 bw10 rx9 rw:10 gx9 gw:10 bx9 bw:10",
+    },
+    ModeDesc {
+        code: 0x0B,
+        transformed: true,
+        base_bits: 12,
+        deltas: [8, 8, 8],
+        regions: 1,
+        layout: "rw10 gw10 bw10 rx8 rw:11-10 gx8 gw:11-10 bx8 bw:11-10",
+    },
+    ModeDesc {
+        code: 0x0F,
+        transformed: true,
+        base_bits: 16,
+        deltas: [4, 4, 4],
+        regions: 1,
+        layout: "rw10 gw10 bw10 rx4 rw:15-10 gx4 gw:15-10 bx4 bw:15-10",
+    },
 ];
 
 #[derive(Clone, Copy)]
@@ -90,7 +188,7 @@ pub(crate) fn plans() -> &'static [Plan; 14] {
                             channel: -1,
                             slot: -1,
                             bit_idx: b,
-                            stream_pos: (pos as u8) + b,
+                            stream_pos: u8::try_from(pos).expect("a bit position in a 128-bit block") + b,
                         });
                     }
                     pos += 5;
@@ -102,45 +200,43 @@ pub(crate) fn plans() -> &'static [Plan; 14] {
                     let span = &tok[colon + 1..];
                     let (hi, lo): (i32, i32) = if let Some(dash) = span.find('-') {
                         (
-                            span[..dash].parse().unwrap(),
-                            span[dash + 1..].parse().unwrap(),
+                            span[..dash].parse().expect("MODES layouts are well formed"),
+                            span[dash + 1..].parse().expect("MODES layouts are well formed"),
                         )
                     } else {
-                        let v: i32 = span.parse().unwrap();
+                        let v: i32 = span.parse().expect("MODES layouts are well formed");
                         (v, v)
                     };
                     for b in (lo..=hi).rev() {
                         items.push(PlanItem {
                             channel: ch,
                             slot: sl,
-                            bit_idx: b as u8,
-                            stream_pos: pos as u8,
+                            bit_idx: u8::try_from(b).expect("a bit index within a field"),
+                            stream_pos: u8::try_from(pos).expect("a bit position in a 128-bit block"),
                         });
                         pos += 1;
                     }
                 } else if let Some(stripped) = tok.strip_suffix('_') {
-                    let n: u32 = stripped[2..].parse().unwrap();
+                    let n: u32 = stripped[2..].parse().expect("MODES layouts are well formed");
                     for b in 0..n {
                         items.push(PlanItem {
                             channel: ch,
                             slot: sl,
-                            bit_idx: b as u8,
-                            stream_pos: (pos + b) as u8,
+                            bit_idx: u8::try_from(b).expect("a bit index within a field"),
+                            stream_pos: u8::try_from(pos + b).expect("a bit position in a 128-bit block"),
                         });
                     }
                     pos += n;
                 } else {
-                    let n: u32 = tok[2..].parse().unwrap();
-                    let is_run = tb[1] == b'w'
-                        || tb[1] == b'x'
-                        || (tb[0] == b'r' && (tb[1] == b'y' || tb[1] == b'z'));
+                    let n: u32 = tok[2..].parse().expect("MODES layouts are well formed");
+                    let is_run = tb[1] == b'w' || tb[1] == b'x' || (tb[0] == b'r' && (tb[1] == b'y' || tb[1] == b'z'));
                     if is_run {
                         for b in 0..n {
                             items.push(PlanItem {
                                 channel: ch,
                                 slot: sl,
-                                bit_idx: b as u8,
-                                stream_pos: (pos + b) as u8,
+                                bit_idx: u8::try_from(b).expect("a bit index within a field"),
+                                stream_pos: u8::try_from(pos + b).expect("a bit position in a 128-bit block"),
                             });
                         }
                         pos += n;
@@ -148,17 +244,14 @@ pub(crate) fn plans() -> &'static [Plan; 14] {
                         items.push(PlanItem {
                             channel: ch,
                             slot: sl,
-                            bit_idx: n as u8,
-                            stream_pos: pos as u8,
+                            bit_idx: u8::try_from(n).expect("a bit index within a field"),
+                            stream_pos: u8::try_from(pos).expect("a bit position in a 128-bit block"),
                         });
                         pos += 1;
                     }
                 }
             }
-            Plan {
-                header_bits: pos,
-                items,
-            }
+            Plan { header_bits: pos, items }
         })
     })
 }
@@ -174,11 +267,7 @@ pub(crate) fn interleave_bits(a: u32, b: u32, n: u32) -> u32 {
 
 #[inline]
 fn unzigzag32(v: u32) -> i32 {
-    if v & 1 != 0 {
-        -(((v + 1) >> 1) as i32)
-    } else {
-        (v >> 1) as i32
-    }
+    if v & 1 != 0 { -((v + 1) >> 1).cast_signed() } else { (v >> 1).cast_signed() }
 }
 
 #[inline]
@@ -211,30 +300,19 @@ impl Bits {
     }
 }
 
-pub(crate) fn pack_block(
-    m_sym: usize,
-    part: u32,
-    f_block: &[[u32; 4]; 3],
-    ix_block: &[u8; 16],
-    out: &mut [u8],
-) {
+pub(crate) fn pack_block(m_sym: usize, part: u32, f_block: &[[u32; 4]; 3], ix_block: &[u8; 16], out: &mut [u8]) {
     let mdesc = &MODES[m_sym];
     let plan = &plans()[m_sym];
     let ibits = if mdesc.regions == 2 { 3u32 } else { 4u32 };
-    let second = if mdesc.regions == 2 {
-        Some(usize::from(ANCHOR_2[part as usize]))
-    } else {
-        None
-    };
-    let mut w = Bits {
-        v: u128::from(mdesc.code),
-        at: plan.header_bits,
-    };
+    let second = if mdesc.regions == 2 { Some(usize::from(ANCHOR_2[part as usize])) } else { None };
+    let mut w = Bits { v: u128::from(mdesc.code), at: plan.header_bits };
     for it in &plan.items {
         let bit = if it.channel < 0 {
             (part >> it.bit_idx) & 1
         } else {
-            (f_block[it.channel as usize][it.slot as usize] >> it.bit_idx) & 1
+            (f_block[usize::from(it.channel.cast_unsigned())][usize::try_from(it.slot).expect("a slot index")]
+                >> it.bit_idx)
+                & 1
         };
         if bit & 1 != 0 {
             w.v |= 1u128 << it.stream_pos;
@@ -249,6 +327,14 @@ pub(crate) fn pack_block(
 }
 
 /// Rebuilds BC6H blocks from the 16 decoded lanes.
+///
+/// # Errors
+///
+/// [`Error::BadState`] when a block's mode symbol is not one of BC6H's 14 modes.
+///
+/// # Panics
+///
+/// Never: each `expect` converts a value the function has already bounded.
 pub fn assemble(lanes: &Symbols, out: &mut [u8]) -> Result<Report, Error> {
     type EpState = [[u32; 4]; 3];
     type IxState = [u8; 16];
@@ -261,7 +347,7 @@ pub fn assemble(lanes: &Symbols, out: &mut [u8]) -> Result<Report, Error> {
     let mut report = Report::default();
     let (l0, l1, l15) = (lanes.lane(0), lanes.lane(1), lanes.lane(15));
 
-    for (i, block) in out.chunks_exact_mut(16).enumerate() {
+    for (i, block) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
         let a = 2 * i;
         let b = a + 1;
         let m_sym = usize::from(l15[a]);
@@ -269,7 +355,7 @@ pub fn assemble(lanes: &Symbols, out: &mut [u8]) -> Result<Report, Error> {
             return Err(Error::BadState);
         }
         let mdesc = &MODES[m_sym];
-        let mode1 = (m_sym + 1) as u32;
+        let mode1 = u32::try_from(m_sym + 1).expect("at most 14 modes (checked above)");
         let part = u32::from(l15[b]).min(31);
         let (de, di) = references(interleave(l0[a], l0[b]), interleave(l1[a], l1[b]));
 
@@ -299,22 +385,14 @@ pub fn assemble(lanes: &Symbols, out: &mut [u8]) -> Result<Report, Error> {
             let dc = mdesc.deltas[c];
             let md = (1u32 << dc) - 1;
             let sh = 6u32.saturating_sub(dc);
-            let dz0 = unzigzag32(interleave_bits(
-                u32::from(lanes.lane(2 + c)[a]),
-                u32::from(lanes.lane(2 + c)[b]),
-                8,
-            ));
-            let dz1 = unzigzag32(interleave_bits(
-                u32::from(lanes.lane(5 + c)[a]),
-                u32::from(lanes.lane(5 + c)[b]),
-                5,
-            ));
+            let dz0 = unzigzag32(interleave_bits(u32::from(lanes.lane(2 + c)[a]), u32::from(lanes.lane(2 + c)[b]), 8));
+            let dz1 = unzigzag32(interleave_bits(u32::from(lanes.lane(5 + c)[a]), u32::from(lanes.lane(5 + c)[b]), 5));
             let dz2 = unzigzag(lanes.lane(8 + c)[a]);
             let dz3 = unzigzag(lanes.lane(8 + c)[b]);
-            let w = ((eref[c][0] >> w_shift) as i32).wrapping_add(dz0) as u32 & mw;
-            let x = ((eref[c][1] >> (10 - dc)) as i32).wrapping_add(dz1) as u32 & md;
-            let y = ((eref[c][2] >> sh) as i32).wrapping_add(dz2) as u32 & md;
-            let z = ((eref[c][3] >> sh) as i32).wrapping_add(dz3) as u32 & md;
+            let w = (eref[c][0] >> w_shift).cast_signed().wrapping_add(dz0).cast_unsigned() & mw;
+            let x = (eref[c][1] >> (10 - dc)).cast_signed().wrapping_add(dz1).cast_unsigned() & md;
+            let y = (eref[c][2] >> sh).cast_signed().wrapping_add(dz2).cast_unsigned() & md;
+            let z = (eref[c][3] >> sh).cast_signed().wrapping_add(dz3).cast_unsigned() & md;
             let x10 = x << (10 - dc);
             if mdesc.regions == 2 {
                 st_block[c] = [w << w_shift, x10, y << sh, z << sh];
@@ -336,16 +414,12 @@ pub fn assemble(lanes: &Symbols, out: &mut [u8]) -> Result<Report, Error> {
         for yy in 0..4 {
             let (ea, oa) = deinterleave((lanes.lane(11 + yy)[a] & 0xFF) as u8);
             let (eb, ob) = deinterleave((lanes.lane(11 + yy)[b] & 0xFF) as u8);
-            let row_d = if yy < 3 {
-                [oa, ea, ob, eb]
-            } else {
-                [ea, oa, eb, ob]
-            };
+            let row_d = if yy < 3 { [oa, ea, ob, eb] } else { [ea, oa, eb, ob] };
             for (xx, &d) in row_d.iter().enumerate() {
                 let p = yy * 4 + xx;
-                let ix = ((i32::from(iref[p] >> ishift)).wrapping_add(unzigzag(d)) as u32) & imask;
-                ix_block[p] = ix as u8;
-                si_block[p] = (ix << ishift) as u8;
+                let ix = (i32::from(iref[p] >> ishift)).wrapping_add(unzigzag(d)).cast_unsigned() & imask;
+                ix_block[p] = (ix & 0xff) as u8;
+                si_block[p] = ((ix << ishift) & 0xff) as u8;
             }
         }
         ix_history[i & 255] = si_block;

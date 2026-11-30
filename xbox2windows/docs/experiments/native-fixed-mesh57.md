@@ -29,6 +29,14 @@ Set `X2W_SHADER_CACHE` to the request cache and `X2W_MESH57_CAPTURE_STATE=1` to 
 
 Native preparation reads a separately reviewed `<variant>.mesh57-state` profile from the cache. The stand-in lists the cache's top-level file names once per process, at the first profile lookup (`src/startup_stubs/cache_index.h`), and opens a profile only when that listing has its name. A profile written while the process runs is read by the next process. Its versioned Windows x64 header is defined by `Mesh57Profile` in `src/startup_stubs/mesh57_profile.h`. The header supplies the MS entry layout and desktop fixed-function state. The file ends with the normalized descriptor, register blocks, serialized root and both guest programs. The stand-in compares every byte before building a PSO. The fixture authors this profile from its own known inputs. A captured register block alone does not establish the desktop rasterizer state or MS entry layout.
 
+To serialize reviewed desktop and entry state, run
+`python -B tools/startup/mesh57_profile.py ARCHIVE REVIEWED.json OUTPUT_DIR`.
+Keep the three request companions beside the archive. The
+`check_profile_writer` fixture in `tests/native_direct_mesh_check.py` shows a
+complete version 2 record. The tool verifies capture keys and spans, then
+atomically publishes `<variant>.mesh57-state` in the existing output directory,
+replacing a same-named profile. Captures without a pixel shader are refused.
+
 For the recognized 0x300-byte fixed layout, the variant key ignores relocation
 of the two shader record blocks and retains their relative offsets.
 `startup_indirect_mesh_create_result` checks two source-built relocated

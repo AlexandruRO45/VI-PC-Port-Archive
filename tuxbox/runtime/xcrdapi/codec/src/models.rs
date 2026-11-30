@@ -185,12 +185,17 @@ pub const FREQ: [[[u16; 10]; 16]; 9] = [
 ];
 
 /// Every model of the hardware decoder.
+///
+/// # Panics
+///
+/// Never: the built-in frequency tables are valid and fewer than 256.
+#[must_use]
 pub fn silicon_rans() -> Models {
     let mut models = Models::default();
     for (width, row) in FREQ.iter().enumerate() {
         for (index, freq) in row.iter().enumerate() {
             let model = Model::new(&freq[..width + 2]).expect("silicon-rans model");
-            models.insert(index as u8, model);
+            models.insert(u8::try_from(index).expect("fewer than 256 models"), model);
         }
     }
     models

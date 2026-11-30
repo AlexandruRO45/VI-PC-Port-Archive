@@ -2,9 +2,8 @@ use super::*;
 use crate::commands::page_mapping::GPU_APERTURE;
 use windows::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
 use windows::Win32::System::Memory::{
-    CreateFileMappingW, FILE_MAP_ALL_ACCESS, MEM_RELEASE, MEM_RESERVE, MapViewOfFile,
-    PAGE_PROTECTION_FLAGS, PAGE_READWRITE, UnmapViewOfFile, VirtualAlloc, VirtualFree,
-    VirtualProtect,
+    CreateFileMappingW, FILE_MAP_ALL_ACCESS, MEM_RELEASE, MEM_RESERVE, MapViewOfFile, PAGE_PROTECTION_FLAGS,
+    PAGE_READWRITE, UnmapViewOfFile, VirtualAlloc, VirtualFree, VirtualProtect,
 };
 
 struct MappedPage {
@@ -27,10 +26,7 @@ impl MappedPage {
         .expect("CreateFileMappingW");
         let view = unsafe { MapViewOfFile(section, FILE_MAP_ALL_ACCESS, 0, 0, size) };
         assert!(!view.Value.is_null());
-        Self {
-            section,
-            ptr: view.Value.cast(),
-        }
+        Self { section, ptr: view.Value.cast() }
     }
 
     fn as_slice_mut(&mut self, len: usize) -> &mut [u8] {
@@ -41,9 +37,7 @@ impl MappedPage {
 impl Drop for MappedPage {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
-            let view = windows::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS {
-                Value: self.ptr.cast(),
-            };
+            let view = windows::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS { Value: self.ptr.cast() };
             let _ = unsafe { UnmapViewOfFile(view) };
         }
         if !self.section.is_invalid() {
@@ -74,6 +68,7 @@ fn diff_copy_chunks_preserves_untouched_gpu_bytes() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateFileMappingW, which Miri cannot emulate")]
 fn contains_mapped_pages_and_readability_distinguish_mappings() {
     let mapped = MappedPage::new(65536);
     assert!(contains_mapped_pages(mapped.ptr as u64, 65536));
@@ -93,6 +88,7 @@ fn contains_mapped_pages_and_readability_distinguish_mappings() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateFileMappingW, which Miri cannot emulate")]
 fn shadow_pages_sync_cpu_writes_and_stop_on_pin_retirement() {
     let mut page = MappedPage::new(65536);
     for (i, byte) in page.as_slice_mut(128).iter_mut().enumerate() {
@@ -125,6 +121,7 @@ fn shadow_pages_sync_cpu_writes_and_stop_on_pin_retirement() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateFileMappingW, which Miri cannot emulate")]
 fn parallel_multi_block_shadow_sync_preserves_gpu_writes_and_skips_clean_blocks() {
     let size = 32 * BLOCK_BYTES;
     let mut page = MappedPage::new(size);
@@ -132,8 +129,7 @@ fn parallel_multi_block_shadow_sync_preserves_gpu_writes_and_skips_clean_blocks(
     let shadow = ShadowPages::new(page.ptr as u64, size, pin.live_flag()).expect("shadow");
     register(&shadow);
 
-    let shadow_slice =
-        unsafe { core::slice::from_raw_parts_mut(shadow.shadow_base as *mut u8, size) };
+    let shadow_slice = unsafe { core::slice::from_raw_parts_mut(shadow.shadow_base as *mut u8, size) };
     // Simulate GPU writes in a clean block (block 1) and a dirty block (block 12).
     shadow_slice[BLOCK_BYTES..BLOCK_BYTES + 64].fill(0xAA);
     shadow_slice[12 * BLOCK_BYTES..12 * BLOCK_BYTES + 64].fill(0xBB);
@@ -161,6 +157,7 @@ fn parallel_multi_block_shadow_sync_preserves_gpu_writes_and_skips_clean_blocks(
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateFileMappingW, which Miri cannot emulate")]
 fn shadow_sync_survives_unaccessible_guest_page() {
     let size = 2 * BLOCK_BYTES;
     let mut page = MappedPage::new(size);
@@ -170,13 +167,8 @@ fn shadow_sync_survives_unaccessible_guest_page() {
 
     let mut old = PAGE_PROTECTION_FLAGS(0);
     unsafe {
-        VirtualProtect(
-            page.ptr.add(BLOCK_BYTES).cast(),
-            BLOCK_BYTES,
-            PAGE_NOACCESS,
-            &mut old,
-        )
-        .expect("protect noaccess");
+        VirtualProtect(page.ptr.add(BLOCK_BYTES).cast(), BLOCK_BYTES, PAGE_NOACCESS, &mut old)
+            .expect("protect noaccess");
     }
 
     page.as_slice_mut(64).fill(0x5A);
@@ -187,13 +179,8 @@ fn shadow_sync_survives_unaccessible_guest_page() {
 
     unsafe {
         let mut ignored = PAGE_PROTECTION_FLAGS(0);
-        VirtualProtect(
-            page.ptr.add(BLOCK_BYTES).cast(),
-            BLOCK_BYTES,
-            PAGE_READWRITE,
-            &mut ignored,
-        )
-        .expect("restore rw");
+        VirtualProtect(page.ptr.add(BLOCK_BYTES).cast(), BLOCK_BYTES, PAGE_READWRITE, &mut ignored)
+            .expect("restore rw");
     }
     GPU_APERTURE.retire_pin_for_test(pin.key());
     sync_shadow_imports();

@@ -1,5 +1,17 @@
 //! Seven WinHTTP imports exposed by the Xbox guest redirection table.
 //! The table and callbacks are local to the guest process.
+// Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::undocumented_unsafe_blocks,
+        clippy::unwrap_used,
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss,
+        clippy::cast_lossless
+    )
+)]
 use core::ffi::{CStr, c_char, c_void};
 use std::sync::RwLock;
 use windows_sys::Win32::Networking::WinHttp;
@@ -8,8 +20,7 @@ type Wide = *const u16;
 
 type Open = unsafe extern "system" fn(Wide, u32, Wide, Wide, u32) -> Handle;
 type Connect = unsafe extern "system" fn(Handle, Wide, u16, u32) -> Handle;
-type Request =
-    unsafe extern "system" fn(Handle, Wide, Wide, Wide, Wide, *const Wide, u32) -> Handle;
+type Request = unsafe extern "system" fn(Handle, Wide, Wide, Wide, Wide, *const Wide, u32) -> Handle;
 type Upgrade = unsafe extern "system" fn(*const c_void, usize) -> Handle;
 type Close = unsafe extern "system" fn(Handle) -> i32;
 type Receive = unsafe extern "system" fn(Handle, Handle) -> i32;
@@ -38,9 +49,15 @@ static HOOKS: RwLock<Hooks> = RwLock::new(Hooks {
 
 /// The guest provides seven function pointers with the WinHTTP signatures.
 /// Null entries select the system function. The caller owns callback lifetimes.
+///
+/// # Safety
+///
+/// `hooks` must be null or point to seven function pointers with the WinHTTP signatures (null entries
+/// allowed), which stay callable while installed.
 #[unsafe(export_name = "XbSetWinHttpHooks")]
 unsafe extern "system" fn set_hooks(hooks: *const Hooks) {
     if !hooks.is_null() {
+        // SAFETY: a non-null `hooks` points to the guest's seven function pointers (see above).
         *HOOKS.write().unwrap_or_else(|e| e.into_inner()) = unsafe { hooks.read_unaligned() };
     }
 }
@@ -51,6 +68,8 @@ macro_rules! route {
         unsafe extern "system" fn $name($($arg: $ty),*) -> $result {
             // Release the lock before calling out. Guest callbacks can replace the table.
             let callback = HOOKS.read().unwrap_or_else(|e| e.into_inner()).$field;
+            // SAFETY: the guest's hook has the WinHTTP signature (`XbSetWinHttpHooks`), the
+            // system function otherwise, and the arguments are the caller's, passed through.
             unsafe { callback.unwrap_or(WinHttp::$name)($($arg),*) }
         }
     };
@@ -73,24 +92,18 @@ struct Entry {
 unsafe impl Sync for Entry {}
 impl Entry {
     const fn winhttp(name: &'static CStr, function: *const c_void) -> Self {
-        Self {
-            module: c"WINHTTP.dll".as_ptr(),
-            name: name.as_ptr(),
-            function,
-        }
+        Self { module: c"WINHTTP.dll".as_ptr(), name: name.as_ptr(), function }
     }
 }
-static ENTRIES: [Entry; 7] = [
+const ENTRY_COUNT: u32 = 7;
+static ENTRIES: [Entry; ENTRY_COUNT as usize] = [
     Entry::winhttp(c"WinHttpOpen", WinHttpOpen as _),
     Entry::winhttp(c"WinHttpConnect", WinHttpConnect as _),
     Entry::winhttp(c"WinHttpOpenRequest", WinHttpOpenRequest as _),
     Entry::winhttp(c"WinHttpCloseHandle", WinHttpCloseHandle as _),
     Entry::winhttp(c"WinHttpReceiveResponse", WinHttpReceiveResponse as _),
     Entry::winhttp(c"WinHttpSetOption", WinHttpSetOption as _),
-    Entry::winhttp(
-        c"WinHttpWebSocketCompleteUpgrade",
-        WinHttpWebSocketCompleteUpgrade as _,
-    ),
+    Entry::winhttp(c"WinHttpWebSocketCompleteUpgrade", WinHttpWebSocketCompleteUpgrade as _),
 ];
 #[repr(C)]
 struct Redirections {
@@ -99,8 +112,4 @@ struct Redirections {
     entries: &'static [Entry; 7],
 }
 #[unsafe(export_name = "__RedirectionInformation__")]
-static REDIRECTIONS: Redirections = Redirections {
-    version: 1,
-    count: ENTRIES.len() as u32,
-    entries: &ENTRIES,
-};
+static REDIRECTIONS: Redirections = Redirections { version: 1, count: ENTRY_COUNT, entries: &ENTRIES };

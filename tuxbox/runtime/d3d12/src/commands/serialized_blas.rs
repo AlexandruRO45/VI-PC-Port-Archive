@@ -20,11 +20,11 @@ const BLOCK: usize = 64;
 
 // All callers pass a checked 64-byte header or node, with a constant field index.
 fn word(block: &[u8], i: usize) -> u32 {
-    u32::from_le_bytes(block[4 * i..4 * i + 4].try_into().unwrap())
+    u32::from_le_bytes(block[4 * i..4 * i + 4].try_into().expect("a 4-byte range"))
 }
 
 fn wide(block: &[u8], i: usize) -> u64 {
-    u64::from_le_bytes(block[8 * i..8 * i + 8].try_into().unwrap())
+    u64::from_le_bytes(block[8 * i..8 * i + 8].try_into().expect("a 8-byte range"))
 }
 
 /// Accepts a serialized AS span beginning at its 32-byte driver identifier. A caller
@@ -33,25 +33,15 @@ fn wide(block: &[u8], i: usize) -> u64 {
 /// are separate inputs to a host rebuild.
 pub fn decode(serialized: &[u8]) -> Result<Vec<Triangle>, DecodeError> {
     use DecodeError::*;
-    let (header, body) = serialized
-        .split_at_checked(BLOCK)
-        .ok_or(InvalidHeader("missing serialized header"))?;
+    let (header, body) = serialized.split_at_checked(BLOCK).ok_or(InvalidHeader("missing serialized header"))?;
     if wide(header, 4) != serialized.len() as u64 || wide(header, 5) != body.len() as u64 {
         return Err(InvalidHeader("serialized and payload lengths"));
     }
     if header[..32] != [0; 32] || wide(header, 6) != 0 {
-        return Err(UnsupportedLayout(
-            "driver identifier or pointer count",
-            word(header, 0),
-            word(header, 12),
-        ));
+        return Err(UnsupportedLayout("driver identifier or pointer count", word(header, 0), word(header, 12)));
     }
-    let shape = body
-        .first_chunk::<BLOCK>()
-        .ok_or(InvalidHeader("missing BVH header"))?;
-    if !body.len().is_multiple_of(BLOCK)
-        || u64::from(word(shape, 1)) + 1 != (body.len() / BLOCK) as u64
-    {
+    let shape = body.first_chunk::<BLOCK>().ok_or(InvalidHeader("missing BVH header"))?;
+    if !body.len().is_multiple_of(BLOCK) || u64::from(word(shape, 1)) + 1 != (body.len() / BLOCK) as u64 {
         return Err(InvalidHeader("BVH block count"));
     }
     if word(shape, 0) != 0x8000_0004
@@ -60,11 +50,7 @@ pub fn decode(serialized: &[u8]) -> Result<Vec<Triangle>, DecodeError> {
         || word(shape, 14) != 64
         || word(shape, 15) != 0x007f_7f7f
     {
-        return Err(UnsupportedLayout(
-            "BVH header format",
-            word(shape, 0),
-            word(shape, 2),
-        ));
+        return Err(UnsupportedLayout("BVH header format", word(shape, 0), word(shape, 2)));
     }
     let min = [4, 5, 6].map(|i| f32::from_bits(word(shape, i)));
     let max = [7, 8, 9].map(|i| f32::from_bits(word(shape, i)));
@@ -121,16 +107,13 @@ pub fn decode(serialized: &[u8]) -> Result<Vec<Triangle>, DecodeError> {
         }
     }
     if leaves_seen != leaf_count {
-        return Err(InvalidHierarchy("unreachable leaves", leaves_seen as u32));
+        return Err(InvalidHierarchy("unreachable leaves", u32::try_from(leaves_seen).unwrap_or(u32::MAX)));
     }
     triangles.sort_unstable_by_key(|t| (t.geometry, t.primitive));
     // Other spatial splits store the original primitive in distinct leaves.
     // A duplicate ID with different coordinates or winding remains invalid.
     triangles.dedup();
-    if triangles
-        .windows(2)
-        .any(|t| (t[0].geometry, t[0].primitive) == (t[1].geometry, t[1].primitive))
-    {
+    if triangles.windows(2).any(|t| (t[0].geometry, t[0].primitive) == (t[1].geometry, t[1].primitive)) {
         return Err(InvalidTriangle("duplicate primitive ID", 0));
     }
     if let Some(t) = triangles.iter().find(|t| t.primitive >= 1 << 29) {
@@ -148,7 +131,7 @@ pub fn decode_for_build(serialized: &[u8]) -> Result<Vec<Triangle>, DecodeError>
     let mut slots = 0u64;
     let mut next_geometry = 0u32;
     for group in triangles.chunk_by(|a, b| a.geometry == b.geometry) {
-        let last = group.last().unwrap();
+        let last = group.last().expect("chunk_by groups are never empty");
         slots += u64::from(last.geometry - next_geometry) + u64::from(last.primitive) + 1;
         next_geometry = last.geometry + 1;
     }
@@ -157,34 +140,23 @@ pub fn decode_for_build(serialized: &[u8]) -> Result<Vec<Triangle>, DecodeError>
     }
     // Limit expansion from corrupt IDs before allocating or sending a GPU job.
     if slots > (1 << 29) || slots > (triangles.len() as u64 * 16).max(65_536) {
-        return Err(DecodeError::InvalidTriangle(
-            "sparse ID expansion",
-            u32::MAX,
-        ));
+        return Err(DecodeError::InvalidTriangle("sparse ID expansion", u32::MAX));
     }
     const INACTIVE: [[f32; 3]; 3] = [[f32::NAN, 0., 0.]; 3];
     let mut expanded = Vec::new();
     expanded
-        .try_reserve_exact(slots as usize)
+        .try_reserve_exact(usize::try_from(slots).expect("64-bit usize"))
         .map_err(|_| DecodeError::InvalidHeader("BLAS allocation size"))?;
     let mut next = (0, 0);
     for t in triangles {
         while next.0 < t.geometry {
             if next.1 == 0 {
-                expanded.push(Triangle {
-                    geometry: next.0,
-                    primitive: 0,
-                    vertices: INACTIVE,
-                });
+                expanded.push(Triangle { geometry: next.0, primitive: 0, vertices: INACTIVE });
             }
             next = (next.0 + 1, 0);
         }
         while next.1 < t.primitive {
-            expanded.push(Triangle {
-                geometry: next.0,
-                primitive: next.1,
-                vertices: INACTIVE,
-            });
+            expanded.push(Triangle { geometry: next.0, primitive: next.1, vertices: INACTIVE });
             next.1 += 1;
         }
         next.1 += 1;
@@ -193,28 +165,16 @@ pub fn decode_for_build(serialized: &[u8]) -> Result<Vec<Triangle>, DecodeError>
     Ok(expanded)
 }
 
-fn decode_leaf(
-    node: &[u8],
-    min: [f32; 3],
-    max: [f32; 3],
-    out: &mut Vec<Triangle>,
-) -> Result<(), DecodeError> {
+fn decode_leaf(node: &[u8], min: [f32; 3], max: [f32; 3], out: &mut Vec<Triangle>) -> Result<(), DecodeError> {
     let descriptor = word(node, 12);
     let paired = descriptor & 0x80 != 0;
     let second_id = word(node, 14);
     let selectors = word(node, 15);
     if descriptor & 0x7f != 0 || selectors >> 16 != 0 {
-        return Err(DecodeError::UnsupportedLayout(
-            "quad flags",
-            descriptor,
-            selectors,
-        ));
+        return Err(DecodeError::UnsupportedLayout("quad flags", descriptor, selectors));
     }
     if paired != (second_id != u32::MAX) || paired != (selectors >> 8 != 0) {
-        return Err(DecodeError::InvalidTriangle(
-            "quad pair descriptor",
-            descriptor,
-        ));
+        return Err(DecodeError::InvalidTriangle("quad pair descriptor", descriptor));
     }
     // The first triangle uses corners 0,1,2. Its neighbour shares the edge 1,2 with
     // reversed winding. Each selector rotates the vertices back to original index order.
@@ -224,31 +184,16 @@ fn decode_leaf(
             2 => 1,
             4 => 2,
             _ => {
-                return Err(DecodeError::UnsupportedLayout(
-                    "quad rotation",
-                    descriptor,
-                    selectors,
-                ));
+                return Err(DecodeError::UnsupportedLayout("quad rotation", descriptor, selectors));
             }
         };
         let mut corners = [[0, 1, 2], [1, 3, 2]][side];
         corners.rotate_left(rotation);
-        let vertices = corners
-            .map(|corner| [0, 1, 2].map(|axis| f32::from_bits(word(node, 3 * corner + axis))));
-        if !vertices
-            .iter()
-            .all(|v| (0..3).all(|a| min[a] <= v[a] && v[a] <= max[a]))
-        {
-            return Err(DecodeError::InvalidTriangle(
-                "vertex outside BVH bounds",
-                word(node, 13 + side),
-            ));
+        let vertices = corners.map(|corner| [0, 1, 2].map(|axis| f32::from_bits(word(node, 3 * corner + axis))));
+        if !vertices.iter().all(|v| (0..3).all(|a| min[a] <= v[a] && v[a] <= max[a])) {
+            return Err(DecodeError::InvalidTriangle("vertex outside BVH bounds", word(node, 13 + side)));
         }
-        out.push(Triangle {
-            geometry: descriptor >> 8,
-            primitive: word(node, 13 + side),
-            vertices,
-        });
+        out.push(Triangle { geometry: descriptor >> 8, primitive: word(node, 13 + side), vertices });
     }
     Ok(())
 }

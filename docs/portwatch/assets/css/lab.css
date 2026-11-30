@@ -94,6 +94,7 @@ fieldset:disabled { opacity: .5; }
 .shot-help ol { margin: 10px 0 8px; padding-left: 20px; }
 .shot-help li { margin: 6px 0; }
 .shot-help ul { margin: 4px 0; padding-left: 18px; }
+.shot-help code { overflow-wrap: anywhere; } /* the gamescope commands are long for a phone */
 
 /* Flag dialog (openFlag() in lab-app.js): the same card, left-aligned for the form. */
 .lab-flag { text-align: left; }

@@ -25,16 +25,23 @@ pub(crate) static MODELS: LazyLock<Models> = LazyLock::new(models::silicon_rans)
 /// The BCPack formats this crate decodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
+    /// BC1.
     Bc1,
+    /// BC3.
     Bc3,
+    /// BC4.
     Bc4,
+    /// BC5.
     Bc5,
+    /// BC6H.
     Bc6h,
+    /// BC7.
     Bc7,
 }
 
 impl Format {
     /// From `DSTORAGE_BCPACK_MODE`; BC2 is not decoded.
+    #[must_use]
     pub fn from_mode(mode: u64) -> Option<Format> {
         Some(match mode {
             1 => Format::Bc1,
@@ -47,14 +54,17 @@ impl Format {
         })
     }
 
+    /// Bytes in one compressed 4×4 block.
+    #[must_use]
     pub fn block_bytes(self) -> usize {
         match self {
             Format::Bc1 | Format::Bc4 => 8,
-            _ => 16,
+            Format::Bc3 | Format::Bc5 | Format::Bc6h | Format::Bc7 => 16,
         }
     }
 
     /// Symbol widths of the format's lanes.
+    #[must_use]
     pub fn widths(self) -> &'static [u8] {
         match self {
             Format::Bc1 => &[8, 8, 5, 6, 5, 5, 6, 5, 8, 8, 8, 8],
@@ -67,6 +77,11 @@ impl Format {
     }
 
     /// Decodes the entropy layer of a stream that unpacks to `bytes` bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadAlphabet`] when `bytes` is zero or not whole blocks of this format, and the errors of
+    /// [`lanes::decode_slice`].
     pub fn symbols(self, data: &[u8], bytes: usize) -> Result<Symbols, Error> {
         if bytes == 0 || !bytes.is_multiple_of(self.block_bytes()) {
             return Err(Error::BadAlphabet);
@@ -76,49 +91,49 @@ impl Format {
 }
 
 /// Two 4-bit symbols as one byte, `even` on the even bits.
+#[must_use]
 pub fn interleave(even: u16, odd: u16) -> u8 {
-    (0..4).fold(0, |b, k| {
-        b | ((even >> k & 1) as u8) << (2 * k) | ((odd >> k & 1) as u8) << (2 * k + 1)
-    })
+    (0..4).fold(0, |b, k| b | ((even >> k & 1) as u8) << (2 * k) | ((odd >> k & 1) as u8) << (2 * k + 1))
 }
 
 /// The even-bit and odd-bit nibbles of a byte.
+#[must_use]
 pub fn deinterleave(b: u8) -> (u16, u16) {
-    (0..4).fold((0, 0), |(e, o), k| {
-        (
-            e | u16::from(b >> (2 * k) & 1) << k,
-            o | u16::from(b >> (2 * k + 1) & 1) << k,
-        )
-    })
+    (0..4).fold((0, 0), |(e, o), k| (e | u16::from(b >> (2 * k) & 1) << k, o | u16::from(b >> (2 * k + 1) & 1) << k))
 }
 
 /// 0, 1, 2, 3, 4 to 0, -1, 1, -2, 2.
+#[must_use]
 pub fn unzigzag(v: u16) -> i32 {
     let v = i32::from(v);
     if v & 1 != 0 { -((v + 1) >> 1) } else { v >> 1 }
 }
 
 /// A zigzag residual as a value modulo `2^bits`.
+#[must_use]
 pub fn residual(v: u16, bits: u32) -> u8 {
-    (unzigzag(v) & ((1 << bits) - 1)) as u8
+    ((unzigzag(v) & ((1 << bits) - 1)).cast_unsigned() & 0xff) as u8
 }
 
 /// The endpoint and index references from the lane-0 and lane-1 bytes.
+#[must_use]
 pub fn references(d: u8, x: u8) -> (usize, usize) {
-    (
-        ((i32::from(x) + unzigzag(u16::from(d))) & 0xff) as usize,
-        usize::from(x),
-    )
+    (((i32::from(x) + unzigzag(u16::from(d))) & 0xff).cast_unsigned() as usize, usize::from(x))
 }
 
 /// Where reference `r` of block `i` points.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
+    /// No reference: a zero block.
     Zero,
+    /// An earlier block of this record.
     Block(usize),
+    /// An entry of the format's dictionary.
     Dictionary(usize),
 }
 
+/// Where reference `r` of block `i` points.
+#[must_use]
 pub fn source(i: usize, r: usize) -> Source {
     if r == 0 {
         Source::Zero
@@ -143,6 +158,10 @@ pub struct Report {
 
 /// Decodes a BCPack stream of `format` into `out`, whose length is the
 /// unpacked size. Only zero bytes may follow the stream.
+///
+/// # Errors
+///
+/// The errors of [`Format::symbols`], and for BC6H those of [`bc6h::assemble`](crate::bc6h::assemble).
 pub fn decode(format: Format, data: &[u8], out: &mut [u8]) -> Result<Report, Error> {
     let symbols = format.symbols(data, out.len())?;
     Ok(match format {

@@ -1,6 +1,7 @@
 use super::*;
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDirectoryW, which Miri cannot emulate")]
 fn a_directory_is_listed_once_and_extended() {
     let dir = std::env::temp_dir().join(format!("tuxbox-names-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
@@ -25,6 +26,7 @@ fn a_pause_stays_a_fraction_of_the_time_already_waited() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDirectoryW, which Miri cannot emulate")]
 fn a_reply_is_looked_for_once_the_host_removes_the_request() {
     let dir = std::env::temp_dir().join(format!("tuxbox-reply-due-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
@@ -41,20 +43,28 @@ fn a_reply_is_looked_for_once_the_host_removes_the_request() {
 fn a_reply_ends_the_wait() {
     let mut pauses = 0;
     let mut looks = 0;
-    let reply = await_reply(Duration::from_secs(90), |_| pauses += 1, || {
-        looks += 1;
-        (looks == 3).then_some("reply")
-    });
+    let reply = await_reply(
+        Duration::from_secs(90),
+        |_| pauses += 1,
+        || {
+            looks += 1;
+            (looks == 3).then_some("reply")
+        },
+    );
     assert_eq!((reply, looks, pauses), (Some("reply"), 3, 2));
 }
 
 #[test]
 fn waiting_ends_when_the_limit_passes() {
     let mut looks = 0;
-    let reply = await_reply(Duration::ZERO, |_| panic!("paused past the limit"), || {
-        looks += 1;
-        None::<()>
-    });
+    let reply = await_reply(
+        Duration::ZERO,
+        |_| panic!("paused past the limit"),
+        || {
+            looks += 1;
+            None::<()>
+        },
+    );
     assert_eq!((reply, looks), (None, 1));
 }
 
@@ -98,6 +108,7 @@ fn runtime_cache_evicts_fifo_and_isolates_stages() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDirectoryW, which Miri cannot emulate")]
 fn publish_translation_writes_atomically_and_cleans_pending_on_error() {
     let dir = std::env::temp_dir().join(format!("tuxbox-publish-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();

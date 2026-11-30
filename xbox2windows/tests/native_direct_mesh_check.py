@@ -1,4 +1,5 @@
 """Source-built mesh ISA, direct DXIL validation and fail-closed controls."""
+import json
 from pathlib import Path
 import re
 import struct
@@ -32,6 +33,55 @@ def assert_position_x(text, result_op):
     ), result_op
 
 
+def check_profile_writer(folder, archive, profile, blob):
+    # Desktop state from the one-RTV native fixture in startup_indirect_draw_indexed.cpp.
+    state = {
+        "version": 2,
+        "mesh": dict(threads=64, vertices=3, primitives=1, topology=2, group_stride=64, wave_size=64),
+        "blend": dict(alpha_to_coverage=0, independent=0, targets=[
+            dict(blend_enable=0, logic_op_enable=0, src=2, dest=1, op=1,
+                 src_alpha=2, dest_alpha=1, op_alpha=1, logic_op=4, write_mask=15)]),
+        "rasterizer": dict(fill_mode=3, cull_mode=1, front_ccw=0, depth_bias=0, depth_bias_clamp=0,
+                           slope_scaled_depth_bias=0, depth_clip=1, multisample=0, antialiased_line=0,
+                           forced_sample_count=0, conservative_raster=0),
+        "depth_stencil": {
+            "depth_enable": 0, "depth_write_mask": 0, "depth_func": 8, "stencil_enable": 0,
+            "stencil_read_mask": 0, "stencil_write_mask": 0,
+            "front_face": {"fail": 0, "depth_fail": 0, "pass": 0, "func": 0},
+            "back_face": {"fail": 0, "depth_fail": 0, "pass": 0, "func": 0},
+        },
+        "rt_formats": [28],
+        "depth_format": 0,
+        "samples": dict(count=1, quality=0, mask=0xffffffff),
+        "pixel": dict(enable=0, address=0, wave_size=64),
+    }
+    reviewed = folder / "reviewed.json"
+    output = folder / "authored"
+    output.mkdir()
+    tool = Path(__file__).resolve().parents[1] / "tools" / "startup" / "mesh57_profile.py"
+
+    def run(record, error=None):
+        reviewed.write_text(json.dumps(record), encoding="utf-8")
+        result = subprocess.run([sys.executable, "-B", tool, archive, reviewed, output], capture_output=True, text=True)
+        if error:
+            assert result.returncode and error in result.stderr and not list(output.iterdir()), result
+        else:
+            assert result.returncode == 0, result.stderr
+            assert (output / profile.name).read_bytes() == blob
+            (output / profile.name).unlink()
+
+    run(state)
+    run(dict(state, samples=dict(count=1, mask=0xffffffff)), "missing ['quality']")
+    run(dict(state, version=7), "expected profile version")
+    run(dict(state, version=1), "unexpected ['pixel']")
+    run(dict(state, version=3, constant=dict(sgpr=12, root_parameter=4, count=1)),
+        "creation root disagrees with profile version")
+    capture = archive.read_bytes()
+    archive.write_bytes(capture[:-1])
+    run(state, "creation archive lengths disagree")
+    archive.write_bytes(capture)
+
+
 def checked_pixel_entry(folder, compiler, sdk):
     from mesh57_pixel_entry import pixel_entry
     from gfx2hlsl import fnv, mesh57_key
@@ -61,8 +111,14 @@ def checked_pixel_entry(folder, compiler, sdk):
     parts = fixed + [root, ms, ps]
     header = bytearray(532)
     struct.pack_into("<8s6I", header, 0, b"X2WM572", *map(len, parts))
+    struct.pack_into("<6I", header, 32, 64, 3, 1, 2, 64, 64)
+    struct.pack_into("<9IB", header, 64, 0, 0, 2, 1, 1, 2, 1, 1, 4, 15)
+    for offset, value in ((384, 3), (388, 1), (408, 1), (436, 8), (480, 28), (512, 1),
+                          (520, 1), (528, 0xffffffff)):
+        struct.pack_into("<I", header, offset, value)
     profile = folder / f"{variant:016x}.mesh57-state"
     blob = header + struct.pack("<3I", 0, 0, 64) + b"".join(parts)
+    check_profile_writer(folder, archive, profile, blob)
     profile.write_bytes(blob)
     layout = pixel_entry(request, archive, profile)
     assert layout == "meshps1 0 0 64"

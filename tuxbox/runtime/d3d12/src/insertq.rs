@@ -40,10 +40,11 @@ fn host_has_sse4a() -> bool {
         {
             // Rust 1.95 still marks `__cpuid` unsafe; newer toolchains make it safe.
             #[allow(unused_unsafe)]
+            // SAFETY: `cpuid` only reads processor identification, and every x86-64 CPU has it; leaf
+            // 0x8000_0000 says which extended leaves exist.
             unsafe {
                 let max_extended = core::arch::x86_64::__cpuid(0x8000_0000).eax;
-                max_extended >= 0x8000_0001
-                    && (core::arch::x86_64::__cpuid(0x8000_0001).ecx & (1 << 6)) != 0
+                max_extended >= 0x8000_0001 && (core::arch::x86_64::__cpuid(0x8000_0001).ecx & (1 << 6)) != 0
             }
         }
         #[cfg(not(target_arch = "x86_64"))]
@@ -80,18 +81,14 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Insert> {
 /// The destination's low quadword after the insertion. Field bits shifted
 /// past bit 63 are dropped, as on hardware.
 pub(crate) fn insert_field(destination: u64, source: u64, length: u32, index: u32) -> u64 {
-    let mask = if length == 0 {
-        u64::MAX
-    } else {
-        (1u64 << length) - 1
-    };
+    let mask = if length == 0 { u64::MAX } else { (1u64 << length) - 1 };
     (destination & !(mask << index)) | ((source & mask) << index)
 }
 
 /// Apply the fallback without checking the host CPU. Returns the instruction
 /// that was emulated.
 fn handle_unchecked(context: &mut CONTEXT, start: usize, end: usize) -> Option<Insert> {
-    let rip = context.Rip as usize;
+    let rip = usize::try_from(context.Rip).expect("64-bit usize");
     if !(start..end).contains(&rip) {
         return None;
     }
@@ -115,7 +112,7 @@ pub(crate) fn handle_illegal_instruction(context: &mut CONTEXT, start: usize, en
     if host_has_sse4a() {
         return false;
     }
-    let rip = context.Rip as usize;
+    let rip = usize::try_from(context.Rip).expect("64-bit usize");
     if handle_unchecked(context, start, end).is_none() {
         return false;
     }
@@ -124,10 +121,7 @@ pub(crate) fn handle_illegal_instruction(context: &mut CONTEXT, start: usize, en
     if !logged.contains(&rip) {
         logged.push(rip);
         drop(logged);
-        crate::diagnostics::log(&format!(
-            "emulated unsupported insertq at RVA {:#x} (host lacks SSE4a)",
-            rip - start
-        ));
+        crate::diagnostics::log(&format!("emulated unsupported insertq at RVA {:#x} (host lacks SSE4a)", rip - start));
     }
     true
 }

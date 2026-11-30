@@ -1,0 +1,3 @@
+# X2W_DXIL_MODULE_INVOKE: DxilModule::invoke() merges a readonly and a plain declaration of the
+# same DXIL intrinsic into one "nounwind" declaration, and still throws on other mismatches.
+tests/dxil_module_invoke_check.py

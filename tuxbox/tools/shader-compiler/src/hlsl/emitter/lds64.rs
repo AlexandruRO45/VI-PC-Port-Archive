@@ -91,7 +91,7 @@ impl<'a> Emitter<'a> {
         let s = &ins.src;
         let d = ins.dst.first().copied();
         let rtn = m.contains("_rtn");
-        let off = ins.aux.imm as u32;
+        let off = crate::rdna2::low_word(ins.aux.imm);
         let addr = r(&s[0])?;
         let t = self.tmp;
         self.tmp += 1;
@@ -112,7 +112,10 @@ impl<'a> Emitter<'a> {
 
         let op = m.replace("_rtn", "");
         let d0 = self.read_vgpr_u64(&s[1])?;
-        self.line(&format!("uint64_t t{t} = 0ULL; uint64_t t{t}d0 = {d0}; uint t{t}q = ({addr} + {:#x}u) >> 3;", off & 0xffff));
+        self.line(&format!(
+            "uint64_t t{t} = 0ULL; uint64_t t{t}d0 = {d0}; uint t{t}q = ({addr} + {:#x}u) >> 3;",
+            off & 0xffff
+        ));
 
         if matches!(op.as_str(), "ds_mskor_b64" | "ds_cmpst_b64" | "ds_cmpst_f64") {
             let d1 = self.read_vgpr_u64(&s[2])?;

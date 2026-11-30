@@ -16,9 +16,9 @@
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
-use windows::Win32::System::Memory::{VirtualAlloc, MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE};
+use windows::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
 
-use super::{recording, List};
+use super::{List, recording};
 
 const CHUNK: usize = 1 << 20;
 
@@ -46,8 +46,9 @@ fn take_chunk(free: &mut Vec<Chunk>, bytes: usize) -> Option<Chunk> {
         return Some(free.swap_remove(index));
     }
     let size = bytes.max(CHUNK).checked_next_multiple_of(0x10000)?;
+    // SAFETY: a new allocation at an address the OS picks.
     let base = unsafe { VirtualAlloc(None, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
-    (!base.is_null()).then(|| Chunk { base: base as usize, size })
+    (!base.is_null()).then_some(Chunk { base: base as usize, size })
 }
 
 /// Bump-allocate `bytes` aligned to `alignment` from the allocator's arena.
@@ -80,12 +81,16 @@ pub(crate) fn release(allocator: usize) {
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn allocate_slot(list: &List, bytes: u32, alignment: u32) -> *mut core::ffi::c_void {
     let allocator = std::sync::Arc::as_ptr(&recording(list).resources) as usize;
     let result = allocate(allocator, bytes as usize, (alignment as usize).max(1));
     static FIRST: std::sync::Once = std::sync::Once::new();
-    crate::diagnostics::log_once(&FIRST, || format!(
-        "slot 148 list memory bytes={bytes} alignment={alignment} -> {:#x}", result.unwrap_or(0)));
+    crate::diagnostics::log_once(&FIRST, || {
+        format!("slot 148 list memory bytes={bytes} alignment={alignment} -> {:#x}", result.unwrap_or(0))
+    });
     result.map_or(core::ptr::null_mut(), |address| address as *mut _)
 }
 

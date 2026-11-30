@@ -3,9 +3,14 @@ use std::{collections::BTreeMap, sync::Mutex};
 
 fn pool(registry: &Buffers, address: u64) -> Arc<Buffer> {
     let pool = Arc::new(Buffer {
-        native: None, start: address, bytes: 0x1000, kind: Kind::Structure,
-        targets: Mutex::new(BTreeMap::new()), sizes: Mutex::new(BTreeMap::new()),
-        extents: Mutex::new(BTreeMap::new()), mappings: registry.mappings.clone(),
+        native: None,
+        start: address,
+        bytes: 0x1000,
+        kind: Kind::Structure,
+        targets: Mutex::new(BTreeMap::new()),
+        sizes: Mutex::new(BTreeMap::new()),
+        extents: Mutex::new(BTreeMap::new()),
+        mappings: registry.mappings.clone(),
     });
     lock(&registry.index).entry((Kind::Structure, address)).or_default().push(pool.clone());
     pool
@@ -35,6 +40,7 @@ fn submission_uses_only_the_queue_published_address() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetErrorInfo, which Miri cannot emulate")]
 fn a_retained_old_pool_does_not_resurrect_a_recycled_address() {
     let registry = Buffers::default();
     let old = pool(&registry, 0x1000);
@@ -49,6 +55,7 @@ fn a_retained_old_pool_does_not_resurrect_a_recycled_address() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetErrorInfo, which Miri cannot emulate")]
 fn ambiguous_pools_still_refuse_even_if_the_published_va_matches() {
     let registry = Buffers::default();
     let first = pool(&registry, 0x1000);

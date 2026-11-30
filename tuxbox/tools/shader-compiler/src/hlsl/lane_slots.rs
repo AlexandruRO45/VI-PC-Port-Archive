@@ -22,7 +22,7 @@
 //! its base: a constant, or a scalar added by an instruction that runs once,
 //! for the whole wave, before the first branch. Slots with different bases
 //! never merge, at a join or a select.
-use super::{branch_pc, Emitter, Enc, Insn, Opnd};
+use super::{Emitter, Enc, Insn, Opnd, branch_pc};
 use std::collections::HashMap;
 
 /// The wave-uniform part of a slot.
@@ -50,8 +50,8 @@ pub(super) type State = HashMap<u8, Lane>;
 
 fn constant(o: Option<&Opnd>) -> Option<i64> {
     match o {
-        Some(Opnd::ConstInt(v)) => Some(i64::from(*v)),
-        Some(Opnd::Literal(v)) => Some(i64::from(*v as i32)),
+        Some(Opnd::ConstInt(v)) => Some(*v),
+        Some(Opnd::Literal(v)) => Some(i64::from((*v).cast_signed())),
         _ => None,
     }
 }
@@ -74,7 +74,9 @@ fn slot(state: &State, o: Option<&Opnd>) -> Option<Base> {
 pub(super) fn wave64(code: &[Insn]) -> bool {
     code.iter().any(|i| {
         i.dst.iter().chain(&i.src).any(|o| matches!(o, Opnd::ExecHi))
-            || (i.mnemonic.starts_with("s_") && i.mnemonic.ends_with("_b64") && i.dst.iter().chain(&i.src).any(|o| matches!(o, Opnd::ExecLo)))
+            || (i.mnemonic.starts_with("s_")
+                && i.mnemonic.ends_with("_b64")
+                && i.dst.iter().chain(&i.src).any(|o| matches!(o, Opnd::ExecLo)))
     })
 }
 
@@ -94,9 +96,11 @@ struct Shape {
 fn scalar_constant(code: &[Insn], shape: &Shape, idx: usize, reg: u8) -> Option<i64> {
     for i in (0..idx).rev() {
         let op = &code[i];
-        if op.dst.contains(&Opnd::Sgpr(reg)) || (op.mnemonic.ends_with("_b64") && op.dst.contains(&Opnd::Sgpr(reg.wrapping_sub(1)))) {
+        if op.dst.contains(&Opnd::Sgpr(reg))
+            || (op.mnemonic.ends_with("_b64") && op.dst.contains(&Opnd::Sgpr(reg.wrapping_sub(1))))
+        {
             return match op.mnemonic.as_str() {
-                "s_movk_i32" => Some(i64::from(op.aux.imm as i16)),
+                "s_movk_i32" => Some(op.aux.imm), // Already a sign-extended SIMM16.
                 "s_mov_b32" => constant(op.src.first()),
                 _ => None,
             };
@@ -118,18 +122,22 @@ fn transfer(code: &[Insn], shape: &Shape, state: &State, idx: usize) -> Option<L
         "v_mbcnt_lo_u32_b32" if constant(s.first()) == Some(-1) && constant(s.get(1)) == Some(0) => {
             Some(if shape.wave64 { Lane::Low } else { Lane::Index })
         }
-        "v_mbcnt_hi_u32_b32" if constant(s.first()) == Some(-1) && matches!(fact(state, s.get(1)), Some(Lane::Low | Lane::Index)) => {
+        "v_mbcnt_hi_u32_b32"
+            if constant(s.first()) == Some(-1) && matches!(fact(state, s.get(1)), Some(Lane::Low | Lane::Index)) =>
+        {
             Some(Lane::Index)
         }
         "v_mov_b32" => fact(state, s.first()),
-        "v_lshlrev_b32" if constant(s.first()) == Some(2) && fact(state, s.get(1)) == Some(Lane::Index) => Some(Lane::Slot(Base::Const(0))),
+        "v_lshlrev_b32" if constant(s.first()) == Some(2) && fact(state, s.get(1)) == Some(Lane::Index) => {
+            Some(Lane::Slot(Base::Const(0)))
+        }
         "v_lshl_add_u32" if fact(state, s.first()) == Some(Lane::Index) && constant(s.get(1)) == Some(2) => {
             let value = match s.get(2) {
                 Some(Opnd::Sgpr(reg)) => scalar_constant(code, shape, idx, *reg),
                 o => constant(o),
             };
             match (value, s.get(2)) {
-                (Some(c), _) => Some(Lane::Slot(Base::Const((c & (row - 1)) as u32))),
+                (Some(c), _) => Some(Lane::Slot(Base::Const(u32::try_from(c & (row - 1)).ok()?))),
                 (None, Some(Opnd::Sgpr(_))) if idx < shape.prologue => Some(Lane::Slot(Base::Def(idx))),
                 _ => None,
             }
@@ -146,7 +154,7 @@ fn transfer(code: &[Insn], shape: &Shape, state: &State, idx: usize) -> Option<L
             let base = slot(state, s.get(b))?;
             (mask & (row - 4) == row - 4 && mask & 3 == 0).then_some(Lane::Slot(match base {
                 Base::Const(r) => Base::Const(r & !3),
-                def => def,
+                def @ Base::Def(_) => def,
             }))
         }),
         // Flags kept above the row: bits that leave the slot's low bits alone.
@@ -156,7 +164,8 @@ fn transfer(code: &[Insn], shape: &Shape, state: &State, idx: usize) -> Option<L
         }),
         "v_and_or_b32" => {
             let base = slot(state, s.get(2))?;
-            (constant(s.first()).is_some_and(low_clear) || constant(s.get(1)).is_some_and(low_clear)).then_some(Lane::Slot(base))
+            (constant(s.first()).is_some_and(low_clear) || constant(s.get(1)).is_some_and(low_clear))
+                .then_some(Lane::Slot(base))
         }
         "v_bfe_u32" if constant(s.get(1)) == Some(0) && constant(s.get(2)).is_some_and(|w| w < 32 && 1 << w >= row) => {
             slot(state, s.first()).map(Lane::Slot)
@@ -180,7 +189,8 @@ pub(super) fn slots(code: &[Insn]) -> Vec<Option<State>> {
     let first_target = code.iter().filter(|op| branch(op)).map(|op| target(op).unwrap_or(0)).min().unwrap_or(n);
     let wave64 = wave64(code);
     let targets = code.iter().filter(|op| branch(op)).filter_map(target).collect();
-    let shape = Shape { wave64, row: if wave64 { 256 } else { 128 }, prologue: first_branch.min(first_target + 1), targets };
+    let shape =
+        Shape { wave64, row: if wave64 { 256 } else { 128 }, prologue: first_branch.min(first_target + 1), targets };
     let successors = |i: usize| -> Vec<usize> {
         let op = &code[i];
         if op.mnemonic == "s_endpgm" {
@@ -211,7 +221,10 @@ pub(super) fn slots(code: &[Insn]) -> Vec<Option<State>> {
             }
         }
         // Wider results end the facts of the registers they also fill.
-        if let (Some(Opnd::Vgpr(v)), true) = (op.dst.first(), op.mnemonic.contains("_b64") || op.mnemonic.contains("dwordx") || op.mnemonic.contains("bvh")) {
+        if let (Some(Opnd::Vgpr(v)), true) = (
+            op.dst.first(),
+            op.mnemonic.contains("_b64") || op.mnemonic.contains("dwordx") || op.mnemonic.contains("bvh"),
+        ) {
             for k in 1..4 {
                 state.remove(&v.wrapping_add(k));
             }
@@ -223,7 +236,8 @@ pub(super) fn slots(code: &[Insn]) -> Vec<Option<State>> {
             let merged = match &states[next] {
                 None => Some(state.clone()),
                 Some(old) => {
-                    let joined: State = old.iter().filter(|(k, v)| state.get(k) == Some(v)).map(|(k, v)| (*k, *v)).collect();
+                    let joined: State =
+                        old.iter().filter(|(k, v)| state.get(k) == Some(v)).map(|(k, v)| (*k, *v)).collect();
                     (joined.len() != old.len()).then_some(joined)
                 }
             };

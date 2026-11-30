@@ -15,6 +15,18 @@
 //! without the DLL still passes. With it, every case runs through both
 //! implementations and the resulting `XG_RESOURCE_LAYOUT` bytes are compared.
 //! A mismatch exits 1 and names the first differing byte.
+// Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::undocumented_unsafe_blocks,
+        clippy::unwrap_used,
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss,
+        clippy::cast_lossless
+    )
+)]
 
 use std::env;
 use std::ffi::c_void;
@@ -31,7 +43,7 @@ const TILE_256B_S: u32 = 0x101;
 const TILE_256B_D: u32 = 0x102;
 /// `XG_TEXTURE_LAYOUT_SWIZZLE_MODE_4KB_S`, the tiled layout these textures use.
 const TILE_4K_S: u32 = 0x105;
-const E_NOTIMPL: i32 = 0x8000_4001u32 as i32;
+const E_NOTIMPL: i32 = 0x8000_4001u32.cast_signed();
 
 /// Offset of `XG_RESOURCE_LAYOUT.Plane[0]` and the size of one plane.
 const PLANE_OFFSET: usize = 0x18;
@@ -97,7 +109,6 @@ enum Ours {
     Microtile,
     Sparse64k,
     Depth,
-    Multisampled,
     Volume4k,
     VolumeLinear,
 }
@@ -109,7 +120,6 @@ impl Ours {
             Self::Microtile => Plane::compute_microtile(desc),
             Self::Sparse64k => Plane::compute_sparse_64k(desc),
             Self::Depth => Err(E_NOTIMPL),
-            Self::Multisampled => Plane::compute_64k_color(desc),
             Self::Volume4k => Plane::compute_4k_volume(desc),
             Self::VolumeLinear => Plane::compute_linear_volume(desc),
         }
@@ -120,8 +130,10 @@ impl Ours {
     }
 }
 
-fn bytes_of<T>(value: &T) -> &[u8] {
-    unsafe { std::slice::from_raw_parts(value as *const T as *const u8, size_of::<T>()) }
+fn bytes_of(value: &Plane) -> &[u8] {
+    // SAFETY: `Plane` is `repr(C)` with explicit padding fields and an asserted size, so
+    // every one of its bytes is initialised; the slice borrows it for its lifetime.
+    unsafe { std::slice::from_raw_parts((value as *const Plane).cast::<u8>(), size_of::<Plane>()) }
 }
 
 const fn desc(format: u32, width: u64, height: u32, mips: u16, slices: u16) -> Desc {
@@ -163,10 +175,8 @@ fn cases() -> Vec<(String, Desc, Ours)> {
         ("bc1 512x512 10mips 6 slices", desc(71, 512, 512, 10, 6), Ours::Compute),
         ("rgba8 1024x1024 11mips 8 slices", desc(28, 1024, 1024, 11, 8), Ours::Compute),
     ];
-    let mut out: Vec<(String, Desc, Ours)> = base
-        .into_iter()
-        .map(|(name, desc, ours)| (name.to_string(), desc, ours))
-        .collect();
+    let mut out: Vec<(String, Desc, Ours)> =
+        base.into_iter().map(|(name, desc, ours)| (name.to_string(), desc, ours)).collect();
     // A linear copy of the same resources, as a render target or readback uses.
     let mut linear = Vec::new();
     for (name, case, ours) in &out {
@@ -208,16 +218,8 @@ fn cases() -> Vec<(String, Desc, Ours)> {
     // Volumes: linear and 4 KiB swizzled.
     let mut volumes = Vec::new();
     for (format, name) in [(28u32, "rgba8"), (61, "r8"), (71, "bc1")] {
-        for (w, h, d, mips) in [
-            (256u64, 256u32, 64u16, 1u16),
-            (256, 256, 64, 9),
-            (64, 64, 8, 7),
-            (512, 512, 32, 1),
-        ] {
-            for (layout, ours, label) in [
-                (TILE_4K_S, Ours::Volume4k, "4k"),
-                (LINEAR, Ours::VolumeLinear, "linear"),
-            ] {
+        for (w, h, d, mips) in [(256u64, 256u32, 64u16, 1u16), (256, 256, 64, 9), (64, 64, 8, 7), (512, 512, 32, 1)] {
+            for (layout, ours, label) in [(TILE_4K_S, Ours::Volume4k, "4k"), (LINEAR, Ours::VolumeLinear, "linear")] {
                 let mut case = desc(format, w, h, mips, d);
                 case.layout = layout;
                 case.alignment = if layout == LINEAR { 256 } else { 0 };
@@ -265,7 +267,7 @@ struct Totals {
 
 fn run_depth(name: &str, desc: &Desc, compute2d: Compute2D, totals: &mut Totals) {
     let request = Texture2DDesc {
-        width: desc.width as u32,
+        width: u32::try_from(desc.width).expect("the oracle's widths are at most 16384"),
         height: desc.height,
         mip_levels: 1,
         array_size: u32::from(desc.slices),
@@ -280,6 +282,8 @@ fn run_depth(name: &str, desc: &Desc, compute2d: Compute2D, totals: &mut Totals)
         pitch: 0,
     };
     let mut theirs = [0u8; LAYOUT_BYTES];
+    // SAFETY: the console's calculator reads one `Texture2DDesc` and writes a layout, for
+    // which `theirs` has `LAYOUT_BYTES`, the layout's size.
     let status = unsafe { compute2d(&request, theirs.as_mut_ptr()) };
     let depth = match DepthStencil::compute(desc) {
         Ok(depth) => depth,
@@ -292,8 +296,8 @@ fn run_depth(name: &str, desc: &Desc, compute2d: Compute2D, totals: &mut Totals)
             } else {
                 println!(
                     "{name:<34} ours rejected 0x{:08X}, console 0x{:08X}",
-                    code as u32,
-                    status as u32
+                    code.cast_unsigned(),
+                    status.cast_unsigned()
                 );
                 totals.mismatched += 1;
             }
@@ -301,39 +305,32 @@ fn run_depth(name: &str, desc: &Desc, compute2d: Compute2D, totals: &mut Totals)
         }
     };
     if status < 0 {
-        println!(
-            "{name:<34} console rejected 0x{:08X}, ours produced {} bytes",
-            status as u32,
-            depth.size()
-        );
+        println!("{name:<34} console rejected 0x{:08X}, ours produced {} bytes", status.cast_unsigned(), depth.size());
         totals.rejected += 1;
         return;
     }
-    let total_size = u64::from_le_bytes(theirs[0..8].try_into().unwrap());
-    let planes = u32::from_le_bytes(theirs[20..24].try_into().unwrap());
+    let total_size = u64::from_le_bytes(theirs[0..8].try_into().expect("a 8-byte range"));
+    let planes = u32::from_le_bytes(theirs[20..24].try_into().expect("a 4-byte range"));
     let index = depth.depth_index() as usize;
     let mut diffs = Vec::new();
     if total_size != depth.size() {
         diffs.push(format!("size ours {} console {total_size}", depth.size()));
     }
-    if planes < 1 + index as u32 {
+    if planes < 1 + u32::try_from(index).expect("a plane index") {
         diffs.push(format!("planes console {planes}"));
     }
     let data = depth.data_plane(false);
     let start = PLANE_OFFSET + index * PLANE_BYTES;
     let their_data = &theirs[start..start + PLANE_BYTES];
-    if let Some(offset) = bytes_of(&data)
-        .iter()
-        .zip(their_data.iter())
-        .position(|(a, b)| a != b)
-    {
+    if let Some(offset) = bytes_of(&data).iter().zip(their_data.iter()).position(|(a, b)| a != b) {
         diffs.push(format!(
             "data plane byte 0x{offset:03X} ours {:02x?} console {:02x?}",
             &bytes_of(&data)[offset..(offset + 8).min(PLANE_BYTES)],
             &their_data[offset..(offset + 8).min(PLANE_BYTES)]
         ));
     }
-    let their_htile = u64::from_le_bytes(theirs[PLANE_OFFSET + 8..PLANE_OFFSET + 16].try_into().unwrap());
+    let their_htile =
+        u64::from_le_bytes(theirs[PLANE_OFFSET + 8..PLANE_OFFSET + 16].try_into().expect("a 8-byte range"));
     if their_htile != 0 && their_htile != depth.htile_bytes() {
         diffs.push(format!("htile ours {} console {their_htile}", depth.htile_bytes()));
     }
@@ -352,7 +349,7 @@ fn run(name: &str, desc: &Desc, ours: Ours, compute2d: Compute2D, compute3d: Com
     let mut theirs = [0u8; LAYOUT_BYTES];
     let status = if ours.volume() {
         let request = Texture3DDesc {
-            width: desc.width as u32,
+            width: u32::try_from(desc.width).expect("the oracle's widths are at most 16384"),
             height: desc.height,
             depth: u32::from(desc.slices),
             mip_levels: u32::from(desc.mips),
@@ -364,10 +361,11 @@ fn run(name: &str, desc: &Desc, ours: Ours, compute2d: Compute2D, compute3d: Com
             swizzle_mode: swizzle_mode(desc.layout),
             pitch: 0,
         };
+        // SAFETY: as for the 2D call, with a `Texture3DDesc`.
         unsafe { compute3d(&request, theirs.as_mut_ptr()) }
     } else {
         let request = Texture2DDesc {
-            width: desc.width as u32,
+            width: u32::try_from(desc.width).expect("the oracle's widths are at most 16384"),
             height: desc.height,
             mip_levels: u32::from(desc.mips),
             array_size: u32::from(desc.slices),
@@ -381,6 +379,7 @@ fn run(name: &str, desc: &Desc, ours: Ours, compute2d: Compute2D, compute3d: Com
             swizzle_mode: swizzle_mode(desc.layout),
             pitch: 0,
         };
+        // SAFETY: as above.
         unsafe { compute2d(&request, theirs.as_mut_ptr()) }
     };
 
@@ -388,7 +387,7 @@ fn run(name: &str, desc: &Desc, ours: Ours, compute2d: Compute2D, compute3d: Com
         Ok(plane) => plane.into_abi(),
         Err(code) if code == E_NOTIMPL => {
             if status != 0 {
-                println!("{name:<34} both decline, console 0x{:08X}", status as u32);
+                println!("{name:<34} both decline, console 0x{:08X}", status.cast_unsigned());
                 totals.unsupported += 1;
             } else {
                 println!("{name:<34} unsupported by us, console computed a layout");
@@ -403,37 +402,30 @@ fn run(name: &str, desc: &Desc, ours: Ours, compute2d: Compute2D, compute3d: Com
         Err(code) => {
             println!(
                 "{name:<34} ours rejected 0x{:08X}, console 0x{:08X}",
-                code as u32,
-                status as u32
+                code.cast_unsigned(),
+                status.cast_unsigned()
             );
             totals.mismatched += 1;
             return;
         }
     };
     if status < 0 {
-        println!(
-            "{name:<34} console rejected 0x{:08X}, ours produced {} bytes",
-            status as u32,
-            plane.size
-        );
+        println!("{name:<34} console rejected 0x{:08X}, ours produced {} bytes", status.cast_unsigned(), plane.size);
         totals.rejected += 1;
         return;
     }
 
     // Totals: SizeBytes, BaseAlignmentBytes, MipLevels, Planes.
-    let total_size = u64::from_le_bytes(theirs[0..8].try_into().unwrap());
-    let total_align = u64::from_le_bytes(theirs[8..16].try_into().unwrap());
-    let levels = u32::from_le_bytes(theirs[16..20].try_into().unwrap());
-    let planes = u32::from_le_bytes(theirs[20..24].try_into().unwrap());
+    let total_size = u64::from_le_bytes(theirs[0..8].try_into().expect("a 8-byte range"));
+    let total_align = u64::from_le_bytes(theirs[8..16].try_into().expect("a 8-byte range"));
+    let levels = u32::from_le_bytes(theirs[16..20].try_into().expect("a 4-byte range"));
+    let planes = u32::from_le_bytes(theirs[20..24].try_into().expect("a 4-byte range"));
     let mut diffs = Vec::new();
     if total_size != plane.size {
         diffs.push(format!("size ours {} console {total_size}", plane.size));
     }
     if total_align != plane.alignment {
-        diffs.push(format!(
-            "alignment ours {} console {total_align}",
-            plane.alignment
-        ));
+        diffs.push(format!("alignment ours {} console {total_align}", plane.alignment));
     }
     if levels != plane.mip_count() {
         diffs.push(format!("mips ours {} console {levels}", plane.mip_count()));
@@ -443,11 +435,7 @@ fn run(name: &str, desc: &Desc, ours: Ours, compute2d: Compute2D, compute3d: Com
     }
     let mine = bytes_of(&plane);
     let their_plane = &theirs[PLANE_OFFSET..PLANE_OFFSET + PLANE_BYTES];
-    if let Some(offset) = mine
-        .iter()
-        .zip(their_plane.iter())
-        .position(|(a, b)| a != b)
-    {
+    if let Some(offset) = mine.iter().zip(their_plane.iter()).position(|(a, b)| a != b) {
         diffs.push(format!(
             "plane byte 0x{offset:03X} ours {:02x?} console {:02x?}",
             &mine[offset..(offset + 8).min(mine.len())],
@@ -473,28 +461,34 @@ fn main() -> ExitCode {
     let path = dir.join("xg_xs.dll");
     let mut name = path.to_string_lossy().into_owned().into_bytes();
     name.push(0);
+    // SAFETY: `name` is NUL-terminated (pushed above). Loading runs the library's
+    // initialisation, which is the point: it's the console's own XG library.
     let module = unsafe { LoadLibraryA(name.as_ptr()) };
     if module.is_null() {
         println!(
             "skipped: cannot load {} (error {})",
             path.display(),
+            // SAFETY: reads this thread's last error; no arguments.
             unsafe { GetLastError() }
         );
         return ExitCode::SUCCESS;
     }
-    let (compute2d, compute3d): (Compute2D, Compute3D) = unsafe {
+    // SAFETY: `module` is a loaded library; a missing export comes back null.
+    let found = |name: &core::ffi::CStr| unsafe { GetProcAddress(module, name.as_ptr().cast()) };
+    let (address2d, address3d) = (found(c"XGComputeTexture2DLayout"), found(c"XGComputeTexture3DLayout"));
+    if address2d.is_null() || address3d.is_null() {
+        println!("skipped: {} does not export the XG layout calculators", path.display());
+        return ExitCode::SUCCESS;
+    }
+    // SAFETY: both addresses are non-null exports with the signatures `Compute2D` and `Compute3D` declare.
+    let (compute2d, compute3d) = unsafe {
         (
-            std::mem::transmute(GetProcAddress(module, b"XGComputeTexture2DLayout\0".as_ptr())),
-            std::mem::transmute(GetProcAddress(module, b"XGComputeTexture3DLayout\0".as_ptr())),
+            std::mem::transmute::<*mut c_void, Compute2D>(address2d),
+            std::mem::transmute::<*mut c_void, Compute3D>(address3d),
         )
     };
 
-    let mut totals = Totals {
-        matched: 0,
-        mismatched: 0,
-        unsupported: 0,
-        rejected: 0,
-    };
+    let mut totals = Totals { matched: 0, mismatched: 0, unsupported: 0, rejected: 0 };
     for (name, desc, ours) in cases() {
         run(&name, &desc, ours, compute2d, compute3d, &mut totals);
     }
@@ -503,9 +497,5 @@ fn main() -> ExitCode {
         "summary: {} match, {} mismatch, {} unsupported by us, {} rejected by the console",
         totals.matched, totals.mismatched, totals.unsupported, totals.rejected
     );
-    if totals.mismatched == 0 {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
+    if totals.mismatched == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }

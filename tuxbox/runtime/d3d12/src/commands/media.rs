@@ -1,7 +1,5 @@
 //! Compact Xbox DMA list used by the media renderer to split decoded NV12.
-use super::{
-    CopyLocation, List, ListData, TransitionBarrier, device, parent, recording, translate_batch,
-};
+use super::{CopyLocation, List, ListData, TransitionBarrier, device, parent, recording, translate_batch};
 use crate::device::media::{Plane, alias, native, observe};
 use crate::proxy::{Slots, child_slots};
 use std::{ptr, slice, sync::Arc};
@@ -15,10 +13,7 @@ pub(super) struct Recording {
 }
 impl Recording {
     pub(super) fn new(allocator: &device::Allocator) -> Self {
-        Self {
-            allocator: allocator.state.clone(),
-            pending: None,
-        }
+        Self { allocator: allocator.state.clone(), pending: None }
     }
     fn retain(&self, resources: &[&ID3D12Resource]) -> Result<()> {
         // D3D12 permits list Reset while the GPU is using the old recording.
@@ -58,12 +53,8 @@ pub(super) static SLOTS: Slots<34> = {
 };
 
 fn copy_state(state: D3D12_RESOURCE_STATES) -> std::result::Result<D3D12_RESOURCE_STATES, HRESULT> {
-    if matches!(
-        state,
-        D3D12_RESOURCE_STATE_COMMON
-            | D3D12_RESOURCE_STATE_COPY_SOURCE
-            | D3D12_RESOURCE_STATE_COPY_DEST
-    ) {
+    if matches!(state, D3D12_RESOURCE_STATE_COMMON | D3D12_RESOURCE_STATE_COPY_SOURCE | D3D12_RESOURCE_STATE_COPY_DEST)
+    {
         Ok(state)
     } else if state.0
         & !(D3D12_RESOURCE_STATE_COPY_SOURCE
@@ -80,6 +71,9 @@ fn copy_state(state: D3D12_RESOURCE_STATES) -> std::result::Result<D3D12_RESOURC
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn barriers(list: &List, count: u32, input: *const D3D12_RESOURCE_BARRIER) {
     let mut state = recording(list);
     if !state.prepare_state() || count == 0 {
@@ -95,19 +89,21 @@ unsafe extern "system" fn barriers(list: &List, count: u32, input: *const D3D12_
         state.error = E_INVALIDARG;
         return;
     };
+    // SAFETY: `input` is non-null and `count` non-zero (checked above), and it holds `count` barriers (the
+    // proxy contract).
     let guest = unsafe { slice::from_raw_parts(input, count as usize) };
     let result = translate_batch(
         guest,
         (),
         |b, ()| {
-            if b.Type != D3D12_RESOURCE_BARRIER_TYPE_TRANSITION
-                || b.Flags != D3D12_RESOURCE_BARRIER_FLAG_NONE
-            {
+            if b.Type != D3D12_RESOURCE_BARRIER_TYPE_TRANSITION || b.Flags != D3D12_RESOURCE_BARRIER_FLAG_NONE {
                 return Err(E_NOTIMPL);
             }
             // SAFETY: The active union variant was checked above.
             let mut t = unsafe { ptr::from_ref(b).cast::<TransitionBarrier>().read() };
             let resource =
+                // SAFETY: the barrier's resource is null or a live guest resource (the proxy contract), and
+                // the device is the list's device (commands module docs).
                 unsafe { native(t.resource, parent(&list.parent)) }.map_err(|e| e.code())?;
             media.retain(&[&resource]).map_err(|e| e.code())?;
             t.before = copy_state(t.before)?;
@@ -119,13 +115,7 @@ unsafe extern "system" fn barriers(list: &List, count: u32, input: *const D3D12_
             for t in host.iter().filter(|t| t.before != t.after) {
                 // SAFETY: TransitionBarrier has the desktop layout and the
                 // recording allocator owns the resource throughout execution.
-                unsafe {
-                    (cmd.vtable().ResourceBarrier)(
-                        cmd.as_raw(),
-                        1,
-                        ptr::from_ref(t).cast(),
-                    )
-                };
+                unsafe { (cmd.vtable().ResourceBarrier)(cmd.as_raw(), 1, ptr::from_ref(t).cast()) };
             }
             Ok(())
         },
@@ -135,6 +125,9 @@ unsafe extern "system" fn barriers(list: &List, count: u32, input: *const D3D12_
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn copy(
     list: &List,
     dst: *const CopyLocation,
@@ -148,6 +141,7 @@ unsafe extern "system" fn copy(
     if !state.can_record() {
         return;
     }
+    // SAFETY: `dst` and `src` are null or copy locations for this call (the proxy contract).
     let (Some(dst), Some(src)) = (unsafe { dst.as_ref() }, unsafe { src.as_ref() }) else {
         state.error = E_POINTER;
         return;
@@ -157,11 +151,15 @@ unsafe extern "system" fn copy(
         state.error = E_INVALIDARG;
         return;
     };
+    // SAFETY: both locations name live guest resources (the proxy contract), as `record_copy` requires.
     if let Err(error) = unsafe { record_copy(list, &cmd, media, dst, [x, y, z], src, region.as_ref()) } {
         state.error = error.code();
     }
 }
 
+/// # Safety
+///
+/// `dst` and `src` must name live guest resources of the list's device.
 unsafe fn record_copy(
     list: &List,
     cmd: &ID3D12GraphicsCommandList,
@@ -171,19 +169,23 @@ unsafe fn record_copy(
     src: &CopyLocation,
     region: Option<&D3D12_BOX>,
 ) -> Result<()> {
-    if dst.kind != D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX
-        || src.kind != D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX
-    {
+    if dst.kind != D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX || src.kind != D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX {
         return Err(E_NOTIMPL.into());
     }
+    // SAFETY: both locations are subresource-index copies (checked above), so the unions hold that variant.
     if unsafe { dst.data.SubresourceIndex } != 0 || unsafe { src.data.SubresourceIndex } != 0 {
         return Err(E_INVALIDARG.into());
     }
     let owner = parent(&list.parent);
+    // SAFETY: the destination is a live guest resource (the proxy contract), and `owner` the list's device
+    // (commands module docs).
     let destination = unsafe { native(dst.resource, owner) }?;
+    // SAFETY: `destination` is live; `GetDesc` only reads it.
     let dd = unsafe { destination.GetDesc() };
     let mut from = *src;
     let (source, width, height) =
+        // SAFETY: the source is a live guest resource (the proxy contract), and `owner` the list's device
+        // (commands module docs).
         if let Some((address, desc)) = unsafe { alias(src.resource, owner) } {
             let plane = media.pending.take().ok_or(E_INVALIDARG)?;
             if address != plane.address
@@ -193,27 +195,26 @@ unsafe fn record_copy(
             {
                 return Err(E_INVALIDARG.into());
             }
+            // SAFETY: the plane's source is live; `GetDesc` only reads it.
             let sd = unsafe { plane.source.GetDesc() };
             from.data.SubresourceIndex = 1;
             (plane.source.clone(), sd.Width / 2, sd.Height / 2)
         } else {
+            // SAFETY: the source is a live guest resource (the proxy contract), and `owner` the list's device
+            // (commands module docs).
             let source = unsafe { native(src.resource, owner) }?;
+            // SAFETY: `source` is live; `GetDesc` only reads it.
             let sd = unsafe { source.GetDesc() };
             if sd.Format != DXGI_FORMAT_NV12 || dd.Format != DXGI_FORMAT_R8_UNORM {
                 return Err(E_NOTIMPL.into());
             }
+            // SAFETY: `owner` is the list's device (commands module docs).
             media.pending = Some(unsafe { observe(owner, source.clone()) }?);
             (source, sd.Width, sd.Height)
         };
     let width = u32::try_from(width).map_err(|_| E_INVALIDARG)?;
-    let rect = region.copied().unwrap_or(D3D12_BOX {
-        left: 0,
-        top: 0,
-        front: 0,
-        right: width,
-        bottom: height,
-        back: 1,
-    });
+    let rect =
+        region.copied().unwrap_or(D3D12_BOX { left: 0, top: 0, front: 0, right: width, bottom: height, back: 1 });
     if rect.left >= rect.right
         || rect.right > width
         || rect.top >= rect.bottom
@@ -222,9 +223,7 @@ unsafe fn record_copy(
         || rect.back != 1
         || at[2] != 0
         || u64::from(at[0]) + u64::from(rect.right - rect.left) > dd.Width
-        || at[1]
-            .checked_add(rect.bottom - rect.top)
-            .is_none_or(|end| end > dd.Height)
+        || at[1].checked_add(rect.bottom - rect.top).is_none_or(|end| end > dd.Height)
         || dd.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
         || dd.SampleDesc.Count != 1
     {
@@ -232,10 +231,8 @@ unsafe fn record_copy(
     }
     media.retain(&[&source, &destination])?;
     from.resource = source.as_raw();
-    let to = CopyLocation {
-        resource: destination.as_raw(),
-        ..*dst
-    };
+    let to = CopyLocation { resource: destination.as_raw(), ..*dst };
+    // SAFETY: both locations name live native resources, and `cmd` is the list's open native list.
     unsafe {
         (cmd.vtable().CopyTextureRegion)(
             cmd.as_raw(),

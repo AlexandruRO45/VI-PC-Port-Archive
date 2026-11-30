@@ -18,26 +18,36 @@ impl<'a> Emitter<'a> {
     pub(in crate::hlsl) fn sibling_stride(&self, ins: &Insn) -> Option<u32> {
         let Some(&Opnd::Vgpr(index)) = ins.src.first() else { return None };
         let here = self.insns.iter().position(|i| i.offset == ins.offset)?;
-        let dwords = |m: &str| Self::mubuf_dwords(m).unwrap_or(1) as i64 * 4;
+        let dwords = |m: &str| i64::from(Self::mubuf_dwords(m).unwrap_or(1)) * 4;
         for (j, shift) in self.insns.iter().enumerate() {
             let k = match (shift.mnemonic.as_str(), shift.src.as_slice()) {
                 ("v_lshl_add_u32", [Opnd::Vgpr(v), Opnd::ConstInt(k), ..]) if *v == index => *k,
                 ("v_lshlrev_b32", [Opnd::ConstInt(k), Opnd::Vgpr(v), ..]) if *v == index => *k,
                 _ => continue,
             };
-            if !(2..=10).contains(&k) { continue; }
+            if !(2..=10).contains(&k) {
+                continue;
+            }
             let Some(&Opnd::Vgpr(address)) = shift.dst.first() else { continue };
             // The index holds one value throughout. A no-op does not write it.
             let (from, to) = (here.min(j), here.max(j));
-            if self.insns[from..to].iter().any(|i| i.mnemonic != "v_nop"
-                && i.dst.contains(&Opnd::Vgpr(index))) { continue; }
-            let same = self.insns[j + 1..].iter().take(16)
-                .take_while(|i| i.mnemonic == "v_nop"
-                    || !i.dst.contains(&Opnd::Vgpr(address)) || i.enc == Enc::Mubuf)
-                .any(|i| i.enc == Enc::Mubuf && i.mnemonic.starts_with("buffer_load_dword") && i.aux.mask & 3 == 1
-                    && i.src.first() == Some(&Opnd::Vgpr(address))
-                    && (i.aux.imm..i.aux.imm + dwords(&i.mnemonic)).contains(&ins.aux.imm));
-            if same && ins.aux.imm + dwords(&ins.mnemonic) <= 1 << k { return Some(1 << k); }
+            if self.insns[from..to].iter().any(|i| i.mnemonic != "v_nop" && i.dst.contains(&Opnd::Vgpr(index))) {
+                continue;
+            }
+            let same = self.insns[j + 1..]
+                .iter()
+                .take(16)
+                .take_while(|i| i.mnemonic == "v_nop" || !i.dst.contains(&Opnd::Vgpr(address)) || i.enc == Enc::Mubuf)
+                .any(|i| {
+                    i.enc == Enc::Mubuf
+                        && i.mnemonic.starts_with("buffer_load_dword")
+                        && i.aux.mask & 3 == 1
+                        && i.src.first() == Some(&Opnd::Vgpr(address))
+                        && (i.aux.imm..i.aux.imm + dwords(&i.mnemonic)).contains(&ins.aux.imm)
+                });
+            if same && ins.aux.imm + dwords(&ins.mnemonic) <= 1 << k {
+                return Some(1 << k);
+            }
         }
         None
     }
@@ -69,7 +79,8 @@ impl<'a> Emitter<'a> {
                     self.touch(&Opnd::Sgpr(u8::try_from(rs).ok()?));
                     Some(format!("tb_heap_strides.Load(s{rs} * 4u)"))
                 });
-            let stride = runtime.or_else(|| heap.and_then(|_| self.sibling_stride(ins)).map(|stride| format!("{stride}u")));
+            let stride =
+                runtime.or_else(|| heap.and_then(|_| self.sibling_stride(ins)).map(|stride| format!("{stride}u")));
             // Otherwise the descriptor's word 1 carries the slot's stride (see the
             // heap load in `emit_smem`), decoded like the hardware's V#.
             let stride = stride.or_else(|| {
@@ -82,14 +93,22 @@ impl<'a> Emitter<'a> {
                 return Err("raw buffer IDXEN needs the console descriptor stride".into());
             }
             let mut index = r(&ins.src[0])?;
-            if let Some(stride) = stride { index = format!("({index} * {stride})"); }
+            if let Some(stride) = stride {
+                index = format!("({index} * {stride})");
+            }
             if offset {
                 let Opnd::Vgpr(v) = ins.src[0] else { return Err("invalid indexed raw address".into()) };
                 let byte_offset = Opnd::Vgpr(v.checked_add(1).ok_or("raw address register overflow")?);
                 self.touch(&byte_offset);
                 format!("({index} + {})", r(&byte_offset)?)
-            } else { index }
-        } else if offset { r(&ins.src[0])? } else { "0u".to_string() };
+            } else {
+                index
+            }
+        } else if offset {
+            r(&ins.src[0])?
+        } else {
+            "0u".to_string()
+        };
         let address = format!("raw_addr{}", self.tmp);
         self.tmp += 1;
         self.line(&format!("uint {address} = {vector} + {} + {}u;", r(&ins.src[2])?, ins.aux.imm));
@@ -132,17 +151,14 @@ impl<'a> Emitter<'a> {
                 "uint {packed} = 0u; uint {packed1} = 0u; if (exec_lo & 1u) {{ {packed} = {buffer}.Load({address}); {packed1} = {buffer}.Load({address} + 4u); }}"
             ));
         } else {
-            self.line(&format!(
-                "uint {packed} = 0u; if (exec_lo & 1u) {packed} = {buffer}.Load({address});"
-            ));
+            self.line(&format!("uint {packed} = 0u; if (exec_lo & 1u) {packed} = {buffer}.Load({address});"));
         }
         for channel in 0..=ins.op {
             let value = match ins.aux.imm2 {
                 // BUFFER_FORMAT_16_16_SNORM.
-                24 if channel < 2 => format!(
-                    "asuint(max(-1.0f, float(asint({packed} << {}u) >> 16) / 32767.0f))",
-                    16 - channel * 16
-                ),
+                24 if channel < 2 => {
+                    format!("asuint(max(-1.0f, float(asint({packed} << {}u) >> 16) / 32767.0f))", 16 - channel * 16)
+                }
                 24 => "0u".to_string(),
                 // BUFFER_FORMAT_2_10_10_10_UNORM.
                 50 => {
@@ -154,21 +170,25 @@ impl<'a> Emitter<'a> {
                 60 => format!("(({packed} >> {}u) & 255u)", channel * 8),
                 // BUFFER_FORMAT_32_UINT / 32_FLOAT: X only, then (0, 0, 1).
                 20 | 22 if channel == 0 => packed.clone(),
-                20 | 22 => (if channel == 3 { if ins.aux.imm2 == 22 { "asuint(1.0f)" } else { "1u" } } else { "0u" }).to_string(),
+                20 | 22 => (if channel == 3 { if ins.aux.imm2 == 22 { "asuint(1.0f)" } else { "1u" } } else { "0u" })
+                    .to_string(),
                 // BUFFER_FORMAT_16_FLOAT.
                 13 if channel == 0 => format!("asuint(f16tof32({packed}))"),
                 13 => (if channel == 3 { "asuint(1.0f)" } else { "0u" }).to_string(),
                 // BUFFER_FORMAT_16_16_16_16_UINT: four 16-bit unsigned channels.
                 69 => tbuf_16_16_16_16_uint_channel(channel, &packed, &packed1),
                 // BUFFER_FORMAT_16_16_UNORM / UINT / FLOAT.
-                23 | 27 | 29 if channel >= 2 => (if channel == 3 { if ins.aux.imm2 == 27 { "1u" } else { "asuint(1.0f)" } } else { "0u" }).to_string(),
+                23 | 27 | 29 if channel >= 2 => {
+                    (if channel == 3 { if ins.aux.imm2 == 27 { "1u" } else { "asuint(1.0f)" } } else { "0u" })
+                        .to_string()
+                }
                 23 => format!("asuint(float(({packed} >> {}u) & 65535u) / 65535.0f)", channel * 16),
                 27 => format!("(({packed} >> {}u) & 65535u)", channel * 16),
                 29 => format!("asuint(f16tof32({packed} >> {}u))", channel * 16),
                 _ => return Err(format!("unsupported typed buffer format {}", ins.aux.imm2)),
             };
             let dst = base
-                .checked_add(channel as u8)
+                .checked_add(u8::try_from(channel).expect("one of four channels"))
                 .ok_or("MTBUF destination overflows")?;
             self.wv(&Opnd::Vgpr(dst), &value)?;
         }
@@ -177,7 +197,7 @@ impl<'a> Emitter<'a> {
 
     pub(in crate::hlsl) fn raw_transfer(&mut self, ins: &Insn, slot: u32, is_uav: bool) -> Result<(), String> {
         let buffer = if is_uav { format!("raw_ubuf{slot}") } else { format!("raw_sbuf{slot}") };
-        self.raw_transfer_on(ins, buffer, is_uav)
+        self.raw_transfer_on(ins, &buffer, is_uav)
     }
 
     /// Raw transfer through a heap index held in `src` (compute heap). Stores use the
@@ -186,7 +206,7 @@ impl<'a> Emitter<'a> {
         let store = ins.mnemonic.starts_with("buffer_store_");
         let view = if store { HeapView::RawRw } else { HeapView::Raw };
         let buf = self.bind_heap(view, src);
-        self.raw_transfer_on(ins, buf, store)
+        self.raw_transfer_on(ins, &buf, store)
     }
 
     /// `buffer_load_format_*` with IDXEN through a heap descriptor: a typed view,
@@ -196,7 +216,10 @@ impl<'a> Emitter<'a> {
             return Err("typed heap buffer load with a byte offset unsupported".into());
         }
         let channels = match ins.mnemonic.rsplit('_').next() {
-            Some("x") => 1u8, Some("xy") => 2, Some("xyz") => 3, Some("xyzw") => 4,
+            Some("x") => 1u8,
+            Some("xy") => 2,
+            Some("xyz") => 3,
+            Some("xyzw") => 4,
             _ => return Err(format!("unsupported typed heap load {}", ins.mnemonic)),
         };
         let Opnd::Vgpr(vd) = ins.dst[0] else { return Err("bad vdata".into()) };
@@ -240,7 +263,10 @@ impl<'a> Emitter<'a> {
             return Err("typed heap buffer store with a byte offset unsupported".into());
         }
         let channels = match ins.mnemonic.rsplit('_').next() {
-            Some("x") => 1u8, Some("xy") => 2, Some("xyz") => 3, Some("xyzw") => 4,
+            Some("x") => 1u8,
+            Some("xy") => 2,
+            Some("xyz") => 3,
+            Some("xyzw") => 4,
             _ => return Err(format!("unsupported typed heap store {}", ins.mnemonic)),
         };
         let Opnd::Vgpr(vd) = ins.dst[0] else { return Err("bad vdata".into()) };
@@ -252,27 +278,36 @@ impl<'a> Emitter<'a> {
                 let o = Opnd::Vgpr(vd + k);
                 self.touch(&o);
                 format!("asfloat({})", r(&o)?)
-            } else if k == 3 { "1.0f".into() } else { "0.0f".into() });
+            } else if k == 3 {
+                "1.0f".into()
+            } else {
+                "0.0f".into()
+            });
         }
         self.line(&format!("if (exec_lo & 1u) {buf}[{index}] = float4({});", value.join(", ")));
         Ok(())
     }
 
-    pub(in crate::hlsl) fn raw_transfer_on(&mut self, ins: &Insn, buffer: String, is_uav: bool) -> Result<(), String> {
+    pub(in crate::hlsl) fn raw_transfer_on(&mut self, ins: &Insn, buffer: &str, is_uav: bool) -> Result<(), String> {
         let load = ins.mnemonic.starts_with("buffer_load_");
         if !load && (!is_uav || !ins.mnemonic.starts_with("buffer_store_")) {
             return Err("unsupported write to raw buffer".into());
         }
-        let Opnd::Vgpr(base) = ins.dst[0] else { return Err("raw buffer needs VGPR data".into()); };
+        let Opnd::Vgpr(base) = ins.dst[0] else {
+            return Err("raw buffer needs VGPR data".into());
+        };
         if matches!(
             ins.mnemonic.rsplit('_').next(),
             Some("byte" | "short" | "ubyte" | "sbyte" | "ushort" | "sshort" | "d16" | "hi")
         ) {
             let address = self.raw_address(ins)?;
-            return self.emit_subword_raw(&buffer, is_uav, &ins.mnemonic, &address, ins.dst[0]);
+            return self.emit_subword_raw(buffer, is_uav, &ins.mnemonic, &address, ins.dst[0]);
         }
         let width = match ins.mnemonic.rsplit('_').next() {
-            Some("dword" | "x") => 1, Some("dwordx2") => 2, Some("dwordx3") => 3, Some("dwordx4") => 4,
+            Some("dword" | "x") => 1,
+            Some("dwordx2") => 2,
+            Some("dwordx3") => 3,
+            Some("dwordx4") => 4,
             _ => return Err(format!("unsupported raw buffer transfer {}", ins.mnemonic)),
         };
         let address = self.raw_address(ins)?;
@@ -301,36 +336,62 @@ impl<'a> Emitter<'a> {
     /// A conservative first subset: straight-line compute, explicit finite
     /// CBV root table, unchanged base pair, bounded aligned selector, and
     /// only immediate scalar-buffer consumers of the descriptor words.
-    pub(in crate::hlsl) fn bounded_cbv_offsets(&self, idx: usize, table: u8, base: u16, dst: u16)
-        -> Option<(u8, u32, Vec<(u8,u32)>)>
-    {
+    pub(in crate::hlsl) fn bounded_cbv_offsets(
+        &self,
+        idx: usize,
+        table: u8,
+        base: u16,
+        dst: u16,
+    ) -> Option<(u8, u32, Vec<(u8, u32)>)> {
         use crate::rdna2::clobbers_scalar;
         let ins = self.insns.get(idx)?;
-        if self.ex.stage != Stage::Compute || self.packed.is_some() || self.mesh_bindings.is_some()
-            || self.compute_heap || table != 4 || base != 4 || ins.op != 2
-            || dst < 16 || dst > 102 || dst % 4 != 0
-            || self.insns.len() > 32768 || self.insns.iter().any(|op|
-                !op.is_complete() || op.enc == Enc::Unknown || op.mnemonic.contains('<')
-                || op.mnemonic.starts_with("tb_") || op.mnemonic.starts_with("s_movrel")
-                || op.mnemonic.starts_with("s_subvector_loop")
-                || op.mnemonic.starts_with("s_cbranch") || matches!(op.mnemonic.as_str(),
-                    "s_branch" | "s_setpc_b64" | "s_swappc_b64" | "s_call_b64" |
-                    "s_rfe_b64" | "s_trap"))
-        { return None; }
+        if self.ex.stage != Stage::Compute
+            || self.packed.is_some()
+            || self.mesh_bindings.is_some()
+            || self.compute_heap
+            || table != 4
+            || base != 4
+            || ins.op != 2
+            || !(16..=102).contains(&dst)
+            || !dst.is_multiple_of(4)
+            || self.insns.len() > 32768
+            || self.insns.iter().any(|op| {
+                !op.is_complete()
+                    || op.enc == Enc::Unknown
+                    || op.mnemonic.contains('<')
+                    || op.mnemonic.starts_with("tb_")
+                    || op.mnemonic.starts_with("s_movrel")
+                    || op.mnemonic.starts_with("s_subvector_loop")
+                    || op.mnemonic.starts_with("s_cbranch")
+                    || matches!(
+                        op.mnemonic.as_str(),
+                        "s_branch" | "s_setpc_b64" | "s_swappc_b64" | "s_call_b64" | "s_rfe_b64" | "s_trap"
+                    )
+            })
+        {
+            return None;
+        }
         if self.insns[..idx].iter().any(|op| clobbers_scalar(op, 4) || clobbers_scalar(op, 5)) {
             return None;
         }
         let reg = (ins.raw.get(1)? >> 25) as u8;
-        if reg > 105 || (dst..dst+4).contains(&u16::from(reg)) { return None; }
+        if reg > 105 || (dst..dst + 4).contains(&u16::from(reg)) {
+            return None;
+        }
         let imm = u32::try_from(ins.aux.imm).ok()?;
-        if imm % 32 != 0 { return None; }
+        if imm % 32 != 0 {
+            return None;
+        }
         let mask = code_offset::possible_bits(&self.insns, &branch_targets(&self.insns), idx, reg, 8)?;
         if mask == 0 || mask & 31 != 0 || mask.count_ones() > 4 || imm.checked_add(mask)? > 0x00ff_ffff {
             return None;
         }
         let [range] = self.root_table(table)? else { return None };
-        if range.range_type != 2 || range.num == 0 || range.num == u32::MAX
-            || range.offset_in_table != 0 && range.offset_in_table != u32::MAX {
+        if range.range_type != 2
+            || range.num == 0
+            || range.num == u32::MAX
+            || range.offset_in_table != 0 && range.offset_in_table != u32::MAX
+        {
             return None;
         }
         let mut candidates = Vec::new();
@@ -338,15 +399,27 @@ impl<'a> Emitter<'a> {
         loop {
             let off = imm.checked_add(bits)?;
             let index = off / 32;
-            if index >= range.num { return None; }
+            if index >= range.num {
+                return None;
+            }
             let slot = range.base_register.checked_add(index)?;
-            if self.ex.resources.iter().filter(|p| p.res_type == 2 && p.space == range.space &&
-                p.lower <= slot && slot <= p.upper).count() != 1 { return None; }
+            if self
+                .ex
+                .resources
+                .iter()
+                .filter(|p| p.res_type == 2 && p.space == range.space && p.lower <= slot && slot <= p.upper)
+                .count()
+                != 1
+            {
+                return None;
+            }
             if self.table_binding_space(table, off, 32).ok()? != (Some(2), slot, range.space) {
                 return None;
             }
             candidates.push((table, off));
-            if bits == 0 { break; }
+            if bits == 0 {
+                break;
+            }
             bits = (bits - 1) & mask;
         }
         candidates.sort_unstable();
@@ -354,24 +427,35 @@ impl<'a> Emitter<'a> {
         // data. Until general escape analysis exists, reject any clobber,
         // potential wide source alias or other descriptor use.
         let mut loads = 0usize;
-        for op in &self.insns[idx+1..] {
-            if (dst..dst+4).any(|reg| clobbers_scalar(op, reg as u8)) { return None; }
-            let consumer = op.enc == Enc::Smem && (8..=12).contains(&op.op) &&
-                op.src.first() == Some(&Opnd::Sgpr(dst as u8)) &&
-                op.raw.get(1).is_some_and(|word| word >> 25 == 0x7d);
-            if consumer { loads += 1; }
-            if op.enc == Enc::Smem && !consumer && op.raw.get(1).is_some_and(|word|
-                (u32::from(dst)..u32::from(dst+4)).contains(&(word >> 25))) {
+        for op in &self.insns[idx + 1..] {
+            if (dst..dst + 4).any(|reg| clobbers_scalar(op, u8::try_from(reg).expect("a scalar register"))) {
+                return None;
+            }
+            let consumer = op.enc == Enc::Smem
+                && (8..=12).contains(&op.op)
+                && op.src.first() == u8::try_from(dst).ok().map(Opnd::Sgpr).as_ref()
+                && op.raw.get(1).is_some_and(|word| word >> 25 == 0x7d);
+            if consumer {
+                loads += 1;
+            }
+            if op.enc == Enc::Smem
+                && !consumer
+                && op.raw.get(1).is_some_and(|word| (u32::from(dst)..u32::from(dst + 4)).contains(&(word >> 25)))
+            {
                 return None;
             }
             for (i, src) in op.src.iter().enumerate() {
-                if consumer && i == 0 { continue; }
+                if consumer && i == 0 {
+                    continue;
+                }
                 if matches!(src, Opnd::Sgpr(reg) if (dst.saturating_sub(15)..dst+4).contains(&u16::from(*reg))) {
                     return None;
                 }
             }
         }
-        if loads == 0 { return None; }
+        if loads == 0 {
+            return None;
+        }
         Some((reg, imm, candidates))
     }
 
@@ -381,7 +465,9 @@ impl<'a> Emitter<'a> {
         // The proof checks the full possible address interval, not a lane
         // value or the host wave width.
         if !matches!(self.ex.stage, Stage::Compute | Stage::Pixel)
-            || self.packed.is_some() || self.mesh_bindings.is_some() {
+            || self.packed.is_some()
+            || self.mesh_bindings.is_some()
+        {
             return None;
         }
         code_offset::prove(&self.insns, idx, self.ex.isa.len(), self.ex.isa_data.len())
@@ -389,11 +475,18 @@ impl<'a> Emitter<'a> {
 
     pub(in crate::hlsl) fn static_smem_offset(&self, ins: &Insn) -> Option<u32> {
         let imm = u32::try_from(ins.aux.imm).ok()?;
-        if ins.raw.get(1).copied()? >> 25 == 0x7d { return Some(imm); }
-        if self.proven_zero_smem_offset(ins) { return Some(imm); }
+        if ins.raw.get(1).copied()? >> 25 == 0x7d {
+            return Some(imm);
+        }
+        if self.proven_zero_smem_offset(ins) {
+            return Some(imm);
+        }
         let reg = ins.raw.get(1).copied()? >> 25;
-        if reg > 105 { return None; }
-        let offset = *self.smem_constants
+        if reg > 105 {
+            return None;
+        }
+        let offset = *self
+            .smem_constants
             .get_or_init(|| mubuf_offsets::proven_smem_constants(&disassemble(&self.ex.isa)))
             .get(&(ins.offset, reg as u8))?;
         let combined = imm.checked_add(offset)?;
@@ -404,15 +497,18 @@ impl<'a> Emitter<'a> {
 
     pub(in crate::hlsl) fn proven_zero_smem_offset(&self, ins: &Insn) -> bool {
         let reg = ins.raw.get(1).copied().unwrap_or(u32::MAX) >> 25;
-        reg <= 105 && self.zero_buffer_offsets
-            .get_or_init(|| mubuf_offsets::proven_zero(&disassemble(&self.ex.isa)))
-            .contains(&(ins.offset, reg as u8))
+        reg <= 105
+            && self
+                .zero_buffer_offsets
+                .get_or_init(|| mubuf_offsets::proven_zero(&disassemble(&self.ex.isa)))
+                .contains(&(ins.offset, reg as u8))
     }
 
     pub(in crate::hlsl) fn zero_buffer_offset(&self, ins: &Insn) -> bool {
         match ins.src.get(2) {
             Some(Opnd::ConstInt(0)) => true,
-            Some(Opnd::Sgpr(reg)) => self.zero_buffer_offsets
+            Some(Opnd::Sgpr(reg)) => self
+                .zero_buffer_offsets
                 .get_or_init(|| mubuf_offsets::proven_zero(&disassemble(&self.ex.isa)))
                 .contains(&(ins.offset, *reg)),
             _ => false,
@@ -438,19 +534,16 @@ impl<'a> Emitter<'a> {
                 return Err("constant-buffer MUBUF form unsupported".into());
             }
             let n = Self::mubuf_dwords(&ins.mnemonic).ok_or("unsupported MUBUF op")?;
-            let vd = match ins.dst[0] {
-                Opnd::Vgpr(v) => v,
-                _ => return Err("bad vdata".into()),
-            };
+            let Opnd::Vgpr(vd) = ins.dst[0] else { return Err("bad vdata".into()) };
             let base = if offen {
-                format!("({:#x}u + {})", ins.aux.imm as u32, r(&ins.src[0])?)
+                format!("({:#x}u + {})", crate::rdna2::low_word(ins.aux.imm), r(&ins.src[0])?)
             } else if idxen {
                 // Indexed access to a constant buffer = a dynamically indexed cbuffer array.
                 // Elements of cbuffer arrays are 16-byte registers, which is the stride the
                 // CBV descriptor carries (inferred: the title reads 3 dwords per element).
-                format!("({:#x}u + {} * 16u)", ins.aux.imm as u32, r(&ins.src[0])?)
+                format!("({:#x}u + {} * 16u)", crate::rdna2::low_word(ins.aux.imm), r(&ins.src[0])?)
             } else {
-                format!("{:#x}u", ins.aux.imm as u32)
+                format!("{:#x}u", crate::rdna2::low_word(ins.aux.imm))
             };
             let t = self.tmp;
             self.tmp += 1;
@@ -459,7 +552,7 @@ impl<'a> Emitter<'a> {
                 self.line(&format!("uint t{t}_{k} = cb{slot}[((t{t} + {k}u) >> 2) & 4095u][(t{t} + {k}u) & 3u];"));
             }
             for k in 0..n {
-                self.wv(&Opnd::Vgpr(vd + k as u8), &format!("t{t}_{k}"))?;
+                self.wv(&Opnd::Vgpr(vd + u8::try_from(k).expect("a register offset under 256")), &format!("t{t}_{k}"))?;
             }
             return Ok(());
         }
@@ -473,17 +566,18 @@ impl<'a> Emitter<'a> {
             }
             return self.heap_raw_transfer(ins, src);
         }
-        if let Some(Res::Raw(slot, is_uav)) = resolved {
-            if !ins.mnemonic.contains("_atomic_") {
-                return self.raw_transfer(ins, slot, is_uav);
-            }
+        if let Some(Res::Raw(slot, is_uav)) = resolved
+            && !ins.mnemonic.contains("_atomic_")
+        {
+            return self.raw_transfer(ins, slot, is_uav);
         }
         if ins.mnemonic.contains("_atomic_") {
             // Buffer atomics → HLSL Interlocked* on the UAV element. With GLC set the
             // pre-operation value is returned in vdata.
             let (offen, idxen, glc) = (ins.aux.mask & 1 != 0, ins.aux.mask & 2 != 0, ins.aux.mask & 4 != 0);
             let raw = matches!(resolved, Some(Res::Raw(_, true) | Res::HeapRaw(_)));
-            let scalar_only = !offen && !idxen && matches!(resolved, Some(Res::Buf(_, true))) && matches!(ins.src[2], Opnd::Sgpr(_));
+            let scalar_only =
+                !offen && !idxen && matches!(resolved, Some(Res::Buf(_, true))) && matches!(ins.src[2], Opnd::Sgpr(_));
             if (offen && idxen) || !(raw || scalar_only || self.zero_buffer_offset(ins)) {
                 return Err("atomic MUBUF addressing unsupported".into());
             }
@@ -499,18 +593,20 @@ impl<'a> Emitter<'a> {
                 (Some(Res::Raw(_, true) | Res::HeapRaw(_)), _) => self.raw_address(ins)?,
                 (Some(Res::Buf(slot, true)), false) if scalar_only => {
                     let nwords = self.sbuf_words((true, slot));
-                    let w = format!("(({} + {:#x}u) >> 2)", r(&ins.src[2])?, ins.aux.imm as u32);
+                    let w = format!("(({} + {:#x}u) >> 2)", r(&ins.src[2])?, crate::rdna2::low_word(ins.aux.imm));
                     format!("ubuf{slot}[{w} / {nwords}u].w[{w} % {nwords}u]")
                 }
                 (Some(Res::TBuf(slot, true)), false) if ins.aux.imm == 0 => format!("utb{slot}[{index}]"),
-                (Some(Res::TBuf(slot, true)), true) => format!("utb{slot}[(({}) + {:#x}u) >> 2]", r(&ins.src[0])?, ins.aux.imm as u32),
+                (Some(Res::TBuf(slot, true)), true) => {
+                    format!("utb{slot}[(({}) + {:#x}u) >> 2]", r(&ins.src[0])?, crate::rdna2::low_word(ins.aux.imm))
+                }
                 (Some(Res::Buf(slot, true)), false) => {
-                    let (nwords, w) = (self.sbuf_words((true, slot)), ins.aux.imm as u32 / 4);
+                    let (nwords, w) = (self.sbuf_words((true, slot)), crate::rdna2::low_word(ins.aux.imm) / 4);
                     format!("ubuf{slot}[{index} + {}u].w[{}]", w / nwords, w % nwords)
                 }
                 (Some(Res::Buf(slot, true)), true) => {
                     let nwords = self.sbuf_words((true, slot));
-                    let w = format!("((({}) + {:#x}u) >> 2)", r(&ins.src[0])?, ins.aux.imm as u32);
+                    let w = format!("((({}) + {:#x}u) >> 2)", r(&ins.src[0])?, crate::rdna2::low_word(ins.aux.imm));
                     format!("ubuf{slot}[{w} / {nwords}u].w[{w} % {nwords}u]")
                 }
                 _ => return Err("unresolved atomic target".into()),
@@ -520,7 +616,14 @@ impl<'a> Emitter<'a> {
                     return Err("64-bit buffer atomic requires a raw UAV buffer".into());
                 };
                 let addr = self.raw_address(ins)?;
-                return self.emit_atomic64_raw(&ins.mnemonic, &format!("raw_ubuf{slot}."), &addr, ins.dst[0], None, glc);
+                return self.emit_atomic64_raw(
+                    &ins.mnemonic,
+                    &format!("raw_ubuf{slot}."),
+                    &addr,
+                    ins.dst[0],
+                    None,
+                    glc,
+                );
             }
             let vdata = ins.dst[0];
             let val = r(&vdata)?;
@@ -532,7 +635,10 @@ impl<'a> Emitter<'a> {
                     let Opnd::Vgpr(v) = vdata else { return Err("expected atomic VGPR pair".into()) };
                     let compare = Opnd::Vgpr(v.checked_add(1).ok_or("atomic register pair overflow")?);
                     self.touch(&compare);
-                    self.line(&format!("{receiver}InterlockedCompareExchange({target}, {}, {val}, t{t});", r(&compare)?));
+                    self.line(&format!(
+                        "{receiver}InterlockedCompareExchange({target}, {}, {val}, t{t});",
+                        r(&compare)?
+                    ));
                 }
                 "buffer_atomic_fcmpswap" => {
                     let Opnd::Vgpr(v) = vdata else { return Err("expected atomic VGPR pair".into()) };
@@ -584,7 +690,11 @@ impl<'a> Emitter<'a> {
             let Some(Res::TBuf(slot, true)) = self.res.get(&idx).and_then(|v| v.first()).copied() else {
                 return Err("D16 store needs a typed UAV".into());
             };
-            if self.tbuf_uint.contains(&slot) || ins.aux.mask & 1 != 0 || ins.aux.imm != 0 || !self.zero_buffer_offset(ins) {
+            if self.tbuf_uint.contains(&slot)
+                || ins.aux.mask & 1 != 0
+                || ins.aux.imm != 0
+                || !self.zero_buffer_offset(ins)
+            {
                 return Err("D16 store with atomic view or offset addressing unsupported".into());
             }
             let index = if ins.aux.mask & 2 != 0 { r(&ins.src[0])? } else { "0u".to_string() };
@@ -621,42 +731,42 @@ impl<'a> Emitter<'a> {
             self.line(&format!("if (exec_lo & 1u) utb{slot}[{index}] = {value};"));
             return Ok(());
         }
-        if let Some(Res::TBuf(slot, true)) = self.res.get(&idx).and_then(|v| v.first()).copied() {
-            if self.tbuf_uint.contains(&slot) {
-                // uint-typed UAV (see atomics): single-component raw loads/stores.
-                let (offen, idxen) = (ins.aux.mask & 1 != 0, ins.aux.mask & 2 != 0);
-                // A buffer used with atomics has a single 32-bit channel (D3D requires
-                // R32_UINT/SINT for Interlocked*), so multi-component `_format_xy/xyz/xyzw`
-                // accesses move only X; a load fills the missing channels with (0, 0, 1).
-                let comps = match ins.mnemonic.rsplit('_').next() {
-                    Some("x") => 1u8,
-                    Some("xy") => 2,
-                    Some("xyz") => 3,
-                    Some("xyzw") => 4,
-                    _ => 0,
-                };
-                if offen || ins.aux.imm != 0 || comps == 0 {
-                    return Err("uint typed-buffer MUBUF form unsupported".into());
-                }
-                // Without IDXEN the access addresses element 0.
-                let index = if idxen { r(&ins.src[0])? } else { "0u".to_string() };
-                let vd = ins.dst[0];
-                if ins.mnemonic.starts_with("buffer_store") {
-                    self.touch(&vd);
-                    self.line(&format!("if (exec_lo & 1u) utb{slot}[{index}] = {};", r(&vd)?));
-                } else {
-                    let t = self.tmp;
-                    self.tmp += 1;
-                    self.line(&format!("uint t{t} = utb{slot}[{index}];"));
-                    self.wv(&vd, &format!("t{t}"))?;
-                    if let Opnd::Vgpr(v) = vd {
-                        for k in 1..comps {
-                            self.wv(&Opnd::Vgpr(v + k), if k == 3 { "1u" } else { "0u" })?;
-                        }
+        if let Some(Res::TBuf(slot, true)) = self.res.get(&idx).and_then(|v| v.first()).copied()
+            && self.tbuf_uint.contains(&slot)
+        {
+            // uint-typed UAV (see atomics): single-component raw loads/stores.
+            let (offen, idxen) = (ins.aux.mask & 1 != 0, ins.aux.mask & 2 != 0);
+            // A buffer used with atomics has a single 32-bit channel (D3D requires
+            // R32_UINT/SINT for Interlocked*), so multi-component `_format_xy/xyz/xyzw`
+            // accesses move only X; a load fills the missing channels with (0, 0, 1).
+            let comps = match ins.mnemonic.rsplit('_').next() {
+                Some("x") => 1u8,
+                Some("xy") => 2,
+                Some("xyz") => 3,
+                Some("xyzw") => 4,
+                _ => 0,
+            };
+            if offen || ins.aux.imm != 0 || comps == 0 {
+                return Err("uint typed-buffer MUBUF form unsupported".into());
+            }
+            // Without IDXEN the access addresses element 0.
+            let index = if idxen { r(&ins.src[0])? } else { "0u".to_string() };
+            let vd = ins.dst[0];
+            if ins.mnemonic.starts_with("buffer_store") {
+                self.touch(&vd);
+                self.line(&format!("if (exec_lo & 1u) utb{slot}[{index}] = {};", r(&vd)?));
+            } else {
+                let t = self.tmp;
+                self.tmp += 1;
+                self.line(&format!("uint t{t} = utb{slot}[{index}];"));
+                self.wv(&vd, &format!("t{t}"))?;
+                if let Opnd::Vgpr(v) = vd {
+                    for k in 1..comps {
+                        self.wv(&Opnd::Vgpr(v + k), if k == 3 { "1u" } else { "0u" })?;
                     }
                 }
-                return Ok(());
             }
+            return Ok(());
         }
         if let Some(Res::TBuf(slot, is_uav)) = self.res.get(&idx).and_then(|v| v.first()).copied() {
             // Typed buffer. The element type is declared float4: the view format is not
@@ -674,10 +784,7 @@ impl<'a> Emitter<'a> {
             };
             // Without IDXEN (and with no offset) the access addresses element 0.
             let index = if idxen { r(&ins.src[0])? } else { "0u".to_string() };
-            let vd = match ins.dst[0] {
-                Opnd::Vgpr(v) => v,
-                _ => return Err("bad vdata".into()),
-            };
+            let Opnd::Vgpr(vd) = ins.dst[0] else { return Err("bad vdata".into()) };
             let nm = if is_uav { format!("utb{slot}") } else { format!("stb{slot}") };
             if ins.mnemonic.starts_with("buffer_store") {
                 if !is_uav {
@@ -717,16 +824,20 @@ impl<'a> Emitter<'a> {
                     let v0 = Opnd::Vgpr(vd);
                     self.touch(&v0);
                     let cur = r(&v0)?;
-                    let hi16 = if ety == "float4" { format!("tb_f16_rne(t{t}.x)") } else { format!("((uint)t{t}.x & 0xffffu)") };
+                    let hi16 = if ety == "float4" {
+                        format!("tb_f16_rne(t{t}.x)")
+                    } else {
+                        format!("((uint)t{t}.x & 0xffffu)")
+                    };
                     return self.wv(&v0, &format!("(({cur} & 0xffffu) | ({hi16} << 16))"));
                 }
                 if ins.mnemonic == "buffer_load_format_d16_hi_x" {
-            let v0 = Opnd::Vgpr(vd);
-            self.touch(&v0);
-            let cur = r(&v0)?;
-            return self.wv(&v0, &format!("(({cur} & 0xffffu) | (tb_f16_rne(t{t}.x) << 16))"));
-        }
-        if ins.mnemonic.contains("_d16_") {
+                    let v0 = Opnd::Vgpr(vd);
+                    self.touch(&v0);
+                    let cur = r(&v0)?;
+                    return self.wv(&v0, &format!("(({cur} & 0xffffu) | (tb_f16_rne(t{t}.x) << 16))"));
+                }
+                if ins.mnemonic.contains("_d16_") {
                     // D16 returns each channel as 16 bits, two to a register.
                     let channels: Vec<String> = (0..n).map(|k| format!("t{t}.{}", XYZW[k as usize])).collect();
                     if ety == "float4" {
@@ -734,8 +845,9 @@ impl<'a> Emitter<'a> {
                     } else {
                         for (k, pair) in channels.chunks(2).enumerate() {
                             let low = format!("((uint){} & 0xffffu)", pair[0]);
-                            let packed = pair.get(1).map_or(low.clone(), |high| format!("({low} | ((uint){high} << 16))"));
-                            self.wv(&Opnd::Vgpr(vd + k as u8), &packed)?;
+                            let packed =
+                                pair.get(1).map_or(low.clone(), |high| format!("({low} | ((uint){high} << 16))"));
+                            self.wv(&Opnd::Vgpr(vd + u8::try_from(k).expect("a register offset under 256")), &packed)?;
                         }
                     }
                     return Ok(());
@@ -775,7 +887,19 @@ impl<'a> Emitter<'a> {
         let a0 = ins.src[0];
         let a1 = match a0 {
             Opnd::Vgpr(v) => Opnd::Vgpr(v + 1),
-            other => other,
+            other @ (Opnd::Sgpr(_)
+            | Opnd::VccLo
+            | Opnd::VccHi
+            | Opnd::ExecLo
+            | Opnd::ExecHi
+            | Opnd::M0
+            | Opnd::Scc
+            | Opnd::Null
+            | Opnd::ConstInt(_)
+            | Opnd::ConstF32(_)
+            | Opnd::Literal(_)
+            | Opnd::Raw(_)
+            | Opnd::Temp(_)) => other,
         };
         let index = if idxen { r(&a0)? } else { "0u".to_string() };
         let voff = match (idxen, offen) {
@@ -791,11 +915,8 @@ impl<'a> Emitter<'a> {
             (v, None) => v,
             (None, s) => s,
         };
-        let w0 = ins.aux.imm as u32 / 4;
-        let vd = match ins.dst[0] {
-            Opnd::Vgpr(v) => v,
-            _ => return Err("bad vdata".into()),
-        };
+        let w0 = crate::rdna2::low_word(ins.aux.imm) / 4;
+        let Opnd::Vgpr(vd) = ins.dst[0] else { return Err("bad vdata".into()) };
         let nm = if is_uav { format!("ubuf{slot}") } else { format!("sbuf{slot}") };
         // Element `k` of this access. With a run-time byte offset the buffer is addressed
         // flat over the declared element size (which assumes, like every structured-buffer
@@ -804,7 +925,7 @@ impl<'a> Emitter<'a> {
         let t = self.tmp;
         self.tmp += 1;
         if let Some(vo) = &voff {
-            self.line(&format!("uint t{t}w = (({vo}) + {:#x}u) >> 2;", ins.aux.imm as u32));
+            self.line(&format!("uint t{t}w = (({vo}) + {:#x}u) >> 2;", crate::rdna2::low_word(ins.aux.imm)));
         }
         let elem = |k: u32| match &voff {
             // A constant offset past the element addresses the following elements.
@@ -813,11 +934,20 @@ impl<'a> Emitter<'a> {
             Some(_) => format!("{nm}[{index} + (t{t}w + {k}u) / {nwords}u].w[(t{t}w + {k}u) % {nwords}u]"),
         };
         let subword = match ins.mnemonic.as_str() {
-            "buffer_load_ubyte" | "buffer_load_sbyte" | "buffer_store_byte"
-            | "buffer_store_byte_d16_hi" | "buffer_load_ubyte_d16" | "buffer_load_ubyte_d16_hi"
-            | "buffer_load_sbyte_d16" | "buffer_load_sbyte_d16_hi" => Some(8),
-            "buffer_load_ushort" | "buffer_load_sshort" | "buffer_store_short"
-            | "buffer_store_short_d16_hi" | "buffer_load_short_d16" | "buffer_load_short_d16_hi" => Some(16),
+            "buffer_load_ubyte"
+            | "buffer_load_sbyte"
+            | "buffer_store_byte"
+            | "buffer_store_byte_d16_hi"
+            | "buffer_load_ubyte_d16"
+            | "buffer_load_ubyte_d16_hi"
+            | "buffer_load_sbyte_d16"
+            | "buffer_load_sbyte_d16_hi" => Some(8),
+            "buffer_load_ushort"
+            | "buffer_load_sshort"
+            | "buffer_store_short"
+            | "buffer_store_short_d16_hi"
+            | "buffer_load_short_d16"
+            | "buffer_load_short_d16_hi" => Some(16),
             _ => None,
         };
         if let Some(bits) = subword {
@@ -829,7 +959,9 @@ impl<'a> Emitter<'a> {
             let mask = (1u32 << bits) - 1;
             let data = Opnd::Vgpr(vd);
             if ins.mnemonic.starts_with("buffer_store") {
-                if !is_uav { return Err("subword store requires a UAV".into()); }
+                if !is_uav {
+                    return Err("subword store requires a UAV".into());
+                }
                 self.touch(&data);
                 let raw_val = r(&data)?;
                 let value = if ins.mnemonic.ends_with("_d16_hi") { format!("({raw_val} >> 16)") } else { raw_val };
@@ -839,9 +971,12 @@ impl<'a> Emitter<'a> {
             // As for every load below: a lane outside EXEC reads nothing.
             self.line(&format!("uint word{t} = 0u; if (exec_lo & 1u) word{t} = {word};"));
             let field = format!("((word{t} >> shift{t}) & {mask}u)");
-            let value = if ins.mnemonic.starts_with("buffer_load_sbyte") || ins.mnemonic.starts_with("buffer_load_sshort") {
-                format!("asuint(asint({field} << {0}) >> {0})", 32 - bits)
-            } else { field };
+            let value =
+                if ins.mnemonic.starts_with("buffer_load_sbyte") || ins.mnemonic.starts_with("buffer_load_sshort") {
+                    format!("asuint(asint({field} << {0}) >> {0})", 32 - bits)
+                } else {
+                    field
+                };
             if ins.mnemonic.contains("_d16") {
                 self.touch(&data);
                 let cur = r(&data)?;
@@ -860,7 +995,7 @@ impl<'a> Emitter<'a> {
                 return Err("buffer_store to a non-UAV table".into());
             }
             for k in 0..n {
-                let o = Opnd::Vgpr(vd + k as u8);
+                let o = Opnd::Vgpr(vd + u8::try_from(k).expect("a register offset under 256"));
                 self.touch(&o);
                 self.line(&format!("if (exec_lo & 1u) {} = {};", elem(k), r(&o)?));
             }
@@ -871,7 +1006,7 @@ impl<'a> Emitter<'a> {
                 self.line(&format!("uint t{t}_{k} = 0u; if (exec_lo & 1u) t{t}_{k} = {};", elem(k)));
             }
             for k in 0..n {
-                self.wv(&Opnd::Vgpr(vd + k as u8), &format!("t{t}_{k}"))?;
+                self.wv(&Opnd::Vgpr(vd + u8::try_from(k).expect("a register offset under 256")), &format!("t{t}_{k}"))?;
             }
         }
         Ok(())

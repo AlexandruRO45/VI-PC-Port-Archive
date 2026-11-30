@@ -1,27 +1,40 @@
 //! Guest command lists and queues. Embedded guest COM pointers are translated
 //! before a batch reaches the desktop API.
+//!
+//! # Calling contract
+//!
+//! Lists and queues are proxies, so their slots follow the proxy contract
+//! (`proxy` module docs). `wrap_command_list` and `wrap_command_queue` give
+//! each the guest device that created it as its parent, so
+//! `parent(&list.parent)` is that live device, as the `device` helpers that
+//! take a device pointer require.
+//!
+//! Helpers visible only inside this module that take an `owner: &IUnknown`
+//! are called with a list's or queue's parent and nothing else, so `owner` is
+//! the controlling unknown of a live guest device. SAFETY comments call this
+//! "the owner rule".
 
-mod recording;
 mod barriers;
 mod copies;
 mod markers;
-mod submit;
 mod present;
-use barriers::transition;
+mod recording;
+mod submit;
 use barriers::enhanced_barriers;
-use barriers::flush_texture_cache;
 use barriers::extended_cache_barrier;
-use copies::copy_texture;
+use barriers::flush_texture_cache;
+use barriers::transition;
 use copies::copy_resource;
+use copies::copy_texture;
 use markers::write_marker;
 use markers::write_value64;
-use submit::translate_batch;
-use submit::reject;
-use submit::execute_frame;
-use submit::execute;
-use submit::queue_fence;
-use submit::signal_x;
 use present::present;
+use submit::execute;
+use submit::execute_frame;
+use submit::queue_fence;
+use submit::reject;
+use submit::signal_x;
+use submit::translate_batch;
 
 use core::{ffi::c_void, mem, ops::Range, ptr, slice};
 use std::sync::atomic::Ordering;
@@ -40,19 +53,19 @@ mod build_raytracing;
 pub(crate) use build_raytracing::LIST6;
 mod compute;
 mod compute_bindings;
-mod depth;
-mod enhanced;
-mod descriptors;
-pub(crate) mod heap_writes;
-mod graphics;
-mod indirect_order;
 mod copy_memory;
+mod depth;
+mod descriptors;
+mod enhanced;
+mod graphics;
+pub(crate) mod heap_writes;
+mod indirect_order;
 pub(crate) mod list_memory;
-pub(crate) mod queue_trace;
 mod media;
 pub(crate) mod memory_wait;
 pub(crate) mod page_mapping;
 mod queries;
+pub(crate) mod queue_trace;
 mod ray_dispatch;
 mod raytracing;
 pub(crate) mod serialized_blas;
@@ -113,9 +126,7 @@ struct Recording {
     error_reported: bool,
 }
 
-impl Recording {
-
-}
+impl Recording {}
 
 // Xbox callers can emit native command packets when space is available.
 // Frosty's topology path compares +0x18 with +0x30 at RVA 0x57f02fe.
@@ -134,19 +145,14 @@ struct ListData {
 }
 
 type List = Proxy<ID3D12GraphicsCommandList, ListData>;
-const _: () =
-    assert!(mem::offset_of!(List, state) + mem::offset_of!(ListData, pipeline_packets) == 0x540);
-const _: () =
-    assert!(mem::offset_of!(List, state) + mem::offset_of!(ListData, write_cursor) == 0x18);
+const _: () = assert!(mem::offset_of!(List, state) + mem::offset_of!(ListData, pipeline_packets) == 0x540);
+const _: () = assert!(mem::offset_of!(List, state) + mem::offset_of!(ListData, write_cursor) == 0x18);
 const _: () = assert!(mem::offset_of!(List, state) + mem::offset_of!(ListData, packet_end) == 0x30);
 
 #[track_caller]
 fn recording(list: &List) -> RecordingGuard<'_> {
     RecordingGuard(
-        list.state
-            .recording
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()),
+        list.state.recording.lock().unwrap_or_else(|poison| poison.into_inner()),
         std::panic::Location::caller(),
     )
 }
@@ -179,7 +185,9 @@ impl Drop for RecordingGuard<'_> {
             if count <= 32 || count.is_power_of_two() {
                 crate::diagnostics::log(&format!(
                     "command list failed {:#010x} (#{count}) in the command at {}:{}, guest caller {:#x}",
-                    self.0.error.0, self.1.file(), self.1.line(),
+                    self.0.error.0,
+                    self.1.file(),
+                    self.1.line(),
                     crate::survey::title_rva().unwrap_or(0),
                 ));
             }
@@ -214,13 +222,12 @@ impl QueueState {
             return Ok(rf);
         }
         let mut device: Option<ID3D12Device> = None;
+        // SAFETY: `queue` is a live command queue; `GetDevice` only writes an interface to `device`.
         unsafe { queue.GetDevice(&mut device)? };
         let device = device.ok_or(E_FAIL)?;
+        // SAFETY: `device` is the queue's live device; creating a fence takes no pointers.
         let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
-        Ok(self.retire_fence.get_or_init(|| RetireQueueFence {
-            fence,
-            next: std::sync::atomic::AtomicU64::new(0),
-        }))
+        Ok(self.retire_fence.get_or_init(|| RetireQueueFence { fence, next: std::sync::atomic::AtomicU64::new(0) }))
     }
 }
 
@@ -231,16 +238,21 @@ fn parent(device: &Option<IUnknown>) -> *mut c_void {
     device.as_ref().map_or(ptr::null_mut(), Interface::as_raw)
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn get_type(list: &List) -> D3D12_COMMAND_LIST_TYPE {
+    // SAFETY: the list is live; the call only reads its type.
     unsafe { list.native.GetType() }
 }
 
-unsafe extern "system" fn reset(
-    list: &List,
-    allocator: *mut c_void,
-    initial: *mut c_void,
-) -> HRESULT {
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
+unsafe extern "system" fn reset(list: &List, allocator: *mut c_void, initial: *mut c_void) -> HRESULT {
     let device = parent(&list.parent);
+    // SAFETY: `allocator` is null or a live COM object (`# Safety`), and `device` is the list's parent
+    // (module docs), as `device::allocator` requires.
     let Some(allocator) = (unsafe { device::allocator(allocator, device) }) else {
         return E_INVALIDARG;
     };
@@ -256,6 +268,8 @@ unsafe extern "system" fn reset(
     }
     let native = &list.native;
     crate::diagnostics::gpu_trace::clear_markers(ptr::from_ref(list).addr());
+    // SAFETY: `native` is this proxy's live native list, and the allocator and initial pipeline are live
+    // natives borrowed from the title's references for this call.
     let hr = unsafe {
         (native.vtable().Reset)(
             native.as_raw(),
@@ -305,6 +319,9 @@ unsafe extern "system" fn reset(
     hr
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn close(list: &List) -> HRESULT {
     let mut state = recording(list);
     match state.phase {
@@ -312,6 +329,7 @@ unsafe extern "system" fn close(list: &List) -> HRESULT {
         ListState::Fresh(..) => {} // The initial empty recording is already closed on the host.
         ListState::Open { native_open } => {
             if native_open
+                // SAFETY: the active list is live and open; closing it is valid.
                 && let Err(error) = unsafe { state.active.native.Close() }
                 && state.error.is_ok()
             {
@@ -323,11 +341,7 @@ unsafe extern "system" fn close(list: &List) -> HRESULT {
     if state.error.is_err() {
         // A rejected list never runs: nothing waits for its label writes.
         state.label_writes = None;
-        memory_wait::note_list(
-            ptr::from_ref(list).addr(),
-            memory_wait::Fate::Dropped(state.error.0),
-            &state.labels,
-        );
+        memory_wait::note_list(ptr::from_ref(list).addr(), memory_wait::Fate::Dropped(state.error.0), &state.labels);
         // A rejected list drops all its work, including writes other queues
         // wait for, so always say so.
         static REJECTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -335,7 +349,8 @@ unsafe extern "system" fn close(list: &List) -> HRESULT {
         if count <= 16 || count.is_power_of_two() {
             crate::diagnostics::log(&format!(
                 "graphics command list Close rejected {:#010x} (#{count}, list {list:p}, guest caller {:#x})",
-                state.error.0, crate::survey::title_rva().unwrap_or(0),
+                state.error.0,
+                crate::survey::title_rva().unwrap_or(0),
             ));
         }
     }
@@ -375,9 +390,7 @@ union RecordedBarrier {
 
 impl Default for RecordedBarrier {
     fn default() -> Self {
-        Self {
-            transition: TransitionBarrier::default(),
-        }
+        Self { transition: TransitionBarrier::default() }
     }
 }
 
@@ -391,10 +404,7 @@ struct CopyLocation {
 
 const _: () = {
     assert!(size_of::<RecordedBarrier>() == size_of::<D3D12_RESOURCE_BARRIER>());
-    assert!(
-        mem::offset_of!(AliasingBarrier, before)
-            == mem::offset_of!(D3D12_RESOURCE_BARRIER, Anonymous)
-    );
+    assert!(mem::offset_of!(AliasingBarrier, before) == mem::offset_of!(D3D12_RESOURCE_BARRIER, Anonymous));
     assert!(
         mem::offset_of!(AliasingBarrier, after)
             == mem::offset_of!(AliasingBarrier, before)
@@ -402,19 +412,16 @@ const _: () = {
     );
     assert!(size_of::<TransitionBarrier>() == size_of::<D3D12_RESOURCE_BARRIER>());
     assert!(align_of::<TransitionBarrier>() == align_of::<D3D12_RESOURCE_BARRIER>());
-    assert!(
-        mem::offset_of!(TransitionBarrier, resource)
-            == mem::offset_of!(D3D12_RESOURCE_BARRIER, Anonymous)
-    );
+    assert!(mem::offset_of!(TransitionBarrier, resource) == mem::offset_of!(D3D12_RESOURCE_BARRIER, Anonymous));
     assert!(size_of::<CopyLocation>() == size_of::<D3D12_TEXTURE_COPY_LOCATION>());
     assert!(align_of::<CopyLocation>() == align_of::<D3D12_TEXTURE_COPY_LOCATION>());
-    assert!(
-        mem::offset_of!(CopyLocation, data)
-            == mem::offset_of!(D3D12_TEXTURE_COPY_LOCATION, Anonymous)
-    );
+    assert!(mem::offset_of!(CopyLocation, data) == mem::offset_of!(D3D12_TEXTURE_COPY_LOCATION, Anonymous));
     assert!(size_of::<CopyLocation>() == 48 && mem::offset_of!(CopyLocation, data) == 16);
 };
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn clear_rtv(
     list: &List,
     handle: D3D12_CPU_DESCRIPTOR_HANDLE,
@@ -431,6 +438,7 @@ unsafe extern "system" fn clear_rtv(
         return;
     }
     crate::diagnostics::display::clear(handle.ptr);
+    // SAFETY: `parent(&list.parent)` is the live guest device (module docs), as `render_target` requires.
     if let Some(target) = unsafe { placement::render_target(parent(&list.parent), handle.ptr) } {
         target.note_write(placement::WriteSource::Clear);
         if let Err(error) = Recording::track_texture(&mut state.placed_writes, &target) {
@@ -439,36 +447,37 @@ unsafe extern "system" fn clear_rtv(
         }
     }
     let cmd = state.native();
-    unsafe {
-        (cmd.vtable().ClearRenderTargetView)(
-            cmd.as_raw(),
-            handle,
-            color,
-            count,
-            rects,
-        )
-    };
+    // SAFETY: `color` points to four floats and `rects` to `count` rectangles, both checked non-null above
+    // and the title's for this call (`# Safety`).
+    unsafe { (cmd.vtable().ClearRenderTargetView)(cmd.as_raw(), handle, color, count, rects) };
     static FIRST: std::sync::Once = std::sync::Once::new();
-    crate::diagnostics::log_once(&FIRST, || format!(
-        "recorded render target clear list={list:p} rtv={:#x} rgba={:?}", handle.ptr, unsafe { &*color.cast::<[f32;4]>() }
-    ));
+    crate::diagnostics::log_once(&FIRST, || {
+        format!(
+            "recorded render target clear list={list:p} rtv={:#x} rgba={:?}",
+            handle.ptr,
+            // SAFETY: `color` was checked non-null and points to the title's four floats (`# Safety`).
+            unsafe { &*color.cast::<[f32; 4]>() }
+        )
+    });
 }
 
 // HandleDiscardResources at Frosty RVA 0x5787b84 supplies the native region
 // layout (rect count and pointer, first subresource and subresource count).
-unsafe extern "system" fn discard(
-    list: &List,
-    object: *mut c_void,
-    region: *const D3D12_DISCARD_REGION,
-) {
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
+unsafe extern "system" fn discard(list: &List, object: *mut c_void, region: *const D3D12_DISCARD_REGION) {
     let mut state = recording(list);
     if !state.can_record() {
         return;
     }
+    // SAFETY: `object` is null or a live COM object (`# Safety`), and the owner is the list's parent (module
+    // docs), as `resource_proxy` requires.
     let Some(resource) = (unsafe { device::resource_proxy(object, parent(&list.parent)) }) else {
         state.error = E_INVALIDARG;
         return;
     };
+    // SAFETY: `region` is null or the title's discard region (`# Safety`).
     if (unsafe { region.as_ref() }).is_some_and(|r| r.NumRects != 0 && r.pRects.is_null()) {
         state.error = E_INVALIDARG;
         return;
@@ -477,24 +486,26 @@ unsafe extern "system" fn discard(
     // Keeping the old bytes of a discarded read-only region is permitted.
     if resource.state.placed().is_none() && resource.state.buffer_window().is_none() {
         let cmd = state.native();
-        unsafe {
-            (cmd.vtable().DiscardResource)(
-                cmd.as_raw(),
-                resource.native.as_raw(),
-                region,
-            )
-        };
+        // SAFETY: `region` is null or the title's region, whose rectangles were checked present above (`#
+        // Safety`).
+        unsafe { (cmd.vtable().DiscardResource)(cmd.as_raw(), resource.native.as_raw(), region) };
     }
 }
 
 // DriverHintX (Scarlett slot 101 of the console ABI). The desktop driver manages
 // its own hardware policy, so console tuning hints have no effect. The title
 // calls it with feature 2 and value 1 (RVA 0x50a6651) and ignores the result.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn driver_hint(_list: &List, _feature: u64, _value: u64) -> u64 {
     0
 }
 
 // Frosty's RHIDispatchIndirectComputeShader calls slot 59 (RVA 0x57876df).
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn execute_indirect(
     list: &List,
     signature: *mut c_void,
@@ -511,7 +522,11 @@ unsafe extern "system" fn execute_indirect(
     let owner = parent(&list.parent);
     // Each object is borrowed from a live guest reference for this call.
     let (Some(signature), Some(arguments)) = (
+        // SAFETY: `signature` is null or a live COM object (`# Safety`), and `owner` the list's parent
+        // (module docs), as `indirect::signature` requires.
         unsafe { device::indirect::signature(signature, owner) },
+        // SAFETY: the buffer is null or a live COM object (`# Safety`), and `owner` the list's parent (module
+        // docs), as `resource_proxy` requires.
         unsafe { device::resource_proxy(arguments, owner) },
     ) else {
         state.error = E_INVALIDARG;
@@ -522,27 +537,36 @@ unsafe extern "system" fn execute_indirect(
         state.error = E_INVALIDARG;
         return;
     };
-    let (count, count_offset) = if count_buffer.is_null() { (None, count_offset) } else {
-        let Some(buffer) = (unsafe { device::resource_proxy(count_buffer, owner) }) else { state.error = E_INVALIDARG; return; };
-        let Some(offset) = compute::buffer_offset(buffer, count_offset, 4) else { state.error = E_INVALIDARG; return; };
+    let (count, count_offset) = if count_buffer.is_null() {
+        (None, count_offset)
+    } else {
+        // SAFETY: the buffer is null or a live COM object (`# Safety`), and `owner` the list's parent (module
+        // docs), as `resource_proxy` requires.
+        let Some(buffer) = (unsafe { device::resource_proxy(count_buffer, owner) }) else {
+            state.error = E_INVALIDARG;
+            return;
+        };
+        let Some(offset) = compute::buffer_offset(buffer, count_offset, 4) else {
+            state.error = E_INVALIDARG;
+            return;
+        };
         (Some(&buffer.native), offset)
     };
-    if !(argument_offset | count_offset).is_multiple_of(4) { state.error = E_INVALIDARG; return; }
+    if !(argument_offset | count_offset).is_multiple_of(4) {
+        state.error = E_INVALIDARG;
+        return;
+    }
+    // SAFETY: the signature and buffers are live natives borrowed for this call, and their offsets were
+    // checked against the buffers above.
     let execute = |native: &ID3D12GraphicsCommandList| unsafe {
-        native.ExecuteIndirect(
-            &signature.native,
-            max_count,
-            &arguments.native,
-            argument_offset,
-            count,
-            count_offset,
-        );
+        native.ExecuteIndirect(&signature.native, max_count, &arguments.native, argument_offset, count, count_offset);
         static FIRST_DRAW: std::sync::Once = std::sync::Once::new();
         static FIRST_COMPUTE: std::sync::Once = std::sync::Once::new();
-        let site = if signature.state.kind == D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH { &FIRST_COMPUTE } else { &FIRST_DRAW };
-        crate::diagnostics::log_once(site, || format!(
-            "recorded ExecuteIndirect list={list:p} kind={} max_count={max_count}", signature.state.kind.0
-        ));
+        let site =
+            if signature.state.kind == D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH { &FIRST_COMPUTE } else { &FIRST_DRAW };
+        crate::diagnostics::log_once(site, || {
+            format!("recorded ExecuteIndirect list={list:p} kind={} max_count={max_count}", signature.state.kind.0)
+        });
     };
     // Ray shader records can carry local descriptor tables.
     if signature.state.kind == D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_RAYS {
@@ -568,7 +592,11 @@ const BOP_GPU_TIMESTAMP: u32 = 1;
 // and the hardware COMPUTE_DISPATCH_INITIATOR flags word. When bit 5
 // (USE_THREAD_DIMENSIONS, 0x20) is set, X/Y/Z count threads and are divided
 // by the bound compute PSO's [numthreads] (rounded up).
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn dispatch_flagged(list: &List, x: u32, y: u32, z: u32, flags: u32) {
+    // SAFETY: the slot's contract (`# Safety`) is what `compute::dispatch_flagged` requires.
     unsafe { compute::dispatch_flagged(list, x, y, z, flags) }
 }
 
@@ -659,8 +687,19 @@ static LIST_SLOTS: Slots<149> = {
     slots
 };
 
-unsafe extern "system" fn reset_extended(list: &List, allocator: *mut c_void, initial: *mut c_void, options: usize) -> HRESULT {
-    if options != 0 { return E_NOTIMPL; }
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
+unsafe extern "system" fn reset_extended(
+    list: &List,
+    allocator: *mut c_void,
+    initial: *mut c_void,
+    options: usize,
+) -> HRESULT {
+    if options != 0 {
+        return E_NOTIMPL;
+    }
+    // SAFETY: the slot's contract (`# Safety`) is what `reset` requires.
     unsafe { reset(list, allocator, initial) }
 }
 
@@ -702,7 +741,12 @@ static DEVICE11_LIST_SLOTS: Slots<149> = {
 
 static EXTENDED_LIST_SLOTS: Slots<149> = DEVICE11_LIST_SLOTS;
 
+/// # Safety
+///
+/// `object` must be null or a live COM object, and `device` the live guest device that would own it.
 unsafe fn guest_list<'a>(object: *mut c_void, device: *mut c_void) -> Option<&'a List> {
+    // SAFETY: `object` is null or a live COM object and `device` its guest device (`# Safety`), as `unwrap`
+    // requires; each table matches the list proxy type.
     unsafe {
         unwrap(object, device, &LIST_SLOTS)
             .or_else(|| unwrap(object, device, &DEVICE11_LIST_SLOTS))
@@ -787,6 +831,10 @@ static DEVICE11_QUEUE_SLOTS: Slots<64> = {
     slots
 };
 
+/// # Safety
+///
+/// `out` must be null or writable, and `device` the controlling unknown of the live guest device that owns
+/// `allocator`.
 pub(crate) unsafe fn wrap_command_list(
     native: ID3D12GraphicsCommandList,
     allocator: &device::Allocator,
@@ -802,6 +850,7 @@ pub(crate) unsafe fn wrap_command_list(
     if extended && !has_list6 {
         return windows::Win32::Foundation::E_NOINTERFACE;
     }
+    // SAFETY: the list is live; the call only reads its type.
     let list_type = unsafe { native.GetType() };
     let state = ListData {
         reserved0: [0; 2],
@@ -850,16 +899,21 @@ pub(crate) unsafe fn wrap_command_list(
             error_reported: false,
         }),
     };
+    // SAFETY: each table was built for the list proxy's types, and `out` is null or writable (`# Safety`), as
+    // `allocate` requires.
     unsafe {
         allocate(
-            if compact { &media::SLOTS } else if extended { &EXTENDED_LIST_SLOTS }
-            else if device11 { &DEVICE11_LIST_SLOTS } else { &LIST_SLOTS },
             if compact {
-                &[
-                    ID3D12DeviceChild::IID,
-                    ID3D12CommandList::IID,
-                    device::media::DMA_IID,
-                ]
+                &media::SLOTS
+            } else if extended {
+                &EXTENDED_LIST_SLOTS
+            } else if device11 {
+                &DEVICE11_LIST_SLOTS
+            } else {
+                &LIST_SLOTS
+            },
+            if compact {
+                &[ID3D12DeviceChild::IID, ID3D12CommandList::IID, device::media::DMA_IID]
             } else if has_list6 {
                 &[
                     ID3D12DeviceChild::IID,
@@ -876,11 +930,7 @@ pub(crate) unsafe fn wrap_command_list(
                     ID3D12GraphicsCommandList4::IID,
                 ]
             } else {
-                &[
-                    ID3D12DeviceChild::IID,
-                    ID3D12CommandList::IID,
-                    ID3D12GraphicsCommandList::IID,
-                ]
+                &[ID3D12DeviceChild::IID, ID3D12CommandList::IID, ID3D12GraphicsCommandList::IID]
             },
             native,
             Some(device),
@@ -890,6 +940,9 @@ pub(crate) unsafe fn wrap_command_list(
     }
 }
 
+/// # Safety
+///
+/// `out` must be null or writable, and `device` the controlling unknown of the live guest device.
 pub(crate) unsafe fn wrap_command_queue(
     native: ID3D12CommandQueue,
     device: &IUnknown,
@@ -898,6 +951,7 @@ pub(crate) unsafe fn wrap_command_queue(
 ) -> HRESULT {
     let state = QueueState {
         reserved: 0,
+        // SAFETY: the queue is live; the call only reads its description.
         kind: unsafe { native.GetDesc() }.Type,
         placement: placement::QueueAccess::default(),
         submission: Mutex::new(false),
@@ -906,14 +960,12 @@ pub(crate) unsafe fn wrap_command_queue(
         presentation: Presentation::default(),
         retire_fence: OnceLock::new(),
     };
+    // SAFETY: each table was built for the queue proxy's types, and `out` is null or writable (`# Safety`),
+    // as `allocate` requires.
     unsafe {
         allocate(
             if device11_queue { &DEVICE11_QUEUE_SLOTS } else { &QUEUE_SLOTS },
-            &[
-                ID3D12DeviceChild::IID,
-                ID3D12Pageable::IID,
-                ID3D12CommandQueue::IID,
-            ],
+            &[ID3D12DeviceChild::IID, ID3D12Pageable::IID, ID3D12CommandQueue::IID],
             native,
             Some(device),
             state,

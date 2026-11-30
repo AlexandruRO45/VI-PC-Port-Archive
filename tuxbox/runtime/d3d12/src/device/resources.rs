@@ -1,6 +1,9 @@
 //! Creating, mapping and describing resources and heaps.
 use super::*;
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn map_resource(
     this: &Resource,
     subresource: u32,
@@ -12,45 +15,67 @@ pub(super) unsafe extern "system" fn map_resource(
         // The host image is device memory; its contents live at the guest address.
         let Some(address) = texture.guest_pointer(subresource) else { return E_INVALIDARG };
         if !data.is_null() {
+            // SAFETY: `data` is non-null here and the title's writable output (`# Safety`).
             unsafe { data.write(address as *mut c_void) };
         }
         return windows::Win32::Foundation::S_OK;
     }
     let Some((offset, width)) = this.state.buffer_window() else {
+        // SAFETY: the title's arguments pass through unchanged: `read` and `data` are null or valid as for
+        // `Map` (`# Safety`).
         let hr = unsafe { (host.vtable().Map)(host.as_raw(), subresource, read, data) };
         if hr.is_err() {
+            // SAFETY: the resource is live; the call only reads its description.
             let desc = unsafe { host.GetDesc() };
             let kind = match &this.state.backing {
-                Backing::Native => "native", Backing::ConsoleLayout(..) => "console-layout",
-                Backing::Addressed(..) => "addressed", Backing::Placed(_) => "placed",
-                Backing::Depth(_) => "depth", Backing::Translated(_) => "translated",
+                Backing::Native => "native",
+                Backing::ConsoleLayout(..) => "console-layout",
+                Backing::Addressed(..) => "addressed",
+                Backing::Placed(_) => "placed",
+                Backing::Depth(_) => "depth",
+                Backing::Translated(_) => "translated",
             };
+            // SAFETY: `host` is a live resource; the query writes nothing.
             let heap = unsafe { host.GetHeapProperties(None, None) }.map(|_| ()).is_ok();
-            crate::diagnostics::log_once(&std::sync::Once::new(), || format!(
-                "Map failed {:#010x}: {kind} dim={} {}x{}x{} format={} layout={:#x} flags={:#x} subresource={subresource} heap-properties={heap} title RVA {:#x}",
-                hr.0, desc.Dimension.0, desc.Width, desc.Height, desc.DepthOrArraySize, desc.Format.0, desc.Layout.0, desc.Flags.0,
-                crate::survey::title_rva().unwrap_or(0)));
+            crate::diagnostics::log_once(&std::sync::Once::new(), || {
+                format!(
+                    "Map failed {:#010x}: {kind} dim={} {}x{}x{} format={} layout={:#x} flags={:#x} subresource={subresource} heap-properties={heap} title RVA {:#x}",
+                    hr.0,
+                    desc.Dimension.0,
+                    desc.Width,
+                    desc.Height,
+                    desc.DepthOrArraySize,
+                    desc.Format.0,
+                    desc.Layout.0,
+                    desc.Flags.0,
+                    crate::survey::title_rva().unwrap_or(0)
+                )
+            });
         }
         return hr;
     };
+    // SAFETY: `read` is null or the title's range (`# Safety`).
     let Some(range) = buffer_map_range(offset, width, unsafe { read.as_ref() }) else {
         return E_INVALIDARG;
     };
+    // SAFETY: `range` is a local and `data` is null or the title's writable output (`# Safety`).
     let hr = unsafe { (host.vtable().Map)(host.as_raw(), subresource, &range, data) };
     if hr.is_ok() && !data.is_null() {
-        unsafe { data.write((*data).byte_add(offset as usize)) };
+        // SAFETY: `Map` succeeded, so `*data` is the buffer's mapped start, and `offset` lies inside the
+        // buffer (its window); `data` is the title's writable output (`# Safety`).
+        unsafe { data.write((*data).byte_add(usize::try_from(offset).expect("64-bit usize"))) };
     }
     hr
 }
 
-pub(super) unsafe extern "system" fn unmap_resource(
-    this: &Resource,
-    subresource: u32,
-    written: *const D3D12_RANGE,
-) {
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
+pub(super) unsafe extern "system" fn unmap_resource(this: &Resource, subresource: u32, written: *const D3D12_RANGE) {
     let host = &this.native;
     if let Some(texture) = this.state.placed() {
         if texture.guest_pointer(subresource).is_some()
+            // SAFETY: `written` is null or the title's range (`# Safety`).
             && unsafe { written.as_ref() }.is_none_or(|range| range.End > range.Begin)
             && let Some(parent) = &this.parent
         {
@@ -66,10 +91,14 @@ pub(super) unsafe extern "system" fn unmap_resource(
     }
     let window;
     let written = if let Some((offset, width)) = this.state.buffer_window() {
+        // SAFETY: `written` is null or the title's range (`# Safety`).
         window = buffer_map_range(offset, width, unsafe { written.as_ref() })
             .unwrap_or_else(|| crate::proxy::fail_call(format_args!("placed buffer Unmap range outside the resource")));
         &window
-    } else { written };
+    } else {
+        written
+    };
+    // SAFETY: `written` is null or the title's range (`# Safety`), passed through to `Unmap`.
     unsafe { (host.vtable().Unmap)(host.as_raw(), subresource, written) }
 }
 
@@ -81,13 +110,20 @@ pub(super) fn buffer_map_range(offset: u64, width: u64, range: Option<&D3D12_RAN
     if end > width {
         return None;
     }
-    Some(D3D12_RANGE { Begin: (offset + begin) as usize, End: (offset + end) as usize })
+    Some(D3D12_RANGE {
+        Begin: usize::try_from(offset + begin).expect("64-bit usize"),
+        End: usize::try_from(offset + end).expect("64-bit usize"),
+    })
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn resource_desc(
     this: &Resource,
     out: *mut D3D12_RESOURCE_DESC,
 ) -> *mut D3D12_RESOURCE_DESC {
+    // SAFETY: `out` is the title's writable description (`# Safety`).
     unsafe {
         out.write(match &this.state.backing {
             Backing::Depth(pair) => pair.guest,
@@ -95,53 +131,72 @@ pub(super) unsafe extern "system" fn resource_desc(
             Backing::Addressed(_, guest) => *guest,
             Backing::Placed(texture) => texture.desc,
             Backing::Native => this.native.GetDesc(),
-            Backing::ConsoleLayout(layout, flags) => D3D12_RESOURCE_DESC {
-                Layout: *layout,
-                Flags: *flags,
-                ..this.native.GetDesc()
-            },
+            Backing::ConsoleLayout(layout, flags) => {
+                D3D12_RESOURCE_DESC { Layout: *layout, Flags: *flags, ..this.native.GetDesc() }
+            }
         })
     };
     out
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn heap_properties(
     this: &Resource,
     props: *mut D3D12_HEAP_PROPERTIES,
     flags: *mut D3D12_HEAP_FLAGS,
 ) -> HRESULT {
     let native = &this.native;
+    // SAFETY: `props` and `flags` are null or the title's writable outputs (`# Safety`), passed through.
     unsafe { (native.vtable().GetHeapProperties)(native.as_raw(), props, flags) }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn gpu_address(this: &Resource) -> u64 {
-    if let Backing::Addressed(buffer, _) = &this.state.backing { return buffer.base as u64; }
+    if let Backing::Addressed(buffer, _) = &this.state.backing {
+        return buffer.base as u64;
+    }
     if let Some(placed) = this.state.placed() {
         return placed.address;
     }
+    // SAFETY: the resource is live; the call only reads its description.
     let desc = unsafe { this.native.GetDesc() };
-    this.state.texture_address.get_or_init(|| {
-        let owner = this.parent.as_ref().expect("resource belongs to a device");
-        let device = unsafe { &*owner.as_raw().cast::<Device>() };
-        if desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER {
-            let address = unsafe { this.native.GetGPUVirtualAddress() } as usize;
-            views::TextureAddress::at(device, &this.native, address, false, None)
-        } else {
-            views::TextureAddress::register(device, &this.native, &desc)
-        }
-    }).base as u64
+    this.state
+        .texture_address
+        .get_or_init(|| {
+            let owner = this.parent.as_ref().expect("resource belongs to a device");
+            // SAFETY: `owner` is this proxy's guest device (the proxy contract), whose controlling unknown begins
+            // the `Device`.
+            let device = unsafe { &*owner.as_raw().cast::<Device>() };
+            if desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER {
+                // SAFETY: the resource is live; the call only reads its GPU address.
+                let address = usize::try_from(unsafe { this.native.GetGPUVirtualAddress() }).expect("64-bit usize");
+                views::TextureAddress::at(device, &this.native, address, false, None)
+            } else {
+                views::TextureAddress::register(device, &this.native, &desc)
+            }
+        })
+        .base as u64
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn create_heap(
     this: &Device,
     desc: *const D3D12_DESCRIPTOR_HEAP_DESC,
     iid: *const GUID,
     out: Out,
 ) -> HRESULT {
+    // SAFETY: `iid` and `out` are the title's, null or valid (`# Safety`), as `check_output` requires.
     let status = unsafe { check_output::<ID3D12DescriptorHeap>(iid, out) };
     if status.is_err() {
         return status;
     }
+    // SAFETY: `desc` is null or the title's heap description (`# Safety`).
     let Some(desc) = (unsafe { desc.as_ref() }) else {
         return E_INVALIDARG;
     };
@@ -154,29 +209,33 @@ pub(super) unsafe extern "system" fn create_heap(
             | D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER
             | D3D12_DESCRIPTOR_HEAP_TYPE_RTV
             | D3D12_DESCRIPTOR_HEAP_TYPE_DSV
-    ) || !matches!(
-        desc.Flags,
-        D3D12_DESCRIPTOR_HEAP_FLAG_NONE | D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE
-    ) || desc.NodeMask > 1
+    ) || !matches!(desc.Flags, D3D12_DESCRIPTOR_HEAP_FLAG_NONE | D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE)
+        || desc.NodeMask > 1
     {
         return E_NOTIMPL;
     }
     if desc.Flags == D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE
-        && matches!(
-            desc.Type,
-            D3D12_DESCRIPTOR_HEAP_TYPE_RTV | D3D12_DESCRIPTOR_HEAP_TYPE_DSV
-        )
+        && matches!(desc.Type, D3D12_DESCRIPTOR_HEAP_TYPE_RTV | D3D12_DESCRIPTOR_HEAP_TYPE_DSV)
     {
         return E_INVALIDARG;
     }
     let mut limit = if desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV
         && desc.Flags == D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE
-        && desc.NumDescriptors > 1_000_000 {
+        && desc.NumDescriptors > 1_000_000
+    {
         let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS19::default();
-        unsafe { this.native.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS19,
-            (&raw mut options).cast(), size_of_val(&options) as u32) }
-            .map_or(1_000_000, |_| options.MaxViewDescriptorHeapSize.max(1_000_000))
-    } else { desc.NumDescriptors };
+        // SAFETY: the feature data is a local of the size passed.
+        unsafe {
+            this.native.CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS19,
+                (&raw mut options).cast(),
+                u32::try_from(size_of_val(&options)).expect("a small record"),
+            )
+        }
+        .map_or(1_000_000, |_| options.MaxViewDescriptorHeapSize.max(1_000_000))
+    } else {
+        desc.NumDescriptors
+    };
     if desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV
         && desc.Flags == D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE
         && let Some(cap) = std::env::var("TUXBOX_DESCRIPTOR_HEAP_LIMIT")
@@ -193,28 +252,46 @@ pub(super) unsafe extern "system" fn create_heap(
             Err(error) => return error.code(),
         }
     } else {
+        // SAFETY: `desc` is the title's heap description (`# Safety`), checked non-null above.
         match unsafe { this.native.CreateDescriptorHeap::<ID3D12DescriptorHeap>(desc) } {
             Ok(native) => (native, None),
             Err(error) => return error.code(),
         }
     };
     let resident_desc = D3D12_DESCRIPTOR_HEAP_DESC { NumDescriptors: limit, ..*desc };
-    let placed_views = this.state.placements.views.heap(
-        &this.native,
-        &native,
-        &resident_desc,
-        D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-    );
+    let placed_views =
+        this.state.placements.views.heap(&this.native, &native, &resident_desc, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     let state = DescriptorHeapState {
         desc: *desc,
-        cpu_start: arena.as_ref().map_or_else(|| unsafe { native.GetCPUDescriptorHandleForHeapStart().ptr }, |arena| arena.base()),
+        // SAFETY: `native` is a live descriptor heap; the call only reads its start handle.
+        cpu_start: arena
+            .as_ref()
+            .map_or_else(|| unsafe { native.GetCPUDescriptorHandleForHeapStart().ptr }, |arena| arena.base()),
         arena,
         placed_views,
-        _placed_targets: this.state.placements.targets.heap(&this.native, &native, &resident_desc, D3D12_DESCRIPTOR_HEAP_TYPE_RTV),
-        _imported_views: this.state.imported_views.heap(&this.native, &native, &resident_desc, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV),
-        _view_strides: this.state.view_strides.heap(&this.native, &native, &resident_desc, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV),
+        _placed_targets: this.state.placements.targets.heap(
+            &this.native,
+            &native,
+            &resident_desc,
+            D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+        ),
+        _imported_views: this.state.imported_views.heap(
+            &this.native,
+            &native,
+            &resident_desc,
+            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+        ),
+        _view_strides: this.state.view_strides.heap(
+            &this.native,
+            &native,
+            &resident_desc,
+            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+        ),
         _scene_views: this.state.blas.views.heap(
-            &this.native, &native, &resident_desc, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            &this.native,
+            &native,
+            &resident_desc,
+            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
         ),
         _depth_views: this.state.depth_views.heap(
             &this.native,
@@ -223,6 +300,8 @@ pub(super) unsafe extern "system" fn create_heap(
             D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
         ),
     };
+    // SAFETY: `out` was checked by `check_output` above and `HEAP` matches the heap proxy, as `wrap_pageable`
+    // requires.
     unsafe { wrap_pageable(Ok(native), &HEAP, this, state, out) }
 }
 
@@ -233,13 +312,12 @@ pub(crate) fn host_state(state: D3D12_RESOURCE_STATES, texture: bool) -> D3D12_R
         0x1200_0040 => 0x40,
         other => other,
     };
-    D3D12_RESOURCE_STATES(if texture {
-        bits & !BUFFER_READ_BITS
-    } else {
-        bits
-    })
+    D3D12_RESOURCE_STATES(if texture { bits & !BUFFER_READ_BITS } else { bits })
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn create_resource<const EXTENDED: bool>(
     this: &Device,
     properties: *const D3D12_HEAP_PROPERTIES,
@@ -250,18 +328,17 @@ pub(super) unsafe extern "system" fn create_resource<const EXTENDED: bool>(
     iid: *const GUID,
     out: Out,
 ) -> HRESULT {
+    // SAFETY: `iid` and `out` are the title's, null or valid (`# Safety`), as `check_output` requires.
     let status = unsafe { check_output::<ID3D12Resource>(iid, out) };
     if status.is_err() {
         return status;
     }
+    // SAFETY: `desc` is null or the title's heap description (`# Safety`).
     let (Some(heap), Some(desc)) = (unsafe { (properties.as_ref(), guest_desc.as_ref()) }) else {
         return E_INVALIDARG;
     };
     if !matches!(flags, D3D12_HEAP_FLAG_NONE | D3D12_HEAP_FLAG_ALLOW_DISPLAY)
-        || !matches!(
-            heap.Type,
-            D3D12_HEAP_TYPE_DEFAULT | D3D12_HEAP_TYPE_READBACK | D3D12_HEAP_TYPE_UPLOAD
-        )
+        || !matches!(heap.Type, D3D12_HEAP_TYPE_DEFAULT | D3D12_HEAP_TYPE_READBACK | D3D12_HEAP_TYPE_UPLOAD)
         || !matches!(
             desc.Dimension,
             D3D12_RESOURCE_DIMENSION_BUFFER
@@ -273,8 +350,7 @@ pub(super) unsafe extern "system" fn create_resource<const EXTENDED: bool>(
         return E_NOTIMPL;
     }
     if flags == D3D12_HEAP_FLAG_ALLOW_DISPLAY
-        && (heap.Type != D3D12_HEAP_TYPE_DEFAULT
-            || desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D)
+        && (heap.Type != D3D12_HEAP_TYPE_DEFAULT || desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D)
     {
         return E_INVALIDARG;
     }
@@ -300,12 +376,10 @@ pub(super) unsafe extern "system" fn create_resource<const EXTENDED: bool>(
         // The Scarlett upscaler writes DCC options there and a zero qword at 56.
         const _: () = assert!(core::mem::offset_of!(D3D12_RESOURCE_DESC, Flags) == 48);
         let bytes = guest_desc.cast::<u8>();
-        let (dcc, extension) = unsafe {
-            (
-                bytes.add(52).cast::<u32>().read_unaligned(),
-                bytes.add(56).cast::<u64>().read_unaligned(),
-            )
-        };
+        // SAFETY: slot 76 passes the 64-byte Xbox description (`# Safety`), so bytes 52 to 64 are readable;
+        // the reads are unaligned.
+        let (dcc, extension) =
+            unsafe { (bytes.add(52).cast::<u32>().read_unaligned(), bytes.add(56).cast::<u64>().read_unaligned()) };
         if !matches!(dcc, 0 | 1 | 3) || extension != 0 {
             return E_NOTIMPL;
         }
@@ -336,7 +410,8 @@ pub(super) unsafe extern "system" fn create_resource<const EXTENDED: bool>(
     {
         return E_NOTIMPL;
     }
-    let host_clear = format::host_clear(clear);
+    // SAFETY: `clear` is null or the title's clear value (`# Safety`).
+    let host_clear = unsafe { format::host_clear(clear) };
     let clear_ptr = host_clear.as_ref().map_or(clear, core::ptr::from_ref);
     let desc_for_host = primary.as_ref().unwrap_or(&host_desc);
     let host_initial = host_state(initial, desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER);
@@ -350,6 +425,8 @@ pub(super) unsafe extern "system" fn create_resource<const EXTENDED: bool>(
             return E_INVALIDARG;
         }
         let desc1 = allocation::resource_desc1(desc_for_host);
+        // SAFETY: every pointer passed is a local or the title's optional clear value (`# Safety`), valid for
+        // the call.
         if let Err(error) = unsafe {
             api.CreateCommittedResource3::<_, ID3D12Resource>(
                 &host_heap,
@@ -365,11 +442,12 @@ pub(super) unsafe extern "system" fn create_resource<const EXTENDED: bool>(
             return error.code();
         }
         if let Some(res) = native.as_ref()
-            && let Err(hr) =
-                allocation::transition_initial_state(this, res, host_initial, desc_for_host.Flags)
+            && let Err(hr) = allocation::transition_initial_state(this, res, host_initial, desc_for_host.Flags)
         {
             return hr;
         }
+    // SAFETY: every pointer passed is a local or the title's optional clear value (`# Safety`), valid for the
+    // call.
     } else if let Err(error) = unsafe {
         this.native.CreateCommittedResource::<ID3D12Resource>(
             &host_heap,
@@ -387,7 +465,9 @@ pub(super) unsafe extern "system" fn create_resource<const EXTENDED: bool>(
         super::charges::committed(&this.native, native, &host_heap, super::charges::Category::TitleCommitted);
     }
     if linear_readback {
+        // SAFETY: `out` is null or the title's writable output (`# Safety`), as `depth::wrap` requires.
         return unsafe { depth::wrap::<true>(this, heap, desc, None, initial, native, out) };
     }
+    // SAFETY: `out` is null or the title's writable output (`# Safety`), as `depth::wrap` requires.
     unsafe { depth::wrap::<EXTENDED>(this, heap, desc, primary.as_ref(), initial, native, out) }
 }

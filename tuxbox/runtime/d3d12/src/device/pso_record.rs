@@ -79,7 +79,7 @@ fn trim_to(directory: &Path, budget: u64) {
         })
         .map(|(modified, path, _)| (modified, path.clone(), size(&path)))
         .collect();
-    records.sort_by(|a, b| b.0.cmp(&a.0));
+    records.sort_by_key(|record| std::cmp::Reverse(record.0));
     let mut kept = 0u64;
     for (_, path, bytes) in records {
         kept += bytes;
@@ -143,7 +143,7 @@ pub(super) fn capture(
         return;
     }
     let base = desc.pPipelineStateSubobjectStream as usize;
-    let size = desc.SizeInBytes as usize;
+    let size = desc.SizeInBytes;
     if base == 0 || size == 0 {
         return;
     }
@@ -163,8 +163,7 @@ pub(super) fn capture(
             continue;
         }
         // SAFETY: the bytecode outlives CreatePipelineState in the caller.
-        let bytes =
-            unsafe { std::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), code.BytecodeLength as usize) };
+        let bytes = unsafe { std::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), code.BytecodeLength) };
         stages.push((index, offset, bytes));
     }
     if stages.is_empty() {
@@ -174,17 +173,18 @@ pub(super) fn capture(
     // two runs that record the same pipeline then share one record instead of
     // filling the folder with a copy each.
     let mut addresses: Vec<usize> = stages.iter().map(|(_, offset, _)| *offset).collect();
-    for at in [graphics.root.map(|(_, at)| at), graphics.layout.map(|(_, at)| at),
-               graphics.stream_output.map(|(_, at)| at)].into_iter().flatten() {
+    for at in
+        [graphics.root.map(|(_, at)| at), graphics.layout.map(|(_, at)| at), graphics.stream_output.map(|(_, at)| at)]
+            .into_iter()
+            .flatten()
+    {
         addresses.push(at);
     }
     // A record is named after the title's bytecode where it has it, so the name
     // survives a translator rebuild and two runs share one record.
     let identified: Vec<(usize, usize, &[u8])> = stages
         .iter()
-        .map(|(index, offset, bytes)| {
-            (*index, *offset, graphics.guest[*index].unwrap_or(*bytes))
-        })
+        .map(|(index, offset, bytes)| (*index, *offset, graphics.guest[*index].unwrap_or(*bytes)))
         .collect();
     let Some(name) = fingerprint(stream, &identified, &addresses) else { return };
     let folder = directory.join(&name);
@@ -224,11 +224,8 @@ pub(super) fn capture(
                 recipe.push_str(&format!("translated {} {} {}\n", STAGES[*index], compiled, bytes.len()));
             }
         }
-        let rooted: Vec<&str> = ["VS", "PS"]
-            .into_iter()
-            .zip(graphics.rooted)
-            .filter_map(|(name, rooted)| rooted.then_some(name))
-            .collect();
+        let rooted: Vec<&str> =
+            ["VS", "PS"].into_iter().zip(graphics.rooted).filter_map(|(name, rooted)| rooted.then_some(name)).collect();
         if !rooted.is_empty() {
             recipe.push_str(&format!("rooted {}\n", rooted.join(" ")));
         }
@@ -273,7 +270,7 @@ fn fingerprint(stream: &[u8], stages: &[(usize, usize, &[u8])], addresses: &[usi
     }
     let mut joined = stable;
     for (index, _, bytes) in stages {
-        joined.extend_from_slice(&(*index as u32).to_le_bytes());
+        joined.extend_from_slice(&u32::try_from(*index).ok()?.to_le_bytes());
         joined.extend_from_slice(bytes);
     }
     let digest = super::shader_cache::source_digest(&joined)?;
@@ -294,17 +291,17 @@ fn encode_layout(descriptor: *const D3D12_INPUT_LAYOUT_DESC) -> Vec<u8> {
             unsafe { std::slice::from_raw_parts(layout.pInputElementDescs, layout.NumElements as usize) }
         };
     let mut out = Vec::new();
-    out.extend_from_slice(&(elements.len() as u32).to_le_bytes());
+    out.extend_from_slice(&u32::try_from(elements.len()).expect("a short element list").to_le_bytes());
     for element in elements {
         // SAFETY: a semantic name is a NUL-terminated string the title owns.
         let name = unsafe { std::ffi::CStr::from_ptr(element.SemanticName.0.cast()) }.to_bytes();
         push_name(&mut out, name);
         for value in [
             element.SemanticIndex,
-            element.Format.0 as u32,
+            element.Format.0.cast_unsigned(),
             element.InputSlot,
             element.AlignedByteOffset,
-            element.InputSlotClass.0 as u32,
+            element.InputSlotClass.0.cast_unsigned(),
             element.InstanceDataStepRate,
         ] {
             out.extend_from_slice(&value.to_le_bytes());
@@ -332,7 +329,7 @@ fn encode_stream_output(descriptor: *const D3D12_STREAM_OUTPUT_DESC) -> Vec<u8> 
         unsafe { std::slice::from_raw_parts(output.pBufferStrides, output.NumStrides as usize) }
     };
     let mut out = Vec::new();
-    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    out.extend_from_slice(&u32::try_from(entries.len()).expect("a short entry list").to_le_bytes());
     for entry in entries {
         out.extend_from_slice(&entry.Stream.to_le_bytes());
         // SAFETY: a semantic name is a NUL-terminated string the title owns.
@@ -341,7 +338,7 @@ fn encode_stream_output(descriptor: *const D3D12_STREAM_OUTPUT_DESC) -> Vec<u8> 
         out.extend_from_slice(&entry.SemanticIndex.to_le_bytes());
         out.extend_from_slice(&[entry.StartComponent, entry.ComponentCount, entry.OutputSlot]);
     }
-    out.extend_from_slice(&(strides.len() as u32).to_le_bytes());
+    out.extend_from_slice(&u32::try_from(strides.len()).expect("a short stride list").to_le_bytes());
     for stride in strides {
         out.extend_from_slice(&stride.to_le_bytes());
     }
@@ -349,7 +346,7 @@ fn encode_stream_output(descriptor: *const D3D12_STREAM_OUTPUT_DESC) -> Vec<u8> 
 }
 
 fn push_name(out: &mut Vec<u8>, name: &[u8]) {
-    out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+    out.extend_from_slice(&u32::try_from(name.len()).expect("a short name").to_le_bytes());
     out.extend_from_slice(name);
 }
 

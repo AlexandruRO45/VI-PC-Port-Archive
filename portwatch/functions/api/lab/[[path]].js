@@ -60,7 +60,7 @@ async function fluxer(env, path, init = {}) {
   const res = await fetch(`${api(env)}${path}`, {
     ...init,
     headers: { Authorization: `Bot ${env.FLUXER_BOT_TOKEN}`, 'Content-Type': 'application/json', 'User-Agent': 'PortWatchLab (portwatch-vi.xyz, 1.0)', ...(init.headers || {}) },
-    signal: AbortSignal.timeout(8000),
+    signal: init.signal || AbortSignal.timeout(8000),
   });
   if (res.status === 204) return { ok: true, status: 204, body: null };
   let body = null;
@@ -144,6 +144,43 @@ async function syncRoles(env, max = 8) {
   return { done };
 }
 
+// ---------- who may send anything (owner, 2026-11-30: "make sure banned users can't submit anything") ----------
+// Sessions last 30 days and used to be checked against the Fluxer server only at sign-in, so someone banned
+// afterwards could keep sending. Now every form (PC, report, nomination, endorsement, flag) checks two things:
+// the Lab's own ban list (the owner's !labban, and Fluxer bans the bot passes on), and that they're still a
+// member of the server.
+let bansReady = null;
+function ensureBans(env) {
+  bansReady ||= env.LAB_DB.prepare('CREATE TABLE IF NOT EXISTS bans (user_id TEXT PRIMARY KEY, reason TEXT, by TEXT, at INTEGER NOT NULL)')
+    .run().catch((e) => { bansReady = null; throw e; });
+  return bansReady;
+}
+// The ban's reason ('' if none was given), or null when they aren't banned.
+async function banReason(env, uid) {
+  await ensureBans(env);
+  const b = await env.LAB_DB.prepare('SELECT reason FROM bans WHERE user_id = ?').bind(uid).first();
+  return b ? b.reason || '' : null;
+}
+// Still in the Fluxer server? Asked at most every 10 minutes per user and isolate. Fluxer answers 404 for
+// someone who left, was kicked or was banned. When Fluxer doesn't answer (it was slow on and off on
+// 2026-11-30), the last answer stands, or they're let through: they were a member when they signed in.
+const MEMBER_TTL = 10 * 60e3;
+const memberMemo = new Map();
+async function stillMember(env, uid) {
+  const hit = memberMemo.get(uid);
+  if (hit && Date.now() - hit.at < MEMBER_TTL) return hit.ok;
+  let ok = null;
+  try {
+    const m = await fluxer(env, `/guilds/${env.FLUXER_GUILD_ID}/members/${uid}`, { signal: AbortSignal.timeout(3000) });
+    if (m.ok) ok = true;
+    else if (m.status === 404) ok = false;
+  } catch { /* no answer */ }
+  if (ok === null) return hit ? hit.ok : true;
+  if (memberMemo.size > 5000) memberMemo.clear();
+  memberMemo.set(uid, { ok, at: Date.now() });
+  return ok;
+}
+
 async function currentUser(req, env) {
   const s = await unseal(env, cookie(req, 'pwlab'));
   if (!s) return null;
@@ -180,6 +217,7 @@ async function callback(req, env) {
   // Only members of the Lab server can test. Their join date sets how much their first reports count.
   const member = await fluxer(env, `/guilds/${env.FLUXER_GUILD_ID}/members/${uid}`);
   if (!member.ok) return back(`Join the PortWatch Lab server on Fluxer first${env.LAB_INVITE_URL ? `: ${env.LAB_INVITE_URL}` : ''}.`);
+  if ((await banReason(env, uid)) !== null) return back('You\'re banned from the PortWatch Lab.');
   const joined = Date.parse(member.body?.joined_at) || Date.now();
   const name = String(me.global_name || me.username || me.preferred_username || 'Tester').slice(0, 40);
   const now = Date.now();
@@ -207,6 +245,7 @@ async function me(req, env) {
   ]);
   return json({
     signedIn: true,
+    banned: await banReason(env, user.id), // null, or the reason ('' if none): the page says they can't send
     endorsed: (endorsed.results || []).map((r) => r.build_id), flagged: (flagged.results || []).map((r) => r.build_id),
     user: { id: user.id, name: user.name, points: user.points, level: LEVELS[user.level], joinedAt: user.joined_at },
     next: nextLevelGap(stats, user.level), stats: { ...stats, reliability: undefined },
@@ -721,6 +760,22 @@ async function adminAction(req, env) {
     else await env.LAB_DB.prepare('DELETE FROM grants WHERE user_id = ?').bind(u.id).run();
     return json({ ok: true, granted: LEVELS[lv].name, level: (await relevel(env, u.id))?.level });
   }
+  // The Lab's ban list: { action: ban | unban, user, reason, by }. A ban also marks them untrusted, so their
+  // existing reports stop counting and they keep at most the Tester role; unban leaves that (use !trust).
+  if (b.action === 'ban' || b.action === 'unban') {
+    const uid = String(b.user || '').replace(/\D/g, '');
+    if (!uid) return fail(400, 'Say who: a user id or mention.');
+    await ensureBans(env);
+    memberMemo.delete(uid);
+    if (b.action === 'unban') {
+      // Fluxer lifting its ban only lifts the ban it caused, not one staff placed with !labban.
+      const r = await env.LAB_DB.prepare(`DELETE FROM bans WHERE user_id = ?${b.by === 'fluxer' ? " AND by = 'fluxer'" : ''}`).bind(uid).run();
+      return json({ ok: true, removed: r.meta?.changes || 0 });
+    }
+    await env.LAB_DB.prepare('INSERT OR REPLACE INTO bans (user_id, reason, by, at) VALUES (?, ?, ?, ?)').bind(uid, String(b.reason || '').slice(0, 200) || null, String(b.by || 'staff').slice(0, 40), now).run();
+    const had = await env.LAB_DB.prepare('UPDATE users SET untrusted = 1, updated_at = ? WHERE id = ?').bind(now, uid).run();
+    return json({ ok: true, hadProfile: Boolean(had.meta?.changes), level: had.meta?.changes ? (await relevel(env, uid))?.level : null });
+  }
   // Removing a report (a tester filed it under the wrong build, say): its points go back, its screenshot is
   // free to back another report, and the tester's level is worked out again.
   if (b.action === 'deletereport') {
@@ -867,6 +922,9 @@ export async function onRequest(context) {
       if (badOrigin(req, env)) return fail(403, 'Forms must be sent from the Lab page.');
       const user = await currentUser(req, env);
       if (!user) return fail(401, 'Sign in with Fluxer first.');
+      const banned = await banReason(env, user.id);
+      if (banned !== null) return fail(403, `You're banned from the PortWatch Lab${banned ? ` (${banned})` : ''}, so you can't send anything.`);
+      if (!(await stillMember(env, user.id))) return fail(403, `Only members of the PortWatch Lab server on Fluxer can send anything${env.LAB_INVITE_URL ? `. Join here: ${env.LAB_INVITE_URL}` : '.'}`);
       if (path === 'rig') return saveRig(req, env, user, context);
       if (path === 'report') return submitReport(req, env, user, context);
       if (path === 'nominate') return nominate(req, env, user, context);

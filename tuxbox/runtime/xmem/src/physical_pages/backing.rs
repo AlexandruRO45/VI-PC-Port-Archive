@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
-    ERROR_INVALID_ADDRESS, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_NOT_ENOUGH_MEMORY,
-    ERROR_NOT_FOUND, ERROR_NOT_SUPPORTED, GetLastError, SetLastError,
+    ERROR_INVALID_ADDRESS, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_NOT_ENOUGH_MEMORY, ERROR_NOT_FOUND,
+    ERROR_NOT_SUPPORTED,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA;
 use windows_sys::Win32::System::Memory::{
@@ -37,29 +37,26 @@ impl PrivateArena {
         }
         let flag = shared_pages::watch_flag(super::tracking::enabled());
         // SAFETY: `ptr::null()` asks the OS for a private anonymous region.
-        let allocate = |flag| unsafe { VirtualAlloc(ptr::null(), bytes, MEM_RESERVE | MEM_COMMIT | flag, PAGE_READWRITE) };
+        let allocate =
+            |flag| unsafe { VirtualAlloc(ptr::null(), bytes, MEM_RESERVE | MEM_COMMIT | flag, PAGE_READWRITE) };
         let mut base = allocate(flag);
         let watched = flag != 0 && !base.is_null();
         if base.is_null() && flag != 0 {
-            let error = unsafe { GetLastError() };
+            let error = crate::last_error();
             base = allocate(0);
             if base.is_null() {
-                unsafe { SetLastError(error) };
+                crate::set_last_error(error);
             } else {
                 shared_pages::watch_refused();
             }
         }
         if base.is_null() {
-            return Err(match unsafe { GetLastError() } {
+            return Err(match crate::last_error() {
                 0 => ERROR_NOT_ENOUGH_MEMORY,
                 error => error,
             });
         }
-        Ok(Arc::new(Self {
-            base: base.addr(),
-            bytes,
-            watched,
-        }))
+        Ok(Arc::new(Self { base: base.addr(), bytes, watched }))
     }
 
     pub(super) fn base(&self) -> usize {
@@ -134,7 +131,7 @@ pub(super) struct HoldRecord {
 }
 
 fn failure(code: u32) -> i32 {
-    unsafe { SetLastError(code) };
+    crate::set_last_error(code);
     0
 }
 
@@ -178,22 +175,20 @@ pub(super) fn notify_backing_invalidated(vas: &[usize]) {
     // SAFETY: `raw` was stored from a valid `BackingInvalidationCallback` pointer.
     let cb: BackingInvalidationCallback = unsafe { core::mem::transmute(raw) };
     for &va in vas {
+        // SAFETY: `set_backing_invalidation_callback`'s caller promised the callback may be called with a
+        // guest range from any thread (its `# Safety`).
         unsafe { cb(va as u64, PAGE as u64) };
     }
 }
 
 pub(super) fn trace_backing_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var("TUXBOX_TRACE_XMEM_BACKING").as_deref() == Ok("1")
-    })
+    *ENABLED.get_or_init(|| std::env::var("TUXBOX_TRACE_XMEM_BACKING").as_deref() == Ok("1"))
 }
 
 impl Pool {
     pub(super) fn has_hold(&self, start: usize, end: usize) -> bool {
-        (start..end)
-            .step_by(PAGE)
-            .any(|va| self.view_holds.get(&va).copied().unwrap_or(0) > 0)
+        (start..end).step_by(PAGE).any(|va| self.view_holds.get(&va).copied().unwrap_or(0) > 0)
     }
 
     pub(super) fn arena_page_has_hold(&self, page_addr: usize) -> bool {
@@ -224,10 +219,7 @@ impl Pool {
             }
         }
         let arena = PrivateArena::new(ARENA_SLAB_PAGES * PAGE)?;
-        self.arena_slabs.push(ArenaSlab {
-            arena: Arc::clone(&arena),
-            next: pages,
-        });
+        self.arena_slabs.push(ArenaSlab { arena: Arc::clone(&arena), next: pages });
         Ok((arena, 0))
     }
 
@@ -247,9 +239,7 @@ impl Pool {
         }
         let count = bytes / PAGE;
         let mut guest_tokens = Vec::new();
-        guest_tokens
-            .try_reserve_exact(count)
-            .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+        guest_tokens.try_reserve_exact(count).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
         let mut mapped_count = 0usize;
         let mut unmapped_count = 0usize;
         for va in (address..end).step_by(PAGE) {
@@ -263,15 +253,9 @@ impl Pool {
         }
         if mapped_count == 0 {
             let in_xmem_aperture = (address..end).step_by(PAGE).any(|va| {
-                self.deferred_unmaps.contains_key(&va)
-                    || self.private_span(va).is_some()
-                    || self.aperture(va).is_some()
+                self.deferred_unmaps.contains_key(&va) || self.private_span(va).is_some() || self.aperture(va).is_some()
             });
-            return Err(if in_xmem_aperture {
-                ERROR_INVALID_ADDRESS
-            } else {
-                ERROR_NOT_FOUND
-            });
+            return Err(if in_xmem_aperture { ERROR_INVALID_ADDRESS } else { ERROR_NOT_FOUND });
         }
         if unmapped_count != 0 {
             return Err(ERROR_INVALID_ADDRESS);
@@ -296,7 +280,10 @@ impl Pool {
                     // SAFETY: `dst` points into a committed `PAGE`-byte arena slot.
                     unsafe { ptr::copy_nonoverlapping(page.saved.as_ptr(), dst, PAGE) };
                 } else if page.has_section_data {
-                    page.section.read_into(page.offset, dst)?;
+                    // SAFETY: `dst` is a committed `PAGE`-byte arena slot (above), and the page has section
+                    // data, which `read_into` needs committed (see its `# Safety` for the reserved-section
+                    // exception).
+                    unsafe { page.section.read_into(page.offset, dst) }?;
                 } else {
                     // Recycled slab slots may hold stale bytes from a freed page.
                     // SAFETY: `dst` points into a committed `PAGE`-byte arena slot.
@@ -306,10 +293,8 @@ impl Pool {
             for (slot, &token) in unbacked.iter().enumerate() {
                 let page = self.pages.get_mut(&token).expect("mapped token exists");
                 page.saved = Vec::new();
-                page.backing = PageBacking::PrivateArena {
-                    arena: Arc::clone(&arena),
-                    offset: base_offset + slot * PAGE,
-                };
+                page.backing =
+                    PageBacking::PrivateArena { arena: Arc::clone(&arena), offset: base_offset + slot * PAGE };
                 self.touch(token);
             }
         }
@@ -441,14 +426,8 @@ impl Pool {
         }
         if record.import {
             let tracking = &mut self.tracking;
-            tracking
-                .import_views
-                .try_reserve(record.pinned_views.len())
-                .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
-            tracking
-                .import_arenas
-                .try_reserve(record.pinned_arena_pages.len())
-                .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+            tracking.import_views.try_reserve(record.pinned_views.len()).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+            tracking.import_arenas.try_reserve(record.pinned_arena_pages.len()).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
             for &va in &record.pinned_views {
                 *tracking.import_views.entry(va).or_insert(0) += 1;
             }
@@ -462,15 +441,9 @@ impl Pool {
         }
         self.next_hold += 1;
         let id = self.next_hold;
-        self.holds
-            .try_reserve(1)
-            .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
-        self.view_holds
-            .try_reserve(record.pinned_views.len())
-            .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
-        self.arena_holds
-            .try_reserve(record.pinned_arena_pages.len())
-            .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+        self.holds.try_reserve(1).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+        self.view_holds.try_reserve(record.pinned_views.len()).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+        self.arena_holds.try_reserve(record.pinned_arena_pages.len()).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
         for &va in &record.pinned_views {
             *self.view_holds.entry(va).or_insert(0) += 1;
         }
@@ -593,6 +566,8 @@ impl Pool {
             }
             match kind {
                 DeferredKind::LegacyCommit => {
+                    // SAFETY: `va` is a deferred page of a title's legacy reservation (the memory contract)
+                    // whose hold is gone (checked above); its bytes were saved when it was unmapped.
                     if unsafe { VirtualFree(va as _, PAGE, MEM_DECOMMIT) } != 0 {
                         self.deferred_unmaps.remove(&va);
                     }
@@ -635,11 +610,7 @@ impl Pool {
             return;
         };
         let live_runs = self.collect_live_runs(lo, hi);
-        let Some(&first_token) = live_runs
-            .first()
-            .and_then(|&(a, _)| self.mappings.get(&a))
-            .or_else(|| None)
-        else {
+        let Some(&first_token) = live_runs.first().and_then(|&(a, _)| self.mappings.get(&a)) else {
             if shared_pages::unmap(lo).is_ok() {
                 for va in (lo..hi).step_by(PAGE) {
                     self.deferred_unmaps.remove(&va);
@@ -661,7 +632,7 @@ impl Pool {
         self.views.remove(&lo);
         let mut restored_pages = 0usize;
         for &(r_lo, r_hi) in &live_runs {
-            let offset = first_offset + (r_lo as isize - run_base_va as isize) as u64;
+            let offset = first_offset + u64::try_from(r_lo - run_base_va).expect("64-bit usize");
             if let Ok(info) = shared_pages::region(r_lo)
                 && shared_pages::isolate_range(r_lo, r_hi - r_lo, &info).is_ok()
                 && section.map_range(offset, r_lo, r_hi - r_lo).is_ok()
@@ -723,6 +694,7 @@ pub unsafe extern "system" fn acquire_physical_backing(
         Ok(cookie) => cookie,
         Err(error) => return failure(error),
     };
+    // SAFETY: `backing` and `hold` are non-null (checked above), aligned and writable (`# Safety`).
     unsafe {
         backing.write_unaligned(runs[0].address);
         hold.write_unaligned(cookie);
@@ -744,6 +716,7 @@ pub unsafe extern "system" fn acquire_physical_backing_runs(
     count: *mut u32,
     hold: *mut u64,
 ) -> i32 {
+    // SAFETY: this export's `# Safety` is `acquire_runs`'s.
     unsafe { acquire_runs(address, bytes, runs, count, hold, true) }
 }
 
@@ -769,6 +742,7 @@ pub unsafe extern "system" fn acquire_physical_access(
     count: *mut u32,
     hold: *mut u64,
 ) -> i32 {
+    // SAFETY: this export's `# Safety` is `acquire_runs`'s.
     unsafe { acquire_runs(address, bytes, runs, count, hold, false) }
 }
 
@@ -823,6 +797,10 @@ impl Pool {
     }
 }
 
+/// # Safety
+///
+/// As `TuxBoxAcquirePhysicalBackingRuns`: `count` and `hold` must be null or writable, and `runs`, when
+/// non-null, writable for `*count` entries.
 unsafe fn acquire_runs(
     address: u64,
     bytes: u64,
@@ -844,11 +822,11 @@ unsafe fn acquire_runs(
         Err(error) => return failure(error),
     };
     record.import = import;
-    let needed = match u32::try_from(resolved.len()) {
-        Ok(n) => n,
-        Err(_) => return failure(ERROR_INVALID_PARAMETER),
-    };
+    let Ok(needed) = u32::try_from(resolved.len()) else { return failure(ERROR_INVALID_PARAMETER) };
+    // SAFETY: `count` is non-null (checked above) and readable and writable (`# Safety`); the read is
+    // unaligned.
     let capacity = unsafe { count.read_unaligned() } as usize;
+    // SAFETY: `count` is non-null (checked above) and writable (`# Safety`); the write is unaligned.
     unsafe { count.write_unaligned(needed) };
     if capacity < resolved.len() || runs.is_null() {
         return failure(ERROR_MORE_DATA);
@@ -858,8 +836,11 @@ unsafe fn acquire_runs(
         Err(error) => return failure(error),
     };
     for (i, run) in resolved.iter().enumerate() {
+        // SAFETY: `runs` is non-null and holds `capacity` entries (`# Safety`), and `i < resolved.len() <=
+        // capacity` (checked above).
         unsafe { runs.add(i).write_unaligned(*run) };
     }
+    // SAFETY: `hold` is non-null (checked above) and writable (`# Safety`); the write is unaligned.
     unsafe { hold.write_unaligned(cookie) };
     1
 }
@@ -881,7 +862,7 @@ pub extern "system" fn release_physical_backing(hold: u64) {
 /// Read-only check returning `1` when every 64 KiB page in `address..address+bytes`
 /// is currently mapped in `Pool` without allocating or pinning any backing.
 #[unsafe(export_name = "TuxBoxIsPhysicalBacked")]
-pub unsafe extern "system" fn is_physical_backed(address: u64, bytes: u64) -> i32 {
+pub extern "system" fn is_physical_backed(address: u64, bytes: u64) -> i32 {
     let (Ok(addr), Ok(len)) = (usize::try_from(address), usize::try_from(bytes)) else {
         return 0;
     };
@@ -907,7 +888,11 @@ pub const CLASSIFY_KINDS: usize = 6;
 /// # Safety
 /// `output` must be a writable array of [`CLASSIFY_KINDS`] `u64`s.
 #[unsafe(export_name = "TuxBoxClassifyPhysicalRange")]
-pub unsafe extern "system" fn classify_physical_range(address: u64, bytes: u64, output: *mut [u64; CLASSIFY_KINDS]) -> i32 {
+pub unsafe extern "system" fn classify_physical_range(
+    address: u64,
+    bytes: u64,
+    output: *mut [u64; CLASSIFY_KINDS],
+) -> i32 {
     let (Ok(addr), Ok(len)) = (usize::try_from(address), usize::try_from(bytes)) else {
         return failure(ERROR_INVALID_PARAMETER);
     };
@@ -940,16 +925,20 @@ pub unsafe extern "system" fn classify_physical_range(address: u64, bytes: u64, 
     if kinds[4] == (end - start) as u64 {
         return failure(ERROR_NOT_FOUND);
     }
+    // SAFETY: `output` is non-null (checked above) and writable for `CLASSIFY_KINDS` `u64`s (`# Safety`).
     unsafe { output.write_unaligned(kinds) };
     1
 }
 
 /// Register or clear the callback notified when lazy section promotion retires
 /// a held `PrivateArena` backing at one or more guest virtual addresses.
+///
+/// # Safety
+///
+/// `callback` must be safe to call with a guest address and length, from any
+/// thread, until it is replaced.
 #[unsafe(export_name = "TuxBoxSetBackingInvalidationCallback")]
-pub extern "system" fn set_backing_invalidation_callback(
-    callback: Option<BackingInvalidationCallback>,
-) {
+pub unsafe extern "system" fn set_backing_invalidation_callback(callback: Option<BackingInvalidationCallback>) {
     BACKING_INVALIDATION_CB.store(callback.map_or(0, |f| f as usize), Ordering::Release);
 }
 

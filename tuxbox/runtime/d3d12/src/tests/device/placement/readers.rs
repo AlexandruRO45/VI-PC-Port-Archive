@@ -66,6 +66,7 @@ unsafe extern "system" fn completed(this: &Counting) -> u64 {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn noting_readers_asks_each_other_fence_once() {
     let Some(setup) = Setup::new(&chain(), 8) else { return };
     let fences: Vec<_> = (0..5).map(|_| Counting::new(0)).collect();
@@ -103,6 +104,7 @@ impl Drop for Gates {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn a_texture_waits_for_its_readers_on_both_queues() {
     let Some(mut setup) = Setup::new(&chain(), 2) else { return };
     let device = setup.device.clone();
@@ -141,7 +143,9 @@ fn a_texture_waits_for_its_readers_on_both_queues() {
     assert_eq!(waits(&fence(), &setup.textures), [c, d], "a third queue waits for both");
     // A changed texture is uploaded after its readers on both queues.
     let before = latest_upload(&setup.textures);
-    let change = |setup: &Setup, texture: usize| unsafe { *setup.host_byte(setup.textures[texture].address + setup.textures[texture].mips[0].source.start) ^= 255 };
+    let change = |setup: &Setup, texture: usize| unsafe {
+        *setup.host_byte(setup.textures[texture].address + setup.textures[texture].mips[0].source.start) ^= 255
+    };
     change(&setup, 0);
     setup.refresh();
     let uploaded = latest_upload(&setup.textures[..1]);
@@ -152,7 +156,10 @@ fn a_texture_waits_for_its_readers_on_both_queues() {
     unsafe { direct.1.Signal(3) }.unwrap();
     reached(&direct.2, 3);
     std::thread::sleep(std::time::Duration::from_millis(50));
-    assert!(unsafe { setup.transfer.fence.GetCompletedValue() } < uploaded, "the compute queue still reads the texture");
+    assert!(
+        unsafe { setup.transfer.fence.GetCompletedValue() } < uploaded,
+        "the compute queue still reads the texture"
+    );
     unsafe { compute.1.Signal(2) }.unwrap();
     reached(&compute.2, 2);
     reached(&setup.transfer.fence, uploaded);
@@ -228,7 +235,9 @@ fn noting_readers_cost() {
             let (mut queries, mut values) = (0, 0);
             for tick in 1..=6u64 {
                 for (reader, counts) in &fake {
-                    let asked = |of: fn(&Counting) -> &AtomicU64| fake.iter().map(|f| of(f.1).load(Ordering::Relaxed)).sum::<u64>();
+                    let asked = |of: fn(&Counting) -> &AtomicU64| {
+                        fake.iter().map(|f| of(f.1).load(Ordering::Relaxed)).sum::<u64>()
+                    };
                     let before = (asked(|f| &f.queries), asked(|f| &f.values));
                     let begin = Instant::now();
                     note_readers(&textures, reader, tick);

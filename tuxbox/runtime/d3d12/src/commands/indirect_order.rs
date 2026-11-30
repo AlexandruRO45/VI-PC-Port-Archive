@@ -70,6 +70,8 @@ impl Order {
     pub(super) unsafe fn groups(&mut self, groups: &[D3D12_BARRIER_GROUP]) {
         for group in groups {
             let count = group.NumBarriers as usize;
+            // SAFETY: each group points at `NumBarriers` barriers of its type (`# Safety`), and the union is
+            // read by that type.
             unsafe {
                 match group.Type {
                     D3D12_BARRIER_TYPE_GLOBAL => {
@@ -103,9 +105,7 @@ impl Order {
 pub(super) const BARRIER: D3D12_GLOBAL_BARRIER = D3D12_GLOBAL_BARRIER {
     SyncBefore: D3D12_BARRIER_SYNC_ALL,
     SyncAfter: D3D12_BARRIER_SYNC_EXECUTE_INDIRECT,
-    AccessBefore: D3D12_BARRIER_ACCESS(
-        D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0 | D3D12_BARRIER_ACCESS_COPY_DEST.0,
-    ),
+    AccessBefore: D3D12_BARRIER_ACCESS(D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0 | D3D12_BARRIER_ACCESS_COPY_DEST.0),
     AccessAfter: D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT,
 };
 

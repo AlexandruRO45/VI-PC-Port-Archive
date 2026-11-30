@@ -3260,10 +3260,12 @@ These are measured on one executable; treat them as hypotheses for others.
   integer compressed export and a partial compressed export to a vertex output stay refused
   (`ctest --preset release --no-tests=error -R "^startup_(gfx2hlsl_)?export_(write_)?mask"`).
 - Colour-blend registers reach the draw path for pipelines created through device slot 57 only
-  (#1216): state block A holds the eight `CB_BLENDn_CONTROL` words at +0xD0, and
-  `src/startup_stubs/state_block_blend.h` decodes them into the translated pipeline's blend
-  state. `CB_TARGET_MASK` is not located, so all four channels are written unless the translated
-  export leaves some unwritten (manifest `wmask`, above). A word the decoder refuses for any of the eight targets leaves the
+  (#1216). The layout tag at state block A +0x004 selects the eight `CB_BLENDn_CONTROL` words at
+  +0xD0 for vertex pipelines (tag 4) or +0x124 for mesh pipelines (tag 6).
+  `src/startup_stubs/state_block_blend.h` decodes them into the translated pipeline's blend state.
+  An unknown tag or a block that ends before all eight words leaves the registers unused.
+  `CB_TARGET_MASK` is not located, so all four channels are written unless the translated export
+  leaves some unwritten (manifest `wmask`, above). A word the decoder refuses for any of the eight targets leaves the
   registers unused (a blending target other than 0 with a `SRC1_*` dual-source factor, or any
   blending target other than 0 alongside a dual-source target 0, is refused too, since only
   target 0 has a second shader output): the pipeline keeps the path it had before and the refusal
@@ -3292,9 +3294,9 @@ These are measured on one executable; treat them as hypotheses for others.
   `DB_STENCILREFMASK` / `_BF` at +0xC0 / +0xC4, measured locally, when the word at +0x004 is 4
   (vertex pipelines). Mesh pipelines carry 6 there and a second layout, also measured locally: every
   field from +0x058 on is 0x54 bytes later (`DB_DEPTH_CONTROL` at +0x10C); the reader adds that
-  shift. A block with another value at +0x004 is read at the vertex offsets. The blend reader
-  (`state_block_blend.h`, +0xD0) does not take the shift yet. `src/startup_stubs/pipeline_state_decode.h`
-  reads the four words and decodes them into a `D3D12_DEPTH_STENCIL_DESC` and a stencil reference
+  shift. The blend reader applies the same shift. The depth-stencil reader uses vertex offsets
+  for other tags. `src/startup_stubs/pipeline_state_decode.h` reads the four depth-stencil words
+  and decodes them into a `D3D12_DEPTH_STENCIL_DESC` and a stencil reference
   with the field layouts of Mesa's `src/amd/registers/gfx10.json`. It refuses stencil ops D3D12
   can't express (`ONES`, `REPLACE_OP`, the logic ops, add or subtract by other than one) and colour
   writes tied to the depth result. It flags, without applying, `DEPTH_BOUNDS_ENABLE` and back-face

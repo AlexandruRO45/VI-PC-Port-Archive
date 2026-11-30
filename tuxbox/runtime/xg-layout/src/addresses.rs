@@ -24,8 +24,14 @@ pub struct MipAddresses {
 impl Plane {
     /// The table for the first `width` x `rows` elements of a 2D mip, or
     /// `None` when the mip is multisampled or out of range.
+    #[must_use]
     pub fn mip_addresses(&self, slice: u32, level: u32, width: u32, rows: u32) -> Option<MipAddresses> {
-        if slice >= self.array_size() || level >= self.mip_count() || self.color_samples() > 1 || width == 0 || rows == 0 {
+        if slice >= self.array_size()
+            || level >= self.mip_count()
+            || self.color_samples() > 1
+            || width == 0
+            || rows == 0
+        {
             return None;
         }
         let mip = &self.mips[level as usize];
@@ -40,9 +46,7 @@ impl Plane {
             3 => (slice_base, 0xffff),
             _ => (slice_base + mip.offset, 0xfff),
         };
-        let offset = |x: u32, y: u32| {
-            self.element_offset_in_slice(slice, level, u64::from(x), y)?.checked_sub(base)
-        };
+        let offset = |x: u32, y: u32| self.element_offset_in_slice(slice, level, u64::from(x), y)?.checked_sub(base);
         let corner = offset(0, 0)?;
         if corner & !low != 0 {
             return None;
@@ -82,6 +86,7 @@ impl Plane {
 
 impl MipAddresses {
     /// Elements per contiguous run in both layouts.
+    #[must_use]
     pub fn run(&self) -> u32 {
         self.run
     }
@@ -93,13 +98,21 @@ impl MipAddresses {
     }
 
     /// Visits each run as (plane offset, row, first element, bytes), in row order.
+    ///
+    /// # Errors
+    ///
+    /// Stops at the first error `visit` returns and passes it on.
+    ///
+    /// # Panics
+    ///
+    /// Never: each `expect` converts a value the function has already bounded.
     pub fn try_for_each_run<E>(&self, mut visit: impl FnMut(u64, u32, u32, usize) -> Result<(), E>) -> Result<(), E> {
         let element = self.element as usize;
         for (y, &row) in self.rows.iter().enumerate() {
             for (q, &column) in self.columns.iter().enumerate() {
-                let x = q as u32 * self.run;
+                let x = u32::try_from(q).expect("a column index below the 32-bit width") * self.run;
                 let count = (self.width - x).min(self.run) as usize * element;
-                visit(self.offset(column, row), y as u32, x, count)?;
+                visit(self.offset(column, row), u32::try_from(y).expect("a row below the 32-bit height"), x, count)?;
             }
         }
         Ok(())
@@ -122,15 +135,17 @@ impl MipAddresses {
         let element = self.element as usize;
         let row_bytes = self.width as usize * element;
         let run_bytes = self.run as usize * element;
-        let whole = if N == 0 { 0 } else { row_bytes / N };
+        let whole = row_bytes.checked_div(N).unwrap_or(0);
         for (y, &row) in self.rows.iter().enumerate() {
-            let Some(output) = y.checked_mul(pitch).and_then(|start| linear.get_mut(start..start.checked_add(row_bytes)?)) else {
+            let Some(output) =
+                y.checked_mul(pitch).and_then(|start| linear.get_mut(start..start.checked_add(row_bytes)?))
+            else {
                 return false;
             };
             let mut q = 0;
             if N != 0 {
-                for (out, &column) in output.chunks_exact_mut(N).zip(&self.columns[..whole]) {
-                    let at = self.offset(column, row).wrapping_sub(origin) as usize;
+                for (out, &column) in output.as_chunks_mut::<N>().0.iter_mut().zip(&self.columns[..whole]) {
+                    let at = usize::try_from(self.offset(column, row).wrapping_sub(origin)).expect("64-bit usize");
                     let Some(input) = tiled.get(at..at.wrapping_add(N)) else {
                         return false;
                     };
@@ -141,7 +156,7 @@ impl MipAddresses {
             for &column in &self.columns[q..] {
                 let start = q * run_bytes;
                 let count = (row_bytes - start).min(run_bytes);
-                let at = self.offset(column, row).wrapping_sub(origin) as usize;
+                let at = usize::try_from(self.offset(column, row).wrapping_sub(origin)).expect("64-bit usize");
                 let Some(input) = tiled.get(at..at.wrapping_add(count)) else {
                     return false;
                 };

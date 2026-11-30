@@ -34,18 +34,24 @@ fn compute_compile_labels_distinguish_rooted_narrow_and_original_attempts() {
     let guest = "a".repeat(64);
     let rooted = "b".repeat(64);
     let narrow = format!("{rooted}_w32");
-    assert_eq!(compute_compile_label(Some(&guest), Some(&rooted), 123),
-               format!("CS aaaaaaaa request={rooted} bytes=123"));
-    assert_eq!(compute_compile_label(Some(&guest), Some(&narrow), 456),
-               format!("CS aaaaaaaa request={narrow} bytes=456"));
-    assert_eq!(compute_compile_label(Some(&guest), None, 789),
-               "CS aaaaaaaa request=original bytes=789");
+    assert_eq!(
+        compute_compile_label(Some(&guest), Some(&rooted), 123),
+        format!("CS aaaaaaaa request={rooted} bytes=123")
+    );
+    assert_eq!(
+        compute_compile_label(Some(&guest), Some(&narrow), 456),
+        format!("CS aaaaaaaa request={narrow} bytes=456")
+    );
+    assert_eq!(compute_compile_label(Some(&guest), None, 789), "CS aaaaaaaa request=original bytes=789");
 }
 
 #[test]
 fn static_sampler_address_sanitization_maps_console_only_modes() {
     assert_eq!(sanitize_static_sampler_address(D3D12_TEXTURE_ADDRESS_MODE_WRAP), D3D12_TEXTURE_ADDRESS_MODE_WRAP);
-    assert_eq!(sanitize_static_sampler_address(D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE), D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE);
+    assert_eq!(
+        sanitize_static_sampler_address(D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE),
+        D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE
+    );
     assert_eq!(sanitize_static_sampler_address(D3D12_TEXTURE_ADDRESS_MODE(6)), D3D12_TEXTURE_ADDRESS_MODE_BORDER);
     assert_eq!(sanitize_static_sampler_address(D3D12_TEXTURE_ADDRESS_MODE(7)), D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE);
     assert_eq!(sanitize_static_sampler_address(D3D12_TEXTURE_ADDRESS_MODE(8)), D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE);
@@ -86,7 +92,7 @@ fn sanitize_root_signature_desc_strips_xbox_flags_and_fixes_sampler_addresses() 
             Desc_1_1: D3D12_ROOT_SIGNATURE_DESC1 {
                 NumStaticSamplers: 1,
                 pStaticSamplers: &raw const sampler,
-                Flags: D3D12_ROOT_SIGNATURE_FLAGS((0x0300_0000 | 0x400) as i32),
+                Flags: D3D12_ROOT_SIGNATURE_FLAGS(0x0300_0000 | 0x400),
                 ..Default::default()
             },
         },

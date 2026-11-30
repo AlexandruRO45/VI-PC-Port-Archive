@@ -21,8 +21,7 @@ use std::time::Instant;
 use windows::Win32::Foundation::{COLORREF, E_POINTER};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_UNKNOWN,
-    DXGI_SAMPLE_DESC,
+    DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Gdi::*;
 use windows::core::{Result, w};
@@ -164,13 +163,16 @@ impl Overlay {
         if !progress::visible(self.mode, &snapshot) {
             return None;
         }
-        let phase = if snapshot.working() { ((self.started.elapsed().as_millis() / STEP_MS) % u128::from(PERIOD)) as u32 } else { 0 };
+        let phase = if snapshot.working() {
+            u32::try_from((self.started.elapsed().as_millis() / STEP_MS) % u128::from(PERIOD)).expect("below PERIOD")
+        } else {
+            0
+        };
         let text = progress::lines_for(&snapshot, Locale::from_env());
         let key = (text.clone(), phase);
         if self.key.as_ref() != Some(&key) {
             let drawing = progress_drawing(self.surface.size, self.surface.scale, text, &snapshot, phase);
-            // SAFETY: GDI objects are created, used and released inside the call.
-            self.surface.set(unsafe { rasterize(self.surface.size, self.surface.scale, &drawing) }?);
+            self.surface.set(rasterize(self.surface.size, self.surface.scale, &drawing)?);
             self.key = Some(key);
         }
         self.surface.place(device, index)
@@ -235,13 +237,18 @@ fn create_upload(device: &ID3D12Device, pitch: u32, height: u32) -> Result<Uploa
     }
 }
 
+/// # Safety
+///
+/// `upload` must be mapped and hold `size.1` rows of `upload.pitch` bytes, each wide enough for `size.0`
+/// pixels.
 unsafe fn write_pixels(upload: &Upload, pixels: &[u32], size: (u32, u32), format: PixelFormat) {
     let (width, height) = (size.0 as usize, size.1 as usize);
     for row in 0..height {
         let line = (upload.mapped + row * upload.pitch as usize) as *mut u32;
         for column in 0..width {
             let rgb = pixels.get(row * width + column).copied().unwrap_or(0);
-            let packed = layout::pack(format, [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8]);
+            let packed =
+                layout::pack(format, [((rgb >> 16) & 0xff) as u8, ((rgb >> 8) & 0xff) as u8, (rgb & 0xff) as u8]);
             // SAFETY: row and column are inside the pitch-by-height buffer.
             unsafe { line.add(column).write(packed) };
         }
@@ -282,13 +289,19 @@ impl Drawing {
 
     /// Lines of text with an optional extra vertical gap after line 0.
     fn lines_with_header_gap(&mut self, scale: u32, header_gap: u32, lines: impl IntoIterator<Item = (String, u32)>) {
-        let left = ((layout::ACCENT_STRIP + layout::PAD) * scale) as i32;
-        let top = (layout::TOP_PAD * scale) as i32;
-        let step = (layout::LINE_HEIGHT * scale) as i32;
-        let gap = (header_gap * scale) as i32;
+        let left = ((layout::ACCENT_STRIP + layout::PAD) * scale).cast_signed();
+        let top = (layout::TOP_PAD * scale).cast_signed();
+        let step = (layout::LINE_HEIGHT * scale).cast_signed();
+        let gap = (header_gap * scale).cast_signed();
         for (index, (line, colour)) in lines.into_iter().enumerate() {
             let extra = if index > 0 { gap } else { 0 };
-            self.texts.push((left, top + index as i32 * step + extra, line, colour, index == 0));
+            self.texts.push((
+                left,
+                top + i32::try_from(index).expect("a few lines") * step + extra,
+                line,
+                colour,
+                index == 0,
+            ));
         }
     }
 }
@@ -311,11 +324,14 @@ fn progress_drawing(size: (u32, u32), scale: u32, text: [String; 5], snapshot: &
 
     // Right-aligned percentage badge in the header row when total is known.
     if snapshot.total > 0 {
-        let pct = ((u64::from(snapshot.shaders.compiled().min(snapshot.total)) * 100) / u64::from(snapshot.total)) as u32;
+        let pct = u32::try_from(
+            (u64::from(snapshot.shaders.compiled().min(snapshot.total)) * 100) / u64::from(snapshot.total),
+        )
+        .expect("at most 100");
         let badge = format!("{pct}%");
-        let badge_w = badge.len() as u32 * layout::CELL_WIDTH * scale;
-        let badge_x = (size.0 - right_pad).saturating_sub(badge_w) as i32;
-        drawing.texts.push((badge_x, (layout::TOP_PAD * scale) as i32, badge, TEXT, true));
+        let badge_w = u32::try_from(badge.len()).expect("a short badge") * layout::CELL_WIDTH * scale;
+        let badge_x = (size.0 - right_pad).saturating_sub(badge_w).cast_signed();
+        drawing.texts.push((badge_x, (layout::TOP_PAD * scale).cast_signed(), badge, TEXT, true));
     }
 
     // Progress bar: deterministic fill when total is known, with a subtle
@@ -351,9 +367,9 @@ fn progress_drawing(size: (u32, u32), scale: u32, text: [String; 5], snapshot: &
 }
 
 /// Render a panel to 0x00RRGGBB pixels, top row first.
-unsafe fn rasterize(size: (u32, u32), scale: u32, drawing: &Drawing) -> Option<Vec<u32>> {
+fn rasterize(size: (u32, u32), scale: u32, drawing: &Drawing) -> Option<Vec<u32>> {
     let (width, height) = size;
-    let scale = scale as i32;
+    let scale = scale.cast_signed();
     // SAFETY: every handle below is created here, checked, and released
     // before returning. The DIB section memory lives until its bitmap is
     // deleted, and is copied out first.
@@ -364,9 +380,9 @@ unsafe fn rasterize(size: (u32, u32), scale: u32, drawing: &Drawing) -> Option<V
         }
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width as i32,
-                biHeight: -(height as i32),
+                biSize: u32::try_from(size_of::<BITMAPINFOHEADER>()).expect("a small record"),
+                biWidth: width.cast_signed(),
+                biHeight: -height.cast_signed(),
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB.0,
@@ -394,11 +410,11 @@ unsafe fn rasterize(size: (u32, u32), scale: u32, drawing: &Drawing) -> Option<V
 
         let make_font = |weight: FONT_WEIGHT| {
             CreateFontW(
-                -((layout::FONT_HEIGHT * scale as u32) as i32),
+                -(layout::FONT_HEIGHT * scale.cast_unsigned()).cast_signed(),
                 0,
                 0,
                 0,
-                weight.0 as i32,
+                weight.0.cast_signed(),
                 0,
                 0,
                 0,
@@ -406,7 +422,7 @@ unsafe fn rasterize(size: (u32, u32), scale: u32, drawing: &Drawing) -> Option<V
                 OUT_DEFAULT_PRECIS,
                 CLIP_DEFAULT_PRECIS,
                 ANTIALIASED_QUALITY,
-                (FIXED_PITCH.0 | FF_MODERN.0) as u32,
+                u32::from(FIXED_PITCH.0 | FF_MODERN.0),
                 w!("Consolas"),
             )
         };

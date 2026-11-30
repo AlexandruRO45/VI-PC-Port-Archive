@@ -1,5 +1,5 @@
 //! Recover ray-program resource bindings from RDNA2 root-table loads. Each
-//! continuation starts with the global root block in s[6:7]. Only bindings
+//! continuation starts with the global root block in `s[6:7]`. Only bindings
 //! agreed upon by all predecessors can be lowered to a static DXR use.
 mod lumen;
 pub(super) use lumen::{coords, save_components};
@@ -51,7 +51,18 @@ impl Registers {
         match operand {
             Opnd::Sgpr(index) => Some(*index as usize),
             Opnd::Vgpr(index) => Some(128 + *index as usize),
-            _ => None,
+            Opnd::VccLo
+            | Opnd::VccHi
+            | Opnd::ExecLo
+            | Opnd::ExecHi
+            | Opnd::M0
+            | Opnd::Scc
+            | Opnd::Null
+            | Opnd::ConstInt(_)
+            | Opnd::ConstF32(_)
+            | Opnd::Literal(_)
+            | Opnd::Raw(_)
+            | Opnd::Temp(_) => None,
         }
     }
 
@@ -71,9 +82,7 @@ impl Registers {
             let joined = match (*left, right) {
                 (a, b) if a == b => a,
                 (Some(Origin::ImageRed(index)), Some(Origin::AllChannels))
-                | (Some(Origin::AllChannels), Some(Origin::ImageRed(index))) => {
-                    Some(Origin::ImageRed(index))
-                }
+                | (Some(Origin::AllChannels), Some(Origin::ImageRed(index))) => Some(Origin::ImageRed(index)),
                 _ => None,
             };
             if *left != joined {
@@ -138,7 +147,7 @@ impl Output {
         }
     }
 
-    fn from_registers(self, first: usize) -> Option<String> {
+    fn expression(self, first: usize) -> Option<String> {
         let lanes = match self {
             Self::Uint | Self::Float => 1,
             Self::Float3 => 3,
@@ -183,7 +192,9 @@ impl Usage {
                 1 => Some(Output::Float3),
                 _ => None,
             },
-            _ => Some(Output::Float4),
+            Family::General | Family::CardDirectLighting | Family::Radiosity | Family::RadianceCache { .. } => {
+                Some(Output::Float4)
+            }
         }
     }
 
@@ -199,11 +210,7 @@ impl Usage {
         let part = dxbc.chunk(b"RTS0")?;
         let root = parse_rts0(state.root.get(part.offset..part.offset + part.size)?).ok()?;
         let mut out = String::new();
-        if self
-            .srvs
-            .values()
-            .filter(|&&kind| kind == Srv::Scene)
-            .count()
+        if self.srvs.values().filter(|&&kind| kind == Srv::Scene).count()
             != usize::from(!matches!(
                 self.family,
                 Family::RadianceCache { traces: false } | Family::ScreenProbe { traces: false }
@@ -258,11 +265,7 @@ impl Usage {
                 return None;
             }
             let register = super::binding(&root, 3, index, 1)?;
-            writeln!(
-                out,
-                "RWStructuredBuffer<uint> writable{index} : {register};"
-            )
-            .ok()?;
+            writeln!(out, "RWStructuredBuffer<uint> writable{index} : {register};").ok()?;
         }
         for &index in &self.volume_outputs {
             if self.outputs.contains(&index) {
@@ -283,12 +286,8 @@ impl Usage {
         }
         for (&index, &words) in &self.constants {
             let register = super::binding(&root, 1, index, 2)?;
-            writeln!(
-                out,
-                "cbuffer Constants{index} : {register} {{ uint4 cb{index}Words[{}]; }};",
-                words.div_ceil(4)
-            )
-            .ok()?;
+            writeln!(out, "cbuffer Constants{index} : {register} {{ uint4 cb{index}Words[{}]; }};", words.div_ceil(4))
+                .ok()?;
         }
         Some(out)
     }
@@ -300,42 +299,30 @@ impl Usage {
                 // The observed immediate form uses the NULL SOFFSET selector.
                 let scalar_offset = ins.raw.get(1)? >> 25;
                 let addr = regs.address(ins.src.first()?)?;
-                if let (8, Origin::Descriptor(1, cb), [Opnd::VccLo]) =
-                    (ins.op, addr, ins.dst.as_slice())
-                {
+                if let (8, Origin::Descriptor(1, cb), [Opnd::VccLo]) = (ins.op, addr, ins.dst.as_slice()) {
                     if scalar_offset != 125 || !offset.is_multiple_of(4) || offset >= 65536 {
                         return None;
                     }
                     let word = offset / 4;
                     let used = self.constants.entry(cb).or_default();
                     *used = (*used).max(word + 1);
-                    return Some((
-                        format!("vcc = cb{cb}Words[{}][{}];", word / 4, word % 4),
-                        None,
-                    ));
+                    return Some((format!("vcc = cb{cb}Words[{}][{}];", word / 4, word % 4), None));
                 }
                 let &Opnd::Sgpr(dst) = ins.dst.first()? else {
                     return None;
                 };
                 match (ins.op, addr) {
-                    (0, Origin::Root)
-                        if scalar_offset == 125 && [0, 4, 8, 12].contains(&offset) =>
-                    {
-                        Some((String::new(), Some(Origin::Table((offset / 4) as u32))))
+                    (0, Origin::Root) if scalar_offset == 125 && [0, 4, 8, 12].contains(&offset) => {
+                        Some((String::new(), Some(Origin::Table(u32::try_from(offset / 4).ok()?))))
                     }
                     (2 | 3, Origin::Table(table)) if scalar_offset == 125 => {
                         let stride = if table == 2 { 16 } else { 32 };
                         if !offset.is_multiple_of(stride) {
                             return None;
                         }
-                        Some((
-                            String::new(),
-                            Some(Origin::Descriptor(table, (offset / stride) as u32)),
-                        ))
+                        Some((String::new(), Some(Origin::Descriptor(table, u32::try_from(offset / stride).ok()?))))
                     }
-                    (8..=12, Origin::Descriptor(1, cb))
-                        if scalar_offset == 125 && offset.is_multiple_of(4) =>
-                    {
+                    (8..=12, Origin::Descriptor(1, cb)) if scalar_offset == 125 && offset.is_multiple_of(4) => {
                         let count = 1 << (ins.op - 8);
                         let end = offset / 4 + count;
                         if end > 16384 || usize::from(dst) + count > 128 {
@@ -346,24 +333,15 @@ impl Usage {
                         let mut out = String::new();
                         for lane in 0..count {
                             let word = offset / 4 + lane;
-                            write!(
-                                out,
-                                "s[{}] = cb{cb}Words[{}][{}]; ",
-                                usize::from(dst) + lane,
-                                word / 4,
-                                word % 4
-                            )
-                            .ok()?;
+                            write!(out, "s[{}] = cb{cb}Words[{}][{}]; ", usize::from(dst) + lane, word / 4, word % 4)
+                                .ok()?;
                         }
                         let origin = (cb == 0).then_some(Origin::ConstantWord(offset));
                         Some((out, origin))
                     }
-                    (8 | 10, Origin::Descriptor(1, cb @ 0))
-                        if scalar_offset < 106 && offset.is_multiple_of(4) =>
-                    {
+                    (8 | 10, Origin::Descriptor(1, cb @ 0)) if scalar_offset < 106 && offset.is_multiple_of(4) => {
                         self.clipmap_constants();
-                        let mut body =
-                            format!("{{ uint w = (s[{scalar_offset}] + {offset}u) >> 2;");
+                        let mut body = format!("{{ uint w = (s[{scalar_offset}] + {offset}u) >> 2;");
                         let count = 1usize << (ins.op - 8);
                         for lane in 0..count {
                             write!(
@@ -390,21 +368,21 @@ impl Usage {
                             0..=105 => format!("(s[{scalar_offset}] + {offset}u) >> 2"),
                             _ => return None,
                         };
-                        Some((
-                            format!("s[{dst}] = structured{index}[{element}].words[0];"),
-                            None,
-                        ))
+                        Some((format!("s[{dst}] = structured{index}[{element}].words[0];"), None))
                     }
                     // The occlusion permutations that march hair voxels fetch
                     // 32-byte packed nodes through a scalar SRV descriptor.
-                    (8 | 10, Origin::Descriptor(0, index @ 1))
-                        if scalar_offset < 106 && offset.is_multiple_of(4) =>
-                    {
+                    (8 | 10, Origin::Descriptor(0, index @ 1)) if scalar_offset < 106 && offset.is_multiple_of(4) => {
                         self.srv(index, Srv::NodeRecords)?;
                         let count = 1usize << (ins.op - 8);
                         let mut out = format!("{{ uint w = (s[{scalar_offset}] + {offset}u) >> 2;");
                         for lane in 0..count {
-                            write!(out, " s[{}] = nodes{index}[(w + {lane}u) >> 3].words[(w + {lane}u) & 7u];", usize::from(dst) + lane).ok()?;
+                            write!(
+                                out,
+                                " s[{}] = nodes{index}[(w + {lane}u) >> 3].words[(w + {lane}u) & 7u];",
+                                usize::from(dst) + lane
+                            )
+                            .ok()?;
                         }
                         out.push_str(" }");
                         Some((out, None))
@@ -431,14 +409,12 @@ impl Usage {
                 match (ins.op, table) {
                     (8, 3) if ins.aux.mask == 15 => {
                         self.outputs.insert(index);
-                        let value = self.output(index)?.from_registers(usize::from(data))?;
+                        let value = self.output(index)?.expression(usize::from(data))?;
                         Some((format!("target{index}[{xy}] = {value};"), None))
                     }
                     (0, 0) if ins.aux.mask != 0 => {
                         self.srv(index, Srv::Texture)?;
-                        let mut out = format!(
-                            "{{ uint4 sampleBits = asuint(tex{index}.Load(int3({xy}, 0)));"
-                        );
+                        let mut out = format!("{{ uint4 sampleBits = asuint(tex{index}.Load(int3({xy}, 0)));");
                         let mut dest = data;
                         for component in 0..4 {
                             if ins.aux.mask & (1 << component) != 0 {
@@ -452,12 +428,7 @@ impl Usage {
                     _ => None,
                 }
             }
-            Enc::Mubuf
-                if self.family == Family::General
-                    && ins.op == 0
-                    && ins.aux.mask == 2
-                    && offset == 0 =>
-            {
+            Enc::Mubuf if self.family == Family::General && ins.op == 0 && ins.aux.mask == 2 && offset == 0 => {
                 let [Opnd::Vgpr(at), base, Opnd::ConstInt(0)] = ins.src.as_slice() else {
                     return None;
                 };
@@ -482,25 +453,14 @@ impl Usage {
                     [Opnd::Vgpr(first), _, _] if ins.aux.imm2 == 0 && *first < 253 => {
                         [*first, first + 1, first + 2, first + 3]
                     }
-                    [
-                        Opnd::Vgpr(x),
-                        Opnd::Vgpr(y),
-                        Opnd::Vgpr(z),
-                        Opnd::Vgpr(mip),
-                        _,
-                        _,
-                        _,
-                    ] if ins.aux.imm2 == 1 => [*x, *y, *z, *mip],
+                    [Opnd::Vgpr(x), Opnd::Vgpr(y), Opnd::Vgpr(z), Opnd::Vgpr(mip), _, _, _] if ins.aux.imm2 == 1 => {
+                        [*x, *y, *z, *mip]
+                    }
                     _ => return None,
                 };
                 self.srv(index, Srv::Volume)?;
                 let [x, y, z, mip] = coords;
-                Some((
-                    format!(
-                        "v[{dst}] = volume{index}.Load(int4(v[{x}], v[{y}], v[{z}], v[{mip}]));"
-                    ),
-                    None,
-                ))
+                Some((format!("v[{dst}] = volume{index}.Load(int4(v[{x}], v[{y}], v[{z}], v[{mip}]));"), None))
             }
             // These vector-only FLAT loads fetch the AS descriptor GPUVA.
             // Its only consumer is the traversal scheduler replaced by TraceRay.
@@ -514,15 +474,26 @@ impl Usage {
                 let &[Opnd::Vgpr(dst)] = ins.dst.as_slice() else {
                     return None;
                 };
-                let index = (offset / 32) as u32;
+                let index = u32::try_from(offset / 32).ok()?;
                 self.srv(index, Srv::Scene)?;
-                Some((
-                    format!("v[{dst}] = {}u; v[{}] = 0u;", (index + 1) << 8, dst + 1),
-                    None,
-                ))
+                Some((format!("v[{dst}] = {}u; v[{}] = 0u;", (index + 1) << 8, dst + 1), None))
             }
             Enc::Mimg | Enc::Mubuf => self.lumen_memory(ins, regs).map(|body| (body, None)),
-            _ => None,
+            Enc::Sop2
+            | Enc::Sopk
+            | Enc::Sop1
+            | Enc::Sopc
+            | Enc::Sopp
+            | Enc::Vop2
+            | Enc::Vop1
+            | Enc::Vopc
+            | Enc::Vop3
+            | Enc::Vinterp
+            | Enc::Ds
+            | Enc::Mtbuf
+            | Enc::Flat
+            | Enc::Exp
+            | Enc::Unknown => None,
         }
     }
 }
@@ -538,14 +509,11 @@ impl Bindings {
             };
             return material::analyze(state, span, false);
         }
-        if let [span] = entries {
-            if super::lighting::matches(state) {
-                let (declarations, instructions) = super::lighting::bindings(state, span)?;
-                return Ok(Self {
-                    declarations,
-                    instructions,
-                });
-            }
+        if let [span] = entries
+            && super::lighting::matches(state)
+        {
+            let (declarations, instructions) = super::lighting::bindings(state, span)?;
+            return Ok(Self { declarations, instructions });
         }
         let mut instructions = BTreeMap::new();
         let mut usage = Usage {
@@ -553,12 +521,10 @@ impl Bindings {
                 Some("LumenReflectionHardwareRayTracingRGS") => Family::Reflection,
                 Some("LumenRadiosityHardwareRayTracingRGS") => Family::Radiosity,
                 Some("LumenSceneDirectLightingHardwareRayTracingRGS") => Family::CardDirectLighting,
-                Some("LumenRadianceCacheHardwareRayTracingRGS") => Family::RadianceCache {
-                    traces: entries.len() > 1,
-                },
-                Some("LumenScreenProbeGatherHardwareRayTracingRGS") => Family::ScreenProbe {
-                    traces: entries.len() > 1,
-                },
+                Some("LumenRadianceCacheHardwareRayTracingRGS") => Family::RadianceCache { traces: entries.len() > 1 },
+                Some("LumenScreenProbeGatherHardwareRayTracingRGS") => {
+                    Family::ScreenProbe { traces: entries.len() > 1 }
+                }
                 _ => Family::General,
             },
             ..Usage::default()
@@ -566,13 +532,8 @@ impl Bindings {
         for span in entries {
             Self::continuation(state.program, span, &mut usage, &mut instructions)?;
         }
-        let declarations = usage
-            .declarations(state)
-            .ok_or("unresolved ray shader resources")?;
-        Ok(Self {
-            declarations,
-            instructions,
-        })
+        let declarations = usage.declarations(state).ok_or("unresolved ray shader resources")?;
+        Ok(Self { declarations, instructions })
     }
 
     fn continuation(
@@ -588,13 +549,10 @@ impl Bindings {
             let next = ins.offset + ins.dwords * 4;
             if is_branch(&ins) {
                 let dest = next
-                    .checked_add_signed(ins.aux.imm as isize * 4)
+                    .checked_add_signed(isize::try_from(ins.aux.imm * 4).expect("64-bit isize"))
                     .ok_or("invalid ray branch")?;
                 if !span.contains(&dest) {
-                    return Err(format!(
-                        "ray resource branch outside {span:?} at {:#x}",
-                        ins.offset
-                    ));
+                    return Err(format!("ray resource branch outside {span:?} at {:#x}", ins.offset));
                 }
                 starts.insert(dest);
                 if next < span.end {
@@ -610,9 +568,7 @@ impl Bindings {
         // only discard a binding, so cycles converge without unrolling.
         let mut blocks = BTreeMap::new();
         for start in starts {
-            let index = code
-                .binary_search_by_key(&start, |i| i.offset)
-                .map_err(|_| "ray branch into instruction")?;
+            let index = code.binary_search_by_key(&start, |i| i.offset).map_err(|_| "ray branch into instruction")?;
             blocks.insert(start, index);
         }
         let mut initial = Registers([None; 384]);
@@ -649,7 +605,7 @@ impl Bindings {
                 if is_branch(ins) {
                     let next = ins.offset + ins.dwords * 4;
                     let dest = next
-                        .checked_add_signed(ins.aux.imm as isize * 4)
+                        .checked_add_signed(isize::try_from(ins.aux.imm * 4).expect("64-bit isize"))
                         .ok_or("invalid ray branch")?;
                     queue(dest, &regs)?;
                     if ins.mnemonic != "s_branch" {
@@ -660,51 +616,42 @@ impl Bindings {
                 // Scene and hair light-channel textures are integer views. The
                 // shader masks their red component directly with the light's
                 // channel bits (b0 byte 40), before testing the intersection.
-                if matches!(ins.mnemonic.as_str(), "v_and_b32" | "v_and_b32_e32") {
-                    if let [a, b, ..] = ins.src.as_slice() {
-                        if usage.family == Family::Reflection {
-                            if let (Opnd::Literal(0x7fff), Some(Origin::ImageRed(index))) =
-                                (a, regs.address(b))
-                            {
-                                // The low 15 bits carry a positive half-float
-                                // trace distance and the high bit is a flag.
-                                usage.uint_textures.insert(index);
-                            }
+                if matches!(ins.mnemonic.as_str(), "v_and_b32" | "v_and_b32_e32")
+                    && let [a, b, ..] = ins.src.as_slice()
+                {
+                    if usage.family == Family::Reflection
+                        && let (Opnd::Literal(0x7fff), Some(Origin::ImageRed(index))) = (a, regs.address(b))
+                    {
+                        // The low 15 bits carry a positive half-float
+                        // trace distance and the high bit is a flag.
+                        usage.uint_textures.insert(index);
+                    }
+                    match (regs.address(a), regs.address(b)) {
+                        (Some(Origin::ConstantWord(0x28)), Some(Origin::ImageRed(i)))
+                        | (Some(Origin::ImageRed(i)), Some(Origin::ConstantWord(0x28))) => {
+                            usage.uint_textures.insert(i);
                         }
-                        match (regs.address(a), regs.address(b)) {
-                            (Some(Origin::ConstantWord(0x28)), Some(Origin::ImageRed(i)))
-                            | (Some(Origin::ImageRed(i)), Some(Origin::ConstantWord(0x28))) => {
-                                usage.uint_textures.insert(i);
-                            }
-                            _ => (),
-                        }
+                        _ => (),
                     }
                 }
                 // StructuredImportanceSampledRayInfosForTracing packs two
                 // six-bit coordinates and a four-bit level into a UINT texel.
-                if matches!(usage.family, Family::ScreenProbe { .. }) && ins.mnemonic == "v_bfe_u32"
+                if matches!(usage.family, Family::ScreenProbe { .. })
+                    && ins.mnemonic == "v_bfe_u32"
+                    && let [source, Opnd::ConstInt(12), Opnd::ConstInt(4)] = ins.src.as_slice()
+                    && let Some(Origin::ImageRed(index)) = regs.address(source)
                 {
-                    if let [source, Opnd::ConstInt(12), Opnd::ConstInt(4)] = ins.src.as_slice() {
-                        if let Some(Origin::ImageRed(index)) = regs.address(source) {
-                            usage.uint_textures.insert(index);
-                        }
-                    }
+                    usage.uint_textures.insert(index);
                 }
                 let addr = if matches!(ins.enc, Enc::Smem | Enc::Mimg | Enc::Flat)
                     || (ins.enc == Enc::Mubuf && !super::continuation::scratch(ins))
                 {
-                    let (body, addr) = usage.lower(ins, &regs).ok_or_else(|| {
-                        format!(
-                            "unresolved ray resource {} at {:#x}",
-                            ins.mnemonic, ins.offset
-                        )
-                    })?;
+                    let (body, addr) = usage
+                        .lower(ins, &regs)
+                        .ok_or_else(|| format!("unresolved ray resource {} at {:#x}", ins.mnemonic, ins.offset))?;
                     emitted.insert(ins.offset, body);
                     addr
-                } else if matches!(
-                    ins.mnemonic.as_str(),
-                    "s_mov_b32" | "v_mov_b32" | "v_mov_b32_e32"
-                ) {
+                } else if matches!(ins.mnemonic.as_str(), "s_mov_b32" | "v_mov_b32" | "v_mov_b32_e32") {
                     ins.src.first().and_then(|src| regs.address(src))
                 } else {
                     None
@@ -719,10 +666,7 @@ impl Bindings {
                         _ if ins.mnemonic.ends_with("_b64") => 2,
                         _ => 1,
                     };
-                    let target = regs
-                        .0
-                        .get_mut(dst..dst + count)
-                        .ok_or("ray register out of range")?;
+                    let target = regs.0.get_mut(dst..dst + count).ok_or("ray register out of range")?;
                     if let Some(Origin::ConstantWord(first)) = addr {
                         for (index, word) in target.iter_mut().enumerate() {
                             *word = Some(Origin::ConstantWord(first + index * 4));

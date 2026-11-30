@@ -11,7 +11,8 @@ The binary16 rounding and denormal mode requirements apply to both forms.
 WORD_0 and WORD_1 destinations accept UNUSED_PAD, which zeroes the other half,
 and UNUSED_PRESERVE, which copies it from the old destination. DWORD and byte
 destinations, UNUSED_SEXT, byte sources, source sext, literals,
-clamp, and output modifiers are refused. SDWA min and max remain refused.
+clamp, and output modifiers are refused. SDWA min and max are admitted for
+direct compute; see the [SDWA profiles note](direct-sdwa-profiles.md).
 
 Direct wave32 compute SDWA VOPC compares can write a 32-bit mask to `vcc_hi` and read it as a scalar source.
 

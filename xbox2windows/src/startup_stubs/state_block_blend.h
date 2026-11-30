@@ -1,12 +1,13 @@
 // Experimental (docs/startup-runtime.md): the blend state of a pipeline created through device
 // slot 57, read from its state block A (#1216).
 //
-// State block A holds the eight CB_BLENDn_CONTROL words at +0xD0, one per render target (measured
-// on #1216). They are decoded with cb_blend.h. CB_TARGET_MASK has not been located, so every
-// target keeps all four channels.
+// State block A holds eight consecutive CB_BLENDn_CONTROL words, one per render target. They
+// start at +0xD0 for vertex pipelines (tag 4 at +0x004) and +0x124 for mesh pipelines (tag 6).
+// CB_TARGET_MASK has not been located, so every target keeps all four channels.
 #pragma once
 
 #include "cb_blend.h"
+#include "pipeline_state_decode.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -27,19 +28,24 @@ inline bool uses_dual_source(const D3D12_RENDER_TARGET_BLEND_DESC& t)
     return false;
 }
 
-// Fills out from state block A. Returns false, leaving out alone, when the block is too short or
-// the decoder refuses the word of any of the eight targets; reason then names the first cause and
-// refused_targets has a bit per refused target. Nothing is substituted for a refused word: drawing
-// that target unblended would change its output, so the caller keeps the path it had before.
+// Fills out and optionally read_offset from state block A. On refusal both stay untouched, reason
+// names the cause, and refused_targets has a bit per refused target. A short block, unknown layout,
+// or unsupported word leaves the caller on its previous path.
 inline bool state_block_blend(const unsigned char* block, std::size_t bytes, bool alpha_factor_supported, D3D12_BLEND_DESC* out,
-                              const char** reason = nullptr, unsigned* refused_targets = nullptr)
+                              const char** reason = nullptr, unsigned* refused_targets = nullptr, std::size_t* read_offset = nullptr)
 {
     const char* ignored = nullptr;
     const char*& why = reason ? *reason : ignored;
     why = nullptr;
     if (refused_targets) *refused_targets = 0;
-    if (!block || bytes < state_block_blend_offset + 8 * sizeof(std::uint32_t)) {
+    const auto shift = x2w_pipeline_state::state_block_a_shift(block, bytes);
+    const std::size_t offset = state_block_blend_offset + shift.value_or(0);
+    if (!block || bytes < offset + 8 * sizeof(std::uint32_t)) {
         why = "state block A shorter than the blend words";
+        return false;
+    }
+    if (!shift) {
+        why = "unknown state block A layout";
         return false;
     }
     D3D12_BLEND_DESC blend{};
@@ -48,7 +54,7 @@ inline bool state_block_blend(const unsigned char* block, std::size_t bytes, boo
     bool target0_dual_source = false;
     for (unsigned target = 0; target < 8; ++target) {
         std::uint32_t word;
-        std::memcpy(&word, block + state_block_blend_offset + 4 * target, sizeof(word));
+        std::memcpy(&word, block + offset + sizeof(word) * target, sizeof(word));
         const x2w_cb_blend::Decoded decoded = x2w_cb_blend::decode(word, 0xF, alpha_factor_supported);
         if (decoded.ok && decoded.desc.BlendEnable) {
             const bool dual = uses_dual_source(decoded.desc);
@@ -72,6 +78,7 @@ inline bool state_block_blend(const unsigned char* block, std::size_t bytes, boo
     if (refused_targets) *refused_targets = refused;
     if (refused) return false;
     *out = blend;
+    if (read_offset) *read_offset = offset;
     return true;
 }
 }  // namespace x2w_startup

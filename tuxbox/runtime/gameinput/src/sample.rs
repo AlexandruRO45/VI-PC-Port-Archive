@@ -1,9 +1,7 @@
 //! Host devices sampled by the Xbox GameInput v0 provider.
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW,
-};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW};
 use windows_sys::Win32::UI::Input::XboxController::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, SetCursorPos,
@@ -71,7 +69,7 @@ pub fn keyboard() -> Sample {
     for vk in 8..=254 {
         // Generic modifiers duplicate their left/right key readings.
         if !(0x10..=0x12).contains(&vk) && down(vk) {
-            keys[vk as usize / 8] |= 1 << (vk % 8);
+            keys[usize::try_from(vk).expect("8..=254") / 8] |= 1 << (vk % 8);
         }
     }
     Sample::Keys(keys)
@@ -115,7 +113,7 @@ impl MouseMotion {
 pub fn gamepad(port: usize) -> Option<Pad> {
     let mut state = XINPUT_STATE::default();
     // SAFETY: The scanner passes a port from 0 through 3 and writable state.
-    if unsafe { XInputGetState(port as u32, &mut state) } != 0 {
+    if unsafe { XInputGetState(u32::try_from(port).expect("one of four ports"), &mut state) } != 0 {
         return None;
     }
     let pad = state.Gamepad;
@@ -164,13 +162,14 @@ pub struct Rumble {
 }
 
 // The low-frequency motor is XInput's left one. No parameters stop both motors.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "float to integer `as` rounds and saturates, which is the intent"
+)]
 pub fn vibration(params: Option<&Rumble>) -> XINPUT_VIBRATION {
     let motor = |v: f32| {
-        if v.is_finite() {
-            (v.clamp(0.0, 1.0) * 65535.0).round() as u16
-        } else {
-            0
-        }
+        if v.is_finite() { (v.clamp(0.0, 1.0) * 65535.0).round() as u16 } else { 0 }
     };
     params.map_or_else(XINPUT_VIBRATION::default, |p| XINPUT_VIBRATION {
         wLeftMotorSpeed: motor(p.low_frequency),
@@ -181,7 +180,7 @@ pub fn vibration(params: Option<&Rumble>) -> XINPUT_VIBRATION {
 pub fn set_rumble(port: usize, params: Option<&Rumble>) {
     let vibration = vibration(params);
     // SAFETY: The caller passes a port from 0 through 3 and the state is a valid XINPUT_VIBRATION.
-    unsafe { XInputSetState(port as u32, &vibration) };
+    unsafe { XInputSetState(u32::try_from(port).expect("one of four ports"), &vibration) };
 }
 
 #[derive(Default)]
@@ -226,10 +225,12 @@ impl DesktopPad {
                 if cursor.x != anchor.x || cursor.y != anchor.y {
                     pad.rx = (pad.rx + (cursor.x - anchor.x) as f32 / 40.0).clamp(-1.0, 1.0);
                     pad.ry = (pad.ry + (anchor.y - cursor.y) as f32 / 40.0).clamp(-1.0, 1.0);
+                    // SAFETY: moves the cursor back to the anchor; takes no pointers.
                     unsafe { SetCursorPos(anchor.x, anchor.y) };
                 }
             }
         } else if let Some(anchor) = self.anchor.take() {
+            // SAFETY: as above.
             unsafe { SetCursorPos(anchor.x, anchor.y) };
         }
         pad

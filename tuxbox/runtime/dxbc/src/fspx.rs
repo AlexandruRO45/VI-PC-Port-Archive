@@ -2,36 +2,38 @@
 //! Version 1 stores a directory immediately after its four-word header. Section
 //! addresses are absolute byte offsets from the first byte of the FSPX record.
 
+/// A native compute section of an FSPX record.
 pub struct Fspx<'a> {
+    /// The launch configuration words, when present.
     pub config: Option<[u32; 7]>,
+    /// The section's code.
     pub code: &'a [u8],
 }
 
 fn words<const N: usize>(mut bytes: &[u8]) -> Result<[u32; N], String> {
     let mut values = [0; N];
     for value in &mut values {
-        let (field, rest) = bytes
-            .split_first_chunk::<4>()
-            .ok_or("truncated FSPX record")?;
+        let (field, rest) = bytes.split_first_chunk::<4>().ok_or("truncated FSPX record")?;
         *value = u32::from_le_bytes(*field);
         bytes = rest;
     }
     Ok(values)
 }
 
+/// # Errors
+///
+/// Returns a message when the header is unrecognized, the image or its directory is truncated or overflows, a
+/// section lies outside the image or overlaps the directory or another section, the compute configuration or
+/// code section is repeated or missing, or the code is not whole dwords.
 pub fn parse_fspx(body: &[u8]) -> Result<Fspx<'_>, String> {
     let [magic, version, count, total] = words(body)?;
     if magic != u32::from_le_bytes(*b"FSPX") || version != 1 {
         return Err("unrecognized FSPX header".into());
     }
     let file = body.get(..total as usize).ok_or("truncated FSPX image")?;
-    let directory_end = (count as usize)
-        .checked_mul(16)
-        .and_then(|n| n.checked_add(16))
-        .ok_or("FSPX directory size overflow")?;
-    let directory = file
-        .get(16..directory_end)
-        .ok_or("truncated FSPX directory")?;
+    let directory_end =
+        (count as usize).checked_mul(16).and_then(|n| n.checked_add(16)).ok_or("FSPX directory size overflow")?;
+    let directory = file.get(16..directory_end).ok_or("truncated FSPX directory")?;
 
     let mut spans = Vec::with_capacity(directory.len() / 16);
     let mut config = None;
@@ -39,12 +41,8 @@ pub fn parse_fspx(body: &[u8]) -> Result<Fspx<'_>, String> {
     for descriptor in directory.chunks_exact(16) {
         let [kind, offset, length, _reserved] = words(descriptor)?;
         let start = offset as usize;
-        let end = start
-            .checked_add(length as usize)
-            .ok_or("FSPX section length overflow")?;
-        let section = file
-            .get(start..end)
-            .ok_or("FSPX section outside declared image")?;
+        let end = start.checked_add(length as usize).ok_or("FSPX section length overflow")?;
+        let section = file.get(start..end).ok_or("FSPX section outside declared image")?;
         if !section.is_empty() {
             if start < directory_end {
                 return Err("FSPX section overlaps directory".into());
@@ -52,15 +50,11 @@ pub fn parse_fspx(body: &[u8]) -> Result<Fspx<'_>, String> {
             spans.push((start, end));
         }
         match kind {
-            0 => {
-                if config.replace(words::<7>(section)?).is_some() {
-                    return Err("multiple FSPX compute configurations".into());
-                }
+            0 if config.replace(words::<7>(section)?).is_some() => {
+                return Err("multiple FSPX compute configurations".into());
             }
-            6 => {
-                if code.replace(section).is_some() {
-                    return Err("multiple FSPX code sections".into());
-                }
+            6 if code.replace(section).is_some() => {
+                return Err("multiple FSPX code sections".into());
             }
             _ => {}
         }
@@ -77,6 +71,7 @@ pub fn parse_fspx(body: &[u8]) -> Result<Fspx<'_>, String> {
 }
 
 /// Compute-stage thread group dimensions from the versioned DXBC PSV0 runtime header.
+#[must_use]
 pub fn compute_threads(psv: &[u8]) -> Option<[u32; 3]> {
     let (length, tail) = psv.split_first_chunk::<4>()?;
     let runtime = tail.get(..u32::from_le_bytes(*length) as usize)?;
@@ -91,6 +86,7 @@ pub fn compute_threads(psv: &[u8]) -> Option<[u32; 3]> {
 ///
 /// Returns `None` when `PSV0` lacks `PSVRuntimeInfo0`, leaves the wave range
 /// unconstrained (`(0, 0)` or `(0, u32::MAX)`), or encodes `min > max`.
+#[must_use]
 pub fn wave_lane_range(psv: &[u8]) -> Option<(u32, u32)> {
     let (length, tail) = psv.split_first_chunk::<4>()?;
     let runtime = tail.get(..u32::from_le_bytes(*length) as usize)?;
@@ -100,6 +96,7 @@ pub fn wave_lane_range(psv: &[u8]) -> Option<(u32, u32)> {
 
 /// Extract `[numthreads(x, y, z)]` from a compute DXBC container (`PSV0`, SM4/5 `SHEX`,
 /// or Xbox `XDAT`/`FSSM` preamble when `native-bindings` is enabled).
+#[must_use]
 pub fn shader_compute_threads(shader: &[u8]) -> Option<[u32; 3]> {
     let dxbc = crate::Dxbc::parse(shader).ok()?;
     if let Some(psv) = dxbc.chunk(b"PSV0")
@@ -178,11 +175,7 @@ fn xdat_compute_threads(dxil: &[u8]) -> Option<[u32; 3]> {
     let decoded = crate::fssm::decode(program).ok()?;
     let [_, x, y, z] = decoded.preamble;
     let xyz = [x, y, z];
-    (!xyz.contains(&0)
-        && x.checked_mul(y)
-            .and_then(|n| n.checked_mul(z))
-            .is_some_and(|n| n <= 1024))
-    .then_some(xyz)
+    (!xyz.contains(&0) && x.checked_mul(y).and_then(|n| n.checked_mul(z)).is_some_and(|n| n <= 1024)).then_some(xyz)
 }
 
 #[cfg(test)]

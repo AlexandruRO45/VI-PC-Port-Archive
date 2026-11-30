@@ -29,8 +29,8 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::System::LibraryLoader::{
-    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-    GetModuleHandleExW, GetModuleHandleW,
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleHandleExW,
+    GetModuleHandleW,
 };
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
@@ -119,23 +119,24 @@ fn attributes(mut rest: &str) -> impl Iterator<Item = (&str, &str)> {
 pub(super) fn placement(area: (i32, i32), image: (u32, u32)) -> RECT {
     let (aw, ah) = (i64::from(area.0.max(0)), i64::from(area.1.max(0)));
     let (iw, ih) = (i64::from(image.0.max(1)), i64::from(image.1.max(1)));
-    let (w, h) = if iw * ah > ih * aw {
-        (aw, ih * aw / iw)
-    } else {
-        (iw * ah / ih, ah)
-    };
+    let (w, h) = if iw * ah > ih * aw { (aw, ih * aw / iw) } else { (iw * ah / ih, ah) };
     let (left, top) = ((aw - w) / 2, (ah - h) / 2);
     RECT {
-        left: left as i32,
-        top: top as i32,
-        right: (left + w) as i32,
-        bottom: (top + h) as i32,
+        left: i32::try_from(left).expect("inside the area"),
+        top: i32::try_from(top).expect("inside the area"),
+        right: i32::try_from(left + w).expect("inside the area"),
+        bottom: i32::try_from(top + h).expect("inside the area"),
     }
 }
 
 /// Each output index's source indices and weights, from `from` to `to`
 /// samples: the area it covers when reducing, the two nearest samples when
 /// enlarging. The weights of one output sum to 1.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "float to integer `as` rounds and saturates, which is the intent"
+)]
 fn taps(from: u32, to: u32) -> Vec<Vec<(usize, f32)>> {
     let scale = f64::from(from) / f64::from(to);
     (0..to)
@@ -145,11 +146,7 @@ fn taps(from: u32, to: u32) -> Vec<Vec<(usize, f32)>> {
                 let at = ((f64::from(i) + 0.5) * scale - 0.5).clamp(0.0, f64::from(from - 1));
                 let low = at.floor() as usize;
                 let part = (at - low as f64) as f32;
-                return if part > 0.0 {
-                    vec![(low, 1.0 - part), (low + 1, part)]
-                } else {
-                    vec![(low, 1.0)]
-                };
+                return if part > 0.0 { vec![(low, 1.0 - part), (low + 1, part)] } else { vec![(low, 1.0)] };
             }
             let (start, end) = (f64::from(i) * scale, f64::from(i + 1) * scale);
             (start.floor() as usize..(end.ceil() as usize).min(from as usize))
@@ -165,6 +162,11 @@ fn taps(from: u32, to: u32) -> Vec<Vec<(usize, f32)>> {
 /// Scale premultiplied BGRA pixels, averaging the area each output pixel
 /// covers when reducing and interpolating when enlarging. Premultiplied
 /// channels average correctly with their alpha.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "float to integer `as` rounds and saturates, which is the intent"
+)]
 pub(super) fn resize(pixels: &[u8], from: (u32, u32), to: (u32, u32)) -> Option<Vec<u8>> {
     let (fw, fh, tw, th) = (from.0 as usize, from.1 as usize, to.0 as usize, to.1 as usize);
     let average = |sources: &mut dyn Iterator<Item = ([u8; 4], f32)>| {
@@ -176,7 +178,7 @@ pub(super) fn resize(pixels: &[u8], from: (u32, u32), to: (u32, u32)) -> Option<
         }
         sum.map(|total| total.round().clamp(0.0, 255.0) as u8)
     };
-    let pixel = |data: &[u8], index: usize| -> [u8; 4] { data[index * 4..][..4].try_into().unwrap() };
+    let pixel = |data: &[u8], index: usize| -> [u8; 4] { data[index * 4..][..4].try_into().expect("a 4-byte range") };
     let mut wide = Vec::new();
     wide.try_reserve_exact(fh * tw * 4).ok()?;
     let columns = taps(from.0, to.0);
@@ -249,6 +251,8 @@ pub(crate) fn install() {
     // In-context, the callback runs on the thread that creates each window.
     // The hook names this library, which holds the callback.
     let mut module = HMODULE::default();
+    // SAFETY: the address is `on_event`, inside this library, and `module` a local; the title links d3d12_xs,
+    // so it stays loaded and the hook's callback valid for the process.
     let hook = unsafe {
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -281,30 +285,24 @@ pub(crate) fn install() {
     }
     // The thread starts once the loader lock is free, before the title runs.
     let started = !hook.is_invalid()
-        && std::thread::Builder::new()
-            .name("TuxBox splash".into())
-            .spawn(move || run(splash, &image))
-            .is_ok();
+        && std::thread::Builder::new().name("TuxBox splash".into()).spawn(move || run(splash, &image)).is_ok();
     if !started {
         lock(&splash.state).stage = Stage::Released;
     }
 }
 
-unsafe extern "system" fn on_event(
-    _: HWINEVENTHOOK,
-    event: u32,
-    hwnd: HWND,
-    object: i32,
-    child: i32,
-    _: u32,
-    _: u32,
-) {
-    if event != EVENT_OBJECT_CREATE || object != OBJID_WINDOW.0 || child != CHILDID_SELF as i32 {
+/// # Safety
+///
+/// Only the system calls this, as a window event hook, with the arguments it documents for one.
+unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, object: i32, child: i32, _: u32, _: u32) {
+    if event != EVENT_OBJECT_CREATE || object != OBJID_WINDOW.0 || child != CHILDID_SELF.cast_signed() {
         return;
     }
     let Some(splash) = SPLASH.get() else { return };
     {
         let mut state = lock(&splash.state);
+        // SAFETY: `hwnd` is the window the event names; window calls on a stale handle fail instead of
+        // touching memory.
         if state.stage != Stage::Waiting || !unsafe { is_title_window(hwnd) } {
             return;
         }
@@ -324,14 +322,22 @@ unsafe extern "system" fn on_event(
 
 /// A top-level window of the title's own: not a child, owned, message-only,
 /// tool or IME window, not one of TuxBox's, and not a small helper.
+///
+/// # Safety
+///
+/// `hwnd` must be a window handle; a stale one only makes the window calls fail.
 unsafe fn is_title_window(hwnd: HWND) -> bool {
+    // SAFETY: `hwnd` is a window handle; window calls on a stale handle fail instead of touching memory.
     unsafe {
-        let style = WINDOW_STYLE(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32);
-        let extended = WINDOW_EX_STYLE(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32);
+        let style =
+            WINDOW_STYLE(u32::try_from(GetWindowLongPtrW(hwnd, GWL_STYLE) & 0xffff_ffff).expect("masked to 32 bits"));
+        let extended = WINDOW_EX_STYLE(
+            u32::try_from(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & 0xffff_ffff).expect("masked to 32 bits"),
+        );
         let instance = GetWindowLongPtrW(hwnd, GWLP_HINSTANCE);
         let exe = GetModuleHandleW(None).map_or(0, |m| m.0 as isize);
         let mut name = [0u16; 64];
-        let length = GetClassNameW(hwnd, &mut name).max(0) as usize;
+        let length = usize::try_from(GetClassNameW(hwnd, &mut name)).unwrap_or(0);
         let class = String::from_utf16_lossy(&name[..length]);
         let mut bounds = RECT::default();
         GetAncestor(hwnd, GA_PARENT) == GetDesktopWindow()
@@ -348,6 +354,8 @@ unsafe fn is_title_window(hwnd: HWND) -> bool {
 }
 
 fn run(splash: &Splash, image: &Path) {
+    // SAFETY: COM is initialized for this thread and uninitialized once after `decode`, which only uses it
+    // here.
     let art = unsafe {
         let com = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
         let art = decode(image);
@@ -359,11 +367,7 @@ fn run(splash: &Splash, image: &Path) {
     let art = match art {
         Ok(art) => art,
         Err(error) => {
-            crate::diagnostics::log(&format!(
-                "package splash {} not shown: {:#010x}",
-                image.display(),
-                error.code().0
-            ));
+            crate::diagnostics::log(&format!("package splash {} not shown: {:#010x}", image.display(), error.code().0));
             lock(&splash.state).stage = Stage::Released;
             return;
         }
@@ -388,10 +392,13 @@ fn run(splash: &Splash, image: &Path) {
                 _ => continue,
             }
         };
+        // SAFETY: `title` is a window handle; window calls on a stale handle fail instead of touching memory.
         if !unsafe { IsWindow(Some(title)) }.as_bool() {
             lock(&splash.state).stage = Stage::Released;
             return;
         }
+        // SAFETY: `title` is a window handle and `art` and `scaled` are borrowed for the call; window calls
+        // on a stale handle fail instead of touching memory.
         let Some(size) = (unsafe { paint(title, &art, &mut scaled) }) else {
             continue;
         };
@@ -415,18 +422,20 @@ fn run(splash: &Splash, image: &Path) {
 /// Paint the image into the window's client area, over black bars where the
 /// proportions differ. Returns the
 /// size painted, or `None` while the window has no visible area.
-unsafe fn paint(
-    window: HWND,
-    art: &Art,
-    scaled: &mut Option<((u32, u32), Vec<u8>)>,
-) -> Option<(u32, u32)> {
+///
+/// # Safety
+///
+/// `window` must be a window handle; a stale one only makes the window calls fail.
+unsafe fn paint(window: HWND, art: &Art, scaled: &mut Option<((u32, u32), Vec<u8>)>) -> Option<(u32, u32)> {
+    // SAFETY: `window` is a window handle (window calls on a stale handle fail instead of touching memory);
+    // the device context is released once, and `pixels` holds the `size` image the bitmap header describes.
     unsafe {
         let mut client = RECT::default();
         if !IsWindowVisible(window).as_bool() || GetClientRect(window, &mut client).is_err() {
             return None;
         }
         let at = placement((client.right, client.bottom), (art.width, art.height));
-        let size = ((at.right - at.left) as u32, (at.bottom - at.top) as u32);
+        let size = ((at.right - at.left).cast_unsigned(), (at.bottom - at.top).cast_unsigned());
         if size.0 == 0 || size.1 == 0 {
             return None;
         }
@@ -441,9 +450,9 @@ unsafe fn paint(
         // Premultiplied colours drawn without their alpha are the image over black.
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: size.0 as i32,
-                biHeight: -(size.1 as i32),
+                biSize: u32::try_from(size_of::<BITMAPINFOHEADER>()).expect("a small record"),
+                biWidth: size.0.cast_signed(),
+                biHeight: -size.1.cast_signed(),
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB.0,
@@ -490,8 +499,7 @@ fn decode(path: &Path) -> Result<Art> {
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     // SAFETY: COM is initialized on this thread; the path stays alive for the call.
     unsafe {
-        let factory: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let decoder = factory.CreateDecoderFromFilename(
             PCWSTR(wide.as_ptr()),
             None,
@@ -535,7 +543,7 @@ pub(super) fn hold() -> bool {
             Stage::Released => return false,
             Stage::Shown => lock(&splash.pacing).arrive(Instant::now()),
             // The title presents without a splash up: nothing to hold for.
-            _ => Verdict::Steady,
+            Stage::Waiting | Stage::Fitting | Stage::Claimed => Verdict::Steady,
         };
         if verdict == Verdict::Hold {
             return true;

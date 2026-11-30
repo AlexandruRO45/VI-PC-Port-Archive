@@ -1,9 +1,8 @@
 use super::{Outcome, Wait, decode, handle_unchecked, is_patched};
 use windows::Win32::System::Diagnostics::Debug::CONTEXT;
 use windows::Win32::System::Memory::{
-    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ,
-    PAGE_EXECUTE_READWRITE, PAGE_PROTECTION_FLAGS, PAGE_READONLY, VirtualAlloc, VirtualFree,
-    VirtualProtect, VirtualQuery,
+    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
+    PAGE_PROTECTION_FLAGS, PAGE_READONLY, VirtualAlloc, VirtualFree, VirtualProtect, VirtualQuery,
 };
 
 /// monitorx; mwaitx; ret
@@ -15,8 +14,7 @@ impl Code {
     fn new(bytes: &[u8], protect: PAGE_PROTECTION_FLAGS) -> Self {
         // SAFETY: a fresh private allocation owned by this guard.
         let base: *mut u8 =
-            unsafe { VirtualAlloc(None, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) }
-                .cast();
+            unsafe { VirtualAlloc(None, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) }.cast();
         assert!(!base.is_null());
         // SAFETY: the page is writable and at least `bytes.len()` long.
         unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), base, bytes.len()) };
@@ -69,6 +67,7 @@ fn decodes_only_the_two_wait_instructions() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn rewritten_waits_run_as_nops_on_this_cpu() {
     let code = Code::new(&[0x0F, 0x1F, 0xFA, 0x0F, 0x1F, 0xFB, 0xC3], PAGE_EXECUTE_READ);
     // SAFETY: the page holds `nop edx; nop ebx; ret`.
@@ -77,18 +76,15 @@ fn rewritten_waits_run_as_nops_on_this_cpu() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn patches_read_only_code_in_place_and_restores_its_protection() {
     let code = Code::new(&WAITS, PAGE_EXECUTE_READ);
     let (start, end) = code.range();
-    let mut ctx =
-        CONTEXT { Rip: start as u64, Rax: 0x1234, Rcx: 2, EFlags: 0x246, ..Default::default() };
+    let mut ctx = CONTEXT { Rip: start as u64, Rax: 0x1234, Rcx: 2, EFlags: 0x246, ..Default::default() };
     let before = ctx;
     assert_eq!(handle_unchecked(&mut ctx, start, end), Some(Outcome::Patched(Wait::Monitorx)));
     // Resumes at the same address, now a NOP; registers untouched.
-    assert_eq!(
-        (ctx.Rip, ctx.Rax, ctx.Rcx, ctx.EFlags),
-        (before.Rip, before.Rax, before.Rcx, before.EFlags)
-    );
+    assert_eq!((ctx.Rip, ctx.Rax, ctx.Rcx, ctx.EFlags), (before.Rip, before.Rax, before.Rcx, before.EFlags));
     // A second thread that faulted on the original bytes runs the NOP.
     assert_eq!(handle_unchecked(&mut ctx, start, end), Some(Outcome::AlreadyPatched));
     ctx.Rip += 3;
@@ -102,6 +98,7 @@ fn patches_read_only_code_in_place_and_restores_its_protection() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn leaves_other_code_alone() {
     let code = Code::new(&[0x0F, 0x01, 0xFC, 0x0F, 0x1F, 0x00], PAGE_READONLY);
     let (start, end) = code.range();

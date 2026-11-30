@@ -1,7 +1,7 @@
 //! RDNA 2 floating-point division helpers (`v_div_scale_*`, `v_div_fmas_*`,
 //! `v_div_fixup_*`) and `v_trig_preop_f64`.
 use super::float64_arith::{read_f64_src, write_f64_dst};
-use super::{hi, name, r, Emitter, Enc, Insn, Opnd};
+use super::{Emitter, Enc, Insn, Opnd, hi, name, r};
 
 pub(super) const HELPERS: &str = r#"
 uint tb_f32_scale(uint x, int k) {
@@ -171,10 +171,7 @@ pub(in crate::hlsl) fn pair_sources(m: &str) -> usize {
 }
 
 pub(in crate::hlsl) fn pair_result(m: &str) -> bool {
-    matches!(
-        m,
-        "v_div_scale_f64" | "v_div_fmas_f64" | "v_div_fixup_f64" | "v_trig_preop_f64"
-    )
+    matches!(m, "v_div_scale_f64" | "v_div_fmas_f64" | "v_div_fixup_f64" | "v_trig_preop_f64")
 }
 
 fn mod_f32(expr: &str, abs: bool, neg: bool) -> String {
@@ -201,7 +198,7 @@ impl Emitter<'_> {
 
         if matches!(m, "v_div_scale_f32" | "v_div_scale_f64") {
             let cout = match (ins.raw[0] >> 8) & 127 {
-                n @ 0..=104 => Opnd::Sgpr(n as u8),
+                n @ 0..=104 => Opnd::Sgpr(u8::try_from(n).expect("0..=104")),
                 106 => Opnd::VccLo,
                 125 => Opnd::Null,
                 _ => return Err("unsupported div_scale carry destination".into()),
@@ -255,7 +252,8 @@ impl Emitter<'_> {
                 let s1 = read_f64_src(self, &ins.src[1], abs_mask & 2 != 0, neg_mask & 2 != 0)?;
                 let s2 = read_f64_src(self, &ins.src[2], abs_mask & 4 != 0, neg_mask & 4 != 0)?;
                 let mut expr = if m == "v_div_fmas_f64" {
-                    let vcc = if self.resolve_wave32 { "((vcc_lo & tb_lane_bit) != 0u)" } else { "((vcc_lo & 1u) != 0u)" };
+                    let vcc =
+                        if self.resolve_wave32 { "((vcc_lo & tb_lane_bit) != 0u)" } else { "((vcc_lo & 1u) != 0u)" };
                     format!("tb_div_fmas_f64({s0}, {s1}, {s2}, {vcc}, {mode})")
                 } else {
                     format!("tb_div_fixup_f64({s0}, {s1}, {s2})")
@@ -270,13 +268,18 @@ impl Emitter<'_> {
                 let s1 = mod_f32(&r(&ins.src[1])?, abs_mask & 2 != 0, neg_mask & 2 != 0);
                 let s2 = mod_f32(&r(&ins.src[2])?, abs_mask & 4 != 0, neg_mask & 4 != 0);
                 let mut expr = if m == "v_div_fmas_f32" {
-                    let vcc = if self.resolve_wave32 { "((vcc_lo & tb_lane_bit) != 0u)" } else { "((vcc_lo & 1u) != 0u)" };
+                    let vcc =
+                        if self.resolve_wave32 { "((vcc_lo & tb_lane_bit) != 0u)" } else { "((vcc_lo & 1u) != 0u)" };
                     format!("tb_div_fmas_f32({s0}, {s1}, {s2}, {vcc})")
                 } else {
                     format!("tb_div_fixup_f32({s0}, {s1}, {s2})")
                 };
                 if ins.aux.imm2 != 0 {
-                    let k = match ins.aux.imm2 { 1 => 1, 2 => 2, _ => -1 };
+                    let k = match ins.aux.imm2 {
+                        1 => 1,
+                        2 => 2,
+                        _ => -1,
+                    };
                     expr = format!("asuint(tb_omod(asfloat({expr}), {k}))");
                 }
                 if clamp {
@@ -286,9 +289,17 @@ impl Emitter<'_> {
             }
             "v_div_fixup_f16" => {
                 let half_arg = |i: usize| -> Result<String, String> {
-                    let mut h = if (opsel >> i) & 1 != 0 { format!("(({}) >> 16)", r(&ins.src[i])?) } else { format!("(({}) & 0xffffu)", r(&ins.src[i])?) };
-                    if (abs_mask >> i) & 1 != 0 { h = format!("({h} & 0x7fffu)"); }
-                    if (neg_mask >> i) & 1 != 0 { h = format!("({h} ^ 0x8000u)"); }
+                    let mut h = if (opsel >> i) & 1 != 0 {
+                        format!("(({}) >> 16)", r(&ins.src[i])?)
+                    } else {
+                        format!("(({}) & 0xffffu)", r(&ins.src[i])?)
+                    };
+                    if (abs_mask >> i) & 1 != 0 {
+                        h = format!("({h} & 0x7fffu)");
+                    }
+                    if (neg_mask >> i) & 1 != 0 {
+                        h = format!("({h} ^ 0x8000u)");
+                    }
                     Ok(h)
                 };
                 let (s0, s1, s2) = (half_arg(0)?, half_arg(1)?, half_arg(2)?);

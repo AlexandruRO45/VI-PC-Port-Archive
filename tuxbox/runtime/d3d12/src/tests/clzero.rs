@@ -1,11 +1,11 @@
 use super::{
-    Plan, SCARLETT_CLEAR, SCARLETT_CLEAR_AVX, SCARLETT_CLEAR_FAST_PATH, Site, decode,
-    handle_unchecked, patch_scarlett_clear, plan_loop, plan_single,
+    Plan, SCARLETT_CLEAR, SCARLETT_CLEAR_AVX, SCARLETT_CLEAR_FAST_PATH, Site, decode, handle_unchecked,
+    patch_scarlett_clear, plan_loop, plan_single,
 };
 use windows::Win32::System::Diagnostics::Debug::CONTEXT;
 use windows::Win32::System::Memory::{
-    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READONLY, PAGE_PROTECTION_FLAGS,
-    PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect,
+    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_PROTECTION_FLAGS, PAGE_READONLY, PAGE_READWRITE,
+    VirtualAlloc, VirtualFree, VirtualProtect,
 };
 
 /// The first loop of the ProjectScarlett 1.0.2.1 clearing routine at RVA
@@ -76,10 +76,7 @@ fn plans_match_the_instruction_sequence() {
         }
     }
     assert_eq!(plan_loop(rip, u64::MAX - 10, u64::MAX), None);
-    assert_eq!(
-        plan_single(rip, 0x1234),
-        Plan { first: 0x1200, bytes: 64, rax: 0x1234, resume: rip + 3 }
-    );
+    assert_eq!(plan_single(rip, 0x1234), Plan { first: 0x1200, bytes: 64, rax: 0x1234, resume: rip + 3 });
 }
 
 /// Offset of the routine's shared tail (`vxorps xmm0, xmm0, xmm0`).
@@ -88,10 +85,7 @@ const SCARLETT_TAIL: usize = 0xEC;
 #[test]
 fn scarlett_routine_has_five_loops_and_the_replacement_joins_its_tail() {
     for offset in [0x60, 0x80, 0xA0, 0xC0, 0xE0] {
-        assert!(
-            matches!(decode(&SCARLETT_CLEAR[offset..]), Some(Site::Loop { .. })),
-            "loop at {offset:#x}"
-        );
+        assert!(matches!(decode(&SCARLETT_CLEAR[offset..]), Some(Site::Loop { .. })), "loop at {offset:#x}");
     }
     assert_eq!(SCARLETT_CLEAR[SCARLETT_TAIL..SCARLETT_TAIL + 4], [0xC5, 0xF8, 0x57, 0xC0]);
     let jmp = SCARLETT_CLEAR_AVX.len() - 5;
@@ -108,18 +102,15 @@ fn patched_routine_clears_what_the_clzero_loops_clear() {
     if !std::is_x86_feature_detected!("avx2") {
         return;
     }
-    let code = Pages::new(0x1000);
-    code.bytes()[..SCARLETT_CLEAR.len()].copy_from_slice(&SCARLETT_CLEAR);
-    code.bytes()[SCARLETT_CLEAR.len()] = 0xCC;
+    let mut code = Pages::new(0x1000);
+    code.bytes_mut()[..SCARLETT_CLEAR.len()].copy_from_slice(&SCARLETT_CLEAR);
+    code.bytes_mut()[SCARLETT_CLEAR.len()] = 0xCC;
     let mut old = PAGE_PROTECTION_FLAGS(0);
     // SAFETY: the guard's own allocation, executed only below.
     unsafe { VirtualProtect(code.0.cast(), 0x1000, PAGE_EXECUTE_READ, &mut old) }.unwrap();
     // SAFETY: mapped, and no thread executes it yet.
     unsafe { patch_scarlett_clear(code.0 as usize) }.unwrap();
-    assert_eq!(
-        code.bytes()[SCARLETT_CLEAR_FAST_PATH..][..SCARLETT_CLEAR_AVX.len()],
-        SCARLETT_CLEAR_AVX
-    );
+    assert_eq!(code.bytes()[SCARLETT_CLEAR_FAST_PATH..][..SCARLETT_CLEAR_AVX.len()], SCARLETT_CLEAR_AVX);
     // A second attempt sees changed bytes and leaves them alone.
     assert_eq!(unsafe { patch_scarlett_clear(code.0 as usize) }, Err("routine bytes differ"));
 
@@ -128,8 +119,8 @@ fn patched_routine_clears_what_the_clzero_loops_clear() {
     let routine: extern "C" fn(*mut u8) = unsafe { core::mem::transmute(code.0) };
     // `rcx + 0xDA40` must be 32-byte aligned for the tail's vmovaps.
     for object in [0x40usize, 0x60] {
-        let data = Pages::new(0x10000);
-        data.bytes().fill(0xAA);
+        let mut data = Pages::new(0x10000);
+        data.bytes_mut().fill(0xAA);
         routine(unsafe { data.0.add(object) });
         // Model of the original: five clzero loops, then the tail.
         let mut expected = vec![0xAAu8; 0x10000];
@@ -164,8 +155,12 @@ impl Pages {
         assert!(!base.is_null());
         Pages(base.cast(), len)
     }
-    fn bytes(&self) -> &mut [u8] {
+    fn bytes(&self) -> &[u8] {
         // SAFETY: the allocation is committed and readable for `len` bytes.
+        unsafe { core::slice::from_raw_parts(self.0, self.1) }
+    }
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        // SAFETY: as above, and `&mut self` makes this the only reference to the bytes.
         unsafe { core::slice::from_raw_parts_mut(self.0, self.1) }
     }
 }
@@ -182,11 +177,12 @@ fn context(rip: *const u8, rax: u64, r10: u64) -> CONTEXT {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn clears_the_whole_loop_range_and_resumes_at_the_compare() {
-    let code = Pages::new(0x1000);
-    code.bytes()[..SCARLETT_LOOP.len()].copy_from_slice(&SCARLETT_LOOP);
-    let data = Pages::new(0x2000);
-    data.bytes().fill(0xAA);
+    let mut code = Pages::new(0x1000);
+    code.bytes_mut()[..SCARLETT_LOOP.len()].copy_from_slice(&SCARLETT_LOOP);
+    let mut data = Pages::new(0x2000);
+    data.bytes_mut().fill(0xAA);
     let base = data.0 as u64;
     // rax = object + 0x40 and r10 = object + 0x39C0, as in the title.
     let (rax, end) = (base + 0x40, base + 0x39C0 - 0x2000);
@@ -205,17 +201,17 @@ fn clears_the_whole_loop_range_and_resumes_at_the_compare() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn falls_back_to_one_line_and_refuses_unwritable_memory() {
-    let code = Pages::new(0x1000);
-    code.bytes()[..SCARLETT_LOOP.len()].copy_from_slice(&SCARLETT_LOOP);
+    let mut code = Pages::new(0x1000);
+    code.bytes_mut()[..SCARLETT_LOOP.len()].copy_from_slice(&SCARLETT_LOOP);
     let range = (code.0 as usize, code.0 as usize + 0x1000);
-    let data = Pages::new(0x2000);
-    data.bytes().fill(0xAA);
+    let mut data = Pages::new(0x2000);
+    data.bytes_mut().fill(0xAA);
     let base = data.0 as u64;
     let mut old = PAGE_PROTECTION_FLAGS(0);
     // SAFETY: protects the second page of the guard's own allocation.
-    unsafe { VirtualProtect(data.0.add(0x1000).cast(), 0x1000, PAGE_READONLY, &mut old) }
-        .unwrap();
+    unsafe { VirtualProtect(data.0.add(0x1000).cast(), 0x1000, PAGE_READONLY, &mut old) }.unwrap();
 
     // The loop would run into the read-only page: clear only the first line.
     let mut ctx = context(code.0, base + 0xFC0, base + 0x1100);
@@ -234,7 +230,7 @@ fn falls_back_to_one_line_and_refuses_unwritable_memory() {
     // Outside the title image, or not a clzero: not handled.
     let mut ctx = context(code.0, base, base + 0x40);
     assert_eq!(handle_unchecked(&mut ctx, range.0 + 1, range.1), None);
-    code.bytes()[2] = 0xFA;
+    code.bytes_mut()[2] = 0xFA;
     assert_eq!(handle_unchecked(&mut ctx, range.0, range.1), None);
     // SAFETY: restores the page so the guard can release it.
     unsafe { VirtualProtect(data.0.add(0x1000).cast(), 0x1000, old, &mut old) }.unwrap();

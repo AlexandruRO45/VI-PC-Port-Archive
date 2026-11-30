@@ -624,7 +624,9 @@ static bool try_native_graphics(Translation& tr, bool variant = false)
 {
     wchar_t sdk[MAX_PATH], path[MAX_PATH];
     const auto length = GetEnvironmentVariableW(L"X2W_NATIVE_SHADERS", sdk, MAX_PATH);
-    if (!length || length >= MAX_PATH || !cache_path(path, L"req_", tr.key, variant ? L".rtv" : L".a")) return false;
+    if (!length || length >= MAX_PATH) return false;
+    NativeShaderTimer native_work(native_graphics_totals);
+    if (!cache_path(path, L"req_", tr.key, variant ? L".rtv" : L".a")) return false;
     try {
         const auto request = x2w::read_graphics_request(path);
         const auto cache = std::filesystem::path(path).parent_path();
@@ -635,7 +637,7 @@ static bool try_native_graphics(Translation& tr, bool variant = false)
         if (!manifest) throw std::runtime_error("unsupported graphics binding layout");
         auto compiler = x2w::ShaderDxilCompiler::runtime_worker(sdk);
         auto stage = [&](const std::string& ir, const wchar_t* profile, bool& hit) {
-            const auto output = compiler.compile(ir, profile, cache, x2w::ShaderSourceFormat::dxil_ir);
+            const auto output = compile_native_shader(native_graphics_totals, compiler, ir, profile, cache);
             hit = output.cache_hit;
             x2w_startup::ComPtr<ID3DBlob> blob;
             if (FAILED(D3DCreateBlob(output.dxil.size(), &blob))) throw std::bad_alloc();
@@ -1126,10 +1128,10 @@ BoundPipeline* translation_for(Wrapper* pipeline)
             from = "stream blend subobject";
             bound->blend = info->stream_blend;
         } else if (!bound->has_blend && info && info->path == 57 &&
-                   x2w_startup::state_block_blend(info->state_a.data(), info->state_a.size(), false, &bound->blend, &refusal, &refused_targets)) {
+                   x2w_startup::state_block_blend(info->state_a.data(), info->state_a.size(), false, &bound->blend, &refusal, &refused_targets,
+                                                 &where)) {
             // The colour-blend register words of a slot 57 pipeline (state_block_blend.h, #1216).
             from = "colour-blend registers";
-            where = x2w_startup::state_block_blend_offset;
         } else if (!bound->has_blend && info && find_blend(info->state_a, &bound->blend, &where)) from = "state block A";
         else if (!bound->has_blend && info && find_blend(info->state_b, &bound->blend, &where)) from = "state block B";
         bound->has_blend = from[0] != 'n';
@@ -2839,10 +2841,15 @@ bool resolve_pixel_uavs(const Translation& tr, const Pass& pass, PixelUavBinding
         if (resource->own().tiled_address_srv) return refuse(i, "resource is a texture by title address", record.resource);
         auto* texture = static_cast<ID3D12Resource*>(resource->own().real);
         D3D12_UNORDERED_ACCESS_VIEW_DESC title_view{};
-        const bool described = record.desc_bytes >= sizeof(title_view);
+        // The guest record is ViewRecord::uav_desc_bytes wide whatever the desktop struct is. Ordering this
+        // by sizeof(title_view) refuses every described view when the Agility header makes that struct 48
+        // bytes, because the record still carries 40 and the view reads as truncated.
+        constexpr std::size_t record_bytes = ViewRecord::uav_desc_bytes;
+        static_assert(sizeof(title_view) >= record_bytes);
+        const bool described = record.desc_bytes >= record_bytes;
         if (record.desc_bytes && !described) return refuse(i, "truncated view description", record.desc_bytes);
         if (described) {
-            std::memcpy(&title_view, record.desc, sizeof(title_view));
+            std::memcpy(&title_view, record.desc, record_bytes);
             title_view.Format = desktop_format(title_view.Format);
         }
         const D3D12_RESOURCE_DESC desc = texture->GetDesc();

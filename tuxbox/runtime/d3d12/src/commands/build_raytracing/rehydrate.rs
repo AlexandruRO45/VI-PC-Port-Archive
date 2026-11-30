@@ -94,9 +94,9 @@ impl Deferred {
             if count <= 16 || count.is_power_of_two() {
                 let dest = self.dest;
                 match result {
-                    Ok(()) => log(&format!(
-                        "rehydration at {dest:#x}: geometry {index} decoded at submission (#{count})"
-                    )),
+                    Ok(()) => {
+                        log(&format!("rehydration at {dest:#x}: geometry {index} decoded at submission (#{count})"))
+                    }
                     Err(why) => log(&format!(
                         "rehydration at {dest:#x}: geometry {index} left empty at submission, {why} (#{count})"
                     )),
@@ -162,6 +162,7 @@ fn plan(
         build.Inputs.Anonymous.pGeometryDescs = geometry.as_ptr();
     }
     let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
+    // SAFETY: `build.Inputs` points at `geometry`, which outlives the call, and `info` is a local.
     unsafe { device.GetRaytracingAccelerationStructurePrebuildInfo(&build.Inputs, &mut info) };
     if info.ResultDataMaxSizeInBytes == 0 {
         return Err(("host sizes", E_INVALIDARG));
@@ -198,6 +199,7 @@ pub unsafe extern "system" fn rehydrate(
     if count == 0 {
         return S_OK;
     }
+    // SAFETY: `list` is null or a live TuxBox command list (`# Safety`).
     let Some(list) = (unsafe { list.as_ref() }) else { return E_INVALIDARG };
     if builds.is_null() {
         return E_INVALIDARG;
@@ -209,10 +211,12 @@ pub unsafe extern "system" fn rehydrate(
     let Some(host) = state.raytracing().cloned() else { return E_NOTIMPL };
     let Some(owner) = &list.parent else { return E_INVALIDARG };
     let mut device = None::<ID3D12Device5>;
+    // SAFETY: `host` is the list's live native list, and `device` a local `Option` the call fills.
     if unsafe { host.GetDevice(&mut device) }.is_err() {
         return E_NOTIMPL;
     }
     let Some(device) = device else { return E_NOTIMPL };
+    // SAFETY: `builds` is non-null (checked above) and holds `count` entries (`# Safety`).
     let entries = unsafe { core::slice::from_raw_parts(builds, count as usize) };
     let skip = |entry: &Build, reason: &str, code: HRESULT| {
         // Its own count, so other skipped commands cannot use up the log
@@ -232,6 +236,7 @@ pub unsafe extern "system" fn rehydrate(
     }
     for (index, entry) in entries.iter().enumerate() {
         let dest = entry.DestAccelerationStructureData;
+        // SAFETY: `addresses` is non-null here and holds `count` entries (`# Safety`), and `index < count`.
         let alias = if addresses.is_null() { 0 } else { unsafe { addresses.add(index).read_unaligned() } };
         // The title names the structure by the address the GPU uses. The CPU
         // may only be able to read it through the other view.
@@ -261,6 +266,7 @@ pub unsafe extern "system" fn rehydrate(
             }
         }
     };
+    // SAFETY: `buffer` is a live buffer; the call only reads its address.
     let mut scratch_at = scratch.as_ref().map_or(0, |buffer| unsafe { buffer.GetGPUVirtualAddress() });
     let (mut built, mut deferred) = (0u64, 0u64);
     for (entry, mut plan) in planned {
@@ -270,12 +276,13 @@ pub unsafe extern "system" fn rehydrate(
             continue;
         }
         // SAFETY: `owner` is the list's controlling guest device.
-        let placed = unsafe { blas::replacement_destination(owner, guest, plan.extent, plan.result) }
-            .and_then(|(storage, native, released)| {
+        let placed = unsafe { blas::replacement_destination(owner, guest, plan.extent, plan.result) }.and_then(
+            |(storage, native, released)| {
                 retain(&state, &[&storage])?;
                 super::super::raytracing::release(&mut state, released)?;
                 Ok((storage, native))
-            });
+            },
+        );
         let (storage, native) = match placed {
             Ok(placed) => placed,
             Err(error) => {
@@ -292,8 +299,7 @@ pub unsafe extern "system" fn rehydrate(
         let label = crate::diagnostics::gpu_trace::enabled().then(|| {
             std::sync::Arc::<str>::from(format!(
                 "guest_dst={guest:#x} native_dst={native:#x} scratch={:#x} bytes={}",
-                plan.build.ScratchAccelerationStructureData,
-                plan.result
+                plan.build.ScratchAccelerationStructureData, plan.result
             ))
         });
         crate::diagnostics::gpu_trace::around(
@@ -301,11 +307,15 @@ pub unsafe extern "system" fn rehydrate(
             core::ptr::from_ref(list).addr(),
             "rehydrate_as",
             label.as_ref(),
+            // SAFETY: `plan.build` points at the geometry `plan` keeps alive through the call, its
+            // destination and scratch buffers are retained by the list above, and `host` is recording.
             || unsafe { host.BuildRaytracingAccelerationStructure(&plan.build, None) },
         );
         if late {
             deferred += 1;
-            state.scene_commands.push(SceneCommand::Rehydrate(Deferred { dest: guest, late: core::mem::take(&mut plan.late) }));
+            state
+                .scene_commands
+                .push(SceneCommand::Rehydrate(Deferred { dest: guest, late: core::mem::take(&mut plan.late) }));
         } else {
             built += 1;
         }
@@ -324,9 +334,12 @@ pub unsafe extern "system" fn rehydrate(
             Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
             Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
             Anonymous: D3D12_RESOURCE_BARRIER_0 {
-                UAV: core::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER { pResource: core::mem::ManuallyDrop::new(None) }),
+                UAV: core::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
+                    pResource: core::mem::ManuallyDrop::new(None),
+                }),
             },
         };
+        // SAFETY: `host` is recording, and the UAV barrier names no resource.
         unsafe { host.ResourceBarrier(&[barrier]) };
     }
     let call = CALLS.fetch_add(1, Ordering::Relaxed) + 1;

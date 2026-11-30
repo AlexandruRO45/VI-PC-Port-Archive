@@ -34,7 +34,9 @@ struct CachedNativePso {
     last_used: AtomicU64,
 }
 
+// SAFETY: a pipeline state is a free-threaded D3D12 object, and the rest is atomic.
 unsafe impl Send for CachedNativePso {}
+// SAFETY: a pipeline state is a free-threaded D3D12 object, and the rest is atomic.
 unsafe impl Sync for CachedNativePso {}
 
 static STREAM_LRU_CLOCK: AtomicU64 = AtomicU64::new(1);
@@ -46,15 +48,11 @@ static STREAM_KEY_BYTES: AtomicUsize = AtomicUsize::new(0);
 /// for a concurrent compile, waits that still required a retry]`.
 pub(super) static STREAM_PSO_LOOKUPS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
-static STREAM_CACHE_LIMIT: LazyLock<usize> = LazyLock::new(|| {
-    parse_cache_limit(std::env::var("TUXBOX_STREAM_PSO_CACHE_LIMIT").ok().as_deref())
-});
+static STREAM_CACHE_LIMIT: LazyLock<usize> =
+    LazyLock::new(|| parse_cache_limit(std::env::var("TUXBOX_STREAM_PSO_CACHE_LIMIT").ok().as_deref()));
 
 fn parse_cache_limit(value: Option<&str>) -> usize {
-    value
-        .and_then(|text| text.trim().parse::<usize>().ok())
-        .unwrap_or(DEFAULT_CACHE_LIMIT)
-        .min(DEFAULT_CACHE_LIMIT)
+    value.and_then(|text| text.trim().parse::<usize>().ok()).unwrap_or(DEFAULT_CACHE_LIMIT).min(DEFAULT_CACHE_LIMIT)
 }
 
 pub(super) fn fnv1a_64(bytes: &[u8]) -> u64 {
@@ -67,8 +65,7 @@ pub(super) fn fnv1a_64(bytes: &[u8]) -> u64 {
 }
 
 fn stream_pso_cache() -> &'static RwLock<HashMap<SharedStreamKey, CachedNativePso>> {
-    static CACHE: LazyLock<RwLock<HashMap<SharedStreamKey, CachedNativePso>>> =
-        LazyLock::new(Default::default);
+    static CACHE: LazyLock<RwLock<HashMap<SharedStreamKey, CachedNativePso>>> = LazyLock::new(Default::default);
     &CACHE
 }
 
@@ -85,17 +82,10 @@ pub(super) fn lookup_stream_pso(key: &StreamPsoKey) -> Option<ID3D12PipelineStat
     if *STREAM_CACHE_LIMIT == 0 {
         return None;
     }
-    let hit = stream_pso_cache()
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(key)
-        .map(|entry| {
-            entry.last_used.store(
-                STREAM_LRU_CLOCK.fetch_add(1, Ordering::Relaxed),
-                Ordering::Relaxed,
-            );
-            entry.native.clone()
-        });
+    let hit = stream_pso_cache().read().unwrap_or_else(|e| e.into_inner()).get(key).map(|entry| {
+        entry.last_used.store(STREAM_LRU_CLOCK.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
+        entry.native.clone()
+    });
     if hit.is_some() {
         static FIRST: Once = Once::new();
         crate::diagnostics::log_once(&FIRST, || {
@@ -121,10 +111,8 @@ pub(super) fn store_stream_pso(key: SharedStreamKey, native: &ID3D12PipelineStat
         if map.len() >= limit {
             let target = (limit * 3) / 4;
             let remove_count = (map.len() - target).max(1);
-            let mut order: Vec<(u64, SharedStreamKey)> = map
-                .iter()
-                .map(|(k, v)| (v.last_used.load(Ordering::Relaxed), k.clone()))
-                .collect();
+            let mut order: Vec<(u64, SharedStreamKey)> =
+                map.iter().map(|(k, v)| (v.last_used.load(Ordering::Relaxed), k.clone())).collect();
             if remove_count < order.len() {
                 order.select_nth_unstable_by_key(remove_count, |(tick, _)| *tick);
                 order.truncate(remove_count);
@@ -137,13 +125,7 @@ pub(super) fn store_stream_pso(key: SharedStreamKey, native: &ID3D12PipelineStat
             }
         }
         let bytes = stream_key_bytes(&key);
-        map.insert(
-            key,
-            CachedNativePso {
-                native: native.clone(),
-                last_used: AtomicU64::new(stamp),
-            },
-        );
+        map.insert(key, CachedNativePso { native: native.clone(), last_used: AtomicU64::new(stamp) });
         STREAM_KEY_BYTES.fetch_add(bytes, Ordering::Relaxed);
         evicted
     };
@@ -153,11 +135,7 @@ pub(super) fn store_stream_pso(key: SharedStreamKey, native: &ID3D12PipelineStat
 pub(crate) fn purge_device(device_raw: usize) {
     let removed = {
         let mut map = stream_pso_cache().write().unwrap_or_else(|e| e.into_inner());
-        let keys: Vec<SharedStreamKey> = map
-            .keys()
-            .filter(|k| k.host_ptr == device_raw)
-            .cloned()
-            .collect();
+        let keys: Vec<SharedStreamKey> = map.keys().filter(|k| k.host_ptr == device_raw).cloned().collect();
         let mut removed = Vec::with_capacity(keys.len());
         for key in keys {
             if let Some(entry) = map.remove(&key) {
@@ -192,8 +170,7 @@ struct Flight {
 }
 
 fn stream_flights() -> &'static Mutex<HashMap<SharedStreamKey, Arc<Flight>>> {
-    static FLIGHTS: LazyLock<Mutex<HashMap<SharedStreamKey, Arc<Flight>>>> =
-        LazyLock::new(Default::default);
+    static FLIGHTS: LazyLock<Mutex<HashMap<SharedStreamKey, Arc<Flight>>>> = LazyLock::new(Default::default);
     &FLIGHTS
 }
 
@@ -219,19 +196,12 @@ impl Drop for FlightLead {
     // Runs on every exit, including a panic inside the driver call.
     fn drop(&mut self) {
         let mut flights = stream_flights().lock().unwrap_or_else(|e| e.into_inner());
-        if flights
-            .get(&self.key)
-            .is_some_and(|f| Arc::ptr_eq(f, &self.flight))
-        {
+        if flights.get(&self.key).is_some_and(|f| Arc::ptr_eq(f, &self.flight)) {
             flights.remove(&self.key);
         }
         drop(flights);
-        *self.flight.done.lock().unwrap_or_else(|e| e.into_inner()) = Some(
-            self.result.take().map(|native| CachedNativePso {
-                native,
-                last_used: AtomicU64::new(0),
-            }),
-        );
+        *self.flight.done.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(self.result.take().map(|native| CachedNativePso { native, last_used: AtomicU64::new(0) }));
         self.flight.ready.notify_all();
     }
 }
@@ -277,16 +247,9 @@ pub(super) fn zero_stream_padding(stream: &mut [u8]) {
     type Blend = D3D12_RENDER_TARGET_BLEND_DESC;
     const NONE: core::ops::Range<usize> = 0..0;
     let mut at = 0;
-    while let Some(tag) = stream
-        .get(at..at + 4)
-        .map(|b| i32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
-    {
+    while let Some(tag) = stream.get(at..at + 4).map(|b| i32::from_ne_bytes([b[0], b[1], b[2], b[3]])) {
         // Translated AS/MS records carry desktop tags 24/25.
-        let tag = if tag == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS.0 {
-            MESH_X
-        } else {
-            tag
-        };
+        let tag = if tag == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS.0 { MESH_X } else { tag };
         let Some((payload, bytes)) = layout(tag) else { return };
         if bytes > stream.len() - at {
             return;
@@ -316,11 +279,7 @@ pub(super) fn zero_stream_padding(stream: &mut [u8]) {
             ),
             12 => (
                 size_of::<D3D12_INPUT_LAYOUT_DESC>(),
-                [
-                    offset_of!(D3D12_INPUT_LAYOUT_DESC, NumElements) + 4
-                        ..size_of::<D3D12_INPUT_LAYOUT_DESC>(),
-                    NONE,
-                ],
+                [offset_of!(D3D12_INPUT_LAYOUT_DESC, NumElements) + 4..size_of::<D3D12_INPUT_LAYOUT_DESC>(), NONE],
             ),
             15 => (size_of::<D3D12_RT_FORMAT_ARRAY>(), [NONE, NONE]),
             17 => (size_of::<DXGI_SAMPLE_DESC>(), [NONE, NONE]),
@@ -338,8 +297,7 @@ pub(super) fn zero_stream_padding(stream: &mut [u8]) {
                 [
                     offset_of!(D3D12_VIEW_INSTANCING_DESC, ViewInstanceCount) + 4
                         ..offset_of!(D3D12_VIEW_INSTANCING_DESC, pViewInstanceLocations),
-                    offset_of!(D3D12_VIEW_INSTANCING_DESC, Flags) + 4
-                        ..size_of::<D3D12_VIEW_INSTANCING_DESC>(),
+                    offset_of!(D3D12_VIEW_INSTANCING_DESC, Flags) + 4..size_of::<D3D12_VIEW_INSTANCING_DESC>(),
                 ],
             ),
             _ => return,
@@ -352,16 +310,19 @@ pub(super) fn zero_stream_padding(stream: &mut [u8]) {
         }
         if tag == 8 {
             for target in 0..8 {
-                let rt =
-                    base + offset_of!(D3D12_BLEND_DESC, RenderTarget) + target * size_of::<Blend>();
-                stream[rt + offset_of!(Blend, RenderTargetWriteMask) + 1..rt + size_of::<Blend>()]
-                    .fill(0);
+                let rt = base + offset_of!(D3D12_BLEND_DESC, RenderTarget) + target * size_of::<Blend>();
+                stream[rt + offset_of!(Blend, RenderTargetWriteMask) + 1..rt + size_of::<Blend>()].fill(0);
             }
         }
         at += bytes;
     }
 }
 
+/// # Safety
+///
+/// `output` must hold `size` readable bytes of a pipeline state stream; every record and field pointer must
+/// point into it at the subobject it names; and the bytecode, input elements and semantic names it points at
+/// must be readable.
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn build_stream_pso_key(
     host: &ID3D12Device2,
@@ -376,22 +337,25 @@ pub(super) unsafe fn build_stream_pso_key(
     if *STREAM_CACHE_LIMIT == 0 {
         return None;
     }
+    // SAFETY: `output` holds `size` readable bytes (`# Safety`).
     let mut stream = unsafe { slice::from_raw_parts(output, size) }.to_vec();
     zero_stream_padding(&mut stream);
     let root_ptr = match root_record {
+        // SAFETY: the root record points at a pointer-sized field inside the stream (`# Safety`).
         Some(field) => unsafe { field.read() as usize },
         None => 0,
     };
     let (root_fnv, root_len) = root_digest.unwrap_or((0, 0));
 
-    let stage_count = fields.iter().flatten().count()
-        + usize::from(!geometry_record.is_null() && fields[4].is_none());
+    let stage_count = fields.iter().flatten().count() + usize::from(!geometry_record.is_null() && fields[4].is_none());
     let mut stage_sigs = Vec::with_capacity(stage_count);
     let mut hash_field = |idx: u8, field_ptr: *mut D3D12_SHADER_BYTECODE| -> Option<()> {
-        let off = unsafe { field_ptr.cast::<u8>().offset_from(output) } as usize;
+        // SAFETY: every field pointer points into the same stream as `output` (`# Safety`).
+        let off = unsafe { field_ptr.cast::<u8>().offset_from(output) }.cast_unsigned();
         if off + size_of::<D3D12_SHADER_BYTECODE>() > stream.len() {
             return None;
         }
+        // SAFETY: the field lies inside the stream (checked above) and is a shader description (`# Safety`).
         let bc = unsafe { *field_ptr };
         if bc.BytecodeLength == 0 {
             return Some(());
@@ -400,23 +364,23 @@ pub(super) unsafe fn build_stream_pso_key(
             return None;
         }
         let bytes =
+            // SAFETY: the bytecode is non-null with a sane length (checked above) and readable (`# Safety`).
             unsafe { slice::from_raw_parts(bc.pShaderBytecode.cast::<u8>(), bc.BytecodeLength) };
-        let (md5, fnv) =
-            if bytes.len() >= 20 && &bytes[..4] == b"DXBC" && bytes[4..20].iter().any(|&b| b != 0) {
-                let mut d = [0u8; 16];
-                d.copy_from_slice(&bytes[4..20]);
-                (d, 0)
-            } else {
-                ([0u8; 16], fnv1a_64(bytes))
-            };
+        let (md5, fnv) = if bytes.len() >= 20 && &bytes[..4] == b"DXBC" && bytes[4..20].iter().any(|&b| b != 0) {
+            let mut d = [0u8; 16];
+            d.copy_from_slice(&bytes[4..20]);
+            (d, 0)
+        } else {
+            ([0u8; 16], fnv1a_64(bytes))
+        };
         stage_sigs.push((idx, bytes.len(), md5, fnv));
         // Zero the raw bytecode pointer inside the canonical stream bytes.
         stream[off..off + size_of::<*const c_void>()].fill(0);
         Some(())
     };
-    for (i, field) in fields.iter().enumerate() {
+    for (i, field) in (0u8..).zip(fields) {
         if let Some(ptr) = field {
-            hash_field(i as u8, *ptr)?;
+            hash_field(i, *ptr)?;
         }
     }
     if !geometry_record.is_null() && fields[4].is_none() {
@@ -428,6 +392,7 @@ pub(super) unsafe fn build_stream_pso_key(
         if off + size_of::<D3D12_INPUT_LAYOUT_DESC>() > stream.len() {
             return None;
         }
+        // SAFETY: the input layout field lies inside the stream (checked above), aligned in it (`# Safety`).
         let il = unsafe { &*output.add(off).cast::<D3D12_INPUT_LAYOUT_DESC>() };
         stream[off..off + size_of::<*const D3D12_INPUT_ELEMENT_DESC>()].fill(0);
         if il.NumElements > 0 {
@@ -435,11 +400,14 @@ pub(super) unsafe fn build_stream_pso_key(
                 return None;
             }
             let elems =
+                // SAFETY: the element array is non-null (checked above) and holds `NumElements` entries (`#
+                // Safety`).
                 unsafe { slice::from_raw_parts(il.pInputElementDescs, il.NumElements as usize) };
             for elem in elems {
                 if elem.SemanticName.is_null() {
                     return None;
                 }
+                // SAFETY: each semantic name is non-null (checked above) and NUL-terminated (`# Safety`).
                 let name = unsafe { std::ffi::CStr::from_ptr(elem.SemanticName.0.cast()) };
                 input_layout.extend_from_slice(name.to_bytes_with_nul());
                 input_layout.extend_from_slice(&elem.SemanticIndex.to_le_bytes());

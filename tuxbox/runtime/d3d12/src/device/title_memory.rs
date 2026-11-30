@@ -12,6 +12,8 @@ pub(super) struct GuestMemory {
 }
 impl Drop for GuestMemory {
     fn drop(&mut self) {
+        // SAFETY: `address` is the block `allocate` got from `XMemAlloc` with these attributes, freed once
+        // here.
         unsafe { (self.free)(self.address as _, self.attributes) };
     }
 }
@@ -19,21 +21,17 @@ impl Drop for GuestMemory {
 impl GuestMemory {
     pub(super) fn allocate(bytes: usize, attributes: u64) -> Result<Self> {
         type Alloc = unsafe extern "system" fn(usize, u64) -> *mut c_void;
+        // SAFETY: the title imports xmem, so it is loaded, and it exports `XMemAlloc` and `XMemFree` with
+        // these signatures; the names are NUL-terminated literals.
         unsafe {
             let module = GetModuleHandleW(w!("xmem.dll"))?;
-            let alloc: Alloc =
-                core::mem::transmute(GetProcAddress(module, s!("XMemAlloc")).ok_or(E_NOTIMPL)?);
-            let free: Free =
-                core::mem::transmute(GetProcAddress(module, s!("XMemFree")).ok_or(E_NOTIMPL)?);
+            let alloc: Alloc = core::mem::transmute(GetProcAddress(module, s!("XMemAlloc")).ok_or(E_NOTIMPL)?);
+            let free: Free = core::mem::transmute(GetProcAddress(module, s!("XMemFree")).ok_or(E_NOTIMPL)?);
             let address = alloc(bytes, attributes).addr();
             if address == 0 {
                 return Err(E_OUTOFMEMORY.into());
             }
-            Ok(Self {
-                address,
-                free,
-                attributes,
-            })
+            Ok(Self { address, free, attributes })
         }
     }
 }
