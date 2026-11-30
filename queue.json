@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T20:20:30Z",
+  "generated_at": "2026-11-30T20:22:19Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 531,
@@ -783,7 +783,7 @@
       "author": "Prime1997",
       "base": "main",
       "head_sha": "60ee4e99489e47ef497379ccd48b453ac7f8f33e",
-      "updated_at": "2026-11-30T16:03:16Z",
+      "updated_at": "2026-11-30T20:20:03Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
