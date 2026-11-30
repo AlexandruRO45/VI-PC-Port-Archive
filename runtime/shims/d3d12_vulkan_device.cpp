@@ -21834,6 +21834,7 @@ public:
                     if (get_grid && props.properties.limits.standardSampleLocations && locations.variableSampleLocations && locations.sampleLocationSubPixelBits >= 4 &&
                         locations.sampleLocationCoordinateRange[0] <= 0 && locations.sampleLocationCoordinateRange[1] >= 15.f / 16) {
                         for (unsigned samples = 1; samples <= 16; samples *= 2) {
+                            if (!leonida::SamplePositions::programmable_count(samples)) continue;
                             if (!(locations.sampleLocationSampleCounts & samples)) continue;
                             VkMultisamplePropertiesEXT grid{VK_STRUCTURE_TYPE_MULTISAMPLE_PROPERTIES_EXT};
                             get_grid(info.physical, VkSampleCountFlagBits(samples), &grid);
@@ -21847,9 +21848,11 @@ public:
                                              props.properties.limits.framebufferStencilSampleCounts |
                                              props.properties.limits.framebufferNoAttachmentsSampleCounts) & 31u;
                         // Four repeating pixels can name at most sixteen sample locations altogether.
-                        const auto grid_counts = counts & (VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT);
+                        // Only multisampled counts take programmable positions (1x is kept out of the grids above).
+                        const auto multisample_counts = counts & ~VkSampleCountFlags(VK_SAMPLE_COUNT_1_BIT);
+                        const auto grid_counts = multisample_counts & (VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT);
                         const auto tier1_counts = counts & (VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT | VK_SAMPLE_COUNT_8_BIT);
-                        if (counts && (state_.sample_grid_1 & counts) == counts &&
+                        if (multisample_counts && (state_.sample_grid_1 & multisample_counts) == multisample_counts &&
                             (state_.sample_grid_4 & grid_counts) == grid_counts)
                             state_.sample_positions_tier = D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_2;
                         else if (tier1_counts && (state_.sample_grid_1 & tier1_counts) == tier1_counts)
@@ -22559,8 +22562,8 @@ public:
                 std::fprintf(stderr, "[rt] d3d12: VK_EXT_debug_utils entry points missing; debug markers are off\n");
         }
 
-        const bool sparse_aliasing = state_.context->vk.vkQueueBindSparse && info.features.sparseBinding &&
-            info.features.sparseResidencyAliased && properties.sparseProperties.residencyNonResidentStrict &&
+        const bool sparse_aliasing = state_.context->vk.vkQueueBindSparse &&
+            leonida::supports_sparse_tile_aliasing(info.features, properties.sparseProperties) &&
             info.queue_family < family_count && (families[info.queue_family].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT);
         state_.sparse_image_tiles = sparse_aliasing && info.features.sparseResidencyImage2D &&
                                     state_.context->vk.vkGetImageSparseMemoryRequirements;
@@ -31725,14 +31728,8 @@ HRESULT create_vulkan_device_standalone(REFIID riid, void** out, QueueTestSettin
         queue_infos.push_back(q);
     }
     const auto preferred = leonida::pick_queue_families(families, info.queue_family);
-    // D3D12 permits UpdateTileMappings on DIRECT, COMPUTE and COPY queues. Vulkan requires
-    // VK_QUEUE_SPARSE_BINDING_BIT on the VkQueue passed to vkQueueBindSparse. A dedicated
-    // async family without that capability cannot implement all D3D12 queue operations;
-    // fall back to the graphics family when sparse buffers are supported. QueueKind still
-    // enforces the D3D12 COPY/COMPUTE stage restrictions on the more capable family.
-    const bool sparse_buffers = chosen_features.sparseBinding && chosen_features.sparseResidencyBuffer &&
-                                chosen_features.sparseResidencyAliased;
-    auto picked = leonida::sparse_capable_queue_families(families, preferred, sparse_buffers);
+    auto picked = leonida::sparse_capable_queue_families(families, preferred, chosen_features,
+                                                        chosen.sparseProperties);
     if (graphics_family_only(queue_test_settings)) picked = {info.queue_family, info.queue_family, info.queue_family};
     std::uint32_t compute_count = 0, copy_count = 0;
     if (picked.compute != info.queue_family) {

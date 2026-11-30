@@ -605,6 +605,13 @@ struct SamplePositions {
     static constexpr bool valid_grid(std::uint32_t samples, std::uint32_t pixels) {
         return (pixels == 1 || pixels == 4) && samples && !(samples & (samples - 1)) && samples <= 16 / pixels;
     }
+
+    // The sample counts that take programmable positions: D3D12 only has them for multisampled targets, so a 1x image
+    // never gets Vulkan sample locations. Creating every 1x depth image sample-locations compatible (and carrying
+    // sample locations through its transitions) lost the device on NVIDIA in the world phase.
+    static constexpr bool programmable_count(std::uint32_t samples) {
+        return samples >= 2 && samples <= 16 && !(samples & (samples - 1));
+    }
 };
 
 // Query heaps are identified like resources, by the COM object's pointer value. A heap's type and size are checked

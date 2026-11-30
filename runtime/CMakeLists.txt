@@ -404,6 +404,15 @@ if(WIN32 AND LEONIDA_BUILD_WINDOWS_RUNTIME)
   target_compile_options(xg_xs_test PRIVATE /W4 /permissive- /utf-8)
   target_link_options(xg_xs_test PRIVATE /OPT:NOREF)
 
+  # Console allocation sizes for render targets and depth-stencil targets.
+  add_executable(d3d12_xs_alloc_size_test
+    test/d3d12_xs_alloc_size_test.cpp
+  )
+  target_include_directories(d3d12_xs_alloc_size_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_compile_definitions(d3d12_xs_alloc_size_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+  target_compile_options(d3d12_xs_alloc_size_test PRIVATE /W4 /permissive- /utf-8)
+  target_link_options(d3d12_xs_alloc_size_test PRIVATE /OPT:NOREF)
+
   # acphal shim ABI test: resolves the registered acphal.dll exports through the registry.
   add_executable(acphal_test
     test/acphal_test.cpp
@@ -575,6 +584,16 @@ if(WIN32 AND LEONIDA_BUILD_WINDOWS_RUNTIME)
   target_compile_definitions(int3_skip_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
   target_compile_options(int3_skip_test PRIVATE /W4 /permissive- /utf-8)
   target_link_options(int3_skip_test PRIVATE /OPT:NOREF)
+
+  # LEONIDA_SKIP_ASSERTS (src/assert_skip.h): int3 in a page no host module owns, stepped over up to a limit.
+  add_executable(assert_skip_test
+    test/assert_skip_test.cpp
+    shims/registry.cpp
+  )
+  target_include_directories(assert_skip_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_compile_definitions(assert_skip_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+  target_compile_options(assert_skip_test PRIVATE /W4 /permissive- /utf-8)
+  target_link_options(assert_skip_test PRIVATE /OPT:NOREF)
 
   # Offline WinHTTP for mapped images (the package's XCurl.dll and libHttpClient.GDK.dll); no network is touched.
   add_executable(winhttp_offline_test
@@ -1848,6 +1867,9 @@ if(BUILD_TESTING)
   if(WIN32 AND TARGET xg_xs_test)
     add_test(NAME xg_xs COMMAND xg_xs_test)
   endif()
+  if(WIN32 AND TARGET d3d12_xs_alloc_size_test)
+    add_test(NAME d3d12_xs_alloc_size COMMAND d3d12_xs_alloc_size_test)
+  endif()
   if(WIN32 AND TARGET acphal_test)
     add_test(NAME acphal COMMAND acphal_test)
     add_test(NAME acphal_noncached_only COMMAND acphal_test --noncached-only)
@@ -1876,6 +1898,9 @@ if(BUILD_TESTING)
   endif()
   if(WIN32 AND TARGET int3_skip_test)
     add_test(NAME int3_skip COMMAND int3_skip_test)
+  endif()
+  if(WIN32 AND TARGET assert_skip_test)
+    add_test(NAME assert_skip COMMAND assert_skip_test)
   endif()
   if(WIN32 AND TARGET winhttp_offline_test)
     add_test(NAME winhttp_offline COMMAND winhttp_offline_test)
@@ -2075,6 +2100,12 @@ if(BUILD_TESTING)
              "-DTOOL=$<TARGET_FILE:gta6rt>" "-DWANT=${GTA6RT_STACK}"
              -P "${CMAKE_CURRENT_SOURCE_DIR}/test/check_stack_reserve.cmake")
     add_test(NAME run_tiny_game_stack COMMAND gta6rt --run $<TARGET_FILE:tiny_game> -- hello 42 stack)
+    # LEONIDA_SKIP_ASSERTS (src/assert_skip.h): two int3 in the mapped image, in no host module, are stepped over and
+    # the game carries on to its normal exit. Without the variable the first one would end the run.
+    add_test(NAME run_tiny_game_skip_asserts COMMAND gta6rt --run $<TARGET_FILE:tiny_game> -- hello 42 int3)
+    set_tests_properties(run_tiny_game_skip_asserts PROPERTIES
+      ENVIRONMENT "LEONIDA_SKIP_ASSERTS=2"
+      FAIL_REGULAR_EXPRESSION "tiny_game: FAIL|LEONIDA_SKIP_ASSERTS: [^\n]* is not")
     # A /GA executable under --run and --init reads its TLS from slot 0, and the trace names gta6rt.exe as the image
     # whose index 0 moved.
     add_test(NAME run_tiny_tls_ga COMMAND ${CMAKE_COMMAND}
@@ -2126,6 +2157,25 @@ endif()
 add_executable(spirv_capability_test test/spirv_capability_test.cpp)
 if(BUILD_TESTING)
   add_test(NAME spirv_capability COMMAND spirv_capability_test)
+endif()
+
+# CPU-only header tests (no Vulkan or Windows headers): indirect draw stats, dev-overlay build status,
+# title image census, and compute warm-up pipeline wait window.
+add_executable(indirect_draw_stats_test test/indirect_draw_stats_test.cpp)
+add_executable(dev_status_test test/dev_status_test.cpp)
+add_executable(d3d12_title_image_census_test test/d3d12_title_image_census_test.cpp)
+add_executable(pipeline_wait_test test/pipeline_wait_test.cpp)
+if(MSVC)
+  target_compile_definitions(indirect_draw_stats_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+  foreach(_cpu_test indirect_draw_stats_test dev_status_test d3d12_title_image_census_test pipeline_wait_test)
+    target_compile_options(${_cpu_test} PRIVATE /W4 /permissive- /EHsc /utf-8)
+  endforeach()
+endif()
+if(BUILD_TESTING)
+  add_test(NAME indirect_draw_stats COMMAND indirect_draw_stats_test)
+  add_test(NAME dev_status COMMAND dev_status_test)
+  add_test(NAME d3d12_title_image_census COMMAND d3d12_title_image_census_test)
+  add_test(NAME pipeline_wait COMMAND pipeline_wait_test)
 endif()
 
 # GPU test and pipeline tools load Vulkan at run time, so only the Vulkan headers are needed at build time.
@@ -2180,6 +2230,15 @@ if(TARGET Vulkan::Headers)
   add_executable(vulkan_device_markers_test test/vulkan_device_markers_test.cpp)
   target_link_libraries(vulkan_device_markers_test PRIVATE Vulkan::Headers)
   add_test(NAME vulkan_device_markers COMMAND vulkan_device_markers_test)
+  # Queue-family selection, slot load balancing and timestamp support (src/queue_families.h), on the CPU.
+  add_executable(queue_families_test test/queue_families_test.cpp)
+  target_link_libraries(queue_families_test PRIVATE Vulkan::Headers)
+  if(MSVC)
+    target_compile_options(queue_families_test PRIVATE /W4 /permissive- /utf-8)
+  endif()
+  if(BUILD_TESTING)
+    add_test(NAME queue_families COMMAND queue_families_test)
+  endif()
   # The submit lock's owner tracking, waiter count, submit handoff and compile gate (SubmitMutex), on the CPU.
   if(WIN32)
     add_executable(submit_mutex_test test/submit_mutex_test.cpp)
