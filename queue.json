@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T03:57:03Z",
+  "generated_at": "2026-11-30T03:59:52Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 386,
-    "needing_tests": 159,
+    "gate_passing_candidates": 387,
+    "needing_tests": 160,
     "ready_to_merge": 2,
-    "llm_cached": 159,
-    "llm_calls_this_run": 0
+    "llm_cached": 160,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -872,6 +872,38 @@
         "Cache key for geometry pass now includes VS bytes and GS bytes; a stale or colliding key could serve wrong compute output",
         "Static sampler register base change to 0 independent of VS touches root signature layout across all PS pipelines",
         "Diff is truncated; full sampler and root-signature changes cannot be fully reviewed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3497,
+      "title": "Recompiler/Tests: clamp fallback guest LDS below native barrier counters and test non-uniform GetDimensions",
+      "url": "https://github.com/xcl-dev/xcl/pull/3497",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "ea39c19c898c89df7216e04801c3aceae4114636",
+      "updated_at": "2026-11-30T03:57:33Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that guest LDS accesses clamp below the 8188-word barrier ceiling and that GetDimensions returns per-lane widths (7 or 19) for alternating SRVs. Run the wave32 GPU tests, which skip when unsupported.",
+      "red_flags": [
+        "lower_mem.rs condition changed from self.split to lds_top < 8191, which alters behavior for non-split layouts too; confirm lds_top is valid ",
+        "Summary says kernel.rs is changed, but the changed-file list omits it and the GPU test is in msaa_tests.rs",
+        "Robustness test is gated on safe_barrier_wanted() and wave32_supported() and may silently skip, so coverage is unverified"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

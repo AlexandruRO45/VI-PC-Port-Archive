@@ -1796,6 +1796,20 @@
       "test_tier": 3,
       "testing_hint": "Verify split-piece shader builds produce correct output with scratch slot reuse on by default, and that concurrent big-driver PSO compiles stay within commit memory under low and high free-commit conditions."
     },
+    "3497:ea39c19c898c89df7216e04801c3aceae4114636": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "lower_mem.rs condition changed from self.split to lds_top < 8191, which alters behavior for non-split layouts too; confirm lds_top is valid ",
+        "Summary says kernel.rs is changed, but the changed-file list omits it and the GPU test is in msaa_tests.rs",
+        "Robustness test is gated on safe_barrier_wanted() and wave32_supported() and may silently skip, so coverage is unverified"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that guest LDS accesses clamp below the 8188-word barrier ceiling and that GetDimensions returns per-lane widths (7 or 19) for alternating SRVs. Run the wave32 GPU tests, which skip when unsupported."
+    },
     "3498:9dacd60778134f6e9ce0c7c884dd681ad845afee": {
       "gpu_targets": [
         "nvidia",
