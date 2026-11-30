@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T19:58:47Z",
+  "generated_at": "2026-11-30T20:06:50Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 535,
-    "needing_tests": 202,
-    "ready_to_merge": 32,
-    "llm_cached": 202,
+    "needing_tests": 201,
+    "ready_to_merge": 33,
+    "llm_cached": 201,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -972,39 +972,6 @@
         "Adds windows_sys ProcessStatus/Threading imports, but Cargo.toml is not in the changed-files list; the build may fail without a feature/depe",
         "NON_LOCAL query failures are silently mapped to None via .ok(), which can hide real driver errors in the memory report.",
         "Tiling and memory tests are measurement-only in the visible portion; confirm they assert anything rather than only printing numbers."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2127,
-      "title": "Shaders: under Wine, at most 4 DXC compile threads by default",
-      "url": "https://github.com/xcl-dev/xcl/pull/2127",
-      "author": "St5sz2Jk",
-      "base": "main",
-      "head_sha": "0e84e7406356f8b7d6d60021a81d014a7c77d06b",
-      "updated_at": "2026-11-30T19:48:00Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Under Wine with XCL_DXC_THREADS unset, confirm compile_threads() returns 4 on machines with 5+ cores and that the 'compile threads under Wine' log line appears. Confirm XCL_DXC_THREADS overrides the cap, and that a world",
-      "red_flags": [
-        "Cap of 4 is tuned from one 32-thread CPU on one Wine version; behavior on other core counts and Wine builds is unverified.",
-        "Reduces default parallelism for all Wine users, including those where more DXC threads help; the NVIDIA OOM result is cited from an external",
-        "The PR description is truncated mid-sentence ('keeps more slack f'), so the rationale for 4 over 2 is incomplete."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6340,6 +6307,16 @@
       "head_sha": "dbdc480262a0c12df0e9e0598bb8759fc1f79a08",
       "checked_by": [
         "Pipodi",
+        "saintwolf"
+      ]
+    },
+    {
+      "number": 2127,
+      "title": "Shaders: under Wine, at most 4 DXC compile threads by default",
+      "url": "https://github.com/xcl-dev/xcl/pull/2127",
+      "head_sha": "0e84e7406356f8b7d6d60021a81d014a7c77d06b",
+      "checked_by": [
+        "BBareth",
         "saintwolf"
       ]
     },
