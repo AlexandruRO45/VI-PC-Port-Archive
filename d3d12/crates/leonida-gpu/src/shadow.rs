@@ -4831,7 +4831,7 @@ impl Shadow {
                     held[r..r + m].copy_from_slice(&title[r..r + m]);
                 }
                 if let Some(was) = was {
-                    crate::host::upcheck::note(self.id, at, &was, held);
+                    crate::host::upcheck::note_merged(self.id, at, &was, held);
                 }
                 return Ok(Some(runs));
             }
