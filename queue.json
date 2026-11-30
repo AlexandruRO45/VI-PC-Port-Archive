@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T13:17:17Z",
+  "generated_at": "2026-11-30T13:24:05Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 489,
@@ -873,6 +873,127 @@
       "disagrees": false,
       "testing_hint": "Run the xcl unit tests, especially decodes_the_console_only_instructions, and confirm CLWB and RDPID still decode for valid encodings while the conflicting-prefix #UD cases return None.",
       "red_flags": [],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1458,
+      "title": "XAudio2: validate Opus decoded channel limit",
+      "url": "https://github.com/xcl-dev/xcl/pull/1458",
+      "author": "hajduzsolt",
+      "base": "main",
+      "head_sha": "afaca49b5ca96c66a590b67bc8e5eeb88db941d0",
+      "updated_at": "2026-11-30T13:22:18Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm parse_opus_head accepts a header with stream+coupled totaling 255 and returns None for totals of 256 and 510. Check that the existing mono/stereo/surround roundtrip test still passes.",
+      "red_flags": [
+        "Test sets channel-count byte to 255 with a mapping family that may not be valid for that count; verify the test is exercising the intended p",
+        "Summary text duplicates the 'What is in it' heading"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1451,
+      "title": "XAudio2: bound Opus stream count before allocation",
+      "url": "https://github.com/xcl-dev/xcl/pull/1451",
+      "author": "hajduzsolt",
+      "base": "main",
+      "head_sha": "58b4e7568ad94ff3217826846b62e72d7b705e50",
+      "updated_at": "2026-11-30T13:22:19Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that impossible Opus multistream counts (zero, more than the packet can hold, usize::MAX) return None before allocation, and that a two-stream packet of three bytes splits into the expected two streams.",
+      "red_flags": [
+        "Expected output [0],[0] for a 3-byte packet assumes zero-length self-delimited frames parse this way; confirm against the parser.",
+        "Description has a duplicated 'What is in it' heading, which suggests an unedited template."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1446,
+      "title": "XAudio2: reject invalid XMA stream channel counts",
+      "url": "https://github.com/xcl-dev/xcl/pull/1446",
+      "author": "hajduzsolt",
+      "base": "main",
+      "head_sha": "a7f5d8be9b4d131f801ca3716d9843363f4df875",
+      "updated_at": "2026-11-30T13:22:19Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the xcl xma2 unit tests and confirm Decoder::new rejects streams with 0 or more than 2 channels while still accepting a valid XMA1 mixed-stream layout such as [2, 1].",
+      "red_flags": [
+        "MAX_CHANNELS_PER_STREAM is used but not defined in the diff; confirm it exists and equals 2",
+        "Test asserts Xma1 [2,1] is accepted, but the diff does not show Xma1 stream-layout rules, so that expectation is unverified",
+        "PR description is duplicated and garbled, with the 'What is in it' section repeated"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1339,
+      "title": "D3D12.X: force MipLevels=1 and skip mip arithmetic for MSAA descriptors in image_d3d12",
+      "url": "https://github.com/xcl-dev/xcl/pull/1339",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "ad9c154d7734be7d78d8ea00a2cbe455f9246077",
+      "updated_at": "2026-11-30T13:22:29Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm MSAA and MSAA-array images report MipLevels=1 with the expected SampleDesc.Count, and that non-MSAA mip counts are unchanged. Then run the D3D12 memory/runtime smoke test.",
+      "red_flags": [
+        "Non-MSAA path still computes max_mip + 1 and last_level - base_level + 1 unchecked, so u32::MAX inputs can still overflow there",
+        "mips as u16 truncates silently when max_mip is large",
+        "Test asserts only MipLevels; it does not check SampleDesc.Count or the non-MSAA path"
+      ],
       "triaged_by": "claude-haiku-5-5"
     },
     {
@@ -5042,88 +5163,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1458,
-      "title": "XAudio2: validate Opus decoded channel limit",
-      "url": "https://github.com/xcl-dev/xcl/pull/1458",
-      "author": "hajduzsolt",
-      "base": "main",
-      "head_sha": "afaca49b5ca96c66a590b67bc8e5eeb88db941d0",
-      "updated_at": "2026-11-30T13:11:46Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm parse_opus_head accepts a header with stream+coupled totaling 255 and returns None for totals of 256 and 510. Check that the existing mono/stereo/surround roundtrip test still passes.",
-      "red_flags": [
-        "Test sets channel-count byte to 255 with a mapping family that may not be valid for that count; verify the test is exercising the intended p",
-        "Summary text duplicates the 'What is in it' heading"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1451,
-      "title": "XAudio2: bound Opus stream count before allocation",
-      "url": "https://github.com/xcl-dev/xcl/pull/1451",
-      "author": "hajduzsolt",
-      "base": "main",
-      "head_sha": "58b4e7568ad94ff3217826846b62e72d7b705e50",
-      "updated_at": "2026-11-30T13:11:53Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that impossible Opus multistream counts (zero, more than the packet can hold, usize::MAX) return None before allocation, and that a two-stream packet of three bytes splits into the expected two streams.",
-      "red_flags": [
-        "Expected output [0],[0] for a 3-byte packet assumes zero-length self-delimited frames parse this way; confirm against the parser.",
-        "Description has a duplicated 'What is in it' heading, which suggests an unedited template."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1446,
-      "title": "XAudio2: reject invalid XMA stream channel counts",
-      "url": "https://github.com/xcl-dev/xcl/pull/1446",
-      "author": "hajduzsolt",
-      "base": "main",
-      "head_sha": "a7f5d8be9b4d131f801ca3716d9843363f4df875",
-      "updated_at": "2026-11-30T13:11:50Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the xcl xma2 unit tests and confirm Decoder::new rejects streams with 0 or more than 2 channels while still accepting a valid XMA1 mixed-stream layout such as [2, 1].",
-      "red_flags": [
-        "MAX_CHANNELS_PER_STREAM is used but not defined in the diff; confirm it exists and equals 2",
-        "Test asserts Xma1 [2,1] is accepted, but the diff does not show Xma1 stream-layout rules, so that expectation is unverified",
-        "PR description is duplicated and garbled, with the 'What is in it' section repeated"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1433,
       "title": "VFS: validate CreateFile2 parameters before reading flags",
       "url": "https://github.com/xcl-dev/xcl/pull/1433",
@@ -5233,37 +5272,6 @@
         "commit_if_ok moves commit_rel inside a Fn closure via 'if let Some(rel) = commit_rel'; this likely fails to compile and needs as_ref/as_dere",
         "A failed CreateFile* leaves the staged overlay copy on disk; verify it cannot make the deleted original visible again.",
         "Unit test failed_create_file_preserves_whiteout_and_last_error is cut off in the diff, so its assertions cannot be reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1339,
-      "title": "D3D12.X: force MipLevels=1 and skip mip arithmetic for MSAA descriptors in image_d3d12",
-      "url": "https://github.com/xcl-dev/xcl/pull/1339",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "ad9c154d7734be7d78d8ea00a2cbe455f9246077",
-      "updated_at": "2026-11-30T13:11:52Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm MSAA and MSAA-array images report MipLevels=1 with the expected SampleDesc.Count, and that non-MSAA mip counts are unchanged. Then run the D3D12 memory/runtime smoke test.",
-      "red_flags": [
-        "Non-MSAA path still computes max_mip + 1 and last_level - base_level + 1 unchecked, so u32::MAX inputs can still overflow there",
-        "mips as u16 truncates silently when max_mip is large",
-        "Test asserts only MipLevels; it does not check SampleDesc.Count or the non-MSAA path"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
