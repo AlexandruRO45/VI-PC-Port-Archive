@@ -1273,6 +1273,26 @@ the card's own 55 ms.
   part's span held its copy (an `Arc`), and about every part of the 16 is made again each pass, so some 70,000
   holds on copies other threads hold too were taken and let go a pass: the parts now keep a slot that shows the
   copy, and a pass takes one hold on each copy, which goes on into what it refreshes.
+- **No torn frames at night at the waterside, with the card's steps or without** (vilocity's report of what shaders
+  wrote merged under the title's writes with the card's steps; runs d204 and d205, the standard tour with the clock
+  set to 23:00 by the game actions, every frame recorded): with `LEONIDA_CARD_STEPS=2` as the launcher plays, 545
+  frames and one flagged in the tour itself (frame 3475, two cells darker as the deck comes into view on a turn: the
+  frames around it show motion, no torn rows and no black block); with `0`, 517 frames and none. The card's steps stay
+  as the launcher has them.
+- **The list threads' costs, sampled again** (run d207, `LEONIDA_PROFILE_ONLY=leonida-list`, 200 to 260 s; the
+  timeline's list calls of 50 us or more were 309 ExecuteIndirect calls a frame, 51 ms of the list threads' time):
+  99 % of an ExecuteIndirect is `State::execute_indirect`, 85 % binding (`State::tables` 73 %, the per-list views
+  22 %), and 11 % waits for contended locks; of all the list threads' waits for contended locks, 55 % were under
+  `placed_texture`, the lookup of a texture the title placed in its memory in one map of 69,000 behind one lock (and,
+  in diagnostics builds, a second lock and a tree's search to count the filler twins). Those lookups go to 64 tables
+  read under shared locks first now (`LEONIDA_PLACED_SHARDS`); by turns of 4 s standing, two runs (d209, d210): the
+  frame's median -0.09 +-0.61 and +0.23 +-0.41 ms, p90 +0.02 +-1.98 and +0.80 +-0.88, the card +0.25 and +0.08. The
+  frame does not wait for these threads enough to show it, as with the earlier switches of theirs. Kept on.
+- **The pass over the heap's buffer views, sampled again after the spans' slots** (run d208 against d201, the same
+  window): `heap_buffer_pass`'s own samples 7.9 -> 4.5 % of the thread's, its whole 14.0 -> 14.9 %: the holds were
+  not what took the time. What does is the walk over the slots of the parts made again (30 % of the pass's samples,
+  an iterator of its own now) and the tables' work (30 % in the pass itself): almost every part is made again every
+  pass, as the title's slot writes fall in all sixteen.
 
 ## Mesh programs on 32-lane waves, and their own output counts (2026-11-28)
 
