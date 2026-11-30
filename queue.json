@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T22:58:09Z",
+  "generated_at": "2026-11-30T22:59:53Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 535,
-    "needing_tests": 204,
+    "gate_passing_candidates": 537,
+    "needing_tests": 206,
     "ready_to_merge": 34,
-    "llm_cached": 204,
-    "llm_calls_this_run": 1
+    "llm_cached": 206,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -1153,6 +1153,68 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3550,
+      "title": "D3D12.X: download block-compressed texture mip tails",
+      "url": "https://github.com/xcl-dev/xcl/pull/3550",
+      "author": "BBareth",
+      "base": "main",
+      "head_sha": "3b4a7a42dfb5fc310ac1fa37d2531821f31e7da4",
+      "updated_at": "2026-11-30T22:48:21Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run gpu_download_publishes_every_bc3_mip on a GPU and confirm the tiled buffer matches byte for byte across all 12 BC3 mips. Also run download_layout_accepts_full_bc_blocks_for_small_mips and confirm an unrounded footpri",
+      "red_flags": [
+        "The GPU test diff is truncated mid-body, so its assertions and the byte-for-byte comparison cannot be fully reviewed.",
+        "The base alignment loop in prepare_texture_download relies on GetCopyableFootprints offset behavior that may vary by driver; the change need",
+        "README claims BC3 download is bit exact, which depends on the unverified GPU test passing."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3549,
+      "title": "D3D12.X: leave uncommitted pages out when publishing a texture download",
+      "url": "https://github.com/xcl-dev/xcl/pull/3549",
+      "author": "BBareth",
+      "base": "main",
+      "head_sha": "3cf3ebb4cc27f82e5499835427c8229dda988cdb",
+      "updated_at": "2026-11-30T22:48:19Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new unit test and confirm committed pages receive the download while reserved and free pages are skipped. Then run the D3D12.X memory smoke test and confirm texture fences complete when the title has sparse reser",
+      "red_flags": [
+        "Reserved and free pages are dropped without a retry, so their GPU-written data is lost if the title commits them later with stale contents.",
+        "The skip path's offset and continue logic depends on loop structure not shown in the diff; check for non-advancing iterations and off-by-one"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
