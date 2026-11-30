@@ -2,7 +2,10 @@
 param(
     [string] $GamePath,
     [string] $InstallDir = (Join-Path $env:LOCALAPPDATA 'DexNom Runtime'),
-    [string] $ShortcutDirectory = [Environment]::GetFolderPath('Programs')
+    [string] $ShortcutDirectory = [Environment]::GetFolderPath('Programs'),
+    # Build without the diagnostics feature (no counting allocator, no capture hooks)
+    # for the lowest CPU overhead during play.
+    [switch] $NoDiagnostics
 )
 
 $ErrorActionPreference = 'Stop'
@@ -47,7 +50,10 @@ try {
     & (Join-Path $PSScriptRoot 'Initialize-FormatTables.ps1')
     $targetDir = Join-Path $PSScriptRoot 'target'
     $target = 'x86_64-pc-windows-msvc'
-    & cargo build --locked --release -p victory --features diagnostics --bins --target $target --target-dir $targetDir
+    $buildArgs = @('build', '--locked', '--release', '-p', 'victory')
+    if (!$NoDiagnostics) { $buildArgs += @('--features', 'diagnostics') }
+    $buildArgs += @('--bins', '--target', $target, '--target-dir', $targetDir)
+    & cargo @buildArgs
     if ($LASTEXITCODE -ne 0) {
         throw 'Build failed. Check the compiler output and the C++ workload and Windows SDK listed in the README.'
     }
@@ -87,6 +93,9 @@ foreach ($entry in @(
     @{ Name = 'DexNom RayTime'; Arguments = '' }
     @{ Name = 'DexNom RayTime (Experimental RT)'; Arguments = '--rt' }
     @{ Name = 'DexNom RayTime (FSR Quality 4K)'; Arguments = '--rt --console series-x --local-gpu-memory --fsr-quality --sparse-textures --no-upload-ahead --capture-readbacks --rt-write-stats' }
+    # Low-spec profile (RX 9060 XT + Ryzen 5 7500F): no ray tracing, 1080p scene rendered to a
+    # 1440p output, and none of the readback/statistics capture used for benchmarking.
+    @{ Name = 'DexNom RayTime (RX 9060 XT Performance)'; Arguments = '--no-rt --console series-x --local-gpu-memory --1080p-to-1440p --sparse-textures --no-upload-ahead' }
 )) {
     $shortcut = $shell.CreateShortcut((Join-Path $ShortcutDirectory ($entry.Name + '.lnk')))
     $shortcut.TargetPath = $launcher

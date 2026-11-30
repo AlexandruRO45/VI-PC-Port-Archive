@@ -51,6 +51,10 @@ The **DexNom RayTime (Experimental RT)** shortcut enables ray tracing with the g
 
 Chapter 1 City produced in-range ray and triangle intersections on an RX 7900 XTX. The game builds and traverses its acceleration structures through translated Direct3D 12 compute shaders. Frame times can still reach several seconds. Interior lighting, shadows and performance vary by scene. [Ray-tracing implementation](docs/fork-ray-tracing.md) · [City testing](BENCHMARK.md)
 
+## RX 9060 XT / Ryzen 5 7500F performance profile
+
+Run `.\Setup.cmd -NoDiagnostics` to build without the diagnostics feature, then open **DexNom RayTime (RX 9060 XT Performance)**. It uses `--no-rt --console series-x --local-gpu-memory --1080p-to-1440p --sparse-textures --no-upload-ahead`: ray tracing off, a 1920×1080 scene presented at 2560×1440, and no benchmark readback capture. Turn on Resizable BAR in the BIOS so `--local-gpu-memory` can be used. This profile is untested on this hardware and does not guarantee 60 FPS, because the runtime's CPU/GPU synchronization is a larger limit than the card's raw speed (see [Things to Be Done](#things-to-be-done)).
+
 ## Experimental NVIDIA
 
 NVIDIA gameplay is untested. Start with ray tracing off and the game's display path. Replace `--rt` with `--no-rt` and leave out `--fsr-quality`, `--fsr-balanced`, and `--fsr-performance`. After setup, run the following in PowerShell.
