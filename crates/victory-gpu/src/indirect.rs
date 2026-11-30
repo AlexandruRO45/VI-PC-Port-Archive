@@ -78,6 +78,23 @@ groupshared uint costs[64];
 [RootSignature(RS)]
 [numthreads(64, 1, 1)]
 void main(uint lane : SV_GroupIndex) {
+    // Most ExecuteIndirect calls have one record. In that case one lane can
+    // charge the budget and bound the record without group-wide barriers.
+    // Keep the tiled path for multiple records, whose order matters.
+    if (records == 1) {
+        if (lane == 0) {
+            uint left = BUDGET - min(budget.Load(0), BUDGET);
+            uint cost = clamped(0);
+            if (cost > left) {
+                dest.Store(0, 0);
+                left = 0;
+            } else {
+                left -= cost;
+            }
+            budget.Store(0, BUDGET - left);
+        }
+        return;
+    }
     uint left = 0;
     if (lane == 0) {
         left = BUDGET - min(budget.Load(0), BUDGET);
@@ -324,6 +341,23 @@ mod tests {
         assert_eq!(draws.iter().filter(|&&count| count != 0).count(), 2);
         let meshes = clamped(10, &[u32::MAX], 600, 1).unwrap();
         assert_eq!(meshes.iter().filter(|&&groups| groups != 0).count(), 16);
+    }
+
+    /// The single-record shader path preserves all four argument layouts
+    /// and charges the same list budget across successive clamp calls.
+    #[test]
+    fn one_record_clamps_and_spends_the_budget() {
+        let Some(draw) = clamped(0, &[9, 3, 0, 0], 1, 1) else {
+            return; // no host GPU here
+        };
+        assert_eq!(draw, vec![9]);
+        assert_eq!(clamped(1, &[7, 2, 0, 0, 0], 1, 1).unwrap(), vec![7]);
+        assert_eq!(clamped(2, &[2, 3, 4], 1, 1).unwrap(), vec![2]);
+        assert_eq!(clamped(10, &[3, 1, 1], 1, 1).unwrap(), vec![3]);
+        // Each call costs 2^26: the second fits exactly; the third is empty.
+        let large = &[1 << 24, 4, 0, 0];
+        assert_eq!(clamped(0, large, 1, 2).unwrap(), vec![1 << 24]);
+        assert_eq!(clamped(0, large, 1, 3).unwrap(), vec![0]);
     }
 
     /// The budget goes to the first records, in order: of 200 draws of
