@@ -27,7 +27,18 @@ use victory_shader::{Container, FourCC, HwStage, native_programs};
 use crate::shader::{MAX_FILE, Source, sources};
 
 /// Where a native program's container is: file, source, and its stage.
-type Found = (usize, usize, HwStage);
+type Found = (usize, usize);
+type Programs = HashMap<([u8; 24], HwStage), Found>;
+
+fn find_program(
+    programs: &Programs,
+    id: [u8; 24],
+    stages: &[HwStage],
+) -> Option<(Found, HwStage)> {
+    stages.iter().find_map(|&stage| {
+        programs.get(&(id, stage)).copied().map(|found| (found, stage))
+    })
+}
 
 /// One pipeline to make: a graphics or compute record of the pack.
 #[derive(Clone, Copy, Debug)]
@@ -66,7 +77,7 @@ pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
     // Every container by the hash instructions its native program starts
     // with, which the pack's programs start with too.
     let sources: Vec<Vec<Source>> = files.iter().map(|(_, d)| sources(d)).collect();
-    let programs: Mutex<HashMap<[u8; 24], Found>> = Mutex::new(HashMap::new());
+    let programs = Mutex::new(Programs::new());
     for (f, list) in sources.iter().enumerate() {
         let next = AtomicUsize::new(0);
         std::thread::scope(|s| {
@@ -79,7 +90,10 @@ pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
                             continue;
                         };
                         for (id, stage) in program_ids(&bytes) {
-                            lock(&programs).entry(id).or_insert((f, i, stage));
+                            lock(&programs)
+                                .entry((id, stage))
+                                .and_modify(|found| *found = (*found).min((f, i)))
+                                .or_insert((f, i));
                         }
                     }
                 });
@@ -100,8 +114,8 @@ pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
         named.blend.len(),
     );
 
-    let container = |code: &[u8]| -> Option<(Vec<u8>, HwStage)> {
-        let &(f, i, stage) = programs.get(&shaderpack::program_id(code)?)?;
+    let container = |code: &[u8], stages: &[HwStage]| -> Option<(Vec<u8>, HwStage)> {
+        let ((f, i), stage) = find_program(&programs, shaderpack::program_id(code)?, stages)?;
         let bytes = sources[f][i].bytes()?;
         // As the title passes it: the container's own size.
         let size = u32::from_le_bytes(bytes.get(0x18..0x1c)?.try_into().ok()?) as usize;
@@ -112,7 +126,8 @@ pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
         let g = match job {
             Job::Graphics(i) => &graphics[i],
             Job::Compute(i) => {
-                let (cs, _) = container(compute[i].stage.program).ok_or("shader not found")?;
+                let (cs, _) =
+                    container(compute[i].stage.program, &[HwStage::Cs]).ok_or("shader not found")?;
                 return Ok(Prebuild::compute(&cs));
             }
         };
@@ -120,12 +135,13 @@ pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
         if g.stages[3..].iter().any(Option::is_some) {
             return Err("stages other than vertex, mesh and pixel".into());
         }
-        let (first, stage) = vs
-            .or(gs)
-            .and_then(|s| container(s.program))
-            .ok_or("shader not found")?;
+        let (first, stage) = match vs {
+            Some(vs) => container(vs.program, &[HwStage::Vs, HwStage::Ms]),
+            None => gs.and_then(|gs| container(gs.program, &[HwStage::Ms])),
+        }
+        .ok_or("shader not found")?;
         let pixel = match ps {
-            Some(ps) => Some(container(ps.program).ok_or("shader not found")?.0),
+            Some(ps) => Some(container(ps.program, &[HwStage::Ps]).ok_or("shader not found")?.0),
             None => None,
         };
         let mesh = match stage {
@@ -149,21 +165,21 @@ pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
 
     // A job's shaders as a run names them (diagnostics).
     let shaders_of = |job: Job| {
-        let stages: Vec<(&str, &[u8])> = match job {
-            Job::Compute(i) => vec![("compute", compute[i].stage.program)],
+        let stages: Vec<(&str, &[HwStage], &[u8])> = match job {
+            Job::Compute(i) => vec![("compute", &[HwStage::Cs], compute[i].stage.program)],
             Job::Graphics(i) => {
                 let [ps, vs, gs, ..] = graphics[i].stages;
                 let first = vs
-                    .map(|s| ("vertex", s.program))
-                    .or(gs.map(|s| ("mesh", s.program)));
+                    .map(|s| ("vertex", &[HwStage::Vs, HwStage::Ms][..], s.program))
+                    .or(gs.map(|s| ("mesh", &[HwStage::Ms][..], s.program)));
                 first
                     .into_iter()
-                    .chain(ps.map(|s| ("pixel", s.program)))
+                    .chain(ps.map(|s| ("pixel", &[HwStage::Ps][..], s.program)))
                     .collect()
             }
         };
         let names: Vec<String> = (stages.iter())
-            .map(|(stage, code)| match container(code) {
+            .map(|(stage, allowed, code)| match container(code, allowed) {
                 Some((c, _)) => format!("{stage} {}", &blake3::hash(&c).to_hex()[..16]),
                 None => format!("{stage} ?"),
             })
@@ -289,6 +305,17 @@ fn program_ids(bytes: &[u8]) -> Vec<([u8; 24], HwStage)> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+#[test]
+fn shader_pack_lookup_requires_the_expected_stage() {
+    use HwStage::{Cs, Ms, Ps, Vs};
+    let id = [1; 24];
+    let programs = Programs::from([((id, Cs), (0, 0)), ((id, Ms), (0, 1)), ((id, Vs), (0, 2))]);
+    assert_eq!(find_program(&programs, id, &[Cs]), Some(((0, 0), Cs)));
+    assert_eq!(find_program(&programs, id, &[Vs, Ms]), Some(((0, 2), Vs)));
+    assert_eq!(find_program(&programs, id, &[Ps]), None);
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
