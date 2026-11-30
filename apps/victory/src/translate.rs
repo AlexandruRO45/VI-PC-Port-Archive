@@ -478,10 +478,10 @@ fn translate_programs(container: &Container, programs: Vec<NativeProgram>, examp
                 t.translated += 1;
                 t.instructions += program.blocks.iter().map(|b| b.insts.len()).sum::<usize>();
                 // Per-lane descriptors are traced on the per-lane form; its
-                // failure is listed after the resources' and I/O's.
-                let structured = structure::structure(&program);
-                let lanes = structured.as_ref().ok();
-                let res = match resource::track(&program, &p.layout, p.stage, lanes) {
+                // failure is listed after the resources' and I/O's. (The forms
+                // the runtime's translation takes, `emit::structured_and_traced`.)
+                let (structured, traced) = emit::structured_and_traced(&program, &p);
+                let res = match traced {
                     Ok(r) => {
                         tally_resources(&p, &r, t);
                         Some(r)

@@ -11,6 +11,14 @@
 //! lane that reaches it; what it cannot prove stays as the instruction's
 //! guard, a per-lane `if` around it.
 //!
+//! A pixel's discard (`s_andn2 live, live, exec`, then "no lane is left":
+//! the exit) is the exception: on the console a discarded lane whose quad
+//! has a live lane stays in EXEC (`s_wqm` of the live mask), a helper of
+//! the quad's derivatives, and no lane takes the exit while its wave has a
+//! live lane. Here it runs on as a live lane and is discarded at that point
+//! ([`Structured::discards`]): the host's `discard` keeps it as a helper
+//! (derivatives read it) and drops its outputs and stores.
+//!
 //! The control-flow graph keeps its shape and must be reducible (DXIL's
 //! only requirement). Helper lanes of a pixel shader count as live: on PC
 //! their side effects are dropped too, and what they compute is only read
@@ -443,6 +451,9 @@ pub struct Structured {
     /// SCC values a mask operation sets when some lane's bit of its result is set, with that
     /// lane bit: as data such an SCC is "some lane of the wave has it".
     pub scc_some: HashMap<Value, Bool>,
+    /// A pixel's discards, by block and instruction: the lanes (EXEC there)
+    /// the instruction takes out of the live mask, which here stay in it.
+    pub discards: HashMap<(usize, usize), Bool>,
 }
 
 impl Structured {
@@ -460,6 +471,21 @@ pub fn structure(program: &Program) -> Result<Structured, ShaderError> {
     structure_wide(program, &HashSet::new())
 }
 
+/// The per-lane form with a pixel's discarded lanes taken out of the live
+/// mask, as the console does: wrong for derivatives after a discard, but
+/// what a program needs whose discarded lanes would read values no
+/// surviving lane does (see [`Structured::discards`]).
+pub fn killing(program: &Program) -> Result<Structured, ShaderError> {
+    structure_as(program, &HashSet::new(), false)
+}
+
+/// Whether `program` has a pixel's discard [`structure`] keeps its lanes
+/// live for (see [`Structured::discards`]): only then does [`killing`] give
+/// another form.
+pub fn finds_discards(program: &Program) -> bool {
+    Lanes::new(program).is_ok_and(|l| !l.kills.is_empty())
+}
+
 /// [`structure`], with the branches that close the blocks of `wide` kept as the console has
 /// them: one decision for the whole wave (`s_cbranch_execz` and `vccz`: taken when no lane's
 /// bit is set; `execnz` and `vccnz`: when some lane's is; SCC of a mask operation likewise,
@@ -469,8 +495,21 @@ pub fn structure(program: &Program) -> Result<Structured, ShaderError> {
 /// run as two host waves, which exchange that decision and can then meet (a group barrier)
 /// inside the branch.
 pub fn structure_wide(program: &Program, wide: &HashSet<usize>) -> Result<Structured, ShaderError> {
+    structure_as(program, wide, true)
+}
+
+/// [`structure_wide`]; with `helpers` false, as [`killing`].
+fn structure_as(
+    program: &Program,
+    wide: &HashSet<usize>,
+    helpers: bool,
+) -> Result<Structured, ShaderError> {
     let mut l = Lanes::new(program)?;
     l.wide = wide.clone();
+    if !helpers {
+        l.kills.clear();
+        l.kill_branches.clear();
+    }
     loop {
         let execs = l.masks_in_order();
         let cond = l.paths()?;
@@ -537,6 +576,12 @@ struct Lanes<'a> {
     scc_every: HashSet<Value>,
     /// See [`Structured::wave_any`].
     wave_any: Vec<Option<bool>>,
+    /// A pixel's discards (see [`Structured::discards`]) by block and
+    /// instruction.
+    kills: HashSet<(usize, usize)>,
+    /// The blocks closed by a discard's "no lane is left" branch, with the
+    /// branch's `when`: the lanes stay live, so none goes to the exit.
+    kill_branches: HashMap<usize, Bool>,
 }
 
 /// A mask join taken as `value` in every lane that reaches `block`: each
@@ -594,7 +639,7 @@ impl<'a> Lanes<'a> {
                 }
             }
         }
-        Ok(Lanes {
+        let mut l = Lanes {
             p,
             order,
             index,
@@ -617,7 +662,22 @@ impl<'a> Lanes<'a> {
             wide: HashSet::new(),
             scc_every: HashSet::new(),
             wave_any: vec![None; blocks.len()],
-        })
+            kills: HashSet::new(),
+            kill_branches: HashMap::new(),
+        };
+        for (b, block) in blocks.iter().enumerate() {
+            if let Exit::Branch { taken, not_taken } = block.exit
+                && let Some(last) = block.insts.last()
+                && let Some(def) = l.discard_at(last, taken, not_taken)
+            {
+                l.kills.insert(def);
+                // never to the exit: scc0 branches to it, scc1 past it
+                let past = last.name() == "s_cbranch_scc1";
+                let when = if past { Bool::TRUE } else { Bool::FALSE };
+                l.kill_branches.insert(b, when);
+            }
+        }
+        Ok(l)
     }
 
     fn reset(&mut self) {
@@ -678,6 +738,22 @@ impl<'a> Lanes<'a> {
                     now = Some(e);
                 }
                 self.step(inst, now);
+                if self.kills.contains(&(b, i))
+                    && let Fields::Sop {
+                        dst: Some(Operand::Scalar { code, .. }),
+                        ..
+                    } = inst.fields
+                    && let (Some(old), Some(new)) = (
+                        self.key(|r| inst.read(r), code),
+                        self.key(|r| inst.write(r), code),
+                    )
+                {
+                    let m = self.mask(old).0;
+                    self.masks.insert(new, m);
+                    if let Some(scc) = inst.write(Reg::Scc) {
+                        self.scc_lane.insert(scc, m);
+                    }
+                }
                 if let Some(k) = self.key(|r| inst.write(r), EXEC) {
                     now = self.masks.get(&k).or(self.other.get(&k)).copied();
                 }
@@ -685,7 +761,13 @@ impl<'a> Lanes<'a> {
             if let Exit::Branch { .. } = p.blocks[b].exit
                 && let Some(last) = p.blocks[b].insts.last()
             {
-                self.when[b] = Some(self.branch(last));
+                let mut w = self.branch(last);
+                // A discard's "no lane is left" exit: no lane takes it (the
+                // live mask keeps every lane, see `kills`).
+                if let Some(&never) = self.kill_branches.get(&b) {
+                    w = never;
+                }
+                self.when[b] = Some(w);
                 self.wave_any[b] = self.wave_kind(last);
             }
         }
@@ -857,6 +939,11 @@ impl<'a> Lanes<'a> {
                 .map(|(&scc, &m)| (scc, m))
                 .collect(),
             phi_masks,
+            discards: self
+                .kills
+                .iter()
+                .filter_map(|&(b, i)| execs[b][i].map(|e| ((b, i), e)))
+                .collect(),
             bools: self.b,
             exits,
             guards,
@@ -1346,6 +1433,78 @@ impl<'a> Lanes<'a> {
             }
             _ => None,
         }
+    }
+
+    /// The `s_andn2` of a pixel's discard that `inst` decides on, the branch
+    /// closing a block with successors `taken` and `not_taken` (see
+    /// [`Structured::discards`]): a branch to the discard's exit when no
+    /// lane is left, on the SCC of `s_andn2 X, X, exec` at the wave's width,
+    /// where `X` is a mask an `s_wqm` turns whole quads back on from.
+    fn discard_at(&self, inst: &Inst, taken: usize, not_taken: usize) -> Option<(usize, usize)> {
+        let exit = match inst.name() {
+            "s_cbranch_scc0" => taken,
+            "s_cbranch_scc1" => not_taken,
+            _ => return None,
+        };
+        let &(db, di) = inst.read(Reg::Scc).and_then(|v| self.defs.get(&v))?;
+        let def = &self.p.blocks[db].insts[di];
+        let Fields::Sop {
+            dst: Some(d), src, ..
+        } = &def.fields
+        else {
+            return None;
+        };
+        let &Operand::Scalar { code, .. } = d else {
+            return None;
+        };
+        let andn2 = if self.p.wave64 {
+            "s_andn2_b64"
+        } else {
+            "s_andn2_b32"
+        };
+        (def.name() == andn2
+            && src.first() == Some(d)
+            && matches!(src.get(1), Some(Operand::Scalar { code: EXEC, .. }))
+            && self.kill_exit(exit)
+            && self.quads_from(code))
+        .then_some((db, di))
+    }
+
+    /// Whether some `s_wqm` reads SGPR `code`: the console turns whole quads
+    /// back on from a discard's live mask, which keeps a discarded lane
+    /// running as a helper. Without one it stays off.
+    fn quads_from(&self, code: u8) -> bool {
+        self.p.blocks.iter().flat_map(|b| &b.insts).any(|inst| {
+            inst.name().starts_with("s_wqm_b")
+                && matches!(&inst.fields, Fields::Sop { src, .. }
+                    if matches!(src.first(), Some(&Operand::Scalar { code: c, .. }) if c == code))
+        })
+    }
+
+    /// Whether a lane entering block `b` leaves the program doing nothing but
+    /// scalar work and a `done` export to `null` (a discard's exit).
+    fn kill_exit(&self, mut b: usize) -> bool {
+        for _ in 0..8 {
+            let block = &self.p.blocks[b];
+            let mut null_done = false;
+            for inst in &block.insts {
+                match inst.fields {
+                    Fields::Exp {
+                        target: 9,
+                        done: true,
+                        ..
+                    } => null_done = true,
+                    Fields::Sop { .. } | Fields::Sopp { .. } => {}
+                    _ => return false,
+                }
+            }
+            match block.exit {
+                Exit::End => return null_done,
+                Exit::Jump(next) if !null_done => b = next,
+                _ => return false,
+            }
+        }
+        false
     }
 
     fn branch(&mut self, inst: &Inst) -> Bool {

@@ -380,11 +380,32 @@ pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
     let p = crate::spill::build(&native)?;
     // Structurisation first: tracing per-lane descriptors needs it (its
     // failure is reported after the earlier stages').
-    let st = structure::structure(&p);
-    let res = resource::track(&p, &native.layout, native.stage, st.as_ref().ok())?;
+    let (st, res) = structured_and_traced(&p, &native);
+    let res = res?;
     let io = io::raise(&p, &native)?;
     let st = st?;
     emit(&c, &native, &p, &st, &io, &res)
+}
+
+/// The per-lane form of `p` and its resources, as the lowering takes them: with a pixel's
+/// discarded lanes kept on as helpers ([`structure::structure`]), or, for a program with such
+/// a discard that cannot be structured or traced that way, as the console kills them
+/// ([`structure::killing`]).
+pub fn structured_and_traced(
+    p: &ir::Program,
+    native: &NativeProgram,
+) -> (
+    Result<structure::Structured, ShaderError>,
+    Result<resource::Resources, ShaderError>,
+) {
+    let st = structure::structure(p);
+    let res = resource::track(p, &native.layout, native.stage, st.as_ref().ok());
+    if (st.is_err() || res.is_err()) && structure::finds_discards(p) {
+        let st = structure::killing(p);
+        let res = resource::track(p, &native.layout, native.stage, st.as_ref().ok());
+        return (st, res);
+    }
+    (st, res)
 }
 
 /// The RT-off renderer can use a diffuse light floor in the tiled material pass.
@@ -591,8 +612,41 @@ pub fn emit(
         other => other,
     };
     let original = original.map(|(shader, _)| shader);
-    // Retry unsupported programs only. Threading can separate an unknown
-    // register value from its apparent use on a mutually exclusive path.
+    // (a form without discards is the killing one: `p` has none, or `st` is that form
+    // already, [`structured_and_traced`])
+    type Form = fn(&ir::Program) -> Result<structure::Structured, ShaderError>;
+    let form: Form = if st.discards.is_empty() {
+        structure::killing
+    } else {
+        structure::structure
+    };
+    match threaded(c, native, p, st, original, form) {
+        // Discarded lanes kept on as helpers can read what no surviving lane does (a
+        // register only killed lanes skipped writing), and the lowering takes some
+        // discards no other way (`Lower::host_discard`): such a program kills them as the
+        // console does ([`structure::killing`]), threaded where it needs that, as before.
+        Err(_) if !st.discards.is_empty() => {
+            let st = structure::killing(p)?;
+            let res = resource::track(p, &native.layout, native.stage, Some(&st))?;
+            let killed = emit_program(c, native, p, &st, io, &res).map(|(shader, _)| shader);
+            threaded(c, native, p, &st, killed, structure::killing)
+        }
+        other => other,
+    }
+}
+
+/// `original` (program `p` lowered with `st`), or, where that is unsupported, `p` with its
+/// constant edges threaded, structured by `form`. Threading can separate an unknown register
+/// value from its apparent use on a mutually exclusive path.
+fn threaded(
+    c: &Container,
+    native: &NativeProgram,
+    p: &ir::Program,
+    st: &structure::Structured,
+    original: Result<HostShader, ShaderError>,
+    form: fn(&ir::Program) -> Result<structure::Structured, ShaderError>,
+) -> Result<HostShader, ShaderError> {
+    // Retry unsupported programs only.
     if !matches!(original, Err(ShaderError::Unsupported { .. })) {
         return original;
     }
@@ -601,7 +655,7 @@ pub fn emit(
         return original;
     }
     let p = ir::thread_edges(p, &edges)?;
-    let st = structure::structure(&p)?;
+    let st = form(&p)?;
     let io = io::raise(&p, native)?;
     let res = resource::track(&p, &native.layout, native.stage, Some(&st))?;
     emit_program(c, native, &p, &st, &io, &res).map(|(shader, _)| shader)

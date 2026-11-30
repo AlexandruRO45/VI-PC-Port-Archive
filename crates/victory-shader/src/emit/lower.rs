@@ -315,6 +315,11 @@ struct Lower<'a> {
     balloting: HashSet<Value>,
     /// Block writing each value.
     def_block: HashMap<Value, usize>,
+    /// Values a block wrote before a pixel's discard in it, with the DXIL
+    /// block that ends just ahead of the host's discard: a ballot of such a
+    /// mask goes there, where the discarded lanes still count
+    /// ([`Self::host_discard`]).
+    before_discard: HashMap<Value, usize>,
     /// IR block being lowered.
     cur_ir: usize,
     /// Whole-wave sections by block and start index.
@@ -1592,6 +1597,7 @@ impl<'a> Lower<'a> {
             mask_ok: false,
             ballots: HashMap::new(),
             balloting: HashSet::new(),
+            before_discard: HashMap::new(),
             def_block: p
                 .blocks
                 .iter()
@@ -2263,8 +2269,17 @@ impl<'a> Lower<'a> {
             }
             let mut i = 0;
             while i < p.blocks[b].insts.len() {
+                if let Some(&lanes) = self.x.st.discards.get(&(b, i)) {
+                    let offset = p.blocks[b].insts[i].machine.offset;
+                    self.host_discard(b, i, lanes)
+                        .map_err(|w| unsupported(offset, w))?;
+                }
                 self.inst(b, i)?;
                 if let Some(end) = self.sections.get(&b).and_then(|s| s.get(&i)).map(|s| s.end) {
+                    if (i + 1..end).any(|j| self.x.st.discards.contains_key(&(b, j))) {
+                        let offset = p.blocks[b].insts[i].machine.offset;
+                        return Err(unsupported(offset, "a discard inside a whole-wave section"));
+                    }
                     for j in i + 1..end {
                         self.section_inst(b, j, i);
                     }
@@ -3257,6 +3272,7 @@ impl<'a> Lower<'a> {
             Some(&xy) => xy,
             None => {
                 let at = match self.def_block.get(&lo) {
+                    _ if self.before_discard.contains_key(&lo) => self.before_discard[&lo],
                     // Program inputs (EXEC on entry).
                     None => self.s.entry,
                     Some(&b) if b == self.cur_ir => self.cur,
@@ -3674,6 +3690,40 @@ impl<'a> Lower<'a> {
     }
 
     // ---- lane booleans ----
+
+    /// A pixel's discard ahead of instruction `i` of IR block `b`
+    /// ([`Structured::discards`]): the host discards `lanes`, which keeps them
+    /// as helpers. In a DXIL block of its own: the masks block `b` wrote
+    /// before it are balloted ahead of it, where those lanes still count
+    /// ([`Self::before_discard`]), as on the console, where they are bits of
+    /// those registers.
+    fn host_discard(&mut self, b: usize, i: usize, lanes: Bool) -> Result<(), Why> {
+        if !self.s.pixel {
+            return Err("a discard outside a pixel program");
+        }
+        // "some lane of the quad" is a lane bit of true ([`Self::boolean`]): as
+        // lanes to discard it would take live pixels out
+        let atoms = self.x.st.bools.support(lanes);
+        if atoms.iter().any(|a| matches!(a, Atom::Quad(_))) {
+            return Err("a discard of lanes found by their quad");
+        }
+        let ahead = self.cur;
+        let kill = self.boolean(lanes, ahead)?;
+        let p = self.x.p;
+        let joined = p.blocks[b].phis.iter().map(|phi| phi.value);
+        let written = p.blocks[b].insts[..i]
+            .iter()
+            .flat_map(|inst| inst.writes.iter().map(|w| w.1));
+        for v in joined.chain(written) {
+            self.before_discard.insert(v, ahead);
+        }
+        let next = self.s.m.new_block();
+        self.s.m.terminate(ahead, Term::Br(next));
+        self.cur = next;
+        self.s
+            .op(next, "discard", Attr::NoUnwind, self.s.t.void, 82, &[kill]);
+        Ok(())
+    }
 
     fn boolean(&mut self, b: Bool, at: usize) -> Result<V, Why> {
         if b == Bool::TRUE || b == Bool::FALSE {
