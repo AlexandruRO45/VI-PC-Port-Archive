@@ -1708,3 +1708,22 @@ fn whole_wave_f64_sum_and_cvt_f32_f64() {
         }
     }
 }
+
+/// `v_cmp_f_f32` and `v_cmp_tru_f32` are false and true whatever their operands, NaN or not
+/// (the mask taken into v0 by `v_cndmask_b32`). An `fcmp false` or `fcmp true` for them made
+/// WARP remove its device.
+#[test]
+fn float_compares_that_are_always_false_or_true_are_constants() {
+    // v_mov_b32 v5, 1; v_cmp_<op>_f32 vcc_lo, v1, v2; v_cndmask_b32 v0, 0, v5, vcc_lo
+    for (name, cmp, truth) in [("f", 0x7C00_0501u32, 0u32), ("tru", 0x7C1E_0501, 1)] {
+        let shader = build_valu_cs(&[0x7E0A_0281, cmp, 0x0200_0A80]);
+        let cases = [
+            [0x7FC0_0000, 0x3F80_0000, 0, 0],
+            [0x3F80_0000, 0x4000_0000, 0, 0],
+            [0x7FC0_0000, 0x7FC0_0000, 0, 0],
+        ];
+        run_cases(&shader, &cases, |backend, _, inputs, got| {
+            assert_eq!(got, truth, "v_cmp_{name}_f32 {inputs:x?} on {backend}");
+        });
+    }
+}
