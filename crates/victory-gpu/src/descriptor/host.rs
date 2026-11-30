@@ -1460,6 +1460,15 @@ fn fits(texture: &ID3D12Resource, castable: &[u32], mut format: Option<&mut DXGI
     {
         format.0 = linear as i32;
     }
+    // An R9G9B9E5 texture made R11G11B10_FLOAT (`resource::e5_as_r11g11b10`): its
+    // views take the host texture's format.
+    if own == crate::resource::R11G11B10
+        && crate::resource::e5_as_r11g11b10()
+        && let Some(f) = format.as_deref_mut()
+        && f.0 as u32 == crate::resource::E5
+    {
+        f.0 = own as i32;
+    }
     let view = format.as_ref().map_or(0, |f| f.0 as u32);
     // A typed unordered view in a format the host cannot store to
     // (B5G5R5A1_UNORM on NVIDIA) removes the device when made, in the

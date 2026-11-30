@@ -242,6 +242,69 @@ pub(crate) fn pc_format(format: u32) -> u32 {
     }
 }
 
+/// R9G9B9E5_SHAREDEXP and R11G11B10_FLOAT: both 32-bit unsigned HDR colour without alpha.
+pub(crate) const E5: u32 = 67;
+pub(crate) const R11G11B10: u32 = 26;
+
+/// `VICTORY_E5_AS_R11G11B10=1`: R9G9B9E5 render targets and unordered textures are made
+/// R11G11B10_FLOAT, with their render target, shader and unordered views and the
+/// pipelines that render to them. A host without R9G9B9E5 render targets (NVIDIA,
+/// D3D12 and vkd3d-proton alike) refuses such a texture, so none of it is drawn; Grand
+/// Theft Auto VI's Series S scene colour is one, and the upscaler then has no input.
+/// shortcut: the two formats store different bits, so memory the title fills or reads
+/// itself as R9G9B9E5 (rather than through the GPU) reads wrong in such a texture.
+pub(crate) fn e5_as_r11g11b10() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            if crate::switch::on("VICTORY_E5_AS_R11G11B10")
+                && let Some(host) = crate::host::host()
+            {
+                let fallback = !supports_writable_format(&host.device, E5)
+                    && supports_writable_format(&host.device, R11G11B10);
+                if fallback {
+                    tracing::info!("using R11G11B10_FLOAT for writable R9G9B9E5 textures");
+                }
+                return fallback;
+            }
+        }
+        false
+    })
+}
+
+#[cfg(windows)]
+fn supports_writable_format(
+    device: &windows::Win32::Graphics::Direct3D12::ID3D12Device,
+    format: u32,
+) -> bool {
+    use windows::Win32::Graphics::Direct3D12::*;
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
+
+    let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
+        Format: DXGI_FORMAT(format as i32),
+        ..Default::default()
+    };
+    // SAFETY: the feature expects exactly a format-support structure.
+    let queried = unsafe {
+        device.CheckFeatureSupport(
+            D3D12_FEATURE_FORMAT_SUPPORT,
+            (&raw mut support).cast(),
+            size_of_val(&support) as u32,
+        )
+    };
+    let uses = D3D12_FORMAT_SUPPORT1_RENDER_TARGET | D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW;
+    queried.is_ok()
+        && support.Support1.contains(uses)
+        && support.Support2.contains(D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE)
+}
+
+/// A render target or unordered view format as the host makes it: R9G9B9E5 as
+/// R11G11B10_FLOAT under [`e5_as_r11g11b10`].
+pub(crate) fn target_format(format: u32) -> u32 {
+    if format == E5 && e5_as_r11g11b10() { R11G11B10 } else { format }
+}
+
 /// The typeless format of a format's family (itself if it has none).
 pub(crate) fn family(format: u32) -> u32 {
     const FAMILIES: [(u32, u32); 22] = [
@@ -1120,6 +1183,9 @@ fn host_desc(desc: &ResourceDesc) -> Option<ResourceDesc> {
         d.flags &= !UNORDERED;
     }
     d.format = pc_format(d.format);
+    if d.flags & (RENDER_TARGET | UNORDERED) != 0 {
+        d.format = target_format(d.format);
+    }
     const DENY_SHADER_RESOURCE: u32 = 8;
     if d.flags & DENY_SHADER_RESOURCE == 0
         && let Some(&(_, typeless)) = DEPTH_FORMATS.iter().find(|&&(f, _)| f == d.format)
@@ -1134,6 +1200,8 @@ fn host_desc(desc: &ResourceDesc) -> Option<ResourceDesc> {
     Some(d)
 }
 
+#[cfg(windows)]
+const RENDER_TARGET: u32 = 1;
 const DEPTH: u32 = 2;
 #[cfg(windows)]
 const UNORDERED: u32 = 4;
@@ -1243,6 +1311,10 @@ fn shared_texture(
             }
         }
     }
+    // Uses another title texture of the memory brings can need the target format.
+    if d.flags & (RENDER_TARGET | UNORDERED) != 0 {
+        d.format = target_format(d.format);
+    }
     // shortcut: title textures of a replaced host texture keep it (placed
     // views move to the new one, `texture_at`); copies (`alias_source`)
     // bridge the two where the shapes allow.
@@ -1271,8 +1343,10 @@ fn takes(t: &HostTexture, d: &ResourceDesc) -> bool {
     // SAFETY: a live resource.
     let td = unsafe { t.texture.GetDesc() };
     let (flags, own) = (td.Flags.0 as u32, td.Format.0 as u32);
+    // An R9G9B9E5 texture's memory made R11G11B10_FLOAT ([`e5_as_r11g11b10`]).
+    let format = if own == R11G11B10 && d.format == E5 && e5_as_r11g11b10() { own } else { d.format };
     d.flags & USES & !flags == 0
-        && (family(d.format) == family(own)
+        && (family(format) == family(own)
             || t.castable.iter().any(|&c| family(c) == family(d.format)))
 }
 
@@ -1306,6 +1380,9 @@ fn make_texture(d: &ResourceDesc, state: u32, clear: *const c_void) -> Option<Ho
         // SAFETY: the title passes a whole clear value.
         let mut value = unsafe { clear.cast::<[u32; 5]>().read_unaligned() };
         value[0] = pc_format(value[0]);
+        if d.flags & RENDER_TARGET != 0 {
+            value[0] = target_format(value[0]);
+        }
         value
     });
     let clear_value = clear_value.as_ref().map(|v| std::ptr::from_ref(v).cast::<D3D12_CLEAR_VALUE>());
@@ -2410,6 +2487,67 @@ mod tests {
             assert_eq!(slot::<Release>(r, 0x10)(r), 0);
         }
         assert_eq!(slot::<Release>(h, 0x10)(h), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn writable_e5_textures_bind_through_the_host_fallback() {
+        use crate::descriptor::View;
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_DESCRIPTOR_HEAP_DESC, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            ID3D12DescriptorHeap,
+        };
+
+        if !crate::switch::on("VICTORY_E5_AS_R11G11B10") {
+            return;
+        }
+        let host = crate::host::host().expect("host D3D12 device for the opt-in test");
+        if supports_writable_format(&host.device, E5) {
+            eprintln!("the host supports native writable E5; fallback not needed");
+            return;
+        }
+        assert!(e5_as_r11g11b10(), "the host cannot bind the fallback format");
+        let desc = ResourceDesc { layout: 1, ..texture(64, 64, E5, 1) };
+        assert_eq!(host_desc(&desc).unwrap().format, E5, "sampled-only format");
+
+        let null = std::ptr::null();
+        let h = heap(1 << 20);
+        let place = |offset, desc: &ResourceDesc| {
+            let mut out = null;
+            assert_eq!(create_placed(null, h, offset, desc, 0, null.cast(), &RESOURCE_IIDS[0], &mut out), S_OK);
+            out
+        };
+        let sampled = place(1 << 16, &desc);
+        let alias = place(0, &desc);
+        let writable = place(0, &ResourceDesc { flags: RENDER_TARGET | UNORDERED, ..desc });
+
+        let ordinary = host_copy(sampled).expect("sampled E5 texture");
+        let shared = host_copy(alias).expect("writable alias host texture");
+        let target = host_copy(writable).expect("writable host texture");
+        // SAFETY: these are live host textures.
+        assert_eq!(unsafe { ordinary.texture.GetDesc() }.Format.0 as u32, E5);
+        assert_eq!(unsafe { shared.texture.GetDesc() }.Format.0 as u32, R11G11B10);
+        assert!(std::sync::Arc::ptr_eq(&shared, &target));
+
+        let heap_desc = D3D12_DESCRIPTOR_HEAP_DESC {
+            Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            NumDescriptors: 1,
+            ..Default::default()
+        };
+        // SAFETY: a valid CPU view heap descriptor.
+        let heap: ID3D12DescriptorHeap = unsafe { host.device.CreateDescriptorHeap(&heap_desc) }.unwrap();
+        // SAFETY: the heap is live and contains one descriptor.
+        let handle = unsafe { heap.GetCPUDescriptorHandleForHeapStart() };
+        let srv = View::Shader(alias as usize, Some([E5, 4, 0x1688, 0, 0, 1, 0, 0, 0, 0]));
+        let uav = View::Unordered(writable as usize, 0, Some([E5, 4, 0, 0, 0, 0, 0, 0, 0, 0]));
+        for view in [&srv, &uav] {
+            let resource = crate::descriptor::host::make_view(view, handle).expect("a compatible host view");
+            assert_eq!(resource, target.texture);
+        }
+
+        for r in [sampled, alias, writable, h] {
+            assert_eq!(slot::<Release>(r, 0x10)(r), 0);
+        }
     }
 
     /// Host textures the GPU writes (render target, depth, unordered access)
