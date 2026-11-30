@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T23:27:36Z",
+  "generated_at": "2026-11-30T23:29:37Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 545,
-    "needing_tests": 212,
+    "gate_passing_candidates": 546,
+    "needing_tests": 213,
     "ready_to_merge": 34,
-    "llm_cached": 212,
-    "llm_calls_this_run": 0
+    "llm_cached": 213,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -753,7 +753,7 @@
       "author": "iggyvilla",
       "base": "main",
       "head_sha": "6de9cf7945400f125efe10bf14a5e8f80cde81f2",
-      "updated_at": "2026-11-30T23:03:30Z",
+      "updated_at": "2026-11-30T23:26:51Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1218,6 +1218,94 @@
       "disagrees": false,
       "testing_hint": "Run the xcl unit tests, especially decodes_the_console_only_instructions, and confirm CLWB and RDPID still decode for valid encodings while the conflicting-prefix #UD cases return None.",
       "red_flags": [],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1249,
+      "title": "XAudio2: use saturating_mul for avg_bytes in pcm16_for_rate",
+      "url": "https://github.com/xcl-dev/xcl/pull/1249",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "456c32dec710ae1bc53f511e4ef50cc5ed8f8778",
+      "updated_at": "2026-11-30T23:20:42Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the xcl unit tests, including pcm16_for_rate_saturates_avg_bytes_on_overflow, in both debug and release builds. Confirm normal 2ch/48kHz still yields avg_bytes 192000 and oversized rates clamp to u32::MAX without pan",
+      "red_flags": [
+        "Saturated avg_bytes no longer equals rate * block_align, so the WAVEFORMATEX is internally inconsistent for oversized rates.",
+        "The rate field is passed through unvalidated; only the avg_bytes multiplication is guarded, so other arithmetic on the CreateSourceVoice pat"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1242,
+      "title": "XGameRuntime: avoid leaking Mount handles in mount_with_ui_async",
+      "url": "https://github.com/xcl-dev/xcl/pull/1242",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "7124d1efab59ad2cadbecee8c95a356dfa6188b4",
+      "updated_at": "2026-11-30T23:20:50Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm mount_with_ui_async returns E_INVALIDARG for a null block and E_ABORT for a terminated queue without changing LIVE_MOUNTS, and that a normal mount still returns a usable handle that closes cleanly.",
+      "red_flags": [
+        "Null or invalid id now silently passes a null pointer to XPackageMount instead of the caller's pointer, so the error path changes",
+        "XPackageMount now runs on the async worker thread, so its timing and error propagation differ from before",
+        "LIVE_MOUNTS is a process-global counter; tests that mount packages without ASYNC_TEST_LOCK could make the leak assertions flaky"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1202,
+      "title": "XGameRuntime: avoid signed overflow in XUserCompare",
+      "url": "https://github.com/xcl-dev/xcl/pull/1202",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "859e6ae0aaa7ceec963f8c0f7d50978558c52ce4",
+      "updated_at": "2026-11-30T23:20:42Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the unit tests in xgameruntime, including xuser_compare_does_not_overflow_pointer_difference, and confirm XUserCompare returns -1/0/1 for handles on both sides of the isize::MAX boundary.",
+      "red_flags": [
+        "Comparison changes from signed to unsigned ordering; confirm no caller relies on the old ordering for handles above isize::MAX.",
+        "The 0xc0000409 abort-before-fix claim is not reproduced in the PR and should be checked on a debug build."
+      ],
       "triaged_by": "claude-haiku-5-5"
     },
     {
@@ -2055,6 +2143,38 @@
         "MAX_TABLE_WORDS raised 12288 to 32768 on all GPUs; build memory for a 16121-word plan is unmeasured on AMD",
         "Split threshold changed from >=4 to >=2 occurrences, a codegen behavior change despite being described as a comment fix",
         "Plan selection now depends on the new words() count and a changed literal condition, which can flip the chosen form for existing programs"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3473,
+      "title": "Recompiler: compact literal indices are read from one table word on AMD",
+      "url": "https://github.com/xcl-dev/xcl/pull/3473",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "4afd8a55bd63e82cee8ac1d33a1941d78d50e456",
+      "updated_at": "2026-11-30T23:18:14Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the compact-form literal test at 200 and 300 copies on both AMD and NVIDIA, and confirm compact and plain results match. Also confirm the one-word read test passes and fails without the fix.",
+      "red_flags": [
+        "The AMD driver miscompile diagnosis is unverified; the fix is a workaround that changes shared DXIL emission for all GPUs.",
+        "The new test asserts an exact count of disassembly lines matching a text pattern, which is brittle to disassembler output changes.",
+        "The PR description is truncated mid-sentence in the test file summary."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5768,61 +5888,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1249,
-      "title": "XAudio2: use saturating_mul for avg_bytes in pcm16_for_rate",
-      "url": "https://github.com/xcl-dev/xcl/pull/1249",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "456c32dec710ae1bc53f511e4ef50cc5ed8f8778",
-      "updated_at": "2026-11-30T23:20:42Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the xcl unit tests, including pcm16_for_rate_saturates_avg_bytes_on_overflow, in both debug and release builds. Confirm normal 2ch/48kHz still yields avg_bytes 192000 and oversized rates clamp to u32::MAX without pan",
-      "red_flags": [
-        "Saturated avg_bytes no longer equals rate * block_align, so the WAVEFORMATEX is internally inconsistent for oversized rates.",
-        "The rate field is passed through unvalidated; only the avg_bytes multiplication is guarded, so other arithmetic on the CreateSourceVoice pat"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1242,
-      "title": "XGameRuntime: avoid leaking Mount handles in mount_with_ui_async",
-      "url": "https://github.com/xcl-dev/xcl/pull/1242",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "7124d1efab59ad2cadbecee8c95a356dfa6188b4",
-      "updated_at": "2026-11-30T23:20:50Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm mount_with_ui_async returns E_INVALIDARG for a null block and E_ABORT for a terminated queue without changing LIVE_MOUNTS, and that a normal mount still returns a usable handle that closes cleanly.",
-      "red_flags": [
-        "Null or invalid id now silently passes a null pointer to XPackageMount instead of the caller's pointer, so the error path changes",
-        "XPackageMount now runs on the async worker thread, so its timing and error propagation differ from before",
-        "LIVE_MOUNTS is a process-global counter; tests that mount packages without ASYNC_TEST_LOCK could make the leak assertions flaky"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1240,
       "title": "XAudio2: vectorize acphal i16-to-f32 PCM conversion with runtime AVX2",
       "url": "https://github.com/xcl-dev/xcl/pull/1240",
@@ -5958,33 +6023,6 @@
         "The test module diff is truncated mid-function (import_address_table_straddling_image_end_is_error ends at an open line), so it may not comp",
         "A TLS AddressOfIndex that fails va_to_rva now returns BadRva(0), discarding the original address in the error.",
         "Delay-load IAT and INT slots are not passed through ensure_data_write_rva, only the HMODULE slot is checked."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1202,
-      "title": "XGameRuntime: avoid signed overflow in XUserCompare",
-      "url": "https://github.com/xcl-dev/xcl/pull/1202",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "859e6ae0aaa7ceec963f8c0f7d50978558c52ce4",
-      "updated_at": "2026-11-30T23:20:42Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the unit tests in xgameruntime, including xuser_compare_does_not_overflow_pointer_difference, and confirm XUserCompare returns -1/0/1 for handles on both sides of the isize::MAX boundary.",
-      "red_flags": [
-        "Comparison changes from signed to unsigned ordering; confirm no caller relies on the old ordering for handles above isize::MAX.",
-        "The 0xc0000409 abort-before-fix claim is not reproduced in the PR and should be checked on a debug build."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
