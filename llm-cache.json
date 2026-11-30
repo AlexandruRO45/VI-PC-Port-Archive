@@ -111,6 +111,15 @@
       "test_tier": 1,
       "testing_hint": "Run the loader unit tests, including the new out-of-image TLS callback case, and confirm a normal TLS callback array still loads with its callbacks registered in order."
     },
+    "1216:b0a128c7503de9c7f2283e6e315a9ead9045f7a1": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Both checked_add failure and cstr_at failure map to BadRva(hn), which hides the specific cause in error reporting"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the xcl pe unit tests, confirming the new high-section import test passes and existing import parsing tests are unchanged. Check that a hint/name RVA of 0xFFFFFFFE is rejected rather than read from the DOS header."
+    },
     "1218:8200da864e6576b8a63d6b33effc2ec441666ff7": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -284,18 +293,6 @@
       "test_tier": 3,
       "testing_hint": "Verify that compact and normal recompiler outputs render identically on large (20k+ instruction) shaders, and that PSO creation succeeds on both NVIDIA and AMD. Confirm XCL_COMPACT_CS and XCL_COMPACT_NEST change the warm"
     },
-    "1473:be1fa02b4d90d43cdcd9ad5dfb3d32e2c5e9973e": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Hardware execution test is gated to one specific AMD device and does not exercise other GPU vendors"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Confirm the generated HLSL for S_QUADMASK_B32/B64 compiles under DXC and that the hardware test's expected masks and SCC values match on the target GPU."
-    },
     "1480:47e5ef07a33420099a17ff4bec0c240228ac2412": {
       "gpu_targets": [
         "amd"
@@ -366,15 +363,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify that compact-form translation of programs over 20,000 instructions matches the normal form, and that XCL_COMPACT_NEST accepts 0 or a power of two up to 65536 while warning and disabling on other values. Confirm th"
-    },
-    "1700:b509a70707bff971ca7e12e3560d4d0c5ccdf51d": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Callers of parse_ret that treat None as 'no override' may now silently ignore an out-of-range negative spec instead of reporting an error; c"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the util unit tests and confirm parse_ret(\"-1\") still gives u64::MAX, i64::MIN itself is accepted, and any negative below i64::MIN returns None. Hex and whole-u64 specs should be unchanged."
     },
     "1764:f5a93c3696aa6075f67a516fb989e3c8a9f8183d": {
       "gpu_targets": [
