@@ -1382,6 +1382,20 @@
       "test_tier": 3,
       "testing_hint": "On a warm cache replay, confirm two-pass mesh pipelines defer only when both mesh and compute receipts verify, and that a switch-form retry after heap-window OOM drops the failed attempt's receipts. Also check that v2 in"
     },
+    "3119:e7211ea60ab6a3a7f8660a74ef8cbe08114e3164": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "When breadcrumbs are off, an Err from GetAutoBreadcrumbsOutput is reported as 'not switched on' and its HRESULT is dropped.",
+        "dred_breadcrumbs_on re-reads XCL_DRED and duplicates enable_dred_once's gating, so the two can drift apart.",
+        "The new test covers only the pure dred_unplaced_page_fault helper, not the log_device_removed branches it feeds."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Force a device removal with XCL_DRED unset, with XCL_DRED=pagefault, and with XCL_DRED=1. Check the new DRED log lines: VA 0 with no allocations, state 0 (unknown), the page-fault HRESULT, and the breadcrumb messages."
+    },
     "313:40f90f7b09fcad72ebcc4822b77b8f521e3049a7": {
       "gpu_targets": [
         "nvidia",

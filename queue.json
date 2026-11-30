@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T09:44:03Z",
+  "generated_at": "2026-11-30T09:45:44Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 446,
-    "needing_tests": 196,
+    "gate_passing_candidates": 447,
+    "needing_tests": 197,
     "ready_to_merge": 2,
-    "llm_cached": 196,
-    "llm_calls_this_run": 0
+    "llm_cached": 197,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2688,6 +2688,37 @@
         "PR states the periodicity semantics are an unverified guess with no title or documentation confirmation",
         "Clock thread now takes ISSUED and FLIPPED mutex locks per origin; check for contention and lock ordering against the flip and wait paths",
         "Held origins are force-released after MAX_HELD_ORIGINS, so the bound is not strict; latency and memory effects are unmeasured"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3119,
+      "title": "D3D12.X: a removal with no fault recorded is not logged as a fault at VA 0",
+      "url": "https://github.com/xcl-dev/xcl/pull/3119",
+      "author": "Raul-Paiva",
+      "base": "main",
+      "head_sha": "e7211ea60ab6a3a7f8660a74ef8cbe08114e3164",
+      "updated_at": "2026-11-30T09:44:00Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Force a device removal with XCL_DRED unset, with XCL_DRED=pagefault, and with XCL_DRED=1. Check the new DRED log lines: VA 0 with no allocations, state 0 (unknown), the page-fault HRESULT, and the breadcrumb messages.",
+      "red_flags": [
+        "When breadcrumbs are off, an Err from GetAutoBreadcrumbsOutput is reported as 'not switched on' and its HRESULT is dropped.",
+        "dred_breadcrumbs_on re-reads XCL_DRED and duplicates enable_dred_once's gating, so the two can drift apart.",
+        "The new test covers only the pure dred_unplaced_page_fault helper, not the log_device_removed branches it feeds."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
