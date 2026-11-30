@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T01:28:49Z",
+  "generated_at": "2026-11-30T01:32:44Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 400,
-    "needing_tests": 184,
-    "ready_to_merge": 7,
-    "llm_cached": 184,
-    "llm_calls_this_run": 1
+    "gate_passing_candidates": 401,
+    "needing_tests": 183,
+    "ready_to_merge": 9,
+    "llm_cached": 183,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -907,35 +907,6 @@
         "Name nonce is taken from SystemTime at first data_dir() call, not the process creation time as the summary states.",
         "Staleness uses directory mtime, which may not reflect activity in nested files; PID check is the only real guard.",
         "windows_sys imports rely on a Cargo.toml feature change that is not in the changed-file list."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1753,
-      "title": "XGameRuntime: unregistering an association callback cancels it",
-      "url": "https://github.com/xcl-dev/xcl/pull/1753",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "d7ced4d6ad1913c0b28280dc287755eac9e3b41c",
-      "updated_at": "2026-11-30T01:26:33Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the new unit test an_unregistered_association_callback_does_not_run and confirm the queued callback is skipped after unregister. Also check that a registration made afterward still fires once.",
-      "red_flags": [
-        "Unregister with wait=true called from inside the association callback itself would block on its own Running state and deadlock.",
-        "Manual refcounting via Arc::into_raw/from_raw across the queue boundary is subtle; the submit-failure path needs a check for leaks or double"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5630,6 +5601,16 @@
       ]
     },
     {
+      "number": 1753,
+      "title": "XGameRuntime: unregistering an association callback cancels it",
+      "url": "https://github.com/xcl-dev/xcl/pull/1753",
+      "head_sha": "d7ced4d6ad1913c0b28280dc287755eac9e3b41c",
+      "checked_by": [
+        "relativespace2K",
+        "throny"
+      ]
+    },
+    {
       "number": 1844,
       "title": "Shaders: resolve deep DXIL SSA joins without recursion",
       "url": "https://github.com/xcl-dev/xcl/pull/1844",
@@ -5647,6 +5628,16 @@
       "checked_by": [
         "Parakeet-Wheat",
         "throny"
+      ]
+    },
+    {
+      "number": 3154,
+      "title": "Recompiler: preserve compute prologue dominance in direct DXIL",
+      "url": "https://github.com/xcl-dev/xcl/pull/3154",
+      "head_sha": "43902aa2a05f56f870f6db60fb9b46e47833c0e8",
+      "checked_by": [
+        "Kalmarv",
+        "no-juiice"
       ]
     }
   ]
