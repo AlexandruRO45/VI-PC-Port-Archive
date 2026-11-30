@@ -66,6 +66,7 @@ fn cull_mask_cfg() -> u32 {
                 Face::DecodePlain => FACE_PLAIN,
                 _ => 0,
             }
+            | if std::env::var("VICTORY_NATIVE_RT_PLAIN").is_ok_and(|v| v == "0") { HIDE_PLAIN } else { 0 }
     })
 }
 
@@ -76,6 +77,10 @@ const FACE_ALL: u32 = 0x200;
 const FACE_MIRROR: u32 = 0x400;
 /// ... or that of the instances of BLASes with no decoded geometry.
 const FACE_PLAIN: u32 = 0x800;
+/// `VICTORY_NATIVE_RT_PLAIN=0` (diagnostics): the instances of BLASes with no
+/// decoded geometry (skinned characters, among others) get mask 0: no ray
+/// sees them.
+const HIDE_PLAIN: u32 = 0x1000;
 
 /// How the console's compressed geometry is given to DXR, and which face the
 /// hardware calls front (`VICTORY_NATIVE_RT_FACE`; host only, the translations

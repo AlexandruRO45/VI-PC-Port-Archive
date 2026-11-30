@@ -83,6 +83,10 @@ void main(uint3 tid : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         }
         // VICTORY_NATIVE_RT_FACE=all|mirror: TRIANGLE_FRONT_COUNTERCLOCKWISE turned over
         // for every instance (0x200) or for those whose matrix has a negative determinant (0x400).
+        // VICTORY_NATIVE_RT_PLAIN=0: the instances of plain BLASes hidden (mask 0).
+        if (plain && (cull_mask_cfg & 0x1000u) != 0u) {
+            last.x &= 0x00FFFFFFu;
+        }
         uint face = cull_mask_cfg & 0xe00u;
         if (face != 0u) {
             float3 r0 = asfloat(instances.Load3(at));
