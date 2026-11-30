@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T19:03:06Z",
+  "generated_at": "2026-11-30T19:06:28Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 534,
-    "needing_tests": 208,
+    "needing_tests": 207,
     "ready_to_merge": 27,
-    "llm_cached": 208,
+    "llm_cached": 207,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -5686,33 +5686,6 @@
         "The bare-name test in load_library_impl duplicates the directory check in resolver::system_module and could drift from it.",
         "GetModuleHandleExW return value is ignored, so a failed reference take would be silent.",
         "Test depends on dciman32.dll and version.dll being present, and on Wine builtin-DLL behavior that is special-cased."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1216,
-      "title": "PE loader: an import name at the top of the address space is an error",
-      "url": "https://github.com/xcl-dev/xcl/pull/1216",
-      "author": "Longno242",
-      "base": "main",
-      "head_sha": "b0a128c7503de9c7f2283e6e315a9ead9045f7a1",
-      "updated_at": "2026-11-30T19:00:12Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that a named import whose hint/name RVA is 0xFFFFFFFE is rejected with BadRva, and that ordinary named imports still parse normally. Run the crate's PE unit tests.",
-      "red_flags": [
-        "The overflow error reports the hint RVA (hn) rather than the computed name RVA, which may be unclear in diagnostics.",
-        "The new test depends on the directory_at_rva helper mapping a section at the top of the 32-bit address space; a helper change could make it "
       ],
       "triaged_by": "claude-haiku-5-5"
     },

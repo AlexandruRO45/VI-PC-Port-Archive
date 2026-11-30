@@ -111,16 +111,6 @@
       "test_tier": 1,
       "testing_hint": "Run the loader unit tests, including the new out-of-image TLS callback case, and confirm a normal TLS callback array still loads with its callbacks registered in order."
     },
-    "1216:b0a128c7503de9c7f2283e6e315a9ead9045f7a1": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The overflow error reports the hint RVA (hn) rather than the computed name RVA, which may be unclear in diagnostics.",
-        "The new test depends on the directory_at_rva helper mapping a section at the top of the 32-bit address space; a helper change could make it "
-      ],
-      "test_tier": 1,
-      "testing_hint": "Verify that a named import whose hint/name RVA is 0xFFFFFFFE is rejected with BadRva, and that ordinary named imports still parse normally. Run the crate's PE unit tests."
-    },
     "1218:8200da864e6576b8a63d6b33effc2ec441666ff7": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
