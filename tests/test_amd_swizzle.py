@@ -6,6 +6,7 @@ import io
 import os
 import pathlib
 import sys
+import subprocess
 import tempfile
 import types
 import unittest
@@ -39,6 +40,18 @@ else:
         return fn
 
 
+
+
+def _numpy_visible_to_the_tool() -> bool:
+    """Whether the tool itself can import numpy: it runs with -I, which hides the user site, and this process does
+    not. The two disagree when numpy came from `pip install --user`, which is exactly when the gate matters."""
+    probe = subprocess.run([sys.executable, "-I", "-c", "import numpy"], capture_output=True)
+    return probe.returncode == 0
+
+
+needs_numpy_in_subprocess = (pytest.mark.skipif(not _numpy_visible_to_the_tool(),
+                               reason="the tool runs with -I, which cannot see this numpy")
+                             if pytest is not None else lambda fn: fn)
 def table(name, rows):
     body = "\n".join("    {" + ", ".join(r) + ", }, // " + str(i) for i, r in enumerate(rows))
     return f"const UINT_64 GFX10_SW_PATTERN_{name}[][{len(rows[0])}] =\n{{\n{body}\n}};\n"
@@ -287,6 +300,7 @@ def test_cli_previews_uncompressed_r8_and_rg8(
 
 
 @needs_numpy
+@needs_numpy_in_subprocess
 def test_cli_detiles_4k_tables_with_4k_blocks():
     # A 128x128 RGBA gradient tiled in 4 KB blocks (32x32 elements, row-major). The same pattern entry under
     # a 64K table name must not be picked by --modes 4K, and the 4K table must detile with 12-bit, 4 KB blocks.
@@ -408,6 +422,7 @@ def test_rejects_offset_past_the_end(tmp_path, monkeypatch):
     assert "past the end" in result.stderr, result.stderr
 
 
+@needs_numpy_in_subprocess
 def test_reports_when_no_pattern_matches(tmp_path, monkeypatch):
     # Before: a --modes value that matches no table printed nothing and still exited 0.
     synthetic_case(tmp_path, monkeypatch)
@@ -433,6 +448,7 @@ def test_reports_a_missing_or_malformed_header(tmp_path, monkeypatch):
 
 
 @needs_numpy
+@needs_numpy_in_subprocess
 def test_a_valid_run_still_succeeds(tmp_path, monkeypatch):
     synthetic_case(tmp_path, monkeypatch)
     result = cli(tmp_path, "--width", "4", "--height", "4", "--out", str(tmp_path / "out.png"))
