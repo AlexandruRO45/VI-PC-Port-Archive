@@ -1409,6 +1409,15 @@ either a rendered one (mean grey difference 0.05 to 0.3 of 255 against its own r
   2.14.16) with the depth, motion vectors and picture without the interface it is given; no newer one is cheaper.
   (The first run of the switch, d236, measured nothing: the start of Streamline went through the A/B pick and its
   first phase was off; fixed.)
+- **The title's compute queue holds little of the card's work, so running it beside the drawing queue would gain
+  little.** The console runs the title's compute queue (`{COMPUTE, pipe 1, queue 0}`) beside its drawing queue; the
+  host runs every submission on one queue. The operations of a standing frame (run d239, a `dump` file at a move:
+  `frame-3102-ops.txt`, whose SUBMIT lines name each list's queue: 15 submissions from drawing queues, 19 from the
+  compute queue), each weighed by its kind's card time a frame in timing run d183 (`G:\gta6port\tools\queuesplit.py`):
+  the drawing queues' lists about 50 ms, the compute queue's 1.6 ms (928 dispatches, 425 of them one small program
+  e30970f1727063fd), and the lists recorded in that frame but submitted with the next one's work about 22 ms (mesh
+  draws). So at most some 1.6 ms of the frame could overlap the drawing queue's work: a second host queue is not
+  where the card's time is.
 
 ## Mesh programs on 32-lane waves, and their own output counts (2026-11-28)
 
