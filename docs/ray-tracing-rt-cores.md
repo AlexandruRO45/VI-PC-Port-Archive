@@ -110,7 +110,7 @@ prepare step does that). The screen-space stand-ins (`VICTORY_AMBIENT`, `VICTORY
 | `VICTORY_BVH_BUILDER=1` | off | the title's own builder runs; the root word is then left as the title has it |
 | `VICTORY_NATIVE_RT_TWO_PASS=0` | on | no two-pass (opaque, then non-opaque) candidate loop |
 | `VICTORY_NATIVE_RT_FBT_TWOPASS` | checked | front/back-tracking traversals (the probes' "inside geometry" test): unset, two opaque hardware traces (back faces, then front faces up to the back face found), each checked for the face it committed; a lane that got the wrong face (a `TRIANGLE_CULL_DISABLE` instance) runs the candidate loop after all. `0`: the candidate loop for every lane (before); `1`: the two traces unchecked |
-| `VICTORY_NATIVE_RT_FACE` | `decode` | compressed geometry and winding (host only): unset/`decode` the quantized vertices in the console's object space and every compressed triangle's second and third vertex swapped unless bit 15 of the stride says otherwise; `stream` the stream's order; `0` as before (UNORM16 words without the header, the stream's order); `all`, `mirror`, `decode+plain` experiments turning instances' winding over |
+| `VICTORY_NATIVE_RT_FACE` | `decode` | compressed geometry and winding (host only): unset/`decode` the quantized vertices in the console's object space and every compressed triangle's second and third vertex swapped unless bit 15 of the stride says otherwise; `stream` the stream's order; `0` as before (UNORM16 words without the header, the stream's order); `all`, `mirror` experiments turning instances' winding over; `decode+plain` (what `-RayTracing` sets) the stream's order and every instance of a BLAS with uncompressed indices turned over |
 | `VICTORY_NATIVE_RT_REFIT=1`, `_REFIT_PERIOD=<n>` | off, 64 | refit dynamic bottom levels instead of building them again |
 | `VICTORY_DXR_STRICT_TLAS=1` | off | no top level reused in place |
 | `VICTORY_NATIVE_RT_DUMP_INDICES=<dir>[,<n>]` | off | diagnostics: write the first n typeless index streams and their vertices to `<dir>` (layout in `dxr/dump.rs`) |
@@ -165,7 +165,13 @@ In all, 55 of the title's programs have traversals on ray queries. Behind the tr
 - **Cost.** See the PR's table; by pipeline (diagnostics build, `VICTORY_GPU_TIMING=1` with `VICTORY_D3D12_DRED=1`)
   the traces themselves are the cost, the structures' builds 3-4 ms a frame.
 - **Interiors with the stand-ins off** now show the traced light evenly; the face convention against DXR's front face
-  rests on A/B runs in one house (`VICTORY_NATIVE_RT_FACE`), not on the console's hardware definition.
+  rests on A/B runs in one house (`VICTORY_NATIVE_RT_FACE`), not on the console's hardware definition. The
+  launcher's `-RayTracing` sets `decode+plain`: the compressed streams in their own order (that arm does not swap
+  them) and the instances of every BLAS with uncompressed indices turned over, i.e. every face the other way round
+  from `decode`. Only that removed the dark cloud around the walking character (house r450-r455); turning over only
+  the character's BLAS (mask 0x01, `TRIANGLE_CULL_DISABLE`, seen by the front/back "inside geometry" traversals
+  only) did not. Under it the hit normals of those plain BLASes are not turned with them. Open: blur, noise and
+  ghosting while moving, and light flicker over time.
 - **Not on the RT cores:** `CS_TraceShadowRays_Checkerboard` (its own LDS data may reach the traversal's stack ring;
   proving it cannot is not done), the five computed-index `CS_TraceShadowRays_*` programs (they do not translate with
   RT on or off: a structure's descriptor used only as an address), and the four shared-form `CS_RaytraceVBuffer_*`
