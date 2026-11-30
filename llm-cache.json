@@ -1283,20 +1283,6 @@
       "test_tier": 1,
       "testing_hint": "Run the launcher with a relative XCL_DATA_ROOT from a directory other than the game folder. Confirm boot.json stores an absolute data_dir and the host starts past configuration loading."
     },
-    "3101:284cda778a5c030f5f324b2e9c5c9c4f1da11f3a": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The warm_replay.rs hunk is cut off mid-definition, so the new accepted, checkpoint, discard_since, and book-add logic cannot be reviewed.",
-        "capture() now returns Vec<Captured> instead of Vec<File>, but the diff does not show every caller or the book.add signature that consumes it",
-        "The switch-form test uses a pid-keyed temp dir and cleans up only on success, so a panic before remove_dir_all leaves residue."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify a two-pass mesh recipe is deferred only after the driver accepts both mesh and compute passes and their cache files still match. Confirm a switch-form retry discards receipts from the failed heap-window attempt."
-    },
     "3119:1c89197dc4514b511500a545c67646d62276e10f": {
       "gpu_targets": [
         "nvidia",

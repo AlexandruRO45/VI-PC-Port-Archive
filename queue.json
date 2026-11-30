@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T22:32:04Z",
+  "generated_at": "2026-11-30T22:35:46Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 534,
-    "needing_tests": 204,
+    "gate_passing_candidates": 533,
+    "needing_tests": 203,
     "ready_to_merge": 33,
-    "llm_cached": 204,
+    "llm_cached": 203,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -3464,39 +3464,6 @@
       "red_flags": [
         "When breadcrumbs are off, the `_` arm also catches Err, so the HRESULT from GetAutoBreadcrumbsOutput is dropped and the 'not switched on' me",
         "dred_breadcrumbs_on() re-reads XCL_DRED at log time, duplicating the logic in enable_dred_once and risking drift between the two."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3101,
-      "title": "Shaders: verify native two-pass recipe receipts",
-      "url": "https://github.com/xcl-dev/xcl/pull/3101",
-      "author": "thehollowedone",
-      "base": "main",
-      "head_sha": "284cda778a5c030f5f324b2e9c5c9c4f1da11f3a",
-      "updated_at": "2026-11-30T16:54:52Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify a two-pass mesh recipe is deferred only after the driver accepts both mesh and compute passes and their cache files still match. Confirm a switch-form retry discards receipts from the failed heap-window attempt.",
-      "red_flags": [
-        "The warm_replay.rs hunk is cut off mid-definition, so the new accepted, checkpoint, discard_since, and book-add logic cannot be reviewed.",
-        "capture() now returns Vec<Captured> instead of Vec<File>, but the diff does not show every caller or the book.add signature that consumes it",
-        "The switch-form test uses a pid-keyed temp dir and cleans up only on success, so a panic before remove_dir_all leaves residue."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
