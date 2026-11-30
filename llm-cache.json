@@ -186,19 +186,6 @@
       "test_tier": 2,
       "testing_hint": "Verify that root constant writes past a parameter's declared count are dropped while adjacent descriptor and table bytes stay intact. Run the new out_of_bounds_root_constants unit test and the D3D12.X smoke test."
     },
-    "1350:216c3171ed042114ac9c4f0eb32f55be4f9ed4a0": {
-      "gpu_targets": [
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "DXC-dependent assertions are skipped silently when dxc::location() fails, so the VS/GS compile check may not run in CI.",
-        "Misc-vector bit layout (layer [10:0], viewport [19:16]) is taken from a Mesa code comment and is not validated against hardware in the tests",
-        "System-value IDs 4 and 5 are hardcoded magic numbers in emit.rs and out_struct; no named constants."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Verify that a VS with SV_RenderTargetArrayIndex or SV_ViewportArrayIndex routes primitives to the expected slice and viewport in an instanced pass, and that a VS without these outputs produces unchanged HLSL."
-    },
     "1355:e5c2bc6e23664e79579fabb31cbbe1cb386c8b44": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",

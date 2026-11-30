@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T02:02:55Z",
+  "generated_at": "2026-11-30T02:05:39Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 399,
-    "needing_tests": 176,
-    "ready_to_merge": 9,
-    "llm_cached": 176,
+    "gate_passing_candidates": 398,
+    "needing_tests": 175,
+    "ready_to_merge": 10,
+    "llm_cached": 175,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -935,39 +935,6 @@
       "testing_hint": "Run the xcl loader unit tests, including the new exe-as-library test. Confirm a real DLL still gets DllMain PROCESS_ATTACH and that an EXE loaded as a library maps once without running its entry point.",
       "red_flags": [
         "The new test infers the entry point was not called only from its return value of 0; no call counter or side-effect check confirms non-invoca"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1350,
-      "title": "Recompiler: a VS's layer and viewport index reach the rasteriser",
-      "url": "https://github.com/xcl-dev/xcl/pull/1350",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "216c3171ed042114ac9c4f0eb32f55be4f9ed4a0",
-      "updated_at": "2026-11-30T02:01:27Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that a VS with SV_RenderTargetArrayIndex or SV_ViewportArrayIndex routes primitives to the expected slice and viewport in an instanced pass, and that a VS without these outputs produces unchanged HLSL.",
-      "red_flags": [
-        "DXC-dependent assertions are skipped silently when dxc::location() fails, so the VS/GS compile check may not run in CI.",
-        "Misc-vector bit layout (layer [10:0], viewport [19:16]) is taken from a Mesa code comment and is not validated against hardware in the tests",
-        "System-value IDs 4 and 5 are hardcoded magic numbers in emit.rs and out_struct; no named constants."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5361,6 +5328,16 @@
       "head_sha": "fe5b1f3b81b1ef64242c7ad1a8ef5f075b68d74a",
       "checked_by": [
         "jsalzy",
+        "throny"
+      ]
+    },
+    {
+      "number": 1350,
+      "title": "Recompiler: a VS's layer and viewport index reach the rasteriser",
+      "url": "https://github.com/xcl-dev/xcl/pull/1350",
+      "head_sha": "216c3171ed042114ac9c4f0eb32f55be4f9ed4a0",
+      "checked_by": [
+        "relativespace2K",
         "throny"
       ]
     },
