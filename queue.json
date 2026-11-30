@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T17:30:07Z",
+  "generated_at": "2026-11-30T17:31:48Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 522,
-    "needing_tests": 218,
+    "gate_passing_candidates": 520,
+    "needing_tests": 216,
     "ready_to_merge": 25,
-    "llm_cached": 218,
+    "llm_cached": 216,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1079,7 +1079,7 @@
       "author": "upipibi",
       "base": "main",
       "head_sha": "4db1a2a4a3d03b3f5eb559670c1f584fbbdd055c",
-      "updated_at": "2026-11-30T17:27:21Z",
+      "updated_at": "2026-11-30T17:28:50Z",
       "goal": false,
       "gpu_targets": [
         "amd"
@@ -3292,37 +3292,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3052,
-      "title": "D3D12.X: two-pass mesh stages never bind a memory window at GPU VA 0",
-      "url": "https://github.com/xcl-dev/xcl/pull/3052",
-      "author": "Raul-Paiva",
-      "base": "main",
-      "head_sha": "a92173997a3f436f324f481dbf17bfe1b4119595",
-      "updated_at": "2026-11-30T10:45:37Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify DispatchMesh and ExecuteIndirect(DispatchMesh) two-pass stages bind windows u2-u5 with non-null addresses when a window has no GPU buffer, including a layout with a gap. Run the mesh and PSO bind tests.",
-      "red_flags": [
-        "Defensive fix; the author reports the changed path never triggers on their setup, so no runtime reproduction exists",
-        "New test covers only the window_view helper, not prepare_two_pass_stage output for a missing-buffer layout",
-        "Cross-reference to #2920 is unclear and its quoted text is cut off"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3039,
       "title": "D3D12.X: XCL_TEXTURE_SYSMEM puts streamed texture levels in system memory",
       "url": "https://github.com/xcl-dev/xcl/pull/3039",
@@ -3594,37 +3563,6 @@
         "Test code is taken from another contributor's PR; verify licensing and provenance before merging",
         "Hardcoded fixture counts (32_775 insts, 16_385 rpo, 120 reloads) are brittle to unrelated analysis changes",
         "Env-gated benchmark and DXIL baseline comparison paths are not exercised by default CI"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2748,
-      "title": "D3D12.X: a device hang names Windows' GPU timeout when it was one",
-      "url": "https://github.com/xcl-dev/xcl/pull/2748",
-      "author": "Raul-Paiva",
-      "base": "main",
-      "head_sha": "ba84c7a033902946204292e178f684e3079d5424",
-      "updated_at": "2026-11-30T10:45:39Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "On a device removal with 0x887a0006/0x887a0007, check that the log names TdrDelay/TdrLevel and reports whether a Display 4101 event exists in the System log, without elevation. Confirm the removal path is not delayed not",
-      "red_flags": [
-        "Diff is truncated mid-test; the last test is unfinished and the real.rs/mod.rs changes are listed but not shown.",
-        "Test uses ERROR_EVT_INVALID_QUERY and crate::gpu::recomp::runner::skip_test, but the file imports neither, so it may not compile.",
-        "removal_note blocks the calling thread for up to the wait time (sleeping 250 ms per poll) on the device-removal path."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
