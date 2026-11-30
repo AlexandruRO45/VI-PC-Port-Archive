@@ -13,4 +13,25 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
     }
     println!("cargo:rerun-if-changed=build.rs");
+    embed_locales();
+}
+
+fn embed_locales() {
+    use std::{env, fs, path::PathBuf};
+
+    let dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../locales");
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let mut files: Vec<_> = fs::read_dir(dir)
+        .expect("read locales")
+        .map(|entry| entry.expect("read locale entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    files.sort();
+    let mut generated = String::from("const CATALOGS: &[&str] = &[\n");
+    for file in files {
+        generated.push_str(&format!("include_str!({file:?}),\n"));
+    }
+    generated.push_str("];\n");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    fs::write(out.join("locales.rs"), generated).expect("embed locales");
 }

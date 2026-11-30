@@ -194,10 +194,7 @@ namespace Foxhound
             return Windows10() && !File.Exists(Path.Combine(Path.Combine(here, "D3D12"), "D3D12Core.dll"));
         }
 
-        public const string Question =
-            "This is Windows 10. Its own Direct3D 12 refuses the root signatures the game's translated shaders need, and the game would stop at the start.\n\n" +
-            "Microsoft's newer runtime (the D3D12 Agility SDK, D3D12Core.dll) takes them. Download it now from nuget.org (about 20 MB, once)?\n\n" +
-            "It goes into the D3D12 folder beside victory.exe and is kept only when Microsoft signed it. It is Microsoft's, under Microsoft's licence (saved beside it).";
+        public static string Question { get { return Locale.Text("gui.d3d.question"); } }
     }
 
     static class MemoryCheck
@@ -231,13 +228,8 @@ namespace Foxhound
             double most = MostPageFileGb();
             if (most < 0) return ManagedWarning(s, ram);
             if (ram + most >= Needed) return null;
-            string file = most == 0 ? "no page file" : string.Format("a page file of at most {0:0} GB", most);
-            return string.Format(
-                "Windows can give programs at most {0:0} GB of memory on this PC: {1:0} GB of RAM and {2}.\n\n" +
-                "While the game runs, the test PC uses about 48 GB of it. When Windows runs out, the game stops, often with \"Failed to allocate\".\n\n" +
-                "Fix: Start, type \"View advanced system settings\", then Performance: Settings, Advanced, Virtual memory: Change. Tick \"Automatically manage paging file size for all drives\" (or set a maximum of at least {3:0} MB), then restart Windows.\n\n" +
-                "Play anyway?",
-                ram + most, ram, file, Math.Ceiling(Needed - ram) * 1024);
+            string file = most == 0 ? Locale.Text("gui.memory.no_page") : Locale.Text("gui.memory.page_size", most);
+            return Locale.Text("gui.memory.warning", ram + most, ram, file, Math.Ceiling(Needed - ram) * 1024);
         }
 
         // For a page file whose size Windows manages: null when it can grow far enough, else the
@@ -294,16 +286,12 @@ namespace Foxhound
             string where = string.Join(", ", drives.ToArray());
             // (Space freed helps only while Windows' own cap is far enough off.)
             bool byDisk = now + free < cap && ram + cap >= Needed;
-            return string.Format(
-                "Windows manages the page file's size, but it can grow only so far: Windows can give programs at most about {0:0} GB of memory on this PC ({1:0} GB of RAM, a page file of {2:0} GB now on {3}, {4}).\n\n" +
-                "While the game runs, the test PC uses about 48 GB of it. When Windows runs out, the game stops, often with \"Failed to allocate\".\n\n" +
-                "Fix: {5}, then restart Windows.\n\n" +
-                "Play anyway?",
+            return Locale.Text("gui.memory.managed",
                 reach, ram, now, where,
-                byDisk ? string.Format("{0:0} GB free there", free) : string.Format("Windows grows it to at most {0:0} GB there", cap),
+                byDisk ? Locale.Text("gui.memory.disk_free", free) : Locale.Text("gui.memory.disk_cap", cap),
                 byDisk
-                    ? string.Format("free at least {0:0} GB on {1}, or put the page file on a drive with more free space (Start, type \"View advanced system settings\", then Performance: Settings, Advanced, Virtual memory: Change)", Math.Ceiling(Needed - reach), where)
-                    : string.Format("set a page file of a fixed size instead (Start, type \"View advanced system settings\", then Performance: Settings, Advanced, Virtual memory: Change; untick \"Automatically manage\", choose \"Custom size\" with a maximum of at least {0:0} MB)", Math.Ceiling(Needed - ram) * 1024));
+                    ? Locale.Text("gui.memory.free_space", Math.Ceiling(Needed - reach), where)
+                    : Locale.Text("gui.memory.fixed_size", Math.Ceiling(Needed - ram) * 1024));
         }
 
         // The registry's page file entries ("path min max" in MB), null when they cannot be read.
@@ -431,12 +419,31 @@ namespace Foxhound
 
     class Opt
     {
-        public string Key, Label, Otherwise, Hint;
-        public string[] Values, Names;
-        public bool Live;   // takes effect at once, in a running game
-        public Opt(string key, string label, bool live, string otherwise, string[] values, string[] names, string hint)
+        public readonly string Key, Otherwise;
+        public readonly string[] Values;
+        public readonly bool Live;   // takes effect at once, in a running game
+        public string LabelKey { get { return "gui.option." + Key + ".label"; } }
+        public string Hint { get { return Locale.Text("gui.option." + Key + ".hint"); } }
+
+        public Opt(string key, bool live, string otherwise, params string[] values)
         {
-            Key = key; Label = label; Live = live; Otherwise = otherwise; Values = values; Names = names; Hint = hint;
+            Key = key; Live = live; Otherwise = otherwise; Values = values;
+        }
+
+        public string[] Names(Card card)
+        {
+            string[] names = new string[Values.Length];
+            for (int i = 0; i < Values.Length; i++)
+            {
+                string value = Values[i];
+                string key = "gui.option." + Key + "." + value;
+                if (Key == "language") names[i] = Locale.ChoiceName(value);
+                else if (Key == "vram" && value == "auto")
+                    names[i] = Locale.Text(key, card.Gb > 0
+                        ? Locale.Text("gui.hardware.card", card.Name, card.Gb) : Locale.Text("gui.hardware.not_found"));
+                else names[i] = Locale.Text(Key == "framegen" && value == "1" && card.Rtx50 ? key + "_rtx50" : key);
+            }
+            return names;
         }
     }
 
@@ -444,65 +451,22 @@ namespace Foxhound
     {
         public static Opt[] Options(Card card)
         {
-            string cardText = card.Gb > 0 ? string.Format("{0}, {1:0.#} GB", card.Name, card.Gb) : "not found";
             return new Opt[] {
-                new Opt("resolution", "Resolution", false, "1440",
-                    new string[] { "1080", "1440", "4k" },
-                    new string[] { "1080p class: Series S profile (lightest)", "1440p: Series X profile (tested)", "4K: Series X profile" },
-                    "The console profile the title is told it runs on, and its output size. Series S: the title's own low-resolution scene (1080p output), the lightest on the card's memory; for cards under 12 GB, with DLSS and Frame Generation as on Series X. 1440p on the Series X profile is the tested choice. 4K is the profile's stock output (scene 1440p unless DLSS sets it)."),
-                new Opt("dlss", "DLSS", false, "balanced",
-                    new string[] { "off", "dlaa", "quality", "balanced", "performance" },
-                    new string[] { "Off (the title's own upscaling)", "DLAA (scene at full size)", "Quality (scene at 67%)", "Balanced (scene at 58%)", "Performance (scene at 50%)" },
-                    "NVIDIA RTX cards, both profiles (on Series S it takes the place of the title's own upscaling to 1080p). Needs the folder of NVIDIA's Streamline SDK (set above; NVIDIA's licence does not let it be shipped here). A smaller scene is less work for the card; where the processor is the limit it changes nothing."),
-                new Opt("framegen", "Frame Generation", false, "0",
-                    card.Rtx50 ? new string[] { "0", "1", "3", "4", "fsr", "lossless" } : new string[] { "0", "1", "fsr", "lossless" },
-                    card.Rtx50
-                        ? new string[] { "Off", "2x (needs DLSS)", "3x (Multi Frame Generation, untested)", "4x (Multi Frame Generation, untested)", "AMD FSR 3, 2x", "Lossless Scaling (start it yourself)" }
-                        : new string[] { "Off", "On (RTX 40 or later, needs DLSS)", "AMD FSR 3, 2x", "Lossless Scaling (start it yourself)" },
-                    "DLSS Frame Generation: frames between the title's are made by the card (smoother, not more responsive; best from 30 fps up). Needs DLSS on, hardware-accelerated GPU scheduling in Windows, and full screen (in a window it shows no extra frames). 3x and 4x (RTX 50 only) are DLSS Multi Frame Generation, not tested here. " +
-                    "AMD FSR 3: frames between the title's made in the game from its depth and motion vectors, with the picture without the interface (any card; on the Series X profile it needs DLSS upscaling, and choosing it sets DLSS to Balanced). Needs AMD's FidelityFX files (amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_framegeneration_dx12.dll from AMD's FidelityFX SDK, MIT licence) in a fidelityfx folder beside victory.exe. On the development PC: about 27 rendered and 54 shown a second, smoother, but with artefacts where frames differ most at this base rate (rain, hard edges such as binocular and letterbox borders, thin details); with DLSS Quality the whole PC froze after a few minutes of busy play, with Balanced not in 14 minutes. " +
-                    "Lossless Scaling: the game is set up for the Lossless Scaling app's frame generation, which you start yourself (LSFG, X2 or Adaptive, then Scale and click the game): borderless full screen, DLSS Frame Generation off, frames shown at the next refresh. It sees the finished picture, so the interface and small bright details can smear, and it shares the card with the game: on the development PC busy scenes fell to 15 rendered and 30 shown a second. This choice sets the game up as in the one session that did not freeze there (a window, DLSS Balanced, 2.5 GB of the card left to the app, our helper threads at normal priority); with DLSS Quality and full screen two sessions froze the whole PC. " +
-                    "Experimental: reports of the title stopping at its first loading with DLSS on: with the 60 fps frame rate (RTX 4090, RTX 5070 Ti), and with 30 fps on a PC whose memory for programs (RAM and page file) was nearly used up (RTX 5070, issue #9)."),
-                new Opt("display", "Display", false, "fullscreen",
-                    new string[] { "fullscreen", "borderless", "windowed" },
-                    new string[] { "Fullscreen (borderless, fills the monitor)", "Borderless window", "Window with a title bar (shows fps)" },
-                    "How the game's window is shown (the game sets it when it starts). Exclusive fullscreen is not available."),
-                new Opt("vram", "VRAM limit", false, "auto",
-                    new string[] { "auto", "6", "8", "10", "12", "16", "20", "24" },
-                    new string[] { "Auto (what Windows gives; card: " + cardText + ")", "6 GB", "8 GB", "10 GB", "12 GB", "16 GB", "20 GB", "24 GB" },
-                    "The most of the card's memory the layer plans with. Auto: the budget Windows reports. A lower limit leaves memory to other programs and keeps a small card from overflowing into the PC's memory (which is slow). The tested setup uses 11.6 GB at 1440p; under 12 GB choose the Series S profile."),
-                new Opt("textures", "Texture loading", false, "auto",
-                    new string[] { "auto", "sharp", "ondemand" },
-                    new string[] { "Auto (all detail)", "All detail loaded (sharp)", "Detail on demand (less VRAM, blurry or missing textures)" },
-                    "All detail loaded: every texture level is put on the card. On demand: levels are loaded as they are needed; less memory, but on a full card textures stay blurry or missing (Series S test at 6 GB, 2026-11-28). Auto: all detail on every card."),
-                new Opt("water", "Water", false, "light",
-                    new string[] { "light", "nopatches" },
-                    new string[] { "With its light (dark patches can show)", "No dark patches (darker water, faster)" },
-                    "The water's see-through light is made tile by tile by two of the game's programs whose translation for NVIDIA cards leaves some tiles black: dark patches around boats, people and floating objects. Leaving them out removes every patch and about 15 ms of the card's work a frame in water scenes, and the water looks darker and bluer (no teal glow). A real fix of the translation would bring the light back without the patches."),
-                new Opt("ambient", "Dark areas", false, "0.8",
-                    new string[] { "0.6", "0.8", "1.0", "1.3", "1.6" },
-                    new string[] { "Darker (0.6)", "As tested (0.8)", "Brighter (1.0)", "Bright (1.3)", "Brightest (1.6)" },
-                    "Ray tracing is off: an estimate stands in for the light that reaches rooms and shadows indirectly. This is the share of that estimate that is used; a higher value lifts dark rooms and shadows."),
-                new Opt("fps", "Frame rate", false, "title",
-                    new string[] { "title", "40", "60" },
-                    new string[] { "30 fps (the title's own)", "40 fps (experimental)", "60 fps (up to 60; uneven in busy scenes)" },
-                    "The rate the title is told to run at (its own setting is 30; its frame time, its limiter and its simulation step follow, so the game is not faster, only smoother). The layer needs about 26 ms a frame in gameplay on the tested PC, so 40 is near what it reaches and 60 is not reached yet; frames then come as fast as they are made. Frame Generation doubles what is shown. Experimental: with 60 fps and DLSS two runs stopped where the world first loads (\"Failed to allocate upload buffer\", issue #9); at 30 fps one PC did too, with its memory for programs (RAM and page file) nearly used up."),
-                new Opt("profile", "Profile", false, "1",
-                    new string[] { "1", "2", "3", "4" },
-                    new string[] { "Profile 1 (the saves so far)", "Profile 2", "Profile 3", "Profile 4" },
-                    "Separate players on one PC: each profile has its own saves and game settings (a data folder of its own under %LOCALAPPDATA%\victory), and its own name in the game (Player, Player 2, ...). Profile 1 is the folder every earlier version used."),
-                new Opt("priority", "Process priority", true, "normal",
-                    new string[] { "normal", "above", "high" },
-                    new string[] { "Normal", "Above normal", "High" },
-                    "The priority Windows gives the game's process. Changes at once. Higher can steady frame times when other programs are busy."),
-                new Opt("build", "Layer build", false, "release",
-                    new string[] { "release", "diag" },
-                    new string[] { "Release", "Diagnostics (slower; F2 saves the frame)" },
-                    "Diagnostics: for finding faults. Needs victory-diag.exe beside the launcher (built from the source with the diagnostics feature; not in the release). While playing, F2 saves the frame being drawn, with everything needed to look at it later, under %LOCALAPPDATA%\\foxhound\\captures (several GB each)."),
-                new Opt("log", "Log", false, "full",
-                    new string[] { "full", "warn" },
-                    new string[] { "Full (for bug reports)", "Warnings only" },
-                    "What a run writes to its log file (about 50 MB an hour when full; the last 8 logs are kept)."),
+                new Opt("language", true, "auto", Locale.Choices),
+                new Opt("resolution", false, "1440", "1080", "1440", "4k"),
+                new Opt("dlss", false, "balanced", "off", "dlaa", "quality", "balanced", "performance"),
+                new Opt("framegen", false, "0", card.Rtx50
+                    ? new string[] { "0", "1", "3", "4", "fsr", "lossless" } : new string[] { "0", "1", "fsr", "lossless" }),
+                new Opt("display", false, "fullscreen", "fullscreen", "borderless", "windowed"),
+                new Opt("vram", false, "auto", "auto", "6", "8", "10", "12", "16", "20", "24"),
+                new Opt("textures", false, "auto", "auto", "sharp", "ondemand"),
+                new Opt("water", false, "light", "light", "nopatches"),
+                new Opt("ambient", false, "0.8", "0.6", "0.8", "1.0", "1.3", "1.6"),
+                new Opt("fps", false, "title", "title", "40", "60"),
+                new Opt("profile", false, "1", "1", "2", "3", "4"),
+                new Opt("priority", true, "normal", "normal", "above", "high"),
+                new Opt("build", false, "release", "release", "diag"),
+                new Opt("log", false, "full", "full", "warn"),
             };
         }
 
@@ -539,7 +503,7 @@ namespace Foxhound
             "VICTORY_DLSS", "VICTORY_DLSS_MODE", "VICTORY_FRAMEGEN", "VICTORY_STREAMLINE_DIR", "VICTORY_VRAM_BUDGET_MB",
             "VICTORY_FRAME_INTERVAL_MS", "VICTORY_RECORD", "VICTORY_LOG", "VICTORY_GAME_DIR", "VICTORY_LEVELS_ON_DEMAND", "VICTORY_RIPE_BLOCKS",
             "VICTORY_AMBIENT", "VICTORY_AMBIENT_AIR", "VICTORY_AMBIENT_SPECULAR", "VICTORY_DISPLAY", "VICTORY_LAUNCHER_KEYS", "VICTORY_CONTROLS_FILE",
-            "VICTORY_PLACED_ORDER", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG", "VICTORY_TEARING", "VICTORY_FSR_FRAMEGEN", "VICTORY_LEAVE_OUT", "VICTORY_HELPER_PRIORITY", "VICTORY_FG_RECT", "VICTORY_FG_BARS_CLEAR",
+            "VICTORY_PLACED_ORDER", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG", "VICTORY_TEARING", "VICTORY_FSR_FRAMEGEN", "VICTORY_LEAVE_OUT", "VICTORY_HELPER_PRIORITY", "VICTORY_FG_RECT", "VICTORY_FG_BARS_CLEAR", "VICTORY_MENU_LANGUAGE",
         };
 
         public static bool SeriesS(Store s) { return s.Get("resolution", "1440") == "1080"; }
@@ -747,32 +711,34 @@ namespace Foxhound
             Monitor(out width, out height, out hz);
             double ram = MemoryCheck.RamGb();
             int threads = Environment.ProcessorCount;
-            found = string.Format("Graphics card: {0}\nMonitor: {1}\nRAM: {2}\nProcessor: {3} threads",
-                card.Gb > 0 ? string.Format("{0}, {1:0.#} GB", card.Name, card.Gb) : "not found",
-                width > 0 ? string.Format("{0} x {1}{2}", width, height, hz > 1 ? ", " + hz + " Hz" : "") : "not found",
-                // (Windows reports a little less than is installed: 31.2 of 32 GB.)
-                ram > 0 ? string.Format("{0:0} GB", Math.Ceiling(ram)) : "not found",
+            string missing = Locale.Text("gui.hardware.not_found");
+            string monitor = width > 0 ? (hz > 1 ? Locale.Text("gui.hardware.monitor_hz", width, height, hz) : Locale.Text("gui.hardware.monitor", width, height)) : missing;
+            found = Locale.Text("gui.recommend.detected",
+                card.Gb > 0 ? Locale.Text("gui.hardware.card", card.Name, card.Gb) : missing,
+                monitor,
+                // Windows reports a little less than is installed: 31.2 of 32 GB.
+                ram > 0 ? Locale.Text("gui.hardware.memory", Math.Ceiling(ram)) : missing,
                 threads);
             List<KeyValuePair<string, string>> picks = new List<KeyValuePair<string, string>>();
             // The console profile and the output: by the card's memory, then by the monitor (v0.8.2 tiers; measured on a
             // 12 GB card only, the others follow from memory use: the Series X profile takes about 11.6 GB at 1440p).
             string res = store.Get("resolution", "1440");
-            if (card.Gb <= 0) notes.Add("No graphics card was found: the resolution is left as it is.");
+            if (card.Gb <= 0) notes.Add(Locale.Text("gui.recommend.gpu_missing"));
             else if (card.Gb < 10)
             {
                 res = "1080";
-                notes.Add(string.Format("{0:0} GB of card memory: the Series S profile (1080p inside), the lightest on memory. Close other programs that use the graphics card.", card.Gb));
+                notes.Add(Locale.Text("gui.recommend.gpu_low", card.Gb));
             }
             else if (card.Gb >= 15.5 && height >= 2160)
             {
                 res = "4k";
-                notes.Add("4K monitor and 16 GB or more of card memory: 4K output. Not tested on the development PC, which has a 1440p monitor.");
+                notes.Add(Locale.Text("gui.recommend.gpu_4k"));
             }
             else
             {
                 res = "1440";
-                if (height > 0 && height < 1440) notes.Add(string.Format("The monitor is {0} x {1}: the 1440p picture is scaled to it.", width, height));
-                else if (height >= 2160) notes.Add("4K monitor, but under 16 GB of card memory: 1440p, scaled to the monitor.");
+                if (height > 0 && height < 1440) notes.Add(Locale.Text("gui.recommend.monitor_scale", width, height));
+                else if (height >= 2160) notes.Add(Locale.Text("gui.recommend.gpu_4k_upscale"));
             }
             picks.Add(new KeyValuePair<string, string>("resolution", res));
             // DLSS: the scene's size. The processor is the limit on the tested PC, so the sharper modes cost little.
@@ -790,11 +756,11 @@ namespace Foxhound
                 // call blocked about 67 ms a frame), cost 1.4 GB of card memory and smeared the interface when
                 // the picture without it was missing.
                 if (series >= 40)
-                    notes.Add("Frame Generation is left off: on the tested PC it dropped the game to 14 fps and smeared the interface. It can still be turned on by hand.");
+                    notes.Add(Locale.Text("gui.recommend.framegen_off"));
                 picks.Add(new KeyValuePair<string, string>("framegen", generate ? "1" : "0"));
             }
             else if (card.Nvidia && series >= 20 && Settings.StreamlineDir(store).Length == 0)
-                notes.Add("DLSS is not set up: choose the Streamline folder above, then press this button again.");
+                notes.Add(Locale.Text("gui.recommend.dlss_unavailable"));
             // 60: the title's limit lifted. On the tested PC (2026-11-30, 300 s from the bench save) gameplay went from
             // 30.0 to 38.8 fps median (never under 33.5 there), busy scenes from 30.0 to 31.7, the picture the same.
             // The two stops with 60 (issue #9) were PCs short of memory for programs: 60 only with 30 GB of RAM or
@@ -802,17 +768,17 @@ namespace Foxhound
             // v0.8.2 (user's choice, 2026-11-30): a steady 30 is recommended for everyone; 60 raises light scenes
             // only and makes the rate swing between them and busy ones.
             picks.Add(new KeyValuePair<string, string>("fps", "title"));
-            if (ram >= 30 && threads >= 12) notes.Add("Frame rate 30, steady. 60 can be chosen by hand: more frames in light scenes (about 39 fps tested), busy city scenes stay near 20-30, so the rate swings.");
-            else notes.Add("Frame rate 30, steady (60 also needs 30 GB of RAM and 12 processor threads or more).");
+            if (ram >= 30 && threads >= 12) notes.Add(Locale.Text("gui.recommend.fps_30_fast"));
+            else notes.Add(Locale.Text("gui.recommend.fps_30"));
             picks.Add(new KeyValuePair<string, string>("vram", "auto"));
             picks.Add(new KeyValuePair<string, string>("textures", "auto"));
             picks.Add(new KeyValuePair<string, string>("ambient", "0.8"));
             // v0.8.2 fixed the water's dark blocks: its lighting is on again for everyone.
             picks.Add(new KeyValuePair<string, string>("water", "light"));
-            if (card.Amd) notes.Add("AMD card: no DLSS; the game's own FidelityFX upscaling is used. AMD FSR 3 frame generation can be turned on by hand (smoother, some artefacts in rain and on edges).");
-            if (generate) notes.Add("Frame rate 30 with Frame Generation: 60 frames a second are shown.");
-            if (ram > 0 && ram < 30) notes.Add(string.Format("{0:0} GB of RAM: the tested PC has 32 GB, and the game uses about 48 GB of memory in all. The page file must cover the rest (Play warns when it cannot).", ram));
-            if (threads < 12) notes.Add(string.Format("{0} processor threads (tested: 16): the processor is the limit in busy scenes, expect under 30 fps there.", threads));
+            if (card.Amd) notes.Add(Locale.Text("gui.recommend.gpu_amd"));
+            if (generate) notes.Add(Locale.Text("gui.recommend.framegen_on"));
+            if (ram > 0 && ram < 30) notes.Add(Locale.Text("gui.recommend.ram_low", ram));
+            if (threads < 12) notes.Add(Locale.Text("gui.recommend.threads_low", threads));
             return picks;
         }
 
@@ -825,7 +791,7 @@ namespace Foxhound
             List<KeyValuePair<string, string>> picks = For(store, card, out found, notes);
             Opt[] options = Settings.Options(card);
             StringBuilder text = new StringBuilder();
-            text.Append("Found on this PC\n").Append(found).Append("\n\nRecommended\n");
+            text.Append(Locale.Text("gui.recommend.overview", found));
             int changes = 0;
             foreach (KeyValuePair<string, string> pick in picks)
             {
@@ -833,24 +799,31 @@ namespace Foxhound
                 if (o == null) continue;
                 int to = Array.IndexOf(o.Values, pick.Value), from = Array.IndexOf(o.Values, store.Get(o.Key, o.Otherwise));
                 if (to < 0) continue;
-                text.Append(o.Label).Append(": ").Append(o.Names[to]);
-                if (from != to) { changes++; text.Append("   (now: ").Append(from < 0 ? "?" : o.Names[from]).Append(")"); }
+                string[] names = o.Names(card);
+                text.Append(Locale.Text("gui.recommend.entry", Locale.Text(o.LabelKey), names[to]));
+                if (from != to)
+                {
+                    changes++;
+                    text.Append(Locale.Text("gui.recommend.previous", from < 0 ? "?" : names[from]));
+                }
                 text.Append("\n");
             }
             if (notes.Count > 0)
             {
-                text.Append("\nNotes\n");
+                text.Append(Locale.Text("gui.recommend.notes"));
                 foreach (string note in notes) text.Append("- ").Append(note).Append("\n");
             }
-            text.Append("\nMeasured on one PC (RTX 4070 SUPER 12 GB, 1440p). For other hardware these are rules, not test results.");
+            text.Append(Locale.Text("gui.recommend.tested"));
             if (changes == 0)
             {
                 if (quiet) return false;
-                MessageBox.Show(owner, text + "\n\nThe settings are these already.", "Recommended settings", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(owner, text + Locale.Text("gui.recommend.already"), Locale.Text("gui.recommend.title"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return false;
             }
-            if (MessageBox.Show(owner, text + string.Format("\n\nSet {0}?", changes == 1 ? "this 1 setting" : "these " + changes + " settings"),
-                    "Recommended settings", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            if (MessageBox.Show(owner, text + (changes == 1
+                    ? Locale.Text("gui.recommend.confirm_one")
+                    : Locale.Text("gui.recommend.confirm_many", changes)),
+                    Locale.Text("gui.recommend.title"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return false;
             foreach (KeyValuePair<string, string> pick in picks) store.Set(pick.Key, pick.Value);
             store.Save();
@@ -890,11 +863,13 @@ namespace Foxhound
         public static void Fit(Form f)
         {
             float k = Dpi / 96f;
-            if (Math.Abs(k - 1f) < 0.01f) return;
             Point at = f.Location;
             Size before = f.ClientSize;
-            f.Scale(new SizeF(k, k));
-            f.Location = at;
+            if (Math.Abs(k - 1f) >= 0.01f)
+            {
+                f.Scale(new SizeF(k, k));
+                f.Location = at;
+            }
             // Windows keeps a window within the screen: what does not fit is reached by scrolling.
             Size full = new Size((int)Math.Round(before.Width * k), (int)Math.Round(before.Height * k));
             Rectangle work = Screen.FromPoint(at).WorkingArea;
@@ -931,10 +906,10 @@ namespace Foxhound
         public static readonly Font Small = Scaling.Font("Segoe UI", 8.5f);
         public static readonly Font Head = Scaling.Font("Segoe UI Semibold", 17f);
 
-        public static Button Button(string text, bool accent)
+        public static Button Button(string key, bool accent)
         {
             Button b = new Button();
-            b.Text = text;
+            Locale.Bind(b, key);
             b.FlatStyle = FlatStyle.Flat;
             b.FlatAppearance.BorderColor = accent ? Accent : Color.FromArgb(70, 75, 88);
             b.BackColor = accent ? Accent : Panel;
@@ -944,10 +919,10 @@ namespace Foxhound
             return b;
         }
 
-        public static Label Label(string text, Font font, Color color)
+        public static Label Label(string key, Font font, Color color)
         {
             Label l = new Label();
-            l.Text = text; l.Font = font; l.ForeColor = color; l.BackColor = Color.Transparent; l.AutoSize = true;
+            Locale.Bind(l, key); l.Font = font; l.ForeColor = color; l.BackColor = Color.Transparent; l.AutoSize = true;
             return l;
         }
     }
@@ -961,7 +936,9 @@ namespace Foxhound
         readonly Dictionary<string, ComboBox> boxes = new Dictionary<string, ComboBox>();
         readonly Dictionary<string, string> atStart = new Dictionary<string, string>();
         bool filling;
-        public Label Hint;
+        readonly TextBox hint;
+        Opt shownOption;
+        string shownHint;
         public event Action<Opt> Changed;
 
         public OptionsPanel(Store store, Card card, bool menu, int width)
@@ -973,7 +950,7 @@ namespace Foxhound
             int y = 0, labelWidth = 130, tagWidth = menu ? 96 : 0;
             foreach (Opt o in options)
             {
-                Label l = Theme.Label(o.Label, Theme.Body, Theme.Text);
+                Label l = Theme.Label(o.LabelKey, Theme.Body, Theme.Text);
                 l.Location = new Point(0, y + 5);
                 Controls.Add(l);
                 ComboBox c = new ComboBox();
@@ -982,7 +959,6 @@ namespace Foxhound
                 c.BackColor = Theme.Panel; c.ForeColor = Theme.Text; c.Font = Theme.Body;
                 c.Location = new Point(labelWidth, y);
                 c.Width = width - labelWidth - tagWidth - (menu ? 10 : 0);
-                c.Items.AddRange(o.Names);
                 c.Tag = o;
                 c.SelectedIndexChanged += OnPick;
                 c.Enter += delegate(object sender, EventArgs e) { ShowHint((Opt)((ComboBox)sender).Tag); };
@@ -990,19 +966,21 @@ namespace Foxhound
                 boxes[o.Key] = c;
                 if (menu)
                 {
-                    Label tag = Theme.Label(o.Live ? "at once" : "after restart", Theme.Small, o.Live ? Theme.Good : Theme.Accent);
+                    Label tag = Theme.Label(o.Live ? "gui.option.live" : "gui.option.restart", Theme.Small, o.Live ? Theme.Good : Theme.Accent);
                     tag.Location = new Point(width - tagWidth, y + 6);
                     Controls.Add(tag);
                 }
                 y += 32;
             }
-            Hint = new Label();
-            Hint.Font = Theme.Small; Hint.ForeColor = Theme.Dim; Hint.BackColor = Theme.Back;
-            Hint.Location = new Point(0, y + 4);
-            Hint.Size = new Size(width, 64);
-            Controls.Add(Hint);
+            hint = new TextBox();
+            hint.Font = Theme.Small; hint.ForeColor = Theme.Dim; hint.BackColor = Theme.Back;
+            hint.Location = new Point(0, y + 4);
+            hint.Size = new Size(width, 64);
+            hint.ReadOnly = true; hint.Multiline = true; hint.ScrollBars = ScrollBars.Vertical;
+            hint.BorderStyle = BorderStyle.None; hint.TabStop = false;
+            Controls.Add(hint);
             Height = y + 72;
-            Fill();
+            Translate();
             foreach (Opt o in options) atStart[o.Key] = store.Get(o.Key, o.Otherwise);
         }
 
@@ -1013,7 +991,8 @@ namespace Foxhound
             foreach (Opt o in options)
             {
                 ComboBox c = boxes[o.Key];
-                int at = Array.IndexOf(o.Values, store.Get(o.Key, o.Otherwise));
+                string value = store.Get(o.Key, o.Otherwise);
+                int at = Array.IndexOf(o.Values, o.Key == "language" ? Locale.Choice(value) : value);
                 c.SelectedIndex = at < 0 ? Array.IndexOf(o.Values, o.Otherwise) : at;
             }
             bool dlss = Settings.DlssUsable(store, card);
@@ -1033,13 +1012,47 @@ namespace Foxhound
             return n;
         }
 
+        public void Translate()
+        {
+            filling = true;
+            foreach (Opt o in options)
+            {
+                ComboBox box = boxes[o.Key];
+                box.Items.Clear();
+                box.Items.AddRange(o.Names(card));
+            }
+            Fill();
+            TranslateHint();
+        }
+
+        public void ShowHint(string key)
+        {
+            shownOption = null;
+            shownHint = key;
+            TranslateHint();
+        }
+
         void ShowHint(Opt o)
         {
-            string more = "";
-            if (o.Key == "dlss" && !Settings.DlssUsable(store, card) || o.Key == "framegen" && !Settings.DlssUsable(store, card) && store.Get("framegen", "0") != "lossless")
-                more = Settings.SeriesS(store) ? " (Not with the Series S profile.)"
-                    : !card.Nvidia && card.Gb > 0 ? " (No NVIDIA card found.)" : " (Set the Streamline folder in the launcher window first.)";
-            Hint.Text = o.Hint + more;
+            shownOption = o;
+            TranslateHint();
+        }
+
+        void TranslateHint()
+        {
+            Opt o = shownOption;
+            string text;
+            if (o == null) text = shownHint == null ? "" : Locale.Text(shownHint);
+            else
+            {
+                string more = "";
+                if ((o.Key == "dlss" || o.Key == "framegen" && store.Get("framegen", "0") != "lossless") && !Settings.DlssUsable(store, card))
+                    more = Settings.SeriesS(store) ? Locale.Text("gui.option.unavailable_series_s")
+                        : !card.Nvidia && card.Gb > 0 ? Locale.Text("gui.option.unavailable_nvidia")
+                        : Locale.Text("gui.option.unavailable_streamline");
+                text = o.Hint + more;
+            }
+            hint.Text = text.Replace("\n", "\r\n");
         }
 
         void OnPick(object sender, EventArgs e)
@@ -1068,14 +1081,14 @@ namespace Foxhound
 
         public LoadingForm()
         {
-            Text = "Foxhound";
+            Locale.Bind(this, "gui.brand");
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false; MinimizeBox = false; ControlBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Theme.Back;
             AutoScaleMode = AutoScaleMode.None;
             ClientSize = new Size(560, 236);
-            Label head = Theme.Label("Getting ready", Theme.Head, Theme.Text);
+            Label head = Theme.Label("gui.loading.title", Theme.Head, Theme.Text);
             head.Location = new Point(24, 18);
             stage = Theme.Label("", Theme.Body, Theme.Text);
             stage.Location = new Point(26, 66);
@@ -1085,10 +1098,10 @@ namespace Foxhound
             detail = new Label();
             detail.Font = Theme.Small; detail.ForeColor = Theme.Dim;
             detail.Location = new Point(26, 114); detail.Size = new Size(508, 66);
-            Button cancel = Theme.Button("Cancel", false);
+            Button cancel = Theme.Button("gui.loading.cancel", false);
             cancel.Location = new Point(444, 186); cancel.Width = 90;
             cancel.Click += delegate { if (Cancelled != null) Cancelled(); };
-            skip = Theme.Button("Skip: compile while playing", false);
+            skip = Theme.Button("gui.loading.skip", false);
             skip.Location = new Point(236, 186); skip.Width = 198;
             skip.Visible = false;
             skip.Click += delegate { skip.Enabled = false; if (Skipped != null) Skipped(); };
@@ -1124,12 +1137,6 @@ namespace Foxhound
             "menu", "view", "a", "b", "x", "y", "up", "down", "left", "right", "lb", "rb",
             "ls", "rs", "lt", "rt", "move_up", "move_down", "move_left", "move_right",
             "look_up", "look_down", "look_left", "look_right",
-        };
-        public static readonly string[] Labels = {
-            "Menu (Start)", "View (Back)", "A", "B", "X", "Y", "D-pad up", "D-pad down", "D-pad left", "D-pad right",
-            "Left bumper (LB)", "Right bumper (RB)", "Left stick click (LS)", "Right stick click (RS)",
-            "Left trigger (LT)", "Right trigger (RT)", "Move forward", "Move back", "Move left", "Move right",
-            "Look up", "Look down", "Look left", "Look right",
         };
         // The same as the game's own defaults (gameinput.rs, FUNCTIONS).
         static readonly int[] Defaults = {
@@ -1198,34 +1205,34 @@ namespace Foxhound
         {
             switch (vk)
             {
-                case 0: return "-";
-                case 0x01: return "Mouse left";
-                case 0x02: return "Mouse right";
-                case 0x04: return "Mouse middle";
-                case 0x05: return "Mouse side 1";
-                case 0x06: return "Mouse side 2";
-                case 0x08: return "Backspace";
-                case 0x09: return "Tab";
-                case 0x0D: return "Enter";
-                case 0x10: return "Shift";
-                case 0x11: return "Ctrl";
-                case 0x12: return "Alt";
-                case 0x14: return "Caps Lock";
-                case 0x1B: return "Esc";
-                case 0x20: return "Space";
-                case 0x21: return "Page Up";
-                case 0x22: return "Page Down";
-                case 0x23: return "End";
-                case 0x24: return "Home";
-                case 0x25: return "Left";
-                case 0x26: return "Up";
-                case 0x27: return "Right";
-                case 0x28: return "Down";
-                case 0x2D: return "Insert";
-                case 0x2E: return "Delete";
+                case 0: return Locale.Text("gui.controls.key.none");
+                case 0x01: return Locale.Text("gui.controls.key.mouse_left");
+                case 0x02: return Locale.Text("gui.controls.key.mouse_right");
+                case 0x04: return Locale.Text("gui.controls.key.mouse_middle");
+                case 0x05: return Locale.Text("gui.controls.key.mouse_side_1");
+                case 0x06: return Locale.Text("gui.controls.key.mouse_side_2");
+                case 0x08: return Locale.Text("gui.controls.key.backspace");
+                case 0x09: return Locale.Text("gui.controls.key.tab");
+                case 0x0D: return Locale.Text("gui.controls.key.enter");
+                case 0x10: return Locale.Text("gui.controls.key.shift");
+                case 0x11: return Locale.Text("gui.controls.key.ctrl");
+                case 0x12: return Locale.Text("gui.controls.key.alt");
+                case 0x14: return Locale.Text("gui.controls.key.caps_lock");
+                case 0x1B: return Locale.Text("gui.controls.key.esc");
+                case 0x20: return Locale.Text("gui.controls.key.space");
+                case 0x21: return Locale.Text("gui.controls.key.page_up");
+                case 0x22: return Locale.Text("gui.controls.key.page_down");
+                case 0x23: return Locale.Text("gui.controls.key.end");
+                case 0x24: return Locale.Text("gui.controls.key.home");
+                case 0x25: return Locale.Text("gui.controls.key.left");
+                case 0x26: return Locale.Text("gui.controls.key.up");
+                case 0x27: return Locale.Text("gui.controls.key.right");
+                case 0x28: return Locale.Text("gui.controls.key.down");
+                case 0x2D: return Locale.Text("gui.controls.key.insert");
+                case 0x2E: return Locale.Text("gui.controls.key.delete");
             }
             if ((vk >= 0x30 && vk <= 0x39) || (vk >= 0x41 && vk <= 0x5A)) return ((char)vk).ToString();
-            if (vk >= 0x60 && vk <= 0x69) return "Num " + (vk - 0x60);
+            if (vk >= 0x60 && vk <= 0x69) return Locale.Text("gui.controls.key.num", vk - 0x60);
             if (vk >= 0x70 && vk <= 0x87) return "F" + (vk - 0x6F);
             return ((Keys)vk).ToString();
         }
@@ -1246,22 +1253,22 @@ namespace Foxhound
 
         public ControlsForm(bool overGame)
         {
-            Text = "Foxhound controls";
+            Locale.Bind(this, "gui.controls.title");
             FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
             ShowInTaskbar = false; TopMost = overGame; KeyPreview = true;
             StartPosition = FormStartPosition.CenterParent;
             BackColor = Theme.Back; ForeColor = Theme.Text; Font = Theme.Body;
             AutoScaleMode = AutoScaleMode.None;
-            Label head = Theme.Label("Controls: keyboard and mouse", Theme.Head, Theme.Text);
+            Label head = Theme.Label("gui.controls.header", Theme.Head, Theme.Text);
             head.Location = new Point(24, 16);
-            hint = Theme.Label("Click a key, then press a key or a mouse button for it. Delete clears it. A gamepad works beside these.", Theme.Small, Theme.Dim);
+            hint = Theme.Label("gui.controls.hint", Theme.Small, Theme.Dim);
             hint.Location = new Point(26, 54);
             Controls.AddRange(new Control[] { head, hint });
             for (int i = 0; i < 24; i++)
             {
                 int col = i / 12, row = i % 12;
                 int x = 24 + col * 440, y = 84 + row * 32;
-                Label l = Theme.Label(ControlSet.Labels[i], Theme.Body, Theme.Text);
+                Label l = Theme.Label("gui.controls.action." + ControlSet.Names[i], Theme.Body, Theme.Text);
                 l.Location = new Point(x, y + 6);
                 Controls.Add(l);
                 for (int k = 0; k < 2; k++)
@@ -1277,22 +1284,22 @@ namespace Foxhound
                 }
             }
             int my = 84 + 12 * 32 + 14;
-            mouse = new CheckBox(); mouse.Text = "The mouse turns the camera (the cursor is hidden over the game)";
+            mouse = new CheckBox(); Locale.Bind(mouse, "gui.controls.mouse");
             mouse.AutoSize = true; mouse.ForeColor = Theme.Text; mouse.Location = new Point(26, my);
             mouse.CheckedChanged += delegate { if (filling) return; set.Mouse = mouse.Checked; set.Save(); };
-            Label sl = Theme.Label("Sensitivity", Theme.Body, Theme.Text);
+            Label sl = Theme.Label("gui.controls.sensitivity", Theme.Body, Theme.Text);
             sl.Location = new Point(26, my + 34);
             sensitivity = new NumericUpDown();
             sensitivity.DecimalPlaces = 1; sensitivity.Increment = 0.1m; sensitivity.Minimum = 0.1m; sensitivity.Maximum = 5m;
             sensitivity.Width = 70; sensitivity.Location = new Point(110, my + 31);
             sensitivity.ValueChanged += delegate { if (filling) return; set.Sensitivity = (double)sensitivity.Value; set.Save(); };
-            invert = new CheckBox(); invert.Text = "Invert vertical"; invert.AutoSize = true; invert.ForeColor = Theme.Text;
+            invert = new CheckBox(); Locale.Bind(invert, "gui.controls.invert"); invert.AutoSize = true; invert.ForeColor = Theme.Text;
             invert.Location = new Point(210, my + 33);
             invert.CheckedChanged += delegate { if (filling) return; set.InvertY = invert.Checked; set.Save(); };
-            Button defaults = Theme.Button("Defaults", false);
+            Button defaults = Theme.Button("gui.controls.defaults", false);
             defaults.Width = 120; defaults.Location = new Point(24 + 880 - 254, my + 26);
             defaults.Click += delegate { set.Reset(); set.Save(); Fill(); };
-            Button done = Theme.Button("Done", true);
+            Button done = Theme.Button("gui.controls.done", true);
             done.Width = 120; done.Location = new Point(24 + 880 - 120, my + 26);
             done.Click += delegate { Close(); };
             Controls.AddRange(new Control[] { mouse, sl, sensitivity, invert, defaults, done });
@@ -1315,7 +1322,7 @@ namespace Foxhound
             if (justBound) { justBound = false; return; }
             if (listening != null) listening.Text = ControlSet.KeyName(set.Keys[(int)listening.Tag]);
             listening = b;
-            b.Text = "press a key...";
+            b.Text = Locale.Text("gui.controls.press");
         }
 
         // While a key is being chosen, a mouse button pressed over it is the choice.
@@ -1338,8 +1345,8 @@ namespace Foxhound
             listening = null;
             string also = "";
             for (int m = 0; m < 48; m++)
-                if (vk != 0 && m != n && set.Keys[m] == vk) also += (also.Length > 0 ? ", " : "") + ControlSet.Labels[m / 2];
-            hint.Text = also.Length > 0 ? ControlSet.KeyName(vk) + " is also: " + also + "." : "Saved.";
+                if (vk != 0 && m != n && set.Keys[m] == vk) also += (also.Length > 0 ? ", " : "") + Locale.Text("gui.controls.action." + ControlSet.Names[m / 2]);
+            hint.Text = also.Length > 0 ? Locale.Text("gui.controls.duplicate", ControlSet.KeyName(vk), also) : Locale.Text("gui.controls.saved");
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -1349,7 +1356,7 @@ namespace Foxhound
                 Keys k = keyData & System.Windows.Forms.Keys.KeyCode;
                 if (k == System.Windows.Forms.Keys.F1 || k == System.Windows.Forms.Keys.F2)
                 {
-                    hint.Text = "F1 and F2 belong to the launcher (settings, frame capture).";
+                    hint.Text = Locale.Text("gui.controls.reserved");
                     return true;
                 }
                 Bind(k == System.Windows.Forms.Keys.Delete ? 0 : (int)k & 0xFF);
@@ -1368,7 +1375,7 @@ namespace Foxhound
 
         public MenuForm(Store store, Card card)
         {
-            Text = "Foxhound settings";
+            Locale.Bind(this, "gui.menu.title");
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false; TopMost = true; KeyPreview = true;
             StartPosition = FormStartPosition.Manual;
@@ -1376,35 +1383,35 @@ namespace Foxhound
             AutoScaleMode = AutoScaleMode.None;
             ClientSize = new Size(680, 520);
             Padding = new Padding(1);
-            Label head = Theme.Label("Settings", Theme.Head, Theme.Text);
+            Label head = Theme.Label("gui.menu.header", Theme.Head, Theme.Text);
             head.Location = new Point(28, 20);
-            Label note = Theme.Label("F1 or Esc: back to the game. The game keeps running behind this menu.", Theme.Small, Theme.Dim);
+            Label note = Theme.Label("gui.menu.back_hint", Theme.Small, Theme.Dim);
             note.Location = new Point(30, 58);
             panel = new OptionsPanel(store, card, true, 624);
             panel.Location = new Point(28, 88);
             panel.Changed += delegate(Opt o) { Count(); if (Changed != null) Changed(o); };
             waiting = Theme.Label("", Theme.Small, Theme.Accent);
             waiting.Location = new Point(30, 88 + panel.Height + 2);
-            Label other = Theme.Label("Game folder, Streamline folder and further switches: in the launcher window, after quitting.", Theme.Small, Theme.Dim);
+            Label other = Theme.Label("gui.menu.other", Theme.Small, Theme.Dim);
             other.Location = new Point(30, 88 + panel.Height + 22);
             int by = 88 + panel.Height + 52;
-            Button back = Theme.Button("Back to the game", true);
+            Button back = Theme.Button("gui.menu.back", true);
             back.Location = new Point(28, by); back.Width = 160;
-            Button keys = Theme.Button("Controls", false);
+            Button keys = Theme.Button("gui.controls.button", false);
             keys.Location = new Point(198, by); keys.Width = 130;
             keys.Click += delegate { using (ControlsForm f = new ControlsForm(true)) f.ShowDialog(this); };
             back.Click += delegate { if (Back != null) Back(); };
-            Button restart = Theme.Button("Restart the game", false);
+            Button restart = Theme.Button("gui.menu.restart", false);
             restart.Location = new Point(338, by); restart.Width = 150;
             restart.Click += delegate
             {
-                if (Ask("Restart the game now?\n\nSettings marked \"after restart\" take effect. Progress since the title's last save is lost.") && Restart != null) Restart();
+                if (Ask(Locale.Text("gui.menu.restart_confirm")) && Restart != null) Restart();
             };
-            Button quit = Theme.Button("Quit the game", false);
+            Button quit = Theme.Button("gui.menu.quit", false);
             quit.Location = new Point(498, by); quit.Width = 154;
             quit.Click += delegate
             {
-                if (Ask("Quit the game?\n\nProgress since the title's last save is lost.") && Quit != null) Quit();
+                if (Ask(Locale.Text("gui.menu.quit_confirm")) && Quit != null) Quit();
             };
             Controls.AddRange(new Control[] { head, note, panel, waiting, other, back, keys, restart, quit });
             ClientSize = new Size(680, by + 34 + 26);
@@ -1418,25 +1425,35 @@ namespace Foxhound
 
         bool Ask(string text)
         {
-            return MessageBox.Show(this, text, "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+            return MessageBox.Show(this, text, Locale.Text("gui.brand"), MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
         }
 
         void Count()
         {
             int n = panel.WaitingForRestart();
-            waiting.Text = n == 0 ? "" : n == 1 ? "1 changed setting takes effect after a restart of the game." : n + " changed settings take effect after a restart of the game.";
+            waiting.Text = n == 0 ? "" : n == 1 ? Locale.Text("gui.menu.waiting_one")
+                : Locale.Text("gui.menu.waiting_many", n);
         }
 
         public void Refill() { panel.Fill(); Count(); }
+
+        public void Translate()
+        {
+            Locale.Refresh(this);
+            panel.Translate();
+            Count();
+        }
     }
 
     class MainForm : ScaledForm
     {
-        readonly Store store = Store.Load();
+        readonly Store store;
         readonly Card card = Card.Detect();
         readonly string here = Path.GetDirectoryName(Application.ExecutablePath);
         readonly TextBox gameBox, streamlineBox, cacheBox, extraBox;
         readonly Label status;
+        string statusKey = "";
+        object[] statusArgs = new object[0];
         readonly OptionsPanel panel;
         readonly System.Windows.Forms.Timer watch = new System.Windows.Forms.Timer();
 
@@ -1459,8 +1476,9 @@ namespace Foxhound
         // with the saved settings (for a shortcut that skips this window); --prepare translates the
         // shaders and compiles the pipelines with the saved settings, then closes without starting
         // the game.
-        public MainForm(string[] args)
+        public MainForm(string[] args, Store store)
         {
+            this.store = store;
             for (int n = 0; n < args.Length; n++)
             {
                 if (args[n] == "--play") playAtOnce = true;
@@ -1472,30 +1490,31 @@ namespace Foxhound
                     if (exe != null) { store.Set("game_exe", Path.GetFullPath(exe)); store.Save(); }
                 }
             }
-            Text = "Foxhound";
+            Locale.Bind(this, "gui.brand");
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Theme.Back;
             AutoScaleMode = AutoScaleMode.None;
             const int w = 600, x = 28;
-            Label head = Theme.Label("Foxhound", Theme.Head, Theme.Text);
+            Label head = Theme.Label("gui.brand", Theme.Head, Theme.Text);
             head.Location = new Point(x, 18);
-            Label sub = Theme.Label("Runs your own copy of the title. No game files are included.", Theme.Small, Theme.Dim);
+            Label sub = Theme.Label("gui.main.subtitle", Theme.Small, Theme.Dim);
             sub.Location = new Point(x + 2, 56);
             int y = 88;
-            gameBox = PathRow("Game folder", x, y, w, PickGame);
+            gameBox = PathRow("gui.main.game_folder", x, y, w, PickGame);
             y += 34;
-            streamlineBox = PathRow("Streamline folder", x, y, w, PickStreamline);
+            streamlineBox = PathRow("gui.main.streamline_folder", x, y, w, PickStreamline);
             y += 34;
-            cacheBox = PathRow("Cache folder", x, y, w, PickCache);
+            cacheBox = PathRow("gui.main.cache_folder", x, y, w, PickCache);
             y += 42;
             if (!store.Has("resolution") && card.Gb > 0 && card.Gb < 11) store.Set("resolution", "1080");
             if (!store.Has("dlss") && Settings.StreamlineDir(store).Length == 0) FindStreamline();
             panel = new OptionsPanel(store, card, false, w);
+            panel.Changed += delegate(Opt o) { if (o.Key == "language") ChangeLanguage(); };
             panel.Location = new Point(x, y);
             y += panel.Height + 4;
-            Label extraLabel = Theme.Label("Further switches", Theme.Body, Theme.Text);
+            Label extraLabel = Theme.Label("gui.main.extra", Theme.Body, Theme.Text);
             extraLabel.Location = new Point(x, y + 4);
             extraBox = new TextBox();
             extraBox.Multiline = true; extraBox.ScrollBars = ScrollBars.Vertical;
@@ -1503,35 +1522,35 @@ namespace Foxhound
             extraBox.Font = Scaling.Font("Consolas", 9f);
             extraBox.Location = new Point(x + 130, y); extraBox.Size = new Size(w - 130, 50);
             extraBox.Text = store.Get("extra", "").Replace("\n", "\r\n");
-            extraBox.Enter += delegate { panel.Hint.Text = "One NAME=value a line, for example AMBIENT=0.6 (VICTORY_ is put in front). The switches are described in the README and in the code where each is read. They override the lists above."; };
+            extraBox.Enter += delegate { panel.ShowHint("gui.main.extra_hint"); };
             extraBox.Leave += delegate { store.Set("extra", extraBox.Text.Replace("\r", "")); store.Save(); };
             y += 60;
             status = new Label();
             status.Font = Theme.Small; status.ForeColor = Theme.Accent;
             status.Location = new Point(x, y); status.Size = new Size(w, 34);
             y += 38;
-            Button play = Theme.Button("Play", true);
+            Button play = Theme.Button("gui.main.play", true);
             play.Location = new Point(x, y); play.Size = new Size(200, 40);
-            Button keys = Theme.Button("Controls", false);
+            Button keys = Theme.Button("gui.controls.button", false);
             keys.Location = new Point(x + 212, y + 3); keys.Width = 104;
             keys.Click += delegate { using (ControlsForm f = new ControlsForm(false)) f.ShowDialog(this); };
             play.Click += delegate { Play(); };
-            Button shortcut = Theme.Button("Desktop shortcut", false);
+            Button shortcut = Theme.Button("gui.main.shortcut", false);
             shortcut.Location = new Point(x + 324, y + 3); shortcut.Width = 128;
-            shortcut.Click += delegate { status.Text = MakeShortcut() ? "A shortcut to this launcher is on the desktop." : "The shortcut could not be made."; };
-            Button logs = Theme.Button("Logs", false);
+            shortcut.Click += delegate { Status(MakeShortcut() ? "gui.status.shortcut_done" : "gui.status.shortcut_failed"); };
+            Button logs = Theme.Button("gui.main.logs", false);
             logs.Location = new Point(x + 460, y + 3); logs.Width = 64;
             logs.Click += delegate { Directory.CreateDirectory(Store.LogDir); Process.Start("explorer.exe", "\"" + Store.LogDir + "\""); };
-            Button quit = Theme.Button("Close", false);
+            Button quit = Theme.Button("gui.main.close", false);
             quit.Location = new Point(x + 532, y + 3); quit.Width = 68;
             quit.Click += delegate { Close(); };
             // Looks at the card, the monitor, the RAM and the processor, and sets the lists (after asking).
-            Button recommend = Theme.Button("Recommended settings", false);
+            Button recommend = Theme.Button("gui.recommend.title", false);
             recommend.Location = new Point(x + w - 176, 22); recommend.Size = new Size(176, 30);
-            recommend.Enter += delegate { panel.Hint.Text = "Checks this PC (graphics card and its memory, monitor resolution and refresh rate, RAM, processor threads, Windows' GPU scheduling) and proposes the settings for the highest frame rate that keeps the picture. Nothing changes before you agree."; };
+            recommend.Enter += delegate { panel.ShowHint("gui.main.recommend_hint"); };
             recommend.Click += delegate
             {
-                if (Recommended.Ask(this, store, card, false)) { panel.Fill(); status.Text = "The recommended settings are set."; }
+                if (Recommended.Ask(this, store, card, false)) { panel.Fill(); Status("gui.status.recommended"); }
             };
             Controls.AddRange(new Control[] { head, sub, recommend, panel, extraLabel, extraBox, status, play, keys, shortcut, logs, quit });
             ClientSize = new Size(w + 2 * x, y + 62);
@@ -1549,15 +1568,15 @@ namespace Foxhound
             panel.Fill();
         }
 
-        TextBox PathRow(string label, int x, int y, int w, Action pick)
+        TextBox PathRow(string key, int x, int y, int w, Action pick)
         {
-            Label l = Theme.Label(label, Theme.Body, Theme.Text);
+            Label l = Theme.Label(key, Theme.Body, Theme.Text);
             l.Location = new Point(x, y + 5);
             TextBox t = new TextBox();
             t.ReadOnly = true; t.BackColor = Theme.Panel; t.ForeColor = Theme.Text; t.BorderStyle = BorderStyle.FixedSingle;
             t.Font = Theme.Body;
             t.Location = new Point(x + 130, y + 1); t.Width = w - 130 - 96;
-            Button b = Theme.Button("Change...", false);
+            Button b = Theme.Button("gui.main.change", false);
             b.Location = new Point(x + w - 88, y - 1); b.Size = new Size(88, 28);
             b.Click += delegate { pick(); };
             Controls.AddRange(new Control[] { l, t, b });
@@ -1567,29 +1586,46 @@ namespace Foxhound
         void ShowPaths()
         {
             string exe = store.Get("game_exe", "");
-            gameBox.Text = exe.Length > 0 ? Path.GetDirectoryName(exe) : "(not set)";
+            gameBox.Text = exe.Length > 0 ? Path.GetDirectoryName(exe) : Locale.Text("gui.main.path_unset");
             string sl = Settings.StreamlineDir(store);
-            streamlineBox.Text = sl.Length > 0 ? sl : "(not set: no DLSS)";
+            streamlineBox.Text = sl.Length > 0 ? sl : Locale.Text("gui.main.streamline_unset");
             string cache = Settings.CacheDir(store);
-            cacheBox.Text = cache.Length > 0 ? cache : "(default: " + Settings.DefaultCacheDir + ")";
+            cacheBox.Text = cache.Length > 0 ? cache : Locale.Text("gui.main.cache_default", Settings.DefaultCacheDir);
+        }
+
+        void ChangeLanguage()
+        {
+            Locale.Select(store.Get("language", "auto"));
+            Locale.Refresh(this);
+            ShowPaths();
+            panel.Translate();
+            Status(statusKey, statusArgs);
+            if (menu != null) menu.Translate();
+        }
+
+        void Status(string key, params object[] args)
+        {
+            statusKey = key;
+            statusArgs = args;
+            status.Text = key.Length == 0 ? "" : Locale.Text(key, args);
         }
 
         void FirstStart()
         {
             if (!File.Exists(Victory))
             {
-                status.Text = "victory.exe is not beside this launcher. Keep the files of the release together.";
+                Status("gui.status.missing_release");
                 return;
             }
             string exe = store.Get("game_exe", "");
             if (exe.Length == 0 || !File.Exists(exe))
             {
-                MessageBox.Show(this, "Welcome.\n\nChoose the folder that holds your own copy of the title (the folder with its .exe). It is asked once.", "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, Locale.Text("gui.main.welcome"), Locale.Text("gui.brand"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 PickGame();
             }
             if (store.Get("shortcut_made", "0") != "1" && File.Exists(store.Get("game_exe", "")))
             {
-                if (MakeShortcut()) status.Text = "A shortcut to this launcher was put on the desktop.";
+                if (MakeShortcut()) Status("gui.status.shortcut_first");
                 store.Set("shortcut_made", "1");
                 store.Save();
             }
@@ -1599,7 +1635,7 @@ namespace Foxhound
             {
                 store.Set("recommended_asked", "1");
                 store.Save();
-                if (Recommended.Ask(this, store, card, true)) { panel.Fill(); status.Text = "The recommended settings are set."; }
+                if (Recommended.Ask(this, store, card, true)) { panel.Fill(); Status("gui.status.recommended"); }
             }
             if (playAtOnce && File.Exists(store.Get("game_exe", ""))) Play();
         }
@@ -1610,7 +1646,7 @@ namespace Foxhound
             {
                 using (FolderBrowserDialog d = new FolderBrowserDialog())
                 {
-                    d.Description = "The folder that holds your own copy of the title (the folder with its .exe).";
+                    d.Description = Locale.Text("gui.main.pick_game");
                     d.ShowNewFolderButton = false;
                     string now = store.Get("game_exe", "");
                     if (now.Length > 0) d.SelectedPath = Path.GetDirectoryName(now);
@@ -1621,10 +1657,10 @@ namespace Foxhound
                         store.Set("game_exe", exe);
                         store.Save();
                         ShowPaths();
-                        status.Text = "";
+                        Status("");
                         return;
                     }
-                    if (MessageBox.Show(this, "The title's executable was not found in\n" + d.SelectedPath + "\n(nor one folder below). Choose another folder?", "Foxhound", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry) return;
+                    if (MessageBox.Show(this, Locale.Text("gui.main.exe_not_found", d.SelectedPath), Locale.Text("gui.brand"), MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry) return;
                 }
             }
         }
@@ -1665,7 +1701,7 @@ namespace Foxhound
         {
             using (FolderBrowserDialog d = new FolderBrowserDialog())
             {
-                d.Description = "A folder for Foxhound's caches (translated shaders, pipelines: several GB). They are made again there on the next start (once). The old folder (" + Settings.DefaultCacheDir + " unless changed before) can then be deleted by hand. Choose the default folder to go back.";
+                d.Description = Locale.Text("gui.main.pick_cache", Settings.DefaultCacheDir);
                 d.ShowNewFolderButton = true;
                 if (d.ShowDialog(this) != DialogResult.OK) return;
                 string chosen = Path.GetFullPath(d.SelectedPath);
@@ -1680,13 +1716,13 @@ namespace Foxhound
         {
             using (FolderBrowserDialog d = new FolderBrowserDialog())
             {
-                d.Description = "The folder of NVIDIA's Streamline SDK (the one you downloaded from NVIDIA and unpacked; its bin\\x64 holds sl.interposer.dll).";
+                d.Description = Locale.Text("gui.main.pick_streamline");
                 d.ShowNewFolderButton = false;
                 if (d.ShowDialog(this) != DialogResult.OK) return;
                 string found = InterposerFolder(d.SelectedPath, 3);
                 if (found == null)
                 {
-                    MessageBox.Show(this, "No sl.interposer.dll in that folder or below it.", "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(this, Locale.Text("gui.main.streamline_not_found"), Locale.Text("gui.brand"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
                 store.Set("streamline_dir", found);
@@ -1705,7 +1741,7 @@ namespace Foxhound
                 IShellLinkW link = (IShellLinkW)new ShellLinkObject();
                 link.SetPath(Application.ExecutablePath);
                 link.SetWorkingDirectory(here);
-                link.SetDescription("Foxhound launcher");
+                link.SetDescription(Locale.Text("gui.main.shortcut_description"));
                 ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Save(path, false);
                 return true;
             }
@@ -1719,19 +1755,21 @@ namespace Foxhound
             if (game != null || loading != null) return;
             store.Set("extra", extraBox.Text.Replace("\r", ""));
             store.Save();
-            if (!File.Exists(Victory)) { status.Text = "victory.exe is not beside this launcher."; return; }
+            if (!File.Exists(Victory)) { Status("gui.status.missing_victory"); return; }
             string exe = store.Get("game_exe", "");
             if (exe.Length == 0 || !File.Exists(exe)) { PickGame(); exe = store.Get("game_exe", ""); if (exe.Length == 0 || !File.Exists(exe)) return; }
             string memory = MemoryCheck.Warning();
-            if (memory != null && MessageBox.Show(this, memory, "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            if (memory != null && MessageBox.Show(this, memory, Locale.Text("gui.brand"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             bool fetchD3d12 = D3d12Check.Missing(here);
-            if (fetchD3d12 && MessageBox.Show(this, D3d12Check.Question, "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            if (fetchD3d12 && MessageBox.Show(this, D3d12Check.Question, Locale.Text("gui.brand"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             {
-                status.Text = "On Windows 10 the game needs Microsoft's Direct3D 12 runtime beside victory.exe.";
+                Status("gui.status.d3d_required");
                 return;
             }
             Dictionary<string, string> env = Settings.Environment_(store, card);
             env["VICTORY_GAME_DIR"] = Path.GetDirectoryName(exe);
+            env["VICTORY_MENU_LANGUAGE"] = Locale.Tag;
+            env.Remove("VICTORY_PREPARE_STATUS");
             string console = Settings.SeriesS(store) ? "series-s" : "series-x";
             cancelled = false;
             loading = new LoadingForm();
@@ -1750,9 +1788,9 @@ namespace Foxhound
             catch (InvalidOperationException) { }
         }
 
-        void Stage(string stage, string detail, int done, int total)
+        void Stage(string stage, string detail, int done, int total, params object[] args)
         {
-            Ui(delegate { if (loading != null) loading.Show_(stage, detail, done, total); });
+            Ui(delegate { if (loading != null) loading.Show_(Locale.Text(stage), Locale.Text(detail, args), done, total); });
         }
 
         // (Worker thread.) Shaders, pipelines, then the title.
@@ -1763,10 +1801,10 @@ namespace Foxhound
                 Directory.CreateDirectory(Store.LogDir);
                 if (fetchD3d12)
                 {
-                    Stage("Fetching Microsoft's Direct3D 12 runtime", "Windows 10 needs it: about 20 MB from nuget.org, once.", -1, 0);
-                    int got = RunTool("get-d3d12", env, Path.Combine(Store.LogDir, "get-d3d12.log"), delegate(string line) { });
-                    if (cancelled) { Ui(delegate { BackToLauncher("Cancelled."); }); return; }
-                    if (got != 0 || D3d12Check.Missing(here)) { Ui(delegate { BackToLauncher("Microsoft's Direct3D 12 runtime could not be fetched (see get-d3d12.log under Logs)."); }); return; }
+                    Stage("gui.loading.d3d", "gui.loading.d3d_detail", -1, 0);
+                    int got = RunTool("get-d3d12", env, Path.Combine(Store.LogDir, "get-d3d12.log"), null);
+                    if (cancelled) { Ui(delegate { BackToLauncher("gui.status.cancelled"); }); return; }
+                    if (got != 0 || D3d12Check.Missing(here)) { Ui(delegate { BackToLauncher("gui.status.d3d_fetch_failed"); }); return; }
                 }
                 Dictionary<string, string> toolEnv = new Dictionary<string, string>(env, StringComparer.OrdinalIgnoreCase);
                 // The tools cannot ask the card as a run does: NVIDIA and Intel cards run waves of
@@ -1780,6 +1818,7 @@ namespace Foxhound
                 string stamp = layer.Length + " " + layer.LastWriteTimeUtc.Ticks + " " + Path.GetDirectoryName(exe) + " " + string.Join(" ", parts.ToArray());
                 string stampFile = Path.Combine(Store.Dir, "prepared.txt");
                 string before = File.Exists(stampFile) ? File.ReadAllText(stampFile) : "";
+                toolEnv["VICTORY_PREPARE_STATUS"] = "1";
                 string prepLog = Path.Combine(Store.LogDir, "prepare.log");
                 File.WriteAllText(prepLog, "");
                 DateTime began = DateTime.Now;
@@ -1790,52 +1829,48 @@ namespace Foxhound
                     // The title 1.0.2.1 has 25,758 (before a first pass has counted them here).
                     if (total == 0) total = 25758;
                     int last = 0;
-                    Stage("Translating the title's shaders", "Once per version of Foxhound and set of switches: a few minutes.", -1, 0);
-                    int code = RunTool("shaders \"" + Path.GetDirectoryName(exe) + "\"", toolEnv, prepLog, delegate(string line)
+                    Stage("gui.loading.shaders", "gui.loading.shaders_detail", -1, 0);
+                    int code = RunTool("shaders \"" + Path.GetDirectoryName(exe) + "\"", toolEnv, prepLog, delegate(string kind, int done, int all)
                     {
-                        Match m = Regex.Match(line, @"^(\d+) shaders in the cache");
-                        if (!m.Success) return;
-                        last = int.Parse(m.Groups[1].Value);
-                        Stage("Translating the title's shaders", string.Format("{0:N0} shaders done, {1:0} s. Once per version of Foxhound and set of switches.", last, (DateTime.Now - began).TotalSeconds), last, total);
+                        if (kind != "shaders") return;
+                        last = done;
+                        Stage("gui.loading.shaders", "gui.loading.shaders_progress", last, total, last, (DateTime.Now - began).TotalSeconds);
                     });
-                    if (cancelled) { Ui(delegate { BackToLauncher("Cancelled."); }); return; }
-                    if (code != 0) { Ui(delegate { BackToLauncher("The shaders could not be translated (see prepare.log under Logs). Is the game folder right?"); }); return; }
+                    if (cancelled) { Ui(delegate { BackToLauncher("gui.status.cancelled"); }); return; }
+                    if (code != 0) { Ui(delegate { BackToLauncher("gui.status.shader_failed"); }); return; }
                     File.WriteAllText(stampFile, stamp);
                     if (last > 0) { int t = last; Ui(delegate { store.Set("shader_total", t.ToString()); store.Save(); }); }
                 }
                 began = DateTime.Now;
-                Stage("Compiling pipelines", "Those earlier runs asked for. Seconds; much longer after an update of Foxhound or of the graphics driver.", -1, 0);
+                Stage("gui.loading.warm", "gui.loading.warm_detail", -1, 0);
                 int known = -1;
                 Ui(delegate { if (loading != null) loading.CanSkip(true); });
-                RunTool("warm", toolEnv, prepLog, delegate(string line)
+                RunTool("warm", toolEnv, prepLog, delegate(string kind, int done, int all)
                 {
-                    Match k = Regex.Match(line, @"^(\d+) pipelines known");
-                    if (k.Success) known = int.Parse(k.Groups[1].Value);
-                    Match m = Regex.Match(line, @"^(\d+) of (\d+), ");
-                    if (!m.Success) return;
-                    int done = int.Parse(m.Groups[1].Value), all = int.Parse(m.Groups[2].Value);
+                    if (kind == "warm-known") known = done;
+                    if (kind != "warm-progress" || all <= 0 || done > all) return;
                     double spent = (DateTime.Now - began).TotalSeconds;
                     double left = done > 0 ? spent * (all - done) / done : 0;
-                    string rest = left >= 90 ? string.Format("about {0:0} minutes left", left / 60) : string.Format("about {0:0} s left", left);
-                    string slow = left >= 600 ? " The graphics driver is compiling them anew (after an update, or the first time from this folder). Skip starts the game now; they are then compiled as scenes need them, with a slow picture at first." : "";
-                    Stage("Compiling pipelines", string.Format("{0:N0} of {1:N0}, {2}.", done, all, rest) + slow, done, all);
+                    string detail = left >= 600 ? "gui.loading.warm_slow"
+                        : left >= 90 ? "gui.loading.warm_minutes" : "gui.loading.warm_seconds";
+                    Stage("gui.loading.warm", detail, done, all, done, all, left >= 90 ? left / 60 : left);
                 });
                 Ui(delegate { if (loading != null) loading.CanSkip(false); });
-                if (cancelled) { Ui(delegate { BackToLauncher("Cancelled."); }); return; }
+                if (cancelled) { Ui(delegate { BackToLauncher("gui.status.cancelled"); }); return; }
                 if (prepareOnly)
                 {
                     Ui(delegate { if (loading != null) { loading.Close(); loading = null; } Application.Exit(); });
                     return;
                 }
-                Stage("Starting the title", known == 0
-                    ? "First run on this PC: every scene compiles its pipelines the first time it is shown. The first scene keeps the loading picture while they are made (up to two minutes); later ones can be slow and miss objects for about a minute. This is remembered; the next start compiles them here, ahead. F1 while playing: settings."
-                    : "The window appears in about half a minute. F1 while playing: settings, restart, quit.", -1, 0);
+                Stage("gui.loading.launch", known == 0
+                    ? "gui.loading.launch_first"
+                    : "gui.loading.launch_detail", -1, 0);
                 Ui(delegate { Start(exe, console, env); });
             }
             catch (Exception e)
             {
                 string text = e.Message;
-                Ui(delegate { BackToLauncher("Could not prepare: " + text); });
+                Ui(delegate { BackToLauncher("gui.status.prepare_failed", text); });
             }
         }
 
@@ -1855,7 +1890,7 @@ namespace Foxhound
             return i;
         }
 
-        int RunTool(string arguments, Dictionary<string, string> env, string logFile, Action<string> line)
+        int RunTool(string arguments, Dictionary<string, string> env, string logFile, Action<string, int, int> progress)
         {
             object gate = new object();
             using (StreamWriter w = new StreamWriter(logFile, true, new UTF8Encoding(false)))
@@ -1866,8 +1901,12 @@ namespace Foxhound
                 DataReceivedEventHandler on = delegate(object sender, DataReceivedEventArgs e)
                 {
                     if (e.Data == null) return;
+                    if (e.Data.StartsWith("victory-prepare ", StringComparison.Ordinal))
+                    {
+                        if (progress != null) ReportProgress(e.Data, progress);
+                        return;
+                    }
                     lock (gate) { w.WriteLine(e.Data); }
-                    line(e.Data);
                 };
                 p.OutputDataReceived += on;
                 p.ErrorDataReceived += on;
@@ -1879,6 +1918,21 @@ namespace Foxhound
                 tool = null;
                 return p.ExitCode;
             }
+        }
+
+        static void ReportProgress(string line, Action<string, int, int> progress)
+        {
+            string[] parts = line.Split(' ');
+            int done, total = 0;
+            if (parts.Length < 3 || parts.Length > 4 ||
+                !int.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out done)) return;
+            if (parts[1] == "warm-progress")
+            {
+                if (parts.Length != 4 ||
+                    !int.TryParse(parts[3], NumberStyles.None, CultureInfo.InvariantCulture, out total)) return;
+            }
+            else if (parts.Length != 3) return;
+            progress(parts[1], done, total);
         }
 
         // Ends a tool or the game. The processes `victory warm` starts end by themselves at their
@@ -1897,7 +1951,7 @@ namespace Foxhound
 
         void Start(string exe, string console, Dictionary<string, string> env)
         {
-            if (cancelled) { BackToLauncher("Cancelled."); return; }
+            if (cancelled) { BackToLauncher("gui.status.cancelled"); return; }
             try
             {
                 // The last 8 logs are kept.
@@ -1938,11 +1992,11 @@ namespace Foxhound
             }
             catch (Exception e)
             {
-                BackToLauncher("The title could not be started: " + e.Message);
+                BackToLauncher("gui.status.start_failed", e.Message);
             }
         }
 
-        void BackToLauncher(string text)
+        void BackToLauncher(string key, params object[] args)
         {
             watch.Stop();
             if (loading != null) { loading.Close(); loading = null; }
@@ -1950,7 +2004,7 @@ namespace Foxhound
             if (game != null) { try { game.Dispose(); } catch (Exception) { } game = null; }
             if (log != null) { lock (log) { log.Dispose(); } log = null; }
             window = IntPtr.Zero;
-            status.Text = text;
+            Status(key, args);
             panel.Fill();
             Show();
             Activate();
@@ -1986,9 +2040,9 @@ namespace Foxhound
                 int code = 0;
                 try { code = game.ExitCode; } catch (InvalidOperationException) { }
                 if (quitting) { Application.Exit(); return; }
-                BackToLauncher(window == IntPtr.Zero
-                    ? "The title ended before its window appeared (code " + code + ")." + LastError() + " The rest is at the end of the newest log (Logs)."
-                    : "The title ended (code " + code + "). Log: " + Path.GetFileName(logPath));
+                if (window == IntPtr.Zero)
+                    BackToLauncher("gui.status.ended_early", code, LastError());
+                else BackToLauncher("gui.status.ended", code, Path.GetFileName(logPath));
                 return;
             }
             if (window == IntPtr.Zero)
@@ -2043,6 +2097,7 @@ namespace Foxhound
                 menu.Changed += delegate(Opt o)
                 {
                     if (o.Key == "priority") SetPriority();
+                    if (o.Key == "language") ChangeLanguage();
                 };
                 menu.Restart += delegate { RestartGame(); };
                 menu.Quit += delegate { quitting = true; EndGame(); };
@@ -2094,15 +2149,17 @@ namespace Foxhound
             Native.SetProcessDPIAware();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            Store store = Store.Load();
+            Locale.Select(store.Get("language", "auto"));
             bool first;
             using (Mutex one = new Mutex(true, "FoxhoundLauncher-7c1e", out first))
             {
                 if (!first)
                 {
-                    MessageBox.Show("Foxhound is running already (press F1 in the game for its settings).", "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MessageBox.Show(Locale.Text("gui.main.already_running"), Locale.Text("gui.brand"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
-                Application.Run(new MainForm(args));
+                Application.Run(new MainForm(args, store));
             }
         }
     }

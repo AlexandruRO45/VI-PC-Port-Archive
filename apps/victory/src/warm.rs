@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use victory_hle::known_pipelines as known;
 
+use crate::i18n::tr;
+
 /// Pipelines a process makes before another takes its place: the compiler's
 /// and the translations' memory goes with it.
 const AT_ONCE: usize = 40;
@@ -61,12 +63,20 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     all.truncate(limit.unwrap_or(usize::MAX));
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let jobs = jobs.unwrap_or(cores * 2 / 3).max(1);
+    let status = crate::prepare_status();
+    let total = all.len();
+    let progress = |count| {
+        if status {
+            println!("victory-prepare warm-progress {count} {total}");
+        }
+    };
+    if status {
+        println!("victory-prepare warm-known {}", keys.len());
+        progress(0);
+    }
     println!(
-        "{} pipelines known, {} made before ({fingerprint}), {} bad; {} to make, {jobs} processes",
-        keys.len(),
-        done.len(),
-        bad.len(),
-        all.len()
+        "{}",
+        tr!("cli.warm.begin", keys.len(), done.len(), fingerprint, bad.len(), total, jobs)
     );
     let chunks: Vec<&[usize]> = all.chunks(AT_ONCE).collect();
     let next = AtomicUsize::new(0);
@@ -89,8 +99,12 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
                             state.0.push(ms);
                             state.1 += usize::from(!there);
                             let count = state.0.len();
+                            let processed = count + state.2;
+                            if processed.is_multiple_of(1000) {
+                                progress(processed);
+                            }
                             if count.is_multiple_of(1000) {
-                                println!("{count} of {}, {:.0} s", all.len(), began.elapsed().as_secs_f64());
+                                println!("{}", tr!("cli.warm.progress", count, total, format_args!("{:.0}", began.elapsed().as_secs_f64())));
                             }
                             drop(state);
                             let _ = writeln!(lock(&done_out), "{fingerprint} {}", keys[n]);
@@ -99,9 +113,14 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
                         match (ended, rest.split_first()) {
                             (Some(why), Some((&n, after))) => {
                                 // The one it was at.
-                                println!("pipeline {n} {}: {why}", keys[n]);
+                                println!("{}", tr!("cli.warm.failure", n, keys[n], why));
                                 let _ = writeln!(lock(&bad_out), "{} {why}", keys[n]);
-                                lock(&state).2 += 1;
+                                let mut state = lock(&state);
+                                state.2 += 1;
+                                let processed = state.0.len() + state.2;
+                                if processed.is_multiple_of(1000) {
+                                    progress(processed);
+                                }
                                 rest = after;
                             }
                             _ => break,
@@ -112,17 +131,15 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         }
     });
     let (mut times, refused, crashed) = state.into_inner().unwrap_or_else(|e| e.into_inner());
+    progress(times.len() + crashed);
     times.sort_by(f64::total_cmp);
     let at = |q: f64| times.get((times.len() as f64 * q) as usize).copied().unwrap_or(0.0);
     println!(
-        "{} made in {:.0} s ({refused} have no host pipeline, {crashed} ended their process); ms each: median {:.1}, p90 {:.1}, p99 {:.1}, most {:.0}, sum {:.0} s",
-        times.len(),
-        began.elapsed().as_secs_f64(),
-        at(0.5),
-        at(0.9),
-        at(0.99),
-        times.last().copied().unwrap_or(0.0),
-        times.iter().sum::<f64>() / 1e3
+        "{}",
+        tr!("cli.warm.finished", times.len(), format_args!("{:.0}", began.elapsed().as_secs_f64()),
+            refused, crashed, format_args!("{:.1}", at(0.5)), format_args!("{:.1}", at(0.9)),
+            format_args!("{:.1}", at(0.99)), format_args!("{:.0}", times.last().copied().unwrap_or(0.0)),
+            format_args!("{:.0}", times.iter().sum::<f64>() / 1e3))
     );
     Ok(())
 }

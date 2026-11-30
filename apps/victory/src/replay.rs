@@ -6,216 +6,137 @@ use anyhow::{Context, Result};
 use clap::{Args, ValueEnum};
 use victory_hle::replay::play::{self, Options};
 
+use crate::i18n::text;
 #[derive(Clone, Copy, ValueEnum)]
 enum Timing {
-    /// Each list.
+    #[value(help = text("cli.replay.timing.lists"))]
     Lists,
-    /// Each command (adds some time of its own).
+    #[value(help = text("cli.replay.timing.detailed"))]
     Detailed,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Buffers {
     AsRecorded,
-    /// All in the card's memory.
+    #[value(help = text("cli.replay.buffers.vram"))]
     Vram,
-    /// All in the PC's memory.
+    #[value(help = text("cli.replay.buffers.sysmem"))]
     Sysmem,
 }
 
 #[derive(Args)]
 pub(crate) struct Replay {
-    /// The folder given as VICTORY_RECORD (its last capture) or a capture.
+    #[arg(help = text("cli.replay.arg.folder"))]
     folder: PathBuf,
-    /// How often the frame is run.
-    #[arg(long, default_value_t = 5)]
+    #[arg(long, default_value_t = 5, help = text("cli.replay.arg.loops"))]
     loops: u32,
-    /// Do not put back, between runs, what a run changed.
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.no_restore"))]
     no_restore: bool,
     #[arg(long, value_enum, default_value_t = Timing::Lists)]
     timing: Timing,
-    /// Pipelines listed with detailed timing.
-    #[arg(long, default_value_t = 20)]
+    #[arg(long, default_value_t = 20, help = text("cli.replay.arg.top"))]
     top: usize,
-    /// Where the picture goes (default: replay.png in the capture).
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.image"))]
     image: Option<PathBuf>,
-    /// Run the frame unchanged first, and print both.
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.compare"))]
     compare: bool,
-    /// Leave out unordered-access barriers.
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.no_barriers"))]
     no_barriers: bool,
-    /// Join barrier calls with no work between them.
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.merge_barriers"))]
     merge_barriers: bool,
-    /// Leave out the argument clamps: what they bound is kept from a first run.
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.skip_clamps"))]
     skip_clamps: bool,
-    /// The argument clamps in batches, as VICTORY_INDIRECT_BATCH does (2:
-    /// a wait before every indirect dispatch).
-    #[arg(long, num_args = 0..=1, default_missing_value = "1", default_value_t = 0)]
+    #[arg(long, num_args = 0..=1, default_missing_value = "1", default_value_t = 0, help = text("cli.replay.arg.batch_clamps"))]
     batch_clamps: u32,
-    /// Leave out the hash and compare passes over card buffers.
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.skip_hash_passes"))]
     skip_hash_passes: bool,
-    /// Where buffers lie.
-    #[arg(long, value_enum, default_value_t = Buffers::AsRecorded)]
+    #[arg(long, value_enum, default_value_t = Buffers::AsRecorded, help = text("cli.replay.arg.buffers"))]
     buffers: Buffers,
-    /// With --buffers, only the buffers all of these match: `name=<text>`,
-    /// `min=<bytes>`, `max=<bytes>`, `seen=<No, Cached, Combined>`,
-    /// `id=<a>..<b>`, or `!` and one of those (may be given several times).
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.only_buffers"))]
     only_buffers: Vec<String>,
-    /// One ExecuteCommandLists for the whole frame.
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.one_submit"))]
     one_submit: bool,
-    /// Let copies of what the CPU wrote also overwrite what the card wrote in
-    /// the replay (as the recorded commands say).
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.no_merge"))]
     no_merge: bool,
-    /// A full wait after every draw, dispatch, copy and clear.
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.wait_all"))]
     wait_all: bool,
-    /// Each list sent on its own, and waited for.
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.wait_lists"))]
     wait_lists: bool,
-    /// Milliseconds to wait after sending each submission: the card stands
-    /// idle between them, as it does while the title prepares the next.
-    #[arg(long, default_value_t = 0.0)]
+    #[arg(long, default_value_t = 0.0, help = text("cli.replay.arg.pace"))]
     pace: f64,
-    /// Keep the card's clocks up meanwhile (VICTORY_CARD_AWAKE=1).
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.awake"))]
     awake: bool,
-    /// The system's breadcrumbs after every command (VICTORY_D3D12_DRED=light).
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.breadcrumbs"))]
     breadcrumbs: bool,
-    /// Run only these lists, by their place in the frame (`3..7`, or `5`);
-    /// of the others only barriers.
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.only"))]
     only: Option<String>,
-    /// Leave out what runs a pipeline whose name or DXIL hash has this in it
-    /// (may be given several times).
-    #[arg(long = "skip-shader")]
+    #[arg(long = "skip-shader", help = text("cli.replay.arg.skip_shader"))]
     skip_shader: Vec<String>,
-    /// Find the commands that make identical runs differ: each list is run
-    /// this often from the same memory.
-    #[arg(long, num_args = 0..=1, default_missing_value = "3")]
+    #[arg(long, num_args = 0..=1, default_missing_value = "3", help = text("cli.replay.arg.diverge"))]
     diverge: Option<u32>,
-    /// Find where the picture's variants are decided: from each list on, the
-    /// rest of the frame is run this often from the same memory.
-    #[arg(long, num_args = 0..=1, default_missing_value = "5")]
+    #[arg(long, num_args = 0..=1, default_missing_value = "5", help = text("cli.replay.arg.diverge_picture"))]
     diverge_picture: Option<u32>,
-    /// Run each draw of one list (--lists) whose pipeline's name has this in
-    /// it alone, --diverge times: how many outcomes it has.
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.draws"))]
     draws: Option<String>,
-    /// Say which lists (with --lists: commands) change words of buffers:
-    /// `<resource>:<offset>:<bytes>` (hexadecimal; repeatable).
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.watch"))]
     watch: Vec<String>,
-    /// With --diverge-picture and one list in --lists: its commands (`0..900`)
-    /// and how many are stepped over at a time.
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.commands"))]
     commands: Option<String>,
     #[arg(long, default_value_t = 1)]
     step: usize,
-    /// With --diverge and --diverge-picture: only these lists (`3..7`).
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.lists"))]
     lists: Option<String>,
-    /// With --diverge: the most commands named of one list.
-    #[arg(long, default_value_t = 4)]
+    #[arg(long, default_value_t = 4, help = text("cli.replay.arg.roots"))]
     roots: u32,
-    /// Name resources the frame changes that the replay does not put back.
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.check_written"))]
     check_written: bool,
-    /// Run the frame twice and say which words the copies of the CPU's sides
-    /// of card buffers bring that the card holds another value of, and what
-    /// shaders wrote that was not declared as written.
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.upcopies"))]
     upcopies: bool,
-    /// Name what the heap slots hold that a command's constants name:
-    /// `<list>:<command>`.
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.slots"))]
     slots: Option<String>,
-    /// Only write the DXIL of pipelines with this in their name to the
-    /// capture's `shaders` folder.
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.dump"))]
     dump: Option<String>,
-    /// Only write the frame's buffers and the commands of these lists (`3..7`).
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.listing"))]
     listing: Option<String>,
-    /// Only write what the dispatches of these lists have bound (`3..7`).
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.flow"))]
     flow: Option<String>,
-    /// With --flow: draws too.
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.flow_draws"))]
     flow_draws: bool,
-    /// With --flow: heap slots shown from each place named.
-    #[arg(long, default_value_t = 40)]
+    #[arg(long, default_value_t = 40, help = text("cli.replay.arg.flow_slots"))]
     flow_slots: u32,
-    /// Run the frame once and save textures as pictures in this folder, with
-    /// what values they hold (see --texture, --until).
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.images"))]
     images: Option<PathBuf>,
-    /// With --images: `<resource>[.<subresource>]` (repeatable); none: all
-    /// that the frame's shaders write.
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.texture"))]
     texture: Vec<String>,
-    /// With --images and no --texture: from this many texels on.
-    #[arg(long, default_value_t = 4096)]
+    #[arg(long, default_value_t = 4096, help = text("cli.replay.arg.least"))]
     least: u64,
-    /// With --images: the widest picture.
-    #[arg(long, default_value_t = 960)]
+    #[arg(long, default_value_t = 960, help = text("cli.replay.arg.width"))]
     width: u32,
-    /// With --images: the values too.
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.raw"))]
     raw: bool,
-    /// The last command that runs, `<list>:<command>`; after it only barriers.
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.until"))]
     until: Option<String>,
-    /// Say which commands change the pixel: `<x>,<y>` of the presented
-    /// picture, or `<resource>[.<subresource>]:<x>,<y>` of a texture
-    /// (repeatable). With --lists, only those are looked into.
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.pixel"))]
     pixel: Vec<String>,
-    /// With --pixel: the size of the picture the points are of (`1280x720`),
-    /// if it is another than the presented one's.
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.of"))]
     of: Option<String>,
-    /// With --pixel: depth targets too.
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.depth"))]
     depth: bool,
-    /// With --pixel: leave out textures that shaders may write (unordered
-    /// access).
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.targets_only"))]
     targets_only: bool,
-    /// With --pixel: indirect calls whose draws are run one by one:
-    /// `<list>:<command>` (repeatable).
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.split"))]
     split: Vec<String>,
-    /// Take shaders from this folder where it has them (`<hash>.dxil`, by the
-    /// hash the runtime names the title's shader by).
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.shaders"))]
     shaders: Option<PathBuf>,
-    /// With --compare: the folder the second run's shaders are from.
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.shaders_b"))]
     shaders_b: Option<PathBuf>,
-    /// Only translate the capture's shaders, into this folder (for --shaders),
-    /// with the translator's settings of this run. Containers are looked up in
-    /// `containers` beside the capture, and first collected there from the
-    /// title's files.
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.retranslate"))]
     retranslate: Option<PathBuf>,
-    /// With --retranslate: the view heap's null slot, and where raw twins of
-    /// views start, as the capture's shaders have them (0: none).
-    #[arg(long, default_value_t = 0)]
+    #[arg(long, default_value_t = 0, help = text("cli.replay.arg.view_limit"))]
     view_limit: u32,
     #[arg(long, default_value_t = 0)]
     raw_views: u32,
-    /// Use the D3D12 debug layer (slow).
-    #[arg(long)]
+    #[arg(long, help = text("cli.replay.arg.debug_layer"))]
     debug_layer: bool,
 }
 

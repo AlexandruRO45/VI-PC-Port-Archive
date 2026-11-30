@@ -1,18 +1,22 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
+if /i "%~1"=="--help" (
+  call :message cmd.usage
+  exit /b 0
+)
 if not "%~1"=="" if /i not "%~1"=="pareto-residency" (
-  echo Usage: Play-VIctory.cmd pareto-residency 1>&2
+  call :message cmd.usage
   exit /b 2
 )
 if not defined VICTORY_GAME_DIR set "VICTORY_GAME_DIR=%~dp0..\game"
 if not exist "%VICTORY_GAME_DIR%\game_scarlett_master.exe" (
-  echo Set VICTORY_GAME_DIR to your own dump folder containing game_scarlett_master.exe. 1>&2
+  call :message cmd.game_missing
   exit /b 2
 )
 set "runner=%~dp0victory-3d-rtx-pareto-residency.exe"
 if not exist "%runner%" set "runner=%~dp0target\release\victory.exe"
 if not exist "%runner%" (
-  echo Extract the Windows release or run cargo build --release --locked -p victory. 1>&2
+  call :message cmd.runner_missing
   exit /b 2
 )
 if not defined VICTORY_AMBIENT_AIR set "VICTORY_AMBIENT_AIR=1.5"
@@ -38,3 +42,7 @@ if not defined VICTORY_CARD_BUFFERS_MIN_KB set "VICTORY_CARD_BUFFERS_MIN_KB=64"
 if not defined VICTORY_LOG if not defined RUST_LOG set "VICTORY_LOG=warn"
 "%runner%" run "%VICTORY_GAME_DIR%\game_scarlett_master.exe" --console series-s --execute
 exit /b %errorlevel%
+
+:message
+powershell.exe -NoProfile -File "%~dp0scripts\locale.ps1" -Message "%~1"
+exit /b

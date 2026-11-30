@@ -27,6 +27,7 @@ No tools, no build, no AI assistant. You need your own copy of the title and abo
 
    | Setting | Choices |
    |---|---|
+   | Language | System, English or Simplified Chinese. Applies to the launcher and its messages. |
    | Resolution | 1080p class (Series S profile: lightest), 1440p (Series X profile, the tested one), 4K (Series X profile) |
    | DLSS | Off, DLAA, Quality, Balanced, Performance (NVIDIA; needs the Streamline folder, see *Set up*) |
    | Frame Generation | Off / On (RTX 40 or later, with DLSS) |
@@ -464,6 +465,7 @@ development:
 | `-SeriesS` | the Series S profile: 1280x720 inside, faster, softer |
 | `-Res 1080to1440` / `4k` | scene at 1080p upscaled by the title / the stock 3840x2160 output |
 | `-Build diag` | the diagnostics build |
+| `-Language <tag>` | choose a language for this run, such as `zh-CN` or `en` |
 | `-More @{VICTORY_X='1'}` | add or override any switch |
 | `-PrepareOnly` / `-NoPrepare` | only translate shaders and compile pipelines / start without doing so |
 
@@ -471,6 +473,17 @@ Full screen: start the game, then run `.\scripts\fullscreen.ps1` in another wind
 monitor the game is on).
 
 Logs go to `%LOCALAPPDATA%\victory\logs`, saves to `%LOCALAPPDATA%\victory\data`. Close the game window to quit.
+
+Use `victory --language zh-CN --help` for the command-line help in Simplified Chinese, or
+`play-foxhound.ps1 -Help -Language zh-CN` for the PowerShell options. The `VICTORY_MENU_LANGUAGE`
+environment variable also works from CMD and PowerShell. With no override, the commands use the
+launcher's saved language or follow the system. Low-level graphics and crash diagnostics keep their
+original wording and field names for bug reports.
+
+To add a language, add a UTF-8 JSON file under [`locales`](locales). Use the language tag as its
+filename, give the language its own display `name`, and list any alternate tags in `aliases`.
+Translate the values in `messages`, preserving the keys and the numbered placeholders such as `{0}`.
+Untranslated entries use the English message. Rebuild the executables to bundle the new pack.
 
 ### Shaders and pipelines
 

@@ -4,17 +4,22 @@
 #   .\scripts\build-launcher.ps1 -Package     also builds victory.exe (profile dist: one optimized unit, x86-64-v3; without this PC's paths in it)
 #                                             and puts both, a README.txt and the licence into
 #                                             target\foxhound-windows-x64 and its .zip
-param([switch]$Package)
+param([switch]$Package, [string]$Language)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
+. (Join-Path $PSScriptRoot 'locale.ps1') -Language $Language
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-if (-not (Test-Path $csc)) { throw "No $csc (the .NET Framework 4 compiler)." }
+if (-not (Test-Path $csc)) { throw (Get-FoxhoundText 'script.build.missing_compiler' $csc) }
 $out = Join-Path $repo 'target\launcher'
 New-Item -ItemType Directory -Force $out | Out-Null
 $exe = Join-Path $out 'Foxhound.exe'
-& $csc -nologo -target:winexe -platform:x64 -optimize+ "-out:$exe" -r:System.dll -r:System.Drawing.dll -r:System.Windows.Forms.dll (Join-Path $repo 'launcher\Launcher.cs')
-if ($LASTEXITCODE -ne 0) { throw 'the launcher did not compile' }
-"built $exe"
+$locales = Join-Path $repo 'locales'
+if (-not (Test-Path -LiteralPath (Join-Path $locales 'en.json'))) { throw (Get-FoxhoundText 'script.build.missing_locale') }
+$resources = @(Get-ChildItem -LiteralPath $locales -Filter '*.json' -File | ForEach-Object { "-resource:$($_.FullName),Locales.$($_.Name)" })
+$sources = @(Get-ChildItem -LiteralPath (Join-Path $repo 'launcher') -Filter '*.cs' -File | ForEach-Object { $_.FullName })
+& $csc -nologo -target:winexe -platform:x64 -optimize+ "-out:$exe" -r:System.dll -r:System.Drawing.dll -r:System.Windows.Forms.dll -r:System.Web.Extensions.dll @resources @sources
+if ($LASTEXITCODE -ne 0) { throw (Get-FoxhoundText 'script.build.launcher_failed') }
+Get-FoxhoundText 'script.build.launcher_built' $exe
 if ($Package) {
     # The layer, built here so that no path of this PC is left in the program (the compiler writes source paths
     # into it for its error messages): into a target folder of its own, so the usual one keeps its build.
@@ -24,7 +29,7 @@ if ($Package) {
     $ErrorActionPreference = 'Continue'
     try { & cargo build --profile dist --locked -p victory --target-dir (Join-Path $repo 'target\dist'); $built = $LASTEXITCODE }
     finally { Pop-Location; Remove-Item Env:RUSTFLAGS; $ErrorActionPreference = 'Stop' }
-    if ($built -ne 0) { throw 'the layer did not build' }
+    if ($built -ne 0) { throw (Get-FoxhoundText 'script.build.layer_failed') }
     $victory = Join-Path $repo 'target\dist\dist\victory.exe'
     $dir = Join-Path $repo 'target\foxhound-windows-x64'
     Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue

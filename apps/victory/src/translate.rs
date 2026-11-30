@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use victory_shader::emit::host::{self, Host};
 use victory_shader::emit::{self, validator::Validator};
 use victory_shader::structure::{self, Atom, LaneExit};
@@ -15,6 +15,7 @@ use victory_shader::{
 };
 use victory_shader::{io, resource};
 
+use crate::i18n::{text, tr};
 use crate::shader::{MAX_FILE, Source, sources};
 
 #[derive(Default)]
@@ -161,7 +162,8 @@ pub fn warm(paths: Vec<PathBuf>, file: &Path, jobs: Option<usize>) -> Result<()>
     let all = file.as_os_str() == "all";
     let mut wanted: HashSet<String> = HashSet::new();
     if !all {
-        let text = std::fs::read_to_string(file)?;
+        let text = std::fs::read_to_string(file)
+            .with_context(|| tr!("cli.error.reading", file.display()))?;
         for line in text.lines() {
             for word in line.split(|c: char| !c.is_ascii_hexdigit()) {
                 if word.len() == 16 {
@@ -169,7 +171,7 @@ pub fn warm(paths: Vec<PathBuf>, file: &Path, jobs: Option<usize>) -> Result<()>
                 }
             }
         }
-        anyhow::ensure!(!wanted.is_empty(), "no 16-digit shader hash in {}", file.display());
+        anyhow::ensure!(!wanted.is_empty(), tr!("cli.error.no_shader_hashes", file.display()));
     }
     // `VICTORY_WARM_SECONDS=<n>`: stop taking new shaders after n seconds
     // (what is done stays in the cache; the next warm-up goes on from there).
@@ -208,7 +210,7 @@ pub fn warm(paths: Vec<PathBuf>, file: &Path, jobs: Option<usize>) -> Result<()>
                             }
                             let n = counts[4].fetch_add(1, Ordering::Relaxed) + 1;
                             if n.is_multiple_of(1000) {
-                                println!("warm-up      {n} shaders so far, {:.0} s", began.elapsed().as_secs_f64());
+                                println!("{}", tr!("cli.translate.warm_progress", n, format_args!("{:.0}", began.elapsed().as_secs_f64())));
                             }
                             let which = match victory_hle::modules::d3d12x::warm_shader(&bytes) {
                                 Ok(true) => 0,
@@ -223,12 +225,12 @@ pub fn warm(paths: Vec<PathBuf>, file: &Path, jobs: Option<usize>) -> Result<()>
         }
     }
     let [translated, there, failed] = [0, 1, 2].map(|i| counts[i].load(Ordering::Relaxed));
-    let asked = if all { "all".to_owned() } else { wanted.len().to_string() };
-    let stopped = if counts[3].load(Ordering::Relaxed) > 0 { " (stopped at the time limit)" } else { "" };
+    let asked = if all { text("cli.translate.warm_all").to_owned() } else { wanted.len().to_string() };
+    let stopped = if counts[3].load(Ordering::Relaxed) > 0 { text("cli.translate.warm_stopped") } else { "" };
     println!(
-        "warm-up      {asked} hashes asked, {} found: {translated} translated now, {there} in the cache already, {failed} do not translate; {:.1} s on {threads} threads{stopped}",
-        translated + there + failed,
-        began.elapsed().as_secs_f64()
+        "{}",
+        tr!("cli.translate.warm_finished", asked, translated + there + failed, translated, there, failed,
+            format_args!("{:.1}", began.elapsed().as_secs_f64()), threads, stopped)
     );
     Ok(())
 }
@@ -401,8 +403,10 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
     let threads =
         jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
     let started = std::time::Instant::now();
+    let status = crate::prepare_status();
     let seen = Mutex::new(HashSet::new());
     let done = AtomicUsize::new(0);
+    let reported = Mutex::new(0);
     let failed = Mutex::new(BTreeMap::<String, (usize, String)>::new());
     for root in &paths {
         for entry in walkdir::WalkDir::new(root).into_iter().filter_map(Result::ok) {
@@ -427,7 +431,14 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
                                 Ok(_) => {
                                     let n = done.fetch_add(1, Ordering::Relaxed) + 1;
                                     if n.is_multiple_of(1000) {
-                                        println!("{n} shaders in the cache, {:.0} s", started.elapsed().as_secs_f64());
+                                        let mut last = lock(&reported);
+                                        if n > *last {
+                                            *last = n;
+                                            if status {
+                                                println!("victory-prepare shaders {n}");
+                                            }
+                                            println!("{}", tr!("cli.shaders.progress", n, format_args!("{:.0}", started.elapsed().as_secs_f64())));
+                                        }
                                     }
                                 }
                                 Err(why) => {
@@ -442,14 +453,17 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
         }
     }
     let failed = failed.into_inner().unwrap_or_else(|e| e.into_inner());
+    let done = done.into_inner();
+    if status {
+        println!("victory-prepare shaders {done}");
+    }
     println!(
-        "{} shaders in the cache, {} do not translate, {:.0} s",
-        done.load(Ordering::Relaxed),
-        failed.values().map(|f| f.0).sum::<usize>(),
-        started.elapsed().as_secs_f64()
+        "{}",
+        tr!("cli.shaders.finished", done, failed.values().map(|f| f.0).sum::<usize>(),
+            format_args!("{:.0}", started.elapsed().as_secs_f64()))
     );
     for (why, (n, hash)) in failed {
-        println!("  {n:>5}  {why}  (e.g. {hash})");
+        println!("{}", tr!("cli.shaders.failure", format_args!("{n:>5}"), why, hash));
     }
     Ok(())
 }
