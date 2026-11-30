@@ -165,10 +165,10 @@ class GameRunSummaryTest(unittest.TestCase):
         with open(os.path.join(run, "exit_code"), "w", encoding="utf-8-sig", newline="\n") as f:
             f.write("124\n")
         with open(os.path.join(run, "seconds"), "w", encoding="utf-8-sig", newline="\n") as f:
-            f.write("45\n")
+            f.write("60\n")
         s = summary.summarize(run, limit_seconds=60)
         self.assertEqual(s["exit_code"], 124)
-        self.assertEqual(s["seconds"], 45)
+        self.assertEqual(s["seconds"], 60)
         self.assertIn("time limit (60 s) reached", s["end"])
 
     def test_deeply_nested_boot_jsonl_line_is_counted_as_bad(self):
