@@ -54,6 +54,8 @@
 # -WindowsBarMB    maximum MiB of title memory windows in CPU-mapped VRAM (by default 3072 on PCs with under
 #                  24 GB of RAM, else 0; -WindowsBarMB 0 turns it off).
 # -More            other settings: -More @{LEONIDA_PANEL='1'}
+# -PcGlyphs        a folder of your own pictures for the keyboard-and-mouse button prompts (docs/prompt_glyphs.md)
+#                  instead of the built-in key caps
 # -DryRun          prints the settings this start would run with (after the F1 menu's saved ones) and stops: nothing
 #                  is built or started
 # Run it from a normal window, not as administrator: the driver then keeps its shader cache elsewhere.
@@ -82,6 +84,7 @@ param(
     [switch]$Log,
     [switch]$Capture,
     [hashtable]$More = @{},
+    [string]$PcGlyphs,
     [uint32]$WindowsBarMB,
     [switch]$DryRun
 )
@@ -220,6 +223,25 @@ $settings = @{
     # translate --warm, a host of 32-lane waves) none of the three translates as it is (an LDS read and write in one
     # lane-branch region of a 64-thread group) and all three do paired (41 and 69 branches taken wave-wide).
     LEONIDA_PAIRED_FOR = 'ae0deeafe219c15c,407eca669212d400,18d957e62926ed3e,5e3dd99e0f067aee,57f1b81de55c2842,02384a60fda6f2d0,339d476c267c03c7,39998898c90889b2,c042a10ed3428758,c85cb6bc1cd8e2ad,c80d02ddc38ef279,be6ce5d849d51127,922e1d0ee1e19a85,1f1fbd86759b3da2,0ffd3b911e35e7d0,71883e40620a567a,3c9d23fa83d63d43,4031c6c05fa7ec48,bc76c37f9fa3672b,0a5ecfee6b79e13b,d3e5b737ea7cc150,55d2bce91ec9abcc,f8f712930c606707,40bc5fd052acfdf4,294e7cdd91ebd1f1,b7953a05b189dfc1,a53a7977fe762268,be14e72d86362031,0a5d4f9047b3dce4,8dd8d739047fe557,12b0005a30bc18a9,2620618869072a85,eb9a057a81d18c42,89ed0b981f99573c,b2711644ca5566cc,0903802745985664,ce2378e5e8711aad,136986812880cead,3c196d81eca7ff15,acf14a70f37fb012,f79824724d8e2daf,f0aa2b1e79275592,c4183d3cbee28e8e,2e92491c2ae5472b'
+    # Leonida: asks for memory outside buffers remembered per thread (shadow.rs quick_windows). Series X, RX 6800,
+    # two sessions played from a new game (2026-11-29, runs ab-02 and ab-03, LEONIDA_AB in turns of 4 s, 222 and 215
+    # world phases): the frame -2.4 ms (+-1.5) and -0.9 ms (+-1.0) median, -2.0 (+-1.7) and -2.5 (+-1.4) mean, of 61-68.
+    # (LEONIDA_AHEAD_SPLIT, the list ahead of each frame recorded by two threads, cut the submitting thread's wait for
+    # it 7.6 -> 4.7 ms but not the frame: -1.6 (+-1.3) and +0.8 (+-1.1) ms median in the same runs. Left off.)
+    LEONIDA_QUICK_FIND_WINDOWS = '1'
+    # Leonida: renderer port 2 (port_descriptors.rs): the title's descriptor stores tell which slots they wrote, in
+    # place of a look at every slot of every changed heap page. Series X, RX 6800, the boat mission from a new game
+    # (2026-11-29, run ab-04, LEONIDA_AB in turns of 4 s, 106 world phases): the frame -3.4 ms (+-1.4) median, -3.9
+    # (+-1.7) mean, -6.0 (+-3.3) p90, of 63-69. Its fallback made 7,528 view records no store told of (about one a
+    # frame; writers outside the title's image), the player saw no flicker and no black textures.
+    LEONIDA_PORT_DESCRIPTORS = '1'
+    # Leonida: a title copy or placed write in a submission's steps forgets only the copies refreshed ahead that it
+    # touches (host.rs title_written_at), not all of them. Series X, RX 6800, from a new game (2026-11-29, run ab-06,
+    # LEONIDA_AB in turns of 4 s, 185 world phases): the frame -2.2 ms (+-1.0) median, -2.5 (+-1.2) mean, -3.4 (+-2.4)
+    # p90, of 59-62; about 13 scoped forgettings a frame kept ~1,600 copies, none fell back to forgetting all.
+    # (In the same run LEONIDA_REFRESH_NEXT, the next submission's front spans refreshed early by helpers, found
+    # ~24 spans and no bytes to copy and cost +1.2 ms (+-0.7); LEONIDA_WIDE_SPIN=30 -0.6 (+-1.8). Both left off.)
+    LEONIDA_COPY_SCOPED = '1'
     # Leonida: the light stand-in stays on while the rays are off (below). Off, with every ray missing, shade went
     # black and the sky white (run n1, 453 frames); on, the same view is lit as on the console. What the title left
     # is kept up to 2 times the estimate (ambient.rs).
@@ -593,6 +615,21 @@ Get-ChildItem (Join-Path (Split-Path $leonida) '*.old-*') -ErrorAction SilentlyC
 $paths = 'LEONIDA_CONFIG', 'LEONIDA_GAME_DIR', 'LEONIDA_CACHE_DIR', 'LEONIDA_DATA_DIR'
 Get-ChildItem Env:LEONIDA_* | Where-Object { $_.Name -notin $paths } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
 foreach ($k in $settings.Keys) { Set-Item "Env:$k" $settings[$k] }
+# Leonida: the keyboard-and-mouse and PlayStation button prompts. The title has only Xbox glyphs; the layer serves
+# pc_prompt_glyphs.gfx and ps_prompt_glyphs.gfx in their place (docs/prompt_glyphs.md), and this builds both into
+# target\ from the built-in key caps (or -PcGlyphs) over the title's own glyph movie, read from the copy's
+# data.rpf. Seconds, and only when one is missing or its tool changed; a movie of yours (anywhere the layer looks,
+# or LEONIDA_PC_GLYPHS / LEONIDA_PS_GLYPHS in -More) is left alone. Needs Python; without it the Xbox glyphs stay.
+$glyphTool = Join-Path (Split-Path $root) 'tools\prompt_glyph_movies.py'
+$python = Get-Command py, python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if ((Test-Path $glyphTool) -and $python) {
+    $glyphArgs = @('-I', $glyphTool, '--game', (Split-Path $Exe))
+    if ($python.Name -eq 'py.exe') { $glyphArgs = @('-3') + $glyphArgs }
+    if ($PcGlyphs) { $glyphArgs += @('--pc-glyphs', $PcGlyphs) }
+    $stopWas = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { & $python.Source @glyphArgs } catch { Write-Host "Button prompts: not built ($_); the title shows its Xbox glyphs." }
+    finally { $ErrorActionPreference = $stopWas }
+}
 # The title's own graphics settings (storage\settings\settings.xml in the data folder). It writes the file with its
 # console defaults whenever it exits by itself: ray-traced dynamic shadows on, two samples of screen-space
 # occlusion, motion blur, full detail and grass distances. -More @{LEONIDA_TITLE_GRAPHICS='performance'} writes the
