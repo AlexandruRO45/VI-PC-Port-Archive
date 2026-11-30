@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T10:14:08Z",
+  "generated_at": "2026-11-30T10:23:04Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 452,
-    "needing_tests": 197,
-    "ready_to_merge": 6,
-    "llm_cached": 197,
+    "needing_tests": 196,
+    "ready_to_merge": 7,
+    "llm_cached": 196,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -853,6 +853,69 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1058,
+      "title": "d3d12x: accelerate sparse UMA window chunk scanning",
+      "url": "https://github.com/xcl-dev/xcl/pull/1058",
+      "author": "UnkwnDev",
+      "base": "main",
+      "head_sha": "dbcaee766a1d9e0d9c1f9894c63eaf29dc843046",
+      "updated_at": "2026-11-30T10:10:44Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify sparse UMA window scanning produces identical dirty-chunk output before and after the change, including all-zero pages, unaligned page slices, and mixed zero/non-zero chunks. Confirm a 60s smoke run shows no regre",
+      "red_flags": [
+        "Zero-skip shortcut assumes hash_words(zero chunk) equals ZERO_HASH; if not, dirty detection changes. Needs verification.",
+        "Aligned fast path reads native-endian u64 while the fallback uses from_le_bytes; results differ on big-endian targets.",
+        "Claimed 256-bit vector loads and sync-latency reduction are not evidenced; the fast path is still scalar u64 and no benchmark is included."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 974,
+      "title": "kbm: the window takes the cursor when it has the focus at attach",
+      "url": "https://github.com/xcl-dev/xcl/pull/974",
+      "author": "b4rightnow",
+      "base": "main",
+      "head_sha": "5b2d568992cce45124d58d0396dcecea595072d1",
+      "updated_at": "2026-11-30T10:10:37Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": false,
+      "testing_hint": "Create the XCL window so it is already foreground at attach, then confirm the mouse reads immediately without a click-away. Also check that the cursor is re-held after a title-bar move ends while focused.",
+      "red_flags": [
+        "WM_EXITSIZEMOVE no longer re-holds the cursor (cursor_hold returns None); the old code re-held it when focused, and the test asserts the new",
+        "The attach path's GetForegroundWindow call is untested; the new test only covers the attach_activation mapping and cursor_hold."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 973,
       "title": "kbm: leave the cursor free after a click on the title bar",
       "url": "https://github.com/xcl-dev/xcl/pull/973",
@@ -878,36 +941,6 @@
       "red_flags": [
         "WM_EXITSIZEMOVE now returns None, so the cursor is no longer re-held after a move loop ends; this may conflict with the claim that dragging ",
         "The WM_ACTIVATE hold path skips the GetForegroundWindow check, which changes when activation can capture the cursor."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 854,
-      "title": "PE loader: refuse IAT and TLS-index writes inside the headers (#836)",
-      "url": "https://github.com/xcl-dev/xcl/pull/854",
-      "author": "Longno242",
-      "base": "main",
-      "head_sha": "6ce1240498cd787448963da24cd8f5e892feb0da",
-      "updated_at": "2026-11-30T03:31:57Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "relativespace2K"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the pe.rs unit tests and confirm IAT, delay-load HMODULE, and TLS AddressOfIndex targets below SizeOfHeaders return HeaderWriteTarget, while a target exactly at SizeOfHeaders loads.",
-      "red_flags": [
-        "Check covers only the start RVA of each write; an 8-byte IAT slot or pointer-sized TLS index ending past size_of_image is not rejected.",
-        "TLS va_to_rva failure is reported as BadRva(0), discarding the actual AddressOfIndex value and hindering diagnosis.",
-        "The final boundary test is truncated in the diff, so its assertions cannot be verified from the provided text."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5461,38 +5494,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1058,
-      "title": "d3d12x: accelerate sparse UMA window chunk scanning",
-      "url": "https://github.com/xcl-dev/xcl/pull/1058",
-      "author": "UnkwnDev",
-      "base": "main",
-      "head_sha": "dbcaee766a1d9e0d9c1f9894c63eaf29dc843046",
-      "updated_at": "2026-11-30T10:10:44Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify sparse UMA window scanning produces identical dirty-chunk output before and after the change, including all-zero pages, unaligned page slices, and mixed zero/non-zero chunks. Confirm a 60s smoke run shows no regre",
-      "red_flags": [
-        "Zero-skip shortcut assumes hash_words(zero chunk) equals ZERO_HASH; if not, dirty detection changes. Needs verification.",
-        "Aligned fast path reads native-endian u64 while the fallback uses from_le_bytes; results differ on big-endian targets.",
-        "Claimed 256-bit vector loads and sync-latency reduction are not evidenced; the fast path is still scalar u64 and no benchmark is included."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1014,
       "title": "Shaders: xcl disasm prints waitcnt counters, hwreg() and sendmsg()",
       "url": "https://github.com/xcl-dev/xcl/pull/1014",
@@ -5549,33 +5550,6 @@
         "Diff and test bodies are truncated (llvm_gfx10_buffer_text cuts off mid-loop), so the full change cannot be verified from the excerpt",
         "Intentional deviation from LLVM for LDS loads keeps the data register, so per-line LLVM matching tests will not fully pass for that family",
         "Flat test reads gfx1030_new.txt and the corpus files are assumed present; missing data would fail the count asserts"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 974,
-      "title": "kbm: the window takes the cursor when it has the focus at attach",
-      "url": "https://github.com/xcl-dev/xcl/pull/974",
-      "author": "b4rightnow",
-      "base": "main",
-      "head_sha": "5b2d568992cce45124d58d0396dcecea595072d1",
-      "updated_at": "2026-11-30T10:10:37Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Create the XCL window so it is already foreground at attach, then confirm the mouse reads immediately without a click-away. Also check that the cursor is re-held after a title-bar move ends while focused.",
-      "red_flags": [
-        "WM_EXITSIZEMOVE no longer re-holds the cursor (cursor_hold returns None); the old code re-held it when focused, and the test asserts the new",
-        "The attach path's GetForegroundWindow call is untested; the new test only covers the attach_activation mapping and cursor_hold."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5942,6 +5916,16 @@
       "checked_by": [
         "jsalzy",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 854,
+      "title": "PE loader: refuse IAT and TLS-index writes inside the headers (#836)",
+      "url": "https://github.com/xcl-dev/xcl/pull/854",
+      "head_sha": "6ce1240498cd787448963da24cd8f5e892feb0da",
+      "checked_by": [
+        "Elytes",
+        "relativespace2K"
       ]
     },
     {
