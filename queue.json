@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T15:18:25Z",
+  "generated_at": "2026-11-30T15:20:01Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 504,
     "needing_tests": 213,
     "ready_to_merge": 20,
-    "llm_cached": 213,
+    "llm_cached": 212,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -329,35 +329,6 @@
         "refused pipelines falls back to 0 when report.json is absent, not n/a as the summary states",
         "refused count is the length of translation_errors, not a dedicated counter; its meaning depends on report.json structure",
         "the new test's check() assertion uses an arbitrary path and a lambda, so it does not verify the counter values"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1763,
-      "title": "Tests: generate RDNA2 programs for compile-time measurements (#1269)",
-      "url": "https://github.com/xcl-dev/xcl/pull/1763",
-      "author": "BetterJdue",
-      "base": "main",
-      "head_sha": "0f257d19e5b3950ebf00b61090ab78d25fc45ea4",
-      "updated_at": "2026-11-26T08:46:01Z",
-      "goal": true,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 0,
-      "areas": [
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the 7 CPU-only generator tests pass, including the 24 knob combinations translating with structured control flow on and off. Check that the generated RDNA2 disassembly matches the knobs.",
-      "red_flags": [
-        "The diff of main.rs is truncated mid-expression, so the test assertions cannot be fully reviewed.",
-        "Branch offsets (S_CBRANCH_EXECZ and S_CBRANCH_SCC1) are hand-computed in dwords; off-by-one errors would only show in the disassembly checks"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3220,6 +3191,39 @@
         "Defensive fix; the author reports the changed path never triggers on their setup, so no runtime reproduction exists",
         "New test covers only the window_view helper, not prepare_two_pass_stage output for a missing-buffer layout",
         "Cross-reference to #2920 is unclear and its quoted text is cut off"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3039,
+      "title": "D3D12.X: XCL_TEXTURE_SYSMEM puts streamed texture levels in system memory",
+      "url": "https://github.com/xcl-dev/xcl/pull/3039",
+      "author": "treybertram06",
+      "base": "main",
+      "head_sha": "97715129a6df100b489ff8d8b59c9438a90e2952",
+      "updated_at": "2026-11-30T07:13:10Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_TEXTURE_SYSMEM=1 and XCL_TEXTURE_LEVEL_PAGES=1, confirm streamed texture levels come from system-memory pool heaps, render targets stay in video memory, and freed pages reuse after cooling. Run the new unit test",
+      "red_flags": [
+        "Title and summary describe vram.rs and XCL_TEXTURE_SYSMEM, but the visible diff only changes sparse.rs and uses XCL_SPARSE_SYSMEM; the PR ma",
+        "Diff is truncated before the vram.rs changes and the named test, so that code and its test could not be reviewed.",
+        "Shared sysmem pool logic with SYS bit-31 tagging and cooling queues touches residency and budget accounting; a memory-budget regression test"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
