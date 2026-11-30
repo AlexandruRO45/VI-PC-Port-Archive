@@ -31,6 +31,8 @@ except ImportError:
 # HAVE_NUMPY (this process) stays for the tests that call numpy directly.
 NUMPY_VISIBLE_TO_TOOL = subprocess.run([sys.executable, "-I", "-c", "import numpy"],
                                        capture_output=True, check=False).returncode == 0
+PIL_VISIBLE_TO_TOOL = subprocess.run([sys.executable, "-I", "-c", "from PIL import Image"],
+                                     capture_output=True, check=False).returncode == 0
 try:
     from PIL import Image
     HAVE_PIL = True
@@ -372,7 +374,7 @@ class TestSwizzleSearchPermutationMatching(unittest.TestCase):
 
 
 class TestSwizzleSearchCliAndRender(unittest.TestCase):
-    @unittest.skipUnless(NUMPY_VISIBLE_TO_TOOL and HAVE_PIL, "numpy and PIL required")
+    @unittest.skipUnless(NUMPY_VISIBLE_TO_TOOL and PIL_VISIBLE_TO_TOOL and HAVE_PIL, "isolated numpy and PIL required")
     def test_default_tile_target_previews_a_short_complete_row(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             blob = Path(td) / "two_tiles.bin"
@@ -392,7 +394,6 @@ class TestSwizzleSearchCliAndRender(unittest.TestCase):
                 expected_row = bytes((255, 0, 0)) * 32 + bytes((0, 255, 0)) * 32
                 self.assertEqual(image.tobytes(), expected_row * 32)
 
-    @unittest.skipUnless(NUMPY_VISIBLE_TO_TOOL, "numpy required")   # the tool imports numpy before it parses arguments
     def test_cli_bad_numeric_arguments_are_usage_errors(self):
         """Bad --bpe/--tile/--widths/--tiles must be usage errors, not arithmetic tracebacks."""
         cases = [
@@ -419,7 +420,6 @@ class TestSwizzleSearchCliAndRender(unittest.TestCase):
                     self.assertIn(expected, result.stderr)
                     self.assertNotIn("Traceback", result.stderr)
 
-    @unittest.skipUnless(NUMPY_VISIBLE_TO_TOOL, "numpy required")
     def test_cli_missing_input_is_an_error_not_a_traceback(self):
         with tempfile.TemporaryDirectory() as tmp:
             missing = os.path.join(tmp, "definitely_missing_path")
@@ -477,7 +477,6 @@ class TestSwizzleSearchCliAndRender(unittest.TestCase):
             self.assertIn("bits(low->high)", result.stdout)
             self.assertNotIn("Traceback", result.stderr)
 
-    @unittest.skipUnless(NUMPY_VISIBLE_TO_TOOL and HAVE_PIL, "numpy and PIL required")
     def test_preview_rejects_input_and_hardlink_alias(self):
         """A preview must not overwrite the input or a hard link to it."""
         for hardlink in (False, True):
@@ -512,7 +511,7 @@ class TestSwizzleSearchCliAndRender(unittest.TestCase):
                     self.assertEqual(blob.read_bytes(), original)
                     self.assertEqual(output.read_bytes(), original)
 
-    @unittest.skipUnless(NUMPY_VISIBLE_TO_TOOL and HAVE_PIL, "numpy and PIL required")
+    @unittest.skipUnless(NUMPY_VISIBLE_TO_TOOL and PIL_VISIBLE_TO_TOOL and HAVE_PIL, "isolated numpy and PIL required")
     def test_preview_ranks_thin_candidates_by_their_existing_edges(self) -> None:
         from PIL import Image
 
@@ -535,7 +534,7 @@ class TestSwizzleSearchCliAndRender(unittest.TestCase):
                 self.assertEqual(image.getcolors(), [(64, (0, 255, 0))])
             self.assertNotIn("nan", result.stdout.lower())
 
-    @unittest.skipUnless(NUMPY_VISIBLE_TO_TOOL and HAVE_PIL, "numpy and PIL required")
+    @unittest.skipUnless(HAVE_NUMPY and HAVE_PIL, "numpy and PIL required")
     def test_render_bc1_synthetic_output(self):
         """render() must decode synthetic BC1 data and save a valid PNG preview."""
         with tempfile.TemporaryDirectory() as td:
@@ -548,7 +547,7 @@ class TestSwizzleSearchCliAndRender(unittest.TestCase):
                 header = f.read(8)
             self.assertEqual(header, b"\x89PNG\r\n\x1a\n")
 
-    @unittest.skipUnless(NUMPY_VISIBLE_TO_TOOL and HAVE_PIL, "numpy and PIL required")
+    @unittest.skipUnless(HAVE_NUMPY and HAVE_PIL, "numpy and PIL required")
     def test_render_bc3_synthetic_output(self):
         """render() must decode synthetic BC3/BC10 data and save a valid PNG preview."""
         with tempfile.TemporaryDirectory() as td:
