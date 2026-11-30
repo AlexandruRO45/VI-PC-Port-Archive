@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T08:25:58Z",
+  "generated_at": "2026-11-30T08:35:27Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 431,
-    "needing_tests": 184,
+    "gate_passing_candidates": 436,
+    "needing_tests": 187,
     "ready_to_merge": 4,
-    "llm_cached": 184,
-    "llm_calls_this_run": 1
+    "llm_cached": 187,
+    "llm_calls_this_run": 3
   },
   "items": [
     {
@@ -148,7 +148,7 @@
       "author": "adiologydev",
       "base": "main",
       "head_sha": "03ceddb0be3d06287ca21ae800dbb0d7f98049e7",
-      "updated_at": "2026-11-30T07:36:13Z",
+      "updated_at": "2026-11-30T08:33:53Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -338,7 +338,7 @@
       "author": "coolpersonnn",
       "base": "main",
       "head_sha": "f6147f38d3a488f32d286f513dd48b8588469e4f",
-      "updated_at": "2026-11-30T05:42:32Z",
+      "updated_at": "2026-11-30T08:28:35Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -433,7 +433,7 @@
       "author": "papasmurph0",
       "base": "main",
       "head_sha": "0117b92df882ded62dda4060a4f0444499ee4c2d",
-      "updated_at": "2026-11-30T07:46:14Z",
+      "updated_at": "2026-11-30T08:33:51Z",
       "goal": true,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -2659,7 +2659,7 @@
       "author": "thehollowedone",
       "base": "main",
       "head_sha": "ff893a2e4d2383f5fcac4c892bcb2ef0252d8238",
-      "updated_at": "2026-11-30T05:43:43Z",
+      "updated_at": "2026-11-30T08:33:08Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4447,6 +4447,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1258,
+      "title": "Recompiler: sign-extend 32-bit literals for 64-bit signed integer operands",
+      "url": "https://github.com/xcl-dev/xcl/pull/1258",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "ba00224055aeb359476ad614ad5ec971d360836f",
+      "updated_at": "2026-11-26T16:26:17Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run gpu_i64_literal_is_sign_extended in both wave32 and wave64 modes, and confirm the existing recompiler suite still passes, especially u64/b64 and f64 literal cases.",
+      "red_flags": [
+        "The doc comment '/// A destination register (pair).' now sits above the new Lit64 enum instead of Dst, so Dst is left undocumented.",
+        "Sign extension is keyed on name.ends_with(\"_i64\") in salu64 and valu64; any i64 op outside the listed set now silently changes literal widen",
+        "Claim that the new test was verified failing before the fix cannot be confirmed from the diff alone."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1242,
       "title": "XGameRuntime: avoid leaking Mount handles in mount_with_ui_async",
       "url": "https://github.com/xcl-dev/xcl/pull/1242",
@@ -4613,6 +4644,65 @@
         "GetModuleHandleExW return value is unchecked, so a failed reference grab is silent",
         "Bare-name test classification (contains '\\\\', '/', ':') is duplicated in kernelx.rs and resolver.rs and could drift",
         "Path-based resolver test writes temp files and copies System32 version.dll; Wine branch skips the key assertion"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1214,
+      "title": "Recompiler: honour OP_SEL[1] for SRC1 in v_cmp_class_f16",
+      "url": "https://github.com/xcl-dev/xcl/pull/1214",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "b7254898babb4babf1c988ca5ca131e53cd269e5",
+      "updated_at": "2026-11-26T04:05:25Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run gpu_cmp_class_f16_honours_opsel1 and the recompiler suite. Confirm OP_SEL[1] selects the high half of SRC1 in both wave32 and split wave64 runs.",
+      "red_flags": [
+        "Test checks only one class bit (positive normal, bit 8); other class bits are not exercised.",
+        "No coverage of SRC1 abs/neg modifiers combined with the OP_SEL[1] half-select."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1208,
+      "title": "PE loader: a broken delay-import table fails the load",
+      "url": "https://github.com/xcl-dev/xcl/pull/1208",
+      "author": "Longno242",
+      "base": "main",
+      "head_sha": "959e7a829f2108ebf93c10e5f924f476df4c5549",
+      "updated_at": "2026-11-26T12:33:32Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new loader unit test and confirm a DLL with a malformed delay-import table fails with a 'delay-import table' error and is not left registered. Also confirm well-formed delay-import DLLs still load.",
+      "red_flags": [
+        "Behavior change: a delay-import parse error that previously only warned is now a hard load failure, which could reject DLLs that loaded befo",
+        "Test hardcodes data directory offsets (0x58 + 0x70 + 13*8) and a fixed temp filename shared across attempts; fragile if header layout or tem",
+        "Unclear whether fail() also unregisters, so the explicit unregister_mapped call may be redundant or mismatched with the normal import-failur"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
