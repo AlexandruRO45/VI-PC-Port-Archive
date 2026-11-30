@@ -1426,6 +1426,22 @@ either a rendered one (mean grey difference 0.05 to 0.3 of 255 against its own r
   the tour before the change (d233); the frames' scan shows reflections and leaves in fast turns, no black block.
   (The 340 to 430 draws a frame "dropped without a host pipeline" in every run, before and after, are the ray
   tracing structure builder's, left out on purpose while ray tracing is off.)
+- **Three list threads instead of eight on this six-core processor: fewer of the worst frames, a slower frame.**
+  KyleS98/VIctory-Neo 6eaa2f3 gives a six-core processor three (a quarter of its logical processors) after twice the
+  frames over 50 ms in camera turns with eight. Here, 20 camera sweeps as the owner plays (1080 to 1440 lines,
+  frame generation on), every present's time logged (`LEONIDA_FRAME_TIMES`, `G:\gta6port\tools\ftstats.py`, the last
+  90 s), two runs each in turns (d248 to d251): eight threads mean 79.4 and 77.2 ms, median 77.3 and 74.1, p99 129.4
+  and 134.7, frames over 150 ms 9 and 8; three threads mean 83.8 and 80.1, median 84.2 and 78.0, p99 115.5 and
+  131.0, over 150 ms 2 and 5 (over 100 ms 99 and 85 against 112 and 58). Some 4 ms a frame slower for fewer spikes
+  past 150 ms at this frame rate: `LEONIDA_THIN_THREADS` stays at eight.
+- **DLSS on Series X, the black world, where the upscale's output goes** (runs d246, d247, `-SeriesX -Dlss quality`):
+  the title's FidelityFX output is a title texture of R9G9B9E5 (format 67, 3840x2160, 33.4 MB at its address), its
+  host copy 16-bit float, and at the first upscales no other title texture lies in that memory (the new log line
+  "the upscale's output and the title textures in its memory"). The passes after the upscale work on two other
+  3840x2160 16-bit float textures in turns (ops 611 and 622 of `frame-1454-ops.txt`), whose tables name neither the
+  output nor its memory, and the frame's last pass reads no texture through a table: what carries the upscaled
+  picture to them is a view the program picks from the heap or one made later, which the op listing does not show.
+  Next: name the views picked from the heap in the listing, or log every 3840x2160 view made after the first upscale.
 
 ## Mesh programs on 32-lane waves, and their own output counts (2026-11-28)
 
