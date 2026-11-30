@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T23:42:00Z",
+  "generated_at": "2026-11-30T23:43:36Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 543,
-    "needing_tests": 212,
+    "gate_passing_candidates": 542,
+    "needing_tests": 211,
     "ready_to_merge": 32,
-    "llm_cached": 212,
+    "llm_cached": 211,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -3402,38 +3402,6 @@
         "Diff is truncated mid-test (ends at 'use windows:'), so the new WARP child-process test likely does not compile or run as submitted",
         "Explicit DSV with UNKNOWN format on a non-typeless resource yields format 0 with no fallback; the intended behavior there is unclear",
         "Test spawns a child process with a self-referential --exact path, which is fragile and depends on the test binary and harness"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3276,
-      "title": "D3D12.X: map lazy texture levels when title_textures::register fails",
-      "url": "https://github.com/xcl-dev/xcl/pull/3276",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "b161ba8b1968519a0a218d977397cbe61cc599d4",
-      "updated_at": "2026-11-29T14:02:11Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new WARP child-process test and confirm a fmt 116 lazy texture rejected by title_textures gets mapped tiles while fmt 28 stays at 0. Also check the rate-limited warning still logs once.",
-      "red_flags": [
-        "Relies on WARP placement reserving lazy levels; if placement falls back, the test asserts may pass or fail for the wrong reason.",
-        "Test adopts a raw device into global real:: state and depends on process-global VRAM state, so isolation depends on the child-process spawn.",
-        "map_levels(r, None) return value is ignored; a mapping failure would be silent beyond existing logs."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
