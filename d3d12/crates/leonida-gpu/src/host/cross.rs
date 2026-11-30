@@ -21,8 +21,9 @@
 //! ([`merge_writers`], `Shadow::merge_under_writes`): it holds title memory as it is now with the flights' writes
 //! over it, which is what the reader should hold. The reader's CPU side keeps title memory's older bytes there until
 //! the landing writes title memory and a refresh takes them; until then every refresh that crosses the flight is
-//! mended the same way. Copies in the PC's memory, and a copy both read and written by one submission's crossings,
-//! are left as they were (counted).
+//! mended the same way. Copies in the PC's memory are mended alike (their buffers are of the kind shaders write, see
+//! [`usable`] for the order); title memory itself (a copy in place) is not written, and a copy both read and written
+//! by one submission's crossings is left as it was (counted).
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -179,8 +180,18 @@ fn last_writers(reader: &Arc<Shadow>, spans: &[(usize, usize)], writes: &[(Arc<S
     }
 }
 
-/// The copies that are made: both sides in the card's memory, inside both copies, and no copy both read and written.
+/// The copies that are made: inside both copies, the reader not title memory itself, and no copy both read and
+/// written. With `LEONIDA_CROSS_PC=0` only copies whose both sides are in the card's memory.
+///
+/// A copy in the PC's memory takes a refresh from the CPU at once, not in the queue's order as one in the card's
+/// memory does, so a copy recorded for an earlier submission could land after a later refresh of the same bytes. It
+/// does not put older bytes over newer ones: what a later refresh brings there is title memory from before the
+/// flight (older than the flight's bytes) or what the flight's landing put there (the same); the title's own bytes
+/// there come only after it waited for the flight, and the title is told of a flight after its landing, which comes
+/// after the card ran the next submission's copies (they stand in front of its lists).
 pub(super) fn usable(copies: &[Copy]) -> Vec<&Copy> {
+    static PC: OnceLock<bool> = OnceLock::new();
+    let pc = *PC.get_or_init(|| std::env::var_os("LEONIDA_CROSS_PC").is_none_or(|v| v != "0"));
     let readers: Vec<usize> = copies.iter().map(|c| Arc::as_ptr(&c.reader) as usize).collect();
     let inside = |s: &Shadow, from: usize, to: usize| {
         let (start, len) = s.span();
@@ -188,9 +199,9 @@ pub(super) fn usable(copies: &[Copy]) -> Vec<&Copy> {
     };
     let mut usable = Vec::with_capacity(copies.len());
     for c in copies {
-        let why = if !c.reader.carded() {
+        let why = if !c.reader.carded() && (!pc || c.reader.in_place()) {
             3
-        } else if !c.writer.carded() {
+        } else if !c.writer.carded() && !pc {
             4
         } else if c.from >= c.to
             || !inside(&c.reader, c.from, c.to)
@@ -228,10 +239,10 @@ pub(super) fn merge_writers(copies: &[&Copy]) -> bool {
 pub(super) unsafe fn record(list: &ID3D12GraphicsCommandList, copies: &[&Copy]) -> u64 {
     let mut bytes = 0;
     for c in copies {
-        let (r, w) = (c.reader.span().0, c.writer.span().0);
         let n = (c.to - c.from) as u64;
+        let (r, w) = (c.reader.offset(c.from as u64), c.writer.offset(c.from as u64));
         // SAFETY: the caller's; the ranges lie inside both buffers ([`usable`]).
-        unsafe { list.CopyBufferRegion(&c.reader.buffer, c.from as u64 - r, &c.writer.buffer, c.from as u64 - w, n) };
+        unsafe { list.CopyBufferRegion(&c.reader.buffer, r, &c.writer.buffer, w, n) };
         bytes += n;
     }
     STATS[1].fetch_add(copies.len() as u64, Ordering::Relaxed);
@@ -245,8 +256,8 @@ pub(super) fn line_stats(frames: f64) {
     if s.iter().any(|&v| v > 0.0) {
         tracing::info!(
             "refreshes that cross a flight's writes through another copy, per frame (LEONIDA_CROSS_COPY): {:.1} submissions, \
-             {:.1} copies on the card, {:.1} KB; left alone: {:.1} read in the PC's memory, {:.1} written there, {:.1} \
-             other; {:.2} settled instead",
+             {:.1} copies on the card, {:.1} KB; left alone: {:.1} read in the PC's memory (in place, or LEONIDA_CROSS_PC=0), \
+             {:.1} written there (LEONIDA_CROSS_PC=0), {:.1} other; {:.2} settled instead",
             s[0],
             s[1],
             s[2] / 1024.0,
