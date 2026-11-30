@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T04:33:06Z",
+  "generated_at": "2026-11-30T04:34:25Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 395,
-    "needing_tests": 155,
+    "gate_passing_candidates": 394,
+    "needing_tests": 154,
     "ready_to_merge": 3,
-    "llm_cached": 155,
-    "llm_calls_this_run": 1
+    "llm_cached": 154,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -829,38 +829,6 @@
       "red_flags": [
         "Process-wide statics (PC_INIT_FAILED, FORCED_INIT) change behaviour for every family, not only XAsync and XAccessibility; check other famili",
         "The new test returns early with a skip message when no system xgameruntime.dll is present, so it can pass without exercising anything on suc"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3500,
-      "title": "Recompiler: direct DXIL CS/MS IR cuts (rodata skip, scalar/flat windows, wave64 mask elision, sampler waterfall)",
-      "url": "https://github.com/xcl-dev/xcl/pull/3500",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "5efcb1c184026fcff63cf945f4460e521c22c334",
-      "updated_at": "2026-11-30T04:20:13Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify compute and mesh shaders produce identical output with and without the change, especially split wave64 mask exchanges and sampler waterfall lookups. Check that shaders with s_getpc_b64 still read xcl_rodata consta",
-      "red_flags": [
-        "Diff is truncated, so the full mask_exchange, waterfall, and window changes cannot be fully reviewed.",
-        "Wave64 mask batching is gated on an env var escape hatch (XCL_X64_ALL_MASKS) and on LDS absence; both paths need coverage.",
-        "xcl_rodata skip relies on a heuristic that s_getpc_b64 is the only route to constant data; a missed case would silently drop probes."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
