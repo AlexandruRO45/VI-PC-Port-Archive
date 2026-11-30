@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T09:58:30Z",
+  "generated_at": "2026-11-30T10:00:09Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 449,
-    "needing_tests": 195,
+    "gate_passing_candidates": 450,
+    "needing_tests": 196,
     "ready_to_merge": 5,
-    "llm_cached": 195,
-    "llm_calls_this_run": 0
+    "llm_cached": 196,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2840,6 +2840,37 @@
         "Diff and commit text are truncated mid-sentence (the lower_gfx description and the GPU test body), so the full change cannot be reviewed.",
         "The prologue adds two io loads, a branch and possibly a discard to every pixel shader, even with the flag off. Check the cost on pixel-heavy",
         "Discarding before EXEC is taken changes helper-lane behavior for derivatives. Verify that quad neighbours still shade correctly when some pi"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3052,
+      "title": "D3D12.X: two-pass mesh stages never bind a memory window at GPU VA 0",
+      "url": "https://github.com/xcl-dev/xcl/pull/3052",
+      "author": "Raul-Paiva",
+      "base": "main",
+      "head_sha": "a92173997a3f436f324f481dbf17bfe1b4119595",
+      "updated_at": "2026-11-30T09:57:04Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify DispatchMesh and ExecuteIndirect(DispatchMesh) two-pass stages bind windows u2-u5 with non-null addresses when a window has no GPU buffer, including a layout with a gap. Run the mesh and PSO bind tests.",
+      "red_flags": [
+        "Defensive fix; the author reports the changed path never triggers on their setup, so no runtime reproduction exists",
+        "New test covers only the window_view helper, not prepare_two_pass_stage output for a missing-buffer layout",
+        "Cross-reference to #2920 is unclear and its quoted text is cut off"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

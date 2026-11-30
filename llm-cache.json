@@ -1300,6 +1300,20 @@
       "test_tier": 2,
       "testing_hint": "With XCL_TEXTURE_SYSMEM=1 and XCL_TEXTURE_LEVEL_PAGES=1, confirm streamed texture levels come from system-memory pool heaps, render targets stay in video memory, and freed pages reuse after cooling. Run the new unit test"
     },
+    "3052:a92173997a3f436f324f481dbf17bfe1b4119595": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Defensive fix; the author reports the changed path never triggers on their setup, so no runtime reproduction exists",
+        "New test covers only the window_view helper, not prepare_two_pass_stage output for a missing-buffer layout",
+        "Cross-reference to #2920 is unclear and its quoted text is cut off"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify DispatchMesh and ExecuteIndirect(DispatchMesh) two-pass stages bind windows u2-u5 with non-null addresses when a window has no GPU buffer, including a layout with a gap. Run the mesh and PSO bind tests."
+    },
     "3076:13a94c558c1f1a51e6715771af177d4c69817e56": {
       "gpu_targets": [
         "nvidia",
