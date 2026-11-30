@@ -1113,6 +1113,20 @@
       "test_tier": 2,
       "testing_hint": "Run with XCL_ADAPTER set to each vendor's adapter and confirm the adapter, tier, and DXGI budget output is reported, and that WARP or no-GPU hosts skip cleanly. Check the tiling and memory snapshots are plausible."
     },
+    "2827:a59afc8dc572c6a7da8a1265f81267a44cf7b8c4": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The DXIL-unchanged claim relies on DXC dropping unreached functions; no byte-level comparison is included in the PR.",
+        "Whole-word matching includes comments, so a stray match keeps extra helpers. This is conservative but can silently reduce the cache-key bene",
+        "The last unit test is cut off mid-expression in the diff, so its assertions cannot be verified from the provided text."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Confirm that generated DXIL is byte-identical before and after for a sample of shaders, and that cache keys change only for programs that reach a modified helper. Run the emit unit tests."
+    },
     "2858:c3467c18e0cccebd224e0ee3c260d3fa3bead52f": {
       "gpu_targets": [
         "nvidia",

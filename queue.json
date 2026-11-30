@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T22:55:28Z",
+  "generated_at": "2026-11-30T22:58:09Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 534,
-    "needing_tests": 203,
+    "gate_passing_candidates": 535,
+    "needing_tests": 204,
     "ready_to_merge": 34,
-    "llm_cached": 203,
-    "llm_calls_this_run": 0
+    "llm_cached": 204,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -3836,6 +3836,38 @@
         "Diff is truncated, so the full change to on_set_pipeline_state and the rest of the list-state sync cannot be fully reviewed.",
         "The on_create_with_backing edit leaves an empty `if` body after removing the state assignment, which is dead code and should be cleaned up.",
         "Changing the DSVFormat of all graphics PSOs to the PC format alters rendering output across every title using format 118, so it needs visual"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2827,
+      "title": "Recompiler: a program's HLSL has only the prelude functions it reaches",
+      "url": "https://github.com/xcl-dev/xcl/pull/2827",
+      "author": "Alox0099",
+      "base": "main",
+      "head_sha": "a59afc8dc572c6a7da8a1265f81267a44cf7b8c4",
+      "updated_at": "2026-11-30T22:47:32Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm that generated DXIL is byte-identical before and after for a sample of shaders, and that cache keys change only for programs that reach a modified helper. Run the emit unit tests.",
+      "red_flags": [
+        "The DXIL-unchanged claim relies on DXC dropping unreached functions; no byte-level comparison is included in the PR.",
+        "Whole-word matching includes comments, so a stray match keeps extra helpers. This is conservative but can silently reduce the cache-key bene",
+        "The last unit test is cut off mid-expression in the diff, so its assertions cannot be verified from the provided text."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
