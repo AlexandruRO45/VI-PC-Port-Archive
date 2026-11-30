@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T09:40:43Z",
+  "generated_at": "2026-11-30T09:42:20Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 445,
-    "needing_tests": 195,
+    "gate_passing_candidates": 446,
+    "needing_tests": 196,
     "ready_to_merge": 2,
-    "llm_cached": 195,
-    "llm_calls_this_run": 0
+    "llm_cached": 196,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -85,7 +85,7 @@
       "author": "coolpersonnn",
       "base": "main",
       "head_sha": "f6147f38d3a488f32d286f513dd48b8588469e4f",
-      "updated_at": "2026-11-30T09:39:17Z",
+      "updated_at": "2026-11-30T09:39:30Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -310,7 +310,7 @@
       "author": "pmilewsskiedu-gif",
       "base": "main",
       "head_sha": "15e7f71bb755ed35c1a79f8a3564f028cf5746bd",
-      "updated_at": "2026-11-30T09:08:09Z",
+      "updated_at": "2026-11-30T09:39:56Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -940,6 +940,37 @@
         "Check covers only the start RVA of each write; an 8-byte IAT slot or pointer-sized TLS index ending past size_of_image is not rejected.",
         "TLS va_to_rva failure is reported as BadRva(0), discarding the actual AddressOfIndex value and hindering diagnosis.",
         "The final boundary test is truncated in the diff, so its assertions cannot be verified from the provided text."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3514,
+      "title": "D3D12.X: reuse the command objects and readback buffers of texture downloads",
+      "url": "https://github.com/xcl-dev/xcl/pull/3514",
+      "author": "BBareth",
+      "base": "main",
+      "head_sha": "58815f7c3f3c0e17df5cb70f80b33c9ac9a6a319",
+      "updated_at": "2026-11-30T09:27:38Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify repeated texture downloads return correct data across pooled fences and readback buffers, and that the E_OUTOFMEMORY reclaim-and-retry path works. Check for leaks at device teardown.",
+      "red_flags": [
+        "Diff is truncated; the is_complete helper and the rest of prepare_texture_download are not visible, so the full change cannot be verified.",
+        "Idle pool entries hold device references up to 1 GiB of readback buffers and 1024 command sets, which may delay device release.",
+        "A stale comment about rejected entries sits above a doc comment on drain_buffers, and the wording does not match the code."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5455,7 +5486,7 @@
       "author": "b4rightnow",
       "base": "main",
       "head_sha": "03d39a1b2b9799ad51530d05561810ff29c4dd58",
-      "updated_at": "2026-11-30T09:08:15Z",
+      "updated_at": "2026-11-30T09:39:58Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
