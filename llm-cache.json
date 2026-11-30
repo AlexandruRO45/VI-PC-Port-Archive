@@ -1033,6 +1033,20 @@
       "test_tier": 1,
       "testing_hint": "Confirm report.json lists first_args/last_args for called stubs with correct first/last R8/R9 values, and that the fields are omitted when no args were recorded. Run the stubs_args_tests module."
     },
+    "2753:e07d03bf0fc1bcbfac3d369d2f7eeed5eba6afd7": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Texel-byte size is a lower bound, not a known console layout; placement may still differ from the console's actual layout for these textures",
+        "volume_texel_bytes silently caps mip levels at 16 and falls back to a computed mip count when mips is 0; these edge cases lack explicit test",
+        "The new fallback also changes sizing for any 3-D texture XG rejects, and the change is not gated on the flags or the title, so the blast rad"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that 3-D render-target and UAV textures XG cannot lay out get texel-byte sizes with no overlap between neighbours, and that sampled 3-D textures still use XG's size. Run the D3D12.X memory smoke test."
+    },
     "2791:442775d9b55a25341799a622b3bfb36ca9fe8b6c": {
       "gpu_targets": [
         "nvidia",
