@@ -2346,6 +2346,17 @@
       "test_tier": 0,
       "testing_hint": "Run the xcl lib tests for list_x, alloc_pool, and bind, including the recording-memory and reset tests, and confirm no misaligned-pointer abort (0xc0000409) occurs when a later test reuses the stack address."
     },
+    "3485:44de0fcf4d1bb0a548c4492bb4707d6791931a3d": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Workflow runs on pull_request_target with contents: write, and the token is used for state pushes; verify no PR-controlled input reaches the",
+        "The script diff is truncated, so the full post/edit/delete logic and the --before-first-write command handling cannot be reviewed from this ",
+        "Posting depends on the state branch push succeeding first; a failed or force-overwritten state branch could cause duplicate posts."
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run the workflow with dry_run enabled and confirm it logs planned posts without writing to Discord or the state branch. Confirm it does nothing when the webhook secrets are absent."
+    },
     "3504:dac937862be3b5083765e05cef5719607e02bdcf": {
       "gpu_targets": [
         "nvidia",
@@ -2504,16 +2515,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "With XCL_NETWORK=0, confirm UDP and TCP binds to 0.0.0.0 and :: land on 127.0.0.1 / ::1 on the same port, loopback traffic still arrives, and no Windows Firewall prompt appears."
-    },
-    "609:1178e8a37e78cc31c99f2d4e0883c7bebb6e7448": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "XCL_PRESS_HOLD accepts 'inf' (parses as f64 and passes h > 0.0), which would hold a button indefinitely",
-        "Hold is read once via OnceLock, so changing the variable mid-run has no effect; this is not documented in the diff"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Confirm default behavior is unchanged without XCL_PRESS_HOLD, then set XCL_PRESS_HOLD=8 and check that a scripted A press is registered by a title with slow frame times. Run the new held() unit test."
     },
     "700:95aab05e915c17e3076b7fa329a3f1e4c9cf1721": {
       "gpu_targets": [],

@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T15:27:41Z",
+  "generated_at": "2026-11-30T15:29:55Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 504,
+    "gate_passing_candidates": 505,
     "needing_tests": 213,
-    "ready_to_merge": 20,
+    "ready_to_merge": 21,
     "llm_cached": 213,
     "llm_calls_this_run": 1
   },
@@ -1006,35 +1006,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 609,
-      "title": "GameInput: XCL_PRESS_HOLD holds scripted presses longer",
-      "url": "https://github.com/xcl-dev/xcl/pull/609",
-      "author": "pablogonz12",
-      "base": "main",
-      "head_sha": "1178e8a37e78cc31c99f2d4e0883c7bebb6e7448",
-      "updated_at": "2026-11-30T14:28:57Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm default behavior is unchanged without XCL_PRESS_HOLD, then set XCL_PRESS_HOLD=8 and check that a scripted A press is registered by a title with slow frame times. Run the new held() unit test.",
-      "red_flags": [
-        "XCL_PRESS_HOLD accepts 'inf' (parses as f64 and passes h > 0.0), which would hold a button indefinitely",
-        "Hold is read once via OnceLock, so changing the variable mid-run has no effect; this is not documented in the diff"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 316,
       "title": "VFS: fix Unicode case-folding slicing and verbatim root normalisation",
       "url": "https://github.com/xcl-dev/xcl/pull/316",
@@ -1317,6 +1288,35 @@
         "Removes the guard that kept split wave64 programs with spin exchanges whole; these now become multi-piece chains, a correctness risk across ",
         "Combines a large rebase of multiple upstream commits with new mesh-producer splitting in one PR, making review and bisecting harder.",
         "Diff is truncated, so the full module/split.rs barrier and dispatch_chain.rs runtime changes could not be fully reviewed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3485,
+      "title": "Scripts: mirror the testing feed into Discord from GitHub Actions",
+      "url": "https://github.com/xcl-dev/xcl/pull/3485",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "44de0fcf4d1bb0a548c4492bb4707d6791931a3d",
+      "updated_at": "2026-11-30T15:14:51Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the workflow with dry_run enabled and confirm it logs planned posts without writing to Discord or the state branch. Confirm it does nothing when the webhook secrets are absent.",
+      "red_flags": [
+        "Workflow runs on pull_request_target with contents: write, and the token is used for state pushes; verify no PR-controlled input reaches the",
+        "The script diff is truncated, so the full post/edit/delete logic and the --before-first-write command handling cannot be reviewed from this ",
+        "Posting depends on the state branch push succeeding first; a failed or force-overwritten state branch could cause duplicate posts."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6436,6 +6436,16 @@
       "head_sha": "b1f57e3e36f1611dece04900148b45a7812c704c",
       "checked_by": [
         "jsalzy",
+        "tiagonleal"
+      ]
+    },
+    {
+      "number": 609,
+      "title": "GameInput: XCL_PRESS_HOLD holds scripted presses longer",
+      "url": "https://github.com/xcl-dev/xcl/pull/609",
+      "head_sha": "1178e8a37e78cc31c99f2d4e0883c7bebb6e7448",
+      "checked_by": [
+        "BBareth",
         "tiagonleal"
       ]
     },
