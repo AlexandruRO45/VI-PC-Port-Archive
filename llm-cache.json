@@ -13,6 +13,19 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests llvm_gfx10_ds_text, llvm_gfx10_flat_text, llvm_gfx10_buffer_text and buffer_address_format_and_flags, and confirm the DS, MUBUF/MTBUF and FLAT/GLOBAL/SCRATCH disasm lines match LLVM's output."
     },
+    "1014:7cd41d98a519b8b25f0005efdb2094f64ea12ad3": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The diff is cut off mid-statement in llvm_gfx10_waitcnt_hwreg_sendmsg_text (`or_d`), so the test as submitted may not compile.",
+        "The llvm-amdgpu test depends on external LLVM reference files and a hand-written decimal-to-hex rule for sendmsg, so its pass/fail depends o",
+        "The sys closure in sendmsg_text has a redundant then_some/and_then chain; it works but is harder to read than needed."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the xcl unit tests, including waitcnt_hwreg_and_sendmsg_operands and llvm_gfx10_waitcnt_hwreg_sendmsg_text, and confirm `xcl disasm` prints waitcnt, hwreg and sendmsg operands in LLVM's named form. Check that values "
+    },
     "1058:dbcaee766a1d9e0d9c1f9894c63eaf29dc843046": {
       "gpu_targets": [
         "nvidia",
@@ -48,6 +61,19 @@
       "test_tier": 1,
       "testing_hint": "On Windows, run the new move_path and atomic_write_commits_past_max_path tests, then extract a record into a deep output folder past 260 characters. Confirm the record lands with no temp file left behind."
     },
+    "1144:eac652c3d11927169ea46739249ebcc188ad800e": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "div_fixup underflow check reads the biased exponent field, so subnormal inputs (exponent 0) may not match the intended -150 threshold",
+        "select() in v_div_fmas_f32 uses a raw lane-mask bit as the condition; confirm the generated shader type matches what select expects"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run gpu_div_fmas_f32_scales_by_vcc and gpu_div_fixup_f32_special_cases_and_sign in both wave32 and wave64, confirming VCC-lane 2^32 scaling and the -150/-151 exponent boundary. Check the non-test recompiler path still bu"
+    },
     "1145:71b8b0e0f03b708a864beedcb9d9e50ff3b83783": {
       "gpu_targets": [
         "nvidia",
@@ -60,6 +86,20 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the new gpu_vop3p_mixed_precision_inline_float_constants test in both wave32 and wave64. Confirm v_dot2_f32_f16 SRC2 inline constants decode as f32 and v_fma_mix* operands follow OP_SEL_HI per operand."
+    },
+    "1146:9e43be57c295938915ae2dd4e458e113d1d3e89c": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test asserts on the D16 load result but the failure message says USHORT_D16 while the op is SHORT_D16; the atomic result (VDATA 5) is never ",
+        "The 'verified failing before the fix' claim cannot be checked from the diff alone.",
+        "Hoisting t_off to uint64_t changes single-window emission for all buffer ops, so existing HLSL text-match tests beyond the one updated may b"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run gpu_mubuf_raw_bounds_do_not_wrap_32bit and atomic_fcmpswap_x2_is_a_bitwise_64_bit_cas in both mem_windows==1 and >1 modes. Confirm wrapped loads return 0, and the store and atomic leave mem[base-4] unchanged."
     },
     "1147:551c6c804c1c80b0736d60706d00411c11cd6059": {
       "gpu_targets": [
@@ -74,6 +114,18 @@
       "test_tier": 1,
       "testing_hint": "Run gpu_sat_pk_u8_i16_preserves_other_half on wave32 and split wave64. Confirm the untouched VDST half is preserved for VOP1 and VOP3 with OP_SEL[3]=1, and that signed i16 inputs saturate to [0,255]."
     },
+    "1159:04ca7f808558acf8f595580bf0d941ac740479e1": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Size-based check now applies to ins[0] in every salu64 op; 32-bit first operands on ops that need 64-bit semantics will silently zero-extend",
+        "New test only covers S_BFM_B64; other salu64 opcodes receiving a 32-bit first operand are not exercised"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Verify S_BFM_B64 with 32-bit SSRC0 (m0, s105) translates and yields correct masks in both wave32 and split wave64, and that existing shift and BFE salu64 paths are unchanged."
+    },
     "1162:cdbb516a5277f033bfaa871ed09f633dd7d1727f": {
       "gpu_targets": [
         "nvidia",
@@ -87,6 +139,20 @@
       ],
       "test_tier": 1,
       "testing_hint": "Confirm the recompiler emits valid HLSL for SOPK ops with SDST=125 (null), including s_addk_i32 leaving SCC correct, in both wave32 and split wave64 paths. Run the new gpu_sopk_null_sdst_emits_valid_hlsl test and the exi"
+    },
+    "1166:43c43996a72476891a4e976444ed468405b3e055": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The new test returns early when gpu_ready() is false, so it can pass without executing in CI environments lacking a GPU.",
+        "Change alters x2 buffer atomic GLC writeback for OOB active lanes; no coverage of the flat_atomic path or of non-ADD x2 ops (e.g. CMPSWAP) i",
+        "atomic64 signature grows to eight parameters and now takes an optional ok predicate; callers must pass None correctly to avoid gating regres"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run gpu_buffer_atomic_x2_oob_glc_zeroes_vdata with a GPU present, confirming it runs rather than returning early. Check that in-bounds and inactive-lane results are unchanged and flat_atomic_x2 behavior is unaffected."
     },
     "1171:a74e3513c2d17c8a27efc1aefe5af9969d990a04": {
       "gpu_targets": [],

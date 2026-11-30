@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T07:26:23Z",
+  "generated_at": "2026-11-30T07:28:11Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 417,
-    "needing_tests": 170,
+    "gate_passing_candidates": 424,
+    "needing_tests": 175,
     "ready_to_merge": 3,
-    "llm_cached": 170,
-    "llm_calls_this_run": 4
+    "llm_cached": 175,
+    "llm_calls_this_run": 5
   },
   "items": [
     {
@@ -4516,6 +4516,38 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1166,
+      "title": "Recompiler: zero VDATA[0:1] on out-of-bounds buffer_atomic_*_x2 with GLC",
+      "url": "https://github.com/xcl-dev/xcl/pull/1166",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "43c43996a72476891a4e976444ed468405b3e055",
+      "updated_at": "2026-11-28T20:19:18Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run gpu_buffer_atomic_x2_oob_glc_zeroes_vdata with a GPU present, confirming it runs rather than returning early. Check that in-bounds and inactive-lane results are unchanged and flat_atomic_x2 behavior is unaffected.",
+      "red_flags": [
+        "The new test returns early when gpu_ready() is false, so it can pass without executing in CI environments lacking a GPU.",
+        "Change alters x2 buffer atomic GLC writeback for OOB active lanes; no coverage of the flat_atomic path or of non-ADD x2 ops (e.g. CMPSWAP) i",
+        "atomic64 signature grows to eight parameters and now takes an optional ok predicate; callers must pass None correctly to avoid gating regres"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1162,
       "title": "Recompiler: treat SDST=null (125) as Dst::Null in ENC_SOPK",
       "url": "https://github.com/xcl-dev/xcl/pull/1162",
@@ -4544,6 +4576,36 @@
         "Test asserts only sgpr[0] (SCC capture) and never checks the MOVK/CMOVK/MULK null-write results, so those ops are only covered by not crashi",
         "Test runs the recompiler via run_wave; it does not show DXC compilation of the emitted HLSL, so the claimed compile regression may not be gu",
         "Comment says s_addk reads 0 with SDST null, but the value read from null is not verified by the assertion."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1159,
+      "title": "Recompiler: honour 32-bit SSRC0 in salu64 (s_bfm_b64)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1159",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "04ca7f808558acf8f595580bf0d941ac740479e1",
+      "updated_at": "2026-11-28T20:18:45Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify S_BFM_B64 with 32-bit SSRC0 (m0, s105) translates and yields correct masks in both wave32 and split wave64, and that existing shift and BFE salu64 paths are unchanged.",
+      "red_flags": [
+        "Size-based check now applies to ins[0] in every salu64 op; 32-bit first operands on ops that need 64-bit semantics will silently zero-extend",
+        "New test only covers S_BFM_B64; other salu64 opcodes receiving a 32-bit first operand are not exercised"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4579,6 +4641,38 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1146,
+      "title": "Recompiler: widen 1-window raw MUBUF bounds checks to 64-bit to prevent wrap",
+      "url": "https://github.com/xcl-dev/xcl/pull/1146",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "9e43be57c295938915ae2dd4e458e113d1d3e89c",
+      "updated_at": "2026-11-28T20:17:46Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run gpu_mubuf_raw_bounds_do_not_wrap_32bit and atomic_fcmpswap_x2_is_a_bitwise_64_bit_cas in both mem_windows==1 and >1 modes. Confirm wrapped loads return 0, and the store and atomic leave mem[base-4] unchanged.",
+      "red_flags": [
+        "Test asserts on the D16 load result but the failure message says USHORT_D16 while the op is SHORT_D16; the atomic result (VDATA 5) is never ",
+        "The 'verified failing before the fix' claim cannot be checked from the diff alone.",
+        "Hoisting t_off to uint64_t changes single-window emission for all buffer ops, so existing HLSL text-match tests beyond the one updated may b"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1145,
       "title": "Recompiler: decode inline float constants per operand in v_dot2_f32_f16 and v_fma_mix*",
       "url": "https://github.com/xcl-dev/xcl/pull/1145",
@@ -4606,6 +4700,37 @@
       "red_flags": [
         "Sources are now read twice for v_fma_mix* and v_dot2 (once in sources(), again in the override or raws), so the earlier decode in u is partl",
         "Test expectations are hand-computed and the fix was only reported as verified-failing before, not validated against hardware results."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1144,
+      "title": "Recompiler: v_div_fmas_f32 scales by VCC and v_div_fixup_f32 handles NaN/zero/sign",
+      "url": "https://github.com/xcl-dev/xcl/pull/1144",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "eac652c3d11927169ea46739249ebcc188ad800e",
+      "updated_at": "2026-11-27T06:50:36Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run gpu_div_fmas_f32_scales_by_vcc and gpu_div_fixup_f32_special_cases_and_sign in both wave32 and wave64, confirming VCC-lane 2^32 scaling and the -150/-151 exponent boundary. Check the non-test recompiler path still bu",
+      "red_flags": [
+        "div_fixup underflow check reads the biased exponent field, so subnormal inputs (exponent 0) may not match the intended -150 threshold",
+        "select() in v_div_fmas_f32 uses a raw lane-mask bit as the condition; confirm the generated shader type matches what select expects"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4638,6 +4763,36 @@
         "Zero-chunk skip assumes hash_words(zero words) == ZERO_HASH; if not, change detection differs from before",
         "Aligned [u64; 8] read from a u8 slice is unverified for vector codegen; the 256-bit load and sync-latency claims have no benchmark",
         "Second loop skips all-zero chunks before the ZERO_HASH check; equivalence needs confirming"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1014,
+      "title": "Shaders: xcl disasm prints waitcnt counters, hwreg() and sendmsg()",
+      "url": "https://github.com/xcl-dev/xcl/pull/1014",
+      "author": "upipibi",
+      "base": "main",
+      "head_sha": "7cd41d98a519b8b25f0005efdb2094f64ea12ad3",
+      "updated_at": "2026-11-29T07:41:12Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xcl unit tests, including waitcnt_hwreg_and_sendmsg_operands and llvm_gfx10_waitcnt_hwreg_sendmsg_text, and confirm `xcl disasm` prints waitcnt, hwreg and sendmsg operands in LLVM's named form. Check that values ",
+      "red_flags": [
+        "The diff is cut off mid-statement in llvm_gfx10_waitcnt_hwreg_sendmsg_text (`or_d`), so the test as submitted may not compile.",
+        "The llvm-amdgpu test depends on external LLVM reference files and a hand-written decimal-to-hex rule for sendmsg, so its pass/fail depends o",
+        "The sys closure in sendmsg_text has a redundant then_some/and_then chain; it works but is harder to read than needed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
