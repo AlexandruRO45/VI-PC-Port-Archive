@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T15:29:55Z",
+  "generated_at": "2026-11-30T15:31:35Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 505,
-    "needing_tests": 213,
-    "ready_to_merge": 21,
-    "llm_cached": 213,
-    "llm_calls_this_run": 1
+    "needing_tests": 212,
+    "ready_to_merge": 22,
+    "llm_cached": 212,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -118,7 +118,7 @@
       "author": "BetterJdue",
       "base": "main",
       "head_sha": "0f257d19e5b3950ebf00b61090ab78d25fc45ea4",
-      "updated_at": "2026-11-30T15:23:26Z",
+      "updated_at": "2026-11-30T15:29:24Z",
       "goal": true,
       "gpu_targets": [
         "amd"
@@ -139,39 +139,6 @@
       "red_flags": [
         "The main.rs diff is cut off mid-statement (`l.text.split_whitespace().next().un`), so the remaining tests cannot be reviewed.",
         "Divergent-if and loop offsets are hand-computed from byte lengths; a wrong SOPP offset would only surface as a translation failure or a wron"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1647,
-      "title": "Recompiler: simplify typed buffer component decoding",
-      "url": "https://github.com/xcl-dev/xcl/pull/1647",
-      "author": "coolpersonnn",
-      "base": "main",
-      "head_sha": "f860750d5221a591ed87af431e60ae4c4206a611",
-      "updated_at": "2026-11-30T14:59:19Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "saintwolf"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the new GPU component-decode test at -O0 and -O3 and confirm every listed format, including the unaligned buffer start and the INVALID case, matches the expected values. Also check that the UNORM/SNORM endpoints and ",
-      "red_flags": [
-        "The INVALID case expects [0;4], but the emit path returns 1.0 for component 3 when the format is non-integer; verify the expected values mat",
-        "The new decoder changes HLSL for every typed-buffer dynamic load, so shader output changes broadly; the test covers only one dword-aligned-s"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -848,6 +815,38 @@
         "Adds an extra SYNC_GRAPH lock acquisition on every CPU-blocking wait, on the submit path",
         "Report counters are swapped separately, so a report can split counts across intervals under concurrent waits",
         "Report is only emitted after a subsequent CPU wait, so counts can be delayed indefinitely on idle submit paths"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2814,
+      "title": "Direct DXIL: reject directed f32 rounding on ENC_VINTRP interpolation",
+      "url": "https://github.com/xcl-dev/xcl/pull/2814",
+      "author": "safesearch77",
+      "base": "main",
+      "head_sha": "15e88d74df3ae653a6cda85fa0538acbe2554731",
+      "updated_at": "2026-11-30T15:29:51Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "saintwolf"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the round_tests unit tests, confirming V_INTERP_P1/P2_F32 are rejected under directed f32 rounding in both ENC_VINTRP and ENC_VOP3 for wave32 and wave64, and that default rounding and V_INTERP_MOV_F32 still translate",
+      "red_flags": [
+        "The check now runs for all encodings in Lw::inst, so other paths that previously relied on the Lw::valu ordering could change behavior; veri",
+        "The PR text is truncated mid-list in the positive-controls description, and the test's vintrp helper maps VSRC through an unclear match, so "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3470,36 +3469,6 @@
         "Diff is truncated, so the full change to on_set_pipeline_state and the rest of the list-state sync cannot be fully reviewed.",
         "The on_create_with_backing edit leaves an empty `if` body after removing the state assignment, which is dead code and should be cleaned up.",
         "Changing the DSVFormat of all graphics PSOs to the PC format alters rendering output across every title using format 118, so it needs visual"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2814,
-      "title": "Direct DXIL: reject directed f32 rounding on ENC_VINTRP interpolation",
-      "url": "https://github.com/xcl-dev/xcl/pull/2814",
-      "author": "safesearch77",
-      "base": "main",
-      "head_sha": "15e88d74df3ae653a6cda85fa0538acbe2554731",
-      "updated_at": "2026-11-30T15:25:06Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the round_tests unit tests, confirming V_INTERP_P1/P2_F32 are rejected under directed f32 rounding in both ENC_VINTRP and ENC_VOP3 for wave32 and wave64, and that default rounding and V_INTERP_MOV_F32 still translate",
-      "red_flags": [
-        "The check now runs for all encodings in Lw::inst, so other paths that previously relied on the Lw::valu ordering could change behavior; veri",
-        "The PR text is truncated mid-list in the positive-controls description, and the test's vintrp helper maps VSRC through an unclear match, so "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6577,6 +6546,16 @@
       "checked_by": [
         "BBareth",
         "Elytes"
+      ]
+    },
+    {
+      "number": 1647,
+      "title": "Recompiler: simplify typed buffer component decoding",
+      "url": "https://github.com/xcl-dev/xcl/pull/1647",
+      "head_sha": "f860750d5221a591ed87af431e60ae4c4206a611",
+      "checked_by": [
+        "Pipodi",
+        "saintwolf"
       ]
     },
     {
