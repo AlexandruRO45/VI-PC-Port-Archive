@@ -1187,6 +1187,18 @@ the card's own 55 ms.
   about one launch in three there). Written down from a reviewed spec: the write is noted at the writing list's
   submission only while the texture is still the title's (a texture released and made again at its address does
   not inherit it).
+- **R9G9B9E5 views read in place cost the card less, not the frame** (PR #2660, `LEONIDA_ALIAS_CAST`, on), by turns
+  of 4 s standing, two runs (d156): the card -1.73 +-1.38 and -1.31 +-0.30 ms a frame, the frame's median +0.34
+  +-0.32 and -0.46 +-0.32 ms, the submitting thread -0.06 +-0.30 and -0.29 +-0.31. The frame here waits for the
+  submitting thread (0.0 ms on the card in the frame line), so the card's 1.3 ms shows only once that thread is
+  quicker. Kept on.
+- **After a translator change the world waits for the pipelines the warm did not make.** Standing and touring with
+  chain30's build (new translations): pipelines not made within their 10 s wait (`LEONIDA_PIPELINE_WAIT_MS=10000`,
+  each waited for once) were 10 in the second run (d173), 55 in the third (d154) and none in the fifth and sixth
+  (d156). Two timelines of the third run, at 200 and 280 s, each hold a frame of about 10 s, 9,933 and 8,646 ms of
+  it on one pipeline worker: the frame's whole budget spent on pipelines `warm --used` had not made (mostly mesh and
+  pixel programs). It ends as runs add them to the used list; until then a measured run is not one, so after a
+  translator change the measured runs come after tours.
 
 ## Mesh programs on 32-lane waves, and their own output counts (2026-11-28)
 
