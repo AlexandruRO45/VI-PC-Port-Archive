@@ -232,7 +232,16 @@ result goes. `leonida_loader::natives` reads that hash from every handler (6,000
 each from the unwind table), so a native is called by its hash: `god` is SET_ENTITY_INVINCIBLE on PLAYER_PED_ID's
 reference, both by the hashes of modpapi/scripthook-vi's native database (CC BY 4.0). The shape, the call context
 and the model key's form are kylepelham/El1xr's findings (GPL-3.0). Unit-tested and checked against the executable;
-not yet seen in the running title.
+god mode not yet seen in the running title.
+
+Seen in the running title (2026-11-30, run d179, the game actions' first run in the world, a script of commands):
+every place found; the weather forced to RAIN (previous, next and forced all its type) and let go; the time set to
+22:00 and back to 12:00; the wanted level raised to 2 and cleared (the title's state read 2, then 0); the health
+cheat run; `spawn sanchez` and `spawn airbus` asked of the spawn the cheats call (taken from their code, the same
+function El1xr's trainer calls): a motorbike on the minimap beside the player, and the airport bus (a model none of
+the nine cheats holds) in the air just ahead of the player on the deck, falling. All of it ran on the title's thread
+at the queue's point of rest, not in the hook's own call. The HUD kept two red stars after the wanted level was
+cleared by the title's function (its state read 0): clearing it through the wanted-level natives is to try.
 
 ## What is not there yet, and why
 
