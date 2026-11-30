@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T10:48:18Z",
+  "generated_at": "2026-11-30T10:49:57Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 467,
     "needing_tests": 203,
     "ready_to_merge": 7,
-    "llm_cached": 202,
-    "llm_calls_this_run": 3
+    "llm_cached": 203,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -295,9 +295,12 @@
       "not_yet_checks": 0,
       "checked_by": [],
       "disagrees": false,
-      "testing_hint": "Tier 3: full suite + smoke.ps1 + world-load/shader verification [recompiler, tests; NVIDIA/AMD]",
-      "red_flags": [],
-      "triaged_by": "deterministic"
+      "testing_hint": "Verify typed-buffer loads for every BUF_FORMATS entry decode correctly at -O0 and -O3, including unaligned byte offsets. Then check rendering regressions on scenes that sample typed buffers.",
+      "red_flags": [
+        "New GPU decode test runs only wave32 (wave64: false); the wave64 path is not exercised.",
+        "Packed-float expectations for 10_11_11 and 11_11_10 are hand-derived and need independent verification."
+      ],
+      "triaged_by": "claude-haiku-5-5"
     },
     {
       "number": 1448,

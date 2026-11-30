@@ -526,6 +526,19 @@
       "test_tier": 1,
       "testing_hint": "Run the recompiler unit tests, including the new movrelsd2_invalidates_sgprs. Confirm S_MOVRELSD_2_B32 and S_MOVRELSD_B32 both clear SGPR abstract state the way S_MOVRELD* does."
     },
+    "1647:f860750d5221a591ed87af431e60ae4c4206a611": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "New GPU decode test runs only wave32 (wave64: false); the wave64 path is not exercised.",
+        "Packed-float expectations for 10_11_11 and 11_11_10 are hand-derived and need independent verification."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify typed-buffer loads for every BUF_FORMATS entry decode correctly at -O0 and -O3, including unaligned byte offsets. Then check rendering regressions on scenes that sample typed buffers."
+    },
     "1692:cf6d415843984e9c86eef29220fa2f188bfbcb60": {
       "gpu_targets": [
         "nvidia",
