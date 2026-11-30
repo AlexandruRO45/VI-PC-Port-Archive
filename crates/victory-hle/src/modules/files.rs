@@ -158,7 +158,20 @@ pub(crate) fn translate(path: &[u16]) -> Option<Vec<u16>> {
     let letter = u8::try_from(letter).ok().filter(u8::is_ascii_alphabetic)?;
     let letter = u16::from(letter.to_ascii_uppercase());
     let drives = drives();
-    let (_, root) = drives.iter().find(|(l, _)| *l == letter)?;
+    let Some((_, root)) = drivers.iter().find(|(l, _)| *l == letter) else {
+            // Diagnostic (#3844): warn once per unmapped drive letter so
+            // missing virtual drive aliases surface in play logs without
+            // flooding stderr.
+            static WARNED_DRIVES: std::sync::atomic::AtomicU32 =
+                std::sync::atomic::AtomicU32::new(0);
+            let bit = 1u32 << (letter - u16::from(b'A'));
+            if (WARNED_DRIVES.fetch_or(bit, std::sync::atomic::Ordering::Relaxed) & bit) == 0 {
+                if let Some(drive) = char::from_u32(u32::from(letter)) {
+                    tracing::warn!(%drive, "unmapped drive letter in title path");
+                }
+            }
+            return None;
+    };
     let tail = &rest[2..];
     if prefix.is_empty() && root.len() + tail.len() >= LONG {
         let mut out = verbatim(root, tail);
@@ -956,4 +969,29 @@ mod tests {
             .collect();
         assert_eq!(names, ["present.txt"]);
     }
+        #[test]
+    fn unicode_spaces_and_long_paths_translate_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("Klasör Ångström 🎮").join("save data");
+        std::fs::create_dir_all(&nested).unwrap();
+        let letter = mount(&nested).unwrap();
+
+        // Unicode & spaces with mixed slashes and dot segments
+        let raw = format!("{letter}:/sub dir/../file name üöç.dat\0");
+        let wide: Vec<u16> = raw.encode_utf16().collect();
+        let translated = translate(&wide).expect("mounted drive should translate");
+        let as_str = String::from_utf16_lossy(&translated[..translated.len() - 1]);
+        assert!(as_str.ends_with(r"Klasör Ångström 🎮\save data\file name üöç.dat"));
+        assert!(!as_str.starts_with(r"\\?\"));
+
+        // Paths >= LONG (248 chars) promote to \\?\ extended-length paths with normalized separators
+        let long_segment = "a".repeat(250);
+        let long_raw = format!("{letter}:/{long_segment}/./leaf.bin\0");
+        let long_wide: Vec<u16> = long_raw.encode_utf16().collect();
+        let long_translated = translate(&long_wide).expect("long path should translate");
+        let long_str = String::from_utf16_lossy(&long_translated[..long_translated.len() - 1]);
+        assert!(long_str.starts_with(r"\\?\"));
+        assert!(long_str.ends_with(&format!(r"\{long_segment}\leaf.bin")));
+    }
+
 }
