@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T21:59:14Z",
+  "generated_at": "2026-11-30T22:00:53Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 532,
-    "needing_tests": 200,
+    "gate_passing_candidates": 533,
+    "needing_tests": 201,
     "ready_to_merge": 33,
-    "llm_cached": 200,
-    "llm_calls_this_run": 0
+    "llm_cached": 201,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -363,6 +363,39 @@
         "Stacked on unmerged #1316 with rebased commits; the diff against main is over 800 lines and hard to review in isolation",
         "Compact table size limit (8192 words) is justified by one driver's observed E_OUTOFMEMORY, so it may not generalize across GPUs",
         "Description is truncated mid-sentence and the diff is cut off, so the full translate_as and backend changes could not be reviewed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1428,
+      "title": "D3D12.X: a folded indirect dispatch of a split program runs all its groups",
+      "url": "https://github.com/xcl-dev/xcl/pull/1428",
+      "author": "lukastaro",
+      "base": "main",
+      "head_sha": "7b842ccec22282ad89eb7e5c3364c28d6fb36717",
+      "updated_at": "2026-11-30T21:49:43Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_CLAMP_INDIRECT=1, check that a split program's Dispatch-only ExecuteIndirect of 72512x1x1 runs all groups, and that output is unchanged with the switch off. Also check a wave-local remap in Y.",
+      "red_flags": [
+        "runner.rs passes None for the fold argument, so the new folded path in record_indirect_slicer is not reached from the chain dispatch shown",
+        "Slicer root signature changed from 2 to 4 constants plus a new UAV(u1); every other caller of INDIRECT_SLICER must match the layout",
+        "FOLD_GROUPS_HLSL doc comment on the 'left' output is garbled and does not clearly state the bound semantics"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
