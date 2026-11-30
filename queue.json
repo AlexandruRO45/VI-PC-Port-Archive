@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T05:26:35Z",
+  "generated_at": "2026-11-30T05:28:18Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 403,
-    "needing_tests": 155,
+    "gate_passing_candidates": 408,
+    "needing_tests": 158,
     "ready_to_merge": 3,
-    "llm_cached": 155,
-    "llm_calls_this_run": 1
+    "llm_cached": 158,
+    "llm_calls_this_run": 3
   },
   "items": [
     {
@@ -2587,6 +2587,38 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2814,
+      "title": "Direct DXIL: reject directed f32 rounding on ENC_VINTRP interpolation",
+      "url": "https://github.com/xcl-dev/xcl/pull/2814",
+      "author": "safesearch77",
+      "base": "main",
+      "head_sha": "15e88d74df3ae653a6cda85fa0538acbe2554731",
+      "updated_at": "2026-11-26T16:39:32Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that V_INTERP_P1/P2_F32 under ENC_VINTRP and ENC_VOP3 fail with the directed f32 rounding error when MODE[1:0] is set, while default rounding and V_INTERP_MOV_F32 still translate. Run the round_tests unit suite fo",
+      "red_flags": [
+        "Test snippet references undefined identifiers V and the diff's test text is truncated, so it may not compile as shown",
+        "Hoisted check in Lw::inst now runs before all encoding dispatch, which can change error behaviour for other encodings matching f32_round_uns",
+        "Control programs only check DXIL container parsing via a test helper, not the emitted interpolation semantics"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2722,
       "title": "Stubs: record R8/R9 argument registers of stub calls in the report",
       "url": "https://github.com/xcl-dev/xcl/pull/2722",
@@ -4617,6 +4649,34 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 346,
+      "title": "Docs: measured compile-time effects of memory windows and DXC version",
+      "url": "https://github.com/xcl-dev/xcl/pull/346",
+      "author": "heretic1321",
+      "base": "main",
+      "head_sha": "19ea0078abea3bd95356156601a8cdd2b51cd2c3",
+      "updated_at": "2026-11-29T20:42:04Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm the diff only adds docs/compile-time-notes.md, then spot-check several cited figures (E2 tables, DXC versions, XCL_* names) against the linked #156/#187/#214 comments and confirm the page's 'not on main' statemen",
+      "red_flags": [
+        "Two E2 table rows cite an unstated DXC version (#187 RTX 3090), so the 12.5x ratio is not fully attributable",
+        "Page cites a closed bench (#187) and open-PR env vars (XCL_BIG_PSO_KB, XCL_TRACE_PSO_TIME) that are not on main; the page says so, but the r",
+        "Cold-compile guidance relies on median-of-three cache-state reasoning from third-party comments; the numbers are not independently reproduce"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 316,
       "title": "VFS: fix Unicode case-folding slicing and verbatim root normalisation",
       "url": "https://github.com/xcl-dev/xcl/pull/316",
@@ -4640,6 +4700,38 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 313,
+      "title": "Recompiler: handle packed ISG1 vertex inputs sharing a register (#105)",
+      "url": "https://github.com/xcl-dev/xcl/pull/313",
+      "author": "Michael-Glaser",
+      "base": "main",
+      "head_sha": "40f90f7b09fcad72ebcc4822b77b8f521e3049a7",
+      "updated_at": "2026-11-27T12:01:38Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that vertex shaders with multiple ISG1 inputs packed into one register render with correct per-semantic channels, and that the new unit test passes with DXC validation enabled.",
+      "red_flags": [
+        "Overlaps open PRs #297 and #1371 that address the same packed-ISG1 issue with a different approach; coordinate before merging.",
+        "Adds an or_else fallback that reuses the old register-based lookup, which may mask mask-mapping errors instead of surfacing them.",
+        "DXC validation in the unit test is skipped when dxc is unavailable, so the compile check may not run in CI."
       ],
       "triaged_by": "claude-haiku-5-5"
     }

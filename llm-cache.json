@@ -950,6 +950,20 @@
       "test_tier": 2,
       "testing_hint": "Run with XCL_ADAPTER set to each vendor's adapter and confirm the adapter, tier, and DXGI budget output is reported, and that WARP or no-GPU hosts skip cleanly. Check the tiling and memory snapshots are plausible."
     },
+    "2814:15e88d74df3ae653a6cda85fa0538acbe2554731": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test snippet references undefined identifiers V and the diff's test text is truncated, so it may not compile as shown",
+        "Hoisted check in Lw::inst now runs before all encoding dispatch, which can change error behaviour for other encodings matching f32_round_uns",
+        "Control programs only check DXIL container parsing via a test helper, not the emitted interpolation semantics"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Verify that V_INTERP_P1/P2_F32 under ENC_VINTRP and ENC_VOP3 fail with the directed f32 rounding error when MODE[1:0] is set, while default rounding and V_INTERP_MOV_F32 still translate. Run the round_tests unit suite fo"
+    },
     "2858:c3467c18e0cccebd224e0ee3c260d3fa3bead52f": {
       "gpu_targets": [
         "nvidia",
@@ -1002,6 +1016,20 @@
       ],
       "test_tier": 3,
       "testing_hint": "With XCL_BVH_WATERTIGHT=1, trace a ray through a shared triangle edge in a bvh_intersect shader and confirm at least one triangle hits. With the switch unset, confirm the emitted HLSL and DXC cache keys match main."
+    },
+    "313:40f90f7b09fcad72ebcc4822b77b8f521e3049a7": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Overlaps open PRs #297 and #1371 that address the same packed-ISG1 issue with a different approach; coordinate before merging.",
+        "Adds an or_else fallback that reuses the old register-based lookup, which may mask mask-mapping errors instead of surfacing them.",
+        "DXC validation in the unit test is skipped when dxc is unavailable, so the compile check may not run in CI."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that vertex shaders with multiple ISG1 inputs packed into one register render with correct per-semantic channels, and that the new unit test passes with DXC validation enabled."
     },
     "3146:559bf786ffd0982a76a0975e9f163e94cf2430ba": {
       "gpu_targets": [
@@ -1735,6 +1763,17 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify that a rejected prepared pipeline library keeps the real renderer active with runtime PSO creation on normal launch, and that XCL_PREPARE_CACHE_ONLY=1 exits with 0x7C1_0003 before guest entry."
+    },
+    "346:19ea0078abea3bd95356156601a8cdd2b51cd2c3": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Two E2 table rows cite an unstated DXC version (#187 RTX 3090), so the 12.5x ratio is not fully attributable",
+        "Page cites a closed bench (#187) and open-PR env vars (XCL_BIG_PSO_KB, XCL_TRACE_PSO_TIME) that are not on main; the page says so, but the r",
+        "Cold-compile guidance relies on median-of-three cache-state reasoning from third-party comments; the numbers are not independently reproduce"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Confirm the diff only adds docs/compile-time-notes.md, then spot-check several cited figures (E2 tables, DXC versions, XCL_* names) against the linked #156/#187/#214 comments and confirm the page's 'not on main' statemen"
     },
     "3472:be8bce2d03a0d5ec485ed28ac236601f0d25f7fa": {
       "gpu_targets": [],
