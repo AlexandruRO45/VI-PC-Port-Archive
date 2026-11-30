@@ -1104,9 +1104,13 @@ the card's own 55 ms.
   2,000 a frame. One place in the title's code made 3.7 million of the left-out ones and changed memory 30 times.
   The loader can rewrite such places at the start so that they read before they write and do not fault when nothing
   would change (`leonida-loader/src/write_sites.rs`, `LEONIDA_WRITE_SITES=<file>`: a run notes the places, the next
-  start rewrites them), but the launcher does not set it. To be measured: a start that notes the places, then
-  starts with them rewritten against starts without, and a check that the notes are only applied to the same
-  executable they were taken from.
+  start rewrites them), but the launcher does not set it. The three busiest places, 7.4 of the 10.8 million, are an
+  `or` of a byte with a constant (a flag set in a loop over objects), the kind it rewrites; the next ones are moves of
+  three or four bytes, too short for the jump. A noted place names the patched image, whose file name carries the
+  hash of the original executable (`PreparedImage::file_name`), so notes are not applied to another one. To be
+  measured: a start that notes the places, then starts with them rewritten against starts without.
+  The title's `memcpy` stores (the C runtime's, some 1.7 million of the run's faulting stores, mostly changing
+  memory) are what `LEONIDA_COPY_BESIDE` takes beside the guards; it was never measured either.
 - **Open: the copies behind aliased views could go.** The title reads R32_UINT textures its compute programs write
   through R9G9B9E5 views it places over them, and the host copies the texels into a texture of the view's format
   through a buffer (`texture::alias`; 1.0 ms of a timing run's frame for the 2560x1440 one, about 1.6 ms with the
