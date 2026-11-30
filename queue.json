@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T17:12:37Z",
+  "generated_at": "2026-11-30T17:15:14Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 526,
+    "gate_passing_candidates": 525,
     "needing_tests": 221,
     "ready_to_merge": 25,
     "llm_cached": 221,
@@ -1035,6 +1035,40 @@
       "red_flags": [
         "WM_EXITSIZEMOVE no longer re-holds the cursor (cursor_hold returns None); the old code re-held it when focused, and the test asserts the new",
         "The attach path's GetForegroundWindow call is untested; the new test only covers the attach_activation mapping and cursor_hold."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 823,
+      "title": "Recompiler: translate f64 division ops (v_div_scale/fmas/fixup_f64)",
+      "url": "https://github.com/xcl-dev/xcl/pull/823",
+      "author": "mastrr9",
+      "base": "main",
+      "head_sha": "66d892164d14eb091f175c2763574d02e348fd2e",
+      "updated_at": "2026-11-30T17:13:36Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "saintwolf"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run div_f64_translates and gpu_div_f64 in both wave32 and wave64 modes and confirm bit-exact results against CPU division, especially denormal, overflow, and special-case pairs.",
+      "red_flags": [
+        "Diff is truncated mid-expression in div_f64 (`&& `), so the test helper may not compile as shown.",
+        "div_d depends on approximate driver f64 division and a comment cites RADV wave64 lowering, so results may vary across drivers.",
+        "v_div_scale_f64 leaves operands unscaled, so correctness relies on the div_d fallback for many ranges; these paths need dedicated coverage."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6365,38 +6399,6 @@
         "Changes f16 rounding for shipped shaders by default, including v_interp_p2_f16 and v_fma_mix*_f16, which alters existing rendered output",
         "Census test asserts only exact ops (add, ldexp, mul); sqrt, rcp, rsq, exp and log are counted but not checked",
         "Default-path behavior depends on the DXIL translator and recompiler both being updated; a divergence between them would reintroduce the fail"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 823,
-      "title": "Recompiler: translate f64 division ops (v_div_scale/fmas/fixup_f64)",
-      "url": "https://github.com/xcl-dev/xcl/pull/823",
-      "author": "mastrr9",
-      "base": "main",
-      "head_sha": "66d892164d14eb091f175c2763574d02e348fd2e",
-      "updated_at": "2026-11-30T17:08:16Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run div_f64_translates and gpu_div_f64 in both wave32 and wave64 modes and confirm bit-exact results against CPU division, especially denormal, overflow, and special-case pairs.",
-      "red_flags": [
-        "Diff is truncated mid-expression in div_f64 (`&& `), so the test helper may not compile as shown.",
-        "div_d depends on approximate driver f64 division and a comment cites RADV wave64 lowering, so results may vary across drivers.",
-        "v_div_scale_f64 leaves operands unscaled, so correctness relies on the div_d fallback for many ranges; these paths need dedicated coverage."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
