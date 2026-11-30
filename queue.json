@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T15:40:11Z",
+  "generated_at": "2026-11-30T15:47:56Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 505,
-    "needing_tests": 210,
+    "gate_passing_candidates": 509,
+    "needing_tests": 213,
     "ready_to_merge": 24,
-    "llm_cached": 210,
-    "llm_calls_this_run": 0
+    "llm_cached": 213,
+    "llm_calls_this_run": 3
   },
   "items": [
     {
@@ -5199,6 +5199,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1410,
+      "title": "D3D12.X: log once which form wave64 programs get, and why (#1407)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1410",
+      "author": "tiagonogueiraa-bit",
+      "base": "main",
+      "head_sha": "b63a67b175d83cc9f9b28cf0ed59555635ec7b14",
+      "updated_at": "2026-11-28T08:00:09Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the wave_mode_line_names_the_form_and_why unit test. Then start once on a device and confirm exactly one '[SHADER] wave mode' line matches its wave range, and that XCL_SPLIT_WAVE64=1 changes the reason to the overrid",
+      "red_flags": [
+        "Unit test asserts exact full strings, so any wording change breaks it; the once-per-process behaviour is not tested.",
+        "wave_range(device) is now evaluated unconditionally in both *_for_device functions, adding a call even when the forced flag short-circuits."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1384,
       "title": "D3D12.X: clamp translated sampler LOD bias",
       "url": "https://github.com/xcl-dev/xcl/pull/1384",
@@ -5257,6 +5287,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1306,
+      "title": "Recompiler: v_cmp_class_f32 takes abs / neg on the sign bit (#1281)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1306",
+      "author": "tiagonogueiraa-bit",
+      "base": "main",
+      "head_sha": "5b4069cdf0c1bb53886dca234ff9ef6888638fa2",
+      "updated_at": "2026-11-28T07:59:59Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run gpu_cmp_class_f32_modifiers_keep_the_bits in both wave32 and wave64, and confirm abs/neg on -denormal and sNaN match the expected class masks. Also check that the f16/f64 class paths are unchanged.",
+      "red_flags": [
+        "fclass changed from float to uint parameter; confirm all other emitted call sites were updated",
+        "Test covers only four class cases; no coverage of +/-inf, zero, or qNaN with neg"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1303,
       "title": "PE loader: decode the AVX masked stores a Rosetta 2 fault cannot resume",
       "url": "https://github.com/xcl-dev/xcl/pull/1303",
@@ -5279,6 +5340,37 @@
         "Diff is cut off inside decode(); the remainder of the decoder and the two unit tests are not visible in the provided diff",
         "insn_len is a hand-written opcode table with many special cases; coverage depends on the included unit test vectors",
         "No runtime caller in this PR, so the decoder's output is not exercised outside its own tests"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1296,
+      "title": "Recompiler: 16-bit compares read their low halves whatever op_sel says (#1293)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1296",
+      "author": "tiagonogueiraa-bit",
+      "base": "main",
+      "head_sha": "8b247b0f1068fcca07b0752a46ffea160f83b46d",
+      "updated_at": "2026-11-28T08:00:01Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run gpu_cmp_16_ignores_op_sel in wave32 and wave64 and confirm existing v_cmp_class_f16 op_sel tests still pass. Compare results against gfx1036 hardware for op_sel variants on f16, u16 and i16 compares.",
+      "red_flags": [
+        "Generalizes one gfx1036 measurement to all RDNA2 parts without cross-checking other SKUs.",
+        "The v_cmp_class_f16 exemption from the low-half rule is explicitly unmeasured.",
+        "Test covers only VOP3 v_cmp forms; v_cmpx_ and VOPC encodings are not exercised."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
