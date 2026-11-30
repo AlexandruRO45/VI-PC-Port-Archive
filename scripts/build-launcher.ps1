@@ -2,7 +2,7 @@
 # .NET Framework that Windows 10 and 11 have; nothing to install.
 #   .\scripts\build-launcher.ps1
 #   .\scripts\build-launcher.ps1 -Package     also builds victory.exe (profile dist: one optimized unit, x86-64-v3; without this PC's paths in it)
-#                                             and puts both, a README.txt and the licence into
+#                                             and puts both, a README.txt, recomplauncher.json and the licence into
 #                                             target\foxhound-windows-x64 and its .zip
 param([switch]$Package)
 $ErrorActionPreference = 'Stop'
@@ -32,6 +32,7 @@ if ($Package) {
     Copy-Item $exe, $victory $dir
     Copy-Item (Join-Path $repo 'launcher\README.txt') $dir
     Copy-Item (Join-Path $repo 'LICENSE') $dir
+    Copy-Item (Join-Path $repo 'recomplauncher.json') $dir
     # Windows-10-Patch: the Agility SDK runtime beside victory.exe (see apps\victory\src\agility.rs)
     $agility = Join-Path $repo 'agility\D3D12'
     if (Test-Path $agility) { Copy-Item -Recurse $agility $dir }
