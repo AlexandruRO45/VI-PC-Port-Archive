@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T14:31:01Z",
+  "generated_at": "2026-11-30T14:38:54Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 496,
     "needing_tests": 209,
     "ready_to_merge": 18,
     "llm_cached": 209,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -108,6 +108,35 @@
         "Diff is truncated mid-test (\"asse\"), so the test bodies are incomplete in this copy.",
         "reserve(Some(at)) can leak a placeholder when the address is taken and the returned pointer differs from the requested one.",
         "Module is unused (dead_code allowed), so runtime risk is low but the unsafe Send/Sync impls and placeholder APIs are untested in-game."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1781,
+      "title": "kernelx: a failed physical page read or write commits no earlier home",
+      "url": "https://github.com/xcl-dev/xcl/pull/1781",
+      "author": "Luislariosss",
+      "base": "main",
+      "head_sha": "dbdc480262a0c12df0e9e0598bb8759fc1f79a08",
+      "updated_at": "2026-11-30T14:20:37Z",
+      "goal": true,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Pipodi"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm a multi-page physical read or write that fails on a later page leaves earlier sparse homes uncommitted, and that successful multi-page transfers behave as before. The new test returns early without sparse-page su",
+      "red_flags": [
+        "The new test silently passes without sparse-page support, so it may give no coverage on CI adapters lacking that feature",
+        "page_home is now called for all pages before any home_again; confirm page_home has no side effects that depend on ordering"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -300,33 +329,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1781,
-      "title": "kernelx: a failed physical page read or write commits no earlier home",
-      "url": "https://github.com/xcl-dev/xcl/pull/1781",
-      "author": "Luislariosss",
-      "base": "main",
-      "head_sha": "dbdc480262a0c12df0e9e0598bb8759fc1f79a08",
-      "updated_at": "2026-11-30T14:20:37Z",
-      "goal": true,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm a multi-page physical read or write that fails on a later page leaves earlier sparse homes uncommitted, and that successful multi-page transfers behave as before. The new test returns early without sparse-page su",
-      "red_flags": [
-        "The new test silently passes without sparse-page support, so it may give no coverage on CI adapters lacking that feature",
-        "page_home is now called for all pages before any home_again; confirm page_home has no side effects that depend on ordering"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1763,
       "title": "Tests: generate RDNA2 programs for compile-time measurements (#1269)",
       "url": "https://github.com/xcl-dev/xcl/pull/1763",
@@ -385,37 +387,6 @@
         "Stacked PR that carries rebased and edited commits from another PR; the scope of the diff against main is hard to isolate",
         "The provided diff is truncated mid-function in compact.rs, so the full translation and dispatch logic cannot be reviewed",
         "Driver limit claim (12,288 words OK, 15,360 fails with E_OUTOFMEMORY on one GPU) is asserted in a comment without a reproducible test"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1647,
-      "title": "Recompiler: simplify typed buffer component decoding",
-      "url": "https://github.com/xcl-dev/xcl/pull/1647",
-      "author": "coolpersonnn",
-      "base": "main",
-      "head_sha": "f860750d5221a591ed87af431e60ae4c4206a611",
-      "updated_at": "2026-11-26T05:58:11Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify typed-buffer loads for every BUF_FORMATS entry decode correctly at -O0 and -O3, including unaligned byte offsets. Then check rendering regressions on scenes that sample typed buffers.",
-      "red_flags": [
-        "New GPU decode test runs only wave32 (wave64: false); the wave64 path is not exercised.",
-        "Packed-float expectations for 10_11_11 and 11_11_10 are hand-derived and need independent verification."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -668,9 +639,10 @@
         "area:d3d12",
         "area:shaders"
       ],
-      "safe_checks": 1,
+      "safe_checks": 2,
       "not_yet_checks": 1,
       "checked_by": [
+        "Pipodi",
         "thehollowedone"
       ],
       "disagrees": true,
@@ -1247,6 +1219,39 @@
         "Description and new file doc comment are truncated mid-sentence (CROP section cut off), so documented behavior is incomplete.",
         "Hooks are added to every direct, indirect and dispatch path; the claimed unset cost of one atomic load needs verification on the draw hot pa",
         "Readback buffers of up to 64 MiB plus 256 MiB of crops are kept until process end, and copies insert RT to COPY_SOURCE transitions that coul"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3504,
+      "title": "Recompiler/D3D12.X: rebase #2353 (multi-wave/LDS dispatch chains) and split two-pass mesh producers",
+      "url": "https://github.com/xcl-dev/xcl/pull/3504",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "dac937862be3b5083765e05cef5719607e02bdcf",
+      "updated_at": "2026-11-30T14:36:59Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify compute dispatches with varied thread-group shapes (wave32 native, wave64 emulated on wave32, guest LDS) and two-pass mesh producers produce correct output when split into chains. Check output matches the unsplit ",
+      "red_flags": [
+        "Removes the guard that kept split wave64 programs with spin exchanges whole; these now become multi-piece chains, a correctness risk across ",
+        "Combines a large rebase of multiple upstream commits with new mesh-producer splitting in one PR, making review and bisecting harder.",
+        "Diff is truncated, so the full module/split.rs barrier and dispatch_chain.rs runtime changes could not be fully reviewed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
