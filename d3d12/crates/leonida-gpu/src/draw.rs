@@ -1493,13 +1493,25 @@ const PARTS: usize = HEAP_ROUND as usize;
 /// A copy and the span of it that ranges cover.
 type Span<T> = (std::sync::Arc<T>, u64, u64);
 
+/// Of a part's spans ([`SweepRanges`]): a slot of the part that shows the copy, and the span the part's
+/// views of it cover. The copy itself is held by the slots' ranges alone.
+///
+/// Leonida: a part's span held the copy (an `Arc`) as well, so every span made again took a hold on its
+/// copy and every clearing let one go: some 70,000 counts of copies the other threads hold too were
+/// changed a pass (4,400 copies in about all of the 16 parts), and making the spans was 81 % of the time
+/// the pass spent in `heap_buffer_pass` itself, 5 ms a frame (profile `ahead-d201`, the thread that
+/// records the list ahead of each frame).
+type PartSpan = (u32, u64, u64);
+
 /// [`HeapRanges`] of copies, with the spans of each part's ranges kept
 /// beside them ([`sweep_spans`]).
 struct SweepRanges<T> {
     ranges: HeapRanges<std::sync::Arc<T>>,
-    /// Per part and copy (by its address): the copy and the span its views
-    /// in the part cover. Right for the parts that are not `stale`.
-    spans: [crate::host::ByCopy<Span<T>>; PARTS],
+    /// Per part and copy (by its address): a slot of the part that shows the
+    /// copy, and the span its views in the part cover. Right for the parts
+    /// that are not `stale`: a change that could leave the slot showing
+    /// another copy or none makes its part stale ([`SweepRanges::set`]).
+    spans: [crate::host::ByCopy<PartSpan>; PARTS],
     /// How many slots of each part show something.
     views: [u32; PARTS],
     /// The parts whose spans are to be made again from their slots, a bit
@@ -1528,6 +1540,13 @@ fn join_span<T>(spans: &mut crate::host::ByCopy<Span<T>>, (copy, from, to): &Spa
     let span = spans.entry(copy_key(copy)).or_insert_with(|| (copy.clone(), *from, *to));
     span.1 = span.1.min(*from);
     span.2 = span.2.max(*to);
+}
+
+/// Widens the span of the copy at `key` in a part's `spans` by `from..to`, which `slot` shows.
+fn join_part(spans: &mut crate::host::ByCopy<PartSpan>, slot: u32, key: usize, from: u64, to: u64) {
+    let span = spans.entry(key).or_insert((slot, from, to));
+    span.1 = span.1.min(from);
+    span.2 = span.2.max(to);
 }
 
 impl<T> SweepRanges<T> {
@@ -1559,22 +1578,24 @@ impl<T> SweepRanges<T> {
             self.stale |= 1 << p;
             return;
         }
-        let old = self.ranges.replace(slot, range.clone());
+        // (The new range's copy by its address: the range itself goes into the slot, with no other hold.)
+        let new = range.as_ref().map(|(copy, from, to)| (copy_key(copy), *from, *to));
+        let old = self.ranges.replace(slot, range);
         self.views[p] = (self.views[p] + u32::from(now)).saturating_sub(u32::from(old.is_some()));
-        match (old, range) {
+        match (old, new) {
             (None, None) => {}
             // One more range of the copy's.
-            (None, Some(new)) => join_span(&mut self.spans[p], &new),
-            (Some(old), Some(new)) if copy_key(&old.0) == copy_key(&new.0) => {
-                if (old.1, old.2) == (new.1, new.2) {
+            (None, Some((key, from, to))) => join_part(&mut self.spans[p], slot, key, from, to),
+            (Some(old), Some((key, from, to))) if copy_key(&old.0) == key => {
+                if (old.1, old.2) == (from, to) {
                     return;
                 }
                 // The span did not end where the old range did: without it
                 // the span is as it was.
-                match self.spans[p].get_mut(&copy_key(&old.0)) {
+                match self.spans[p].get_mut(&key) {
                     Some(span) if span.1 < old.1 && old.2 < span.2 => {
-                        span.1 = span.1.min(new.1);
-                        span.2 = span.2.max(new.2);
+                        span.1 = span.1.min(from);
+                        span.2 = span.2.max(to);
                     }
                     _ => self.stale |= 1 << p,
                 }
@@ -1603,21 +1624,175 @@ impl<T> SweepRanges<T> {
             let part = &mut self.spans[p];
             part.clear();
             let mut views = 0;
-            for range in self.ranges.part_ranges(p as u32, PARTS as u32) {
+            for (slot, (copy, from, to)) in self.ranges.part_slots(p as u32, PARTS as u32) {
                 views += 1;
-                join_span(part, range);
+                join_part(part, slot, copy_key(copy), *from, *to);
             }
             self.views[p] = views;
         }
         self.stale = 0;
         // (As many as the part with the most, at least.)
         all.reserve(self.spans.iter().map(|part| part.len()).max().unwrap_or(0));
-        for part in &self.spans {
-            for span in part.values() {
-                join_span(&mut all, span);
+        for (p, part) in self.spans.iter().enumerate() {
+            for (&key, &(slot, from, to)) in part {
+                match all.entry(key) {
+                    std::collections::hash_map::Entry::Occupied(mut span) => {
+                        let span = span.get_mut();
+                        span.1 = span.1.min(from);
+                        span.2 = span.2.max(to);
+                    }
+                    std::collections::hash_map::Entry::Vacant(place) => {
+                        // The one hold a pass takes on each copy.
+                        if let Some(copy) = self.ranges.shown(slot, key, p as u32, PARTS as u32) {
+                            place.insert((copy.clone(), from, to));
+                        }
+                    }
+                }
             }
         }
         (all, self.views.iter().sum())
+    }
+}
+
+mod heap_sweep;
+#[cfg(test)]
+mod heap_sweep_tests;
+
+/// The selected backend owns the observed slots for a descriptor heap.
+enum SweepState<T> {
+    Legacy(SweepRanges<T>),
+    Indexed(heap_sweep::IndexedSweep<T>),
+}
+
+impl<T> SweepState<T> {
+    fn new(indexed: bool) -> Self {
+        if indexed {
+            Self::Indexed(Default::default())
+        } else {
+            Self::Legacy(Default::default())
+        }
+    }
+
+    fn clear(&mut self) {
+        match self {
+            Self::Legacy(sweep) => sweep.clear(),
+            Self::Indexed(sweep) => sweep.clear(),
+        }
+    }
+
+    fn forget_part(&mut self, part: u32) {
+        match self {
+            Self::Legacy(sweep) => sweep.forget_part(part),
+            Self::Indexed(sweep) => sweep.forget_part(part),
+        }
+    }
+
+    fn set(&mut self, slot: u32, range: Option<Span<T>>) {
+        match self {
+            Self::Legacy(sweep) => sweep.set(slot, range),
+            Self::Indexed(sweep) => sweep.set(slot, range),
+        }
+    }
+
+    /// At a phase transition, transfer the ranges already observed while the
+    /// heap's sweep lock is held. The next pass consumes only its usual
+    /// changed slots. No descriptor is reread and the round stays in step.
+    #[cfg(any(test, feature = "diagnostics"))]
+    fn change_backend(&mut self, indexed: bool) {
+        if matches!(self, Self::Indexed(_)) == indexed {
+            return;
+        }
+        #[cfg(feature = "diagnostics")]
+        let began = std::time::Instant::now();
+        let mut next = Self::new(indexed);
+        match self {
+            Self::Legacy(sweep) => {
+                for (slot, range) in sweep.ranges.0.iter_mut().enumerate() {
+                    if let Some(range) = range.take() {
+                        next.set(slot as u32, Some(range));
+                    }
+                }
+            }
+            Self::Indexed(sweep) => sweep.take_slots(|slot, range| next.set(slot, Some(range))),
+        }
+        *self = next;
+        #[cfg(feature = "diagnostics")]
+        tracing::info!(indexed, ms = began.elapsed().as_secs_f64() * 1000.0, "heap span backend changed for a timing turn");
+    }
+
+    fn snapshot(&mut self) -> SweepSnapshot<'_, T> {
+        match self {
+            Self::Legacy(sweep) => {
+                let (spans, views) = sweep.spans();
+                SweepSnapshot::Legacy { spans, views }
+            }
+            Self::Indexed(sweep) => {
+                sweep.finish();
+                SweepSnapshot::Indexed(sweep)
+            }
+        }
+    }
+}
+
+/// The older sweep experiment needs the legacy backend in both of its phases.
+fn indexed_sweep_allowed(
+    requested: bool,
+    legacy_in_ab: impl FnOnce() -> bool,
+    legacy_enabled: impl FnOnce() -> bool,
+) -> bool {
+    requested && !legacy_in_ab() && legacy_enabled()
+}
+
+fn sweep_spans_in_ab() -> bool {
+    #[cfg(feature = "diagnostics")]
+    {
+        crate::ab::bit("LEONIDA_SWEEP_SPANS").is_some()
+    }
+    #[cfg(not(feature = "diagnostics"))]
+    {
+        false
+    }
+}
+
+impl<T> Default for SweepState<T> {
+    fn default() -> Self {
+        static INDEXED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        Self::new(*INDEXED.get_or_init(|| {
+            let requested = crate::switch::on("LEONIDA_INDEX_HEAP_SPANS");
+            let indexed = indexed_sweep_allowed(requested, sweep_spans_in_ab, sweep_spans);
+            if requested {
+                let backend = if indexed { "indexed" } else { "legacy" };
+                tracing::info!(backend, "heap buffer span sweep backend selected");
+            }
+            indexed
+        }))
+    }
+}
+
+/// Both paths emit the same span per live copy at the same point in the
+/// deferred list. Ordering within this group is unspecified: the legacy
+/// snapshot is a hash table and a refresh reads source bytes into its own copy.
+enum SweepSnapshot<'a, T> {
+    Legacy {
+        spans: crate::host::ByCopy<Span<T>>,
+        views: u32,
+    },
+    Indexed(&'a heap_sweep::IndexedSweep<T>),
+}
+
+impl<T> SweepSnapshot<'_, T> {
+    fn counts(&self) -> (usize, u32) {
+        match self {
+            Self::Legacy { spans, views } => (spans.len(), *views),
+            Self::Indexed(sweep) => (sweep.len(), sweep.views()),
+        }
+    }
+
+    fn for_each(&self, visit: impl FnMut(&Span<T>)) {
+        match self {
+            Self::Legacy { spans, .. } => spans.values().for_each(visit),
+            Self::Indexed(sweep) => sweep.values().for_each(visit),
+        }
     }
 }
 
@@ -1625,7 +1800,7 @@ impl<T> SweepRanges<T> {
 #[derive(Default)]
 pub(crate) struct BufferSweep {
     passes: u64,
-    ranges: SweepRanges<crate::shadow::Shadow>,
+    ranges: SweepState<crate::shadow::Shadow>,
     // Last refresh frame and covered interval for throttled, unwatched copies.
     unwatched: std::collections::HashMap<u64, (u64, u64, u64)>,
 }
@@ -1658,8 +1833,30 @@ impl<T> HeapRanges<T> {
         self.0.iter().skip(part as usize).step_by(parts as usize).flatten()
     }
 
+    /// [`HeapRanges::part_ranges`] with their slots.
+    fn part_slots(&self, part: u32, parts: u32) -> impl Iterator<Item = (u32, &(T, u64, u64))> {
+        self.0
+            .iter()
+            .enumerate()
+            .skip(part as usize)
+            .step_by(parts as usize)
+            .filter_map(|(slot, range)| range.as_ref().map(|range| (slot as u32, range)))
+    }
+
     fn ranges(&self) -> impl Iterator<Item = &(T, u64, u64)> {
         self.0.iter().flatten()
+    }
+}
+
+impl<T> HeapRanges<std::sync::Arc<T>> {
+    /// The copy at `key` as slot `slot` shows it; if that slot shows another copy or none (not met: a change
+    /// that could leave it so makes its part stale, [`SweepRanges::set`]), as another slot of part `part`
+    /// of `parts` shows it.
+    fn shown(&self, slot: u32, key: usize, part: u32, parts: u32) -> Option<&std::sync::Arc<T>> {
+        match self.0.get(slot as usize) {
+            Some(Some((copy, _, _))) if copy_key(copy) == key => Some(copy),
+            _ => self.part_ranges(part, parts).map(|(copy, _, _)| copy).find(|copy| copy_key(copy) == key),
+        }
     }
 }
 
@@ -2079,6 +2276,10 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
     // released resource goes stale without a write, and a slot written
     // before its memory had a host copy is only made then.
     let mut kept = host.buffer_sweep.lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(feature = "diagnostics")]
+    if let Some(indexed) = crate::ab::pick("LEONIDA_INDEX_HEAP_SPANS") {
+        kept.ranges.change_backend(indexed_sweep_allowed(indexed, sweep_spans_in_ab, sweep_spans));
+    }
     let changed = host.buffer_changes();
     let all = kept.passes == 0 || (kept.passes % HEAP_ROUND == 0 && !heap_spread());
     let slots = if all {
@@ -2172,8 +2373,11 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
     #[cfg(feature = "diagnostics")]
     let looked = std::time::Instant::now();
     // Per host copy, the span its picked views cover ([`sweep_spans`]).
-    let (spans, views) = kept.ranges.spans();
-    let bytes: u64 = spans.values().map(|s| s.2 - s.1).sum();
+    let BufferSweep {
+        ranges, unwatched, ..
+    } = &mut *kept;
+    let spans = ranges.snapshot();
+    let (copies, views) = spans.counts();
     // Memory that is not write-watched is copied whole by every refresh.
     // It was once refreshed only every 120 frames (unmapped pages read
     // one by one cost 14 GB a frame in run 11, before they were
@@ -2183,24 +2387,33 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
     // costs some 30 ms a frame this way.
     static EVERY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     let every = *EVERY.get_or_init(|| {
-        std::env::var("LEONIDA_UNWATCHED_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(1)
+        std::env::var("LEONIDA_UNWATCHED_FRAMES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1)
     });
-    let mut found = Vec::with_capacity(spans.len());
+    let mut found = Vec::with_capacity(copies);
+    let mut bytes = 0;
     let mut next_unwatched = std::collections::HashMap::new();
-    for (shadow, from, to) in spans.values() {
+    spans.for_each(|(shadow, from, to)| {
+        bytes += to - from;
         if every > 1 && shadow.unwatched() {
             let id = shadow.id();
-            if let Some(&(last, low, high)) = kept.unwatched.get(&id)
-                && frame >= last && frame - last < every && low <= *from && *to <= high
+            if let Some(&(last, low, high)) = unwatched.get(&id)
+                && frame >= last
+                && frame - last < every
+                && low <= *from
+                && *to <= high
             {
                 next_unwatched.insert(id, (last, low, high));
-                continue;
+                return;
             }
             next_unwatched.insert(id, (frame, *from, *to));
         }
         found.push((shadow.clone(), *from, (*to).min(*from + shadow.left(*from))));
-    }
-    kept.unwatched = next_unwatched;
+    });
+    drop(spans);
+    *unwatched = next_unwatched;
     drop(kept);
     #[cfg(feature = "diagnostics")]
     let refreshed = std::time::Instant::now();
@@ -2217,7 +2430,7 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
         tracing::info!(
             slots = slots.len(),
             views,
-            copies = spans.len(),
+            copies,
             mb = bytes >> 20,
             ms = started.elapsed().as_millis(),
             "buffer views of the heap made ready for shaders that pick them by index"
@@ -2950,6 +3163,7 @@ impl State {
             // The title may release the pipeline before it submits the list.
             list.bind_pipeline(&p.name, &p.pso, &p.root);
         }
+        let _written_cast_sources = self.begin_written_cast_sources(p, compute);
         for stage in &p.stages {
             let t = stage.translated();
             STORES.set(t.stores);
@@ -3513,29 +3727,35 @@ impl State {
                     let placed = crate::descriptor::host::placed_texture(&view);
                     if let Some(&View::Shader(resource, _)) = placed.as_ref().or(Some(&view)) {
                         let resource = resource as This;
-                        let texture = crate::resource::host_resource(resource);
-                        let title_fills = texture.is_some_and(crate::texture::title_written);
-                        let first = match (&placed, &view) {
-                            (Some(_), View::Placed(_, _, desc)) => crate::resource::first_mip(desc),
-                            _ => 0,
-                        };
-                        if let (Some(sync), Some(copy)) = (sync.as_deref_mut(), crate::resource::host_copy(resource)) {
-                            sync.keep.push(copy);
-                        }
-                        if title_fills
-                            && !crate::texture::ahead::there(resource)
-                            && (sync.is_some() || !crate::texture::unchanged(resource, first))
-                        {
-                            let was_staged = crate::texture::is_staged(resource);
-                            let _ = crate::residency::take_staging_deferred();
-                            readable(list, sampled.kind, &view);
-                            let failed = crate::residency::take_staging_deferred() || crate::residency::upload_refused();
-                            if !was_staged {
-                                crate::texture::unstage(resource);
+                        if let Some((_, copy)) = crate::resource::cast_alias_of(resource) {
+                            if let Some(sync) = sync.as_deref_mut() {
+                                sync.keep.push(copy);
                             }
-                            if failed {
-                                host.restore_pending_list_flip(item);
-                                continue;
+                        } else {
+                            let texture = crate::resource::host_resource(resource);
+                            let title_fills = texture.is_some_and(crate::texture::title_written);
+                            let first = match (&placed, &view) {
+                                (Some(_), View::Placed(_, _, desc)) => crate::resource::first_mip(desc),
+                                _ => 0,
+                            };
+                            if let (Some(sync), Some(copy)) = (sync.as_deref_mut(), crate::resource::host_copy(resource)) {
+                                sync.keep.push(copy);
+                            }
+                            if title_fills
+                                && !crate::texture::ahead::there(resource)
+                                && (sync.is_some() || !crate::texture::unchanged(resource, first))
+                            {
+                                let was_staged = crate::texture::is_staged(resource);
+                                let _ = crate::residency::take_staging_deferred();
+                                readable(list, sampled.kind, &view);
+                                let failed = crate::residency::take_staging_deferred() || crate::residency::upload_refused();
+                                if !was_staged {
+                                    crate::texture::unstage(resource);
+                                }
+                                if failed {
+                                    host.restore_pending_list_flip(item);
+                                    continue;
+                                }
                             }
                         }
                     }
@@ -4280,6 +4500,15 @@ impl State {
                     continue;
                 }
             };
+            if crate::resource::cast_alias_of(resource).is_some() {
+                if (shows_other || late || (sync_bake && upload_key.is_some()))
+                    && let Some(handle) = heap.handle(index)
+                {
+                    let _ = host.mirror(index, handle, true);
+                }
+                host.texture_slot_done(index, write, None);
+                continue;
+            }
             let texture = crate::resource::host_resource(resource);
             if crate::residency::upload_refused() {
                 served = false;
@@ -5177,6 +5406,9 @@ impl State {
                     let mut h = RecordHash::default();
                     h.add(words);
                     h.add([tested as u32, (tested >> 32) as u32, u32::from(compute)]);
+                    if let Some(cs) = crate::descriptor::host::view_cast_serial(&view) {
+                        h.add([0xca57_99e5, cs as u32, (cs >> 32) as u32]);
+                    }
                     h.0
                 });
             let known = key
@@ -5318,6 +5550,61 @@ impl State {
         }
         // (A view of unordered access a storing stage has that is not gone through here was
         // declared nowhere: `views_untold`.)
+        let check_cast_conflict = WRITTEN_CAST_LEN.get() != 0;
+        let cast_conflict = |handle: u64| -> bool {
+            if !check_cast_conflict {
+                return false;
+            }
+            let Some(view) = crate::descriptor::view(handle) else {
+                return false;
+            };
+            let placed = crate::descriptor::host::placed_texture(&view);
+            let Some(&View::Shader(r, _)) = placed.as_ref().or(Some(&view)) else {
+                return false;
+            };
+            crate::resource::is_r9g9b9e5_placed(r as This)
+                && crate::resource::alias_of(r as This)
+                    .is_some_and(|held| draw_writes_texture(held.get()))
+        };
+        if check_cast_conflict {
+            for &(g, e) in &plan.direct {
+                let group = &plan.groups[g];
+                if !selected_slot(&fresh, group.slot) {
+                    let u = &group.entries[e];
+                    if u.kind == ResourceType::Srv
+                        && let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(group.slot))
+                        && let Some(handle) = self.checked_view_handle(table, u64::from(u.table_offset_dwords) * 4)
+                        && cast_conflict(handle)
+                    {
+                        fresh[usize::from(group.slot / 64)] |= 1u64 << (group.slot % 64);
+                    }
+                }
+            }
+            for group in &plan.groups {
+                if !selected_slot(&fresh, group.slot)
+                    && !group.indexed.is_empty()
+                    && let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(group.slot))
+                    && let Some(heap) = self.valid_view_table(table)
+                {
+                    for index in &group.indexed {
+                        let constant = self.user_value(
+                            compute,
+                            index.constant_slot,
+                            RootType::Constants,
+                            index.constant_dword,
+                        );
+                        let k = index.byte_offset.wrapping_add(constant << index.shift) / 32;
+                        if let Some(handle) = table.checked_add(u64::from(k) * 32)
+                            && heap.index(handle).is_some()
+                            && cast_conflict(handle)
+                        {
+                            fresh[usize::from(group.slot / 64)] |= 1u64 << (group.slot % 64);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         let storing = STORES.get();
         for &(g, e) in &plan.direct {
             let group = &plan.groups[g];
@@ -5399,6 +5686,19 @@ impl State {
                     // that reads them in the title's formats.)
                     if half.contains(&(slot, k * 8)) {
                         h.add([u32::MAX, slot.into(), k]);
+                    }
+                    if check_cast_conflict && cast_conflict(at) {
+                        h.add([u32::MAX - 1, slot.into(), k]);
+                    }
+                }
+                let mut cast_views = Vec::new();
+                crate::descriptor::host::table_r9g9b9e5_views(table, n, &mut cast_views);
+                for (k, view) in cast_views {
+                    if !(check_cast_conflict && cast_conflict(table + u64::from(k) * 32))
+                        && let Some(cs) = crate::descriptor::host::view_cast_serial(&view)
+                    {
+                        h.add([u32::MAX - 2, k, cs as u32]);
+                        h.add([u32::MAX - 3, slot.into(), (cs >> 32) as u32]);
                     }
                 }
                 (if content { std::ptr::from_ref(heap) as u64 | 1 } else { table }, n, h.0)
@@ -5518,10 +5818,13 @@ impl State {
             // used-resource list names (descriptor arrays).
             for k in 0..n {
                 let index = first + k;
+                let handle_k = table + u64::from(k) * 32;
+                let conflict_k = cast_conflict(handle_k);
                 // A view this list has made before: its descriptor copied,
                 // and nothing more if nothing changed in the list since.
                 if list_views
-                    && let Some(words) = crate::descriptor::record_at(table + u64::from(k) * 32)
+                    && !conflict_k
+                    && let Some(words) = crate::descriptor::record_at(handle_k)
                     && let Some(mut listed) = host.make_listed(recording, words, index)
                 {
                     let kind = group
@@ -5580,6 +5883,11 @@ impl State {
                 let used = group.entry(k);
                 match crate::descriptor::view(table + u64::from(k) * 32) {
                     Some(View::Constant(address, size)) => {
+                        // A null view (`descriptor::create_cbv` given no description).
+                        if address == 0 {
+                            host.make_null(index);
+                            continue;
+                        }
                         // Renderer port 5: title memory in place is the
                         // card's to read where it is; nothing is copied.
                         if crate::port_cbv::in_place_on() {
@@ -5622,8 +5930,8 @@ impl State {
                             && crate::descriptor::host::is_texture_view(&view)
                         {
                             host.texture_slot_tabled(title + k, kind.is_some());
-                            if kind.is_some() {
-                                host.mirror_after(list, title + k, table + u64::from(k) * 32);
+                            if kind.is_some() && !conflict_k {
+                                host.mirror_after(list, title + k, handle_k);
                             }
                         }
                     }
@@ -7178,11 +7486,133 @@ impl RecordHash {
     }
 }
 
+thread_local! {
+    static WRITTEN_CAST_LEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static WRITTEN_CAST_SOURCES: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct WrittenCastGuard(usize);
+
+impl Drop for WrittenCastGuard {
+    fn drop(&mut self) {
+        let prev = self.0;
+        WRITTEN_CAST_SOURCES.with(|s| s.borrow_mut().truncate(prev));
+        WRITTEN_CAST_LEN.set(prev);
+    }
+}
+
+/// Whether the draw or dispatch being bound on this thread writes `source`
+/// (as a render target or unordered-access texture): an aliased `R9G9B9E5`
+/// shader view of `source` in the same draw or dispatch falls back to its own
+/// host copy so whole-resource barriers keep both uses in legal states.
+pub(crate) fn draw_writes_texture(source: This) -> bool {
+    WRITTEN_CAST_LEN.get() != 0
+        && WRITTEN_CAST_SOURCES.with(|s| s.borrow().contains(&(source as usize)))
+}
+
+impl State {
+    fn valid_view_table(&self, table: u64) -> Option<&'static crate::descriptor::Heap> {
+        let heap = self.heap_of(table)?;
+        (!heap.samplers() && (table - heap.start).is_multiple_of(32)).then_some(heap)
+    }
+
+    fn checked_view_handle(&self, table: u64, byte_offset: u64) -> Option<u64> {
+        if !byte_offset.is_multiple_of(32) {
+            return None;
+        }
+        let heap = self.valid_view_table(table)?;
+        table.checked_add(byte_offset).filter(|&h| heap.index(h).is_some())
+    }
+
+    fn begin_written_cast_sources(&self, p: &HostPipeline, compute: bool) -> WrittenCastGuard {
+        let prev = WRITTEN_CAST_LEN.get();
+        if !crate::texture::alias_cast() {
+            return WrittenCastGuard(prev);
+        }
+        let push = |r: usize| {
+            if r != 0 && crate::resource::is_castable_alias_source(r as This) {
+                WRITTEN_CAST_SOURCES.with(|s| {
+                    let mut v = s.borrow_mut();
+                    if !v[prev..].contains(&r) {
+                        v.push(r);
+                        WRITTEN_CAST_LEN.set(v.len());
+                    }
+                });
+            }
+        };
+        if !compute {
+            for &t in &self.targets {
+                push(t);
+            }
+        }
+        for stage in &p.stages {
+            let plan = &stage.translated().tables;
+            for group in &plan.groups {
+                if !group.has_uav {
+                    continue;
+                }
+                let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(group.slot)) else {
+                    continue;
+                };
+                let Some(heap) = self.valid_view_table(table) else {
+                    continue;
+                };
+                for u in &group.entries {
+                    if u.kind == ResourceType::Uav
+                        && u.table_offset_dwords.is_multiple_of(8)
+                        && let Some(handle) = table.checked_add(u64::from(u.table_offset_dwords) * 4)
+                        && heap.index(handle).is_some()
+                        && let Some(View::Unordered(r, _, _)) = crate::descriptor::view(handle)
+                    {
+                        push(r);
+                    }
+                }
+                for index in &group.indexed {
+                    let constant = self.user_value(
+                        compute,
+                        index.constant_slot,
+                        RootType::Constants,
+                        index.constant_dword,
+                    );
+                    let k = index.byte_offset.wrapping_add(constant << index.shift) / 32;
+                    if let Some(handle) = table.checked_add(u64::from(k) * 32)
+                        && heap.index(handle).is_some()
+                        && let Some(View::Unordered(r, _, _)) = crate::descriptor::view(handle)
+                    {
+                        push(r);
+                    }
+                }
+            }
+        }
+        WrittenCastGuard(prev)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_state_for_table(heap: This, table: u64) -> State {
+    let mut state = State::default();
+    state.heaps[0] = heap as usize;
+    state.compute = vec![Root::Table(table), Root::Constants(vec![u32::MAX])];
+    state
+}
+
+#[cfg(test)]
+pub(crate) fn with_test_written_cast_source<R>(source: This, run: impl FnOnce() -> R) -> R {
+    let prev = WRITTEN_CAST_LEN.get();
+    let _guard = WrittenCastGuard(prev);
+    WRITTEN_CAST_SOURCES.with(|s| {
+        let mut v = s.borrow_mut();
+        v.push(source as usize);
+        WRITTEN_CAST_LEN.set(v.len());
+    });
+    run()
+}
+
 /// Brings what `view` shows up to date in `list` for a read (or a write) as
 /// `kind`. True if it shows an aliased texture
 /// (`crate::resource::alias_of`): its copy follows what the list does to
 /// its source, which no epoch of the list says ([`list_alias_exact`]).
-fn readable(list: &HostList, kind: ResourceType, view: &View) -> bool {
+pub(crate) fn readable(list: &HostList, kind: ResourceType, view: &View) -> bool {
     const UNORDERED_ACCESS: u32 = 0x8;
     let placed = crate::descriptor::host::placed_texture(view);
     let view = placed.as_ref().unwrap_or(view);
@@ -7209,6 +7639,20 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) -> bool {
     }
     match (view, kind) {
         (View::Shader(resource, _), ResourceType::Srv) => {
+            if let Some((held_source, _)) = crate::resource::cast_alias_of(*resource as This) {
+                let source = held_source.get();
+                #[cfg(feature = "diagnostics")]
+                crate::texture::alias_cast_counted();
+                let (tested, _) = TESTED_DEPTH.get();
+                let state = if tested != 0 && tested == source as usize {
+                    TESTED_DEPTH.set((tested, true));
+                    DEPTH_READ | SHADER_RESOURCE
+                } else {
+                    SHADER_RESOURCE
+                };
+                crate::list::ensure_state(list, source, state);
+                return true;
+            }
             // A view the title placed, in another format, in the memory of
             // a texture the host writes: that texture's texels, copied on
             // the host (title memory does not have them).
