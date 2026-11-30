@@ -1901,20 +1901,6 @@
       "test_tier": 2,
       "testing_hint": "Run the new root_signature_tests unit test on a WARP-capable Windows host, then a D3D12.X smoke run. Confirm root signature creation with NodeMask 2 and 0xff succeeds on real and fallback paths."
     },
-    "3389:daae6fd2ecd23746208eaafc87d2830fc4195dba": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "fence_wait_fired now takes Box::from_raw ownership; double free or leak risk if the wait is unregistered or re-entered",
-        "Blocking path calls wait_for_fence_downloads with a borrowed fence; confirm the bound and that a null from_raw_borrowed cannot skip the wait",
-        "Diff is truncated; test coverage for the real-GPU removal and download tests cannot be fully confirmed"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify title fence waits (blocking and event-based) return only after tied texture downloads land, and that device removal (u64::MAX) unblocks waits and propagates to completed-value queries without hanging."
-    },
     "3390:e5e72570345d7250916405b0192c91acb85bdf6b": {
       "gpu_targets": [
         "nvidia",
@@ -2298,20 +2284,6 @@
       ],
       "test_tier": 2,
       "testing_hint": "With XCL_UMA_WINDOWS=16, confirm windows 0..3 are sparse and the coherent window is 4. Check XCL_SPARSE_WINDOWS=3 and =8 apply, and that 4- and 8-window layouts still use 3."
-    },
-    "3521:0744aa01bf720c214e9a52ee94a0315fad6aa647": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "BatchedDesc layout and 32-byte tail are hand-assumed; a mismatch with the builder's real stride would misread destinations",
-        "SIZES map grows without eviction and can hold stale sizes for reused destination addresses",
-        "Hook calls the builder's prebuild query with a null stream and transmuted fn pointers; the unit test covers only a fake"
-      ],
-      "test_tier": 2,
-      "testing_hint": "With XCL_SPARSE_LAZY=1, confirm XboxBvhBuilder's build and compaction-copy destinations get video memory before the list runs and rays hit geometry. Without the switch, confirm nothing is hooked."
     },
     "3522:b46e9e3331f3e05965386fe78d28d26d4fb3ff63": {
       "gpu_targets": [
