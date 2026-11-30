@@ -1227,6 +1227,11 @@ the card's own 55 ms.
   less, the frame is slower: six helpers beside the title's threads on six cores). So wider pools do not take away
   the submitting thread's wait for the list ahead of the frame that the profile shows; the list split in two takes
   about half a millisecond.
+  The same night, by turns of 4 s standing, two runs each: `LEONIDA_BATCH_KEPT` (d185) -0.35 +-0.37 and -0.28
+  +-0.44 ms median, `LEONIDA_PRESENT_SMOOTH` (d186) -0.12 +-0.40 and -0.07 +-0.37: neither moves the frame (the
+  smoother is for the steadiness of presents, which these fits do not see). With frame generation a stable 30
+  frames shown needs 15 rendered, 66.7 ms a frame: the standing frame is 63-82 ms by view (79 on average, d156),
+  the tours' 71-73.
 - **After a translator change the world waits for the pipelines the warm did not make.** Standing and touring with
   chain30's build (new translations): pipelines not made within their 10 s wait (`LEONIDA_PIPELINE_WAIT_MS=10000`,
   each waited for once) were 10 in the second run (d173), 55 in the third (d154) and none in the fifth and sixth
