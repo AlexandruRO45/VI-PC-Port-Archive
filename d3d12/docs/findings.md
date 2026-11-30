@@ -850,6 +850,14 @@ so card memory cannot be mapped at the title's own addresses there either.
 
 Picture faults found on the way:
 
+- **DLSS on Series X: the world black under the HUD** (2026-11-29, run d120: `-SeriesX -Dlss quality`, which makes
+  the title upscale through FidelityFX, `LEONIDA_FSR_UPSCALER=1`, with DLSS in that call's place). Every recorded
+  frame of the run is black but for the HUD. The DLSS feature is made (2,560x1,440 to 3,840x2,160, HDR, depth
+  inverted, auto exposure, quality mode, colour format 10) and no evaluation fails (the once-only warning of a failed
+  one never comes), and the output is marked as written on the host (`texture::host_written`), so what it is given
+  is black or a parameter blacks it. To tell which: the same start with the stretch in DLSS's place and the upscale
+  probe (`xstretch`, `LEONIDA_UPSCALE_PROBE=1`): lit there means DLSS's numbers (pre-exposure, exposure), black means
+  the title's colour on that path. The default Series X path (the title's own upscaler) is not affected.
 - **Frame generation tagged another pass's depth and motion vectors now and then.** The title fills a second pass
   that looks like the G-buffer to the test in `State::set_targets` (four or more targets, motion vectors among them, a
   depth of their size): 960x960, a probe's. Whichever was recorded last was tagged, and recorded at once on the thin
