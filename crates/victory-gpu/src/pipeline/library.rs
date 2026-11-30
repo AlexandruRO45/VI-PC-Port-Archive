@@ -428,6 +428,20 @@ fn one_call() -> Option<MutexGuard<'static, ()>> {
         .then(|| CALLING.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
+/// Global lock serializing D3D12 pipeline state creation into host graphics drivers.
+/// Drivers such as AMD's `amdxc64.dll` are not re-entrant or thread-safe for simultaneous
+/// PSO compilation across background worker threads, causing access violations (0xc0000005).
+/// Enabled by default. Can be bypassed with `VICTORY_PARALLEL_COMPILE=1`.
+fn driver_compile_lock() -> Option<MutexGuard<'static, ()>> {
+    static PARALLEL: OnceLock<bool> = OnceLock::new();
+    static COMPILE_LOCK: Mutex<()> = Mutex::new(());
+    if *PARALLEL.get_or_init(|| std::env::var_os("VICTORY_PARALLEL_COMPILE").is_some_and(|v| v == "1")) {
+        None
+    } else {
+        Some(COMPILE_LOCK.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
 const LIBRARY_FILE: &str = "host-pipelines.bin";
 /// A saved library that could not replace [`LIBRARY_FILE`] while this run
 /// had it mapped (a system that refuses to replace a mapped file): the next
@@ -517,6 +531,7 @@ pub(crate) fn pipeline(
     let wide = HSTRING::from(name);
     let Some(library) = library() else {
         MADE.fetch_add(1, Ordering::Relaxed);
+        let _compile = driver_compile_lock();
         return create();
     };
     let began = std::time::Instant::now();
@@ -540,9 +555,11 @@ pub(crate) fn pipeline(
         }
         Err(e) => e,
     };
-    // Compiled outside any lock: compiles take up to seconds.
+    // Compiled with driver serialization to protect vendor drivers (e.g. AMD amdxc64.dll)
+    // from concurrent compilation race conditions and memory corruption.
     let pso = {
         let _call = call("make", name);
+        let _compile = driver_compile_lock();
         create()?
     };
     MADE.fetch_add(1, Ordering::Relaxed);
