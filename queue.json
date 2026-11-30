@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T02:18:56Z",
+  "generated_at": "2026-11-30T02:20:41Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 398,
-    "needing_tests": 167,
+    "gate_passing_candidates": 399,
+    "needing_tests": 172,
     "ready_to_merge": 16,
-    "llm_cached": 167,
-    "llm_calls_this_run": 0
+    "llm_cached": 172,
+    "llm_calls_this_run": 5
   },
   "items": [
     {
@@ -142,6 +142,73 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2025,
+      "title": "Recompiler: nest the compact dispatch of big programs by default",
+      "url": "https://github.com/xcl-dev/xcl/pull/2025",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "c8c20161172fe2aaba88df97c9264563d787baa2",
+      "updated_at": "2026-11-29T17:52:36Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Build large compute programs (512+ distinct cases) with default XCL_COMPACT_NEST, XCL_COMPACT_NEST=0, and a power of two, and check PSO creation succeeds and output matches the flat form on NVIDIA and RADV.",
+      "red_flags": [
+        "Diff is truncated mid-file in compact.rs (inside nest_of), so the remaining compact-form logic cannot be reviewed.",
+        "Nested dispatch becomes the default for programs of 512+ cases, changing shader output for existing compute PSOs; README reports some ~700-c",
+        "PR is stacked on several rebased upstream PRs and carries conflict resolutions in pso.rs and shaders.rs, which raises regression risk outsid"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2018,
+      "title": "Recompiler: XCL_COMPACT_NEST=auto nests programs of 512 cases or more",
+      "url": "https://github.com/xcl-dev/xcl/pull/2018",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "4e3bb68c4f962422ee76b9c56c2054d6a13eccb4",
+      "updated_at": "2026-11-29T17:52:34Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Compare compact-form output and PSO creation for programs above and below 512 distinct cases with XCL_COMPACT_NEST=auto versus unset, and confirm the flat path is unchanged. Check the warning on invalid settings.",
+      "red_flags": [
+        "Diff is truncated mid-function in compact.rs (resolve_nest), so the auto-nesting logic cannot be fully reviewed",
+        "Stacked rebase with conflict resolutions in pso.rs and targets.rs, and an rt32_mask threading change, raise regression risk outside this com",
+        "Reported RADV builds up to 28% slower nested near the 512-case threshold, yet auto applies from 512 cases"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2010,
       "title": "Scripts: smoke block v2 adds draws, video memory and pipeline counters",
       "url": "https://github.com/xcl-dev/xcl/pull/2010",
@@ -237,6 +304,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1692,
+      "title": "Recompiler: compact dispatch can switch in two levels (XCL_COMPACT_NEST)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1692",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "fea0903ffb9ca5acc58546642f182a9e881beabf",
+      "updated_at": "2026-11-29T17:52:43Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Compare compact-form output against the normal translation for a large program with XCL_COMPACT_NEST unset, 0, and a power of two. Confirm CreateComputePipelineState succeeds with no E_OUTOFMEMORY.",
+      "red_flags": [
+        "Stacked on unmerged PRs with rebase conflicts in pso.rs and shaders.rs; the base commits are not on main",
+        "Description and diff are truncated mid-sentence; the final compact_with body is not visible",
+        "Table-size limit (MAX_TABLE_WORDS) was tuned on one driver and fails above 15,360 words, so behavior varies by driver"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1540,
       "title": "Recompiler: track SMEM register offsets as scalar reads",
       "url": "https://github.com/xcl-dev/xcl/pull/1540",
@@ -263,6 +363,39 @@
         "The NULL-offset exclusion (125) is not visible in this diff; the test depends on existing sgpr_uses logic that is not shown.",
         "The filter now admits OPR_SMEM_OFFSET before the later SRC0 variant check, which is not shown. Non-plain variants may behave differently for",
         "Only one changed file and one test case are included. Other SMEM encodings and offset-plus-immediate forms are not covered."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1448,
+      "title": "Recompiler: compact cases share code whose branch targets differ",
+      "url": "https://github.com/xcl-dev/xcl/pull/1448",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "cdefe27400186b48e2341493225520afe0b40672",
+      "updated_at": "2026-11-29T17:52:30Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that compact-form shaders (20,000+ instructions, branchy) render identically to the normal translate output, including the dispatch_remap test. Check PSO creation near the 8192-word table limit on NVIDIA and AMD.",
+      "red_flags": [
+        "Diff is truncated mid-function in compact.rs (ends at 'let mut count: H'), so the remainder of the change cannot be reviewed",
+        "Stacked on unmerged #1316 with rebased commits; the diff against main exceeds 800 lines, and only commit cdefe274 is in scope",
+        "Table-size limit (8192 words) is tuned from one observed E_OUTOFMEMORY on a single device; the fallback and packing paths need coverage"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -695,7 +828,7 @@
       "author": "heditrigui",
       "base": "main",
       "head_sha": "fa26aa785d51878afc6b95087fefd5253c0d58af",
-      "updated_at": "2026-11-29T01:02:21Z",
+      "updated_at": "2026-11-30T02:18:14Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -965,6 +1098,38 @@
         "The vop3_source_and_output_modifiers test is truncated: its body is empty after the comment, so the file as shown will not compile.",
         "exp_text_matches_llvm reads tests/data/llvm-amdgpu/gfx10_exp.txt, which is not in the changed-file list; the test fails if the corpus is mis",
         "The diff adds VOP3/VOP3P modifier formatting beyond the stated EXP/VINTRP scope, widening review and regression surface."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 687,
+      "title": "Shaders: xcl disasm prints VOP3 / VOP3P source and output modifiers (#664)",
+      "url": "https://github.com/xcl-dev/xcl/pull/687",
+      "author": "milas6669",
+      "base": "main",
+      "head_sha": "ae103e776e5c765f04a5276add86354980be0433",
+      "updated_at": "2026-11-30T02:18:00Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the xcl unit tests, including the LLVM gfx10 corpus comparison, and confirm VOP3/VOP3P modifier text matches expected output. Check that translated HLSL comments change only in text, not in generated code.",
+      "red_flags": [
+        "Test diff is truncated mid-expression in the corpus parser, so the full test body is unverified.",
+        "Disassembly text feeds translated HLSL comments, causing one DXIL cache miss on existing content.",
+        "Corpus test reads tests/data/llvm-amdgpu files that must be present for the comparison to run."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

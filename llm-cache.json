@@ -176,6 +176,20 @@
       "test_tier": 2,
       "testing_hint": "Run the lazy_file_io tests on Windows: ReadFileEx into a reserved lazy page should complete with data, WriteFile from one should succeed, and scatter/gather with an invalid segment pointer should return the kernel error "
     },
+    "1448:cdefe27400186b48e2341493225520afe0b40672": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-function in compact.rs (ends at 'let mut count: H'), so the remainder of the change cannot be reviewed",
+        "Stacked on unmerged #1316 with rebased commits; the diff against main exceeds 800 lines, and only commit cdefe274 is in scope",
+        "Table-size limit (8192 words) is tuned from one observed E_OUTOFMEMORY on a single device; the fallback and packing paths need coverage"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that compact-form shaders (20,000+ instructions, branchy) render identically to the normal translate output, including the dispatch_remap test. Check PSO creation near the 8192-word table limit on NVIDIA and AMD."
+    },
     "1540:a8683ef45d1a38e0200558e6666ec965476e5e6b": {
       "gpu_targets": [
         "amd"
@@ -188,6 +202,20 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the recompiler unit tests, including scalar_memory_register_offset_is_a_read. Confirm SMEM SOFFSET registers (s4, s7) appear in the read set, NULL (125) is excluded, and the destination write set is unchanged."
+    },
+    "1692:fea0903ffb9ca5acc58546642f182a9e881beabf": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Stacked on unmerged PRs with rebase conflicts in pso.rs and shaders.rs; the base commits are not on main",
+        "Description and diff are truncated mid-sentence; the final compact_with body is not visible",
+        "Table-size limit (MAX_TABLE_WORDS) was tuned on one driver and fails above 15,360 words, so behavior varies by driver"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Compare compact-form output against the normal translation for a large program with XCL_COMPACT_NEST unset, 0, and a power of two. Confirm CreateComputePipelineState succeeds with no E_OUTOFMEMORY."
     },
     "1802:f2fbd8a1ed21caf4e9af28171af303e835171809": {
       "gpu_targets": [
@@ -254,6 +282,34 @@
       ],
       "test_tier": 0,
       "testing_hint": "Run scripts/test_pr_check.py and confirm pasted v1 blocks still parse. Run smoke.ps1 with and without report.json and check the new draws, video memory and pipeline lines show values or n/a."
+    },
+    "2018:4e3bb68c4f962422ee76b9c56c2054d6a13eccb4": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-function in compact.rs (resolve_nest), so the auto-nesting logic cannot be fully reviewed",
+        "Stacked rebase with conflict resolutions in pso.rs and targets.rs, and an rt32_mask threading change, raise regression risk outside this com",
+        "Reported RADV builds up to 28% slower nested near the 512-case threshold, yet auto applies from 512 cases"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Compare compact-form output and PSO creation for programs above and below 512 distinct cases with XCL_COMPACT_NEST=auto versus unset, and confirm the flat path is unchanged. Check the warning on invalid settings."
+    },
+    "2025:c8c20161172fe2aaba88df97c9264563d787baa2": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-file in compact.rs (inside nest_of), so the remaining compact-form logic cannot be reviewed.",
+        "Nested dispatch becomes the default for programs of 512+ cases, changing shader output for existing compute PSOs; README reports some ~700-c",
+        "PR is stacked on several rebased upstream PRs and carries conflict resolutions in pso.rs and shaders.rs, which raises regression risk outsid"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Build large compute programs (512+ distinct cases) with default XCL_COMPACT_NEST, XCL_COMPACT_NEST=0, and a power of two, and check PSO creation succeeds and output matches the flat form on NVIDIA and RADV."
     },
     "2038:ba5a1207830b11a9ae2a79c58a1d84f958ab3c11": {
       "gpu_targets": [
@@ -1983,6 +2039,19 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the xcl crate unit tests, focusing on clwb_single_step_keeps_code_and_normal_faults_still_patch. Confirm TF-set visits leave the 4/5/6-byte CLWB bytes unchanged, and that TF-clear visits still NOP-patch and restore P"
+    },
+    "687:ae103e776e5c765f04a5276add86354980be0433": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test diff is truncated mid-expression in the corpus parser, so the full test body is unverified.",
+        "Disassembly text feeds translated HLSL comments, causing one DXIL cache miss on existing content.",
+        "Corpus test reads tests/data/llvm-amdgpu files that must be present for the comparison to run."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the xcl unit tests, including the LLVM gfx10 corpus comparison, and confirm VOP3/VOP3P modifier text matches expected output. Check that translated HLSL comments change only in text, not in generated code."
     },
     "706:a8561bdaf770bb03bf8c88ec866a948b6fe259d6": {
       "gpu_targets": [
