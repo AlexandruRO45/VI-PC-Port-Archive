@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T01:34:17Z",
+  "generated_at": "2026-11-30T01:35:45Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 401,
-    "needing_tests": 182,
-    "ready_to_merge": 10,
-    "llm_cached": 182,
+    "needing_tests": 181,
+    "ready_to_merge": 11,
+    "llm_cached": 181,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1087,36 +1087,6 @@
       "red_flags": [
         "below_mount splits only on '\\', so '/' segments and '..' in forward-slash console paths are not normalized",
         "The pls_quota test now checks only the returned total for S:\\..\\, so it would not catch a path that resolves to a different folder with the "
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1154,
-      "title": "XGameRuntime: a task queue's termination callback runs on its completion port",
-      "url": "https://github.com/xcl-dev/xcl/pull/1154",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "cc8fbcd64d5aaa3efe11dd937a623082801e7c95",
-      "updated_at": "2026-11-30T01:15:17Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that with wait=false on a manual completion port the termination callback runs only from XTaskQueueDispatch on the dispatching thread, and that wait=true still runs it before Terminate returns. Check that INFINITE",
-      "red_flags": [
-        "Termination callback Box is only reclaimed when run_terminated executes; if the completion port is never dispatched or the queue is dropped,",
-        "dispatch now locks q.state inside the wait loop condition; lock ordering against submit (items -> state) should be confirmed to avoid deadlo",
-        "Infinite-timeout pump test can hang the suite if the termination entry never reaches the completion port"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5527,6 +5497,16 @@
       "head_sha": "3c325a9080790815bae0e79349ac24d93f2bb52b",
       "checked_by": [
         "KOLESNiii",
+        "throny"
+      ]
+    },
+    {
+      "number": 1154,
+      "title": "XGameRuntime: a task queue's termination callback runs on its completion port",
+      "url": "https://github.com/xcl-dev/xcl/pull/1154",
+      "head_sha": "cc8fbcd64d5aaa3efe11dd937a623082801e7c95",
+      "checked_by": [
+        "jsalzy",
         "throny"
       ]
     },

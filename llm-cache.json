@@ -53,17 +53,6 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests, including decoded_voice_reports_no_bytes_required_to_the_title. Confirm an XMA voice's pass-start reports 0 bytes and an Opus voice still reports the PCM16 count."
     },
-    "1154:cc8fbcd64d5aaa3efe11dd937a623082801e7c95": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Termination callback Box is only reclaimed when run_terminated executes; if the completion port is never dispatched or the queue is dropped,",
-        "dispatch now locks q.state inside the wait loop condition; lock ordering against submit (items -> state) should be confirmed to avoid deadlo",
-        "Infinite-timeout pump test can hang the suite if the termination entry never reaches the completion port"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Verify that with wait=false on a manual completion port the termination callback runs only from XTaskQueueDispatch on the dispatching thread, and that wait=true still runs it before Terminate returns. Check that INFINITE"
-    },
     "1170:dbf5dd9d83624f846accccb6f57a0b34f3eacc3c": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
