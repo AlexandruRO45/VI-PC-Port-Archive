@@ -2301,22 +2301,13 @@ impl HostList {
         #[cfg(feature = "diagnostics")]
         use crate::copystat::{C, add};
         for step in &self.deferred().copies {
-            let mut started = std::time::Instant::now();
-            #[cfg(feature = "diagnostics")]
-            let _timed = crate::watch::Timed(
-                started,
-                match step {
-                    Step::Refresh(..) => C::StepRefreshUs,
-                    Step::Copy(..) | Step::Fill(..) => C::StepCopyUs,
-                    Step::Run(_) | Step::Host(_) => C::StepWorkUs,
-                    Step::GpuWrite(..) => C::StepGpuWriteUs,
-                    Step::Texture(..) => C::StepTextureUs,
-                    Step::Heap(_) => C::StepHeapUs,
-                    Step::Memory(_) => C::StepMemoryUs,
-                },
-            );
+            // `started` is initialized per-arm where it's first used, to avoid
+            // unused-assignment warnings for arms that reassign it before reading.
             let copied = match step {
                 &Step::Copy(dst, src, len) => {
+                    let mut started = std::time::Instant::now();
+                    #[cfg(feature = "diagnostics")]
+                    let _timed = crate::watch::Timed(started, C::StepCopyUs);
                     #[cfg(feature = "diagnostics")]
                     {
                         add(C::Copies, 1);
@@ -2326,9 +2317,13 @@ impl HostList {
                     // The flush counted its own time; the copy starts here.
                     started = std::time::Instant::now();
                     copy_mapped(dst as *mut u8, src as *const u8, len, true);
+                    PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
                     len
                 }
                 &Step::Fill(dst, src, len) => {
+                    let mut started = std::time::Instant::now();
+                    #[cfg(feature = "diagnostics")]
+                    let _timed = crate::watch::Timed(started, C::StepCopyUs);
                     #[cfg(feature = "diagnostics")]
                     {
                         add(C::Copies, 1);
@@ -2338,18 +2333,26 @@ impl HostList {
                     // The flush counted its own time; the copy starts here.
                     started = std::time::Instant::now();
                     copy_mapped(dst as *mut u8, src as *const u8, len, false);
+                    PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
                     len
                 }
                 Step::Refresh(shadow, address, len) => {
+                    let mut started = std::time::Instant::now();
+                    #[cfg(feature = "diagnostics")]
+                    let _timed = crate::watch::Timed(started, C::StepRefreshUs);
                     #[cfg(feature = "diagnostics")]
                     {
                         add(C::Refreshes, 1);
                         add(C::RefreshBytes, *len as u64);
                     }
                     batch.add(shadow, *address, *len);
+                    PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
                     continue;
                 }
                 Step::Run(work) | Step::Host(work) => {
+                    let mut started = std::time::Instant::now();
+                    #[cfg(feature = "diagnostics")]
+                    let _timed = crate::watch::Timed(started, C::StepWorkUs);
                     if matches!(step, Step::Run(_)) {
                         batch.title_written();
                         #[cfg(feature = "diagnostics")]
@@ -2363,29 +2366,41 @@ impl HostList {
                         add(C::Runs, 1);
                         add(C::RunUs, started.elapsed().as_micros() as u64);
                     }
+                    PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
                     continue;
                 }
                 Step::GpuWrite(shadow, address, len, marked, _) => {
+                    let mut started = std::time::Instant::now();
+                    #[cfg(feature = "diagnostics")]
+                    let _timed = crate::watch::Timed(started, C::StepGpuWriteUs);
                     // The shaders start from the title's data, which a
                     // snapshot must hold (marked ranges keep none).
                     if !marked {
                         batch.flush();
                     }
                     shadow.writing(*address, *len, *marked);
+                    PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
                     continue;
                 }
                 // Brought up to date before the submission's lists were made.
                 Step::Texture(..) => continue,
                 Step::Heap(viewed) => {
+                    let mut started = std::time::Instant::now();
+                    #[cfg(feature = "diagnostics")]
+                    let _timed = crate::watch::Timed(started, C::StepHeapUs);
                     crate::bindless::refresh(viewed, |s, a, l| batch.add(s, a, l));
+                    PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
                     continue;
                 }
                 &Step::Memory(heap) => {
+                    let mut started = std::time::Instant::now();
+                    #[cfg(feature = "diagnostics")]
+                    let _timed = crate::watch::Timed(started, C::StepMemoryUs);
                     crate::memory::prepare(heap, |s, a, l| batch.add(s, a, l));
+                    PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
                     continue;
                 }
             };
-            PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
             PREPARING[1].fetch_add(copied as u64, Ordering::Relaxed);
         }
     }
