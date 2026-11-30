@@ -28,7 +28,7 @@ REAL = ("bash", "dirname", "readlink", "mkdir", "rm", "cat", "env", "grep", "sor
 WINE_STUB = """#!/bin/sh
 if [ "$1" = wineboot ]; then exit 0; fi
 for a in "$@"; do printf '%s\\n' "$a"; done > "$STUB_LOG/wine.args"
-env | grep -E '^(LEONIDA_|MESA_VK|WINEDLL|WINEPREFIX|PULSE_SERVER|PIPEWIRE_REMOTE|DISPLAY|XDG_CACHE_HOME)' | sort > "$STUB_LOG/wine.env"
+env | grep -E '^(LEONIDA_|MESA_VK|WINEDLL|WINEPREFIX|PULSE_SERVER|PIPEWIRE_REMOTE|DISPLAY|XDG_CACHE_HOME|MESA_SHADER_CACHE_DIR|MESA_GLSL_CACHE_DIR|__GL_SHADER_DISK_CACHE_PATH)' | sort > "$STUB_LOG/wine.env"
 pwd > "$STUB_LOG/wine.cwd"
 if [ -n "${XDG_CACHE_HOME:-}" ]; then mkdir -p "$XDG_CACHE_HOME/nvidia" && echo x >> "$XDG_CACHE_HOME/nvidia/GLCache"; fi
 echo "[rt] audio: serving the silent output endpoint (LEONIDA_AUDIO=silent): 48 kHz float 7.1" >&2
@@ -233,6 +233,33 @@ class RunGameWineTest(unittest.TestCase):
         _, cache = self.run_with_cache("run2", "--cache", "fresh", XDG_CACHE_HOME=str(self.tmp / "other"))
         self.assertEqual(cache, str(self.tmp / "run2" / "session" / "cache"))
         self.assertFalse((self.tmp / "other").exists())
+
+    def test_a_fresh_cache_drops_the_drivers_own_cache_variables(self):
+        # A driver's own variable wins over XDG_CACHE_HOME: a fresh run must not hand a warm one to the driver.
+        warm = {"MESA_SHADER_CACHE_DIR": str(self.tmp / "warm-mesa"), "MESA_GLSL_CACHE_DIR": str(self.tmp / "warm-glsl"),
+                "__GL_SHADER_DISK_CACHE_PATH": str(self.tmp / "warm-nv")}
+        _, cache = self.run_with_cache("run1", "--cache", "fresh", **warm)
+        self.assertEqual(cache, str(self.tmp / "run1" / "session" / "cache"))
+        for name in warm:
+            self.assertNotIn(name, self.wine_env())
+        # A kept cache leaves them to the caller, and they win.
+        self.run_with_cache("run2", "--cache", str(self.tmp / "kept"), **warm)
+        for name, value in warm.items():
+            self.assertEqual(self.wine_env()[name], value)
+
+    def test_a_fresh_cache_is_empty_in_an_accepted_run_folder(self):
+        # A run folder whose earlier launch did not start is accepted again; its old cache is not reused, and the
+        # status line is written anew, not added to.
+        old = self.tmp / "run1" / "session" / "cache" / "nvidia"
+        old.mkdir(parents=True)
+        (old / "GLCache").write_text("old\n", encoding="utf-8")
+        (self.tmp / "run1" / "session.txt").write_text("shader cache: kept in /elsewhere\n", encoding="utf-8")
+        p, _ = self.run_with_cache("run1", "--cache", "fresh")
+        self.assertEqual((old / "GLCache").read_text(encoding="utf-8"), "x\n")
+        session = (self.tmp / "run1" / "session.txt").read_text(encoding="utf-8")
+        self.assertNotIn("kept in /elsewhere", session)
+        self.assertEqual(session.count("shader cache:"), 1)
+        self.assertIn("shader cache: fresh", p.stdout)
 
 
 if __name__ == "__main__":
