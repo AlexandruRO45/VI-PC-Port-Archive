@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T02:23:16Z",
+  "generated_at": "2026-11-30T02:25:23Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 395,
     "needing_tests": 166,
     "ready_to_merge": 18,
     "llm_cached": 166,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -718,40 +718,6 @@
         "IR assertions in the CPU test are skipped when DXC is unavailable, so the cast checks may not run in some environments",
         "Cast checks rely on substring matches of disassembled IR (\"uitofp i32\"), which may be fragile across DXC versions",
         "Diff is truncated; the GPU test's full expected values and HLSL comparison path could not be fully reviewed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2066,
-      "title": "Recompiler: a V# with ADD_TID_ENABLE indexes buffers by lane",
-      "url": "https://github.com/xcl-dev/xcl/pull/2066",
-      "author": "upipibi",
-      "base": "main",
-      "head_sha": "b81d47c33ef0529b6707496ce44de3b43a1d1850",
-      "updated_at": "2026-11-29T01:21:48Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run gpu_buffer_add_tid_indexes_by_lane, then confirm a shader with ADD_TID clear and a shader with IDXEN set produce unchanged buffer results. Check that DXIL lowering for loads, stores, D16, and atomics matches the emit",
-      "red_flags": [
-        "Changes buffer index for every no-IDXEN access in both DXIL and emit paths; a wrong V# bit or lane source would affect all buffer reads, not",
-        "Rule is justified only by external references with no hardware validation shown in this PR.",
-        "Test covers only a plain dword load; stores, sub-dword D16, and atomic sites have no direct coverage."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4913,6 +4879,33 @@
       "red_flags": [
         "Test slices the first two chars of the temp dir as a drive prefix, which breaks if the fixture path is UNC or otherwise not drive-lettered.",
         "Reference check assumes the host drive root returns ERROR_FILE_NOT_FOUND; access-denied or other host configurations could make the test env"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 609,
+      "title": "GameInput: XCL_PRESS_HOLD holds scripted presses longer",
+      "url": "https://github.com/xcl-dev/xcl/pull/609",
+      "author": "pablogonz12",
+      "base": "main",
+      "head_sha": "1178e8a37e78cc31c99f2d4e0883c7bebb6e7448",
+      "updated_at": "2026-11-29T07:43:13Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_PRESS_HOLD unset, scripted presses should still last 200 ms. With XCL_PRESS_HOLD=8, a press should stay held for 8 s. Check that non-positive or non-numeric values fall back to 0.2.",
+      "red_flags": [
+        "The XCL_PRESS_HOLD env parsing in scripted() has no test; only held() is covered.",
+        "Infinite values such as 'inf' pass the > 0 filter and would hold a press indefinitely; no upper bound is applied."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

@@ -269,20 +269,6 @@
       "test_tier": 3,
       "testing_hint": "On a GPU reporting conservative rasterization NOT_SUPPORTED (RX 580), confirm pipelines requesting it are created without E_INVALIDARG and draw. On a supporting GPU, confirm output and pipeline creation are unchanged."
     },
-    "2066:b81d47c33ef0529b6707496ce44de3b43a1d1850": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Changes buffer index for every no-IDXEN access in both DXIL and emit paths; a wrong V# bit or lane source would affect all buffer reads, not",
-        "Rule is justified only by external references with no hardware validation shown in this PR.",
-        "Test covers only a plain dword load; stores, sub-dword D16, and atomic sites have no direct coverage."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Run gpu_buffer_add_tid_indexes_by_lane, then confirm a shader with ADD_TID clear and a shader with IDXEN set produce unchanged buffer results. Check that DXIL lowering for loads, stores, D16, and atomics matches the emit"
-    },
     "2070:86e96d09fa03b5e4af76d2f4d159c7f9ad2a7d90": {
       "gpu_targets": [
         "nvidia",
@@ -1972,6 +1958,16 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the xcl crate unit tests, focusing on clwb_single_step_keeps_code_and_normal_faults_still_patch. Confirm TF-set visits leave the 4/5/6-byte CLWB bytes unchanged, and that TF-clear visits still NOP-patch and restore P"
+    },
+    "609:1178e8a37e78cc31c99f2d4e0883c7bebb6e7448": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The XCL_PRESS_HOLD env parsing in scripted() has no test; only held() is covered.",
+        "Infinite values such as 'inf' pass the > 0 filter and would hold a press indefinitely; no upper bound is applied."
+      ],
+      "test_tier": 1,
+      "testing_hint": "With XCL_PRESS_HOLD unset, scripted presses should still last 200 ms. With XCL_PRESS_HOLD=8, a press should stay held for 8 s. Check that non-positive or non-numeric values fall back to 0.2."
     },
     "687:ae103e776e5c765f04a5276add86354980be0433": {
       "gpu_targets": [
