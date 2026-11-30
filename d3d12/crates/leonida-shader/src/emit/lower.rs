@@ -2415,8 +2415,9 @@ impl<'a> Lower<'a> {
             s.threads = Some([32 * waves, 1, 1]);
             s.lds_dwords = cs.lds_bytes() / 4;
             if waves > 1 {
-                halves = Some(s.lds_dwords);
-                s.lds_dwords += 1;
+                // Paired host groups are always 1-D (`[32 * waves, 1, 1]`), so host
+                // wave `k` already holds flat ids `32*k..32*k+31` (console base `64*k`).
+                halves = Some(NO_COUNTER);
             }
             console_lanes = true;
             s.wave_size = Some(32);
@@ -2569,20 +2570,20 @@ impl<'a> Lower<'a> {
                     eprintln!("WAVE64-WHY group={group} lds={} [{}]", s.lds_dwords > 0, why.join(", "));
                 }
             }
-            // A group of one dimension whose LDS leaves no dword for a counter (all of D3D12's
-            // 32 KiB: the title's culling program of 1,024 threads) takes its console threads
-            // from the flat id, as a host does that gives each wave a run of consecutive ids (it
-            // is only the other shapes, whose waves are tiles, that the counter is for).
-            let no_room = s.lds_dwords >= 8192 && cs.threads[1] == 1 && cs.threads[2] == 1;
+            // A 1-D group gives each host wave a consecutive run of flat ids, so it
+            // takes its console threads from the flat id without an LDS counter,
+            // entry barrier, or atomic (2-D/3-D shapes, whose waves may be tiled,
+            // keep the counter).
+            let one_d = cs.threads[1] == 1 && cs.threads[2] == 1;
             if wave == 32 && x.native.wave64 {
                 // console threads go to host waves in the order the waves take them (`wave_base`)
-                if no_room {
+                if one_d {
                     halves = Some(NO_COUNTER);
                 } else {
                     halves = Some(s.lds_dwords);
                     s.lds_dwords += 1;
                 }
-            } else if console_lanes && group > wave && ticket_on() && !no_room {
+            } else if console_lanes && group > wave && ticket_on() && !one_d {
                 // the flat id rounded down is not a host wave's base on every host (#1243)
                 ticket = Some(s.lds_dwords);
                 s.lds_dwords += 1;
@@ -5812,10 +5813,20 @@ impl<'a> Lower<'a> {
             let lane = self.s.op(e, "waveGetLaneIndex", Attr::ReadOnly, i32t, 111, &[]);
             let half = self.s.m.i32(if self.upper { 32 } else { 0 });
             let t = self.s.m.bin(e, Bin::Add, lane, half);
-            return match self.wave_base() {
-                Some(base) => self.s.m.bin(e, Bin::Add, base, t),
-                None => t,
-            };
+            self.s.flags |= flags::WAVE_OPS;
+            if let Some(base) = self.wave_base() {
+                return self.s.m.bin(e, Bin::Add, base, t);
+            }
+            if self.halves == Some(NO_COUNTER) {
+                let flat = self.s.op(e, "flattenedThreadIdInGroup.i32", Attr::ReadNone, i32t, 96, &[]);
+                let first = self.s.op(e, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[flat]);
+                let mask = self.s.m.i32(!31u32);
+                let host_base = self.s.m.bin(e, Bin::And, first, mask);
+                let one = self.s.m.i32(1);
+                let base = self.s.m.bin(e, Bin::Shl, host_base, one);
+                return self.s.m.bin(e, Bin::Add, base, t);
+            }
+            return t;
         }
         if let Some(base) = self.wave_base() {
             let rank = self.wave_rank.expect("made with the base");
@@ -5827,6 +5838,7 @@ impl<'a> Lower<'a> {
         let wave = self.s.wave_size.unwrap_or(32);
         let mask = self.s.m.i32(!(wave - 1));
         let base = self.s.m.bin(e, Bin::And, first, mask);
+        self.s.flags |= flags::WAVE_OPS;
         self.s.m.bin(e, Bin::Add, base, lane)
     }
 
