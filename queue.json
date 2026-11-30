@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T21:19:49Z",
+  "generated_at": "2026-11-30T21:22:36Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 530,
@@ -119,7 +119,7 @@
       "author": "Digit4w",
       "base": "main",
       "head_sha": "6ab7dba953eb66f36eec033eb3b14abec43da93e",
-      "updated_at": "2026-11-30T21:18:10Z",
+      "updated_at": "2026-11-30T21:18:21Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -906,6 +906,39 @@
         "Adds an extra SYNC_GRAPH lock acquisition on every CPU-blocking wait, on the submit path",
         "Report counters are swapped separately, so a report can split counts across intervals under concurrent waits",
         "Report is only emitted after a subsequent CPU wait, so counts can be delayed indefinitely on idle submit paths"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3309,
+      "title": "D3D12.X: page_owners counts the pages a lazy texture holds by level",
+      "url": "https://github.com/xcl-dev/xcl/pull/3309",
+      "author": "grahamster2",
+      "base": "main",
+      "head_sha": "494aa53dd1c45fb8f0487baa468ac1eec2eea909",
+      "updated_at": "2026-11-30T21:20:55Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "tiagonleal"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the unit test page_owners_counts_the_pages_a_texture_holds_by_level, then a smoke run with XCL_TEXTURE_LEVEL_PAGES=1 and confirm the 'pages by level' MB figure is nonzero and the log line is otherwise unchanged.",
+      "red_flags": [
+        "The page_owners log output is not asserted by any test; only held_pages is checked directly.",
+        "Pages in group_tiles and used/used_extra are summed without deduplication, so overlap between them would inflate the count; the PR does not "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2477,37 +2510,6 @@
         "Group layouts for swizzle modes 1-4 are derived from mode names and unverified against a real title or console output.",
         "execute() slices unpacked[..n] without a bounds check; a zlib-only stage shorter than n would panic.",
         "The swizzle path adds a destination-size check at request time, but the swizzled end-to-end test is truncated in the diff and its coverage i"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3309,
-      "title": "D3D12.X: page_owners counts the pages a lazy texture holds by level",
-      "url": "https://github.com/xcl-dev/xcl/pull/3309",
-      "author": "grahamster2",
-      "base": "main",
-      "head_sha": "494aa53dd1c45fb8f0487baa468ac1eec2eea909",
-      "updated_at": "2026-11-29T14:57:57Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the unit test page_owners_counts_the_pages_a_texture_holds_by_level, then a smoke run with XCL_TEXTURE_LEVEL_PAGES=1 and confirm the 'pages by level' MB figure is nonzero and the log line is otherwise unchanged.",
-      "red_flags": [
-        "The page_owners log output is not asserted by any test; only held_pages is checked directly.",
-        "Pages in group_tiles and used/used_extra are summed without deduplication, so overlap between them would inflate the count; the PR does not "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
