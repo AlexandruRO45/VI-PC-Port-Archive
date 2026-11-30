@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T09:30:44Z",
+  "generated_at": "2026-11-30T09:32:27Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 441,
-    "needing_tests": 192,
+    "gate_passing_candidates": 445,
+    "needing_tests": 195,
     "ready_to_merge": 2,
-    "llm_cached": 192,
-    "llm_calls_this_run": 0
+    "llm_cached": 195,
+    "llm_calls_this_run": 4
   },
   "items": [
     {
@@ -306,7 +306,7 @@
       "author": "coolpersonnn",
       "base": "main",
       "head_sha": "f6147f38d3a488f32d286f513dd48b8588469e4f",
-      "updated_at": "2026-11-30T09:08:07Z",
+      "updated_at": "2026-11-30T09:30:40Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -936,6 +936,38 @@
       "red_flags": [
         "Comment cites rdna2::vgpr_uses but the description cites mimg_vgpr_uses (rdna2.rs:613); the reference should be made consistent.",
         "Self-moves only mask the symptom: the test no longer checks that a D16 resinfo writes exactly two VGPRs, and a four-VGPR write would also pa"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3509,
+      "title": "D3D12.X: XCL_PIXEL_HISTORY (which draw writes a pixel) and XCL_SKIP_PS (leave out draws by pixel shader)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3509",
+      "author": "CharlyRien",
+      "base": "main",
+      "head_sha": "895239041462ab51c15be990cbd63dd0838e5dac",
+      "updated_at": "2026-11-30T09:29:21Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_PIXEL_HISTORY and XCL_SKIP_PS unset, confirm rendering and draw timing are unchanged. With them set, check that the pixel-history log lines appear after six presents and that skipped draws are counted.",
+      "red_flags": [
+        "Description and new file doc comment are truncated mid-sentence (CROP section cut off), so documented behavior is incomplete.",
+        "Hooks are added to every direct, indirect and dispatch path; the claimed unset cost of one atomic load needs verification on the draw hot pa",
+        "Readback buffers of up to 64 MiB plus 256 MiB of crops are kept until process end, and copies insert RT to COPY_SOURCE transitions that coul"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2444,6 +2476,66 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3232,
+      "title": "xcl run: XCL_THREAD_SAMPLE samples every thread's CPU time and stacks",
+      "url": "https://github.com/xcl-dev/xcl/pull/3232",
+      "author": "CharlyRien",
+      "base": "main",
+      "head_sha": "8eb9a992f82cbbf39a8ad92bb231ff777fecc984",
+      "updated_at": "2026-11-30T09:29:25Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:docs-ci",
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_THREAD_SAMPLE set, confirm the sample file is written with the header and 'E' footer, xcl.log has start and end lines, and the title keeps running. With it unset, confirm no sampler thread starts.",
+      "red_flags": [
+        "Suspends and resumes every thread of a live title; check for hangs, deadlocks, or crashes during sampling.",
+        "Diff is truncated mid-file in thread_sample.rs, so the unwind and sampling loop cannot be fully reviewed.",
+        "eh.rs changes thread_name visibility to pub(crate) and lib.rs exports the module as pub; scope is broader than the diagnostic needs."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3231,
+      "title": "Tests: XCL_REQUIRE_GPU lets a part of a test skip for its own hardware reason",
+      "url": "https://github.com/xcl-dev/xcl/pull/3231",
+      "author": "CharlyRien",
+      "base": "main",
+      "head_sha": "a04dcd5ca6535844e49a74c9f39a104e3708efeb",
+      "updated_at": "2026-11-30T09:29:24Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 0,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new skip_tests unit test, then run the suite with XCL_REQUIRE_GPU=mesh on a no-wave64 GPU. The six lower_dxil wave64 parts should pass as skips, and other skip reasons should still fail.",
+      "red_flags": [
+        "Summary is truncated mid-sentence in the measurement paragraph, so the evidence for the 7-failure count is incomplete",
+        "The suffix rule accepts any nested prefix ending in ': ' (e.g. 'a: b: no wave64'), which is broader than the documented '<part>: reason' for",
+        "The skip_fails closure line is long and may not match rustfmt's line-width style"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3193,
       "title": "Tests: verify the finest timer request without timing Sleep",
       "url": "https://github.com/xcl-dev/xcl/pull/3193",
@@ -2592,6 +2684,39 @@
         "The diff is truncated mid-expression in warm_replay.rs (capture signature and body), so the receipt verification and v2 rejection logic cann",
         "The new Pass enum and Captured struct are only partly visible; the stamp/inventory checks that gate deferral are not shown.",
         "The switch-form test writes fixed-name temp files and depends on the process id; cleanup is skipped if an assertion panics before remove_dir"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3076,
+      "title": "D3D12.X: command list #142 applies the quad sample mask (XCL_SAMPLE_MASK=1)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3076",
+      "author": "CharlyRien",
+      "base": "main",
+      "head_sha": "13a94c558c1f1a51e6715771af177d4c69817e56",
+      "updated_at": "2026-11-30T09:29:22Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_SAMPLE_MASK=1, a draw whose quad mask is partial should discard exactly the masked pixels in both HLSL and direct DXIL pixel shaders. With the flag off, output should be unchanged.",
+      "red_flags": [
+        "Diff and commit text are truncated mid-sentence (the lower_gfx description and the GPU test body), so the full change cannot be reviewed.",
+        "The prologue adds two io loads, a branch and possibly a discard to every pixel shader, even with the flag off. Check the cost on pixel-heavy",
+        "Discarding before EXEC is taken changes helper-lane behavior for derivatives. Verify that quad neighbours still shade correctly when some pi"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4492,37 +4617,6 @@
         "Diff is cut off inside decode(); the remainder of the decoder and the two unit tests are not visible in the provided diff",
         "insn_len is a hand-written opcode table with many special cases; coverage depends on the included unit test vectors",
         "No runtime caller in this PR, so the decoder's output is not exercised outside its own tests"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1271,
-      "title": "Recompiler: keep memory unchanged on NaN operands in atomic fmin/fmax",
-      "url": "https://github.com/xcl-dev/xcl/pull/1271",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "e3b0d0293a97c637612402ada8312df940809ed7",
-      "updated_at": "2026-11-30T09:08:11Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the recompiler unit tests, including gpu_atomic_fmin_fmax_nan_operand_leaves_memory. Confirm f32 and f64 fmin/fmax with +qNaN and -qNaN leave memory unchanged and that GLC returns the existing value.",
-      "red_flags": [
-        "NaN path uses a plain non-atomic Load/Load2, which may race with concurrent atomics on the same address",
-        "Memory cells already holding NaN are still not handled, as the summary notes; no test covers -0.0 or the reordered signed/unsigned branch co"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
