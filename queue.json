@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T13:34:32Z",
+  "generated_at": "2026-11-30T13:37:59Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 489,
@@ -876,6 +876,35 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1470,
+      "title": "XAudio2: honor requested alignment for 32-bit APU addresses in ApuAlloc",
+      "url": "https://github.com/xcl-dev/xcl/pull/1470",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "7fa09f37b99fc8feef6a063f4f4d07cbb50b73cb",
+      "updated_at": "2026-11-30T13:36:31Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the acphal unit tests, including apu_alloc_honors_alignment_for_apu_address. Confirm that ApuAlloc returns APU addresses aligned to the requested value (e.g. 0x20000) after a smaller prior allocation.",
+      "red_flags": [
+        "No test covers alignments above 0x1000 that cannot fit in the remaining APU window; those cases should return E_OUTOFMEMORY.",
+        "Only one alignment value (0x20000) is exercised; non-power-of-two and zero alignments are not tested."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1458,
       "title": "XAudio2: validate Opus decoded channel limit",
       "url": "https://github.com/xcl-dev/xcl/pull/1458",
@@ -960,6 +989,35 @@
         "MAX_CHANNELS_PER_STREAM is used but not defined in the diff; confirm it exists and equals 2",
         "Test asserts Xma1 [2,1] is accepted, but the diff does not show Xma1 stream-layout rules, so that expectation is unverified",
         "PR description is duplicated and garbled, with the 'What is in it' section repeated"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1403,
+      "title": "TLS: clamp carrier template size before rounding to prevent u64/u32 overflow",
+      "url": "https://github.com/xcl-dev/xcl/pull/1403",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "ce99e53ac3ed43c7e74d445f949ecf856ade445b",
+      "updated_at": "2026-11-30T13:36:28Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the xcl unit tests, including carrier_size_and_build_clamp_without_overflow. Confirm carrier_template_size_for(u64::MAX) returns a 16-byte-aligned value within bounds, and that the generated PE's TLS template length ",
+      "red_flags": [
+        "The new test calls build_carrier_dll(u32::MAX), which allocates a DLL image of roughly 4 GiB and may be costly on constrained CI runners.",
+        "Overflow safety at the upper clamp depends on OFF_TEMPLATE and DATA_RVA being small. OFF_TEMPLATE + MAX_CARRIER_TEMPLATE and DATA_RVA + data"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1090,6 +1148,35 @@
       "red_flags": [
         "WM_EXITSIZEMOVE no longer re-holds the cursor (cursor_hold returns None); the old code re-held it when focused, and the test asserts the new",
         "The attach path's GetForegroundWindow call is untested; the new test only covers the attach_activation mapping and cursor_hold."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 609,
+      "title": "GameInput: XCL_PRESS_HOLD holds scripted presses longer",
+      "url": "https://github.com/xcl-dev/xcl/pull/609",
+      "author": "pablogonz12",
+      "base": "main",
+      "head_sha": "1178e8a37e78cc31c99f2d4e0883c7bebb6e7448",
+      "updated_at": "2026-11-30T13:36:29Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm default behavior is unchanged without XCL_PRESS_HOLD, then set XCL_PRESS_HOLD=8 and check that a scripted A press is registered by a title with slow frame times. Run the new held() unit test.",
+      "red_flags": [
+        "XCL_PRESS_HOLD accepts 'inf' (parses as f64 and passes h > 0.0), which would hold a button indefinitely",
+        "Hold is read once via OnceLock, so changing the variable mid-run has no effect; this is not documented in the diff"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5136,33 +5223,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1470,
-      "title": "XAudio2: honor requested alignment for 32-bit APU addresses in ApuAlloc",
-      "url": "https://github.com/xcl-dev/xcl/pull/1470",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "7fa09f37b99fc8feef6a063f4f4d07cbb50b73cb",
-      "updated_at": "2026-11-30T13:24:47Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the acphal unit tests, including apu_alloc_honors_alignment_for_apu_address. Confirm that ApuAlloc returns APU addresses aligned to the requested value (e.g. 0x20000) after a smaller prior allocation.",
-      "red_flags": [
-        "No test covers alignments above 0x1000 that cannot fit in the remaining APU window; those cases should return E_OUTOFMEMORY.",
-        "Only one alignment value (0x20000) is exercised; non-power-of-two and zero alignments are not tested."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1433,
       "title": "VFS: validate CreateFile2 parameters before reading flags",
       "url": "https://github.com/xcl-dev/xcl/pull/1433",
@@ -5187,33 +5247,6 @@
         "ReadProcessMemory on every CreateFile2 call adds a syscall to a hot file-open path; measure overhead.",
         "Two reads leave a TOCTOU window; the comment acknowledges it but the check is not atomic.",
         "Invalid params fall through to the original call with the same bad pointer, so behavior depends on the original's handling."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1403,
-      "title": "TLS: clamp carrier template size before rounding to prevent u64/u32 overflow",
-      "url": "https://github.com/xcl-dev/xcl/pull/1403",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "ce99e53ac3ed43c7e74d445f949ecf856ade445b",
-      "updated_at": "2026-11-30T13:24:44Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the xcl unit tests, including carrier_size_and_build_clamp_without_overflow. Confirm carrier_template_size_for(u64::MAX) returns a 16-byte-aligned value within bounds, and that the generated PE's TLS template length ",
-      "red_flags": [
-        "The new test calls build_carrier_dll(u32::MAX), which allocates a DLL image of roughly 4 GiB and may be costly on constrained CI runners.",
-        "Overflow safety at the upper clamp depends on OFF_TEMPLATE and DATA_RVA being small. OFF_TEMPLATE + MAX_CARRIER_TEMPLATE and DATA_RVA + data"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6209,33 +6242,6 @@
       "red_flags": [
         "Named exports whose index falls past the skipped range are not covered by the new test; verify the names loop handles them",
         "The break stops all later entries; confirm no valid ordinal can follow an overflowing one"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 609,
-      "title": "GameInput: XCL_PRESS_HOLD holds scripted presses longer",
-      "url": "https://github.com/xcl-dev/xcl/pull/609",
-      "author": "pablogonz12",
-      "base": "main",
-      "head_sha": "1178e8a37e78cc31c99f2d4e0883c7bebb6e7448",
-      "updated_at": "2026-11-30T13:24:46Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm default behavior is unchanged without XCL_PRESS_HOLD, then set XCL_PRESS_HOLD=8 and check that a scripted A press is registered by a title with slow frame times. Run the new held() unit test.",
-      "red_flags": [
-        "XCL_PRESS_HOLD accepts 'inf' (parses as f64 and passes h > 0.0), which would hold a button indefinitely",
-        "Hold is read once via OnceLock, so changing the variable mid-run has no effect; this is not documented in the diff"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
