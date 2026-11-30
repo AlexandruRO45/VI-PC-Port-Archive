@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T05:31:16Z",
+  "generated_at": "2026-11-30T05:42:14Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 409,
-    "needing_tests": 158,
+    "gate_passing_candidates": 408,
+    "needing_tests": 160,
     "ready_to_merge": 3,
-    "llm_cached": 158,
-    "llm_calls_this_run": 0
+    "llm_cached": 160,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -117,7 +117,7 @@
       "author": "b3IKK",
       "base": "main",
       "head_sha": "34035fc1b010450d4c2cb04835fd03c01aabb8fc",
-      "updated_at": "2026-11-30T05:24:26Z",
+      "updated_at": "2026-11-30T05:32:46Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -299,13 +299,45 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1542,
+      "title": "Recompiler: keep BVH box intersection loops rolled",
+      "url": "https://github.com/xcl-dev/xcl/pull/1542",
+      "author": "coolpersonnn",
+      "base": "main",
+      "head_sha": "f6147f38d3a488f32d286f513dd48b8588469e4f",
+      "updated_at": "2026-11-30T05:34:10Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm the emitted BVH intersect HLSL contains a single [loop] over k, that it compiles with DXC at -O0 and optimized settings, and that box16/box32 child results, tmax clipping, and sorted order match on GPU.",
+      "red_flags": [
+        "The GPU test returns silently when gpu_ready() is false, so it can pass without running.",
+        "Only -O0 compilation is exercised, but the stated motivation concerns optimized DXC inlining, which is not covered.",
+        "The unit test string-matches the exact emitted loop header, which makes it brittle to formatting changes."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1256,
       "title": "D3D12.X: a wait after a write into title memory in the same list is met by that write",
       "url": "https://github.com/xcl-dev/xcl/pull/1256",
       "author": "upipibi",
       "base": "main",
       "head_sha": "23d1aa8dfa38db7f468991d2850db0dfacbe79c7",
-      "updated_at": "2026-11-25T21:20:36Z",
+      "updated_at": "2026-11-30T05:33:47Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -1947,7 +1979,7 @@
       "author": "Pipodi",
       "base": "main",
       "head_sha": "dc899d5f7c538a13f58b95c697c44ce2f3481481",
-      "updated_at": "2026-11-29T17:52:26Z",
+      "updated_at": "2026-11-30T05:39:13Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2457,6 +2489,39 @@
         "PR states the periodicity semantics are an unverified guess with no title or documentation confirmation",
         "Clock thread now takes ISSUED and FLIPPED mutex locks per origin; check for contention and lock ordering against the flip and wait paths",
         "Held origins are force-released after MAX_HELD_ORIGINS, so the bound is not strict; latency and memory effects are unmeasured"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3101,
+      "title": "Shaders: verify native two-pass recipe receipts",
+      "url": "https://github.com/xcl-dev/xcl/pull/3101",
+      "author": "thehollowedone",
+      "base": "main",
+      "head_sha": "efede780e8f49bd69a9a0fb25cdac98d598f88d2",
+      "updated_at": "2026-11-30T04:42:18Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify two-pass mesh+compute recipes defer only when both pass receipts exist and match on disk, and that a switch-form retry discards the failed attempt's receipts. Confirm stale v2 index entries are revalidated.",
+      "red_flags": [
+        "warm_replay.rs hunk is truncated mid-expression, so the v2 rejection and index versioning logic cannot be reviewed from this diff",
+        "Test references warm_replay::checkpoint and capture_for_test, which are not defined in the shown hunks",
+        "Legacy VS+GS two-pass classification depends on pso::is_console heuristics that are not shown"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
