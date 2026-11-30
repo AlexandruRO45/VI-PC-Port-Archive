@@ -62,13 +62,14 @@ class PictureTests(unittest.TestCase):
 
 class FetchTests(unittest.TestCase):
     def folder(self):
-        # A temporary folder removed after this test's file server has stopped (cleanups run last in, first out), and
-        # whose removal does not fail the test if the server's handler thread still holds a file open there: on Windows
-        # that was PermissionError [WinError 32] on art.jpg, now and then.
-        return self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))
+        # A temporary folder removed after this test's file server has stopped (cleanups run last in, first out); the
+        # server waits for its handler threads when it closes (files_at), so nothing there is still open. Removing it
+        # while a handler still held art.jpg was PermissionError [WinError 32] on Windows, now and then.
+        return self.enterContext(tempfile.TemporaryDirectory())
 
     def files_at(self, folder):
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(QuietFiles, directory=folder))
+        server.daemon_threads = False  # server_close() then joins the handler threads, which close their files first
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
