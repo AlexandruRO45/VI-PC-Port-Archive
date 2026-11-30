@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T14:53:57Z",
+  "generated_at": "2026-11-30T15:00:30Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 502,
+    "gate_passing_candidates": 501,
     "needing_tests": 211,
     "ready_to_merge": 19,
     "llm_cached": 211,
@@ -108,6 +108,39 @@
         "Diff is truncated mid-test (\"asse\"), so the test bodies are incomplete in this copy.",
         "reserve(Some(at)) can leak a placeholder when the address is taken and the returned pointer differs from the requested one.",
         "Module is unused (dead_code allowed), so runtime risk is low but the unsafe Send/Sync impls and placeholder APIs are untested in-game."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1647,
+      "title": "Recompiler: simplify typed buffer component decoding",
+      "url": "https://github.com/xcl-dev/xcl/pull/1647",
+      "author": "coolpersonnn",
+      "base": "main",
+      "head_sha": "f860750d5221a591ed87af431e60ae4c4206a611",
+      "updated_at": "2026-11-30T14:52:30Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "saintwolf"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the new GPU component-decode test at -O0 and -O3 and confirm every listed format, including the unaligned buffer start and the INVALID case, matches the expected values. Also check that the UNORM/SNORM endpoints and ",
+      "red_flags": [
+        "The INVALID case expects [0;4], but the emit path returns 1.0 for component 3 when the format is non-integer; verify the expected values mat",
+        "The new decoder changes HLSL for every typed-buffer dynamic load, so shader output changes broadly; the test covers only one dword-aligned-s"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -358,37 +391,6 @@
         "Stacked PR that carries rebased and edited commits from another PR; the scope of the diff against main is hard to isolate",
         "The provided diff is truncated mid-function in compact.rs, so the full translation and dispatch logic cannot be reviewed",
         "Driver limit claim (12,288 words OK, 15,360 fails with E_OUTOFMEMORY on one GPU) is asserted in a comment without a reproducible test"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1647,
-      "title": "Recompiler: simplify typed buffer component decoding",
-      "url": "https://github.com/xcl-dev/xcl/pull/1647",
-      "author": "coolpersonnn",
-      "base": "main",
-      "head_sha": "f860750d5221a591ed87af431e60ae4c4206a611",
-      "updated_at": "2026-11-30T14:52:30Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new GPU component-decode test at -O0 and -O3 and confirm every listed format, including the unaligned buffer start and the INVALID case, matches the expected values. Also check that the UNORM/SNORM endpoints and ",
-      "red_flags": [
-        "The INVALID case expects [0;4], but the emit path returns 1.0 for component 3 when the format is non-integer; verify the expected values mat",
-        "The new decoder changes HLSL for every typed-buffer dynamic load, so shader output changes broadly; the test covers only one dword-aligned-s"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
