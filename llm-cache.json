@@ -1842,16 +1842,6 @@
       "test_tier": 1,
       "testing_hint": "With XCL_PRESS_HOLD unset, scripted presses should still last 200 ms. With XCL_PRESS_HOLD=8, a press should stay held for 8 s. Check that non-positive or non-numeric values fall back to 0.2."
     },
-    "761:ea6fcabc06552e3292d576f912d0bdbf5095a075": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test slices the first two chars of the temp dir as a drive prefix, which breaks if the fixture path is UNC or otherwise not drive-lettered.",
-        "Reference check assumes the host drive root returns ERROR_FILE_NOT_FOUND; access-denied or other host configurations could make the test env"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the xcl unit tests, including find_first_on_mount_root_matches_native_drive_root. Confirm FindFirstFile on G:\\ returns ERROR_FILE_NOT_FOUND and G:\\* still lists the 'data' folder."
-    },
     "803:4db1a2a4a3d03b3f5eb559670c1f584fbbdd055c": {
       "gpu_targets": [
         "amd"
@@ -1912,17 +1902,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests and confirm xmem_tools_mem_unavailable_on_retail passes. Check that XMemIsToolsMemAvailable is registered in KERNELX_EXPORTS and resolves when xmem.dll imports it."
-    },
-    "926:8d0176d9b8099092d2c9809bf25630be68e7d7ee": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "No new test: both changed paths need a live IMFTransform, so the new channel filter and retry cap are unverified in CI",
-        "If the MFT offers only mismatched channel counts, configure_output may now return an error where it previously proceeded; the failure path i",
-        "Error text for the retry cap is a new user-visible string; confirm the caller handles the Err without retrying further"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Decode mono, stereo, and multistream Opus streams and confirm output is unchanged. Also confirm that an MFT offering only mismatched channel counts now fails configure_output cleanly instead of accepting the type."
     },
     "944:e22a0a6e781b3080f124fd6832b656fc66ff0820": {
       "gpu_targets": [

@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T03:33:04Z",
+  "generated_at": "2026-11-30T03:34:14Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 383,
-    "needing_tests": 159,
-    "ready_to_merge": 2,
-    "llm_cached": 159,
+    "needing_tests": 157,
+    "ready_to_merge": 4,
+    "llm_cached": 157,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -654,6 +654,72 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3323,
+      "title": "D3D12.X: count Wait32/64BitValueX waits made on the CPU, by reason",
+      "url": "https://github.com/xcl-dev/xcl/pull/3323",
+      "author": "Prime1997",
+      "base": "main",
+      "head_sha": "60ee4e99489e47ef497379ccd48b453ac7f8f33e",
+      "updated_at": "2026-11-30T03:33:06Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "tiagonleal"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the two new list_x unit tests, then a 60s D3D12.X smoke run that forces CPU waits and confirm the 'memory waits on the CPU' line appears at most every 10 s with counts matching the waits. Check that submit timing is ",
+      "red_flags": [
+        "Adds an extra SYNC_GRAPH lock acquisition on every CPU-blocking wait, on the submit path",
+        "Report counters are swapped separately, so a report can split counts across intervals under concurrent waits",
+        "Report is only emitted after a subsequent CPU wait, so counts can be delayed indefinitely on idle submit paths"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2955,
+      "title": "D3D12.X: with XCL_LOOK_STATS=2 split a present's time on the submitter",
+      "url": "https://github.com/xcl-dev/xcl/pull/2955",
+      "author": "thisguyStan",
+      "base": "main",
+      "head_sha": "2aeec61c045fe315ae3f0ed6e6d4f1e03b05417b",
+      "updated_at": "2026-11-30T03:33:08Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "tiagonleal"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run a 60s smoke with XCL_LOOK_STATS=2 and confirm the four new present entries appear and 'completed' does not double-count presents. With the switch off, confirm the output is unchanged.",
+      "red_flags": [
+        "Sub-call nesting for presents inside ExecuteCommandLists on the fallback path is asserted by comment; the unit test only checks summary arit",
+        "Diagnostics-only change, but it adds timers to the present hot path; confirm no measurable overhead with the switch off."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2791,
       "title": "Tests: add AMD vs NVIDIA D3D12 tiling, budget, and pipeline memory parity suite",
       "url": "https://github.com/xcl-dev/xcl/pull/2791",
@@ -720,43 +786,13 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 926,
-      "title": "Opus: only take MFT output types with the decoder's channel count, cap stream-change retries",
-      "url": "https://github.com/xcl-dev/xcl/pull/926",
-      "author": "DavidM1911",
-      "base": "main",
-      "head_sha": "8d0176d9b8099092d2c9809bf25630be68e7d7ee",
-      "updated_at": "2026-11-30T02:49:08Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Decode mono, stereo, and multistream Opus streams and confirm output is unchanged. Also confirm that an MFT offering only mismatched channel counts now fails configure_output cleanly instead of accepting the type.",
-      "red_flags": [
-        "No new test: both changed paths need a live IMFTransform, so the new channel filter and retry cap are unverified in CI",
-        "If the MFT offers only mismatched channel counts, configure_output may now return an error where it previously proceeded; the failure path i",
-        "Error text for the retry cap is a new user-visible string; confirm the caller handles the Err without retrying further"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 854,
       "title": "PE loader: refuse IAT and TLS-index writes inside the headers (#836)",
       "url": "https://github.com/xcl-dev/xcl/pull/854",
       "author": "Longno242",
       "base": "main",
       "head_sha": "6ce1240498cd787448963da24cd8f5e892feb0da",
-      "updated_at": "2026-11-30T03:28:11Z",
+      "updated_at": "2026-11-30T03:31:57Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -776,35 +812,6 @@
         "Check covers only the start RVA of each write; an 8-byte IAT slot or pointer-sized TLS index ending past size_of_image is not rejected.",
         "TLS va_to_rva failure is reported as BadRva(0), discarding the actual AddressOfIndex value and hindering diagnosis.",
         "The final boundary test is truncated in the diff, so its assertions cannot be verified from the provided text."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 761,
-      "title": "VFS: fail FindFirstFile on a mount root like a native drive root (#577)",
-      "url": "https://github.com/xcl-dev/xcl/pull/761",
-      "author": "upipibi",
-      "base": "main",
-      "head_sha": "ea6fcabc06552e3292d576f912d0bdbf5095a075",
-      "updated_at": "2026-11-30T03:03:29Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "relativespace2K"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the xcl unit tests, including find_first_on_mount_root_matches_native_drive_root. Confirm FindFirstFile on G:\\ returns ERROR_FILE_NOT_FOUND and G:\\* still lists the 'data' folder.",
-      "red_flags": [
-        "Test slices the first two chars of the temp dir as a drive prefix, which breaks if the fixture path is UNC or otherwise not drive-lettered.",
-        "Reference check assumes the host drive root returns ERROR_FILE_NOT_FOUND; access-denied or other host configurations could make the test env"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1663,37 +1670,6 @@
         "Test size mismatch: summary says an 8x8 texture but the GPU test doc comment says 4x4",
         "DXIL test only asserts n_dims >= 2, a weak check that does not verify the clamp math or the level operand",
         "NaN handling in clamped LOD (fmax/fmin on implicit LOD) is not exercised by the visible tests"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3323,
-      "title": "D3D12.X: count Wait32/64BitValueX waits made on the CPU, by reason",
-      "url": "https://github.com/xcl-dev/xcl/pull/3323",
-      "author": "Prime1997",
-      "base": "main",
-      "head_sha": "60ee4e99489e47ef497379ccd48b453ac7f8f33e",
-      "updated_at": "2026-11-30T02:49:05Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the two new list_x unit tests, then a 60s D3D12.X smoke run that forces CPU waits and confirm the 'memory waits on the CPU' line appears at most every 10 s with counts matching the waits. Check that submit timing is ",
-      "red_flags": [
-        "Adds an extra SYNC_GRAPH lock acquisition on every CPU-blocking wait, on the submit path",
-        "Report counters are swapped separately, so a report can split counts across intervals under concurrent waits",
-        "Report is only emitted after a subsequent CPU wait, so counts can be delayed indefinitely on idle submit paths"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2718,37 +2694,6 @@
         "Diff is truncated mid-statement inside fault_dump::log (the lock and recursion guard are cut off), so the final logging path cannot be revie",
         "Memory reads via ReadProcessMemory run inside the unhandled exception filter on possibly corrupted state; the reentrancy guard that handles ",
         "The 'fault under upper half' candidate rule and 256-byte window are only covered by pure-function unit tests; no end-to-end test of the filt"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2955,
-      "title": "D3D12.X: with XCL_LOOK_STATS=2 split a present's time on the submitter",
-      "url": "https://github.com/xcl-dev/xcl/pull/2955",
-      "author": "thisguyStan",
-      "base": "main",
-      "head_sha": "2aeec61c045fe315ae3f0ed6e6d4f1e03b05417b",
-      "updated_at": "2026-11-30T02:49:07Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run a 60s smoke with XCL_LOOK_STATS=2 and confirm the four new present entries appear and 'completed' does not double-count presents. With the switch off, confirm the output is unchanged.",
-      "red_flags": [
-        "Sub-call nesting for presents inside ExecuteCommandLists on the fallback path is asserted by comment; the unit test only checks summary arit",
-        "Diagnostics-only change, but it adds timers to the present hot path; confirm no measurable overhead with the switch off."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4771,7 +4716,7 @@
       "author": "ofc0urse",
       "base": "main",
       "head_sha": "b1f57e3e36f1611dece04900148b45a7812c704c",
-      "updated_at": "2026-11-29T20:43:37Z",
+      "updated_at": "2026-11-30T03:33:03Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -4793,6 +4738,26 @@
     }
   ],
   "ready_to_merge": [
+    {
+      "number": 761,
+      "title": "VFS: fail FindFirstFile on a mount root like a native drive root (#577)",
+      "url": "https://github.com/xcl-dev/xcl/pull/761",
+      "head_sha": "ea6fcabc06552e3292d576f912d0bdbf5095a075",
+      "checked_by": [
+        "relativespace2K",
+        "tiagonleal"
+      ]
+    },
+    {
+      "number": 926,
+      "title": "Opus: only take MFT output types with the decoder's channel count, cap stream-change retries",
+      "url": "https://github.com/xcl-dev/xcl/pull/926",
+      "head_sha": "8d0176d9b8099092d2c9809bf25630be68e7d7ee",
+      "checked_by": [
+        "throny",
+        "tiagonleal"
+      ]
+    },
     {
       "number": 1319,
       "title": "D3D12.X: clamp root argument writes to the target parameter's size",
