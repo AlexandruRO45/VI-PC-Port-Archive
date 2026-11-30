@@ -25,9 +25,13 @@ movie carries two:
     pieces (``p`` onwards) visible; ``lnInit(sprite)`` counts, shows and listens for ``enterFrame``, ``lnTick`` shows again
     on each frame while the sprite is on the stage (a prompt already on screen follows a switch) and otherwise trades
     the frame listener for an ``addedToStage`` one, ``lnAdded``, so a prompt taken off the stage costs nothing;
-  - the constructor of ``mx.core.SpriteAsset``, the base of all 38 symbol classes and of nothing else, calls
-    ``Main.lnInit(this)`` after its own work, inside a try block: whatever goes wrong there, the prompt is made as
-    before. Each of the four methods is a try block too.
+  - the constructor of each of the 38 ``Main_Button_<N>`` classes calls ``Main.lnInit(this)`` after its own work,
+    inside a try block: whatever goes wrong there, the prompt is made as before. Each of the four methods is a try
+    block too. (A first version hooked their base, ``mx.core.SpriteAsset``, once: but the three movies that load this
+    one define ``mx.core.SpriteAsset`` too, the loader's definition is the one used, and in the title the hook never
+    ran: ``lnMade`` stayed 0, 2026-11-29. ``Main_Button_<N>`` and ``platform_xbsx.input_icons.Main`` are defined only
+    here; the other movies' document classes are ``platform_xbsx.generic_movie.Main``, ``...hud.Main`` and
+    ``...map_scripted_movie.Main``.)
 * the runtime (leonida-hle, ``modules/glyphs.rs`` and ``glyphs/live.rs``) finds ``lnLo, lnFamily, lnHi`` in the
   title's memory by the sentinels, a few seconds after it served the movie, and writes ``lnFamily`` whenever the
   device in use changes.
@@ -66,7 +70,7 @@ ASSET = "mx.core:SpriteAsset"
 BUTTON = "platform_xbsx.input_icons:Main_Button_"
 FIRST_PAD = "p"  # the name of the first pad piece in each sprite (drawn over the keyboard pieces)
 
-# The title's SpriteAsset constructor: getlocal0, pushscope, getlocal0, constructsuper 0, returnvoid.
+# The title's symbol class constructor: getlocal0, pushscope, getlocal0, constructsuper 0, returnvoid.
 PLAIN_CONSTRUCTOR = bytes.fromhex("d030d0490047")
 
 # ---------------------------------------------------------------- AVM2 instructions used here
@@ -250,9 +254,9 @@ def hook(abc):
     for name in (b"lnFamily", b"lnShow"):
         if name in abc.strings[1:]:
             raise ValueError("the block already has the live prompt code")
-    ctor = abc.body_of(abc.instances[asset].iinit)
-    if ctor.code != PLAIN_CONSTRUCTOR or ctor.exceptions:
-        raise ValueError("%s's constructor is not the plain one this tool extends" % ASSET)
+    ctors = [abc.body_of(abc.instances[i].iinit) for i in buttons]
+    if any(ctor.code != PLAIN_CONSTRUCTOR or ctor.exceptions for ctor in ctors):
+        raise ValueError("a symbol class's constructor is not the plain one this tool extends")
     for raw in (SENTINEL_LOW, SENTINEL_HIGH, FAMILY_UNSET):
         if struct.pack("<Q", raw) in abc.doubles[1:]:
             raise ValueError("the block already holds a sentinel")
@@ -364,7 +368,7 @@ def hook(abc):
     method(tick, 3, 4, write_tick)
     method(added, 3, 4, write_added)
 
-    # The constructor of SpriteAsset: its own work, then Main.lnInit(this) in a try block.
+    # Each symbol class's constructor: its own work, then Main.lnInit(this) in a try block.
     a = Asm()
     a.out += PLAIN_CONSTRUCTOR[:-1]
     start = a.here()
@@ -373,10 +377,12 @@ def hook(abc):
     a.op(RETURNVOID)
     handler = a.here()
     a.op(POP).op(RETURNVOID)
-    ctor.code = a.code()
-    ctor.exceptions = [(start, end, handler, 0, 0)]
-    ctor.max_stack = max(ctor.max_stack, 2)
-    out.bodies.append(ctor)
+    code = a.code()
+    for ctor in ctors:
+        ctor.code = code
+        ctor.exceptions = [(start, end, handler, 0, 0)]
+        ctor.max_stack = max(ctor.max_stack, 2)
+        out.bodies.append(ctor)
 
     # Main's static initialiser: the sentinels first, made from their halves, then the title's own code.
     a = Asm()

@@ -288,7 +288,7 @@ def hooked():
     abc = title_like_abc()
     added = live.hook(abc)
     vm = VM(abc, abc.find_class(live.MAIN))
-    ctor = abc.instances[abc.find_class(live.ASSET)].iinit
+    ctor = abc.instances[abc.find_class("Main_Button_30")].iinit
     return abc, added, vm, ctor
 
 
@@ -329,7 +329,9 @@ class AbcFile(unittest.TestCase):
 class Code(unittest.TestCase):
     def test_the_added_code_passes_the_checks(self):
         abc, added, _, _ = hooked()
-        self.assertEqual(len(added.bodies), 5, "four methods and the constructor")
+        self.assertEqual(len(added.bodies), 4 + len(N), "four methods and the 38 constructors")
+        asset = abc.body_of(abc.instances[abc.find_class(live.ASSET)].iinit)
+        self.assertEqual(asset.code, live.PLAIN_CONSTRUCTOR, "the shared base is left as it is")
         for body in added.bodies:
             stack, scope = live.check_body(abc, body)
             self.assertLessEqual(stack, body.max_stack)
@@ -381,7 +383,7 @@ class Code(unittest.TestCase):
         with self.assertRaises(ValueError):
             live.hook(abc)  # twice
         abc = title_like_abc()
-        abc.body_of(abc.instances[abc.find_class(live.ASSET)].iinit).code = bytes([0xD0, 0x30, 0x47])
+        abc.body_of(abc.instances[abc.find_class("Main_Button_59")].iinit).code = bytes([0xD0, 0x30, 0x47])
         with self.assertRaises(ValueError):
             live.hook(abc)
         abc = title_like_abc()
@@ -517,8 +519,9 @@ class Movie(unittest.TestCase):
         abc = A.parse(body[body.index(b"\0", 4) + 1:])
         main = abc.find_class(live.MAIN)
         self.assertIn("lnFamily", [abc.text(abc.multinames[t.name][2]) for t in abc.classes[main][1]])
-        ctor = abc.body_of(abc.instances[abc.find_class(live.ASSET)].iinit)
-        self.assertEqual(len(ctor.exceptions), 1)
+        for n in N:
+            ctor = abc.body_of(abc.instances[abc.find_class("Main_Button_%d" % n)].iinit)
+            self.assertEqual(len(ctor.exceptions), 1, n)
 
     def test_it_does_not_fit_when_the_room_is_not_there(self):
         small = standin()

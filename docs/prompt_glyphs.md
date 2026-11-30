@@ -294,8 +294,12 @@ tells it the family in use. `LEONIDA_PROMPTS_LIVE=0` turns it off (one family's 
   already are and counts a switch in `lnShown`; `lnInit` counts the prompt in `lnMade`, shows and adds an
   `enterFrame` listener; `lnTick` shows on each frame while the sprite is on the stage,
   and otherwise swaps its listener for an `addedToStage` one (`lnAdded`, which puts it back), so prompts taken off
-  the stage cost nothing and are not kept alive by a frame listener. `SpriteAsset`'s constructor calls
-  `Main.lnInit(this)` after its own work, in a try block. A prompt on screen therefore follows a switch on the next
+  the stage cost nothing and are not kept alive by a frame listener. The constructor of each `Main_Button_<N>`
+  calls `Main.lnInit(this)` after its own work, in a try block. (Hooking their shared base `mx.core.SpriteAsset`
+  once did not work: the three movies that load this one each define `mx.core.SpriteAsset` too, 45, 91 and 81
+  classes in all, and the second run's counters stayed at 0. Their document classes are
+  `platform_xbsx.generic_movie.Main`, `platform_xbsx.hud.Main` and `platform_xbsx.map_scripted_movie.Main`, so
+  `platform_xbsx.input_icons.Main`, whose initialiser makes the sentinels, is this movie's own.) A prompt on screen therefore follows a switch on the next
   frame, not only the next prompt made.
 - `lnLo` and `lnHi` hold sentinels (the doubles whose bytes are `LEONIDA1`, `LEONIDA2`), which `Main`'s static
   initialiser computes before its own code (half of each, from the pool, times 2): they are in no copy of the movie
@@ -350,10 +354,15 @@ writes that missed. Both are changed above. What the next run's log tells:
 - `prompts made` rising but `switched` not rising on a switch: the writes miss the slots the code reads;
 - `in_movie` or `implausible` above 0: finds of another kind were seen and left out.
 
+The second run (2026-11-29, sentinels made at run time): found 7 s after the serve, `stride=8 copies=4`, no
+reject, so `Main`'s initialiser ran in four copies and its slots are raw doubles; every switch was written to all
+four, but `prompts made 0, pictures switched 0` for minutes with prompts on screen: the `SpriteAsset` hook never
+ran (above).
+
 ### Not proven until it runs in the title
 
 Whether Scaleform runs the added code at all (its verifier), whether a symbol's frame children exist when
-`SpriteAsset`'s constructor runs (if not, `lnShow` finds no `p` and the first frame shows the PlayStation glyph until
+its constructor runs (if not, `lnShow` finds no `p` and the first frame shows the PlayStation glyph until
 the first `enterFrame`), whether `enterFrame` reaches the icons, and how it stores a class's `Number` slots
 (raw doubles, or `Value`s of 16 or 24 bytes, are all searched; another layout logs `not found`). The memory search's
 time on the title's heap is not measured; the log line says it.
