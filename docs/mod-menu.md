@@ -241,13 +241,19 @@ cheat run; `spawn sanchez` and `spawn airbus` asked of the spawn the cheats call
 function El1xr's trainer calls): a motorbike on the minimap beside the player, and the airport bus (a model none of
 the nine cheats holds) in the air just ahead of the player on the deck, falling. All of it ran on the title's thread
 at the queue's point of rest, not in the hook's own call. The HUD kept two red stars after the wanted level was
-cleared by the title's function (its state read 0): clearing it through the wanted-level natives is to try.
+cleared by the title's function (its state read 0): a clear now also calls CLEAR_PLAYER_WANTED_LEVEL on the
+player's reference.
+
+Teleports go through the title's own teleport now when its natives are found: `teleport <x> <y> <z>`, and the
+menu's Teleport page, call SET_ENTITY_COORDS on PLAYER_PED_ID's reference (the place as four packed floats, the
+axis flags off and the area cleared), in place of the write of the ped's position below. Not yet seen in the
+running title.
 
 ## What is not there yet, and why
 
 Stamina, fast run and swim, super jump, invisibility, ragdoll, every weapon item, moon gravity, traffic,
-pedestrians, police, blackout, strong wind, moving the player (teleports), HUD and radio, and the menu's own items
-for god mode and any vehicle (the run script has them). These items go through `GameActions` (`actions.rs`); for
+pedestrians, police, blackout, strong wind, HUD and radio, and the menu's own item for any vehicle (the run script
+has it). These items go through `GameActions` (`actions.rs`); for
 them the backend answers with the reason, and the menu shows them dimmed with that reason in the help box. Most of
 them are natives now within reach (above); each needs its hash and its arguments checked.
 

@@ -13,7 +13,9 @@
 //!   test without the keyboard: `info`, `cheat <n>`, `wanted <n>`, `time <h> [m [s]]`, `hours <+-n>`,
 //!   `pause <0|1>`, `weather <n|name|free>`, `nudge <dx> <dy> <dz> [frames]`, `spawn <model name|0x key>` (a
 //!   vehicle of any model the title has, made by the spawn its vehicle cheats call), `god <0|1>` (the player
-//!   invincible, through the title's natives found by their handlers: `leonida_loader::natives`), and
+//!   invincible, through the title's natives found by their handlers: `leonida_loader::natives`),
+//!   `teleport <x> <y> <z>` (the title's own teleport, SET_ENTITY_COORDS; the menu's Teleport page goes there too),
+//!   and
 //!   `native <0x hash> [slots]` (any native, its results into the log: the arguments are the asker's).
 //! - `LEONIDA_GAME_ACTIONS_WARP=1` lets a teleport write the ped's position on the title's thread: an
 //!   experiment, the title's own function for moving a ped was not found.
@@ -71,6 +73,8 @@ pub enum Request {
     Spawn(u64),
     /// The player's ped invincible or not: SET_ENTITY_INVINCIBLE on PLAYER_PED_ID's reference ([`natives`]).
     God(bool),
+    /// The player's ped set at a place by the title's own teleport: SET_ENTITY_COORDS on PLAYER_PED_ID's reference.
+    Teleport { to: [f32; 3] },
     /// A native by its hash with these argument slots, its first four result slots into the log (for tests: the
     /// arguments are the caller's to get right).
     Native { hash: u64, args: Vec<u64> },
@@ -182,6 +186,11 @@ fn murmur3_x64_128_low(data: &[u8]) -> u64 {
 /// reference (two slots) and on or off.
 const PLAYER_PED_ID: u64 = 0x6471_F11F_F69D_8A77;
 const SET_ENTITY_INVINCIBLE: u64 = 0x3BD9_0347_5A3C_78C9;
+/// SET_ENTITY_COORDS: an entity's reference (two slots), a place as four packed floats (two slots), three axis
+/// flags, a flag to clear the area, and a float; the database has it go to the title's teleport. CLEAR_PLAYER_WANTED_LEVEL:
+/// a ped's reference (two slots); it resets the ped's wanted state.
+const SET_ENTITY_COORDS: u64 = 0xF9F5_FD94_F97B_C258;
+const CLEAR_PLAYER_WANTED_LEVEL: u64 = 0x6D73_8559_B1B4_6693;
 
 /// The most argument slots a native call passes.
 const NATIVE_SLOTS: usize = 32;
@@ -320,6 +329,7 @@ fn parse_command(text: &str) -> Result<Command, String> {
             })
         }
         "god" => Request::God(int(0)? != 0),
+        "teleport" => Request::Teleport { to: [float(0)?, float(1)?, float(2)?] },
         "native" => {
             let slot = |word: &str| -> Result<u64, String> {
                 match word.strip_prefix("0x") {
@@ -547,6 +557,16 @@ impl Game {
                 // The flags the title's own two cheats pass: (0, 1, 1) to raise, (1, 1, 1) to lower.
                 // SAFETY: the title's function with the player's ped, as its cheats call it.
                 unsafe { set(ped, level, u32::from(level < now), 1, 1) };
+                // Cleared, the HUD kept its stars (run d179): the native that resets the ped's wanted state too.
+                if level == 0 && self.natives.find(CLEAR_PLAYER_WANTED_LEVEL).is_some() {
+                    // SAFETY: forwarded from this function's contract; PLAYER_PED_ID takes no arguments, and
+                    // CLEAR_PLAYER_WANTED_LEVEL the reference's two slots.
+                    if let Ok(me) = unsafe { self.native(PLAYER_PED_ID, &[]) }
+                        && me[0] != 0
+                    {
+                        let _ = unsafe { self.native(CLEAR_PLAYER_WANTED_LEVEL, &[me[0], me[1]]) };
+                    }
+                }
                 // SAFETY: forwarded from this function's contract.
                 let after = unsafe { self.wanted_level(ped) }.unwrap_or(-1);
                 WANTED.store(after, Ordering::Relaxed);
@@ -642,6 +662,20 @@ impl Game {
                 // SAFETY: as above; SET_ENTITY_INVINCIBLE with the reference's two slots and on or off.
                 unsafe { self.native(SET_ENTITY_INVINCIBLE, &[me[0], me[1], u64::from(on)]) }?;
                 Ok(format!("god mode {} (the player's reference {:#x} {:#x})", if on { "on" } else { "off" }, me[0], me[1]))
+            }
+            Request::Teleport { to } => {
+                // SAFETY: forwarded from this function's contract; PLAYER_PED_ID takes no arguments.
+                let me = unsafe { self.native(PLAYER_PED_ID, &[]) }?;
+                if me[0] == 0 {
+                    return Err("no player reference".into());
+                }
+                let [x, y, z] = to.map(f32::to_bits);
+                let place = [u64::from(x) | u64::from(y) << 32, u64::from(z)];
+                // The three axis flags off and the area cleared, as the studio's earlier games' trainers call it
+                // (what the flags do here is not checked); the last float 0.
+                // SAFETY: as above; SET_ENTITY_COORDS with its nine slots.
+                unsafe { self.native(SET_ENTITY_COORDS, &[me[0], me[1], place[0], place[1], 0, 0, 0, 1, 0]) }?;
+                Ok(format!("the player set at ({:.1}, {:.1}, {:.1}); the ped is at {:?}", to[0], to[1], to[2], self.position()))
             }
             Request::Native { hash, ref args } => {
                 // SAFETY: forwarded from this function's contract; the arguments are the asker's.
@@ -896,9 +930,16 @@ pub fn heading() -> Option<[f32; 2]> {
     (len > 1.0e-3).then(|| [v[0] / len, v[1] / len])
 }
 
-/// A teleport through the game actions: `None` when they are off or the experiment is not allowed.
+/// A teleport through the game actions: the title's own (SET_ENTITY_COORDS) when its natives were found, else the
+/// experiment of writing the ped's position (`LEONIDA_GAME_ACTIONS_WARP=1`); `None` when neither can be done.
 pub fn warp(to: [f32; 3], hold_ms: u32) -> Option<Result<String, String>> {
     let game = GAME.get()?;
+    if [PLAYER_PED_ID, SET_ENTITY_COORDS].iter().all(|&hash| game.natives.find(hash).is_some()) {
+        return Some(game.ready(&[], true).map(|()| {
+            ask(Request::Teleport { to });
+            format!("asked the title to set the player at ({:.1}, {:.1}, {:.1})", to[0], to[1], to[2])
+        }));
+    }
     if !warp_allowed() {
         return None;
     }
@@ -1267,6 +1308,7 @@ mod tests {
         assert_eq!(parse_command("spawn 0x10d3"), d(Request::Spawn(0x10d3)));
         assert_eq!(parse_command("god 1"), d(Request::God(true)));
         assert_eq!(parse_command("god 0"), d(Request::God(false)));
+        assert_eq!(parse_command("teleport 1 2.5 -3"), d(Request::Teleport { to: [1.0, 2.5, -3.0] }));
         assert_eq!(parse_command("native 0x6471F11FF69D8A77"), d(Request::Native { hash: 0x6471_F11F_F69D_8A77, args: vec![] }));
         assert_eq!(
             parse_command("native 0x10 1 -1 0xff"),
@@ -1274,7 +1316,7 @@ mod tests {
         );
         for wrong in [
             "", "fly", "cheat", "cheat x", "cheat -1", "wanted", "time", "weather", "nudge 1 2", "nudge 1 2 nan", "spawn",
-            "spawn 0xzz", "god", "native", "native 10", "native 0x10 x",
+            "spawn 0xzz", "god", "native", "native 10", "native 0x10 x", "teleport 1 2", "teleport 1 2 inf",
         ] {
             assert!(parse_command(wrong).is_err(), "{wrong:?}");
         }
