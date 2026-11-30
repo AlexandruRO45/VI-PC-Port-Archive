@@ -1736,6 +1736,20 @@
       "test_tier": 3,
       "testing_hint": "Verify that a rejected prepared pipeline library keeps the real renderer active with runtime PSO creation on normal launch, and that XCL_PREPARE_CACHE_ONLY=1 exits with 0x7C1_0003 before guest entry."
     },
+    "3500:5efcb1c184026fcff63cf945f4460e521c22c334": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated, so the full mask_exchange, waterfall, and window changes cannot be fully reviewed.",
+        "Wave64 mask batching is gated on an env var escape hatch (XCL_X64_ALL_MASKS) and on LDS absence; both paths need coverage.",
+        "xcl_rodata skip relies on a heuristic that s_getpc_b64 is the only route to constant data; a missed case would silently drop probes."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify compute and mesh shaders produce identical output with and without the change, especially split wave64 mask exchanges and sampler waterfall lookups. Check that shaders with s_getpc_b64 still read xcl_rodata consta"
+    },
     "350:3d8246e1e756bf1d9bfedeedffc415bd7c246664": {
       "gpu_targets": [
         "nvidia",
