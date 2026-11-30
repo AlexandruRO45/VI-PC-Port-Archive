@@ -1216,6 +1216,17 @@ the card's own 55 ms.
   first thing to measure, and the views made by a list thread kept past its recording (the VIctory team's table
   view memo with epochs, through kylepelham/El1xr) the next, once epochs are kept for every change of a texture's or
   a buffer's host copy.
+- **Main's switches of 2026-11-29 on this card, by turns of 4 s standing (two runs each, no pipeline past its wait).**
+  Its three new launcher defaults (d198): `LEONIDA_QUICK_FIND_WINDOWS` the frame's median -0.00 +-0.44 and -0.16
+  +-0.48 ms, renderer port 2 (`LEONIDA_PORT_DESCRIPTORS`) -0.40 +-0.44 and -0.68 +-0.48, scoped copy forgetting
+  (`LEONIDA_COPY_SCOPED`) -0.76 +-0.53 and -0.86 +-0.54 (the submitting thread -0.98 and -1.17): together a millisecond
+  or so here against 2 to 3.4 ms each on the RX 6800 they were measured on; kept on. The helper counts and the list
+  ahead split (d196): `LEONIDA_VIEW_THREADS_WIDE` -0.17 +-0.25 and -0.27 +-0.35, `LEONIDA_RECORD_THREADS_WIDE` +0.18
+  +-0.25 and +0.38 +-0.35, `LEONIDA_AHEAD_SPLIT` -0.22 +-0.29 and -0.73 +-0.39 (means -0.65 and -0.66),
+  `LEONIDA_WIDE_HALF` +0.84 +-0.34 and +1.24 +-0.44 (the card +0.73 and +1.70; the submitting thread works 0.6-0.9 ms
+  less, the frame is slower: six helpers beside the title's threads on six cores). So wider pools do not take away
+  the submitting thread's wait for the list ahead of the frame that the profile shows; the list split in two takes
+  about half a millisecond.
 - **After a translator change the world waits for the pipelines the warm did not make.** Standing and touring with
   chain30's build (new translations): pipelines not made within their 10 s wait (`LEONIDA_PIPELINE_WAIT_MS=10000`,
   each waited for once) were 10 in the second run (d173), 55 in the third (d154) and none in the fifth and sixth
