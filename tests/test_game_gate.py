@@ -80,7 +80,10 @@ def passing(world_seconds=300):
 
 class Verdicts(unittest.TestCase):
     def test_a_clean_run_in_the_world_passes(self):
-        s = passing().summarize()
+        f = passing()
+        f.meta["untracked"] = 2
+        s = f.summarize()
+        self.assertEqual((s["run"]["dirty"], s["run"]["untracked"]), (False, 2))
         self.assertEqual(s["verdict"]["result"], "PASS", s["verdict"])
         self.assertAlmostEqual(s["times"]["world_at_s"], 70.0, places=3)
         self.assertGreaterEqual(s["times"]["world_s"], 300)
@@ -190,6 +193,21 @@ class Measures(unittest.TestCase):
         self.assertAlmostEqual(s["fps"]["frame_p95_ms"], 40.0, delta=0.5)
         self.assertAlmostEqual(s["fps"]["end_median"], 25.0, delta=0.3)
         self.assertIsNone(s["fps"]["under_2_at_s"])
+
+    def test_a_dip_on_arrival_is_not_the_first_second_under_2(self):
+        # One frame a second just after the world (streaming in), then steady, then a dip later on: under_2_at_s
+        # counts from 60 s in the world, like the median, and finds the later dip.
+        f = Fake()
+        f.event(1, "game", pid=1)
+        f.frames(70, 75, 1.0, 4000)
+        f.frames(75, 300, 30.0, 4000)
+        f.frames(300, 305, 1.0, 4000)
+        f.frames(305, 420, 30.0, 4000)
+        f.clean_stop(420)
+        s = f.summarize()
+        self.assertAlmostEqual(s["times"]["world_at_s"], 70.0, places=3)
+        self.assertEqual(s["fps"]["under_2_at_s"], 300.0)
+        self.assertEqual(s["verdict"]["result"], "PASS", s["verdict"])
 
     def test_without_present_lines_the_frame_lines_give_the_rate(self):
         f = Fake()

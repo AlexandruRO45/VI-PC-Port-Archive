@@ -297,7 +297,8 @@ def fps_block(run, world, end):
         per_second = {}
         for t in shown:
             per_second[int(t)] = per_second.get(int(t), 0) + 1
-        second = int(world)
+        # From 60 s in the world on, like the median: the arrival's streaming dip is not the run's rate.
+        second = int(begin)
         while second + 1 <= end:
             if per_second.get(second, 0) < 2:
                 out["under_2_at_s"] = float(second)
@@ -380,8 +381,9 @@ def summary(run):
 
     return {
         "schema": SCHEMA,
-        "run": {key: run.meta.get(key) for key in ("name", "started_utc", "commit", "dirty", "exe_sha16", "built_with",
-                                                    "gpu", "driver", "play_args", "world_seconds", "max_minutes")},
+        "run": {key: run.meta.get(key) for key in ("name", "started_utc", "commit", "dirty", "untracked", "exe_sha16",
+                                                    "built_with", "gpu", "driver", "play_args", "world_seconds",
+                                                    "max_minutes")},
         "settings": run.settings or {},
         "precompile": run.precompile,
         "times": {

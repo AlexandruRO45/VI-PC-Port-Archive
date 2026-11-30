@@ -120,6 +120,7 @@ $builtWith = Join-Path $repo 'd3d12\target\diag\built-with.txt'
     started_utc      = (Get-Date).ToUniversalTime().ToString('o')
     commit           = (git -C $repo rev-parse --short HEAD)
     dirty            = [bool](git -C $repo status --porcelain --untracked-files=no)
+    untracked        = @(git -C $repo status --porcelain --untracked-files=normal | Where-Object { $_.StartsWith('??') }).Count
     exe_sha16        = (Get-FileHash $exe -Algorithm SHA256).Hash.Substring(0, 16).ToLower()
     built_with       = if (Test-Path $builtWith) { (Get-Content $builtWith -Raw).Trim() } else { $null }
     gpu              = $gpu.Name
