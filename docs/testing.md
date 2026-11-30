@@ -99,7 +99,11 @@ request's own CI here, nor someone else's verification: it is one more data poin
      test's registration in `runtime/CMakeLists.txt` (`add_executable` / `add_test`). Apply that part of the pull
      request's diff (`git diff <merge-base> pr-<N> -- runtime/CMakeLists.txt | git apply --3way`) rather than checking
      out the pull request's whole `CMakeLists.txt`, which would also undo what `main` has added since.
-3. **Push both branches to the fork and start the runs**:
+3. **Commit the red side's test before pushing.** `git apply --3way` only stages the CMake lines: stage the test
+   file(s) as well, check with `git diff --cached` that the staged change is just the test and its registration,
+   and commit it on `ci-red/<N>`. Without that commit the pushed branch is still the plain `main` commit, and the
+   red run has no such test.
+4. **Push both branches to the fork and start the runs**:
    `gh workflow run runtime.yml --repo <you>/<fork> --ref ci-green/<N>`, the same with `ci-red/<N>`, then
    `gh run list --repo <you>/<fork>` for their ids. A pull request that only adds tests has nothing to remove for
    red: run `main` itself as the red side.
