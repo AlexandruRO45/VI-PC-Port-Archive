@@ -145,6 +145,18 @@ fn lowered(native: &NativeProgram) -> Result<lower::Lowered, crate::ShaderError>
     })
 }
 
+#[test]
+fn green_gather_requests_view_metadata() {
+    let mut words = program(true);
+    let op = words.iter_mut().find(|w| **w == 0xF11C_0108).unwrap();
+    *op = 0xF11C_0208; // gather green rather than red
+    let shader = build(&words).unwrap();
+    assert!(shader.root_srvs.contains(&super::VIEW_STRIDES));
+    if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
+        v.validate(&mut shader.dxil.clone()).expect("validate both gather arms");
+    }
+}
+
 /// The first texel of a footprint (see `Lower::gather_first`).
 fn first(u: f32, size: u32) -> i64 {
     let u = if u.is_nan() { 0.0 } else { u.clamp(-2.0, 2.0) };

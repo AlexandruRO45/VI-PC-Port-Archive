@@ -5558,7 +5558,9 @@ impl<'a> Lower<'a> {
         let (iu, mask) = (self.s.m.undef(self.s.t.i32), self.s.m.i8(1));
         let r = self.s.op(c, "rawBufferLoad.f32", Attr::ReadOnly, self.s.t.res_ret, 139, &[table, at, iu, mask, four]);
         let x = self.s.m.extract(c, r, 0);
-        let stride = self.as_int(x);
+        let word = self.as_int(x);
+        let bits = self.s.m.i32(VIEW_STRIDE_BITS);
+        let stride = self.s.m.bin(c, Bin::And, word, bits);
         let zero = self.s.m.i32(0);
         let none = self.s.m.cmp(c, pred::EQ, stride, zero);
         // The null unordered access view sits just below the null SRV.
@@ -8976,6 +8978,37 @@ impl<'a> Lower<'a> {
                     }
                     args.extend(&os[..2]);
                     args.push(self.s.m.i32(dmask.trailing_zeros()));
+                    // Stencil SRVs expose coverage in the green channel as integer bits.
+                    if name == "image_gather4_lz" && *dmask == 2 && !*d16 && matches!(kind, 2 | 7)
+                        && let Some(&index) = self.s.texture_index.get(&h)
+                    {
+                        let word = self.view_word(index);
+                        let bit = self.s.m.i32(VIEW_INTEGER);
+                        let int = self.s.m.bin(c, Bin::And, word, bit);
+                        let zero = self.s.m.i32(0);
+                        let integer = self.s.m.cmp(c, pred::NE, int, zero);
+                        let Operand::Vector { reg, .. } = *data else {
+                            return Err("a gather result");
+                        };
+                        let (ui, fp, join) = (self.s.m.new_block(), self.s.m.new_block(), self.s.m.new_block());
+                        self.s.m.terminate(c, Term::CondBr(integer, ui, fp));
+                        let int_ret = self.s.m.named_struct("dx.types.ResRet.i32", vec![self.s.t.i32; 5]);
+                        let float = self.s.op(fp, "textureGather.f32", Attr::ReadOnly, self.s.t.res_ret, 73, &args);
+                        args[0] = self.s.heap_handle(ui, index, false, true, (props.0, (4 << 8) | 5));
+                        let uint = self.s.op(ui, "textureGather.i32", Attr::ReadOnly, int_ret, 73, &args);
+                        self.s.m.terminate(ui, Term::Br(join));
+                        self.s.m.terminate(fp, Term::Br(join));
+                        self.cur = join;
+                        for ch in 0..4 {
+                            let u = self.s.m.extract(ui, uint, ch);
+                            let f = self.s.m.extract(fp, float, ch);
+                            let bits = self.s.m.cast(fp, Cast::Bitcast, f, self.s.t.i32);
+                            let v = self.s.m.phi(join, self.s.t.i32);
+                            self.s.m.set_phi(v, vec![(u, ui), (bits, fp)]);
+                            self.write(inst, Reg::V(reg + ch as u8), v, guard);
+                        }
+                        return Ok(());
+                    }
                     self.s.op(
                         c,
                         "textureGather.f32",

@@ -1015,6 +1015,14 @@ fn view_stride(view: &View) -> u32 {
 /// halves (`victory_shader::emit`, "d16").
 fn view_kind(view: &View) -> u32 {
     use victory_shader::emit::{VIEW_INTEGER, VIEW_SIGNED};
+    let stencil = match view {
+        View::Shader(_, Some(words)) if matches!(words[1], 4 | 5) => words[0],
+        View::Placed(false, resource, words) if resource[0] == 3 && matches!(words[1], 4 | 5) => words[0],
+        _ => 0,
+    };
+    if matches!(crate::resource::pc_format(stencil), 22 | 47) {
+        return VIEW_INTEGER;
+    }
     let (unordered, words): (bool, &[u32; 10]) = match view {
         View::Shader(_, Some(desc)) => (false, desc),
         View::Unordered(_, _, Some(desc)) => (true, desc),
@@ -1827,6 +1835,26 @@ mod tests {
 
     /// Typed buffer views of integer formats carry their kind in the
     /// view-stride table; float, normalized, raw and structured ones none.
+    #[test]
+    fn stencil_texture_metadata_has_kind_but_no_buffer_stride() {
+        for dim in [4, 5] {
+            for (format, kind) in [(22, victory_shader::emit::VIEW_INTEGER), (47, victory_shader::emit::VIEW_INTEGER),
+                                   (120, victory_shader::emit::VIEW_INTEGER), (21, 0), (46, 0), (119, 0), (28, 0)] {
+                let mut words = [0; 10];
+                words[0] = format;
+                words[1] = dim;
+                let mut placed = [0; 16];
+                placed[..10].copy_from_slice(&words);
+                let mut resource = [0; 14];
+                resource[0] = 3;
+                for v in [View::Shader(1, Some(words)), View::Placed(false, resource, placed)] {
+                    assert_eq!(view_stride(&v), 0);
+                    assert_eq!(view_kind(&v), kind);
+                }
+            }
+        }
+    }
+
     #[test]
     fn integer_typed_buffer_views_are_marked_in_the_stride_table() {
         use victory_shader::emit::{VIEW_INTEGER, VIEW_SIGNED};
