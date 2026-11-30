@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T17:28:31Z",
+  "generated_at": "2026-11-30T17:30:07Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 525,
-    "needing_tests": 222,
+    "gate_passing_candidates": 522,
+    "needing_tests": 218,
     "ready_to_merge": 25,
-    "llm_cached": 222,
+    "llm_cached": 218,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -597,6 +597,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1306,
+      "title": "Recompiler: v_cmp_class_f32 takes abs / neg on the sign bit (#1281)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1306",
+      "author": "tiagonogueiraa-bit",
+      "base": "main",
+      "head_sha": "5b4069cdf0c1bb53886dca234ff9ef6888638fa2",
+      "updated_at": "2026-11-30T17:28:09Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "saintwolf"
+      ],
+      "disagrees": true,
+      "testing_hint": "Run gpu_cmp_class_f32_modifiers_keep_the_bits in both wave32 and wave64, and confirm abs/neg on -denormal and sNaN match the expected class masks. Also check that the f16/f64 class paths are unchanged.",
+      "red_flags": [
+        "fclass changed from float to uint parameter; confirm all other emitted call sites were updated",
+        "Test covers only four class cases; no coverage of +/-inf, zero, or qNaN with neg"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1264,
       "title": "VFS: hook FindFirstFileExA, which Windows does not send to the W hooks",
       "url": "https://github.com/xcl-dev/xcl/pull/1264",
@@ -848,39 +881,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1306,
-      "title": "Recompiler: v_cmp_class_f32 takes abs / neg on the sign bit (#1281)",
-      "url": "https://github.com/xcl-dev/xcl/pull/1306",
-      "author": "tiagonogueiraa-bit",
-      "base": "main",
-      "head_sha": "5b4069cdf0c1bb53886dca234ff9ef6888638fa2",
-      "updated_at": "2026-11-30T17:08:12Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "saintwolf"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run gpu_cmp_class_f32_modifiers_keep_the_bits in both wave32 and wave64, and confirm abs/neg on -denormal and sNaN match the expected class masks. Also check that the f16/f64 class paths are unchanged.",
-      "red_flags": [
-        "fclass changed from float to uint parameter; confirm all other emitted call sites were updated",
-        "Test covers only four class cases; no coverage of +/-inf, zero, or qNaN with neg"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1303,
       "title": "PE loader: decode the AVX masked stores a Rosetta 2 fault cannot resume",
       "url": "https://github.com/xcl-dev/xcl/pull/1303",
@@ -1079,7 +1079,7 @@
       "author": "upipibi",
       "base": "main",
       "head_sha": "4db1a2a4a3d03b3f5eb559670c1f584fbbdd055c",
-      "updated_at": "2026-11-30T17:22:15Z",
+      "updated_at": "2026-11-30T17:27:21Z",
       "goal": false,
       "gpu_targets": [
         "amd"
@@ -3195,38 +3195,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3156,
-      "title": "D3D12.X: XCL's render-target arenas and window pools get a residency priority",
-      "url": "https://github.com/xcl-dev/xcl/pull/3156",
-      "author": "Raul-Paiva",
-      "base": "main",
-      "head_sha": "2a96db1999e7cf0de7f2529f7cb21132e254ac1b",
-      "updated_at": "2026-11-30T10:45:33Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_RESIDENCY_PRIORITY=1, confirm arena, window and target-page heaps get HIGH with no SetResidencyPriority warnings, and that the default-off run makes no residency calls. Then smoke-test a 60s run under memory pre",
-      "red_flags": [
-        "Diff is truncated, so the remaining call sites and the test body are not fully reviewed.",
-        "The static GIVEN counters only increment and never decrement when heaps are released, so the logged totals overstate live heaps.",
-        "A pool slot given HIGH for target pages keeps that priority if it is reused without take_heap, which may leave sampled-only pages at HIGH."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3146,
       "title": "Frame clock: XCL_FRAME_PERIOD=1 holds an origin while the period's frames are unflipped",
       "url": "https://github.com/xcl-dev/xcl/pull/3146",
@@ -3254,101 +3222,6 @@
         "PR states the periodicity semantics are an unverified guess with no title or documentation confirmation",
         "Clock thread now takes ISSUED and FLIPPED mutex locks per origin; check for contention and lock ordering against the flip and wait paths",
         "Held origins are force-released after MAX_HELD_ORIGINS, so the bound is not strict; latency and memory effects are unmeasured"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3128,
-      "title": "D3D12.X: ExecuteIndirect checks of a run of draws share one pass",
-      "url": "https://github.com/xcl-dev/xcl/pull/3128",
-      "author": "Raul-Paiva",
-      "base": "main",
-      "head_sha": "2df9e9d7aa6d9c5ec08170ca33a3d1f6ca0643c4",
-      "updated_at": "2026-11-30T10:45:48Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_INDIRECT_GUARD_BATCH=1, confirm rendered output and draw counts match the default path, and that batches end on barriers and other memory-writing calls. Check that dispatch and compare-mode checks are unchanged.",
-      "red_flags": [
-        "Batch ring of 16384 blocks is reused; a recording resubmitted after its block is recycled may have its pass read another batch's counts.",
-        "Batch-end rule depends on hardcoded console slot numbers (21, 23, 47, 48 and a long test list); fragile across layouts.",
-        "Draws inside a batch can write UAVs that later checks read, yet ExecuteIndirect is allowed mid-batch; the no-stale-count claim needs verific"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3120,
-      "title": "Shaders: a Series S cache starts from the manifests both profiles shared",
-      "url": "https://github.com/xcl-dev/xcl/pull/3120",
-      "author": "Raul-Paiva",
-      "base": "main",
-      "head_sha": "33866d56362b63332661c9318236b8b778f26d27",
-      "updated_at": "2026-11-30T10:45:28Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "On a Series S profile with only shared manifests, confirm the -lockhart files are seeded once and later runs keep their own entries. Confirm Series X still reads the shared files unchanged.",
-      "red_flags": [
-        "README says the seed happens once, but an empty Series S manifest is re-copied on every launch while the shared file has entries.",
-        "Seeding copies the shared file with no locking, so a concurrent writer could leave a partial copy.",
-        "The diff is truncated in the test section, so the header_only and gfx seeding test coverage could not be fully reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3119,
-      "title": "D3D12.X: a removal with no fault recorded is not logged as a fault at VA 0",
-      "url": "https://github.com/xcl-dev/xcl/pull/3119",
-      "author": "Raul-Paiva",
-      "base": "main",
-      "head_sha": "e7211ea60ab6a3a7f8660a74ef8cbe08114e3164",
-      "updated_at": "2026-11-30T10:45:31Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Force a device removal with XCL_DRED unset, with XCL_DRED=pagefault, and with XCL_DRED=1. Check the new DRED log lines: VA 0 with no allocations, state 0 (unknown), the page-fault HRESULT, and the breadcrumb messages.",
-      "red_flags": [
-        "When breadcrumbs are off, an Err from GetAutoBreadcrumbsOutput is reported as 'not switched on' and its HRESULT is dropped.",
-        "dred_breadcrumbs_on re-reads XCL_DRED and duplicates enable_dred_once's gating, so the two can drift apart.",
-        "The new test covers only the pure dred_unplaced_page_fault helper, not the log_device_removed branches it feeds."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
