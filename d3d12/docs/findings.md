@@ -1128,6 +1128,21 @@ the card's own 55 ms.
   change: 12.88 and 12.85 frames a second with it, 12.69 and 12.89 without, over the stretches with no pipeline
   compiled in the game. The frame waits on the card and the submitting thread, not on these faults. So the
   launcher leaves `LEONIDA_WRITE_SITES` unset: a rewrite of the title's code at its start for no frame.
+  `LEONIDA_COPY_BESIDE` (the title's `memcpy`, `memmove` and `memset` through the runtime's own, which write
+  beside the guards), by turns of 4 s standing, two runs (d117): the frame's median -0.64 +-0.48 and -0.25 +-0.49
+  ms, means -0.34 +-0.47 and -0.10 +-0.45, the submitting thread -0.73 +-0.37 and -0.26 +-0.37, the card -0.31 and
+  -0.22. The same way both times but within the spread: a few tenths of a millisecond at most, for the title's copies
+  taken over. Left off.
+  Shader writes declared over the write-combined parts of copies that are not write-combined whole, left on the card
+  as `LEONIDA_WC_NO_BACK` leaves whole ones (after kylepelham/El1xr's `VICTORY_SKIP_WC_BACK`), by turns of 4 s
+  standing, two runs (d128): +0.19 +-0.67 and +0.40 +-0.50 ms, and 0.0 MB a frame ever declared in such parts. What
+  the title's shaders write in write-combined memory lies in copies that are write-combined whole, which the switch
+  that exists already leaves on the card: the per-part form was taken out again.
+  `LEONIDA_TEXTURE_HASH_BACKOFF` (a texture whose bytes hashed the same four turns running is hashed one turn in 16),
+  by turns of 4 s standing, two runs (d118): the frame's median -1.67 +-0.81 and -0.76 +-0.82 ms, means -1.61 +-0.78
+  and -1.00 +-0.90, the submitting thread -2.88 +-0.50 and -2.62 +-0.49, the card -0.58 and -0.27. A gain of about a
+  millisecond a frame, three of the submitting thread; what it risks is a quiet texture's change seen up to 16 turns
+  late, which a tour with it on is to show.
 - **Open: the copies behind aliased views could go.** The title reads R32_UINT textures its compute programs write
   through R9G9B9E5 views it places over them, and the host copies the texels into a texture of the view's format
   through a buffer (`texture::alias`; 1.0 ms of a timing run's frame for the 2560x1440 one, about 1.6 ms with the
