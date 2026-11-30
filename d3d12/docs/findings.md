@@ -1293,6 +1293,19 @@ the card's own 55 ms.
   not what took the time. What does is the walk over the slots of the parts made again (30 % of the pass's samples,
   an iterator of its own now) and the tables' work (30 % in the pass itself): almost every part is made again every
   pass, as the title's slot writes fall in all sixteen.
+- **main's indexed heap buffer spans take 1.6 ms off the frame on this PC** (`LEONIDA_INDEX_HEAP_SPANS`, d367675c7,
+  which keeps each copy's span up to date as its slots change instead of making the parts again; on in the launcher).
+  By turns of 4 s standing, two runs on the merged build (d212, d213): the frame's median -1.64 +-0.35 and -1.61
+  +-0.48 ms, means -1.42 +-0.39 and -1.36 +-0.47, p90 -1.73 +-0.95 and -0.63 +-0.79; the submitting thread's work
+  -0.68 +-0.35 and -0.98 +-0.37, the card -0.26 and -0.42 (on an RX 6800 its author measured -4.8 ms walking). The
+  first gain of the night that the frame shows: the line's thread waited for the pass.
+- **What ends the indirect batches now** (run d211, `LEONIDA_BATCH_WHY=1`, standing): 926 to 988 batches opened a
+  frame and as many clamp passes (948 a frame were 3.9 ms of d183's 55.7 ms of timed card work, the heaviest kind of
+  command); 785 to 841 of them ended by a program whose stores are not all declared, every one of the eight that end
+  most for views it picks from the heap (compute programs 13 to 22 times a frame each, as the meshlet culling passes
+  that write the records the draws after them read), 27 to 28 for a record declared written since the pass, 52 to 55
+  for a full table, 2 for a copy; 7,353 to 8,012 executions read from an open batch. A batch could stay open past such
+  a program only if what it picks could not be the records' memory, which no bind declares: left as it is.
 
 ## Mesh programs on 32-lane waves, and their own output counts (2026-11-28)
 
