@@ -53,8 +53,14 @@ void check_resident_ranges() {
     std::memset(untouched, 1, size / 2);
     check(resident_bytes(base(untouched), size) == size / 2, "half written, half resident");
     // VirtualUnlock on a range that is not locked removes it from the working set (Win32 VirtualUnlock remarks).
+    // Wine keeps the pages in its working set (QueryWorkingSetEx still reports them valid), so that check is
+    // Windows-only; the estimate itself is what Wine reports.
+    const bool wine = GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != nullptr;
     VirtualUnlock(touched, size);
-    check(resident_bytes(base(touched), size) < size / 4, "pages dropped from the working set are not resident");
+    if (wine)
+        std::printf("working_set: under Wine, VirtualUnlock does not trim the working set; that check skipped\n");
+    else
+        check(resident_bytes(base(touched), size) < size / 4, "pages dropped from the working set are not resident");
 
     VirtualFree(touched, 0, MEM_RELEASE);
     VirtualFree(untouched, 0, MEM_RELEASE);
