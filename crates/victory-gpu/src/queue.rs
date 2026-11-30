@@ -820,7 +820,16 @@ extern "system" fn present(
         #[cfg(windows)]
         if frame >= 256 {
             let (hits, misses) = crate::shader_cache::counts();
-            tracing::info!(hits, misses, "shaders from the cache and translated so far");
+            // (of those translated: pixel programs whose quad reads stood where a lane
+            // may have left, translated with the lane branches around them taken by
+            // whole quads, VICTORY_QUAD_WIDE)
+            let quad_wide = victory_shader::emit::quad_widened();
+            tracing::info!(
+                hits,
+                misses,
+                quad_wide,
+                "shaders from the cache and translated so far"
+            );
         }
     }
     #[cfg(all(windows, feature = "diagnostics"))]

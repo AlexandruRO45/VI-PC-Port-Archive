@@ -5,7 +5,7 @@ use super::shader::Shader;
 use windows::Win32::Graphics::Direct3D12::D3D12_SHADER_VISIBILITY_PIXEL;
 
 /// Pass clip-space coordinates through to SV_Position.
-fn vertex() -> Vec<u8> {
+pub(super) fn vertex() -> Vec<u8> {
     let mut vs = Shader::new(false);
     let mut input = element("POSITION", 0, 0);
     input.usage = 15;

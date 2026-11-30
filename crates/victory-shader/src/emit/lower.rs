@@ -367,6 +367,18 @@ pub(super) const LANE_MASK: Why = "a lane mask read as data";
 /// run that block are not all of the wave.
 pub(super) const MASK_ELSEWHERE: Why = "a lane mask holding lanes elsewhere read as data";
 
+/// An interpolation under EXEC in a program with branches taken by whole quads: a refusal of
+/// that form of the program ([`Lower::interp`]).
+const WIDE_INTERP: Why = "an interpolation under EXEC in a branch taken by whole quads";
+
+/// Whether a pixel program whose quad reads stand where not every lane runs is translated
+/// again with the lane branches around them taken by whole quads ([`super::widen`];
+/// `VICTORY_QUAD_WIDE`, on unless `0`).
+pub(super) fn quad_wide_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_QUAD_WIDE").is_none_or(|v| v != "0"))
+}
+
 /// Instructions that read a lane mask (not EXEC implicitly, not a lane's
 /// bit) as a number.
 /// Per IR block: every lane of the wave that started the program runs it – no per-lane branch
@@ -3954,6 +3966,26 @@ impl<'a> Lower<'a> {
             let (name, code) = if any { ("waveAnyTrue", 113) } else { ("waveAllTrue", 114) };
             return Ok(self.s.op(c, name, Attr::NoUnwind, i1t, code, &[mine]));
         }
+        if self.s.pixel && self.exchange.is_none() && self.halves.is_none() {
+            // A pixel program's branch around a quad read ([`super::widen`]): each quad
+            // decides as one. A quad none of whose lanes the console would run there goes
+            // past it, as its lanes would stand idle on the console; every other quad runs
+            // it, its lanes outside EXEC under their guards. Only a branch on EXEC: past a
+            // VCC or SCC one the console runs on in every lane of EXEC once one lane of
+            // the wave says so, which a quad alone does not know. And only where every
+            // lane gets to the branch, so that the quad's four lanes are there to vote.
+            let on_exec = self.x.p.blocks[b]
+                .insts
+                .last()
+                .is_some_and(|i| matches!(i.name(), "s_cbranch_execz" | "s_cbranch_execnz"));
+            let all_here =
+                all_lane_blocks(self.x.st).is_some_and(|all| all.get(b).copied().unwrap_or(false));
+            if !on_exec || !all_here {
+                return Err(WHY);
+            }
+            let mine = self.boolean(when, self.cur)?;
+            return Ok(self.quad_vote(mine, any));
+        }
         if self.local || !self.exchange.as_ref().is_some_and(|e| !e.1) {
             return Err(WHY);
         }
@@ -4397,6 +4429,44 @@ impl<'a> Lower<'a> {
         )
     }
 
+    /// A pixel program's quad read (DPP or swizzle) in the current block: where not every
+    /// lane runs it, the lane read may have left through a lane branch, and what the host
+    /// gives for a lane that is not here is undefined (the RX 7900 XT gave the value the
+    /// branch would have computed in it; the console reads its register, or with no FI
+    /// takes it as disabled). The block is noted ([`need`]) for [`super::widen`], which
+    /// translates the program again with the lane branches around it taken by whole quads
+    /// ([`Lower::wave_wide`]).
+    fn quad_read_where_lanes_may_have_left(&mut self) {
+        if quad_wide_on()
+            && all_lane_blocks(self.x.st)
+                .is_some_and(|all| !all.get(self.cur_ir).copied().unwrap_or(true))
+        {
+            need(self.cur_ir);
+        }
+    }
+
+    /// Whether the lanes of this lane's quad decide alike to take a branch, `mine` being
+    /// this lane's own answer: some of them (`any`) or all of them. Quad reads include
+    /// helper lanes, which the wave operations of SM 6.6 leave out; every lane of the quad
+    /// must be here, as it is where all the branches around are taken this way.
+    fn quad_vote(&mut self, mine: V, any: bool) -> V {
+        let c = self.cur;
+        let s = &mut self.s;
+        let i32t = s.t.i32;
+        s.flags |= flags::WAVE_OPS;
+        let own = s.m.cast(c, Cast::ZExt, mine, i32t);
+        let combine = if any { Bin::Or } else { Bin::And };
+        let mut vote = own;
+        // (across X, across Y, the diagonal)
+        for direction in 0..3 {
+            let d = s.m.i8(direction);
+            let other = s.op(c, "quadOp.i32", Attr::NoUnwind, i32t, 123, &[own, d]);
+            vote = s.m.bin(c, combine, vote, other);
+        }
+        let z = s.m.i32(0);
+        s.m.cmp(c, pred::NE, vote, z)
+    }
+
     /// Read this quad, including pixel helpers across a triangle edge.
     /// Common broadcasts and exchanges need only one native quad operation.
     fn quad_pick(&mut self, x: V, src: V, pattern: Option<u8>) -> V {
@@ -4529,6 +4599,8 @@ impl<'a> Lower<'a> {
             let use_quad = quad && (self.s.pixel || self.s.mesh.is_some());
             if !use_quad {
                 self.cross_lane(quad)?;
+            } else if self.s.pixel {
+                self.quad_read_where_lanes_may_have_left();
             }
             // The source sits in the address field.
             let x = self.vgprs(inst, addr.as_ref().ok_or("a swizzle source")?, 1)?[0];
@@ -4980,7 +5052,9 @@ impl<'a> Lower<'a> {
         };
         match r {
             Ok(()) => Ok(()),
-            Err(why) if effect => Err(unsupported(offset, why)),
+            // (a refusal of the quad-wide form stops it at once: a register left without a
+            // value could read as 0 under a later guard)
+            Err(why) if effect || why == WIDE_INTERP => Err(unsupported(offset, why)),
             Err(why) => {
                 for &(_, v) in &inst.writes {
                     self.vals.insert(v, Val::Missing(why));
@@ -6736,6 +6810,8 @@ impl<'a> Lower<'a> {
         let use_quad = quad && (self.s.pixel || self.s.mesh.is_some());
         if !use_quad {
             self.cross_lane(quad)?;
+        } else if self.s.pixel {
+            self.quad_read_where_lanes_may_have_left();
         }
         let c = self.cur;
         let lane = self.lane_index();
@@ -9328,7 +9404,15 @@ impl<'a> Lower<'a> {
                 }
             }
         };
-        // A pixel interpolates in every lane; guards only hide inactive ones.
+        // A pixel interpolates in every lane; guards only hide inactive ones. Not in a
+        // program with branches taken by whole quads ([`Lower::wave_wide`]): there the
+        // lanes outside EXEC would have stood still, on the host as on the console, and
+        // may keep something of their own in the register, which the second half of a
+        // pair cannot give back (it reads the first half's result). That translation
+        // stops here, and the program's first one stays ([`super::emit`]).
+        if !self.x.st.wide.is_empty() && self.guard(site.0, site.1)?.is_some() {
+            return Err(WIDE_INTERP);
+        }
         self.write(inst, Reg::V(reg), x, None);
         Ok(())
     }

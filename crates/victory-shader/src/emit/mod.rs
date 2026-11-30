@@ -87,6 +87,8 @@ mod cube_lod_tests;
 #[cfg(all(test, windows))]
 mod diff_tests;
 #[cfg(all(test, windows))]
+mod dpp_lane_branch_tests;
+#[cfg(all(test, windows))]
 mod helper_lane_tests;
 #[cfg(all(test, windows))]
 mod intersect_tests;
@@ -408,6 +410,15 @@ fn tiled_ambient(c: &Container, native: &NativeProgram) -> bool {
         })
 }
 
+/// Pixel programs translated with lane branches taken by whole quads ([`emit`]).
+static QUAD_WIDENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many pixel programs this process translated with lane branches taken by whole quads
+/// around their quad reads (`VICTORY_QUAD_WIDE`).
+pub fn quad_widened() -> u64 {
+    QUAD_WIDENED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Emits a program whose earlier stages already ran.
 pub fn emit(
     c: &Container,
@@ -420,6 +431,25 @@ pub fn emit(
     // (what an earlier program's lowering on this thread left behind)
     lower::take_needs();
     let original = emit_program(c, native, p, st, io, res);
+    // A pixel program with quad reads where not every lane runs: once more with the lane
+    // branches around them taken by whole quads ([`widen`]), so that every lane a read names
+    // is there with its register, as on the console. The first translation stays when that
+    // one does not translate.
+    let original = if native.stage == HwStage::Ps && original.is_ok() && lower::quad_wide_on() {
+        if lower::take_needs().is_empty() {
+            original
+        } else {
+            match widen(c, native, p, std::env::var_os("VICTORY_WAVE_WHY").is_some()) {
+                Ok(again) => {
+                    QUAD_WIDENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    Ok(again)
+                }
+                Err(_) => original,
+            }
+        }
+    } else {
+        original
+    };
     // A console wave64 compute program on a host of 32-lane waves that
     // still needs 64 lanes, or whose cross-lane code sits where not every
     // lane runs: once more with its early-outs left out
@@ -625,6 +655,8 @@ fn widen(
         what: "wave-wide branches in a thread group of several console waves",
     };
     match native.io {
+        // (a pixel program's quads decide alone, [`lower::quad_wide_on`]: no barrier)
+        crate::native::StageIo::Ps { .. } => {}
         // (a program whose waves are the host's meets no one: no barrier, any group)
         crate::native::StageIo::Cs(_) if !(native.wave64 && lower::host_max_wave() == 32) => {}
         crate::native::StageIo::Cs(cs) if cs.threads.iter().product::<u32>() == 64 => {}
@@ -648,7 +680,10 @@ fn widen(
         // every lane runs, whose blocks the lowering names too)
         let stuck = matches!(&r, Err(ShaderError::Unsupported { what, .. })
                 if lower::needs_every_lane(what) || *what == lower::LANE_MASK && !needs.is_empty())
-            || matches!(&r, Ok((_, Some(64)))) && !needs.is_empty();
+            || matches!(&r, Ok((_, Some(64)))) && !needs.is_empty()
+            // (a pixel program translates either way: its needs are quad reads still
+            // where a lane may have left)
+            || native.stage == HwStage::Ps && r.is_ok() && !needs.is_empty();
         if !stuck {
             if why {
                 eprintln!("WAVE64-WIDE {} branches taken wave-wide", wide.len());
@@ -663,6 +698,11 @@ fn widen(
         if more.is_empty() {
             if why {
                 eprintln!("WAVE64-WIDE stopped with {} branches wave-wide: a branch around it cannot be", wide.len());
+            }
+            // (a pixel program none of whose branches could be taken so is the first
+            // translation over again: [`emit`] keeps that one)
+            if native.stage == HwStage::Ps && wide.is_empty() {
+                return Err(NOT);
             }
             return r;
         }
