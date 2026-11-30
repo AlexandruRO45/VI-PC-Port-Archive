@@ -679,4 +679,3 @@ if __name__ == "__main__":
     except (AttributeError, ValueError, OSError):
         pass
     sys.exit(main())
-
