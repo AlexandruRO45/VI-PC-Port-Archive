@@ -3777,7 +3777,10 @@ The console has two list topologies Vulkan lacks: rectangle list (`IASetPrimitiv
   the mips from there on are filled and only the descriptor keys of views that start there or later are published.
   The others stay on the fallback (`PendingImage::first_mip`) until a later fill has their mips. The image still has
   memory for every mip: `LEONIDA_TITLE_PARTIAL_MIPS_MB` (2048) limits the image memory of the textures filled in
-  part. Arrays, cubes and volumes are filled whole or not at all.
+  part. Arrays, cubes and volumes are filled whole or not at all. `LEONIDA_TITLE_STREAM_BUDGET_MB` (16 by default, `0`
+  for unlimited) bounds newly streamed unmapped texture uploads and partial-mip upgrades per `refresh_title_textures`
+  pass (deferring excess textures via `watch.touch` to the next submission while never deferring mapped video planes,
+  already-filled dynamic updates, or the first streamed texture of a pass).
 - Small optimal Vulkan images synthesized for slot-70 texture views share memory pages. Each slice meets the
   image's size, alignment and memory type requirements. The GPU retirement queue destroys the image before its
   slice can be reused. Large images, dedicated-only images, and failed pool allocations use individual memory
