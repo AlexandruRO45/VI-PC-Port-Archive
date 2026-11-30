@@ -1272,3 +1272,10 @@ their own counts (`LEONIDA_MESH_COUNTS=1 LEONIDA_WAVE_WHY=1 LEONIDA_HOST_WAVE=32
 <shaders.rpf>`), and what it saves on the card: the GPU timing lines of 910b4be059bfb28f, ff2afa5e9a460ff0,
 adc5c689b0552cc2, 89a622617919c92a, 321d411b20a35ef9 and db875f50a166bd91 with and without it, with the
 translations and pipelines made ahead (`leonida shaders`, `leonida warm --used`) under the same setting.
+
+Timed (2026-11-30, the merged build, GPU timing runs standing, 27 reports each; d183 without, d184 with, after a
+tour that made its pipelines): the card 49.8 -> 51.5 ms a frame, the indirect draws 28.1 -> 29.4, the mesh kinds
+2.1 -> 2.2; of the six named, 910b4be059bfb28f 0.50 -> 0.51, ff2afa5e9a460ff0 1.25 -> 1.28, adc5c689b0552cc2 0.92 ->
+1.17 (114 -> 125 draws a frame), 89a622617919c92a 1.43 -> 1.44, 321d411b20a35ef9 0.48 -> 0.47. No gain on this
+card: the primitive stage that takes every slot costs NVIDIA less than the counts' barrier and group-shared word
+cost the programs. Left off. (The tour with it on, d157, drew as without.)
