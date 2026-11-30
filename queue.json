@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T20:28:33Z",
+  "generated_at": "2026-11-30T20:30:20Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 531,
@@ -562,6 +562,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1296,
+      "title": "Recompiler: 16-bit compares read their low halves whatever op_sel says (#1293)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1296",
+      "author": "tiagonogueiraa-bit",
+      "base": "main",
+      "head_sha": "8b247b0f1068fcca07b0752a46ffea160f83b46d",
+      "updated_at": "2026-11-30T17:15:01Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "saintwolf"
+      ],
+      "disagrees": true,
+      "testing_hint": "Run gpu_cmp_16_ignores_op_sel in wave32 and wave64 and confirm existing v_cmp_class_f16 op_sel tests still pass. Compare results against gfx1036 hardware for op_sel variants on f16, u16 and i16 compares.",
+      "red_flags": [
+        "Generalizes one gfx1036 measurement to all RDNA2 parts without cross-checking other SKUs.",
+        "The v_cmp_class_f16 exemption from the low-half rule is explicitly unmeasured.",
+        "Test covers only VOP3 v_cmp forms; v_cmpx_ and VOPC encodings are not exercised."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1264,
       "title": "VFS: hook FindFirstFileExA, which Windows does not send to the W hooks",
       "url": "https://github.com/xcl-dev/xcl/pull/1264",
@@ -673,6 +706,40 @@
       "red_flags": [
         "The '..' folding assertion (C:\\a\\..\\b -> C:\\b) assumes std::path::absolute resolves '..', which may not hold; verify this test actually pass",
         "Length check runs on the absolute path only after an fallible call, so behavior depends on std::path::absolute output for relative and UNC i"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 823,
+      "title": "Recompiler: translate f64 division ops (v_div_scale/fmas/fixup_f64)",
+      "url": "https://github.com/xcl-dev/xcl/pull/823",
+      "author": "mastrr9",
+      "base": "main",
+      "head_sha": "66d892164d14eb091f175c2763574d02e348fd2e",
+      "updated_at": "2026-11-30T17:24:48Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "saintwolf"
+      ],
+      "disagrees": true,
+      "testing_hint": "Run div_f64_translates and gpu_div_f64 in both wave32 and wave64 modes and confirm bit-exact results against CPU division, especially denormal, overflow, and special-case pairs.",
+      "red_flags": [
+        "Diff is truncated mid-expression in div_f64 (`&& `), so the test helper may not compile as shown.",
+        "div_d depends on approximate driver f64 division and a comment cites RADV wave64 lowering, so results may vary across drivers.",
+        "v_div_scale_f64 leaves operands unscaled, so correctness relies on the div_d fallback for many ranges; these paths need dedicated coverage."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -935,39 +1002,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1296,
-      "title": "Recompiler: 16-bit compares read their low halves whatever op_sel says (#1293)",
-      "url": "https://github.com/xcl-dev/xcl/pull/1296",
-      "author": "tiagonogueiraa-bit",
-      "base": "main",
-      "head_sha": "8b247b0f1068fcca07b0752a46ffea160f83b46d",
-      "updated_at": "2026-11-30T17:15:01Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "saintwolf"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run gpu_cmp_16_ignores_op_sel in wave32 and wave64 and confirm existing v_cmp_class_f16 op_sel tests still pass. Compare results against gfx1036 hardware for op_sel variants on f16, u16 and i16 compares.",
-      "red_flags": [
-        "Generalizes one gfx1036 measurement to all RDNA2 parts without cross-checking other SKUs.",
-        "The v_cmp_class_f16 exemption from the low-half rule is explicitly unmeasured.",
-        "Test covers only VOP3 v_cmp forms; v_cmpx_ and VOPC encodings are not exercised."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 974,
       "title": "kbm: the window takes the cursor when it has the focus at attach",
       "url": "https://github.com/xcl-dev/xcl/pull/974",
@@ -993,40 +1027,6 @@
       "red_flags": [
         "WM_EXITSIZEMOVE no longer re-holds the cursor (cursor_hold returns None); the old code re-held it when focused, and the test asserts the new",
         "The attach path's GetForegroundWindow call is untested; the new test only covers the attach_activation mapping and cursor_hold."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 823,
-      "title": "Recompiler: translate f64 division ops (v_div_scale/fmas/fixup_f64)",
-      "url": "https://github.com/xcl-dev/xcl/pull/823",
-      "author": "mastrr9",
-      "base": "main",
-      "head_sha": "66d892164d14eb091f175c2763574d02e348fd2e",
-      "updated_at": "2026-11-30T17:24:48Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "saintwolf"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run div_f64_translates and gpu_div_f64 in both wave32 and wave64 modes and confirm bit-exact results against CPU division, especially denormal, overflow, and special-case pairs.",
-      "red_flags": [
-        "Diff is truncated mid-expression in div_f64 (`&& `), so the test helper may not compile as shown.",
-        "div_d depends on approximate driver f64 division and a comment cites RADV wave64 lowering, so results may vary across drivers.",
-        "v_div_scale_f64 leaves operands unscaled, so correctness relies on the div_d fallback for many ranges; these paths need dedicated coverage."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
