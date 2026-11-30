@@ -57,9 +57,9 @@ class CollectTest(unittest.TestCase):
         self.assertFalse(self.found["LEONIDA_SLOW"]["ab"])
 
     def test_test_modules_are_told_from_code_after_them_and_from_outline_modules(self):
-        self.assertTrue(self.found["LEONIDA_TEST_CHILD"]["tests"])
-        self.assertFalse(self.found["LEONIDA_AFTER_OUTLINE"]["tests"])
-        self.assertFalse(self.found["LEONIDA_LAST"]["tests"])
+        self.assertFalse(self.found["LEONIDA_TEST_CHILD"]["read"])
+        self.assertTrue(self.found["LEONIDA_AFTER_OUTLINE"]["read"])
+        self.assertTrue(self.found["LEONIDA_LAST"]["read"])
 
     def test_a_test_file_is_all_tests(self):
         found = ds.collect({GPU + "x_tests.rs": 'fn f() { std::env::var("LEONIDA_ONLY_HERE"); }'})
@@ -80,6 +80,59 @@ class CollectTest(unittest.TestCase):
     def test_a_prefix_is_not_a_name(self):
         self.assertEqual(ds.NAME.findall("`LEONIDA_VIPATCH_`<name> and LEONIDA_X"), ["LEONIDA_X"])
 
+    def test_every_way_the_launcher_assigns_is_seen(self):
+        names = ["LEONIDA_A1", "LEONIDA_A2", "LEONIDA_A3", "LEONIDA_A4", "LEONIDA_A5", "LEONIDA_A6"]
+        source = "\n".join(f'v("{n}")' for n in names)
+        launcher = ("$settings = @{ LEONIDA_A1 = '1'; LEONIDA_A2 = '1' }\n    $settings.LEONIDA_A3 = '1'\n"
+                    "if ($settings.LEONIDA_A4 -eq '1') { }\n# LEONIDA_A5 = '1'\n$env:LEONIDA_A6 = '1'\n")
+        found = ds.collect({GPU + "a.rs": source}, launcher=launcher)
+        self.assertEqual([n for n in names if found[n]["launcher"]],
+                         ["LEONIDA_A1", "LEONIDA_A2", "LEONIDA_A3", "LEONIDA_A6"])
+
+    def test_a_switch_read_by_turns_elsewhere_is_for_ab_and_of_no_known_kind(self):
+        source = """fn a() { leonida_gpu::switched("LEONIDA_HLE") }
+const SWITCH: &str = "LEONIDA_BY_CONST";
+fn b() { if let Some(on) = crate::ab::pick(SWITCH) { } }
+const SWITCH: &str = "LEONIDA_NOT_AB";
+fn wide(switch: &'static str) -> bool {
+    if let Some(on) = crate::ab::pick(switch) { return on; }
+    false
+}
+fn c() { wide("LEONIDA_BY_FN"); narrow("LEONIDA_OTHER_FN") }
+const NAMES: [&str; 2] = ["LEONIDA_L_A", "LEONIDA_L_B"];
+fn d() { NAMES.iter().map(|name| crate::ab::bit(name)) }
+fn e() { asked_for!("LEONIDA_BY_MACRO") }
+"""
+        found = ds.collect({GPU + "a.rs": source})
+        self.assertEqual({n for n, e in found.items() if e["ab"]},
+                         {"LEONIDA_HLE", "LEONIDA_BY_CONST", "LEONIDA_BY_FN", "LEONIDA_L_A", "LEONIDA_L_B", "LEONIDA_BY_MACRO"})
+        self.assertEqual(ds.kind(found["LEONIDA_HLE"]["uses"], "LEONIDA_HLE"), "see the code")
+
+    def test_a_brace_in_a_raw_string_does_not_end_a_test_module(self):
+        source = '#[cfg(all(test, windows))]\nmod tests {\n    const S: &str = r#"\nvoid main() {\n}\n"#;\n' \
+                 '    fn f() { v("LEONIDA_AFTER_RAW") }\n}\nfn g() { v("LEONIDA_REAL") }\n'
+        found = ds.collect({GPU + "a.rs": source})
+        self.assertFalse(found["LEONIDA_AFTER_RAW"]["read"])
+        self.assertTrue(found["LEONIDA_REAL"]["read"])
+
+    def test_an_outline_test_module_is_tests(self):
+        found = ds.collect({GPU + "a.rs": "#[cfg(test)]\nmod bench;\n", GPU + "a/bench.rs": 'v("LEONIDA_B1")',
+                            GPU + "b/bench.rs": 'v("LEONIDA_B2")'})
+        self.assertFalse(found["LEONIDA_B1"]["read"])
+        self.assertTrue(found["LEONIDA_B2"]["read"])
+
+    def test_a_name_only_in_a_comment_is_not_listed_as_read_and_a_placeholder_not_at_all(self):
+        found = ds.collect({GPU + "a.rs": "// `LEONIDA_OLD` was a switch once.\n// `LEONIDA_X` is any.\n"})
+        self.assertFalse(found["LEONIDA_OLD"]["read"])
+        self.assertNotIn("LEONIDA_X", found)
+        self.assertNotIn("| `LEONIDA_OLD`", ds.page(found))
+        self.assertEqual(ds.difference(found, "| `LEONIDA_OLD` | x"), ([], ["LEONIDA_OLD"]))
+
+    def test_a_piece_of_a_sentence_that_says_nothing_is_not_taken(self):
+        self.assertEqual(ds.sentence("The joined lists (a pool of them: `LEONIDA_J`, 48). Next.", "LEONIDA_J"),
+                         "The joined lists (a pool of them: `LEONIDA_J`, 48).")
+        self.assertEqual(ds.sentence("`LEONIDA_J`.", "LEONIDA_J"), "")
+
     def test_a_launcher_value_is_never_copied(self):
         found = ds.collect({GPU + "a.rs": 'x("LEONIDA_LIST")'}, launcher="LEONIDA_LIST = 'a long value'")
         self.assertTrue(found["LEONIDA_LIST"]["launcher"])
@@ -88,8 +141,8 @@ class CollectTest(unittest.TestCase):
 
 class PageTest(unittest.TestCase):
     def test_cells_do_not_break_the_table(self):
-        found = ds.collect({GPU + "a.rs": '/// `LEONIDA_X=<a>|<b>`: one of two.\nfn f() { v("LEONIDA_X"); }'})
-        row = next(line for line in ds.page(found).splitlines() if line.startswith("| `LEONIDA_X`"))
+        found = ds.collect({GPU + "a.rs": '/// `LEONIDA_WAY=<a>|<b>`: one of two.\nfn f() { v("LEONIDA_WAY"); }'})
+        row = next(line for line in ds.page(found).splitlines() if line.startswith("| `LEONIDA_WAY`"))
         self.assertEqual(len(re.findall(r"(?<!\\)\|", row)), 8)
 
     def test_a_page_has_no_difference_from_the_sources_it_was_made_of(self):
