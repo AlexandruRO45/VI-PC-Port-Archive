@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T19:27:39Z",
+  "generated_at": "2026-11-30T19:33:21Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 534,
-    "needing_tests": 206,
+    "gate_passing_candidates": 535,
+    "needing_tests": 207,
     "ready_to_merge": 28,
-    "llm_cached": 206,
+    "llm_cached": 207,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -1060,6 +1060,38 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3543,
+      "title": "Recompiler: folded wave64 instruction driver and kernel entry (tests only)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3543",
+      "author": "throny",
+      "base": "main",
+      "head_sha": "6597afd4e076419018f4b29d5756c1d64eae00f6",
+      "updated_at": "2026-11-30T19:16:26Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:docs-ci",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new fold_tests against the split-form translator and split HLSL reference for the copied wave64 kernels, and confirm the runtime path is unchanged since translate_folded is cfg(test).",
+      "red_flags": [
+        "Title says 'tests only', but the diff adds non-test code in lower_fold.rs, kernel.rs, lower.rs and lanes.rs.",
+        "THIRD_PARTY.md attributes lane primitives to a GPL-3.0-or-later project's fold.rs at a pinned commit while stating the code was written anew",
+        "Diff is truncated, so the full lower_fold.rs refusal paths and the 2N+16 register-limit check could not be fully reviewed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5276,7 +5308,7 @@
       "author": "b3IKK",
       "base": "main",
       "head_sha": "b509a70707bff971ca7e12e3560d4d0c5ccdf51d",
-      "updated_at": "2026-11-30T19:20:52Z",
+      "updated_at": "2026-11-30T19:31:42Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -5358,7 +5390,7 @@
       "author": "hajduzsolt",
       "base": "main",
       "head_sha": "be1fa02b4d90d43cdcd9ad5dfb3d32e2c5e9973e",
-      "updated_at": "2026-11-30T19:20:49Z",
+      "updated_at": "2026-11-30T19:27:12Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
