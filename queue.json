@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T14:40:49Z",
+  "generated_at": "2026-11-30T14:46:51Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 496,
+    "gate_passing_candidates": 500,
     "needing_tests": 210,
     "ready_to_merge": 18,
     "llm_cached": 210,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -118,7 +118,7 @@
       "author": "Luislariosss",
       "base": "main",
       "head_sha": "dbdc480262a0c12df0e9e0598bb8759fc1f79a08",
-      "updated_at": "2026-11-30T14:37:49Z",
+      "updated_at": "2026-11-30T14:42:24Z",
       "goal": true,
       "gpu_targets": [],
       "needs_nvidia": false,
