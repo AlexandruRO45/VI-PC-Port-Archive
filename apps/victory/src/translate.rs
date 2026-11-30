@@ -176,12 +176,8 @@ pub fn run(
     if pipelines {
         Host::new(false).map_err(anyhow::Error::msg)?;
     }
-    let pairs: Vec<(String, String)> = std::env::var("VICTORY_PAIRS")
-        .unwrap_or_default()
-        .split(',')
-        .filter_map(|p| p.split_once('+'))
-        .map(|(v, p)| (v.trim().to_owned(), p.trim().to_owned()))
-        .collect();
+    let pair_env = std::env::var("VICTORY_PAIRS").unwrap_or_default();
+    let pairs = parse_pairs(&pair_env)?;
     let kept = std::sync::Arc::new(Mutex::new(Vec::new()));
     let threads =
         jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
@@ -289,18 +285,18 @@ pub fn run(
     if !pairs.is_empty() {
         let host = Host::new(false).map_err(anyhow::Error::msg)?;
         let kept = lock(&kept);
-        let find = |name: &str| kept.iter().find(|(l, _)| l.contains(name));
-        for (v, p) in &pairs {
-            let made = match (find(v), find(p)) {
-                (Some((_, vs)), Some((_, ps))) => if vs.stage == HwStage::Ms {
+        for (v, p) in pairs {
+            let made = (|| {
+                let vs = find_pair_shader(&kept, v, &[HwStage::Vs, HwStage::Ms])?;
+                let ps = find_pair_shader(&kept, p, &[HwStage::Ps])?;
+                if vs.stage == HwStage::Ms {
                     host.mesh_pipeline(vs, ps)
                 } else {
                     host.pipeline(vs, ps)
                 }
                 .map(|_| "pipeline created".to_owned())
-                .unwrap_or_else(|e| e),
-                _ => "not emitted".to_owned(),
-            };
+            })()
+            .unwrap_or_else(|e: String| e);
             println!("pair {v} + {p}: {made}");
         }
     }
@@ -315,6 +311,47 @@ pub fn run(
         println!("  {n:>7}  {reason}  (e.g. {example})");
     }
     Ok(())
+}
+
+fn parse_pairs(value: &str) -> Result<Vec<(&str, &str)>> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            part.split_once('+')
+                .map(|(first, pixel)| (first.trim(), pixel.trim()))
+                .filter(|(first, pixel)| !first.is_empty() && !pixel.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("invalid VICTORY_PAIRS entry {part:?}: expected vertex-or-mesh+pixel"))
+        })
+        .collect()
+}
+
+fn find_pair_shader<'a>(
+    kept: &'a [(String, emit::HostShader)],
+    name: &str,
+    stages: &[HwStage],
+) -> Result<&'a emit::HostShader, String> {
+    let mut matches = kept.iter().filter(|(label, shader)| {
+        stages.contains(&shader.stage) && label.contains(name)
+    });
+    let Some((_, shader)) = matches.next() else {
+        return Err(format!("{name:?}: no matching shader with stage {stages:?}"));
+    };
+    if matches.next().is_some() {
+        return Err(format!("{name:?}: multiple matching shaders with stage {stages:?}"));
+    }
+    Ok(shader)
+}
+
+#[cfg(test)]
+#[test]
+fn debug_pairs_require_both_selectors() {
+    assert_eq!(parse_pairs(" vs + ps, ms+ps ").unwrap(), [("vs", "ps"), ("ms", "ps")]);
+    assert!(parse_pairs("").unwrap().is_empty());
+    for malformed in ["vs", "vs+", "+ps"] {
+        assert!(parse_pairs(malformed).is_err());
+    }
 }
 
 /// The warm-up (`--cache`): every distinct container found goes through
