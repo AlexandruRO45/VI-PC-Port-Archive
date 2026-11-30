@@ -24,6 +24,40 @@ use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 use crate::host::{HostList, host};
 use crate::watch::PAGE;
 
+mod policy;
+
+/// How often the adaptive copy policy chose each organisation (one run at
+/// a time, merged, whole pieces, spread over the pool, as the fixed
+/// policy), for reports.
+#[allow(dead_code, reason = "read by benchmarks")]
+pub(crate) fn copy_policy_chosen() -> [u64; 5] {
+    policy::chosen()
+}
+
+/// The adaptive copy policy's parameters now, for benchmarks: kernel call
+/// µs, read µs per page, move µs per page, pool join µs, pool speedup.
+#[cfg(any(test, feature = "diagnostics"))]
+#[allow(dead_code, reason = "read by benchmarks")]
+pub(crate) fn copy_policy_params() -> [f64; 5] {
+    let p = policy::params();
+    [p.call, p.read, p.mv, p.join, p.speedup]
+}
+
+/// Diagnostics: what the adaptive copy policy chose and its parameters,
+/// for the frame's copy line (none under the fixed policy).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn copy_policy_report() -> Option<String> {
+    (policy::policy() == policy::Policy::Adaptive).then(|| {
+        let [run, merged, whole, parallel, fixed] = policy::chosen();
+        let p = policy::params();
+        format!(
+            "chose {fixed} as fixed, {run} by run, {merged} merged, {whole} whole, {parallel} spread (since start); \
+             call {:.2} us, read {:.2} us/page, move {:.2} us/page, join {:.1} us, speedup {:.2}, guard {:.2} us/page",
+            p.call, p.read, p.mv, p.join, p.speedup, p.guard
+        )
+    })
+}
+
 fn merge_writeback(title: &mut [u8], host: &mut [u8], old: &[u8]) -> bool {
     let mut changed = 0;
     for ((title_byte, host_byte), old_byte) in title.iter_mut().zip(host).zip(old) {
@@ -97,6 +131,95 @@ type Snapshot = (Vec<(usize, Vec<u8>)>, std::collections::HashSet<usize>);
 
 /// Snapshot memory kept for reuse (already touched, so no page faults).
 static POOL: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
+/// A bounded number of callbacks on the persistent Windows process pool.
+/// The caller also works and joins every callback before returning.
+fn parallel_items(n: usize, f: impl Fn(usize) + Sync) {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    use windows_sys::Win32::System::Threading::{
+        CloseThreadpoolWork, CreateThreadpoolWork, PTP_CALLBACK_INSTANCE, PTP_WORK,
+        SubmitThreadpoolWork, WaitForThreadpoolWorkCallbacks,
+    };
+    struct Job<'a> {
+        n: usize,
+        next: AtomicUsize,
+        f: &'a (dyn Fn(usize) + Sync),
+        panic: Mutex<Option<Box<dyn std::any::Any + Send>>>,
+    }
+    impl Job<'_> {
+        fn run(&self) {
+            loop {
+                let i = self.next.fetch_add(1, Relaxed);
+                if i >= self.n {
+                    break;
+                }
+                (self.f)(i);
+            }
+        }
+    }
+    unsafe extern "system" fn worker(
+        _: PTP_CALLBACK_INSTANCE,
+        context: *mut std::ffi::c_void,
+        _: PTP_WORK,
+    ) {
+        // SAFETY: the caller joins all callbacks before dropping the job.
+        let job = unsafe { &*context.cast::<Job<'_>>() };
+        if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run())) {
+            *job.panic.lock().unwrap_or_else(|e| e.into_inner()) = Some(panic);
+        }
+    }
+    // Also join on unwind: a work item must never outlive the borrowed job.
+    struct Work(PTP_WORK);
+    impl Drop for Work {
+        fn drop(&mut self) {
+            // SAFETY: the work handle is uniquely owned and its context is still live.
+            unsafe {
+                // The caller drained the index, so pending callbacks can be cancelled.
+                WaitForThreadpoolWorkCallbacks(self.0, 1);
+                CloseThreadpoolWork(self.0);
+            }
+        }
+    }
+    let job = Job {
+        n,
+        next: 0.into(),
+        f: &f,
+        panic: Mutex::new(None),
+    };
+    // SAFETY: the context outlives all callbacks. Each index is claimed once.
+    unsafe {
+        let work = CreateThreadpoolWork(
+            Some(worker),
+            std::ptr::from_ref(&job).cast_mut().cast(),
+            std::ptr::null(),
+        );
+        if work == 0 {
+            job.run();
+            return;
+        }
+        let work = Work(work);
+        for _ in 0..(pool_width() - 1).min(n.saturating_sub(1)) {
+            SubmitThreadpoolWork(work.0);
+        }
+        job.run();
+        drop(work);
+    }
+    if let Some(panic) = job.panic.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+/// Threads [`parallel_items`] runs callbacks on, the caller's included.
+fn pool_width() -> usize {
+    static WIDTH: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *WIDTH.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from).min(8))
+}
+
+/// One kernel copy of `len` bytes of title memory at `src` into `dst`: how
+/// a refresh copies each changed run without the copy policy.
+fn refresh_run(dst: *mut u8, src: usize, len: usize) {
+    crate::host::copy_mapped(dst, src as *const u8, len, false);
+}
 
 /// An empty buffer with room for `n` bytes, from the pool if it has one.
 fn pooled(n: usize) -> Vec<u8> {
@@ -608,11 +731,17 @@ impl Shadow {
         let Some(t) = &self.tracked else {
             return 0;
         };
-        #[cfg(feature = "diagnostics")]
-        let started = std::time::Instant::now();
+        let adaptive = policy::policy() == policy::Policy::Adaptive;
+        let started = (cfg!(feature = "diagnostics") || adaptive).then(std::time::Instant::now);
         let (runs, unmapped) = t.take_split(from, to);
-        #[cfg(feature = "diagnostics")]
-        crate::copystat::add(crate::copystat::C::WatchUs, started.elapsed().as_micros() as u64);
+        let mut guard_us = 0.0;
+        if let Some(started) = started {
+            #[cfg(feature = "diagnostics")]
+            crate::copystat::add(crate::copystat::C::WatchUs, started.elapsed().as_micros() as u64);
+            if adaptive && runs.len() > 1 {
+                guard_us = started.elapsed().as_secs_f64() * 1e6;
+            }
+        }
         let start = self.start as usize;
         let mut before = busy.then(|| self.before.lock().unwrap_or_else(|e| e.into_inner()));
         let mut sync_before = |a: usize, b: usize| {
@@ -628,9 +757,23 @@ impl Shadow {
             }
         };
         let mut copied = 0;
-        for (a, b) in runs {
-            copied += self.copy(a, b);
-            sync_before(a, b);
+        // A single run is copied as the fixed policy does, by the same code:
+        // no other organisation gained there reliably, and going through the
+        // policy cost a few µs.
+        if adaptive && runs.len() > 1 {
+            // All the runs' copies first (organised by the policy), then
+            // each run's saved and snapshot bytes, as for one parallel run.
+            policy::copy_runs(self.data, start, &runs, guard_us);
+            for &(a, b) in &runs {
+                self.copied(a, b);
+                copied += b - a;
+                sync_before(a, b);
+            }
+        } else {
+            for (a, b) in runs {
+                copied += self.copy(a, b);
+                sync_before(a, b);
+            }
         }
         for (a, b) in unmapped {
             // SAFETY: inside the mapping (`take_split` cuts to the buffer).
@@ -682,12 +825,20 @@ impl Shadow {
         let (from, to) = (from.max(start), to.min(end));
         // SAFETY: inside the mapping (`from` and `to` are within the buffer).
         let at = unsafe { self.data.add(from - start) };
-        crate::host::copy_mapped(at, from as *const u8, to - from, false);
+        refresh_run(at, from, to - from);
+        self.copied(from, to);
+        to - from
+    }
+
+    /// The copy just took title memory `[from, to)` (inside the buffer):
+    /// saved bytes of its pages take it too.
+    fn copied(&self, from: usize, to: usize) {
         if let Some(t) = &self.tracked {
+            // SAFETY: inside the mapping (`from` and `to` are within the buffer).
+            let at = unsafe { self.data.add(from - self.start as usize) };
             // SAFETY: `to - from` bytes inside the mapping, just copied.
             t.refreshed(from, unsafe { std::slice::from_raw_parts(at, to - from) });
         }
-        to - from
     }
 }
 
