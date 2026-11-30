@@ -8054,6 +8054,22 @@ impl Meter {
                     fetch_ranges_joined as f64 / frames,
                     fetch_bytes_saved as f64 / frames / 1e6
                 );
+                // The card reserve (`crate::shadow::card_reserve`), when on.
+                if let Some([budget, used, ..]) = host().and_then(|h| h.video_memory()) {
+                    let [reserve, held, placed, short] = crate::shadow::card_reserve_stats(budget);
+                    if reserve > 0 {
+                        tracing::info!(
+                            "card reserve for copies of title buffers: {} MB, {} MB held by {placed} copies placed \
+                             from it, {short} copies found it short since the start; the card: {} MB in use of a \
+                             budget of {} MB, {} MB of the reserve kept from the textures",
+                            reserve >> 20,
+                            held >> 20,
+                            used >> 20,
+                            budget >> 20,
+                            reserve.saturating_sub(held) >> 20
+                        );
+                    }
+                }
             }
             tracing::info!(
                 "{fps:.1} fps, {ms:.1} ms/frame ({cpu:.1} preparing: copies {copy_ms:.1} ms \

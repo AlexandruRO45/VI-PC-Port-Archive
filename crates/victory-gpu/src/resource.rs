@@ -1467,7 +1467,9 @@ pub(crate) fn room() -> bool {
         return true;
     }
     match crate::host::host().and_then(|h| h.video_memory()) {
-        Some([budget, used, ..]) => used < budget / 100 * room_percent(),
+        // The part of the card reserve no title buffer copy holds yet is
+        // left free (`crate::shadow::card_reserve`; 0 when it is off).
+        Some([budget, used, ..]) => used + crate::shadow::card_reserve_free(budget) < budget / 100 * room_percent(),
         None => filled < WITHOUT_BUDGET,
     }
 }

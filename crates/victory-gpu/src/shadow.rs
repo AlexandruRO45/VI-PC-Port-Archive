@@ -101,6 +101,10 @@ struct Card {
     sent: Mutex<Vec<(usize, usize, u64)>>,
     /// The buffers' bytes (the title buffer's, rounded up to 64 KiB).
     size: u64,
+    /// Bytes this copy holds of the card reserve ([`card_reserve`]): its
+    /// card side and the hashes of its "before" side, counted when it was
+    /// placed; 0 if it was placed by the room rule alone.
+    reserved: u64,
 }
 
 /// Whether the host copies of big title buffers are in the card's own
@@ -225,12 +229,117 @@ fn room_line(budget: u64, pct: u64) -> u64 {
     if pct.is_multiple_of(10) { budget / 10 * (pct / 10) } else { budget / 100 * pct }
 }
 
+
+/// The card reserve for copies of title buffers: card memory that the
+/// texture queue ([`crate::resource::room`]) leaves free for them, so that
+/// a buffer the title makes after its textures filled the card still gets
+/// a card side. Off unless `VICTORY_CARD_RESERVE_MB` is set above 0; never
+/// more than `VICTORY_CARD_RESERVE_MAX_PCT` (10 unless set; 1 to 25) of the
+/// budget the system gives us, read at each use since the budget moves.
+/// Both read once.
+fn card_reserve_config() -> (u64, u64) {
+    static CONFIG: std::sync::OnceLock<(u64, u64)> = std::sync::OnceLock::new();
+    *CONFIG.get_or_init(|| {
+        let mb = std::env::var("VICTORY_CARD_RESERVE_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
+        let pct = reserve_max_pct(std::env::var("VICTORY_CARD_RESERVE_MAX_PCT").ok().as_deref());
+        if mb > 0 {
+            tracing::info!(
+                "card reserve for copies of title buffers: {mb} MB asked, at most {pct} % of the card's budget \
+                 (VICTORY_CARD_RESERVE_MB, VICTORY_CARD_RESERVE_MAX_PCT); copies past it follow the room rule"
+            );
+        }
+        (mb << 20, pct)
+    })
+}
+
+/// `VICTORY_CARD_RESERVE_MAX_PCT` from its text: 1 to 25, else 10.
+fn reserve_max_pct(set: Option<&str>) -> u64 {
+    set.and_then(|v| v.trim().parse::<u64>().ok()).filter(|p| (1..=25).contains(p)).unwrap_or(10)
+}
+
+/// The reserve in bytes for a card `budget`: what was asked, capped.
+fn reserve_cap(asked: u64, budget: u64, max_pct: u64) -> u64 {
+    asked.min(budget / 100 * max_pct)
+}
+
+/// Bytes of the reserve held by copies placed from it.
+static RESERVE_HELD: AtomicU64 = AtomicU64::new(0);
+
+/// Copies placed from the reserve, and copies that wanted it but found it
+/// short (they then followed the room rule), since the start.
+static RESERVE_COUNTS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// The reserve for `budget`, 0 when off.
+pub(crate) fn card_reserve(budget: u64) -> u64 {
+    let (asked, pct) = card_reserve_config();
+    if asked == 0 || !cards() { 0 } else { reserve_cap(asked, budget, pct) }
+}
+
+/// The part of the reserve no copy holds yet: what the texture queue must
+/// leave free.
+pub(crate) fn card_reserve_free(budget: u64) -> u64 {
+    card_reserve(budget).saturating_sub(RESERVE_HELD.load(Ordering::Relaxed))
+}
+
+/// The reserve's state for the frame-rate lines: reserve, held, placed from
+/// it, short.
+pub(crate) fn card_reserve_stats(budget: u64) -> [u64; 4] {
+    [
+        card_reserve(budget),
+        RESERVE_HELD.load(Ordering::Relaxed),
+        RESERVE_COUNTS[0].load(Ordering::Relaxed),
+        RESERVE_COUNTS[1].load(Ordering::Relaxed),
+    ]
+}
+
+/// The card memory a copy of `size` bytes takes: its card side and, once
+/// shaders write it, the hashes of its "before" side. The CPU's side is in
+/// the PC's memory.
+fn card_need(size: u64) -> u64 {
+    size + card_hash_bytes(size)
+}
+
+/// How a copy needing `need` card bytes (`size` of them its card side) may
+/// be placed: from the reserve while it has room and the card stays under
+/// its budget, else by the room rule's `line`, else not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Placement {
+    Reserve,
+    Room,
+    No,
+}
+
+fn placement(size: u64, need: u64, used: u64, budget: u64, line: u64, reserve: u64, held: u64) -> Placement {
+    if reserve > 0 && held + need <= reserve && used + need <= budget {
+        Placement::Reserve
+    } else if used + size <= line {
+        Placement::Room
+    } else {
+        Placement::No
+    }
+}
+
+/// Takes `need` bytes of the reserve if they are still there.
+fn reserve_take(need: u64, reserve: u64) -> bool {
+    RESERVE_HELD
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |held| (held + need <= reserve).then_some(held + need))
+        .is_ok()
+}
+
+fn reserve_give(bytes: u64) {
+    if bytes > 0 {
+        RESERVE_HELD.fetch_sub(bytes, Ordering::Relaxed);
+    }
+}
+
 /// Why a title buffer's copy has, or has not, a side in the card's memory
 /// ([`card_for`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CardChoice {
     /// It has.
     OnCard,
+    /// It has, from the card reserve ([`card_reserve`]).
+    Reserved,
     /// `VICTORY_CARD_BUFFERS=0`.
     Off,
     /// Smaller than [`card_limits`]' least, or 1 GiB or more.
@@ -249,6 +358,7 @@ impl CardChoice {
     fn says(self) -> &'static str {
         match self {
             Self::OnCard => "on the card",
+            Self::Reserved => "on the card (from the reserve)",
             Self::Off => "kept in the PC's memory (card copies off)",
             Self::Size => "kept in the PC's memory (size outside the limits)",
             Self::NoHost => "kept in the PC's memory (no host for card copies)",
@@ -304,11 +414,11 @@ impl CardDecision {
 /// [`card_limits`] and below 1 GiB (the compare counts in 32 bits), and the
 /// host has what it takes (`Host::card_ready`). With why, and what the
 /// choice was made on.
-fn card_for(size: u64) -> (Option<ID3D12Resource>, CardDecision) {
+fn card_for(size: u64) -> (Option<ID3D12Resource>, CardDecision, u64) {
     let mut d = CardDecision { choice: CardChoice::OnCard, budget: 0, used: 0, line: 0, alive: CARD_BYTES[0].load(Ordering::Relaxed) };
     let no = |mut d: CardDecision, why| {
         d.choice = why;
-        (None, d)
+        (None, d, 0)
     };
     if !cards() {
         return no(d, CardChoice::Off);
@@ -328,22 +438,50 @@ fn card_for(size: u64) -> (Option<ID3D12Resource>, CardDecision) {
     // queue's own rule (`resource::room`: nine tenths of the budget) counts
     // them, so the card's use stays where it was and the textures' share
     // shrinks by the copies' bytes, at most `card_limits`' second number.
+    //
+    // With the card reserve on, a copy is placed from it first, whatever
+    // the textures took, as long as the card stays under its budget; past
+    // the reserve the room rule above holds as before, and past that the
+    // copy stays in the PC's memory (the coherence paths are the same for
+    // every copy, wherever its side is).
+    let mut reserved = 0;
     if let Some([budget, used, ..]) = host.video_memory() {
         (d.budget, d.used, d.line) = (budget, used, room_line(budget, card_room_pct()));
-        if used + size > d.line {
-            return no(d, CardChoice::Room);
+        let need = card_need(size);
+        let reserve = card_reserve(budget);
+        match placement(size, need, used, budget, d.line, reserve, RESERVE_HELD.load(Ordering::Relaxed)) {
+            Placement::Reserve if reserve_take(need, reserve) => {
+                reserved = need;
+                d.choice = CardChoice::Reserved;
+            }
+            _ if used + size <= d.line => {
+                if reserve > 0 {
+                    RESERVE_COUNTS[1].fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            _ => {
+                if reserve > 0 {
+                    RESERVE_COUNTS[1].fetch_add(1, Ordering::Relaxed);
+                }
+                return no(d, CardChoice::Room);
+            }
         }
     }
     if CARD_BYTES[0].fetch_add(size, Ordering::Relaxed) + size > most {
         CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
+        reserve_give(reserved);
         return no(d, CardChoice::Total);
     }
     let buffer = host.uav_buffer(size);
     if buffer.is_none() {
         CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
+        reserve_give(reserved);
         return no(d, CardChoice::NotMade);
     }
-    (buffer, d)
+    if reserved > 0 {
+        RESERVE_COUNTS[0].fetch_add(1, Ordering::Relaxed);
+    }
+    (buffer, d, reserved)
 }
 
 /// The most bytes of windows outside buffers whose copies go to the card's
@@ -527,7 +665,7 @@ fn card_span_of(start: usize, from: usize, to: usize) -> CardSpan {
 
 #[cfg(test)]
 mod card_room_tests {
-    use super::{CardChoice, room_line, room_pct};
+    use super::{CardChoice, Placement, card_hash_bytes, card_need, placement, reserve_cap, reserve_max_pct, room_line, room_pct};
 
     /// Unset or not a whole number from 50 to 95: 80, the rule as it was.
     #[test]
@@ -558,12 +696,60 @@ mod card_room_tests {
         assert!(used + size <= room_line(budget, 90), "on the card at 90 %");
     }
 
+    /// The reserve is what was asked, never more than its share of the
+    /// budget; the share's text is checked.
+    #[test]
+    fn reserve_is_capped_by_the_budget() {
+        let budget = 10_805u64 << 20;
+        assert_eq!(reserve_cap(512 << 20, budget, 10), 512 << 20);
+        assert_eq!(reserve_cap(4096 << 20, budget, 10), budget / 100 * 10);
+        assert_eq!(reserve_cap(0, budget, 10), 0);
+        assert_eq!(reserve_max_pct(None), 10);
+        assert_eq!(reserve_max_pct(Some(" 15 ")), 15);
+        assert_eq!(reserve_max_pct(Some("0")), 10);
+        assert_eq!(reserve_max_pct(Some("40")), 10);
+    }
+
+    /// A copy's card memory counts its "before" hashes as well as its side.
+    #[test]
+    fn need_counts_the_hashes() {
+        let size = 94_371_840u64;
+        assert_eq!(card_need(size), size + card_hash_bytes(size));
+        assert!(card_need(size) > size);
+    }
+
+    /// The capture's case: a 90 MiB buffer made when textures hold 86 % of
+    /// the card. The room rule at 80 % keeps it in the PC's memory; the
+    /// reserve places it, whatever came first, while the card stays under
+    /// its budget; a short reserve falls back to the room rule; off, it is
+    /// the old rule exactly.
+    #[test]
+    fn placement_prefers_the_reserve_then_the_room_rule() {
+        let budget = 10_381u64 << 20;
+        let used = 8_956u64 << 20;
+        let size = 94_371_840u64;
+        let need = card_need(size);
+        let line = room_line(budget, 80);
+        let reserve = reserve_cap(1024 << 20, budget, 10);
+        assert_eq!(placement(size, need, used, budget, line, 0, 0), Placement::No, "off: as before");
+        assert_eq!(placement(size, need, used, budget, line, reserve, 0), Placement::Reserve);
+        // The reserve held by earlier copies leaves no room: the room rule.
+        assert_eq!(placement(size, need, used, budget, line, reserve, reserve - need + 1), Placement::No);
+        let low = 7_000u64 << 20;
+        assert_eq!(placement(size, need, low, budget, line, reserve, reserve), Placement::Room);
+        // Never past the budget, reserve or not.
+        assert_eq!(placement(size, need, budget - need + 1, budget, line, reserve, 0), Placement::No);
+        // At 90 % (CARD-ROOM) the same copy fits by the room rule alone.
+        assert_eq!(placement(size, need, used, budget, room_line(budget, 90), 0, 0), Placement::Room);
+    }
+
     /// Every choice says where the copy went, and the log can tell them
     /// apart.
     #[test]
     fn choices_are_told_apart() {
         let all = [
             CardChoice::OnCard,
+            CardChoice::Reserved,
             CardChoice::Off,
             CardChoice::Size,
             CardChoice::NoHost,
@@ -573,7 +759,8 @@ mod card_room_tests {
         ];
         let mut said: Vec<&str> = all.iter().map(|c| c.says()).collect();
         assert!(said[0] == "on the card");
-        assert!(said[1..].iter().all(|s| s.starts_with("kept in the PC's memory (")));
+        assert!(said[1].starts_with("on the card ("));
+        assert!(said[2..].iter().all(|s| s.starts_with("kept in the PC's memory (")));
         said.sort_unstable();
         said.dedup();
         assert_eq!(said.len(), all.len());
@@ -1729,6 +1916,7 @@ impl Drop for Shadow {
             if card.before.get_mut().unwrap_or_else(|e| e.into_inner()).is_some() {
                 CARD_BYTES[1].fetch_sub(card_hash_bytes(card.size), Ordering::Relaxed);
             }
+            reserve_give(card.reserved);
         }
     }
 }
@@ -3238,7 +3426,7 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
         crate::host::name(&buffer, || format!("title buffer {:#x}+{len:#x}", key.0));
         // A big one, with `cards`: shaders get a buffer in the card's own
         // memory, and the one just made is the CPU's side.
-        let (on_card, decision) = card_for(size);
+        let (on_card, decision, reserved) = card_for(size);
         decision.log(len);
         let (buffer, card) = match on_card {
             Some(on_card) => {
@@ -3254,6 +3442,7 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
                     dirty: Mutex::default(),
                     sent: Mutex::default(),
                     size,
+                    reserved,
                 };
                 (on_card, Some(card))
             }
@@ -3470,6 +3659,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
                 dirty: Mutex::default(),
                 sent: Mutex::default(),
                 size: len,
+                reserved: 0,
             };
             (on_card, Some(card))
         }
