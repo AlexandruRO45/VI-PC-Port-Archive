@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T23:14:46Z",
+  "generated_at": "2026-11-30T23:16:18Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 537,
-    "needing_tests": 206,
+    "needing_tests": 205,
     "ready_to_merge": 34,
-    "llm_cached": 206,
-    "llm_calls_this_run": 4
+    "llm_cached": 205,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -3617,39 +3617,6 @@
         "Author states the change is defensive and does not alter bound addresses on the reported setup, so the fix is unexercised there.",
         "New unit test covers window_view only, not prepare_two_pass_stage itself; the two-pass bind path lacks direct coverage.",
         "Cross-reference to #2920 is incomplete (trailing comment cut off) and the link to that issue is only described as possibly related."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3039,
-      "title": "D3D12.X: XCL_TEXTURE_SYSMEM puts streamed texture levels in system memory",
-      "url": "https://github.com/xcl-dev/xcl/pull/3039",
-      "author": "treybertram06",
-      "base": "main",
-      "head_sha": "97715129a6df100b489ff8d8b59c9438a90e2952",
-      "updated_at": "2026-11-30T22:53:52Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:hle",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_TEXTURE_SYSMEM=1 and XCL_TEXTURE_LEVEL_PAGES=1, confirm streamed texture levels come from system-memory pool heaps, render targets stay in video memory, and freed pages reuse after cooling. Run the new unit test",
-      "red_flags": [
-        "Title and summary describe vram.rs and XCL_TEXTURE_SYSMEM, but the visible diff only changes sparse.rs and uses XCL_SPARSE_SYSMEM; the PR ma",
-        "Diff is truncated before the vram.rs changes and the named test, so that code and its test could not be reviewed.",
-        "Shared sysmem pool logic with SYS bit-31 tagging and cooling queues touches residency and budget accounting; a memory-budget regression test"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
