@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T17:16:47Z",
+  "generated_at": "2026-11-30T17:18:36Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 525,
-    "needing_tests": 221,
+    "gate_passing_candidates": 526,
+    "needing_tests": 222,
     "ready_to_merge": 25,
-    "llm_cached": 221,
-    "llm_calls_this_run": 0
+    "llm_cached": 222,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1098,6 +1098,37 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3537,
+      "title": "D3D12.X: small render targets in unwatched memory keep being re-checked (glyph caches)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3537",
+      "author": "throny",
+      "base": "main",
+      "head_sha": "cd0a6883ee53540e1743b75778c93b1c9aca1cca",
+      "updated_at": "2026-11-30T17:07:33Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new stream_recheck unit test and a 60s smoke run with XCL_UMA_DRIVER=mixed set. Confirm glyph text fills in fully late in the run and frame time shows no regression from the steady re-checks.",
+      "red_flags": [
+        "Steady targets are never retired, so every live small render target keeps a recheck entry and adds whole-content hashing up to 512 KiB every",
+        "stream_fingerprint copies the full texture via read_committed before hashing, adding allocation and copy cost not bounded by the per-frame b",
+        "The diff is truncated before the new test body ends, so the test's assertions and the budget-deferral path cannot be fully verified from the"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
