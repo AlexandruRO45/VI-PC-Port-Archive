@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T13:48:40Z",
+  "generated_at": "2026-11-30T14:01:10Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 492,
-    "needing_tests": 212,
+    "gate_passing_candidates": 491,
+    "needing_tests": 211,
     "ready_to_merge": 11,
-    "llm_cached": 212,
+    "llm_cached": 211,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1338,36 +1338,6 @@
         "Diff is truncated; the is_complete helper and the rest of prepare_texture_download are not visible, so the full change cannot be verified.",
         "Idle pool entries hold device references up to 1 GiB of readback buffers and 1024 command sets, which may delay device release.",
         "A stale comment about rejected entries sits above a doc comment on drain_buffers, and the wording does not match the code."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3512,
-      "title": "D3D12.X: warn when a root argument write runs past its parameter",
-      "url": "https://github.com/xcl-dev/xcl/pull/3512",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "2479044be2b43c6bcd583d921a255783cd37e47e",
-      "updated_at": "2026-11-30T13:10:37Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Trigger a root argument write that overruns its parameter and confirm one warning per distinct shape, capped at 8, with correct dword counts. Confirm the written data is unchanged and normal writes produce no log lines.",
-      "red_flags": [
-        "Mutex is locked on every overrun, including after the 8-shape cap is reached; an atomic early-out would avoid that lock.",
-        "Dword counts use integer division by 4, so non-multiple-of-4 byte lengths are silently truncated in the log."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
