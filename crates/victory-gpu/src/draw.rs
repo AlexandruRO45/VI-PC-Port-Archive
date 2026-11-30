@@ -421,21 +421,23 @@ impl State {
                 );
                 continue;
             };
-            let Some(texture) = crate::resource::host_resource(record.resource) else {
+            let Some(copy) = crate::resource::host_copy(record.resource) else {
                 continue;
             };
+            list.hold_target_texture(copy.clone());
             self.targets.push(record.resource as usize);
             #[cfg(feature = "diagnostics")]
             crate::capture::note_target(list, record.resource);
-            rtvs.push(host.rtv(&texture, record.desc().as_ref()));
+            rtvs.push(host.rtv(&copy.texture, record.desc().as_ref()));
         }
         self.depth = 0;
         let dsv = crate::descriptor::dsv_record(depth).and_then(|record| {
-            let texture = crate::resource::host_resource(record.resource)?;
+            let copy = crate::resource::host_copy(record.resource)?;
+            list.hold_target_texture(copy.clone());
             self.depth = record.resource as usize;
             #[cfg(feature = "diagnostics")]
             crate::capture::note_target(list, record.resource);
-            Some(host.dsv(&texture, record.depth_desc().as_ref()))
+            Some(host.dsv(&copy.texture, record.depth_desc().as_ref()))
         });
         // SAFETY: an open list; the views were just made.
         unsafe {
@@ -3021,6 +3023,52 @@ void main(uint3 id : SV_DispatchThreadID) {
         host.execute(&[&list]);
         assert!((texel() - 64.0 / 255.0).abs() < 1e-6, "made again with its bytes");
         assert_eq!(crate::texture::uploads(object), 1, "uploaded into the new one");
+    }
+
+    /// A render target is a use of its host copy as soon as it is bound:
+    /// the title texture's copy may be given up before another target
+    /// state is recorded, but the list must still hold the copy its first
+    /// target view names. NVIDIA's driver reads that previous view while
+    /// the later `OMSetRenderTargets` is recorded and crashes if its
+    /// resource is gone.
+    #[test]
+    fn a_bound_render_target_is_kept_when_its_host_copy_is_given_up() {
+        let Some(host) = crate::host::host() else {
+            return; // no host GPU here
+        };
+        let address = title_memory(64 * 64 * 4);
+        let object = texture_at_address(address, &texture_words(64, 64, 28, 0, 1));
+        let mut record = [0u8; 128];
+        let handle = record.as_mut_ptr() as u64;
+        crate::descriptor::create_rtv(std::ptr::null(), object, std::ptr::null(), handle);
+        let list = host.new_list().expect("a host list");
+        let mut state = State::default();
+        state.set_targets(&list, &[handle], 0);
+        let old = crate::resource::host_copy(object).expect("a host copy");
+        assert!(list.holds_target_texture(&old), "held from the bind");
+
+        // A copy the GPU writes is never among `evict`'s candidates; give
+        // it up directly, the way a pass that did take it would (`give_up`
+        // clears the title textures' holds on it).
+        let gone: crate::resource::Owned = (old.clone(), vec![object as usize]);
+        let (given, _) =
+            crate::resource::evict_among(&[gone], &Default::default(), crate::queue::presented(), u64::MAX, u64::MAX);
+        assert_eq!(given, 1, "the bound copy was given up");
+        assert!(crate::resource::made_copy(object).is_none(), "the title texture let go");
+        assert!(list.holds_target_texture(&old), "the recorded target still holds it");
+
+        // Binding the same title view again after the give-up must still
+        // find the first copy alive: before the fix this second
+        // `OMSetRenderTargets` reproduced the driver crash. Since the
+        // list's hold keeps the memory's shared copy upgradeable, the same
+        // copy may simply be used again; either way the old target remains
+        // valid.
+        state.set_targets(&list, &[handle], 0);
+        let new = crate::resource::host_copy(object).expect("a host copy again");
+        assert!(list.holds_target_texture(&old), "the old target remains held");
+        assert!(list.holds_target_texture(&new), "the new target is held too");
+        list.close();
+        host.execute(&[&list]);
     }
 
     /// Textures brought up in one submission share staging space (parts

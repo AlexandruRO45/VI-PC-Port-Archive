@@ -799,6 +799,12 @@ pub(crate) struct HostList {
     /// list names alive until it is reset, even if the title releases the
     /// resource first.
     states: Mutex<States>,
+    /// Host copies whose render-target or depth views the list names. They
+    /// are held from `OMSetRenderTargets`, not only from the first draw with
+    /// them: NVIDIA's driver inspects the previous target's view while a
+    /// later target change is recorded, and a copy evicted in between makes
+    /// that view's driver object a null dereference.
+    target_textures: Mutex<std::collections::HashMap<usize, std::sync::Arc<crate::resource::HostTexture>>>,
     /// Depth textures with a writable twin the list uses (`crate::twin`),
     /// by host copy: the side its first use needs and the side it leaves
     /// newer.
@@ -1133,6 +1139,7 @@ impl Host {
                 deferred: Mutex::default(),
                 scratch: Mutex::default(),
                 states: Mutex::default(),
+                target_textures: Mutex::default(),
                 twins: Mutex::default(),
                 rebind: false.into(),
                 ours: false.into(),
@@ -1783,6 +1790,10 @@ impl HostList {
     pub(crate) fn reset(&self) {
         *self.deferred() = Deferred::default();
         self.states.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.target_textures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.twins.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clear();
         #[cfg(feature = "diagnostics")]
@@ -1802,6 +1813,32 @@ impl HostList {
         if let Err(e) = reset {
             fail(format_args!("a host command list did not reset ({e})"));
         }
+    }
+
+    /// Holds a host copy whose render-target or depth view this list names,
+    /// without changing its tracked state. Target views are made when the
+    /// target state is bound; the first draw may be much later (or never
+    /// come before another target state), while eviction runs independently.
+    /// Keeping the copy here makes the driver-side view object's resource
+    /// live for the whole open list, as D3D12 requires.
+    pub(crate) fn hold_target_texture(
+        &self,
+        copy: std::sync::Arc<crate::resource::HostTexture>,
+    ) {
+        copy.stamp();
+        self.target_textures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(std::sync::Arc::as_ptr(&copy) as usize, copy);
+    }
+
+    /// Whether the list holds this target copy (tests).
+    #[cfg(test)]
+    pub(crate) fn holds_target_texture(&self, copy: &std::sync::Arc<crate::resource::HostTexture>) -> bool {
+        self.target_textures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&(std::sync::Arc::as_ptr(copy) as usize))
     }
 
     /// Moves a title texture's host copy to `wanted` (a host state) in this
