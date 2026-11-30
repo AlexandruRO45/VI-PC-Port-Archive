@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T18:26:38Z",
+  "generated_at": "2026-11-30T18:28:08Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 528,
@@ -980,7 +980,7 @@
       "author": "Lucasyudi",
       "base": "main",
       "head_sha": "b558ec333047102add1ba3c5ec38c594cd25c087",
-      "updated_at": "2026-11-30T16:08:48Z",
+      "updated_at": "2026-11-30T18:25:50Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
