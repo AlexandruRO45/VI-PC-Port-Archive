@@ -1477,6 +1477,18 @@ either a rendered one (mean grey difference 0.05 to 0.3 of 255 against its own r
   +0.31 +-0.46 ms, means +0.12 +-0.58, p90 +0.47 +-0.96, the card -0.24 +-0.32, the submitting thread +1.56 +-0.25
   (the search and the writers' merges). On by default; whether the torn cars and people are gone is for a walk with
   traffic to tell (`LEONIDA_CROSS_COPY=0` turns it off).
+- **Our own lists take 7 to 8 ms of the card's 70 a frame** (run d263, `LEONIDA_OWN_STAMPS=1`, a timestamp at the
+  start and end of each, standing at 1080 to 1440 lines, no generated frames): the sends to copies in the card's
+  memory with their hash passes 3.1 to 3.9 ms in 12 to 14 lists (27 MB a frame over the bus, in 77,000 to 100,000
+  ranges), the compares behind submissions 3.4 to 4.7 ms in 17.5 (10,100 pieces of 64 KiB, 370 of them fetched),
+  the copies between copies of `LEONIDA_CROSS_COPY` 0.02 to 0.04 ms. The indirect batches' clamp passes (3.6 ms in
+  the timing run) are in the title's lists, not these.
+- **Only the changed dwords sent up do not pay** (`LEONIDA_SEND_CHANGED`, off since run tile1-0; nameable in
+  `LEONIDA_AB` now). Its sends take 1.2 to 1.7 ms of the card (5.5 MB a frame, 280,000 ranges; run d264). By turns of
+  4 s standing (run d266, 93 phases): the card -1.95 +-0.16 ms, the submitting thread +5.08 +-0.36, the frame's median
+  +0.77 +-0.33, means +0.87 +-0.32, p90 +0.99 +-0.72: the submitting thread holds the frame as much as the card does,
+  and the compare and the ranges cost it more than the card saves. A recorded tour with it on (run d265, 468 frames)
+  had no fault (rooms lit, no torn geometry; the flagged cells were reflections and edges in a fast turn). Off.
 - **A driver shader cache moved aside was not told by the launcher** (2026-11-30). NVIDIA's cache files for
   `leonida.exe` were full again (two of 4 GB: every start's precompile made the same 4,873 pipelines, 9 minutes, and
   the driver kept none). Moved aside to `G:\gta6port\DXCache-leonida-old-1130`, the driver made files of the same
