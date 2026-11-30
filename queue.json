@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T19:55:06Z",
+  "generated_at": "2026-11-30T19:58:47Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 535,
-    "needing_tests": 204,
-    "ready_to_merge": 31,
-    "llm_cached": 204,
+    "needing_tests": 202,
+    "ready_to_merge": 32,
+    "llm_cached": 202,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1005,37 +1005,6 @@
         "Cap of 4 is tuned from one 32-thread CPU on one Wine version; behavior on other core counts and Wine builds is unverified.",
         "Reduces default parallelism for all Wine users, including those where more DXC threads help; the NVIDIA OOM result is cited from an external",
         "The PR description is truncated mid-sentence ('keeps more slack f'), so the rationale for 4 over 2 is incomplete."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1616,
-      "title": "Recompiler: invalidate SGPR state on S_MOVRELSD_2_B32 in upper_lanes",
-      "url": "https://github.com/xcl-dev/xcl/pull/1616",
-      "author": "OtavioTadeu",
-      "base": "main",
-      "head_sha": "fd75fde65eef0683e7a15f529f022db282df706a",
-      "updated_at": "2026-11-30T19:50:48Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the recompiler unit tests, including the new movrelsd2_invalidates_sgprs. Confirm S_MOVRELSD_2_B32 and S_MOVRELSD_B32 both clear SGPR abstract state the way S_MOVRELD* does.",
-      "red_flags": [
-        "Only S_MOVRELSD_2_B32 is covered by the new test; S_MOVRELSD_B32 and other S_MOVRELSD variants have no direct coverage.",
-        "The starts_with prefix check also matches any future S_MOVRELSD* opcode, which may over-invalidate state without a test to confirm it is int"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5250,33 +5219,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1886,
-      "title": "XAudio2: reject streams wider than two channels",
-      "url": "https://github.com/xcl-dev/xcl/pull/1886",
-      "author": "mokkamokacaffe",
-      "base": "main",
-      "head_sha": "91deb1b989d74934b158f99af23cf3d039908677",
-      "updated_at": "2026-11-29T22:07:42Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the xcl unit tests, confirming the new decoder test passes and that a valid 2+1 configuration still constructs. Confirm the existing XMA2 decode tests still pass.",
-      "red_flags": [
-        "MAX_CHANNELS_PER_STREAM is used but its definition is not in the diff; verify it equals 2",
-        "Test asserts exact error message strings, so future wording changes will break it"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1827,
       "title": "D3D12.X: isolate rendering artifacts by shader hash",
       "url": "https://github.com/xcl-dev/xcl/pull/1827",
@@ -6339,6 +6281,16 @@
       "checked_by": [
         "BBareth",
         "Elytes"
+      ]
+    },
+    {
+      "number": 1616,
+      "title": "Recompiler: invalidate SGPR state on S_MOVRELSD_2_B32 in upper_lanes",
+      "url": "https://github.com/xcl-dev/xcl/pull/1616",
+      "head_sha": "fd75fde65eef0683e7a15f529f022db282df706a",
+      "checked_by": [
+        "BBareth",
+        "saintwolf"
       ]
     },
     {
