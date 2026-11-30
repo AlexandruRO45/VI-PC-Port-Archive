@@ -3566,15 +3566,47 @@ mod merge_tests {
         let runs_v = bench(1000, || {
             std::hint::black_box(changed_runs(std::hint::black_box(&gpu), std::hint::black_box(&old)));
         });
-        let (mut host_s, mut ts_vec, mut r_s) = (gpu.clone(), title0.clone(), Vec::new());
+        let (mut host_s, mut ts_vec, mut mask_s, mut r_s) = (gpu.clone(), Vec::new(), Vec::new(), Vec::new());
         let back_s = bench(500, || {
             host_s.copy_from_slice(&gpu);
-            ts_vec.copy_from_slice(&title0);
             r_s.clear();
-            super::back_piece_scalar(&mut host_s, &old, &mut ts_vec, &mut r_s, 0);
+            if let Some(first) = super::first_difference(&host_s, &old) {
+                let last = super::last_difference(&host_s, &old).unwrap_or(first);
+                let len = last + 1 - first;
+                let (h_slice, o_slice) = (&mut host_s[first..=last], &old[first..=last]);
+                ts_vec.clear();
+                ts_vec.resize(len, 0);
+                ts_vec.copy_from_slice(&title0[first..first + len]);
+                mask_s.clear();
+                mask_s.resize(len, 0);
+                let mut differs = 0u8;
+                for (((t, h), o), m) in ts_vec.iter_mut().zip(h_slice.iter_mut()).zip(o_slice).zip(mask_s.iter_mut()) {
+                    let g = if (*h != *o) & (*t == *o) { 0xffu8 } else { 0 };
+                    let merged = (*t & !g) | (*h & g);
+                    *m = merged ^ *t;
+                    differs |= *m;
+                    *t = merged;
+                    *h = merged;
+                }
+                if differs != 0 {
+                    let mut i = 0;
+                    while i < len {
+                        while i < len && mask_s[i] == 0 {
+                            i += 1;
+                        }
+                        let start = i;
+                        while i < len && mask_s[i] != 0 {
+                            i += 1;
+                        }
+                        if i > start {
+                            r_s.push((start, i - start));
+                        }
+                    }
+                }
+            }
             std::hint::black_box(&r_s);
         });
-        let (mut host_v, mut tv_vec, mut mask_v, mut r_v) = (gpu.clone(), title0.clone(), Vec::new(), Vec::new());
+        let (mut host_v, mut tv_vec, mut mask_v, mut r_v) = (gpu.clone(), Vec::new(), Vec::new(), Vec::new());
         let back_v = bench(500, || {
             host_v.copy_from_slice(&gpu);
             let _ = back_piece(&mut host_v, &old, &mut tv_vec, &mut mask_v, &mut r_v, |off, into| {
