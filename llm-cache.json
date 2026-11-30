@@ -32,17 +32,6 @@
       "test_tier": 1,
       "testing_hint": "Run the new tls_slot_zero integration tests and confirm TLS slot 0/k exchange works with threads starting and exiting concurrently, including a thread killed via TerminateThread not blocking later slot swaps."
     },
-    "1119:df3676101e0a3f03f5ae35575bdbffc39c40d1ce": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Test shares a static CALLS counter that is never reset; ordering or parallel runs of other tests could affect the count",
-        "No test covers the real LoadLibrary race where a thread event overlaps a DLL being mapped",
-        "Test modules use base 0 and entry_rva 0, so DllMain gating is not exercised with a real entry point"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the xcl loader unit tests, including thread_callbacks_wait_for_a_dll_to_be_initialised. Confirm that a DLL-thread-event callback is not run before initialisation, and that the executable still receives callbacks."
-    },
     "1149:41c43053b10628515a0f528263b7fbf42e3190c7": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
