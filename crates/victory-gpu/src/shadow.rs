@@ -1837,6 +1837,9 @@ mod wide_tests {
         let data = Box::leak(Box::new([0x63u8, 0x97, 0x21, 0x45]));
         let start = data.as_ptr() as usize;
         let shadow = super::Shadow::unbacked(start as u64, data.as_mut_ptr(), 4, false);
+        // Start with four initialized, different bytes: even a deferred copy
+        // leaves a snapshot that is safe to inspect.
+        *shadow.before.lock().unwrap_or_else(|e| e.into_inner()) = Some(vec![0; 4]);
         shadow.writing(start, 4);
         let before = shadow.before.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(&before.as_ref().unwrap()[..4], &[0x63, 0x97, 0x21, 0x45]);
