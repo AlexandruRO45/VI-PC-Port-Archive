@@ -220,8 +220,10 @@ mod tests {
         let s = t.take().unwrap();
         // ceil(0.95 * 20) = 19, ceil(0.99 * 20) = 20, ceil(0.5 * 20) = 10.
         assert_eq!((s.p50, s.p95, s.p99), (10.0, 19.0, 20.0));
-        // 0.95 * 100 is 95.00000000000001 in f64, whose ceil would take the
-        // 96th: whole-number ranks take the 95th.
+        // Ranks are whole numbers, (percent * n).div_ceil(100), so no float
+        // can move one. For 50, 95 and 99 a float rank, ceil(p / 100 * n),
+        // happens to agree for every n up to 4096: this case pins the
+        // direction (up, not down) at 100 frames.
         for ms in 1..=100 {
             t.push(ms as f32);
         }
