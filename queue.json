@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T08:11:59Z",
+  "generated_at": "2026-11-30T08:13:25Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 426,
-    "needing_tests": 179,
-    "ready_to_merge": 4,
-    "llm_cached": 179,
-    "llm_calls_this_run": 0
+    "needing_tests": 180,
+    "ready_to_merge": 3,
+    "llm_cached": 180,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -833,6 +833,37 @@
       "red_flags": [
         "Process-wide statics (PC_INIT_FAILED, FORCED_INIT) change behaviour for every family, not only XAsync and XAccessibility; check other famili",
         "The new test returns early with a skip message when no system xgameruntime.dll is present, so it can pass without exercising anything on suc"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3514,
+      "title": "D3D12.X: reuse the command objects and readback buffers of texture downloads",
+      "url": "https://github.com/xcl-dev/xcl/pull/3514",
+      "author": "BBareth",
+      "base": "main",
+      "head_sha": "3e00f2b6b9ae51572772d65bac7ec8a2a636d6c0",
+      "updated_at": "2026-11-30T07:58:57Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the three download_pool CPU unit tests, then a smoke run with many texture downloads to confirm readback data stays correct, pooled objects are reused, and fences complete without hangs.",
+      "red_flags": [
+        "Diff is truncated mid-expression in prepare_texture_download, so the reset/fallback path cannot be fully reviewed",
+        "PendingDownload::is_complete is called in Drop but its definition is not in the shown diff",
+        "Static DOWNLOAD_POOL holds COM device and fence references; pooled objects may outlive devices or delay teardown"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5389,16 +5420,6 @@
       "checked_by": [
         "johnbf8x",
         "jsalzy"
-      ]
-    },
-    {
-      "number": 2955,
-      "title": "D3D12.X: with XCL_LOOK_STATS=2 split a present's time on the submitter",
-      "url": "https://github.com/xcl-dev/xcl/pull/2955",
-      "head_sha": "2aeec61c045fe315ae3f0ed6e6d4f1e03b05417b",
-      "checked_by": [
-        "jsalzy",
-        "tiagonleal"
       ]
     },
     {
