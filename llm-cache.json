@@ -2386,18 +2386,6 @@
       "test_tier": 3,
       "testing_hint": "Run the new gradient comparison tests on the GPU runner and confirm each draw selects the expected mip, including infinite and NaN gradient cases. Confirm draw_on_multi and the shared-queue path still pass."
     },
-    "3513:466b75c54d3e28b3895c491b1ccef43b38f2db4d": {
-      "gpu_targets": [
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Comment cites rdna2::vgpr_uses but the description cites mimg_vgpr_uses (rdna2.rs:613); the reference should be made consistent.",
-        "Self-moves only mask the symptom: the test no longer checks that a D16 resinfo writes exactly two VGPRs, and a four-VGPR write would also pa"
-      ],
-      "test_tier": 2,
-      "testing_hint": "On an RDNA2 GPU, run gpu_direct_image_get_resinfo_d16 and confirm it passes, with the left value no longer 0 for the 2D D16 resinfo case. Confirm the other resinfo tests still pass."
-    },
     "3514:58815f7c3f3c0e17df5cb70f80b33c9ac9a6a319": {
       "gpu_targets": [
         "nvidia",

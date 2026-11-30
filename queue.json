@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T12:50:51Z",
+  "generated_at": "2026-11-30T12:55:51Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 488,
-    "needing_tests": 211,
-    "ready_to_merge": 10,
-    "llm_cached": 211,
+    "needing_tests": 210,
+    "ready_to_merge": 11,
+    "llm_cached": 210,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -85,7 +85,7 @@
       "author": "adiologydev",
       "base": "main",
       "head_sha": "03ceddb0be3d06287ca21ae800dbb0d7f98049e7",
-      "updated_at": "2026-11-30T10:12:01Z",
+      "updated_at": "2026-11-30T12:50:50Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -681,38 +681,6 @@
         "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
         "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
         "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3513,
-      "title": "Tests: name the trailing VGPRs in the D16 resinfo kernel test",
-      "url": "https://github.com/xcl-dev/xcl/pull/3513",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "466b75c54d3e28b3895c491b1ccef43b38f2db4d",
-      "updated_at": "2026-11-30T12:48:52Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "tiagonleal"
-      ],
-      "disagrees": false,
-      "testing_hint": "On an RDNA2 GPU, run gpu_direct_image_get_resinfo_d16 and confirm it passes, with the left value no longer 0 for the 2D D16 resinfo case. Confirm the other resinfo tests still pass.",
-      "red_flags": [
-        "Comment cites rdna2::vgpr_uses but the description cites mimg_vgpr_uses (rdna2.rs:613); the reference should be made consistent.",
-        "Self-moves only mask the symptom: the test no longer checks that a D16 resinfo writes exactly two VGPRs, and a four-VGPR write would also pa"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6444,6 +6412,16 @@
       "head_sha": "dc899d5f7c538a13f58b95c697c44ce2f3481481",
       "checked_by": [
         "Elytes",
+        "tiagonleal"
+      ]
+    },
+    {
+      "number": 3513,
+      "title": "Tests: name the trailing VGPRs in the D16 resinfo kernel test",
+      "url": "https://github.com/xcl-dev/xcl/pull/3513",
+      "head_sha": "466b75c54d3e28b3895c491b1ccef43b38f2db4d",
+      "checked_by": [
+        "saintwolf",
         "tiagonleal"
       ]
     }
