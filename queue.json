@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T01:17:06Z",
+  "generated_at": "2026-11-30T01:18:17Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 391,
-    "needing_tests": 177,
+    "needing_tests": 178,
     "ready_to_merge": 7,
     "llm_cached": 177,
     "llm_calls_this_run": 0
@@ -3787,6 +3787,32 @@
       "red_flags": [
         "Comment stripping is regex-based; a quote character inside a comment can start a quoted-field match and change what gets stripped.",
         "Test writes output under a hardcoded crates/xcl path and only checks substrings, so it does not verify the full generated table."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2680,
+      "title": "Document optional UMA window layouts",
+      "url": "https://github.com/xcl-dev/xcl/pull/2680",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "4ed94c966a21a3ac0c5bb932a4f9e49362006338",
+      "updated_at": "2026-11-26T06:01:01Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm the README Memory row renders correctly and that the XCL_HEAP_WINDOWS and XCL_UMA_WINDOWS names and defaults match the current source.",
+      "red_flags": [
+        "Documents environment variable names and window counts that are not verified by this diff alone"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
