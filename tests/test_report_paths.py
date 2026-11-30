@@ -22,12 +22,12 @@ import report_paths  # noqa: E402
 
 # Tools that use report_paths and must not define their own copy again.
 SHARED = ("anim_index", "awc_manifest", "bink_index", "bvh_index", "gamedata_index", "gamedata_xml",
-          "gen_d3d12_stubs", "glb_inspect", "meshlet_page", "navmesh_index", "odrp_7a", "rbf0_index", "rbf0_tree",
-          "rpf_probe", "rtti_scan", "shader_profile", "tex_headers", "tile_probe", "ttpf_mips", "vertex_types",
-          "world_index", "world_lights_paths", "world_names")
-# The one tool that still carries its own copy (an open pull request edits its call site). Do not add to this list:
+          "gen_d3d12_stubs", "glb_inspect", "meshlet_page", "navmesh_decode", "navmesh_index", "odrp_7a",
+          "rbf0_index", "rbf0_tree", "rpf_probe", "rtti_scan", "shader_profile", "tex_headers", "tile_probe",
+          "ttpf_mips", "vertex_types", "world_index", "world_lights_paths", "world_names")
+# Empty: every tool that compares report paths imports report_paths.same_report_path. Do not add to this list;
 # import report_paths instead.
-LEGACY_COPIES = {"navmesh_decode"}
+LEGACY_COPIES = set()
 
 
 def touch(path):
