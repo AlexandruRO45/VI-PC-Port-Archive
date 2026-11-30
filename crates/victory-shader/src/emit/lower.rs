@@ -6312,9 +6312,12 @@ impl<'a> Lower<'a> {
         if ordered && r.is_ok() {
             self.memory_fence();
         }
+        // The first test of a shared-form version's guard, where a program has several.
+        let flag_guard = i == 0 && self.lift.flag_guards.contains(&b);
+        let r = if flag_guard { r.and_then(|()| self.flag_guard(inst)) } else { r };
         match r {
             Ok(()) => Ok(()),
-            Err(why) if effect => Err(unsupported(offset, why)),
+            Err(why) if effect || flag_guard => Err(unsupported(offset, why)),
             Err(why) => {
                 for &(_, v) in &inst.writes {
                     self.vals.insert(v, Val::Missing(why));
@@ -6322,6 +6325,28 @@ impl<'a> Lower<'a> {
                 Ok(())
             }
         }
+    }
+
+    /// (hardware ray tracing) The guard of a lifted shared-form traversal lets a wave onto the
+    /// ray query only while the host says the title's structures are not built
+    /// (`USER_BVH_EMPTY`), in a program with several such versions: the guards' root words are
+    /// then all `SHARED_ROOT` ([`Self::memory_smem`]) and every version is taken, and
+    /// otherwise none is (`LiftPlan::admit_impl`: the software copy of one must not run after
+    /// the lifted form of another).
+    fn flag_guard(&mut self, inst: &Inst) -> Result<(), Why> {
+        let scc = inst.write(Reg::Scc).ok_or("a guard test without SCC")?;
+        let c = self.cur;
+        let zero = self.s.m.i32(0);
+        let bit = match self.get(scc)? {
+            Val::Bit(x) => x,
+            Val::I32(x) => self.s.m.cmp(c, pred::NE, x, zero),
+            Val::Missing(why) => return Err(why),
+        };
+        let flag = self.host_word(RootType::Other(crate::emit::USER_BVH_EMPTY), 0, 0);
+        let empty = self.s.m.cmp(c, pred::NE, flag, zero);
+        let both = self.s.m.bin(c, Bin::And, bit, empty);
+        self.set(Some(scc), Val::Bit(both));
+        Ok(())
     }
 
     /// Writes to buffers made before are seen, by every group, before those made after.

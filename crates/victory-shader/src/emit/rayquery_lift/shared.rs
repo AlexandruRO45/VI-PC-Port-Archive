@@ -4,15 +4,22 @@ use super::*;
 thread_local! {
     /// Per loop header, the machine offset of the scalar load [`Analyzer::shared_root`] proved
     /// to read the top level's root word, in the program this thread last looked at.
-    static SHARED_ROOTS: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static SHARED_ROOTS: std::cell::RefCell<Vec<(usize, usize, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The root-word load proven for the shared traversal with header `h`.
-pub(super) fn root_load_of(h: usize) -> Option<usize> {
+pub(in crate::emit) fn root_load_of(h: usize) -> Option<usize> {
     SHARED_ROOTS.with(|r| r.borrow().iter().find(|e| e.0 == h).map(|e| e.1))
 }
 
-pub(super) fn forget_root_loads() {
+/// The same load, where [`Analyzer::work_is_exec`] also holds for the traversal with header
+/// `h`: with a root word that passes the entry guard's root tests, the guard's work test
+/// passes too (`ir::SharedRayEntry`), so the guard is decided by the root word alone.
+pub(in crate::emit) fn root_alone_decides(h: usize) -> Option<usize> {
+    SHARED_ROOTS.with(|r| r.borrow().iter().find(|e| e.0 == h && e.2).map(|e| e.1))
+}
+
+pub(in crate::emit) fn forget_root_loads() {
     SHARED_ROOTS.with(|r| r.borrow_mut().clear());
 }
 
@@ -161,12 +168,93 @@ impl Analyzer<'_> {
             0,
         )
         .then_some(())?;
+        let full = self.work_is_exec(h, pre, root, work).is_some();
         SHARED_ROOTS.with(|r| {
             let mut r = r.borrow_mut();
             r.retain(|e| e.0 != h);
-            r.push((h, load.machine.offset));
+            r.push((h, load.machine.offset, full));
         });
         Some(())
+    }
+
+    /// The work mask entering on `pre -> h` is that edge's EXEC where the root word `root`
+    /// (the proven load) is positive. Every lane of EXEC is in it: it is an AND of that EXEC, of
+    /// `root > 0 ? .. : 0` over such a term, and of lane masks that EXEC lies within (the
+    /// program's first EXEC, kept in a register).
+    fn work_is_exec(&self, h: usize, pre: usize, root: Value, work: Value) -> Option<()> {
+        let save = self.p.blocks[h].insts.iter().rev().nth(1)?;
+        if save.name() != "s_and_saveexec_b32" {
+            return None;
+        }
+        let exec = self.incoming_word(save.read(Reg::S(EXEC))?, h, pre)?;
+        let work = self.incoming_word(work, h, pre)?;
+        (self.holds_exec(work, exec, root, save, 0) && self.within_exec(work, exec, save, 0))
+            .then_some(())
+    }
+
+    /// No lane outside `exec` is in `v`: an AND with a term that is `exec`, `.. ? exec : 0`,
+    /// or a lane mask within it.
+    fn within_exec(&self, v: Value, exec: Value, reader: &Inst, depth: u8) -> bool {
+        use Word::{Imm, Ssa};
+        if depth > 8 {
+            return false;
+        }
+        let Ssa(w) = self.copy_word(Ssa(v)) else {
+            return false;
+        };
+        if Ssa(w) == self.copy_word(Ssa(exec)) {
+            return true;
+        }
+        if [v, w].into_iter().any(|m| {
+            matches!((self.st.mask_bits(exec, None), self.st.mask_bits(m, None)),
+                (Some(e), Some(m)) if !self.bools_meet(&[(m, true), (e, false)]))
+        }) {
+            return true;
+        }
+        if let Some([Ssa(a), Ssa(b)]) = self.alu_args(w, "s_and_b32", reader) {
+            return self.within_exec(a, exec, reader, depth + 1)
+                || self.within_exec(b, exec, reader, depth + 1);
+        }
+        if let Some([Ssa(x), Imm(0)]) = self.alu_args(w, "s_cselect_b32", reader) {
+            return self.within_exec(x, exec, reader, depth + 1);
+        }
+        false
+    }
+
+    fn holds_exec(&self, v: Value, exec: Value, root: Value, reader: &Inst, depth: u8) -> bool {
+        use Word::{Imm, Ssa};
+        if depth > 8 {
+            return false;
+        }
+        let Ssa(w) = self.copy_word(Ssa(v)) else {
+            return false;
+        };
+        if Ssa(w) == self.copy_word(Ssa(exec)) {
+            return true;
+        }
+        // (a lane mask every lane of EXEC is in)
+        if [v, w].into_iter().any(|m| {
+            matches!((self.st.mask_bits(exec, None), self.st.mask_bits(m, None)),
+                (Some(e), Some(m)) if !self.bools_meet(&[(e, true), (m, false)]))
+        }) {
+            return true;
+        }
+        if let Some([Ssa(a), Ssa(b)]) = self.alu_args(w, "s_and_b32", reader) {
+            return self.holds_exec(a, exec, root, reader, depth + 1)
+                && self.holds_exec(b, exec, root, reader, depth + 1);
+        }
+        if let Some([Ssa(x), Imm(0)]) = self.alu_args(w, "s_cselect_b32", reader) {
+            let pos = (|| {
+                let pos = self.def_inst(self.def_inst(w)?.1.read(Reg::Scc)?)?.1;
+                let (r, zero) = two_src_operands(pos)?;
+                (pos.name() == "s_cmp_gt_i32"
+                    && const_operand(zero) == Some(0)
+                    && self.copy_word(Word::operand(pos, r)?) == Ssa(root))
+                .then_some(())
+            })();
+            return pos.is_some() && self.holds_exec(x, exec, root, reader, depth + 1);
+        }
+        false
     }
 
     /// The second BLAS enable term is the validity of *this instance's root*.

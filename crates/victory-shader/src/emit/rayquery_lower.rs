@@ -96,6 +96,10 @@ pub(super) struct LiftPlan {
     pub(super) counted_pair: bool,
     /// A loop needs its `stack_stores` removed and the plan cannot remove them.
     stack_refused: bool,
+    /// The first guard block of each shared-form version, where the plan lifts several: the
+    /// test there also asks the host's word "the title's structures are not built"
+    /// (`Lower::flag_guard`), so that every version of the program decides alike.
+    pub(super) flag_guards: HashSet<usize>,
 }
 
 impl LiftPlan {
@@ -111,12 +115,62 @@ impl LiftPlan {
             return Self::software(PAIRED.get() && counted);
         }
         let scalar = x.res.scalar.iter().copied().collect();
+        // (what `shared_root` notes is read per header block: nothing of another program)
+        lift::shared::forget_root_loads();
         let loops = lift::find_ray_loops(x.p, x.st, x.res, &scalar, true);
         let mut all = Self::admit(x, loops, counted);
         if all.stack_refused {
             // (the loops that needed their stack sentinel stores removed left out)
             let loops = lift::find_ray_loops(x.p, x.st, x.res, &scalar, false);
             all = Self::admit(x, loops, counted);
+        }
+        // Several shared-form versions (`entry::peel`), each traversal taken on its own. Each
+        // lift alone leaves what the rest of the program reads as the software traversal
+        // did; what they share is the LDS stack, which `dead_bvh_lds_writes` settles: a
+        // traversal left in software must not come after a lifted one, so the last ones are
+        // tried, as many as go.
+        let shared = ROOT_LOADS.with(|l| l.borrow().iter().any(|r| r.1 == SHARED_ROOT));
+        let found = shared
+            .then(|| lift::isolated_ray_loop_set(x.p, x.st, x.res, &scalar))
+            .unwrap_or_default();
+        // (the traversals taken with nothing else lifted: what the others rest on)
+        let alone: Vec<usize> = found.iter().filter(|e| !e.1).map(|e| e.0.entry_block).collect();
+        let set: Vec<(RayLoop, bool)> = found
+            .into_iter()
+            .filter(|(r, _)| {
+                r.shared_entry
+                    .is_some_and(|(guard, pre)| guard.fast_edges(x.p, pre, r.entry_block).is_some())
+                    // (a timeout test rewritten for one traversal is proven for that one alone)
+                    && r.completed_timeouts.is_empty()
+            })
+            .collect();
+        if shared && std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+            let list: Vec<String> = set
+                .iter()
+                .map(|(r, rests)| format!("B{}@{:#x}{}", r.entry_block, x.p.blocks[r.entry_block].offset, if *rests { " (with the others)" } else { "" }))
+                .collect();
+            eprintln!("RayQuery shared versions taken each on its own: [{}] [{}]", list.join(", "), rt_label());
+        }
+        for first in 0..set.len().saturating_sub(1) {
+            let whole = alone
+                .iter()
+                .all(|h| set[first..].iter().any(|(r, _)| r.entry_block == *h));
+            let mut loops: Vec<RayLoop> = set[first..]
+                .iter()
+                .filter(|(_, rests)| whole || !rests)
+                .map(|(r, _)| r.clone())
+                .collect();
+            if loops.len() < 2 {
+                break;
+            }
+            for (k, r) in loops.iter_mut().enumerate() {
+                r.rq_group = k;
+            }
+            let candidate = Self::admit_impl(x, loops, counted, true);
+            // (more than the joint analysis took, which knows no version's software copy)
+            if candidate.entries.len() > all.entries.len() {
+                return candidate;
+            }
         }
         if !all.entries.is_empty() {
             return all;
@@ -145,6 +199,18 @@ impl LiftPlan {
         // lane to a trace. Keep the complete paired software program in these
         // cases, before substituting metadata, LDS writes or loop tails.
         let mut fast_edges = Vec::new();
+        // Several shared-form versions. One alone is safe by exclusion: a wave that runs its
+        // software copy never ran the lifted one (`dead_bvh_lds_writes`). With several, a wave
+        // could lift an early traversal (its stack stores removed) and run a later one's
+        // software copy, whose stack reads nothing here proves blind to those stores. So
+        // every guard must decide alike: each tests a root word that is a proven load
+        // (`shared_root`), which gives `SHARED_ROOT` while the host says the title's
+        // structures are not built (`Lower::memory_smem`): positive, a box, no instance; the
+        // work test then holds too (`shared::root_alone_decides`); and while the host does
+        // not say so, the first test of every guard fails (`flag_guards`). A dispatch has one
+        // such word: its waves lift every version or none.
+        let several = loops.iter().filter(|r| r.shared_entry.is_some()).count() > 1;
+        let mut flag_guards = HashSet::new();
         for r in &loops {
             let Some((guard, pre)) = r.shared_entry else {
                 continue;
@@ -152,6 +218,27 @@ impl LiftPlan {
             let Some(edges) = guard.fast_edges(x.p, pre, r.entry_block) else {
                 return Self::software(PAIRED.get() && counted);
             };
+            if several {
+                let first = edges[3].0;
+                let scc = x.p.blocks[first].insts[0].write(Reg::Scc);
+                let alike = crate::emit::root_word_given()
+                    && !guard.require_full_work
+                    && lift::shared::root_alone_decides(r.entry_block)
+                        .is_some_and(|at| root_load(at) == Some(SHARED_ROOT))
+                    && matches!(x.st.exits[first], LaneExit::Branch { when, .. }
+                        if matches!(x.st.bools.support(when)[..], [crate::structure::Atom::Uniform(v)] if Some(v) == scc));
+                if !alike {
+                    if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+                        eprintln!(
+                            "RayQuery declined: several shared versions whose guards may decide differently (loop B{}) [{}]",
+                            r.entry_block,
+                            rt_label()
+                        );
+                    }
+                    return Self::software(PAIRED.get() && counted);
+                }
+                flag_guards.insert(first);
+            }
             for (b, next) in edges {
                 let uniform = match x.st.exits[b] {
                     LaneExit::Jump(s) => s == next,
@@ -196,22 +283,27 @@ impl LiftPlan {
         }
         // A shared guest metadata path after a software traversal must keep
         // reading the guest BVH. A previous hardware query can still be valid.
-        let kept_inactive = isolated
-            && !paired
-            && loops.len() == 1
-            && !every_entry_lane_traces(x, &loops[0])
-            && inactive_outputs(x, &loops[0]).is_some_and(|values| {
-                inactive.extend(values);
-                true
-            });
-        let guest_fallback =
-            isolated && loops.len() == 1 && !loops[0].committed_meta_loads.is_empty();
-        if loops.iter().any(|r| {
+        // (isolated: one traversal, or several each taken on its own, `recognize`)
+        let kept: Vec<bool> = loops
+            .iter()
+            .map(|r| {
+                isolated
+                    && !paired
+                    && !every_entry_lane_traces(x, r)
+                    && inactive_outputs(x, r).is_some_and(|values| {
+                        inactive.extend(values);
+                        true
+                    })
+            })
+            .collect();
+        let kept_inactive = kept.first().copied().unwrap_or(false);
+        let guest_fallback = isolated && loops.iter().any(|r| !r.committed_meta_loads.is_empty());
+        if loops.iter().zip(&kept).any(|(r, &kept)| {
             r.outputs
                 .iter()
                 .any(|o| o.output == RayOutput::CompletedWatchdog)
                 && !every_entry_lane_traces(x, r)
-                && !kept_inactive
+                && !kept
         }) {
             if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
                 eprintln!("RayQuery declined: a step count is hidden in a loop not every entering lane traces [{}]", rt_label());
@@ -229,7 +321,12 @@ impl LiftPlan {
             }
             return Self::software(paired && counted);
         }
-        if guest_fallback && !isolated_metadata_safe(x, &loops[0], kept_inactive) {
+        if guest_fallback
+            && loops
+                .iter()
+                .zip(&kept)
+                .any(|(r, &kept)| !r.committed_meta_loads.is_empty() && !isolated_metadata_safe(x, r, kept))
+        {
             if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
                 eprintln!("RayQuery declined: the isolated loop's metadata path is not safe [{}]", rt_label());
             }
@@ -309,7 +406,10 @@ impl LiftPlan {
                 }
             }
         }
-        let mut plan = Self::new(x.p, loops, single_wave, &fast_edges);
+        let mut plan = Self::new(x.p, loops, single_wave, &fast_edges, several);
+        if !plan.entries.is_empty() {
+            plan.flag_guards = flag_guards;
+        }
         plan.counted_pair = PAIRED.get() && counted;
         plan.guest_metadata_fallback = guest_fallback;
         plan.inactive = inactive;
@@ -321,6 +421,7 @@ impl LiftPlan {
         loops: Vec<RayLoop>,
         single_wave: bool,
         fast_edges: &[(usize, usize)],
+        alike: bool,
     ) -> Self {
         let mut plan = Self::default();
         for (idx, rl) in loops.iter().enumerate() {
@@ -356,7 +457,7 @@ impl LiftPlan {
                 }
             }
         }
-        match dead_bvh_lds_writes(p, &plan.entries, &plan.skipped, single_wave, fast_edges) {
+        match dead_bvh_lds_writes(p, &plan.entries, &plan.skipped, single_wave, fast_edges, alike) {
             Ok(Some(dead)) => {
                 plan.dead_lds = true;
                 plan.skip_insts.extend(dead);
@@ -820,12 +921,19 @@ fn is_lds_memory_inst(i: &Inst) -> bool {
 /// An external reader may observe a removed traversal store from another lane or
 /// wave. Reject the whole candidate in that case. Read-only traversal only makes
 /// outside stores dead if no remaining instruction can observe them.
+///
+/// `alike`: every guard of `fast_edges` decides the same way, each time it is reached (several
+/// shared-form versions, `LiftPlan::admit_impl`). A wave then runs either no lifted traversal
+/// (nothing is removed for it: the outside stores stay while a software copy reads) or no
+/// software copy, so a reader only the software sides reach observes nothing removed; the
+/// readers a wave can reach over the fast edges alone are checked as ever.
 fn dead_bvh_lds_writes(
     p: &Program,
     ray_entries: &HashMap<usize, usize>,
     ray_skipped: &HashSet<usize>,
     single_wave: bool,
     fast_edges: &[(usize, usize)],
+    alike: bool,
 ) -> Result<Option<HashSet<Site>>, &'static str> {
     if ray_entries.is_empty() {
         return Ok(None);
@@ -896,7 +1004,14 @@ fn dead_bvh_lds_writes(
                 .find(|(guard, _)| *guard == b)
                 .map_or_else(|| p.blocks[b].exit.successors(), |&(_, next)| vec![next])
         };
-        if !fast_edges.is_empty() {
+        if !fast_edges.is_empty() && alike {
+            let mut work = vec![0];
+            while let Some(b) = work.pop() {
+                if possible.insert(b) {
+                    work.extend(successors(b));
+                }
+            }
+        } else if !fast_edges.is_empty() {
             if ray_entries.len() != 1 {
                 return Err("multiple shared LDS versions");
             }
@@ -1429,23 +1544,23 @@ mod tests {
         let entries = HashMap::from([(1, 0)]);
         let skipped = HashSet::new();
         assert_eq!(
-            dead_bvh_lds_writes(&make(&words), &entries, &skipped, false, &[]),
+            dead_bvh_lds_writes(&make(&words), &entries, &skipped, false, &[], false),
             Ok(Some(HashSet::from([(0, 0)])))
         );
         words.splice(2..2, [0xd8d8_0000, 0x0200_0000]); // add a read outside the lifted region
         assert_eq!(
-            dead_bvh_lds_writes(&make(&words), &entries, &skipped, false, &[]),
+            dead_bvh_lds_writes(&make(&words), &entries, &skipped, false, &[], false),
             Ok(None)
         );
         // The same externally visible read also observes a traversal store:
         // software must execute the region, even if the value is read by another lane.
         words.splice(5..5, [0xd834_0000, 0x100]);
         assert_eq!(
-            dead_bvh_lds_writes(&make(&words), &entries, &skipped, false, &[]),
+            dead_bvh_lds_writes(&make(&words), &entries, &skipped, false, &[], false),
             Err("shared LDS across waves")
         );
         assert_eq!(
-            dead_bvh_lds_writes(&make(&words), &entries, &skipped, true, &[]),
+            dead_bvh_lds_writes(&make(&words), &entries, &skipped, true, &[], false),
             Ok(None)
         );
         // A read after the store remains observable even in one physical wave.
@@ -1454,7 +1569,50 @@ mod tests {
             [0xbf82_0000, 0xd8d8_0000, 0x0200_0000],
         );
         assert_eq!(
-            dead_bvh_lds_writes(&make(&words), &entries, &skipped, true, &[]),
+            dead_bvh_lds_writes(&make(&words), &entries, &skipped, true, &[], false),
+            Err("ds_read_b32")
+        );
+    }
+    #[test]
+    fn several_shared_versions_need_guards_that_decide_alike() {
+        // Two versions in a row: a scalar guard, the lifted traversal (a stack store), its
+        // software copy (a stack read), then the same again.
+        let version = [
+            0xbf84_0003u32, // s_cbranch_scc0 -> the software copy
+            0xd834_0000,
+            0x100, // ds_write_b32 (lifted)
+            0xbf82_0002, // s_branch -> behind the copy
+            0xd8d8_0000,
+            0x0200_0000, // ds_read_b32 (software copy)
+        ];
+        let make = |tail: &[u32]| {
+            let words: Vec<u32> = version.iter().chain(&version).chain(tail).copied().collect();
+            let code = words.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>();
+            crate::ir::build(&code, false, 8).unwrap()
+        };
+        let p = make(&[0xbf81_0000]);
+        let at = |offset: usize| p.blocks.iter().position(|b| b.offset == offset).unwrap();
+        let (g1, f1, g2, f2) = (at(0), at(4), at(24), at(28));
+        let entries = HashMap::from([(f1, 0), (f2, 1)]);
+        let skipped = HashSet::new();
+        let fast = [(g1, f1), (g2, f2)];
+        // The second copy's read could follow the first lifted traversal's removed store.
+        assert_eq!(
+            dead_bvh_lds_writes(&p, &entries, &skipped, true, &fast, false),
+            Err("multiple shared LDS versions")
+        );
+        // Guards that decide alike: a wave runs no copy after a lifted traversal. The copies
+        // still read, so nothing outside is removed.
+        assert_eq!(dead_bvh_lds_writes(&p, &entries, &skipped, true, &fast, true), Ok(None));
+        // Not across waves, which meet in no order.
+        assert_eq!(
+            dead_bvh_lds_writes(&p, &entries, &skipped, false, &fast, true),
+            Err("shared LDS across waves")
+        );
+        // A read every wave reaches behind the lifted traversals still observes their stores.
+        let p = make(&[0xd8d8_0000, 0x0200_0000, 0xbf81_0000]);
+        assert_eq!(
+            dead_bvh_lds_writes(&p, &entries, &skipped, true, &fast, true),
             Err("ds_read_b32")
         );
     }

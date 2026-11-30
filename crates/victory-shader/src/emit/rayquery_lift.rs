@@ -28,7 +28,7 @@ mod address;
 pub(super) mod entry;
 mod initial;
 mod shadow;
-mod shared;
+pub(super) mod shared;
 mod watchdog;
 use address::Word;
 use std::collections::{HashMap, HashSet};
@@ -457,6 +457,11 @@ struct Analyzer<'a> {
     // A single non-reentrant query. Only its post-exit paths read native
     // metadata; all other paths keep the original guest load.
     post_path: Option<(usize, usize, HashSet<usize>)>,
+    /// The traversals lifted with the one looked at, and the blocks that are then not there
+    /// (theirs, and what only their versions' software sides reach), where it is looked at
+    /// on its own with them ([`isolated_ray_loop_set`]): for the step-count rules
+    /// (`watchdog.rs`), which otherwise follow a count through every later block.
+    with_lifted: (Vec<RayLoop>, HashSet<usize>),
     /// Accept a live-out whose post-loop uses only build the address or data of LDS stores
     /// (`stack_store_use`); the stores found are kept in `stack_stores` for the loop.
     stack_stores_ok: bool,
@@ -528,6 +533,109 @@ pub(crate) fn isolated_ray_loops(
             break;
         }
     }
+}
+
+/// Every traversal that is taken when looked at on its own (as [`isolated_ray_loops`] does:
+/// everything else software), in the candidates' order, each as query group 0 and `false`.
+/// Then, `true`: those taken only with all of the first kind lifted (their blocks gone, as in
+/// [`Analyzer::run`]'s later passes: a register one traversal leaves and a later one only
+/// uses as scratch). Such a one may be lifted only together with every one of the first kind.
+pub(crate) fn isolated_ray_loop_set(
+    p: &Program,
+    st: &Structured,
+    res: &Resources,
+    scalar: &HashMap<Site, Address>,
+) -> Vec<(RayLoop, bool)> {
+    let candidates = Analyzer::new(p, st, res, scalar).candidates();
+    let look = |k: usize, lifted: &[RayLoop]| -> Option<RayLoop> {
+        let (h, nodes, sites) = &candidates[k];
+        // (a fresh analysis each: nothing one traversal's left behind is used for another)
+        let mut a = Analyzer::new(p, st, res, scalar);
+        let (exit, pred, _) = a.canonical_exit(nodes)?;
+        let mut path = HashSet::new();
+        let mut work = vec![exit];
+        while let Some(b) = work.pop() {
+            if path.insert(b) {
+                work.extend(p.blocks[b].exit.successors())
+            }
+        }
+        if !path.is_disjoint(nodes) {
+            return None;
+        }
+        a.post_path = Some((exit, pred, path));
+        let mut claimed = HashSet::new();
+        let mut committed = HashMap::new();
+        let mut cand = HashSet::new();
+        for (g, rl) in lifted.iter().enumerate() {
+            claimed.insert(rl.entry_block);
+            claimed.extend(rl.skipped_blocks.iter().copied());
+            if let RayLoopKind::AnyHit(ah) = &rl.kind {
+                claimed.extend(ah.body_blocks.iter().copied());
+                cand.extend(ah.cand_meta_loads.iter().map(|&(s, _)| s));
+            }
+            for &(s, kind) in &rl.committed_meta_loads {
+                committed.insert(s, (kind, g));
+            }
+        }
+        // The software copies of those traversals' versions run in no wave that lifts one:
+        // lifted together their guards all decide alike (`LiftPlan::admit_impl`, which takes
+        // several shared-form versions on no other terms). What only a guard's software side
+        // reaches is not there either.
+        let mut gone: HashSet<usize> = HashSet::new();
+        let fast: Vec<(usize, usize)> = lifted
+            .iter()
+            .filter_map(|rl| {
+                let (guard, pre) = rl.shared_entry?;
+                guard.fast_edges(p, pre, rl.entry_block)
+            })
+            .flatten()
+            .collect();
+        if !fast.is_empty() {
+            let mut reached = HashSet::new();
+            let mut work = vec![0];
+            while let Some(b) = work.pop() {
+                if reached.insert(b) {
+                    match fast.iter().find(|e| e.0 == b) {
+                        Some(&(_, next)) => work.push(next),
+                        None => work.extend(p.blocks[b].exit.successors()),
+                    }
+                }
+            }
+            gone.extend((0..p.blocks.len()).filter(|b| !reached.contains(b)));
+        }
+        claimed.extend(gone.iter().copied());
+        if nodes.iter().any(|b| claimed.contains(b)) {
+            return None;
+        }
+        // (an AnyHit traversal's own code stays: only headers and removed scaffolding)
+        for rl in lifted {
+            gone.insert(rl.entry_block);
+            gone.extend(rl.skipped_blocks.iter().copied());
+        }
+        a.with_lifted = (lifted.to_vec(), gone);
+        let rl = a.analyze_loop(*h, nodes, sites, lifted, &claimed, &committed, &cand)?;
+        let clash = claimed.contains(&rl.entry_block)
+            || rl.skipped_blocks.iter().any(|b| claimed.contains(b))
+            || rl.committed_meta_loads.iter().any(|(s, _)| committed.contains_key(s) || cand.contains(s))
+            || matches!(&rl.kind, RayLoopKind::AnyHit(ah)
+                if ah.body_blocks.iter().any(|b| claimed.contains(b))
+                    || ah.cand_meta_loads.iter().any(|(s, _)| committed.contains_key(s) || cand.contains(s)));
+        (!clash).then_some(rl)
+    };
+    let alone: Vec<Option<RayLoop>> = (0..candidates.len()).map(|k| look(k, &[])).collect();
+    let mut first: Vec<RayLoop> = alone.iter().flatten().cloned().collect();
+    for (g, rl) in first.iter_mut().enumerate() {
+        rl.rq_group = g;
+    }
+    alone
+        .into_iter()
+        .enumerate()
+        .filter_map(|(k, rl)| match rl {
+            Some(rl) => Some((rl, false)),
+            None if first.is_empty() => None,
+            None => look(k, &first).map(|rl| (rl, true)),
+        })
+        .collect()
 }
 
 impl<'a> Analyzer<'a> {
@@ -605,6 +713,7 @@ impl<'a> Analyzer<'a> {
             bvh_nodes,
             descriptors,
             post_path: None,
+            with_lifted: (Vec::new(), HashSet::new()),
             stack_stores_ok: false,
             stack_stores: std::cell::RefCell::new(Vec::new()),
             tlas_words: std::cell::RefCell::new(HashMap::new()),
@@ -4809,6 +4918,7 @@ impl<'a> Analyzer<'a> {
             other_skipped_blocks.insert(other.entry_block);
             other_skipped_blocks.extend(other.skipped_blocks.iter().copied());
         }
+        other_skipped_blocks.extend(self.with_lifted.1.iter().copied());
 
         for &b in &self.order {
             if loop_all.contains(&b) || other_skipped_blocks.contains(&b) {

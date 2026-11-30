@@ -724,7 +724,11 @@ fn emit_rt(
     lower::set_root_loads(Vec::new());
     if rt_selected(c)
         && let crate::native::StageIo::Cs(cs) = native.io
-        && let Some(q) = rayquery_lift::entry::peel(p, st, res, cs.threads.iter().product())
+        && let Some(q) = rayquery_lift::entry::peel(p, st, res, cs.threads.iter().product(), &|q| {
+            let st = structure::structure(q).ok()?;
+            let res = resource::track(q, &native.layout, native.stage, Some(&st)).ok()?;
+            Some((st, res))
+        })
     {
         if std::env::var("VICTORY_RT_DUMP").is_ok_and(|h| h == blake3::hash(c.bytes).to_hex()[..16]) {
             eprintln!("RT-DUMP peeled\n{}", rayquery_lift::dump(&q));

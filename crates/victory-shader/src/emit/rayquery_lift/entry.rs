@@ -2,7 +2,95 @@
 //! both guest EXEC branches, including the iteration-limit check, in the IR.
 use super::*;
 
-pub(crate) fn peel(p: &Program, st: &Structured, res: &Resources, threads: u32) -> Option<Program> {
+/// `VICTORY_NATIVE_RT_SHARED_ONE=1`: version one shared-form traversal a program, as before
+/// (for comparing; not in the shader cache key).
+fn shared_one() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_NATIVE_RT_SHARED_ONE").is_some_and(|v| v == "1"))
+}
+
+/// Every shared-form traversal that is taken on its own, each with its own guarded version
+/// (`ir::version_shared_ray`), where the versions' guards all decide alike (see
+/// `rayquery_lower::LiftPlan::admit_impl`): each traversal's root word is a proven load
+/// (`shared_root`) and its work mask all of EXEC where that word is positive
+/// (`shared::root_alone_decides`). `None`: fewer than two such traversals.
+fn peel_shared_all(
+    p: &Program,
+    st: &Structured,
+    res: &Resources,
+    again: &dyn Fn(&Program) -> Option<(Structured, Resources)>,
+) -> Option<Program> {
+    let why = std::env::var_os("VICTORY_WAVE_WHY").is_some();
+    let mut cur: Option<(Program, Structured, Resources)> = None;
+    let mut roots: Vec<(usize, u32)> = Vec::new();
+    let mut versions = 0;
+    // (a version doubles one traversal's blocks: bounded, and by the program's size)
+    while versions < 8 {
+        let (p, st, res) = match &cur {
+            Some((p, st, res)) => (p, st, res),
+            None => (p, st, res),
+        };
+        if p.blocks.len() > 4096 {
+            break;
+        }
+        let scalar = res.scalar.iter().copied().collect();
+        shared::forget_root_loads();
+        let loops = super::isolated_ray_loop_set(p, st, res, &scalar);
+        let open: Vec<_> = loops
+            .iter()
+            .filter_map(|(r, _)| {
+                let (guard, pre) = r.shared_entry?;
+                guard.fast_edges(p, pre, r.entry_block).is_none().then_some((r, guard, pre))
+            })
+            .collect();
+        if versions == 0 && open.len() < 2 {
+            return None;
+        }
+        let Some(&(r, guard, pre)) = open.first() else {
+            break;
+        };
+        let at = shared::root_alone_decides(r.entry_block).filter(|_| !guard.require_full_work);
+        let Some(at) = at else {
+            if why {
+                eprintln!(
+                    "RayQuery shared versions: loop B{}@{:#x}: its entry guard is not decided by the root word alone; one version only [{}]",
+                    r.entry_block,
+                    p.blocks[r.entry_block].offset,
+                    crate::emit::lower::rt_label()
+                );
+            }
+            return None;
+        };
+        let mut nodes: HashSet<_> = r.skipped_blocks.iter().copied().collect();
+        nodes.insert(r.entry_block);
+        if let RayLoopKind::AnyHit(ah) = &r.kind {
+            nodes.extend(&ah.body_blocks);
+        }
+        let q = crate::ir::version_shared_ray(p, r.entry_block, pre, &nodes, guard)?;
+        let (st, res) = again(&q)?;
+        if !roots.iter().any(|e| e.0 == at) {
+            roots.push((at, crate::emit::lower::SHARED_ROOT));
+        }
+        cur = Some((q, st, res));
+        versions += 1;
+    }
+    if why {
+        eprintln!("RayQuery shared versions: {versions} [{}]", crate::emit::lower::rt_label());
+    }
+    if versions < 2 {
+        return None;
+    }
+    crate::emit::lower::set_root_loads(roots);
+    cur.map(|c| c.0)
+}
+
+pub(crate) fn peel(
+    p: &Program,
+    st: &Structured,
+    res: &Resources,
+    threads: u32,
+    again: &dyn Fn(&Program) -> Option<(Structured, Resources)>,
+) -> Option<Program> {
     if !res
         .bvh
         .iter()
@@ -11,6 +99,14 @@ pub(crate) fn peel(p: &Program, st: &Structured, res: &Resources, threads: u32) 
         // (the shared-TLAS version is wave32-only: `shared_entry`)
         if p.wave64 || threads == 0 || threads > 32 || res.bvh.len() < 2 {
             return None;
+        }
+        // (several versions need the host's word "the title's structures are not built" in
+        // their guards: `root_word_given`)
+        if crate::emit::root_word_given()
+            && !shared_one()
+            && let Some(q) = peel_shared_all(p, st, res, again)
+        {
+            return Some(q);
         }
         let scalar = res.scalar.iter().copied().collect();
         let mut selected = None;

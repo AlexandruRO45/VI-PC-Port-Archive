@@ -87,7 +87,7 @@ impl Analyzer<'_> {
         let mut compared = false;
         let mut dynamic = Vec::new();
         let valid =
-            self.post_uses_match(root, removed, header, &[], &HashSet::new(), |(b, j), v| {
+            self.post_uses_match(root, removed, header, &self.with_lifted.0, &self.with_lifted.1, |(b, j), v| {
                 let Some((count, limit, strict)) =
                     self.watchdog_compare(&self.p.blocks[b].insts[j])
                 else {
@@ -204,7 +204,7 @@ impl Analyzer<'_> {
             return false;
         }
         let mut compared = false;
-        let valid = self.post_uses_match(root, removed, header, &[], &HashSet::new(), |(b, j), v| {
+        let valid = self.post_uses_match(root, removed, header, &self.with_lifted.0, &self.with_lifted.1, |(b, j), v| {
             let Some((count, limit, strict)) = self.watchdog_compare(&self.p.blocks[b].insts[j]) else {
                 return false;
             };
