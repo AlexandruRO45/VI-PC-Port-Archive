@@ -288,11 +288,15 @@ inline void add(Phase p, std::uint64_t ns) {
     frame_add_phase(p, ns);
 }
 
-// Whether a Scope times anything: the periodic line (period_ns() > 0) or LEONIDA_DEV_OVERLAY=1 (src/dev_overlay.h,
-// which reads the phase totals and the active phase itself) wants it. Decided once per process.
+inline std::int64_t frame_period_ns();
+
+// Whether a Scope times anything: the periodic line (period_ns() > 0), the frame and floor lines
+// (frame_period_ns() > 0, LEONIDA_SUBMIT_FRAME_SECONDS, 10 s by default: they read the phase times too) or
+// LEONIDA_DEV_OVERLAY=1 (src/dev_overlay.h, which reads the phase totals and the active phase itself) wants it.
+// Decided once per process.
 inline bool timing_wanted() {
     static const bool on = [] {
-        if (period_ns() > 0) return true;
+        if (period_ns() > 0 || frame_period_ns() > 0) return true;
 #ifdef _WIN32
         char value[3]{};
         std::size_t length = 0;
@@ -305,8 +309,8 @@ inline bool timing_wanted() {
     return on;
 }
 
-// Times its own lifetime into a phase. When nothing reads the times (timing_wanted() is false: the periodic line is
-// off and so is the dev overlay), skips the steady_clock reads and atomic updates completely.
+// Times its own lifetime into a phase. When nothing reads the times (timing_wanted() is false: the periodic line, the
+// frame and floor lines and the dev overlay are all off), skips the steady_clock reads and atomic updates completely.
 struct Scope {
     Phase phase;
     bool active = timing_wanted();

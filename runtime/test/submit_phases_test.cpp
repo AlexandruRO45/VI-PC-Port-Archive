@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <string_view>
 
@@ -77,9 +78,37 @@ void test_scope_and_submitted() {
           "submitted increments all_submissions");
 }
 
+// The frame and floor lines (LEONIDA_SUBMIT_FRAME_SECONDS, 10 s by default) read the phase times too: with the
+// periodic line off (LEONIDA_SUBMIT_PHASES_SECONDS=0) and no overlay, scopes must still be timed. main() sets the
+// variables before anything reads them, since timing_wanted() decides once per process.
+void test_timing_wanted_for_frame_lines() {
+    using namespace leonida::submit_phases;
+    check(period_ns() == 0, "LEONIDA_SUBMIT_PHASES_SECONDS=0 turns the periodic line off");
+    check(frame_period_ns() > 0, "the frame and floor lines are on by default");
+    check(timing_wanted(), "scopes are timed while the frame and floor lines want the phase times");
+    const Scope s(replay);
+    check(s.active, "a scope is active while the frame and floor lines want the phase times");
+}
+
+void set_env(const char* name, const char* value) {
+#ifdef _WIN32
+    _putenv_s(name, value);
+#else
+    if (*value) {
+        setenv(name, value, 1);
+    } else {
+        unsetenv(name);
+    }
+#endif
+}
+
 }  // namespace
 
 int main() {
+    set_env("LEONIDA_SUBMIT_PHASES_SECONDS", "0");
+    set_env("LEONIDA_SUBMIT_FRAME_SECONDS", "");
+    set_env("LEONIDA_DEV_OVERLAY", "");
+    test_timing_wanted_for_frame_lines();
     test_parse_period_ns();
     test_add_and_bounds();
     test_scope_and_submitted();
