@@ -126,6 +126,25 @@ fn title_output() -> String {
     said.iter().map(|l| format!("  title said: {l}\n")).collect()
 }
 
+/// The title image's file name and the RVAs where the title stops itself on
+/// purpose, with what each means ([`explain_title_stops`]).
+static TITLE_STOPS: std::sync::OnceLock<(String, &'static [(u32, &'static str)])> =
+    std::sync::OnceLock::new();
+
+/// Lets a crash report say what a stop at one of `stops` (RVAs in the image
+/// file `image`, e.g. `victory-image-<hash>.dll`) means, below the address.
+pub fn explain_title_stops(image: String, stops: &'static [(u32, &'static str)]) {
+    let _ = TITLE_STOPS.set((image, stops));
+}
+
+/// The explanation for a crash located at `located` ([`locate`]'s
+/// `module+0xrva`), if it is one of `stops` in `image`.
+fn title_stop(located: &str, image: &str, stops: &[(u32, &'static str)]) -> Option<&'static str> {
+    let rva = located.strip_prefix(image)?.strip_prefix("+0x")?;
+    let rva = u32::from_str_radix(rva, 16).ok()?;
+    stops.iter().find(|(at, _)| *at == rva).map(|(_, why)| *why)
+}
+
 /// The host's line in a crash report. Its CPU and Windows build decide what
 /// title code runs (Intel CPUs lack some of the console's AMD-only
 /// instructions) and which D3D12 runtime there is, so a report needs both.
@@ -657,11 +676,11 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         text.push_str(&l);
         text.push('\n');
     };
-    line(format!(
-        "VIctory: {what} {:#010x} at {}{detail}",
-        code as u32,
-        locate(at)
-    ));
+    let located = locate(at);
+    line(format!("VIctory: {what} {:#010x} at {located}{detail}", code as u32));
+    if let Some(why) = TITLE_STOPS.get().and_then(|(image, stops)| title_stop(&located, image, stops)) {
+        line(format!("  this is {why}"));
+    }
     line(format!(
         "  rax {:#x} rbx {:#x} rcx {:#x} rdx {:#x} rsi {:#x} rdi {:#x} rsp {:#x} rbp {:#x}",
         context.Rax,
@@ -842,6 +861,18 @@ mod tests {
     use windows_sys::Win32::System::Diagnostics::Debug::{
         EXCEPTION_RECORD, RtlCaptureContext, RtlCaptureStackBackTrace,
     };
+
+    #[test]
+    fn a_known_title_stop_is_explained() {
+        // Given the title image and one place where the title stops itself on purpose
+        let (image, stops) = ("victory-image-b99f876b74d4a77f.dll", &[(0x23cf683, "its watchdog")][..]);
+        // When a crash is located there, elsewhere in the image, or in another module
+        // Then only the known place is explained
+        assert_eq!(title_stop("victory-image-b99f876b74d4a77f.dll+0x23cf683", image, stops), Some("its watchdog"));
+        assert_eq!(title_stop("victory-image-b99f876b74d4a77f.dll+0x23cf684", image, stops), None);
+        assert_eq!(title_stop("ntdll.dll+0x23cf683", image, stops), None);
+        assert_eq!(title_stop("0x23cf683", image, stops), None);
+    }
 
     #[test]
     fn concurrent_crash_records_stay_together() {

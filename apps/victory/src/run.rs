@@ -69,6 +69,7 @@ pub fn run(
     match victory_game::identify(&hash) {
         Some(build) => {
             println!("build          {} ({hash})", build.label);
+            victory_loader::explain_title_stops(prepared.file_name(), build.title_stops);
             if execute {
                 check_startup_archive(&title_dir.join(build.startup_archive))?;
             }
