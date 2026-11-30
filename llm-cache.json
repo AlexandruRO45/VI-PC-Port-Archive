@@ -2352,6 +2352,16 @@
       "test_tier": 2,
       "testing_hint": "Run the memory_gate_tests suite, then on a machine with growable page files check the one-time 'commit: the page files can grow by' log line and that the 17 GB coherent-window decision and PSO throttle follow the grown v"
     },
+    "3548:29be3d1d88561e7dc8ab651a7248ec03ba4d4efd": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The 16-byte path relies on lock cmpxchg16b and a manual rbx swap in inline asm; verify it on the target toolchain and CPU.",
+        "The test uses hardcoded block offsets and shared global rewrite-registry state, so it may be order-sensitive when run in parallel."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the xcl unit tests and confirm the renamed 16-byte block test passes: sites at block offsets 6 and 7 are rewritten, offset 14 stays emulated, and neighboring bytes are unchanged."
+    },
     "431:940f7cb7341c80a4bf493163962d1c0c2a0ee506": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
