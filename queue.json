@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T14:01:10Z",
+  "generated_at": "2026-11-30T14:02:46Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 491,
     "needing_tests": 211,
     "ready_to_merge": 11,
     "llm_cached": 211,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -358,6 +358,38 @@
       "red_flags": [
         "New GPU decode test runs only wave32 (wave64: false); the wave64 path is not exercised.",
         "Packed-float expectations for 10_11_11 and 11_11_10 are hand-derived and need independent verification."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1552,
+      "title": "D3D12.X: XCL_BACKGROUND_COMPILES=0 stops the driver's second compiles",
+      "url": "https://github.com/xcl-dev/xcl/pull/1552",
+      "author": "Digit4w",
+      "base": "main",
+      "head_sha": "9367bf02fdc9b5342a1ab22235e67bc72a4890b6",
+      "updated_at": "2026-11-30T13:53:17Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_BACKGROUND_COMPILES=0 on an NVIDIA device, confirm the log line appears and the second background compile is gone. Unset, confirm behavior is unchanged, and check that a refusal logs its reason.",
+      "red_flags": [
+        "The switch applies to any vendor's adapter, but the rationale is NVIDIA-specific and no vendor gate is present.",
+        "The doc comment cites timings (98 s, 198 s) with no source or measurement attached.",
+        "Developer Mode is inferred from DXGI_ERROR_SDK_COMPONENT_MISSING alone; other refusal codes are not checked."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3180,39 +3212,6 @@
         "When breadcrumbs are off, an Err from GetAutoBreadcrumbsOutput is reported as 'not switched on' and its HRESULT is dropped.",
         "dred_breadcrumbs_on re-reads XCL_DRED and duplicates enable_dred_once's gating, so the two can drift apart.",
         "The new test covers only the pure dred_unplaced_page_fault helper, not the log_device_removed branches it feeds."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3101,
-      "title": "Shaders: verify native two-pass recipe receipts",
-      "url": "https://github.com/xcl-dev/xcl/pull/3101",
-      "author": "thehollowedone",
-      "base": "main",
-      "head_sha": "ff893a2e4d2383f5fcac4c892bcb2ef0252d8238",
-      "updated_at": "2026-11-30T08:33:08Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "On a warm cache replay, confirm two-pass mesh pipelines defer only when both mesh and compute receipts verify, and that a switch-form retry after heap-window OOM drops the failed attempt's receipts. Also check that v2 in",
-      "red_flags": [
-        "The diff is truncated mid-expression in warm_replay.rs (capture signature and body), so the receipt verification and v2 rejection logic cann",
-        "The new Pass enum and Captured struct are only partly visible; the stamp/inventory checks that gate deferral are not shown.",
-        "The switch-form test writes fixed-name temp files and depends on the process id; cleanup is skipped if an assertion panics before remove_dir"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
