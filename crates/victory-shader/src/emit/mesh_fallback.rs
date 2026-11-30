@@ -73,8 +73,11 @@ pub fn emit_mesh_fallback(
     }
     let mut prims = sig(FourCC::PSG1)?;
     prims.retain(|e| !matches!(e.kind, 10 | 30));
-    for e in &mut prims {
-        e.interp = 1;
+    if !prims.is_empty() {
+        return Err(ShaderError::Unsupported {
+            offset: 0,
+            what: "mesh fallback with per-primitive outputs",
+        });
     }
     let mesh_stride = match &native.io {
         crate::native::StageIo::Ms(ms) => {
@@ -340,10 +343,91 @@ mod tests {
         emit_mesh_fallback(&c, &native, &p, &st, &io, &res)
     }
 
+    #[cfg(windows)]
+    fn solid_red_ps() -> HostShader {
+        let mut s = Shader::new(true);
+        let b = s.entry;
+        let one = s.m.f32(1.0f32.to_bits());
+        let zero = s.m.f32(0);
+        let z32 = s.m.i32(0);
+        for (col, val) in [one, zero, zero, one].into_iter().enumerate() {
+            let args = [z32, z32, s.m.i8(col as u8), val];
+            s.op(b, "storeOutput.f32", Attr::NoUnwind, s.t.void, 5, &args);
+        }
+        s.outputs = vec![SigElement {
+            name: "SV_Target".into(),
+            index: 0,
+            kind: 16,
+            comp: 9,
+            interp: 0,
+            row: Some(0),
+            col: 0,
+            cols: 4,
+            usage: 0xF,
+            half: false,
+        }];
+        s.m.terminate(b, Term::Ret);
+        HostShader {
+            stage: HwStage::Ps,
+            dxil: s.finish(),
+            user_data: Vec::new(),
+            samplers: Vec::new(),
+            static_samplers: Vec::new(),
+            root_cbvs: Vec::new(),
+            root_srvs: Vec::new(),
+            root_uavs: Vec::new(),
+            written_root_uavs: Vec::new(),
+            writes_guest_memory: false,
+            root_indexed_views: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn emit_mesh_fallback_refuses_per_primitive_outputs() {
+        let prim_attr = SigElement {
+            name: "TEXCOORD".into(),
+            index: 0,
+            kind: 0,
+            comp: 9,
+            interp: 1,
+            row: Some(0),
+            col: 0,
+            cols: 4,
+            usage: 0xF,
+            half: false,
+        };
+        let psg1 = super::super::container::signature(&[prim_attr], false);
+        let bytes = crate::dxbc::build(&[(FourCC::PSG1, &psg1)]);
+        let c = Container::parse(&bytes).unwrap();
+        let native = NativeProgram {
+            stage: HwStage::Ms,
+            wave64: false,
+            vgprs: 10,
+            layout: vec![],
+            used: vec![],
+            io: StageIo::Ms(MeshIo {
+                outputs: vec![],
+                clip_cntl: 0,
+                threads: 32,
+                max_vertices: 3,
+                max_primitives: 1,
+                topology: 2,
+                lds_bytes: 0,
+            }),
+            code: 0xBF81_0000u32.to_le_bytes().to_vec(),
+        };
+        let p = ir::build(&native.patched_code(), native.wave64, native.vgprs).unwrap();
+        let st = structure::structure(&p).unwrap();
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
+        let io = io::raise(&p, &native).unwrap();
+        let err = emit_mesh_fallback(&c, &native, &p, &st, &io, &res).unwrap_err();
+        assert!(matches!(err, ShaderError::Unsupported { .. }), "{err:?}");
+    }
+
     #[test]
     #[cfg(windows)]
     fn mesh_fallback_validates_and_draws_triangle() {
-        use super::super::host::{Dispatch, Draw, Host, Root, Stride, View};
+        use super::super::host::{Dispatch, Draw, Host, Root, View};
 
         let mut validator = super::super::validator::Validator::load(
             super::super::validator::Validator::default_path().as_deref(),
@@ -351,7 +435,7 @@ mod tests {
         .ok();
 
         let host = Host::new(false).ok();
-        let ps = super::super::host::stub_ps();
+        let ps = solid_red_ps();
 
         for prim in [TRIANGLE, TRIANGLE | EDGE_FLAGS, TRIANGLE | EDGE_FLAGS | CULL] {
             let mut fb = triangle_mesh_fallback(prim).unwrap_or_else(|e| panic!("{prim:#x}: {e}"));
@@ -371,15 +455,12 @@ mod tests {
                 .dispatch(
                     &cs_root,
                     &cs_pso,
-                &Dispatch {
-                    roots: vec![(1, Root::Uav(0))],
-                    views: &[View::Buffer {
-                        data: &scratch_words,
-                        stride: Stride::Raw,
-                    }],
-                    samplers: &[],
-                    groups: [1, 1, 1],
-                },
+                    &Dispatch {
+                        roots: vec![(1, Root::Uav(0))],
+                        views: &[View::RawUavData(&scratch_words)],
+                        samplers: &[],
+                        groups: [1, 1, 1],
+                    },
                 )
                 .unwrap();
 
