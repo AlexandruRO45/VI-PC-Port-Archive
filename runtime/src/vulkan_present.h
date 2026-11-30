@@ -394,21 +394,27 @@ public:
                     bool srgb, bool tear = false, const PresentPlanes* planes = nullptr) {
         const submit_phases::TitleCall call(submit_phases::part_present);  // the "submit frame" line
         wait_for_room();
-        std::lock_guard lock(present_mutex_);
-        // `binding` null and `planes` null: clear instead of blit; `planes`: compose them (`binding`, `source`,
-        // `source_rect` unused). Only a present that reads a texture waits for held work.
-        if (deferred_.empty() && !((binding || planes) && context_.holds().any_held()))
-            return submit_now(binding, source, vsync, source_rect, srgb, tear, planes);
-        PendingPresent pending{binding != nullptr, source, vsync, source_rect != nullptr, {}, srgb, tear,
-                               planes != nullptr, {}};
-        if (source_rect) pending.rect = *source_rect;
-        if (planes) pending.planes = *planes;
-        deferred_.push_back(pending);
-        if (const std::uint64_t n = ++probe_deferred_; local_diagnostics() && (n <= 8 || n % 600 == 0))
-            std::fprintf(stderr, "[rt] present-probe: present #%llu queued behind held work (%zu queued)\n",
-                         static_cast<unsigned long long>(n), deferred_.size());
-        last_tore_ = false;
-        context_.holds().after_held(this, [this] { run_deferred(); });
+        {
+            std::lock_guard lock(present_mutex_);
+            // `binding` null and `planes` null: clear instead of blit; `planes`: compose them (`binding`, `source`,
+            // `source_rect` unused). Only a present that reads a texture waits for held work.
+            if (deferred_.empty() && !((binding || planes) && context_.holds().any_held()))
+                return submit_now(binding, source, vsync, source_rect, srgb, tear, planes);
+            PendingPresent pending{binding != nullptr, source, vsync, source_rect != nullptr, {}, srgb, tear,
+                                   planes != nullptr, {}};
+            if (source_rect) pending.rect = *source_rect;
+            if (planes) pending.planes = *planes;
+            deferred_.push_back(pending);
+            if (const std::uint64_t n = ++probe_deferred_; local_diagnostics() && (n <= 8 || n % 600 == 0))
+                std::fprintf(stderr, "[rt] present-probe: present #%llu queued behind held work (%zu queued)\n",
+                             static_cast<unsigned long long>(n), deferred_.size());
+            last_tore_ = false;
+            // Register under present_mutex_ to preserve strict FIFO pairing with deferred_, then release
+            // present_mutex_ before pump_ready() so wait_barriers_drained() inside pump_ready() cannot AB-BA
+            // deadlock against barrier_worker calling run_deferred() -> lock(present_mutex_).
+            context_.holds().register_after_held(this, [this] { run_deferred(); });
+        }
+        context_.holds().pump_ready();
         return VK_SUCCESS;
     }
 

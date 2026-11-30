@@ -2794,6 +2794,7 @@ public:
     }
 
     bool ok() const { return queue_.ok(); }
+    bool is_held() { return queue_.is_held(); }
     leonida::ReplayResult last_result() {
         // A batch the queue held fails when it is released, after the call returned: the failure is the result.
         if (const auto held = queue_.take_held_failure(); held != leonida::ReplayResult::success) last_result_ = held;
@@ -3492,6 +3493,12 @@ bool fence_callback_at(ID3D12Fence* fence, std::uint64_t value, std::function<vo
 bool fence_signal_submitted(ID3D12Fence* fence, std::uint64_t value) {
     Fence* f = Fence::from(fence);
     return !f || f->signal_submitted(value);
+}
+
+bool queue_is_held(ID3D12CommandQueue* queue) {
+    if (ID3D12CommandQueue* real = d3d12_xs::queue_proxy_real_queue(queue)) queue = real;  // the Xbox-ABI proxy
+    CommandQueue* q = CommandQueue::from(queue);
+    return q && q->is_held();
 }
 
 HRESULT fence_signal_gpu_relay(ID3D12Fence* fence, std::uint64_t value) {

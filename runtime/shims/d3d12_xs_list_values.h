@@ -66,7 +66,7 @@
 #include "../src/value_write_sink.h"  // leonida::value_sink: the arena and xmem's PAGE_NOACCESS pages
 #include "../src/submit_phases.h"     // the pump's and releaser's time in the "submit frame" line
 #ifdef LEONIDA_VULKAN_DEVICE
-#include "d3d12_com.h"  // rt::d3d12::fence_signal_submitted, fence_signal_gpu_relay, fence_relay_wait
+#include "d3d12_com.h"  // rt::d3d12::fence_signal_submitted, queue_is_held, fence_signal_gpu_relay, fence_relay_wait
 #endif
 
 namespace rt::d3d12_xs::list_values {
@@ -84,6 +84,20 @@ inline bool signal_submitted(ID3D12Fence* fence, std::uint64_t value) {
 #else
     (void)fence, (void)value;
     return true;
+#endif
+}
+
+// Whether `queue` is genuinely blocked behind an unsatisfied fence wait in the layer (as opposed to an unheld Signal
+// sitting in an async worker inbox). Without the Vulkan layer, falls back to `!signal_submitted_hook()` when a mock
+// test installs one.
+inline bool queue_is_held(ID3D12CommandQueue* queue, ID3D12Fence* written, std::uint64_t point) {
+    if (auto* hook = signal_submitted_hook()) return !hook(written, point);
+#ifdef LEONIDA_VULKAN_DEVICE
+    (void)written, (void)point;
+    return rt::d3d12::queue_is_held(queue);
+#else
+    (void)queue, (void)written, (void)point;
+    return false;
 #endif
 }
 
@@ -559,17 +573,25 @@ public:
     }
 
     // A write still in flight that will meet `wait` when it lands: the fence and value whose completion lands it
-    // (the earliest such write with `after_gate == 0`, so a wait never relays onto a write held behind an unresolved
-    // gate and hides a cycle from list_value_progress). False when there is none.
+    // (the earliest non-bare write with `after_gate == 0` whose Signal has already reached the GPU, so a wait never
+    // relays onto a write held behind an unresolved gate, title fence, or relayed wait and hides a cycle from
+    // list_value_progress). False when there is none.
     bool relay(const Wait& wait, ID3D12Fence*& fence, std::uint64_t& value) {
         std::lock_guard lock(mutex_);
         for (const WriteGroup& group : writes_)
-            if (group.after_gate == 0 && group_meets_value(group, wait)) {
+            if (!group.bare && group.after_gate == 0 && signal_submitted(group.queue->written, group.value) &&
+                group_meets_value(group, wait)) {
                 fence = group.queue->written;
                 value = group.value;
                 return true;
             }
         return false;
+    }
+
+    // True while `queue` has at least one pending gate (memory wait or deferred action) in `gates_`.
+    bool has_pending_gate(const QueueValues* queue) {
+        std::lock_guard lock(mutex_);
+        return max_pending_gate_locked(queue) != 0;
     }
 
     HANDLE wake() const { return wake_; }
@@ -753,7 +775,8 @@ private:
     }
 
     // Finds pending memory gates whose unmet waits ALL match in-flight non-bare WriteGroups with
-    // `group.after_gate == 0 && group.queue.get() != gate.queue.get()` (strictly cycle-free) and marks them
+    // `group.after_gate == 0 && group.queue.get() != gate.queue.get()` whose Signal has already reached the GPU
+    // (strictly cycle-free: a writer held behind a title fence or relayed wait is never relayed onto) and marks them
     // `relaying = true` so they can be redirected in QueueHolds outside mutex_. Called with mutex_ held.
     void collect_retroactive_relays_locked(std::vector<PendingRelay>& out) {
         if (!can_relay_wait() || exiting_.load(std::memory_order_relaxed) || gates_.empty() || writes_.empty()) return;
@@ -772,6 +795,7 @@ private:
                 const WriteGroup* matched = nullptr;
                 for (const WriteGroup& group : writes_) {
                     if (group.bare || group.after_gate != 0 || group.queue.get() == gate.queue.get()) continue;
+                    if (!signal_submitted(group.queue->written, group.value)) continue;
                     if (group_meets_value(group, gate.waits[wi])) {
                         matched = &group;
                         break;
@@ -817,6 +841,7 @@ private:
                         bump(counters().waits_relayed, r.unmet_waits);
                         bump(counters().gates_met);
                         last_progress_ms_ = GetTickCount64();
+                        last_progress_at_ = Clock::now();
                     } else {
                         it->relaying = false;
                     }
@@ -1135,6 +1160,7 @@ private:
     // and logged, or gates_.size(). Called with mutex_ held, after a pass that opened nothing.
     std::size_t choose_release(bool landed_any) {
         namespace lvp = leonida::list_value_progress;
+        const auto now = Clock::now();
         const std::uint64_t now_ms = GetTickCount64();
         lvp::Activity activity;
         activity.releasing = landed_any || pending_releases_.load(std::memory_order_acquire) != 0;
@@ -1142,6 +1168,7 @@ private:
             title_calls_.load(std::memory_order_relaxed) != 0 || leonida::queue_holds::any_progress();
         if (activity.releasing || activity.title_submitting) {
             last_progress_ms_ = now_ms;
+            last_progress_at_ = now;
             return gates_.size();  // the cheap answer first
         }
         activity.presents = presents_.load(std::memory_order_relaxed);
@@ -1164,6 +1191,7 @@ private:
             const UINT64 done = wg.queue->written->GetCompletedValue();
             if (done != UINT64_MAX && (done >= wg.value || signal_submitted(wg.queue->written, wg.value))) {
                 last_progress_ms_ = now_ms;
+                last_progress_at_ = now;
                 if (done >= wg.value && wake_) SetEvent(wake_);
                 return gates_.size();
             }
@@ -1191,6 +1219,7 @@ private:
                 const UINT64 done = g.queue->written->GetCompletedValue();
                 if (done != UINT64_MAX && (done >= g.after || signal_submitted(g.queue->written, g.after))) {
                     last_progress_ms_ = now_ms;
+                    last_progress_at_ = now;
                     if (done >= g.after && wake_) SetEvent(wake_);
                     return gates_.size();
                 }
@@ -1201,12 +1230,13 @@ private:
         }
         const lvp::Decision decision = lvp::decide(groups, view, activity, console_value_met);
         if (decision.reason == lvp::Reason::hold || decision.gate >= gates_.size()) return gates_.size();
-        // Gate ONLY Reason::present on a short quiet window after the last observed progress (leaving
+        // Gate ONLY Reason::present on a short high-resolution quiet window after the last observed progress (leaving
         // list_value_progress::decide() pure for unit tests) so sub-ms races from deferred CPU Fence::Signal
-        // callbacks or post-PresentX CPU writes settle before releasing a gate unmet.
-        constexpr std::uint64_t kPresentQuietMs = 10;
-        if (decision.reason == lvp::Reason::present && now_ms >= last_progress_ms_ &&
-            now_ms - last_progress_ms_ < kPresentQuietMs) {
+        // callbacks or post-PresentX CPU writes settle before releasing a gate unmet. Using Clock::now() (QPC) instead
+        // of GetTickCount64() avoids paying a full 15.625 ms Windows system tick per unmet gate.
+        constexpr auto kPresentQuiet = std::chrono::milliseconds(2);
+        if (decision.reason == lvp::Reason::present && last_progress_at_ != Clock::time_point{} &&
+            now - last_progress_at_ < kPresentQuiet) {
             return gates_.size();
         }
         const Reason reason = gates_[decision.gate].queue->written->GetCompletedValue() == UINT64_MAX
@@ -1233,12 +1263,18 @@ private:
         std::vector<LandedRange> landed_ranges;
         for (const WriteGroup& group : landing) land(group, landed_ranges);
         std::vector<Release> opening;
+        std::vector<PendingRelay> relays;
         {
             std::lock_guard lock(mutex_);
             watch_late();
             take_open(force, landed_any, saw_lost, landed_ranges, opening);
             if (!force && !opening.empty())
                 pending_releases_.fetch_add(opening.size(), std::memory_order_release);
+            // Retry retroactive GPU-to-GPU relaying once async_worker or a non-cyclic title fence submits a previously
+            // unsubmitted WriteGroup (still 100% cycle-free: collect_retroactive_relays_locked requires
+            // signal_submitted()).
+            if (!force && !saw_lost && !gates_.empty() && !writes_.empty())
+                collect_retroactive_relays_locked(relays);
         }
         if (!opening.empty()) {
             if (force) {
@@ -1251,6 +1287,7 @@ private:
                 release_ready_.notify_one();
             }
         }
+        apply_retroactive_relays(relays);
         if (!force)
             raise_to(counters().pass_us_max,
                      static_cast<std::uint64_t>(
@@ -1488,7 +1525,8 @@ private:
     bool busy_ = false;               // a pass is landing or handing over what it took off the lists
     unsigned logged_met_ = 0;
     std::uint64_t logged_released_ = 0;
-    std::uint64_t last_progress_ms_ = 0;             // pump thread only (mutex_): latest tick progress was observed
+    std::uint64_t last_progress_ms_ = 0;             // guarded by mutex_: latest tick progress was observed
+    Clock::time_point last_progress_at_{};           // guarded by mutex_: high-res QPC progress timestamp
     Clock::time_point last_lost_check_{};            // pump thread only (mutex_): throttled device-loss poll timestamp
     std::atomic<std::uint64_t> presents_{0};       // the title's PresentX calls so far
     std::atomic<std::uint64_t> title_call_ms_{0};  // GetTickCount64 at the start or end of its latest queue call

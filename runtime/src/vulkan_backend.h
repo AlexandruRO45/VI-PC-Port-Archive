@@ -3076,6 +3076,23 @@ public:
     // WriteToSubresource/ReadFromSubresource staging copies that never read console heaps, shadows, or GeometryViews.
     void set_skip_before_execute(bool skip = true) { skip_before_execute_.store(skip, std::memory_order_release); }
     bool skip_before_execute() const { return skip_before_execute_.load(std::memory_order_acquire); }
+    // True while this queue is genuinely blocked behind an unsatisfied fence wait (in inbox_, waits_, or any entry of
+    // held_). Distinct from an unheld Signal sitting in inbox_ under LEONIDA_SUBMIT_ASYNC > 0, which async_worker is
+    // actively draining to the GPU.
+    bool is_held() {
+        if (async_started_.load(std::memory_order_acquire)) {
+            std::lock_guard lock(inbox_mutex_);
+            for (const Call& c : inbox_) {
+                if (c.kind == Call::Kind::wait && context_.holds().pending(c.fence, c.value)) return true;
+            }
+        }
+        std::lock_guard state(state_mutex_);
+        if (waits_pending(waits_, wait_values_)) return true;
+        for (const Deferred& op : held_) {
+            if (!ready(op)) return true;
+        }
+        return false;
+    }
     // Override LEONIDA_SUBMIT_ASYNC depth for this queue before its first queued call (used by unit tests).
     void set_async_depth(unsigned depth) {
         std::lock_guard lock(inbox_mutex_);

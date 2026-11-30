@@ -2456,7 +2456,14 @@ HRESULT queue_copy_page_mappings(ChildProxy* self, UINT count, const xmem::PageB
             CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         const auto deadline = t0 + std::chrono::milliseconds(kPageMappingWaitMs);
         bool reached = values->written->GetCompletedValue() >= point;
-        if (!reached && event && SUCCEEDED(values->written->SetEventOnCompletion(point, event))) {
+        // When this queue is already held behind a pending gate or unsatisfied fence wait (as opposed to an unheld
+        // Signal merely queued in an async worker's inbox), waiting kPageMappingWaitMs (16 ms) while holding
+        // queue_order on the title's thread cannot complete `point` and would stall the title from submitting the
+        // producer or reaching PresentX: defer immediately.
+        const bool queue_held = !reached && !pump.stopped() &&
+                                (pump.has_pending_gate(values) ||
+                                 list_values::queue_is_held(queue, values->written, point));
+        if (!reached && !queue_held && event && SUCCEEDED(values->written->SetEventOnCompletion(point, event))) {
             for (;;) {
                 reached = values->written->GetCompletedValue() >= point;
                 const auto now = clock::now();
@@ -7386,6 +7393,19 @@ void reset_list_value_stats() {
 
 void set_list_value_signal_submitted_hook(bool (*hook)(ID3D12Fence*, std::uint64_t)) {
     list_values::signal_submitted_hook() = hook;
+}
+
+static std::atomic<bool (*)(ID3D12Fence*, std::uint64_t, ID3D12Fence*, std::uint64_t)> g_list_value_relay_hook{nullptr};
+
+void set_list_value_relay_wait_hook(bool (*hook)(ID3D12Fence*, std::uint64_t, ID3D12Fence*, std::uint64_t)) {
+    g_list_value_relay_hook.store(hook, std::memory_order_release);
+    list_values::relay_wait_hook() =
+        hook ? +[](ID3D12Fence* gate, std::uint64_t gate_value,
+                   std::span<const list_values::RelayTarget> targets) -> bool {
+            auto* fn = g_list_value_relay_hook.load(std::memory_order_acquire);
+            return fn && !targets.empty() && fn(gate, gate_value, targets[0].fence, targets[0].value);
+        }
+             : nullptr;
 }
 
 void set_copy_memory_hook(bool (*hook)(ID3D12GraphicsCommandList*, std::uint64_t, std::uint64_t, std::uint64_t)) {

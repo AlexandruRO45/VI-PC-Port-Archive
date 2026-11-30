@@ -525,6 +525,132 @@ int test_multithreaded_pump_handoff_no_lost_wakeups() {
     return 0;
 }
 
+// Regression for VulkanPresenter::submit() <-> QueueHolds::barrier_worker AB-BA deadlock:
+// When barrier_worker is about to acquire `present_mutex_` inside run_deferred() while a concurrent submit()
+// queues the next deferred Present, registering via register_after_held() under `present_mutex_` and calling
+// pump_ready() AFTER unlocking `present_mutex_` guarantees wait_barriers_drained() inside release_ready() never
+// blocks while holding `present_mutex_`, preserving strict FIFO order (Present 1 -> Batch 2 -> Present 2).
+int test_register_after_held_avoids_presenter_mutex_abba() {
+    leonida::QueueHolds<std::uint64_t> holds;
+    constexpr std::uint64_t kFence = 42;
+    holds.add_fence(kFence, 0);
+
+    std::recursive_mutex present_mutex;
+    std::deque<int> deferred_presents;
+    std::mutex log_mutex;
+    std::vector<int> log;
+    auto record = [&](int v) {
+        std::lock_guard lk(log_mutex);
+        log.push_back(v);
+    };
+
+    std::atomic<bool> p1_entered{false}, release_p1{false};
+    int present_owner = 0;
+
+    struct BarrierWaitingHolder final : leonida::QueueHolds<std::uint64_t>::Holder {
+        leonida::QueueHolds<std::uint64_t>& holds;
+        std::function<void(int)> record;
+        std::mutex m;
+        struct Item {
+            std::uint64_t fence, value, seq;
+            int id;
+            bool wait_barriers;
+        };
+        std::deque<Item> q;
+        std::uint64_t active_seq = 0;
+        std::atomic<bool> pause_after_first{true};
+
+        explicit BarrierWaitingHolder(leonida::QueueHolds<std::uint64_t>& h, std::function<void(int)> r)
+            : holds(h), record(std::move(r)) {}
+
+        void hold(std::uint64_t fence, std::uint64_t value, int id, bool wait_barriers) {
+            std::lock_guard lk(m);
+            q.push_back({fence, value, holds.next_seq(), id, wait_barriers});
+            holds.held_changed(1);
+        }
+
+        bool release_ready() override {
+            Item item{};
+            {
+                std::lock_guard lk(m);
+                if (q.empty() || holds.pending(q.front().fence, q.front().value)) return false;
+                if (q.front().id == 2 && pause_after_first.load(std::memory_order_acquire)) return false;
+                item = q.front();
+                q.pop_front();
+                active_seq = item.seq;
+                holds.held_changed(-1);
+            }
+            if (item.wait_barriers && item.seq > 0) holds.wait_barriers_drained(item.seq - 1);
+            record(item.id);
+            {
+                std::lock_guard lk(m);
+                active_seq = 0;
+            }
+            return true;
+        }
+        void discard_waiting_on(std::uint64_t) override {}
+        std::uint64_t oldest_held_seq() override {
+            std::lock_guard lk(m);
+            const std::uint64_t queued = q.empty() ? 0 : q.front().seq;
+            return (active_seq && queued) ? std::min(active_seq, queued) : active_seq ? active_seq : queued;
+        }
+    };
+
+    BarrierWaitingHolder holder(holds, record);
+    holds.attach(&holder);
+
+    auto run_deferred = [&] {
+        // Signal entry on Present 1 before locking present_mutex_ so Present 2 can acquire present_mutex_ first,
+        // deterministically exercising the exact AB-BA interleaving.
+        if (!p1_entered.exchange(true, std::memory_order_acq_rel)) {
+            while (!release_p1.load(std::memory_order_acquire)) std::this_thread::yield();
+        }
+        std::lock_guard lk(present_mutex);
+        if (deferred_presents.empty()) return;
+        const int p = deferred_presents.front();
+        deferred_presents.pop_front();
+        record(p);
+    };
+
+    // Frame 1: Batch 1 held on kFence >= 1, followed by Present 1 (101).
+    holder.hold(kFence, 1, 1, false);
+    {
+        std::lock_guard lk(present_mutex);
+        deferred_presents.push_back(101);
+        holds.register_after_held(&present_owner, run_deferred);
+    }
+    holds.pump_ready();
+
+    // Frame 2: Batch 2 (id=2) queued behind Batch 1 & Present 1; must wait for Present 1 via wait_barriers_drained().
+    holder.hold(kFence, 1, 2, true);
+
+    // Satisfy kFence: Batch 1 runs and Present 1 moves to barrier_worker (paused just before locking present_mutex_).
+    holds.signaled(kFence, 1);
+    holds.pump_ready();
+    while (!p1_entered.load(std::memory_order_acquire)) std::this_thread::yield();
+
+    // Unpause Batch 2 so the next pump_ready() will release Batch 2 and block in wait_barriers_drained() until P1 ends.
+    holder.pause_after_first.store(false, std::memory_order_release);
+
+    // Frame 2 Present 2 (102): acquires present_mutex_, registers barrier, releases present_mutex_, then calls
+    // pump_ready() (calling after_held() under present_mutex_ would deadlock permanently with run_deferred()).
+    {
+        std::lock_guard lk(present_mutex);
+        deferred_presents.push_back(102);
+        holds.register_after_held(&present_owner, run_deferred);
+        release_p1.store(true, std::memory_order_release);
+    }
+    holds.pump_ready();
+    holds.wait_barriers_drained(UINT64_MAX);
+
+    EXPECT(!holds.any_held());
+    EXPECT(deferred_presents.empty());
+    EXPECT((log == std::vector<int>{1, 101, 2, 102}));
+
+    holds.detach(&holder);
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -534,6 +660,7 @@ int main() {
     if (int r = test_nested_distinct_instances_are_independent()) return r;
     if (int r = test_detach_and_cancel_after_synchronize()) return r;
     if (int r = test_multithreaded_pump_handoff_no_lost_wakeups()) return r;
+    if (int r = test_register_after_held_avoids_presenter_mutex_abba()) return r;
     std::printf("queue_holds_test: ok\n");
     return 0;
 }

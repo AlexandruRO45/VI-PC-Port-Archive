@@ -501,6 +501,9 @@ void reset_list_value_stats();
 // Test helper: whether a Signal of the value reached the GPU (null: the layer answers; without it, always). A test
 // says "held" for a fence whose Signal the real layer would hold behind a wait.
 void set_list_value_signal_submitted_hook(bool (*hook)(ID3D12Fence*, std::uint64_t));
+// Test helper: intercept retroactive wait relay in list_values::Pump (null: use Vulkan QueueHolds when available).
+void set_list_value_relay_wait_hook(bool (*hook)(ID3D12Fence* gate, std::uint64_t gate_value,
+                                                 ID3D12Fence* target_fence, std::uint64_t target_value));
 // Test helper: intercept console CopyMemoryToMemoryX (slot 62, older layout slot 60) after upload_translate.
 void set_copy_memory_hook(bool (*hook)(ID3D12GraphicsCommandList*, std::uint64_t dst, std::uint64_t src,
                                        std::uint64_t size));

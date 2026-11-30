@@ -339,6 +339,10 @@ bool fence_callback_at(ID3D12Fence* fence, std::uint64_t value, std::function<vo
 // the console list values' pump (d3d12_xs_list_values.h): work held that way is not running.
 bool fence_signal_submitted(ID3D12Fence* fence, std::uint64_t value);
 
+// Whether `queue` is genuinely blocked behind an unsatisfied fence wait in the layer (as opposed to merely having
+// unsubmitted work queued in its async worker inbox). False for a queue of another kind.
+bool queue_is_held(ID3D12CommandQueue* queue);
+
 // Signals `fence` to `value` from the CPU without bumping the device visibility epoch (vis_seq = 0): for GPU-to-GPU
 // relays (e.g. list_values::Pump gates met strictly by GPU writes landed via Pump::land()). Falls back to
 // fence->Signal(value) for fences of another kind.

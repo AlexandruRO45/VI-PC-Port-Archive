@@ -498,8 +498,78 @@ int main() {
             CHECK(gpu_relay_calls.load(std::memory_order_relaxed) >= 1);  // non-bare exact match still uses vis-0!
         }
 
+        // A5 live regression: a WriteGroup held behind a D3D12 title fence (after_gate == 0, !signal_submitted) MUST
+        // NOT be relayed onto by either collect_retroactive_relays_locked() (wait submitted first) or Pump::relay()
+        // (write submitted first); otherwise queue <-> compute_q deadlocks permanently in QueueHolds with an empty
+        // Pump::gates_.
+        lv::relay_wait_hook() = nullptr;
+        {
+            Ref<ID3D12Fence> title_f;
+            CHECK(SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&title_f.p))));
+
+            // Case 1 (retroactive relay): direct waits on mem[0] >= 1 and signals title_f=1; compute waits on
+            // title_f=1 (held!) and writes mem[0] = 1. Must preserve direct's gate so Present breaks the cycle.
+            mem[0] = 0;
+            xs::reset_list_value_stats();
+            CHECK(!rt::d3d12::queue_is_held(compute_q.p));
+            CHECK(SUCCEEDED(compute_q->Wait(title_f.p, 1)));
+            CHECK(rt::d3d12::queue_is_held(compute_q.p));
+            Ref<ID3D12GraphicsCommandList> w1, wr1;
+            CHECK(SUCCEEDED(reinterpret_cast<Create>(slot(device.p, 73))(
+                device.p, direct_desc, allocator.p, nullptr, &__uuidof(ID3D12GraphicsCommandList),
+                reinterpret_cast<void **>(&w1.p))));
+            reinterpret_cast<WaitOp>(slot(w1.p, 74))(w1.p, reinterpret_cast<std::uintptr_t>(mem), 7 /*>=*/, 1, 0);
+            CHECK(SUCCEEDED(w1->Close()));
+            ID3D12CommandList *wl1[1] = {w1.p};
+            queue->ExecuteCommandLists(1, wl1);
+            CHECK(SUCCEEDED(queue->Signal(title_f.p, 1)));
+
+            CHECK(SUCCEEDED(reinterpret_cast<Create>(slot(device.p, 73))(
+                device.p, compute_list_desc, compute_alloc.p, nullptr, &__uuidof(ID3D12GraphicsCommandList),
+                reinterpret_cast<void **>(&wr1.p))));
+            reinterpret_cast<Put>(slot(wr1.p, 72))(wr1.p, reinterpret_cast<std::uintptr_t>(mem), 1, 0, 0);
+            CHECK(SUCCEEDED(wr1->Close()));
+            ID3D12CommandList *wrl1[1] = {wr1.p};
+            compute_q->ExecuteCommandLists(1, wrl1);
+
+            CHECK(xs::list_value_stats().waits_relayed == 0);
+            xs::note_list_value_present();
+            CHECK(xs::list_values_idle(4000));
+            CHECK(mem[0] == 1);
+            CHECK(xs::list_value_stats().released_present == 1);
+
+            // Case 2 (direct relay): compute waits on title_f=2 (held!) and writes mem[1] = 1 FIRST; direct then
+            // submits wait64(mem[1] >= 1) and signals title_f=2. Must NOT relay onto held compute_q->written.
+            mem[1] = 0;
+            xs::reset_list_value_stats();
+            CHECK(SUCCEEDED(compute_q->Wait(title_f.p, 2)));
+            Ref<ID3D12GraphicsCommandList> wr2, w2;
+            CHECK(SUCCEEDED(reinterpret_cast<Create>(slot(device.p, 73))(
+                device.p, compute_list_desc, compute_alloc.p, nullptr, &__uuidof(ID3D12GraphicsCommandList),
+                reinterpret_cast<void **>(&wr2.p))));
+            reinterpret_cast<Put>(slot(wr2.p, 72))(wr2.p, reinterpret_cast<std::uintptr_t>(mem + 1), 1, 0, 0);
+            CHECK(SUCCEEDED(wr2->Close()));
+            ID3D12CommandList *wrl2[1] = {wr2.p};
+            compute_q->ExecuteCommandLists(1, wrl2);
+
+            CHECK(SUCCEEDED(reinterpret_cast<Create>(slot(device.p, 73))(
+                device.p, direct_desc, allocator.p, nullptr, &__uuidof(ID3D12GraphicsCommandList),
+                reinterpret_cast<void **>(&w2.p))));
+            reinterpret_cast<WaitOp>(slot(w2.p, 74))(w2.p, reinterpret_cast<std::uintptr_t>(mem + 1), 7 /*>=*/, 1, 0);
+            CHECK(SUCCEEDED(w2->Close()));
+            ID3D12CommandList *wl2[1] = {w2.p};
+            queue->ExecuteCommandLists(1, wl2);
+            CHECK(SUCCEEDED(queue->Signal(title_f.p, 2)));
+
+            CHECK(xs::list_value_stats().waits_relayed == 0);
+            xs::note_list_value_present();
+            CHECK(xs::list_values_idle(4000));
+            CHECK(mem[1] == 1);
+            CHECK(xs::list_value_stats().released_present == 1);
+        }
+
         VirtualFree(const_cast<LONG64 *>(mem), 0, MEM_RELEASE);
-        std::puts("WS-A bare downgrade, exact-value/width/timestamp downgrade, and relay_wait false preservation ok");
+        std::puts("WS-A bare downgrade, exact-value/width/timestamp downgrade, relay_wait false preservation & held-writer cycle guard ok");
     }
 
     // 5. Round 10 WS3: TextureVqCache negative caching & hoisted host_stop over fragmented VMAs.

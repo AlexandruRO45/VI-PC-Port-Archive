@@ -659,11 +659,13 @@ HostUnorderedMap<uintptr_t, TableFrame> g_table_frames;
 // The page mirror's feed (src/title_frames.h, Feed), under g_phys_mutex.
 leonida::title_frames::Feed g_mirror_feed = nullptr;
 void* g_mirror_context = nullptr;
+std::atomic<bool> g_mirror_feed_active{false};  // lock-free fast-path for feed_heap_pages() when mirror is inactive
 
 // The heap's committed pages show themselves (title_heap): fed to the page mirror as they are committed and
 // decommitted, under g_phys_mutex like every other change of the feed. Called with the heap's lock held (heap, then
 // g_phys_mutex; attach_mirror takes the heap's lock only after releasing g_phys_mutex).
 void feed_heap_pages(uintptr_t at, size_t bytes, bool committed) {
+    if (!g_mirror_feed_active.load(std::memory_order_acquire)) return;
     const std::lock_guard lock(g_phys_mutex);
     if (!g_mirror_feed) return;
     for (uintptr_t page = at & ~uintptr_t(kPhysicalPageSize - 1); page < at + bytes; page += kPhysicalPageSize)
@@ -3155,6 +3157,7 @@ void attach_mirror_locked(void* context, leonida::title_frames::Feed feed) {
     const std::lock_guard lock(g_phys_mutex);
     g_mirror_feed = feed;
     g_mirror_context = context;
+    g_mirror_feed_active.store(feed != nullptr, std::memory_order_release);
     if (!feed) return;
     {
         const FaultLockShared faults;

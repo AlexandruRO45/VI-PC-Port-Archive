@@ -424,10 +424,11 @@ public:
     std::uint64_t next_seq() { return seq_.fetch_add(1, std::memory_order_acq_rel) + 1; }
     std::uint64_t current_seq() const { return seq_.load(std::memory_order_acquire); }
 
-    // Runs `fn` once every operation held up to now has been released (or dropped), on the thread that releases the
-    // last of them, or right here if none is held. Callbacks of one owner run in registration order. Used by the
-    // presenter: a Present queued behind held work shows what that work draws.
-    void after_held(const void* owner, std::function<void()> fn) {
+    // Registers `fn` to run once every operation held up to now has been released (or dropped), without invoking
+    // pump_ready(). Callers that must enqueue paired state under a lock that `fn` also acquires (such as
+    // VulkanPresenter::present_mutex_) call register_after_held() under that lock, release the lock, and then call
+    // pump_ready() so wait_barriers_drained() inside pump_ready() cannot deadlock against `fn` on barrier_worker.
+    void register_after_held(const void* owner, std::function<void()> fn) {
         const std::uint64_t seq = current_seq();
         {
             std::lock_guard lock(mutex_);
@@ -438,6 +439,13 @@ public:
             std::shared_lock use(holders_use_mutex_);
             for (Holder* holder : snapshot()) holder->note_barrier(seq);
         }
+    }
+
+    // Runs `fn` once every operation held up to now has been released (or dropped), on the thread that releases the
+    // last of them, or right here if none is held. Callbacks of one owner run in registration order. Used by the
+    // presenter: a Present queued behind held work shows what that work draws.
+    void after_held(const void* owner, std::function<void()> fn) {
+        register_after_held(owner, std::move(fn));
         pump_ready();
     }
 

@@ -2800,6 +2800,163 @@ int queue_sync_and_async() {
         std::printf("queue r10 ws3 + r10b a4/a5: signal_gpu_relay, relay_wait, signal-only vis_seq transitivity ok\n");
     }
 
+    // 10. Regression for VulkanPresenter::submit() <-> QueueHolds::barrier_worker AB-BA deadlock on real VulkanQueue:
+    //     Frame 0 has a held non-empty CommandList + deferred Present 0 (barrier_worker callback taking present_mutex_).
+    //     Frame 1 queues a post-barrier non-empty CommandList whose release calls wait_for_preceding_barriers() ->
+    //     wait_barriers_drained(). Using register_after_held() under present_mutex_ and pump_ready() after unlocking
+    //     present_mutex_ completes without deadlocking and preserves strict Frame 0 -> Present 0 -> Frame 1 -> Present 1
+    //     order.
+    {
+        VulkanContext context(d.device_proc, d.device, true);
+        EXPECT(context.loaded());
+        VulkanQueue direct(context, d.queue, d.family, VulkanQueue::QueueKind::direct);
+        EXPECT(direct.ok());
+
+        void* buf_map = nullptr;
+        const VkBuffer buf = d.buffer(64, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, &buf_map);
+        EXPECT(buf != VK_NULL_HANDLE);
+        ResourceBinding rb{};
+        rb.buffer = buf;
+        rb.size = 64;
+        context.add_resource(901, rb);
+
+        CommandList copy_list;
+        EXPECT(copy_list.copy_buffer(CopyBuffer{901, 32, 901, 0, 32}) && copy_list.close());
+        auto copy_snap = std::make_shared<const CommandList>(copy_list);
+
+        VulkanFence gate(context, 0), done1(context, 0);
+        EXPECT(gate.semaphore() && done1.semaphore());
+
+        std::recursive_mutex present_mutex;
+        std::deque<int> deferred;
+        std::mutex order_m;
+        std::vector<int> order;
+        auto record = [&](int v) {
+            std::lock_guard lk(order_m);
+            order.push_back(v);
+        };
+        std::atomic<int> exec_no{0};
+        context.set_before_execute([&] { record(exec_no.fetch_add(1, std::memory_order_acq_rel) + 1); });
+
+        std::atomic<bool> p0_entered{false}, release_p0{false};
+        int pres_owner = 0;
+        auto run_deferred = [&] {
+            if (!p0_entered.exchange(true, std::memory_order_acq_rel)) {
+                while (!release_p0.load(std::memory_order_acquire)) std::this_thread::yield();
+            }
+            std::lock_guard lk(present_mutex);
+            if (deferred.empty()) return;
+            const int p = deferred.front();
+            deferred.pop_front();
+            record(p);
+        };
+
+        // Frame 0: held behind gate >= 1, then Present 0 (100) queued.
+        direct.wait(gate.semaphore(), 1);
+        EXPECT(direct.execute({&copy_snap, 1}) == ReplayResult::success);
+        {
+            submit_phases::TitleCall present_call(submit_phases::part_present);
+            std::lock_guard lk(present_mutex);
+            deferred.push_back(100);
+            context.holds().register_after_held(&pres_owner, run_deferred);
+        }
+        context.holds().pump_ready();
+
+        // Frame 1: held behind Frame 0's gate (also behind Present 0 barrier), signaling done1.
+        EXPECT(direct.execute({&copy_snap, 1}) == ReplayResult::success);
+        EXPECT(direct.signal(done1.semaphore(), 1));
+
+        // Signal gate on a worker thread: Frame 0 executes, stops at Present 0 barrier, moves Present 0 to
+        // barrier_worker (which pauses before locking present_mutex_), then Frame 1 enters wait_barriers_drained().
+        std::atomic<bool> sig_ok{false};
+        std::thread signaller([&] { sig_ok.store(gate.signal(1), std::memory_order_release); });
+        while (!p0_entered.load(std::memory_order_acquire)) std::this_thread::yield();
+
+        // Frame 1 Present 1 (101) arrives while Present 0 is paused right before locking present_mutex_.
+        {
+            submit_phases::TitleCall present_call(submit_phases::part_present);
+            std::lock_guard lk(present_mutex);
+            deferred.push_back(101);
+            context.holds().register_after_held(&pres_owner, run_deferred);
+            release_p0.store(true, std::memory_order_release);
+        }
+        context.holds().pump_ready();
+        signaller.join();
+        EXPECT(sig_ok.load(std::memory_order_acquire));
+
+        EXPECT(done1.wait(1, 5'000'000'000ull));
+        context.holds().wait_barriers_drained(UINT64_MAX);
+        EXPECT(direct.idle());
+        EXPECT(deferred.empty());
+        EXPECT((order == std::vector<int>{1, 100, 2, 101}));
+        std::printf("queue register_after_held presenter mutex AB-BA regression ok\n");
+    }
+
+    // 11. VulkanQueue::is_held() distinguishes a queue genuinely blocked behind an unsatisfied fence wait (in inbox_,
+    //     waits_, or held_) from an unheld Signal merely queued in async_worker's inbox_ under LEONIDA_SUBMIT_ASYNC>0.
+    {
+        VulkanContext context(d.device_proc, d.device, true);
+        EXPECT(context.loaded());
+        VulkanQueue async_q(context, d.queue, d.family, VulkanQueue::QueueKind::direct);
+        EXPECT(async_q.ok());
+        async_q.set_async_depth(4);
+
+        auto empty_list = std::make_shared<CommandList>();
+        EXPECT(empty_list->uav_barrier({}) && empty_list->close());
+        std::shared_ptr<const CommandList> snap = empty_list;
+
+        std::atomic<bool> worker_paused{false}, worker_release{false};
+        context.set_before_execute([&] {
+            if (!worker_paused.exchange(true, std::memory_order_acq_rel)) {
+                while (!worker_release.load(std::memory_order_acquire)) std::this_thread::yield();
+            }
+        });
+
+        VulkanFence written(context, 0), title_f(context, 0);
+        EXPECT(written.semaphore() && title_f.semaphore());
+        EXPECT(!async_q.is_held());
+
+        // Pause async_worker inside batch 1 so the subsequent Signal stays queued in inbox_ (pending in QueueHolds).
+        EXPECT(async_q.execute({&snap, 1}) == ReplayResult::success);
+        while (!worker_paused.load(std::memory_order_acquire)) std::this_thread::yield();
+        EXPECT(async_q.signal(written.semaphore(), 1));
+        EXPECT(context.holds().pending(written.semaphore(), 1));
+        EXPECT(!async_q.is_held());  // unheld Signal sitting in inbox_ MUST NOT read as held!
+
+        // Now enqueue an unsatisfied Wait + Signal behind it in inbox_: queue MUST read as held immediately.
+        async_q.wait(title_f.semaphore(), 1);
+        EXPECT(async_q.signal(written.semaphore(), 2));
+        EXPECT(async_q.is_held());
+
+        // Unpause async_worker: batch 1 + written=1 complete; Wait(title_f, 1) + Signal(written, 2) move to waits_/held_.
+        worker_release.store(true, std::memory_order_release);
+        EXPECT(written.wait(1, 5'000'000'000ull));
+        // Wait until async_worker moves the held Wait/Signal from inbox_ to waits_/held_ (still held!).
+        for (int i = 0; i < 2000 && !context.holds().any_held(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        EXPECT(async_q.is_held());
+
+        // Signal title_f=1: queue unblocks, written reaches 2, and is_held() returns false.
+        EXPECT(title_f.signal(1));
+        EXPECT(written.wait(2, 5'000'000'000ull));
+        EXPECT(async_q.idle());
+        EXPECT(!async_q.is_held());
+
+        // Sync queue check (LEONIDA_SUBMIT_ASYNC=0): unheld vs held behind unsatisfied Wait.
+        VulkanQueue sync_q(context, d.queue, d.family, VulkanQueue::QueueKind::compute);
+        EXPECT(sync_q.ok());
+        sync_q.set_async_depth(0);
+        EXPECT(!sync_q.is_held());
+        sync_q.wait(title_f.semaphore(), 2);
+        EXPECT(sync_q.is_held());
+        EXPECT(sync_q.signal(written.semaphore(), 3));
+        EXPECT(sync_q.is_held());
+        EXPECT(title_f.signal(2));
+        EXPECT(written.wait(3, 5'000'000'000ull));
+        EXPECT(!sync_q.is_held());
+        std::printf("queue is_held async vs sync regression ok\n");
+    }
+
     return 0;
 }
 

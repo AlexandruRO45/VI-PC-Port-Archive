@@ -4916,6 +4916,109 @@ int check_list_values_more() {
     fence_signal(a_written, stuck_sig);
     EXPECT(xs::list_values_idle(3000) && cell2(29) == 1);
 
+    // 11d. Direct relay() MUST NOT relay onto a WriteGroup whose Signal is held in the layer (!signal_submitted), even
+    //      when after_gate == 0 (e.g. producer held behind a title fence); otherwise a cross-queue cycle with that
+    //      title fence would bypass Pump::gates_ and deadlock permanently.
+    xs::reset_list_value_stats();
+    std::uint64_t held_wr_sig = 0;
+    g_held_fence = a_written;
+    xs::set_list_value_signal_submitted_hook(&held_fence_hook);
+    EXPECT(write_on_a(30, 1, held_wr_sig));
+    EXPECT(hold_on(qb, 30, 1));
+    stats = xs::list_value_stats();
+    EXPECT(stats.waits_relayed == 0 && stats.gates_held == 1);
+    started = Clock::now();
+    xs::note_list_value_present();
+    for (int i = 0; i < 2000 && xs::list_value_stats().released_present == 0; ++i) Sleep(1);
+    EXPECT(xs::list_value_stats().released_present == 1 && ms_since(started) < 1000);
+    xs::set_list_value_signal_submitted_hook(nullptr);
+    g_held_fence = nullptr;
+    fence_signal(a_written, held_wr_sig);
+    EXPECT(xs::list_values_idle(3000) && cell2(30) == 1);
+
+    // 11e. CopyPageMappingsBatchX on a queue already held behind a pending gate OR an unsatisfied fence wait defers
+    //      immediately (< 10 ms) without burning the 16 ms synchronous wait, while an unheld queue runs its bounded
+    //      synchronous wait (does not falsely defer immediately).
+    xs::set_copy_page_mappings_hook(&record_page_mapping);
+    g_page_mapping = {};
+    EXPECT(hold_on(qc, 31, 1));
+    g_queue_call_count = 0;
+    started = Clock::now();
+    EXPECT(hr_of(raw(qc, 31, 1, word(remap), 0x7000000000, 16, 0)) == S_OK);
+    const auto held_defer_ms = ms_since(started);
+    EXPECT(held_defer_ms < 10 && g_page_mapping.count == 0);
+    const std::uint64_t remap_sig = logged_signal(qc_mock, c_written);
+    EXPECT(remap_sig != 0);
+    set_cell(31, 1);
+    fence_signal(c_written, remap_sig);
+    EXPECT(xs::list_values_idle(3000) && g_page_mapping.count == 1);
+
+    // Held behind an unsatisfied fence wait (no pending gate on qa, simulated via held_fence_hook): defers immediately.
+    g_page_mapping = {};
+    g_held_fence = a_written;
+    xs::set_list_value_signal_submitted_hook(&held_fence_hook);
+    g_queue_call_count = 0;
+    started = Clock::now();
+    EXPECT(hr_of(raw(qa, 31, 1, word(remap), 0x7000000000, 16, 0)) == S_OK);
+    EXPECT(ms_since(started) < 10 && g_page_mapping.count == 0);
+    const std::uint64_t a_held_remap_sig = logged_signal(qa_mock, a_written);
+    EXPECT(a_held_remap_sig != 0);
+    xs::set_list_value_signal_submitted_hook(nullptr);
+    g_held_fence = nullptr;
+    fence_signal(a_written, a_held_remap_sig);
+    EXPECT(xs::list_values_idle(3000) && g_page_mapping.count == 1);
+
+    // Unheld queue (no pending gate, hook clear): runs the bounded 16 ms synchronous wait instead of deferring at 0 ms.
+    g_page_mapping = {};
+    g_queue_call_count = 0;
+    started = Clock::now();
+    EXPECT(hr_of(raw(qa, 31, 1, word(remap), 0x7000000000, 16, 0)) == S_OK);
+    EXPECT(ms_since(started) >= 12 && g_page_mapping.count == 0);
+    const std::uint64_t a_unheld_remap_sig = logged_signal(qa_mock, a_written);
+    EXPECT(a_unheld_remap_sig != 0);
+    fence_signal(a_written, a_unheld_remap_sig);
+    EXPECT(xs::list_values_idle(3000) && g_page_mapping.count == 1);
+    xs::set_copy_page_mappings_hook(nullptr);
+
+    // 11f. Delayed submission (e.g. LEONIDA_SUBMIT_ASYNC > 0 where async_worker submits Signal after add_writes(), or
+    //      a non-cyclic title fence unblocks the producer): Pump::pass() retries retroactive GPU-to-GPU relaying once
+    //      signal_submitted() flips false -> true, BEFORE the producer finishes on the GPU.
+    set_cell(30, 0);
+    xs::reset_list_value_stats();
+    static std::atomic<int> g_delayed_relay_calls{0};
+    static ID3D12Fence* g_delayed_relay_target_fence = nullptr;
+    static std::uint64_t g_delayed_relay_target_val = 0;
+    g_delayed_relay_calls.store(0, std::memory_order_relaxed);
+    g_delayed_relay_target_fence = nullptr;
+    g_delayed_relay_target_val = 0;
+    xs::set_list_value_relay_wait_hook([](ID3D12Fence*, std::uint64_t, ID3D12Fence* tf, std::uint64_t tv) -> bool {
+        g_delayed_relay_target_fence = tf;
+        g_delayed_relay_target_val = tv;
+        g_delayed_relay_calls.fetch_add(1, std::memory_order_acq_rel);
+        return true;
+    });
+    g_held_fence = a_written;
+    xs::set_list_value_signal_submitted_hook(&held_fence_hook);
+    EXPECT(hold_on(qb, 30, 1));
+    std::uint64_t delayed_wr_sig = 0;
+    EXPECT(write_on_a(30, 1, delayed_wr_sig));
+    Sleep(20);
+    stats = xs::list_value_stats();
+    EXPECT(stats.waits_relayed == 0 && stats.gates_held == 1 &&
+           g_delayed_relay_calls.load(std::memory_order_acquire) == 0);
+    // Producer Signal now reaches the GPU (still not completed on GPU!): Pump::pass() retroactively relays the gate.
+    xs::set_list_value_signal_submitted_hook(nullptr);
+    g_held_fence = nullptr;
+    for (int i = 0; i < 2000 && xs::list_value_stats().waits_relayed == 0; ++i) Sleep(1);
+    stats = xs::list_value_stats();
+    EXPECT(stats.waits_relayed == 1 && stats.gates_met == 1 && stats.gates_released == 0);
+    EXPECT(g_delayed_relay_calls.load(std::memory_order_acquire) == 1 &&
+           g_delayed_relay_target_fence == reinterpret_cast<ID3D12Fence*>(a_written) &&
+           g_delayed_relay_target_val == delayed_wr_sig);
+    xs::set_list_value_relay_wait_hook(nullptr);
+    fence_signal(a_written, delayed_wr_sig);
+    EXPECT(xs::list_values_idle(3000) && cell2(30) == 1);
+
     // 8. stop() ends both threads. Afterwards nothing new is landed or opened (the process is ending: a gate
     // signalled from another thread could open one whose remap was skipped, or go below one still to come), and
     // CopyPageMappingsBatchX remaps at the call rather than wait for a queue whose gates stay shut. A gate held at the

@@ -343,26 +343,29 @@ int main() {
         CHECK(!write_progress(/*done=*/4, /*target=*/5, /*submitted=*/false));  // held in layer, not submitted
         CHECK(!write_progress(UINT64_MAX, /*target=*/5, /*submitted=*/true));   // device lost
 
-        // Present quiet window helper matching Pump::choose_release(): gates ONLY Reason::present.
-        constexpr std::uint64_t kPresentQuietMs = 10;
-        const auto apply_present_quiet = [&](Decision d, std::uint64_t now_ms, std::uint64_t last_progress_ms) {
-            if (d.reason == Reason::present && now_ms >= last_progress_ms &&
-                now_ms - last_progress_ms < kPresentQuietMs)
+        // Present quiet window helper matching Pump::choose_release(): gates ONLY Reason::present using steady_clock.
+        using Clock = std::chrono::steady_clock;
+        constexpr auto kPresentQuiet = std::chrono::milliseconds(2);
+        const auto apply_present_quiet = [&](Decision d, Clock::time_point now, Clock::time_point last_progress_at) {
+            if (d.reason == Reason::present && last_progress_at != Clock::time_point{} &&
+                now - last_progress_at < kPresentQuiet)
                 return Decision{};
             return d;
         };
+        const Clock::time_point t0 = Clock::now();
         const Decision raw_present = run({}, gates, at_present);
         CHECK(raw_present.reason == Reason::present && raw_present.gate == 0);  // decide() itself remains pure
-        CHECK(apply_present_quiet(raw_present, /*now_ms=*/100, /*last_progress_ms=*/95).reason == Reason::hold);
-        CHECK(apply_present_quiet(raw_present, /*now_ms=*/104, /*last_progress_ms=*/95).reason == Reason::hold);
-        CHECK(apply_present_quiet(raw_present, /*now_ms=*/105, /*last_progress_ms=*/95).reason == Reason::present);
+        CHECK(apply_present_quiet(raw_present, t0, Clock::time_point{}).reason == Reason::present);
+        CHECK(apply_present_quiet(raw_present, t0 + std::chrono::microseconds(1500), t0).reason == Reason::hold);
+        CHECK(apply_present_quiet(raw_present, t0 + std::chrono::microseconds(1999), t0).reason == Reason::hold);
+        CHECK(apply_present_quiet(raw_present, t0 + std::chrono::milliseconds(2), t0).reason == Reason::present);
 
         // Cycle release is NOT delayed by the Present quiet window.
         const PendingGate cycle_gates[] = {gate(qa, 1, wait_x), gate(qb, 1, wait_y)};
         const PendingWriteGroup cycle_writes[] = {group(qb, 1, write_x), group(qa, 1, write_y)};
         const Decision raw_cycle = run(cycle_writes, cycle_gates, at_present);
         CHECK(raw_cycle.reason == Reason::cycle && raw_cycle.gate == 0);
-        CHECK(apply_present_quiet(raw_cycle, /*now_ms=*/100, /*last_progress_ms=*/100).reason == Reason::cycle);
+        CHECK(apply_present_quiet(raw_cycle, t0, t0).reason == Reason::cycle);
     }
 
     // 13. Round 8 P2 QueueHolds dedicated barrier-drain thread guardrails (a), (b), (c):
