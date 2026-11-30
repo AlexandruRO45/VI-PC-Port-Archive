@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T12:55:51Z",
+  "generated_at": "2026-11-30T12:58:25Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 488,
@@ -785,6 +785,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1601,
+      "title": "D3D12.X: guard disk_stores removal on ShaderCacheSession SetDeleteOnDestroy",
+      "url": "https://github.com/xcl-dev/xcl/pull/1601",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "0003178b8c8bd642a8916b4687e8698a5afe99cc",
+      "updated_at": "2026-11-30T12:57:03Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "thehollowedone"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the new stale_delete_on_destroy_does_not_evict_newer_disk_store test and confirm the shader cache entry written by s3 remains findable after stale s2 is dropped. Also confirm the owning session still clears its disk_",
+      "red_flags": [
+        "No test covers the positive path where the current Arc is the owner and the entry should still be removed.",
+        "Test relies on unsafe raw COM pointer handling and shared global disk_stores state, so it may interfere with other tests run in parallel."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1555,
       "title": "Console CPU instructions: enforce mandatory prefix precedence for CLWB and RDPID",
       "url": "https://github.com/xcl-dev/xcl/pull/1555",
@@ -1042,7 +1075,7 @@
       "author": "BBareth",
       "base": "main",
       "head_sha": "58815f7c3f3c0e17df5cb70f80b33c9ac9a6a319",
-      "updated_at": "2026-11-30T10:53:31Z",
+      "updated_at": "2026-11-30T12:57:04Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4886,37 +4919,6 @@
       "red_flags": [
         "Only S_MOVRELSD_2_B32 is covered by the new test; S_MOVRELSD_B32 and other S_MOVRELSD variants have no direct coverage.",
         "The starts_with prefix check also matches any future S_MOVRELSD* opcode, which may over-invalidate state without a test to confirm it is int"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1601,
-      "title": "D3D12.X: guard disk_stores removal on ShaderCacheSession SetDeleteOnDestroy",
-      "url": "https://github.com/xcl-dev/xcl/pull/1601",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "0003178b8c8bd642a8916b4687e8698a5afe99cc",
-      "updated_at": "2026-11-26T16:08:23Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new stale_delete_on_destroy_does_not_evict_newer_disk_store test and confirm the shader cache entry written by s3 remains findable after stale s2 is dropped. Also confirm the owning session still clears its disk_",
-      "red_flags": [
-        "No test covers the positive path where the current Arc is the owner and the entry should still be removed.",
-        "Test relies on unsafe raw COM pointer handling and shared global disk_stores state, so it may interfere with other tests run in parallel."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
