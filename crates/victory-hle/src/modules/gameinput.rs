@@ -1277,7 +1277,10 @@ mod host {
     /// `<key>@<milliseconds>` changes the hold; `<key>*<count>` repeats it
     /// every 0.5 s.
     #[cfg(any(test, feature = "diagnostics"))]
-    pub(crate) fn scripted_events(list: &str) -> Vec<(Duration, Duration, u8)> {
+    type Script = Vec<(Duration, Duration, u8)>;
+
+    #[cfg(any(test, feature = "diagnostics"))]
+    pub(crate) fn scripted_events(list: &str) -> Script {
         const DEFAULT_HOLD: Duration = Duration::from_millis(200);
         const REPEAT_EVERY: Duration = Duration::from_millis(500);
         list.split(',')
@@ -1318,7 +1321,7 @@ mod host {
 
     #[cfg(feature = "diagnostics")]
     fn scripted() -> Vec<u8> {
-        static SCRIPT: LazyLock<(Instant, Vec<(Duration, Duration, u8)>)> = LazyLock::new(|| {
+        static SCRIPT: LazyLock<(Instant, Script)> = LazyLock::new(|| {
             let list = std::env::var("VICTORY_KEYS").unwrap_or_default();
             (Instant::now(), scripted_events(&list))
         });
