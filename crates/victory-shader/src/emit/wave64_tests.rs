@@ -2593,4 +2593,193 @@ mod gpu {
             true,
         );
     }
+
+    const PROBE_PROLOGUE: [u32; 5] = [
+        0xBE84_0300, // s_mov_b32 s4, s0
+        0xBE85_0380, // s_mov_b32 s5, 0
+        0xF408_0A02,
+        0xFA00_0040, // s_load_dwordx4 s[40:43], s[4:5], 0x40
+        0xBF8C_C07F, // s_waitcnt lgkmcnt(0)
+    ];
+
+    /// The #3766 probe's program: a table at s0, the UAV descriptor at +0x40.
+    fn probe_native(words: &[u32], threads: u32) -> NativeProgram {
+        use crate::native::{ResourceType, StageIo, UsedResource};
+        let range = |kind, table_offset_dwords, dwords| UsedResource {
+            kind,
+            root: RootType::Table,
+            table_offset_dwords,
+            lower_bound: 0,
+            stride: 0,
+            dwords,
+            user_data: 0,
+            slot: 0,
+        };
+        NativeProgram {
+            stage: HwStage::Cs,
+            wave64: true,
+            vgprs: 32,
+            layout: vec![RootParam {
+                root: RootType::Table,
+                table_offset_dwords: 0,
+                sgprs: 1,
+                base_register: 0,
+                user_data: 0,
+                slot: 0,
+            }],
+            used: vec![
+                range(ResourceType::Srv, 0, 8),
+                range(ResourceType::Srv, 8, 4),
+                range(ResourceType::Uav, 16, 4),
+            ],
+            io: StageIo::Cs(ComputeIo {
+                rsrc2: 1 << 1,
+                threads: [threads, 1, 1],
+            }),
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        }
+    }
+
+    /// Lane `writer` of each console wave stores 1 + a dword only it loads to
+    /// its wave's slot; lane `reader` then loads the slot. On the console the
+    /// reader sees 1.
+    fn probe_words(writer: u32, reader: u32, threads: u32) -> (Vec<u32>, u32) {
+        let n = threads;
+        let waves = n / 64;
+        let (slots, far) = (4 * n, 4 * (n + waves));
+        let lane = |k: u32| 128 + k;
+        let mut w = PROBE_PROLOGUE.to_vec();
+        w.extend([
+            0x7E04_0280, // v_mov_b32 v2, 0
+            0x7E08_0300, // v_mov_b32 v4, v0 (thread id; one group per dispatch)
+            0x2C0A_0886, // v_lshrrev_b32 v5, 6, v4 (console wave)
+            0x340E_0A88, // v_lshlrev_b32 v7, 8, v5
+            0x4A0E_0EFF,
+            far,         // v_add_nc_u32 v7, far, v7
+            0x340A_0A82, // v_lshlrev_b32 v5, 2, v5
+            0x4A0A_0AFF,
+            slots,                      // v_add_nc_u32 v5, slots, v5
+            0x3602_00BF,                // v_and_b32 v1, 63, v0 (console lane)
+            0x7D84_0200 | lane(writer), // v_cmp_eq_u32 vcc, writer, v1
+            0xBE8A_246A,                // s_and_saveexec_b64 s[10:11], vcc
+            0xE030_1000,
+            0x800A_0607, // buffer_load_dword v6, v7, s[40:43], 0 offen
+            0xBF8C_3F70, // s_waitcnt vmcnt(0)
+            0x4A0C_0C81, // v_add_nc_u32 v6, 1, v6
+            0xE070_1000,
+            0x800A_0605,                // buffer_store_dword v6, v5, s[40:43], 0 offen
+            0x88FE_0A7E,                // s_or_b64 exec, exec, s[10:11]
+            0x7D84_0200 | lane(reader), // v_cmp_eq_u32 vcc, reader, v1
+            0xBE8A_246A,                // s_and_saveexec_b64 s[10:11], vcc
+            0xE030_1000,
+            0x800A_0205, // buffer_load_dword v2, v5, s[40:43], 0 offen
+            0xBF8C_3F70, // s_waitcnt vmcnt(0)
+            0x88FE_0A7E, // s_or_b64 exec, exec, s[10:11]
+            0x3406_0882, // v_lshlrev_b32 v3, 2, v4
+            0xE070_1000,
+            0x800A_0203, // buffer_store_dword v2, v3, s[40:43], 0 offen
+        ]);
+        w.push(S_ENDPGM);
+        (w, 2 * n + 65 * waves)
+    }
+
+    /// #3766 under Emulate: does a lane of one host half see the other
+    /// half's earlier UAV store? Prints; does not assert (an ignored probe).
+    ///
+    /// On an RTX 3070 Ti (32-lane) it reads stale in the 5 -> 40 and 40 -> 5
+    /// directions, with and without a cross-lane op (DPP or `v_readlane`) in
+    /// the program: the group-shared LDS barriers those force do not fence
+    /// device memory. Before a fix, the counts are thousands of stale dwords
+    /// per thousand reads; after one they should be zero.
+    #[test]
+    #[ignore]
+    fn probe_uav_write_then_read_across_halves_emulate() {
+        use crate::emit::host::{Dispatch, Host, Root, Stride, View};
+        let runs: usize = std::env::var("PROBE_RUNS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(64);
+        let _one = super::super::valu_tests::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let hosts: Vec<(String, Host)> = Host::all_adapters()
+            .into_iter()
+            .filter(|(name, _)| name.to_lowercase().contains("nvidia"))
+            .collect();
+        if hosts.is_empty() {
+            eprintln!("SKIPPED: no NVIDIA adapter");
+            return;
+        }
+        for (adapter, host) in &hosts {
+            let (ops, min, max) = host.wave_lanes();
+            eprintln!("PROBE adapter={adapter} wave=({ops}, {min}..={max})");
+            for (kind, extra) in [
+                ("none", &[][..]),
+                ("dpp", &[0x7E10_02FA, 0xFF01_4000][..]),
+                ("readlane", &[0xD760_0009, 0x0001_5100][..]),
+            ] {
+                for (writer, reader) in [(5, 6), (5, 40), (40, 5)] {
+                    for threads in [64u32, 256, 1024] {
+                        let (mut words, dwords) = probe_words(writer, reader, threads);
+                        words.splice(
+                            PROBE_PROLOGUE.len()..PROBE_PROLOGUE.len(),
+                            extra.iter().copied(),
+                        );
+                        let prog = probe_native(&words, threads);
+                        let shader = match emit_cs(&prog, Wave64Mode::Emulate) {
+                            Ok(s) => s,
+                            Err(e) => {
+                                eprintln!("REFUSED {kind} w{writer}->r{reader} {threads}: {e}");
+                                continue;
+                            }
+                        };
+                        let Ok((root, pso)) = host.compute_pipeline(&shader) else {
+                            eprintln!("NO PIPELINE {kind} w{writer}->r{reader} {threads}");
+                            continue;
+                        };
+                        let views = [
+                            View::Texture(1, 1, &[[0.0; 4]]),
+                            View::Buffer {
+                                data: &[0; 4],
+                                stride: Stride::Structured(16),
+                            },
+                            View::RawUav(dwords),
+                        ];
+                        let (mut stale, mut unwritten, mut other) = (0, 0, 0);
+                        let n = threads as usize;
+                        for _ in 0..runs {
+                            let ud = vec![0u32; shader.user_data_dwords().max(1) as usize];
+                            let out = host
+                                .dispatch(
+                                    &root,
+                                    &pso,
+                                    &Dispatch {
+                                        roots: vec![(0, Root::Constants(ud))],
+                                        views: &views,
+                                        samplers: &[],
+                                        groups: [1, 1, 1],
+                                    },
+                                )
+                                .unwrap()
+                                .remove(0);
+                            for (t, &v) in out[..n].iter().enumerate() {
+                                let want = u32::from(t as u32 % 64 == reader);
+                                if v == want {
+                                } else if v == 0 && want == 1 {
+                                    stale += 1;
+                                } else {
+                                    other += 1;
+                                }
+                            }
+                            unwritten += out[n..n + n / 64].iter().filter(|&&v| v != 1).count();
+                        }
+                        eprintln!(
+                            "RESULT {adapter} {kind} | w{writer}->r{reader} | {threads} threads | stale {stale} of {} | unwritten {unwritten} | other {other}",
+                            runs * n / 64
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
