@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T02:15:33Z",
+  "generated_at": "2026-11-30T02:16:39Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 399,
     "needing_tests": 169,
     "ready_to_merge": 15,
     "llm_cached": 169,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -972,7 +972,7 @@
       "author": "milas6669",
       "base": "main",
       "head_sha": "a8561bdaf770bb03bf8c88ec866a948b6fe259d6",
-      "updated_at": "2026-11-28T15:17:13Z",
+      "updated_at": "2026-11-30T02:14:55Z",
       "goal": false,
       "gpu_targets": [
         "amd"
