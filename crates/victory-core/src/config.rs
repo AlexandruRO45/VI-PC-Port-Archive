@@ -54,26 +54,7 @@ impl Config {
         let path = explicit
             .clone()
             .unwrap_or_else(|| PathBuf::from("victory.toml"));
-        let file = if path.is_file() {
-            let text = std::fs::read_to_string(&path)
-                .with_context(|| format!("reading {}", path.display()))?;
-            Some((path, text))
-        } else if let Some(p) = explicit {
-            anyhow::bail!(
-                "VICTORY_CONFIG points at {}, which does not exist",
-                p.display()
-            );
-        } else {
-            None
-        };
-        let (source, parsed) = match file {
-            Some((path, text)) => {
-                let parsed: FileConfig =
-                    toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
-                (Some(path), parsed)
-            }
-            None => (None, FileConfig::default()),
-        };
+        let (source, parsed) = read_config(&path, explicit.is_some())?;
         Self::resolve(parsed.paths, source, |k| std::env::var_os(k))
     }
 
@@ -130,6 +111,20 @@ fn explicit_config_path(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Opt
     env("VICTORY_CONFIG")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
+}
+
+fn read_config(path: &Path, explicit: bool) -> Result<(Option<PathBuf>, FileConfig)> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => {
+            let parsed = toml::from_str(&text)
+                .with_context(|| format!("parsing {}", path.display()))?;
+            Ok((Some(path.to_owned()), parsed))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => {
+            Ok((None, FileConfig::default()))
+        }
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
 }
 
 fn subdir(root: &Path, sub: &str) -> Result<PathBuf> {
@@ -210,6 +205,19 @@ mod tests {
             explicit_config_path(set),
             Some(PathBuf::from("custom.toml"))
         );
+    }
+
+    #[test]
+    fn only_an_absent_implicit_config_uses_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("victory.toml");
+        assert!(read_config(&missing, false).unwrap().0.is_none());
+        assert!(read_config(&missing, true).is_err());
+        assert!(read_config(dir.path(), false).is_err());
+        std::fs::write(&missing, "[paths]\ngame_dir = 'title'").unwrap();
+        let (source, parsed) = read_config(&missing, false).unwrap();
+        assert_eq!(source.as_deref(), Some(missing.as_path()));
+        assert_eq!(parsed.paths.game_dir, Some("title".into()));
     }
 
     #[test]
