@@ -38,7 +38,12 @@ enum Job {
 
 pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
     let started = Instant::now();
-    pipeline::use_pipeline_cache(victory_core::Config::load()?.cache_subdir("pipelines")?);
+    let keys_only = std::env::var_os("VICTORY_PREBUILD_KEYS").map(PathBuf::from);
+    if let Some(file) = &keys_only {
+        victory_core::ensure_outside_repo(file)?;
+    } else {
+        pipeline::use_pipeline_cache(victory_core::Config::load()?.cache_subdir("pipelines")?);
+    }
     // The files that hold shaders (or the pack itself).
     let files: Vec<(PathBuf, Vec<u8>)> = paths
         .iter()
@@ -176,7 +181,6 @@ pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
     // record's key (what a run lists pipelines by) with its shaders and
     // state as a run's `VICTORY_PIPELINE_LOG` has them, or why it is
     // skipped; and the records each source named states for.
-    let keys_only = std::env::var_os("VICTORY_PREBUILD_KEYS");
     if keys_only.is_some() {
         let mut by: BTreeMap<(&str, &str), usize> = BTreeMap::new();
         for g in &graphics {
@@ -216,7 +220,10 @@ pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
     });
     let listed = listed.into_inner();
     if let Some(file) = keys_only {
-        std::fs::write(file, lock(&lines).join("\n"))?;
+        let mut lines = lines.into_inner().unwrap_or_else(|e| e.into_inner());
+        lines.sort_unstable();
+        std::fs::write(file, lines.join("\n"))?;
+        return Ok(());
     }
     let mut todo = todo.into_inner().unwrap_or_else(|e| e.into_inner());
     todo.sort_by_key(|&(later, _)| later);
