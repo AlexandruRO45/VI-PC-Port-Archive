@@ -1490,27 +1490,9 @@ unsafe fn copy_wide(src: *const u8, dst: *mut u8, len: usize) {
     });
 }
 
-/// Whether the snapshots of a submission's shader-written ranges, and the
-/// compare that finds what the shaders wrote, run on several threads
-/// across ranges (`VICTORY_WIDE_BACK=1`; off by default).
-///
-/// Both ran range by range on the submitting thread, a range on several
-/// threads only if it was 16 MiB or more. The ranges left on the CPU's side
-/// since the big buffers went to the card are small and many: in run 86,
-/// 7,024 declared ranges a frame, 375 MB of them compared after the card
-/// ran in 563 pieces of work, none of 16 MiB: 51 ms a frame of snapshots
-/// and 35 ms of comparing, one thread, bound by one core's memory speed.
-///
-/// With the switch a submission's snapshots are noted as it is prepared
-/// and taken together when its refreshes are done, just before it goes to
-/// the card ([`take_snapshots`]), and the compares of everything declared
-/// run together after the card ([`find_all`]), both cut into pieces of
-/// work of about 1 MiB for a few threads that are kept ([`wide`]). The
-/// bytes taken and the bytes compared are the same ones: a range's bytes
-/// cannot change between the moment it is declared and the end of the
-/// preparing (a declared range is left alone by every refresh, the title's
-/// own copies write title memory and not the copy, and the card runs the
-/// lists only afterwards).
+/// Whether to compare shader-written ranges on several threads after the card
+/// finishes (`VICTORY_WIDE_BACK=0` turns this off). Take each snapshot in
+/// `Shadow::writing`, while the source and its destination are both held.
 pub(crate) fn wide_back() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     // On by default; `VICTORY_WIDE_BACK=0` turns it off.
@@ -1675,21 +1657,6 @@ pub(crate) fn wide_each(n: usize, work: impl Fn(usize) + Send + Sync + 'static) 
 
 /// About this many bytes to a piece of work for [`wide`].
 const WIDE_JOB: usize = 1 << 20;
-
-/// With [`wide_back`]: the snapshots noted while a submission is prepared
-/// (from, to, bytes), taken by [`take_snapshots`].
-static SNAPS: Mutex<Vec<(usize, usize, usize)>> = Mutex::new(Vec::new());
-
-/// With [`wide_back`], when a submission's refreshes are done and before
-/// its lists go to the card: takes the snapshots [`Shadow::writing`] noted.
-/// Nothing to do without the switch.
-pub(crate) fn take_snapshots() {
-    let snaps = std::mem::take(&mut *SNAPS.lock().unwrap_or_else(|e| e.into_inner()));
-    if snaps.is_empty() {
-        return;
-    }
-    wide(copy_jobs(snaps));
-}
 
 /// `copies` (from, to, bytes) as pieces of work of about [`WIDE_JOB`]
 /// bytes each: long ones cut, short ones together.
@@ -1863,6 +1830,17 @@ pub(crate) fn back_line(frames: f64) {
 #[cfg(test)]
 mod wide_tests {
     use super::{Job, PIECE, WIDE_JOB, copy_jobs, find_pieces, wide};
+
+    #[test]
+    fn declaring_a_write_finishes_its_snapshot_before_returning() {
+        // `unbacked` keeps its synthetic copy for the life of the test process.
+        let data = Box::leak(Box::new([0x63u8, 0x97, 0x21, 0x45]));
+        let start = data.as_ptr() as usize;
+        let shadow = super::Shadow::unbacked(start as u64, data.as_mut_ptr(), 4, false);
+        shadow.writing(start, 4);
+        let before = shadow.before.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(&before.as_ref().unwrap()[..4], &[0x63, 0x97, 0x21, 0x45]);
+    }
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -3350,17 +3328,6 @@ impl Shadow {
                     kept.0[piece] = whole;
                 }
             }
-            return;
-        }
-        if wide_back() {
-            // Noted, and taken with the submission's other snapshots when
-            // its refreshes are done (`take_snapshots`): the range is
-            // declared from here on, so nothing changes its bytes before
-            // then. The snapshot's memory stays where it is until the
-            // range is done with (`copy_back_done`).
-            let mut snaps = SNAPS.lock().unwrap_or_else(|e| e.into_inner());
-            let (data, snapshot) = (self.data as usize, snapshot.as_mut_ptr() as usize);
-            snaps.extend(parts.into_iter().filter(|&(from, to)| from < to).map(|(from, to)| (data + from, snapshot + from, to - from)));
             return;
         }
         for (from, to) in parts {

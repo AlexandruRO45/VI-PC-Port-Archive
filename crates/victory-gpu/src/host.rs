@@ -5830,17 +5830,6 @@ impl Host {
         batch.flush();
         crate::watch::ask_once_end();
         split.part(2);
-        stage.next("submit: snapshots");
-        // The snapshots of the ranges shaders may write, if they were left
-        // for now (`crate::shadow::wide_back`): the refreshes are done, the
-        // lists have not gone to the card.
-        {
-            #[cfg(feature = "diagnostics")]
-            let snapshots = std::time::Instant::now();
-            crate::shadow::take_snapshots();
-            #[cfg(feature = "diagnostics")]
-            crate::copystat::add(crate::copystat::C::SnapshotUs, snapshots.elapsed().as_micros() as u64);
-        }
         split.part(3);
         stage.next("submit: copies in the card's memory");
         // Copies in the card's memory: what changed on their CPU side goes
