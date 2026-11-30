@@ -9,7 +9,7 @@ The bias is the S#'s word 2 [13:0], signed 5.8 fixed point. With the flag:
 * a literal S# folds the bias to a constant, a zero bias adds nothing, and an S# loaded at run time is decoded from
   its SGPR;
 * without the flag nothing changes.
-The GPU check is runtime/test/shaders/ps_ssharp (check.py SAMPLER_CASES, whose +-0.3 cases tell a bias counted once
+The GPU check is runtime/test/shaders/ps_ssharp (check.py SAMPLER_CASES, whose +-0.26 cases tell a bias counted once
 from twice); scripts/run_gpu_tests.py turns the flag on where tools/vk_subgroup_info.py reports explicit_lod_bias.
 Standard library only; no GPU, no game files.
 """
