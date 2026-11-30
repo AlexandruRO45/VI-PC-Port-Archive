@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T12:14:43Z",
+  "generated_at": "2026-11-30T12:26:49Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 474,
-    "needing_tests": 208,
+    "gate_passing_candidates": 475,
+    "needing_tests": 209,
     "ready_to_merge": 8,
-    "llm_cached": 208,
+    "llm_cached": 209,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -139,6 +139,36 @@
       "red_flags": [
         "Diff ends mid-function ('A resource re'), so the forget_pages and remap_if_unmapped changes cannot be fully reviewed.",
         "Budget thresholds depend on QueryVideoMemoryInfo polled at most every 100 ms, so mip clamping may vary between runs."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2349,
+      "title": "Recompiler: split native wave32 compute groups beyond [32, 1, 1]",
+      "url": "https://github.com/xcl-dev/xcl/pull/2349",
+      "author": "saintwolf",
+      "base": "main",
+      "head_sha": "5737eb7eea91dec5f8b0050f26c0d2c247a08f13",
+      "updated_at": "2026-11-30T12:12:46Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify compute dispatches with native wave32 shapes [8,4,1], [4,4,2], [8,8,1], and [128,1,1] (including slabbed dispatch_split_by) match unsplit output bit-exactly, and that dxil.dll validation passes for each split piec",
+      "red_flags": [
+        "Removes the trailing barrier on multi-wave 2D/3D groups unless sharing xcl_lds[8191]; cross-wave memory ordering needs careful review.",
+        "Diff is truncated, so the remaining split.rs and feature-recomputation changes cannot be fully verified.",
+        "kernel.rs computes threads[1] * threads[2] unchecked in u32 while total uses checked math; inconsistent overflow handling."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
