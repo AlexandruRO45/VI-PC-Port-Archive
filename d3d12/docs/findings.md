@@ -1239,6 +1239,20 @@ the card's own 55 ms.
   it on one pipeline worker: the frame's whole budget spent on pipelines `warm --used` had not made (mostly mesh and
   pixel programs). It ends as runs add them to the used list; until then a measured run is not one, so after a
   translator change the measured runs come after tours.
+- **From a key to the first frame that shows it: three frames either way (runs d187, d188, 2026-11-30).** `latency.py`
+  over every presented frame of a standing run, around twelve turns of the camera each: as the launcher plays (frame
+  generation 2x on this card) the median 351.9 ms, p90 479.5 ms over 11 probes; native frames alone
+  (`LEONIDA_FRAME_GEN=1`) 310.0 and 417.2 ms over 11 (a twelfth turn not seen within 60 frames). Recording every frame
+  spaces the presents 105 to 137 ms apart, and in both runs the first frame that moves is the third presented after the
+  key (one probe the fourth, one the fifth). So the delay is three frames' length and frame generation adds some
+  40 ms to it: what shortens it is the frame (at a tour's 71-79 ms a frame, about 220 to 240 ms).
+- **The title's own ray tracing draws right, at 3 to 7 frames a second (run d189, `-RayTracing`, 2026-11-30).** The
+  switch translates every shader again (96 s) and makes the 4,873 used pipelines anew (601 s on 8 processes, median
+  230 ms each, the longest 21 s). In the tour the deck's shadows and the water look as they should in the frames
+  seen, and the frame line reads 3.0 to 6.7 fps, a median of 217 ms a frame, 79 to 203 ms of it on the card (the
+  structure builder and the traced passes) against a 71-79 ms frame without; standing (run d190) 2.9 to 8.2 fps, a
+  median of 158 ms. So it stays off by default: the rays would need the host's own ray tracing (DXR) to be
+  playable, not this path.
 
 ## Mesh programs on 32-lane waves, and their own output counts (2026-11-28)
 
