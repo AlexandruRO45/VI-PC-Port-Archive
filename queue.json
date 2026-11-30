@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T16:15:39Z",
+  "generated_at": "2026-11-30T16:21:51Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 512,
     "needing_tests": 217,
     "ready_to_merge": 24,
     "llm_cached": 217,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -785,6 +785,41 @@
         "Adds an extra SYNC_GRAPH lock acquisition on every CPU-blocking wait, on the submit path",
         "Report counters are swapped separately, so a report can split counts across intervals under concurrent waits",
         "Report is only emitted after a subsequent CPU wait, so counts can be delayed indefinitely on idle submit paths"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2987,
+      "title": "D3D12.X: sparse tiles outside the GPU heaps can live in system memory",
+      "url": "https://github.com/xcl-dev/xcl/pull/2987",
+      "author": "treybertram06",
+      "base": "main",
+      "head_sha": "15b74314fd7545504f2cf22ea057ff29f4f804cc",
+      "updated_at": "2026-11-30T16:20:08Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_SPARSE_SYSMEM unset, confirm sparse behavior is unchanged. With it set to 1, run a 60s smoke test and check that GPU-heap tiles stay in video memory while other sparse tiles use system-memory pools.",
+      "red_flags": [
+        "Diff is truncated; the swap path that replaces parked system-memory tiles at hot addresses is not fully visible for review",
+        "New unsafe code: raw pool indices tagged with a SYS bit, unsafe impl Send for SysPools, and global Mutex state",
+        "Lock ordering across SYS_POOLS, HOT, and State fields (pool_heap, cool, take_sys_tile) is not evident and needs checking for deadlock"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3379,39 +3414,6 @@
         "Diff is truncated mid-statement inside fault_dump::log (the lock and recursion guard are cut off), so the final logging path cannot be revie",
         "Memory reads via ReadProcessMemory run inside the unhandled exception filter on possibly corrupted state; the reentrancy guard that handles ",
         "The 'fault under upper half' candidate rule and 256-byte window are only covered by pure-function unit tests; no end-to-end test of the filt"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2987,
-      "title": "D3D12.X: sparse tiles outside the GPU heaps can live in system memory",
-      "url": "https://github.com/xcl-dev/xcl/pull/2987",
-      "author": "treybertram06",
-      "base": "main",
-      "head_sha": "15b74314fd7545504f2cf22ea057ff29f4f804cc",
-      "updated_at": "2026-11-30T07:13:08Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:hle",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_SPARSE_SYSMEM unset, confirm sparse behavior is unchanged. With it set to 1, run a 60s smoke test and check that GPU-heap tiles stay in video memory while other sparse tiles use system-memory pools.",
-      "red_flags": [
-        "Diff is truncated; the swap path that replaces parked system-memory tiles at hot addresses is not fully visible for review",
-        "New unsafe code: raw pool indices tagged with a SYS bit, unsafe impl Send for SysPools, and global Mutex state",
-        "Lock ordering across SYS_POOLS, HOT, and State fields (pool_heap, cool, take_sys_tile) is not evident and needs checking for deadlock"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
