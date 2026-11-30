@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T10:11:25Z",
+  "generated_at": "2026-11-30T10:12:53Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 451,
-    "needing_tests": 197,
+    "gate_passing_candidates": 452,
+    "needing_tests": 198,
     "ready_to_merge": 5,
-    "llm_cached": 197,
-    "llm_calls_this_run": 0
+    "llm_cached": 198,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -79,6 +79,69 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2293,
+      "title": "kernelx: physical pages as section slices that can be mapped at many addresses",
+      "url": "https://github.com/xcl-dev/xcl/pull/2293",
+      "author": "adiologydev",
+      "base": "main",
+      "head_sha": "03ceddb0be3d06287ca21ae800dbb0d7f98049e7",
+      "updated_at": "2026-11-30T09:28:38Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Pipodi"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the 7 new sections.rs unit tests on Windows 10 1803+ and confirm a page mapped at two addresses shows one value. Check that placeholder cleanup leaves no leaked address space.",
+      "red_flags": [
+        "Diff is truncated mid-test (\"asse\"), so the test bodies are incomplete in this copy.",
+        "reserve(Some(at)) can leak a placeholder when the address is taken and the returned pointer differs from the requested one.",
+        "Module is unused (dead_code allowed), so runtime risk is low but the unsafe Send/Sync impls and placeholder APIs are untested in-game."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1062,
+      "title": "xcl run: name a title's deliberate write of a tag to address 0 in the crash line",
+      "url": "https://github.com/xcl-dev/xcl/pull/1062",
+      "author": "papasmurph0",
+      "base": "main",
+      "head_sha": "0117b92df882ded62dda4060a4f0444499ee4c2d",
+      "updated_at": "2026-11-30T09:08:04Z",
+      "goal": true,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Pipodi"
+      ],
+      "disagrees": false,
+      "testing_hint": "Trigger an unhandled write fault at address 0 and confirm the crash line gets the deliberate-crash suffix only for the exact mov dword ptr [0], imm32 encoding. Other faults should be unchanged.",
+      "red_flags": [
+        "Doc comment for code_at is now attached to deliberate_null_write; the 'first 16 code bytes' comment no longer sits above code_at.",
+        "Code comment embeds title-specific tag values and watchdog details, which couples generic crash-reporting code to one title.",
+        "Tag labeling depends on a fixed 11-byte encoding read at the faulting address; the code_bytes_at readability check is not visible in this di"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2385,
       "title": "D3D12.X: sampled textures go without their top mips while video memory fills up",
       "url": "https://github.com/xcl-dev/xcl/pull/2385",
@@ -106,37 +169,6 @@
       "red_flags": [
         "Diff ends mid-function ('A resource re'), so the forget_pages and remap_if_unmapped changes cannot be fully reviewed.",
         "Budget thresholds depend on QueryVideoMemoryInfo polled at most every 100 ms, so mip clamping may vary between runs."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2293,
-      "title": "kernelx: physical pages as section slices that can be mapped at many addresses",
-      "url": "https://github.com/xcl-dev/xcl/pull/2293",
-      "author": "adiologydev",
-      "base": "main",
-      "head_sha": "03ceddb0be3d06287ca21ae800dbb0d7f98049e7",
-      "updated_at": "2026-11-30T09:28:38Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the 7 new sections.rs unit tests on Windows 10 1803+ and confirm a page mapped at two addresses shows one value. Check that placeholder cleanup leaves no leaked address space.",
-      "red_flags": [
-        "Diff is truncated mid-test (\"asse\"), so the test bodies are incomplete in this copy.",
-        "reserve(Some(at)) can leak a placeholder when the address is taken and the returned pointer differs from the requested one.",
-        "Module is unused (dead_code allowed), so runtime risk is low but the unsafe Send/Sync impls and placeholder APIs are untested in-game."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -299,34 +331,6 @@
         "Stacked on unmerged #1316 with rebased commits; the diff against main is over 800 lines and hard to review in isolation",
         "Compact table size limit (8192 words) is justified by one driver's observed E_OUTOFMEMORY, so it may not generalize across GPUs",
         "Description is truncated mid-sentence and the diff is cut off, so the full translate_as and backend changes could not be reviewed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1062,
-      "title": "xcl run: name a title's deliberate write of a tag to address 0 in the crash line",
-      "url": "https://github.com/xcl-dev/xcl/pull/1062",
-      "author": "papasmurph0",
-      "base": "main",
-      "head_sha": "0117b92df882ded62dda4060a4f0444499ee4c2d",
-      "updated_at": "2026-11-30T09:08:04Z",
-      "goal": true,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Trigger an unhandled write fault at address 0 and confirm the crash line gets the deliberate-crash suffix only for the exact mov dword ptr [0], imm32 encoding. Other faults should be unchanged.",
-      "red_flags": [
-        "Doc comment for code_at is now attached to deliberate_null_write; the 'first 16 code bytes' comment no longer sits above code_at.",
-        "Code comment embeds title-specific tag values and watchdog details, which couples generic crash-reporting code to one title.",
-        "Tag labeling depends on a fixed 11-byte encoding read at the faulting address; the code_bytes_at readability check is not visible in this di"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5487,6 +5491,38 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1058,
+      "title": "d3d12x: accelerate sparse UMA window chunk scanning",
+      "url": "https://github.com/xcl-dev/xcl/pull/1058",
+      "author": "UnkwnDev",
+      "base": "main",
+      "head_sha": "dbcaee766a1d9e0d9c1f9894c63eaf29dc843046",
+      "updated_at": "2026-11-30T10:10:44Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify sparse UMA window scanning produces identical dirty-chunk output before and after the change, including all-zero pages, unaligned page slices, and mixed zero/non-zero chunks. Confirm a 60s smoke run shows no regre",
+      "red_flags": [
+        "Zero-skip shortcut assumes hash_words(zero chunk) equals ZERO_HASH; if not, dirty detection changes. Needs verification.",
+        "Aligned fast path reads native-endian u64 while the fallback uses from_le_bytes; results differ on big-endian targets.",
+        "Claimed 256-bit vector loads and sync-latency reduction are not evidenced; the fast path is still scalar u64 and no benchmark is included."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1014,
       "title": "Shaders: xcl disasm prints waitcnt counters, hwreg() and sendmsg()",
       "url": "https://github.com/xcl-dev/xcl/pull/1014",
@@ -5553,7 +5589,7 @@
       "author": "b4rightnow",
       "base": "main",
       "head_sha": "5b2d568992cce45124d58d0396dcecea595072d1",
-      "updated_at": "2026-11-30T09:08:17Z",
+      "updated_at": "2026-11-30T10:10:37Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
