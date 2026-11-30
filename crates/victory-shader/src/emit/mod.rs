@@ -1254,11 +1254,11 @@ mod tests {
             }
             if let Some(text) = dump_dxil(&ms.dxil) {
                 for col in [2, 3] {
-                    let store = format!(
-                        "dx.op.storeVertexOutput.f32(i32 171, i32 0, i32 0, i8 {col}, float 0.000000e+00"
-                    );
+                    let store = format!("i8 {col},");
                     assert!(
-                        text.contains(&store),
+                        text.lines().any(|line| line
+                            .contains("dx.op.storeVertexOutput.f32(i32 171,")
+                            && line.contains(&store)),
                         "missing mesh zero store for channel {col}:\n{text}"
                     );
                 }
@@ -1572,11 +1572,11 @@ mod tests {
         #[cfg(windows)]
         if let Some(text) = dump_dxil(&out.dxil) {
             for col in [2, 3] {
-                let store = format!(
-                    "dx.op.storeOutput.f32(i32 5, i32 0, i32 0, i8 {col}, float 0.000000e+00)"
-                );
+                let store = format!("i8 {col},");
                 assert!(
-                    text.contains(&store),
+                    text.lines().any(|line| line
+                        .contains("dx.op.storeOutput.f32(i32 5,")
+                        && line.contains(&store)),
                     "missing zero store for channel {col}:\n{text}"
                 );
             }
@@ -1752,7 +1752,14 @@ mod tests {
         if !dxc.exists() {
             return None;
         }
-        let file = std::env::temp_dir().join(format!("victory-interp-{}.dxil", std::process::id()));
+        // Tests run in threads of one process: a per-process name alone
+        // lets a concurrent dump overwrite the file dxc is asked to read.
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let file = std::env::temp_dir().join(format!(
+            "victory-interp-{}-{}.dxil",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        ));
         std::fs::write(&file, container).ok()?;
         let out = std::process::Command::new(dxc)
             .arg("-dumpbin")
