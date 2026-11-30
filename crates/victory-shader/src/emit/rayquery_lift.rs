@@ -6073,6 +6073,7 @@ impl<'a> Analyzer<'a> {
         found
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn analyze_meta_uses_of(
         &self,
         tlas_base: Value,

@@ -154,7 +154,7 @@ impl Analyzer<'_> {
                     let i = &self.p.blocks[b].insts[j];
                     if i.name() != "v_mov_b32"
                         || !address::plain(i)
-                        || i.writes.first().map(|w| *w) != Some((reg, v))
+                        || i.writes.first().copied() != Some((reg, v))
                     {
                         return false;
                     }

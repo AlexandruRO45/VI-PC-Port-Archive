@@ -130,9 +130,7 @@ impl LiftPlan {
         // traversal left in software must not come after a lifted one, so the last ones are
         // tried, as many as go.
         let shared = ROOT_LOADS.with(|l| l.borrow().iter().any(|r| r.1 == SHARED_ROOT));
-        let found = shared
-            .then(|| lift::isolated_ray_loop_set(x.p, x.st, x.res, &scalar))
-            .unwrap_or_default();
+        let found = if shared { lift::isolated_ray_loop_set(x.p, x.st, x.res, &scalar) } else { Vec::new() };
         // (the traversals taken with nothing else lifted: what the others rest on)
         let alone: Vec<usize> = found.iter().filter(|e| !e.1).map(|e| e.0.entry_block).collect();
         let set: Vec<(RayLoop, bool)> = found

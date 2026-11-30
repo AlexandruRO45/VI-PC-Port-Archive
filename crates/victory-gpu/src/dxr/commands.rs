@@ -253,6 +253,7 @@ impl Patcher {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn record(
         &self,
         list: &ID3D12GraphicsCommandList4,
