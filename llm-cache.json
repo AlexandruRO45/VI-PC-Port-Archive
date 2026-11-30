@@ -748,6 +748,20 @@
       "test_tier": 1,
       "testing_hint": "Run the 7 new sections.rs unit tests on Windows 10 1803+ and confirm a page mapped at two addresses shows one value. Check that placeholder cleanup leaves no leaked address space."
     },
+    "2316:a4b2c195bf3fd7c5f13baec79c06fa489b8eb342": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "GPU parity test skips without a wave32 GPU or DXC, so the wave64 path gets only IR-level checks",
+        "Diff is truncated; the remainder of gpu_ps_direct_quad_swizzle_and_dpp_match_hlsl is unverified",
+        "Changes DCE-sensitive lowering across both wave modes; the quadOp/QuadReadLaneAt call-count assertions depend on exact disassembly text"
+      ],
+      "test_tier": 3,
+      "testing_hint": "In pixel shaders, confirm quad-local ds_swizzle/DPP reads lower to quadOp or quadReadLaneAt with no WaveReadLaneAt, and that VS still emits WaveReadLaneAt. Verify GPU parity against HLSL on wave32 hardware."
+    },
     "2349:5737eb7eea91dec5f8b0050f26c0d2c247a08f13": {
       "gpu_targets": [
         "nvidia"
@@ -784,6 +798,20 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the xcl xaudio2 unit tests, especially get_state_context_survives_buffer_end and ended_token_is_not_reused_by_a_later_buffer. Confirm GetState returns the title's context for a buffer that has just ended."
+    },
+    "2426:6ab7dba953eb66f36eec033eb3b14abec43da93e": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The hr >= 0 condition in the finish_two_pass mesh retry is inconsistent with the other three sites and may evict a blob on success.",
+        "The new eviction test covers only create_graphics_pso_cached; compute_container and both finish_two_pass sites have no coverage.",
+        "The PR description is truncated mid-sentence, so the stated retry behaviour is incomplete."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that a PSO create failing with device-removed or out-of-memory keeps the driver blob in memory and under the DXIL cache driver folder, and that the retry still runs. Verify that E_INVALIDARG and the adapter/driver"
     },
     "2437:1de6652ef26f357f7831e3dd6525a0cbe04c6f57": {
       "gpu_targets": [
@@ -1337,6 +1365,20 @@
       ],
       "test_tier": 2,
       "testing_hint": "On a device removal with 0x887a0006/0x887a0007, check that the log names TdrDelay/TdrLevel and reports whether a Display 4101 event exists in the System log, without elevation. Confirm the removal path is not delayed not"
+    },
+    "2766:2e146f94038bb19b1acaab3a4313feceea39d513": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test code is taken from another contributor's PR; verify licensing and provenance before merging",
+        "Hardcoded fixture counts (32_775 insts, 16_385 rpo, 120 reloads) are brittle to unrelated analysis changes",
+        "Env-gated benchmark and DXIL baseline comparison paths are not exercised by default CI"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Confirm compute and kernel DXIL is byte-identical before and after the change, and that scalar_load_compact_reload_comparison passes on both the ordinary and compact emission paths."
     },
     "2791:442775d9b55a25341799a622b3bfb36ca9fe8b6c": {
       "gpu_targets": [
