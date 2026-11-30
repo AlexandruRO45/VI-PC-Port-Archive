@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T01:46:56Z",
+  "generated_at": "2026-11-30T01:50:44Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 399,
@@ -917,7 +917,7 @@
       "author": "hajduzsolt",
       "base": "main",
       "head_sha": "b4484bc80226370d4aa0efb075150861374315f4",
-      "updated_at": "2026-11-30T01:43:10Z",
+      "updated_at": "2026-11-30T01:49:40Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -1037,7 +1037,7 @@
       "author": "emirduran707",
       "base": "main",
       "head_sha": "fe5b1f3b81b1ef64242c7ad1a8ef5f075b68d74a",
-      "updated_at": "2026-11-30T01:45:27Z",
+      "updated_at": "2026-11-30T01:49:37Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
