@@ -60,10 +60,29 @@ uint clamped(uint at) {
         cost = g.x * g.y * g.z * 64;
         dest.Store3(at, g);
     } else {
-        // Mesh dispatches: the console's are one-dimensional.
+        // Mesh dispatches: the console's carry three group counts, and a
+        // translated mesh takes its group index from `SV_GroupID.x`, so a
+        // (x, y, z) grid has to run as one row of x*y*z groups, one group
+        // each. Flattening every record to its x alone runs only the first
+        // slice of the grid and drops the rest (Marvisak/VIctory#2996).
         uint3 g = args.Load3(at);
-        g = uint3(min(g.x, 65535u), min(g.y, 1u), min(g.z, 1u));
-        cost = g.x * g.y * g.z * 128;
+        // A record past the per-dispatch bound is a slot the title has not
+        // filled: empty, as before.
+        if (g.x > 65535u) {
+            g = uint3(0, 0, 0);
+        }
+        // A grid whose product fits the same bound runs whole; one past it
+        // keeps the x-only fallback.
+        uint flat = 0;
+        bool whole = g.y != 0 && g.z != 0
+            && g.x <= 65535u / g.y && g.x * g.y <= 65535u / g.z;
+        if (whole) {
+            flat = g.x * g.y * g.z;
+        } else if (g.x <= 65535u) {
+            flat = g.x;
+        }
+        g = uint3(flat, 1u, 1u);
+        cost = flat * 128;
         dest.Store3(at, g);
     }
     return cost;
