@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T23:34:48Z",
+  "generated_at": "2026-11-30T23:36:39Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 543,
-    "needing_tests": 211,
+    "gate_passing_candidates": 544,
+    "needing_tests": 212,
     "ready_to_merge": 32,
-    "llm_cached": 211,
-    "llm_calls_this_run": 0
+    "llm_cached": 212,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -904,6 +904,41 @@
         "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
         "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
         "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3516,
+      "title": "Recompiler: programs whose compact table needs more than 12,288 words take the plain form again",
+      "url": "https://github.com/xcl-dev/xcl/pull/3516",
+      "author": "KDenKC",
+      "base": "main",
+      "head_sha": "0dfcbd5ef3fa504c1aa5d747a3c61bae2c1bf16d",
+      "updated_at": "2026-11-30T23:33:21Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:docs-ci",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm a program needing over 12,288 compact table words takes the plain form by default, and that XCL_COMPACT_TABLE_WORDS raises the limit and changes the cache tag. Then check the affected title reaches the world with",
+      "red_flags": [
+        "Masks rather than fixes the reported non-finishing compact dispatch; the root cause in the liveness or far-jump changes is unresolved",
+        "The new plan-size test returns early when compact mode or XCL_COMPACT_TABLE_WORDS is set, so it may pass without running",
+        "compact_nest_tag now concatenates two tags with '-'; check that the combined tag cannot collide with existing cache identities"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
