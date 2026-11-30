@@ -75,13 +75,25 @@ pub fn hardware_adapter() -> Option<(IDXGIAdapter1, String, u64)> {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
         let mut all = Vec::new();
         for i in 0.. {
-            let Ok(adapter) = factory.EnumAdapters1(i) else { break };
-            let Ok(desc) = adapter.GetDesc1() else { continue };
+            let Ok(adapter) = factory.EnumAdapters1(i) else {
+                break;
+            };
+            let Ok(desc) = adapter.GetDesc1() else {
+                continue;
+            };
             if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
                 continue;
             }
-            let len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
-            all.push((adapter, String::from_utf16_lossy(&desc.Description[..len]), desc.DedicatedVideoMemory as u64));
+            let len = desc
+                .Description
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(desc.Description.len());
+            all.push((
+                adapter,
+                String::from_utf16_lossy(&desc.Description[..len]),
+                desc.DedicatedVideoMemory as u64,
+            ));
         }
         pick_adapter(all, std::env::var("VICTORY_ADAPTER").ok().as_deref())
     }
@@ -89,7 +101,10 @@ pub fn hardware_adapter() -> Option<(IDXGIAdapter1, String, u64)> {
 
 /// The adapter `hardware_adapter` takes from (adapter, name, own memory).
 fn pick_adapter<A>(all: Vec<(A, String, u64)>, named: Option<&str>) -> Option<(A, String, u64)> {
-    let named = named.map(str::trim).filter(|n| !n.is_empty()).map(str::to_lowercase);
+    let named = named
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_lowercase);
     let mut best: Option<(A, String, u64)> = None;
     for a in all {
         if let Some(n) = &named
@@ -118,11 +133,23 @@ mod adapter_tests {
 
     #[test]
     fn the_card_with_the_most_own_memory_unless_one_is_named() {
-        assert_eq!(pick_adapter(cards(), None).unwrap().1, "NVIDIA GeForce RTX 4070 Ti");
-        assert_eq!(pick_adapter(cards(), Some("  ")).unwrap().1, "NVIDIA GeForce RTX 4070 Ti");
-        assert_eq!(pick_adapter(cards(), Some("intel")).unwrap().1, "Intel(R) Graphics");
+        assert_eq!(
+            pick_adapter(cards(), None).unwrap().1,
+            "NVIDIA GeForce RTX 4070 Ti"
+        );
+        assert_eq!(
+            pick_adapter(cards(), Some("  ")).unwrap().1,
+            "NVIDIA GeForce RTX 4070 Ti"
+        );
+        assert_eq!(
+            pick_adapter(cards(), Some("intel")).unwrap().1,
+            "Intel(R) Graphics"
+        );
         // A name no card has: the rule as without one.
-        assert_eq!(pick_adapter(cards(), Some("arc b580")).unwrap().1, "NVIDIA GeForce RTX 4070 Ti");
+        assert_eq!(
+            pick_adapter(cards(), Some("arc b580")).unwrap().1,
+            "NVIDIA GeForce RTX 4070 Ti"
+        );
         assert!(pick_adapter(Vec::<((), String, u64)>::new(), None).is_none());
     }
 }
@@ -165,9 +192,11 @@ impl Host {
                 if let Some(made) = &device {
                     let factory: IDXGIFactory4 =
                         CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).map_err(err)?;
-                    if let Ok(adapter) = factory.EnumAdapterByLuid::<IDXGIAdapter1>(made.GetAdapterLuid())
+                    if let Ok(adapter) =
+                        factory.EnumAdapterByLuid::<IDXGIAdapter1>(made.GetAdapterLuid())
                         && let Ok(desc) = adapter.GetDesc1()
-                        && (desc.Flags & 2 != 0 || (desc.VendorId == 0x1414 && desc.DeviceId == 0x8c))
+                        && (desc.Flags & 2 != 0
+                            || (desc.VendorId == 0x1414 && desc.DeviceId == 0x8c))
                     {
                         return Err("the default device is the software adapter".to_owned());
                     }
@@ -363,7 +392,10 @@ impl Host {
                 let message = buffer.as_mut_ptr().cast::<D3D12_MESSAGE>();
                 if queue.GetMessage(i, Some(message), &mut len).is_ok() {
                     let m = &*message;
-                    let bytes = std::slice::from_raw_parts(m.pDescription, m.DescriptionByteLength.saturating_sub(1));
+                    let bytes = std::slice::from_raw_parts(
+                        m.pDescription,
+                        m.DescriptionByteLength.saturating_sub(1),
+                    );
                     text.push_str(" | ");
                     text.push_str(&String::from_utf8_lossy(bytes));
                 }
@@ -385,6 +417,22 @@ impl Host {
         Ok((root, pso))
     }
 
+    /// A graphics pipeline with the geometry stage's resource bindings.
+    pub fn geometry_pipeline(
+        &self,
+        vs: &HostShader,
+        gs: &HostShader,
+        ps: &HostShader,
+    ) -> Result<(ID3D12RootSignature, ID3D12PipelineState), String> {
+        let root = self.root_signature_for(&[
+            (vs, D3D12_SHADER_VISIBILITY_VERTEX),
+            (gs, D3D12_SHADER_VISIBILITY_GEOMETRY),
+            (ps, D3D12_SHADER_VISIBILITY_PIXEL),
+        ])?;
+        let pso = self.pipeline_with_gs(&root, &vs.dxil, Some(&gs.dxil), &ps.dxil)?;
+        Ok((root, pso))
+    }
+
     /// A graphics pipeline with the given root signature; vertex inputs
     /// packed in register order.
     pub fn pipeline_with(
@@ -396,8 +444,7 @@ impl Host {
         self.pipeline_with_gs(root, vs, None, ps)
     }
 
-    /// As [`Host::pipeline_with`], with a geometry shader between the two
-    /// (the rectangle stage, `rect_list_gs`).
+    /// As [`Host::pipeline_with`], with an optional geometry shader.
     pub fn pipeline_with_gs(
         &self,
         root: &ID3D12RootSignature,
@@ -436,9 +483,11 @@ impl Host {
                 pShaderBytecode: ps.as_ptr().cast(),
                 BytecodeLength: ps.len(),
             },
-            GS: gs.map_or(D3D12_SHADER_BYTECODE::default(), |gs| D3D12_SHADER_BYTECODE {
-                pShaderBytecode: gs.as_ptr().cast(),
-                BytecodeLength: gs.len(),
+            GS: gs.map_or(D3D12_SHADER_BYTECODE::default(), |gs| {
+                D3D12_SHADER_BYTECODE {
+                    pShaderBytecode: gs.as_ptr().cast(),
+                    BytecodeLength: gs.len(),
+                }
             }),
             SampleMask: u32::MAX,
             RasterizerState: D3D12_RASTERIZER_DESC {
@@ -478,7 +527,7 @@ impl Host {
         }
         // SAFETY: the description points at live data.
         let pso = unsafe { self.device.CreateGraphicsPipelineState(&desc) };
-        pso.map_err(err)
+        pso.map_err(|e| self.explained(e))
     }
 
     /// A mesh pipeline from a mesh and a pixel shader (user data of the mesh

@@ -94,7 +94,10 @@ pub(crate) fn order() -> Vec<u8> {
 pub(crate) fn prime(device: &ID3D12Device) {
     if on() {
         let made = sync(device, &[]);
-        tracing::info!(samplers = made, "static samplers made in the order of the cache's list");
+        tracing::info!(
+            samplers = made,
+            "static samplers made in the order of the cache's list"
+        );
     }
 }
 
@@ -105,12 +108,17 @@ pub(crate) fn know(samplers: &[StaticSampler]) {
         return;
     }
     // Not `host()`: a translation must not open the device.
-    let Some(host) = crate::host::host_made() else { return };
+    let Some(host) = crate::host::host_made() else {
+        return;
+    };
     let supported = aniso_point_mip(&host.device);
     let words: Vec<Words> = samplers.iter().map(|s| words(s, supported)).collect();
     {
         let seen = SEEN.read().unwrap_or_else(|e| e.into_inner());
-        if seen.as_ref().is_some_and(|seen| words.iter().all(|w| seen.contains(w))) {
+        if seen
+            .as_ref()
+            .is_some_and(|seen| words.iter().all(|w| seen.contains(w)))
+        {
             return;
         }
     }
@@ -152,7 +160,10 @@ fn words(s: &StaticSampler, aniso_point_mip_supported: bool) -> Words {
 }
 
 fn line(w: &Words) -> String {
-    w.iter().map(|v| format!("{v:x}")).collect::<Vec<_>>().join(" ")
+    w.iter()
+        .map(|v| format!("{v:x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn parse(line: &str) -> Option<Words> {
@@ -172,7 +183,14 @@ fn open_alone() -> Option<std::fs::File> {
     let _ = std::fs::create_dir_all(dir);
     let began = Instant::now();
     loop {
-        match std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).open(dir.join(FILE)) {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(dir.join(FILE))
+        {
             Ok(file) => return Some(file),
             Err(e) if began.elapsed() < Duration::from_secs(10) => {
                 // (32: another process has it open.)
@@ -192,7 +210,10 @@ fn open_alone() -> Option<std::fs::File> {
 /// process has made in all.
 fn sync(device: &ID3D12Device, mine: &[Words]) -> usize {
     let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
-    let made = made.get_or_insert_with(|| Made { known: HashSet::new(), kept: Vec::new() });
+    let made = made.get_or_insert_with(|| Made {
+        known: HashSet::new(),
+        kept: Vec::new(),
+    });
     let mut file = open_alone();
     let mut listed = String::new();
     if let Some(file) = &mut file {
@@ -215,7 +236,9 @@ fn sync(device: &ID3D12Device, mine: &[Words]) -> usize {
     for w in &new {
         match root_with(device, w) {
             Ok(root) => made.kept.push(root),
-            Err(e) => tracing::warn!(error = %e, sampler = line(w), "a static sampler of the list was refused"),
+            Err(e) => {
+                tracing::warn!(error = %e, sampler = line(w), "a static sampler of the list was refused")
+            }
         }
     }
     if let Some(file) = &mut file
@@ -224,7 +247,10 @@ fn sync(device: &ID3D12Device, mine: &[Words]) -> usize {
         if !listed.is_empty() && !listed.ends_with('\n') {
             added.insert(0, '\n');
         }
-        if let Err(e) = file.seek(SeekFrom::End(0)).and_then(|_| file.write_all(added.as_bytes())) {
+        if let Err(e) = file
+            .seek(SeekFrom::End(0))
+            .and_then(|_| file.write_all(added.as_bytes()))
+        {
             tracing::warn!(error = %e, "the list of static samplers was not written");
         }
     }
@@ -267,7 +293,8 @@ fn root_with(device: &ID3D12Device, w: &Words) -> windows::core::Result<ID3D12Ro
         let mut blob: Option<ID3DBlob> = None;
         D3D12SerializeVersionedRootSignature(&desc, &mut blob, None)?;
         let blob = blob.ok_or_else(windows::core::Error::empty)?;
-        let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
+        let bytes =
+            std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
         device.CreateRootSignature(0, bytes)
     }
 }
