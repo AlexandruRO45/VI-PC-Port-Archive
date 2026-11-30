@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T12:46:09Z",
+  "generated_at": "2026-11-30T12:47:55Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 476,
-    "needing_tests": 207,
+    "gate_passing_candidates": 486,
+    "needing_tests": 210,
     "ready_to_merge": 10,
-    "llm_cached": 207,
-    "llm_calls_this_run": 1
+    "llm_cached": 210,
+    "llm_calls_this_run": 3
   },
   "items": [
     {
@@ -691,7 +691,7 @@
       "author": "Pipodi",
       "base": "main",
       "head_sha": "466b75c54d3e28b3895c491b1ccef43b38f2db4d",
-      "updated_at": "2026-11-30T09:36:27Z",
+      "updated_at": "2026-11-30T12:44:45Z",
       "goal": false,
       "gpu_targets": [
         "amd"
@@ -4209,6 +4209,34 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2623,
+      "title": "XGameRuntime: forward every IID of a forwarding class through its own clone (#2399)",
+      "url": "https://github.com/xcl-dev/xcl/pull/2623",
+      "author": "kotekompotek",
+      "base": "main",
+      "head_sha": "41e715e5d39fc51ecd0c2227efbf232b67686294",
+      "updated_at": "2026-11-26T08:29:27Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the xgameruntime unit tests, including a_forwarding_class_answers_with_a_per_iid_clone. Confirm repeat queries for the same IID return the same clone and that the shared Obj's pc stays empty.",
+      "red_flags": [
+        "Every known IID on forwarding classes now takes the per-IID clone path, a broad behavior change beyond the XGameUi case tested",
+        "New test covers only XGameUi, so other forwarding classes and the multi-IID layout() case are unexercised",
+        "Per-IID clones are created under the alias-map lock on each first query, adding lock contention and retained allocations"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2620,
       "title": "Tests: f32 VOP1 math and bit scans against the CPU on random inputs",
       "url": "https://github.com/xcl-dev/xcl/pull/2620",
@@ -4431,6 +4459,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2488,
+      "title": "Tests: verify 64-bit typed IMAGE_ATOMIC_* direct DXIL ops on the GPU",
+      "url": "https://github.com/xcl-dev/xcl/pull/2488",
+      "author": "microwave805",
+      "base": "main",
+      "head_sha": "ffede12270d9d5ce31bac0bda8fac26246bbb95e",
+      "updated_at": "2026-11-27T00:17:35Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the three new gpu_image_atomic64 e2e tests on a GPU with SM 6.6 64-bit typed atomics in wave32 and wave64 (split and native); verify returned old values, GLC=0 non-clobbering, EXEC=0 lane preservation, and the 32-bit",
+      "red_flags": [
+        "Diff is truncated; the remaining FMIN/FMAX, CAS-loop, and CMPSWAP/FCMPSWAP expectations could not be fully reviewed",
+        "Tests skip silently via runner::skip_test on adapters without support, so passing CI may not exercise the 64-bit path",
+        "Expected values depend on the exact DXIL lowering in lower_image.rs; a mismatch could indicate either a test bug or a lowering bug"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2443,
       "title": "Tests: the GPU-wait watchdog releases a bridged Wait64 whose producer was never submitted",
       "url": "https://github.com/xcl-dev/xcl/pull/2443",
@@ -4634,6 +4693,37 @@
       "red_flags": [
         "sgpr_uses uses a name prefix match (starts_with S_CMOV), which is broader than the listed opcodes; confirm no other S_CMOV* variant is miscl",
         "mesh_wave test asserts fixed instruction-offset indices (e.g. [12]) that depend on encoding lengths and are fragile to encoder changes"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2127,
+      "title": "Shaders: under Wine, at most 4 DXC compile threads by default",
+      "url": "https://github.com/xcl-dev/xcl/pull/2127",
+      "author": "St5sz2Jk",
+      "base": "main",
+      "head_sha": "0e84e7406356f8b7d6d60021a81d014a7c77d06b",
+      "updated_at": "2026-11-27T12:51:43Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Under Wine with XCL_DXC_THREADS unset, confirm compile_threads() returns 4 on machines with 5+ cores and that the 'compile threads under Wine' log line appears. Confirm XCL_DXC_THREADS overrides the cap, and that a world",
+      "red_flags": [
+        "Cap of 4 is tuned from one 32-thread CPU on one Wine version; behavior on other core counts and Wine builds is unverified.",
+        "Reduces default parallelism for all Wine users, including those where more DXC threads help; the NVIDIA OOM result is cited from an external",
+        "The PR description is truncated mid-sentence ('keeps more slack f'), so the rationale for 4 over 2 is incomplete."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

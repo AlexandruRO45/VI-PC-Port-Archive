@@ -660,6 +660,20 @@
       "test_tier": 0,
       "testing_hint": "Confirm XCL_PSO_DISK_CACHE=0 is a real setting that disables cached driver blobs, and that the Wine/NVIDIA steps and linked #2003 comparison runs match the README text."
     },
+    "2127:0e84e7406356f8b7d6d60021a81d014a7c77d06b": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Cap of 4 is tuned from one 32-thread CPU on one Wine version; behavior on other core counts and Wine builds is unverified.",
+        "Reduces default parallelism for all Wine users, including those where more DXC threads help; the NVIDIA OOM result is cited from an external",
+        "The PR description is truncated mid-sentence ('keeps more slack f'), so the rationale for 4 over 2 is incomplete."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Under Wine with XCL_DXC_THREADS unset, confirm compile_threads() returns 4 on machines with 5+ cores and that the 'compile threads under Wine' log line appears. Confirm XCL_DXC_THREADS overrides the cap, and that a world"
+    },
     "2134:5ea738c9377b677733621fa33e85f11f386b962c": {
       "gpu_targets": [
         "amd"
@@ -800,6 +814,20 @@
       "test_tier": 1,
       "testing_hint": "Run the recompiler unit tests and suite, focusing on image_sample_b/d/cd/c_o offset tests with a two-mip texture and point mip filter. Check that the texel read matches the mip actually sampled in PS and non-PS paths."
     },
+    "2488:ffede12270d9d5ce31bac0bda8fac26246bbb95e": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated; the remaining FMIN/FMAX, CAS-loop, and CMPSWAP/FCMPSWAP expectations could not be fully reviewed",
+        "Tests skip silently via runner::skip_test on adapters without support, so passing CI may not exercise the 64-bit path",
+        "Expected values depend on the exact DXIL lowering in lower_image.rs; a mismatch could indicate either a test bug or a lowering bug"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Run the three new gpu_image_atomic64 e2e tests on a GPU with SM 6.6 64-bit typed atomics in wave32 and wave64 (split and native); verify returned old values, GLC=0 non-clobbering, EXEC=0 lane preservation, and the 32-bit"
+    },
     "2506:98566154f02cef5038cf104778100cf4f23afc51": {
       "gpu_targets": [
         "nvidia",
@@ -937,6 +965,17 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run gpu_f32_math_and_bit_scans_random for wave64 and wave32, on both the HLSL and XCL_DIRECT_DXIL=1 routes. Confirm no distinct failures and that the printed checked-lane count is non-zero."
+    },
+    "2623:41e715e5d39fc51ecd0c2227efbf232b67686294": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Every known IID on forwarding classes now takes the per-IID clone path, a broad behavior change beyond the XGameUi case tested",
+        "New test covers only XGameUi, so other forwarding classes and the multi-IID layout() case are unexercised",
+        "Per-IID clones are created under the alias-map lock on each first query, adding lock contention and retained allocations"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the xgameruntime unit tests, including a_forwarding_class_answers_with_a_per_iid_clone. Confirm repeat queries for the same IID return the same clone and that the shared Obj's pc stays empty."
     },
     "2634:e897ce3032fa482c0f7bd903db0f17cf71e957dd": {
       "gpu_targets": [],
