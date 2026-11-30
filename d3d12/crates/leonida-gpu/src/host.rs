@@ -3861,6 +3861,8 @@ struct Line {
     in_hand: Vec<(usize, crate::queue::Written, usize)>,
     /// With [`card_steps`]: what the flights being landed write.
     landing: Vec<card_steps::Writer>,
+    /// With [`relay`]: the declared writes of the flights being landed, in order ([`cross`]).
+    landing_back: Vec<Declared>,
 }
 
 // SAFETY: D3D12 objects (free-threaded) and host lists nothing records
@@ -3877,6 +3879,7 @@ static LINE: Mutex<Line> = Mutex::new(Line {
     landed: Vec::new(),
     in_hand: Vec::new(),
     landing: Vec::new(),
+    landing_back: Vec::new(),
 });
 /// Told when a flight joins [`LINE`] or it is poked.
 static LINE_MOVED: std::sync::Condvar = std::sync::Condvar::new();
@@ -5060,6 +5063,16 @@ fn relay_worker() {
                 if card_steps::stage() > 0 {
                     line.landing = card_steps::writers(&items);
                 }
+                if cross::on() {
+                    line.landing_back = items
+                        .iter()
+                        .filter_map(|l| match l {
+                            Late::Run(flight) => Some(flight.back.iter().cloned()),
+                            _ => None,
+                        })
+                        .flatten()
+                        .collect();
+                }
                 break Ok(items);
             }
         };
@@ -5184,6 +5197,7 @@ fn late_line(frames: f64) {
         let n = CROSS_SETTLES.swap(0, Ordering::Relaxed) as f64 / frames;
         tracing::info!("relay cross settles per frame (LEONIDA_RELAY_CROSS=1): {n:.1}");
     }
+    cross::line_stats(frames);
     let s: Vec<f64> = LATE_STATS.iter().map(|s| s.swap(0, Ordering::Relaxed) as f64 / frames).collect();
     tracing::info!(
         "submissions sent ahead per frame: {:.1} in {:.1} settles ({:.1} flights each time), {:.1} ms waiting for the card in them; \
@@ -5332,6 +5346,8 @@ pub(crate) mod awake;
 #[cfg(feature = "diagnostics")]
 pub(crate) mod buffers_made;
 mod card_steps;
+// Leonida: refreshes that cross a flight's writes through another copy, mended on the card.
+mod cross;
 pub(crate) mod indirects;
 // Leonida: the dot letters of the panel and the F1 settings menu.
 mod font;
@@ -5969,7 +5985,15 @@ impl Host {
     /// `relay`).
     /// `picked`: ranges that may be written too, and ranges to look at
     /// (`crate::picked`).
-    fn card_before(&self, declared: &[Declared], picked: &crate::picked::Ranges, flown: bool) -> Option<CardPlan> {
+    /// `cross`: bytes that go from one copy's card side to another's behind
+    /// the sends, in a list of their own ([`cross`]).
+    fn card_before(
+        &self,
+        declared: &[Declared],
+        picked: &crate::picked::Ranges,
+        flown: bool,
+        cross: &[&cross::Copy],
+    ) -> Option<CardPlan> {
         use std::sync::Arc;
         if !crate::shadow::cards() {
             return None;
@@ -5993,7 +6017,7 @@ impl Host {
         let gathering = crate::timeline::span("copies in the card's memory: what changed");
         let mut dirty = crate::shadow::card_dirty(sent_as);
         gathering.end();
-        if declared.is_empty() && dirty.is_empty() && looked.is_empty() {
+        if declared.is_empty() && dirty.is_empty() && looked.is_empty() && cross.is_empty() {
             return None;
         }
         let mut work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
@@ -6136,11 +6160,37 @@ impl Host {
             }
             used.push((false, sync));
         }
+        if !cross.is_empty() {
+            let Some(copies) = work.sync.pop().or_else(|| self.make_prelude()) else {
+                fail(format_args!("no host list for the copies between host copies in the card's memory"));
+            };
+            let (allocator, list) = &copies;
+            // SAFETY: as the list above; the copies' buffers are held by the
+            // plan until its submission has run.
+            let recorded = unsafe {
+                (|| -> windows::core::Result<()> {
+                    allocator.Reset()?;
+                    list.Reset(allocator, None)?;
+                    cross::record(list, cross);
+                    list.Close()?;
+                    self.queue.ExecuteCommandLists(&[Some(list.cast()?)]);
+                    Ok(())
+                })()
+            };
+            if let Err(e) = recorded {
+                fail(format_args!("the copies between host copies in the card's memory could not be recorded ({e})"));
+            }
+            used.push((false, copies));
+        }
         drop(order);
         let mut plan = CardPlan {
             ranges: Vec::new(),
             check: None,
-            _synced: dirty.into_iter().map(|(shadow, _)| shadow).collect(),
+            _synced: dirty
+                .into_iter()
+                .map(|(shadow, _)| shadow)
+                .chain(cross.iter().flat_map(|c| [c.reader.clone(), c.writer.clone()]))
+                .collect(),
             lists: used,
             sent_as,
             looks,
@@ -6737,11 +6787,13 @@ impl Host {
                 landed: kept,
                 in_hand,
                 landing,
+                landing_back,
                 ..
             } = &mut *line;
             kept.extend(landed);
             in_hand.clear();
             landing.clear();
+            landing_back.clear();
             // What is still in the air, from the flights that are.
             written.clear();
             *lists = 0;
@@ -7610,6 +7662,25 @@ impl Host {
             self.settle(&mut submitted, WHY_STALE);
             settled += settling.elapsed();
         }
+        // Refreshes of title memory that a flight in the air writes through
+        // another copy: those bytes go from that copy's card side to the
+        // refreshed one's, behind this submission's sends ([`cross`]). The
+        // writers' own card sides take the title's changes there first.
+        let crossing_found = if behind && cross::on() && !upcheck::cross_on() && crate::shadow::cards() {
+            cross::find(runs)
+        } else {
+            Vec::new()
+        };
+        let mut crossing = cross::usable(&crossing_found);
+        if !crossing.is_empty() {
+            cross::STATS[0].fetch_add(1, Ordering::Relaxed);
+            if !cross::merge_writers(&crossing) {
+                let settling = std::time::Instant::now();
+                self.settle(&mut submitted, WHY_STALE);
+                settled += settling.elapsed();
+                crossing.clear();
+            }
+        }
         #[cfg(feature = "diagnostics")]
         split.part(1);
         // What flights in the air may write.
@@ -7679,7 +7750,7 @@ impl Host {
             shadow.writing(*at, *len);
         }
         let declared = declared_writes(runs);
-        let card = self.card_before(&declared, &picked, flown);
+        let card = self.card_before(&declared, &picked, flown, &crossing);
         // The sends are taken: from here on the references hold what the
         // copies in the lists put.
         for (shadow, at, bytes) in batch.placed.drain(..) {
