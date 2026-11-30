@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T01:40:06Z",
+  "generated_at": "2026-11-30T01:41:39Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 399,
-    "needing_tests": 183,
+    "needing_tests": 179,
     "ready_to_merge": 6,
-    "llm_cached": 183,
+    "llm_cached": 179,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1037,7 +1037,7 @@
       "author": "emirduran707",
       "base": "main",
       "head_sha": "fe5b1f3b81b1ef64242c7ad1a8ef5f075b68d74a",
-      "updated_at": "2026-11-28T14:12:27Z",
+      "updated_at": "2026-11-30T01:40:39Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -2445,38 +2445,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3312,
-      "title": "Recompiler: handle overflow, zero, and huge-denominator fallbacks in div_fixup",
-      "url": "https://github.com/xcl-dev/xcl/pull/3312",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "cb660cdd7f5ccac17a369579c3440010d3186e54",
-      "updated_at": "2026-11-29T14:59:02Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new div_fixup_f32_and_f16_special_and_overflow_cases_on_gpu test on a wave32-capable GPU, checking both the Direct DXIL and HLSL backends. Also confirm normal finite divisions such as 7/2 still pass through uncha",
-      "red_flags": [
-        "Diff is truncated mid-expression in prelude.rs (the 2^-32 scaling branch), so the final fdiv/select logic cannot be verified from the excerp",
-        "Changes to emit.rs (HLSL div_fixup) are not shown in the excerpt.",
-        "Fallback predicate now adds several compares to every f32 divide, a possible hot-path cost worth measuring."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3310,
       "title": "DirectStorage: requests with swizzle modes 1\u00964 are interleaved on the CPU",
       "url": "https://github.com/xcl-dev/xcl/pull/3310",
@@ -2602,39 +2570,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3302,
-      "title": "xcl run: XCL_RT_LEAVE_OUT leaves out a title's ray-tracing programs",
-      "url": "https://github.com/xcl-dev/xcl/pull/3302",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "0ab2fb4d03e7f91f9dae314633685a8882b57d27",
-      "updated_at": "2026-11-29T18:23:18Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_RT_LEAVE_OUT unset, behavior should be unchanged. With a fragment set, verify matching compute PSOs get the dummy program, precompile reports the skipped count, and the warning fires once when a watched structur",
-      "red_flags": [
-        "Diff is truncated mid-way through the unit tests, so test coverage of the new module cannot be confirmed",
-        "check_structures reads title memory through a raw pointer derived from guest-supplied addresses; safety relies on the readable() probe",
-        "Skipping dispatches for matched programs can silently change rendering if the fragment set is wrong or the title later builds structures"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3298,
       "title": "Direct DXIL: emulate explicit-LOD comparison sampling for image_sample_c_l(_o)",
       "url": "https://github.com/xcl-dev/xcl/pull/3298",
@@ -2693,38 +2628,6 @@
         "Test diff is truncated mid-function, so the child-process test body and its assertions cannot be reviewed",
         "Test relies on a test-only helper set_test_buffer_delta and a child-process re-exec pattern; confirm both exist and are portable",
         "Null UAV for buffer dimension changes from texture fallback; a shader reading via GLOBAL could see unexpected zero data if slot publish orde"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3296,
-      "title": "Recompiler: export SV_StencilRef from exp mrtz channel 1 with adapter gating",
-      "url": "https://github.com/xcl-dev/xcl/pull/3296",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "537d0a06fb7a87dbe235821e7e9e554fccf4c773",
-      "updated_at": "2026-11-29T14:59:06Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that translated PS DXIL and HLSL validate with SV_StencilRef, and that stencil writes land correctly on a D3D12 device or WARP. Confirm adapters reporting PSSpecifiedStencilRefSupported=FALSE get the stripped, _no",
-      "red_flags": [
-        "GPU stencil test returns silently when draw_ready() is false, so the hardware path can pass without executing any assertions",
-        "Summary is truncated mid-sentence in the adapter-gating section, so the cache-key isolation behavior is not fully specified",
-        "Vendor claim that NVIDIA drivers reject SV_StencilRef PSOs with E_INVALIDARG is asserted in code without a referenced capability check or dr"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2946,38 +2849,6 @@
         "Diff is truncated mid-statement in tests/testtitle/src/gpu.rs, so that change cannot be reviewed as shown.",
         "Unqualified `Ordering::Relaxed` in pc_queue_desc_xbox may fail to compile unless the import is present in scope.",
         "The WARP test depends on adapter and driver availability and re-execs the test binary as a child process."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3259,
-      "title": "Recompiler: initialize PS ancillary SV_SampleIndex and POS_FIXED_PT VGPRs in direct DXIL",
-      "url": "https://github.com/xcl-dev/xcl/pull/3259",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "fd1312cc21b294b5f9b2b23892d342f0050f47d2",
-      "updated_at": "2026-11-29T14:56:55Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify POS_FIXED_PT pixel coordinates equal (x,y) on an 8x8 draw and that 4x MSAA SV_SampleIndex yields per-sample values only when bit 13 and system value 10 are both set. Confirm no sampleIndex is emitted without sv=10",
-      "red_flags": [
-        "Diff is truncated and the PR description is cut off mid-sentence, so the full test coverage cannot be confirmed from the submitted text",
-        "GPU test returns silently when draw_ready() is false instead of reporting a skip, which can mask missing coverage",
-        "Sample-index gating depends on both input_ena bit 13 and an inputs entry with system_value 10; a mismatch in either path is not covered by t"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

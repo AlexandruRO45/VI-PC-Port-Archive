@@ -1359,20 +1359,6 @@
       "test_tier": 3,
       "testing_hint": "Verify SRV T# MIN_LOD (t[1][19:8]) encoding for all seven SRV dimensions, wildcard ArraySize/NumCubes resolution, and that 3D UAV depth now follows resolved WSize. Check sampling with ResourceMinLODClamp in a rendering s"
     },
-    "3259:fd1312cc21b294b5f9b2b23892d342f0050f47d2": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated and the PR description is cut off mid-sentence, so the full test coverage cannot be confirmed from the submitted text",
-        "GPU test returns silently when draw_ready() is false instead of reporting a skip, which can mask missing coverage",
-        "Sample-index gating depends on both input_ena bit 13 and an inputs entry with system_value 10; a mismatch in either path is not covered by t"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify POS_FIXED_PT pixel coordinates equal (x,y) on an 8x8 draw and that 4x MSAA SV_SampleIndex yields per-sample values only when bit 13 and system value 10 are both set. Confirm no sampleIndex is emitted without sv=10"
-    },
     "3260:0d348b62e408cbf5b45a84b18fc73e16ca5cb88c": {
       "gpu_targets": [
         "nvidia",
@@ -1471,20 +1457,6 @@
       "test_tier": 2,
       "testing_hint": "Verify CreateReservedResource and CreateReservedResource1 with console-format descriptors succeed via the fallback, and that placed/committed retries no longer fail E_INVALIDARG when UAV flags are stripped. Run the new r"
     },
-    "3296:537d0a06fb7a87dbe235821e7e9e554fccf4c773": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "GPU stencil test returns silently when draw_ready() is false, so the hardware path can pass without executing any assertions",
-        "Summary is truncated mid-sentence in the adapter-gating section, so the cache-key isolation behavior is not fully specified",
-        "Vendor claim that NVIDIA drivers reject SV_StencilRef PSOs with E_INVALIDARG is asserted in code without a referenced capability check or dr"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify that translated PS DXIL and HLSL validate with SV_StencilRef, and that stencil writes land correctly on a D3D12 device or WARP. Confirm adapters reporting PSSpecifiedStencilRefSupported=FALSE get the stripped, _no"
-    },
     "3297:5cd9be1c178887bc370f589c57b21eb7918860e5": {
       "gpu_targets": [
         "nvidia",
@@ -1512,20 +1484,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify that 2D and 2DArray image_sample_c_l and image_sample_c_l_o shaders validate as SM 6.6 DXIL and produce correct shadow-comparison results across explicit LOD values, mip filter modes, and pixel versus non-pixel st"
-    },
-    "3302:0ab2fb4d03e7f91f9dae314633685a8882b57d27": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-way through the unit tests, so test coverage of the new module cannot be confirmed",
-        "check_structures reads title memory through a raw pointer derived from guest-supplied addresses; safety relies on the readable() probe",
-        "Skipping dispatches for matched programs can silently change rendering if the fragment set is wrong or the title later builds structures"
-      ],
-      "test_tier": 3,
-      "testing_hint": "With XCL_RT_LEAVE_OUT unset, behavior should be unchanged. With a fragment set, verify matching compute PSOs get the dummy program, precompile reports the skipped count, and the warning fires once when a watched structur"
     },
     "3305:a0519dfdc862c79d6921cb71dffa76a81c72f9b7": {
       "gpu_targets": [
@@ -1578,20 +1536,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the xcl unit tests for swizzle_interleave and the request check. Confirm modes 1-4 interleave into 16/32 KiB groups, non-whole-group destinations return E_DESTINATION_SIZE, and modes above 4 return E_DECOMPRESSION."
-    },
-    "3312:cb660cdd7f5ccac17a369579c3440010d3186e54": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-expression in prelude.rs (the 2^-32 scaling branch), so the final fdiv/select logic cannot be verified from the excerp",
-        "Changes to emit.rs (HLSL div_fixup) are not shown in the excerpt.",
-        "Fallback predicate now adds several compares to every f32 divide, a possible hot-path cost worth measuring."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the new div_fixup_f32_and_f16_special_and_overflow_cases_on_gpu test on a wave32-capable GPU, checking both the Direct DXIL and HLSL backends. Also confirm normal finite divisions such as 7/2 still pass through uncha"
     },
     "3313:d310d833960f51efbe0f9362e958c4a8e4e7f3b6": {
       "gpu_targets": [
