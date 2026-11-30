@@ -3498,7 +3498,12 @@ fn split_send() -> bool {
     // The copy queue is asked for last: only a run with the switch on makes
     // it here, before the first submission is published, and the answer
     // stays (the thread that lands flights takes the same one).
-    crate::asked_for!("VICTORY_SUBMIT_SPLIT")
+    // Opt-in native RT: the sender sends a published submission's lists
+    // without the DXR sidecar's batches between its parts
+    // (`Host::execute_lists`), so with `VICTORY_NATIVE_RT=1` one thread
+    // prepares and sends, as before the split.
+    !crate::dxr::requested()
+        && crate::asked_for!("VICTORY_SUBMIT_SPLIT")
         && relay_exact()
         && relay_copy()
         && send::own()
