@@ -164,7 +164,7 @@ fn next_frame(data: &[u8], start: usize, end: usize) -> Option<usize> {
         // The same rule as `read_frame`: a length that does not cover its own
         // field is not a frame. A zero length would never move `at`, so a
         // damaged packet would loop here for good.
-        if bits <= LENGTH_BITS as usize {
+        if bits <= LENGTH_BITS as usize || bits == 0x7fff {
             return None;
         }
         at += bits;
@@ -172,12 +172,19 @@ fn next_frame(data: &[u8], start: usize, end: usize) -> Option<usize> {
     }
     let last = number + 1 >= header.frames;
     let mut end = end;
-    // A frame that ends in a packet where no frame begins (the tail of a frame
-    // that crossed packets, then padding) is the last one before the next
-    // packet that has frames.
-    let ends_in_packet_without_frames =
-        end / PACKET_BITS != index && !end.is_multiple_of(PACKET_BITS) && packet(data, end / PACKET_BITS)?.frames == 0;
-    if end.is_multiple_of(PACKET_BITS) || (last && end / PACKET_BITS == index) || ends_in_packet_without_frames {
+    let at_packet_boundary = end.is_multiple_of(PACKET_BITS);
+    let end_index = end / PACKET_BITS;
+    if end_index != index && !at_packet_boundary {
+        let header = packet(data, end_index)?;
+        if header.frames != 0 {
+            // The header places this packet's first new frame after the
+            // preceding frame's continuation and any intervening padding.
+            let first = end_index * PACKET_BITS + HEADER_BITS + header.first_frame_bit as usize;
+            return (first >= end && first / PACKET_BITS == end_index && first / 8 < data.len())
+                .then_some(first);
+        }
+    }
+    if at_packet_boundary || last || end_index != index {
         // The next frame begins in the next packet of this stream that has one;
         // a packet with none (a frame spans all of it) holds no start.
         let mut next = (end - 1) / PACKET_BITS + 1 + packet(data, (end - 1) / PACKET_BITS)?.skip as usize;
@@ -187,6 +194,9 @@ fn next_frame(data: &[u8], start: usize, end: usize) -> Option<usize> {
             header = packet(data, next)?;
         }
         end = next * PACKET_BITS + HEADER_BITS + header.first_frame_bit as usize;
+        if end / PACKET_BITS != next {
+            return None;
+        }
     }
     (end / 8 < data.len()).then_some(end)
 }
@@ -1467,11 +1477,10 @@ mod tests {
     #[test]
     fn packet_headers_and_frame_walk() {
         // Two packets: frame A (100 bits) and B (16300 bits, crossing into
-        // packet 1 by 48 bits), then C (60 bits) in packet 1; the rest is
-        // padding.
+        // packet 1 by 48 bits), then 16 bits of padding and C (60 bits) in packet 1.
         let mut data = vec![0xffu8; 2 * PACKET_BYTES];
         let header = |frames: u32, first: u32| (frames << 26) | (first << 11);
-        let bits = [(0, header(2, 0), 32), (PACKET_BITS, header(1, 48), 32)];
+        let bits = [(0, header(2, 0), 32), (PACKET_BITS, header(1, 64), 32)];
         let put = |data: &mut Vec<u8>, at: usize, value: u32, width: u32| {
             for i in 0..width as usize {
                 let bit = (value >> (width as usize - 1 - i)) & 1;
@@ -1484,7 +1493,7 @@ mod tests {
         }
         put(&mut data, 32, 100, 15);
         put(&mut data, 132, 16300, 15);
-        let c_start = PACKET_BITS + 32 + 48;
+        let c_start = PACKET_BITS + 32 + 64;
         put(&mut data, c_start, 60, 15);
         let a = read_frame(&data, 32).unwrap();
         assert_eq!((a.bits, a.next), (100, Some(132)));
