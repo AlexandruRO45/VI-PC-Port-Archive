@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T15:25:50Z",
+  "generated_at": "2026-11-30T15:27:41Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 503,
-    "needing_tests": 212,
+    "gate_passing_candidates": 504,
+    "needing_tests": 213,
     "ready_to_merge": 20,
-    "llm_cached": 212,
-    "llm_calls_this_run": 0
+    "llm_cached": 213,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -3470,6 +3470,36 @@
         "Diff is truncated, so the full change to on_set_pipeline_state and the rest of the list-state sync cannot be fully reviewed.",
         "The on_create_with_backing edit leaves an empty `if` body after removing the state assignment, which is dead code and should be cleaned up.",
         "Changing the DSVFormat of all graphics PSOs to the PC format alters rendering output across every title using format 118, so it needs visual"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2814,
+      "title": "Direct DXIL: reject directed f32 rounding on ENC_VINTRP interpolation",
+      "url": "https://github.com/xcl-dev/xcl/pull/2814",
+      "author": "safesearch77",
+      "base": "main",
+      "head_sha": "15e88d74df3ae653a6cda85fa0538acbe2554731",
+      "updated_at": "2026-11-30T15:25:06Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the round_tests unit tests, confirming V_INTERP_P1/P2_F32 are rejected under directed f32 rounding in both ENC_VINTRP and ENC_VOP3 for wave32 and wave64, and that default rounding and V_INTERP_MOV_F32 still translate",
+      "red_flags": [
+        "The check now runs for all encodings in Lw::inst, so other paths that previously relied on the Lw::valu ordering could change behavior; veri",
+        "The PR text is truncated mid-list in the positive-controls description, and the test's vintrp helper maps VSRC through an unclear match, so "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
