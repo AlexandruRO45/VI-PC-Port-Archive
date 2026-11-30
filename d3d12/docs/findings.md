@@ -1239,6 +1239,87 @@ the card's own 55 ms.
   it on one pipeline worker: the frame's whole budget spent on pipelines `warm --used` had not made (mostly mesh and
   pixel programs). It ends as runs add them to the used list; until then a measured run is not one, so after a
   translator change the measured runs come after tours.
+- **From a key to the first frame that shows it: three frames either way (runs d187, d188, 2026-11-30).** `latency.py`
+  over every presented frame of a standing run, around twelve turns of the camera each: as the launcher plays (frame
+  generation 2x on this card) the median 351.9 ms, p90 479.5 ms over 11 probes; native frames alone
+  (`LEONIDA_FRAME_GEN=1`) 310.0 and 417.2 ms over 11 (a twelfth turn not seen within 60 frames). Recording every frame
+  spaces the presents 105 to 137 ms apart, and in both runs the first frame that moves is the third presented after the
+  key (one probe the fourth, one the fifth). So the delay is three frames' length and frame generation adds some
+  40 ms to it: what shortens it is the frame (at a tour's 71-79 ms a frame, about 220 to 240 ms).
+- **The title's own ray tracing draws right, at 3 to 7 frames a second (run d189, `-RayTracing`, 2026-11-30).** The
+  switch translates every shader again (96 s) and makes the 4,873 used pipelines anew (601 s on 8 processes, median
+  230 ms each, the longest 21 s). In the tour the deck's shadows and the water look as they should in the frames
+  seen, and the frame line reads 3.0 to 6.7 fps, a median of 217 ms a frame, 79 to 203 ms of it on the card (the
+  structure builder and the traced passes) against a 71-79 ms frame without; standing (run d190) 2.9 to 8.2 fps, a
+  median of 158 ms. So it stays off by default: the rays would need the host's own ray tracing (DXR) to be
+  playable, not this path.
+- **A steady frame comes out of the title's threads and the card more than out of ours** (timelines of run d200 at
+  200 and 280 s, standing, frame generation off, 2026-11-30). By cause, per frame, the chain each frame came out of:
+  the title's threads 22 to 30 ms (one of them 13 to 37 ms of its own code at a stretch), its waits that end by
+  themselves (Sleep) 5 to 8.5 ms (a thread waking every 0.2 to 0.5 ms for 26 ms on end), our list threads' calls 5
+  to 8 ms (single calls of 5 to 11 ms), the host's Present 2 to 7 ms, threads woken but not yet running 1.4 to 3.9
+  ms, the submitting thread 7 ms. The card is busy 96 to 99 % of most seconds by our count (nothing of ours queued
+  0.6 to 3.0 ms of 77 to 92), while its track in the timelines has stretches of 25 ms at 6 to 61 %.
+- **The frame meter's lines beside the present do not move the frame** (`LEONIDA_METER_BESIDE`, after kylepelham/El1xr
+  d7ff66ab; by turns of 4 s standing, runs d202 and d203): the frame's median +0.07 +-0.37 and +0.00 +-0.34 ms, means
+  +0.27 +-0.42 and -0.34 +-0.43, p90 +0.35 +-0.92 and -0.82 +-1.35; the card +0.02 and +0.18, the submitting thread's
+  work +0.65 +-0.34 and +0.18 +-0.28. In the present they held the line's thread 37 ms in a frame of d141's timeline
+  (16.4 ms of it `VirtualQuery` for the copy counters' busiest ranges), a frame of a compile storm: in a steady
+  second they are short enough not to show. Kept on, for the seconds when they are not.
+- **The list ahead of each frame, sampled** (run d201, `LEONIDA_PROFILE_ONLY=leonida-ahead,leonida-views`, 200 to 260
+  s): the thread that records it waits 85 % of its samples and used 6.7 s of processor in the 60 (some 8.6 ms a
+  frame); 54 % of its work is `heap_buffer_pass` itself, and by line (DbgHelp's line tables over the samples' own
+  addresses) 81 % of that is making the copies' spans (`SweepRanges::spans`), 11 % setting the slots' ranges. A
+  part's span held its copy (an `Arc`), and about every part of the 16 is made again each pass, so some 70,000
+  holds on copies other threads hold too were taken and let go a pass: the parts now keep a slot that shows the
+  copy, and a pass takes one hold on each copy, which goes on into what it refreshes.
+- **No torn frames at night at the waterside, with the card's steps or without** (vilocity's report of what shaders
+  wrote merged under the title's writes with the card's steps; runs d204 and d205, the standard tour with the clock
+  set to 23:00 by the game actions, every frame recorded): with `LEONIDA_CARD_STEPS=2` as the launcher plays, 545
+  frames and one flagged in the tour itself (frame 3475, two cells darker as the deck comes into view on a turn: the
+  frames around it show motion, no torn rows and no black block); with `0`, 517 frames and none. The card's steps stay
+  as the launcher has them.
+- **The list threads' costs, sampled again** (run d207, `LEONIDA_PROFILE_ONLY=leonida-list`, 200 to 260 s; the
+  timeline's list calls of 50 us or more were 309 ExecuteIndirect calls a frame, 51 ms of the list threads' time):
+  99 % of an ExecuteIndirect is `State::execute_indirect`, 85 % binding (`State::tables` 73 %, the per-list views
+  22 %), and 11 % waits for contended locks; of all the list threads' waits for contended locks, 55 % were under
+  `placed_texture`, the lookup of a texture the title placed in its memory in one map of 69,000 behind one lock (and,
+  in diagnostics builds, a second lock and a tree's search to count the filler twins). Those lookups go to 64 tables
+  read under shared locks first now (`LEONIDA_PLACED_SHARDS`); by turns of 4 s standing, two runs (d209, d210): the
+  frame's median -0.09 +-0.61 and +0.23 +-0.41 ms, p90 +0.02 +-1.98 and +0.80 +-0.88, the card +0.25 and +0.08. The
+  frame does not wait for these threads enough to show it, as with the earlier switches of theirs. Kept on.
+- **The pass over the heap's buffer views, sampled again after the spans' slots** (run d208 against d201, the same
+  window): `heap_buffer_pass`'s own samples 7.9 -> 4.5 % of the thread's, its whole 14.0 -> 14.9 %: the holds were
+  not what took the time. What does is the walk over the slots of the parts made again (30 % of the pass's samples,
+  an iterator of its own now) and the tables' work (30 % in the pass itself): almost every part is made again every
+  pass, as the title's slot writes fall in all sixteen.
+- **main's indexed heap buffer spans take 1.6 ms off the frame on this PC** (`LEONIDA_INDEX_HEAP_SPANS`, d367675c7,
+  which keeps each copy's span up to date as its slots change instead of making the parts again; on in the launcher).
+  By turns of 4 s standing, two runs on the merged build (d212, d213): the frame's median -1.64 +-0.35 and -1.61
+  +-0.48 ms, means -1.42 +-0.39 and -1.36 +-0.47, p90 -1.73 +-0.95 and -0.63 +-0.79; the submitting thread's work
+  -0.68 +-0.35 and -0.98 +-0.37, the card -0.26 and -0.42 (on an RX 6800 its author measured -4.8 ms walking). The
+  first gain of the night that the frame shows: the line's thread waited for the pass.
+- **What ends the indirect batches now** (run d211, `LEONIDA_BATCH_WHY=1`, standing): 926 to 988 batches opened a
+  frame and as many clamp passes (948 a frame were 3.9 ms of d183's 55.7 ms of timed card work, the heaviest kind of
+  command); 785 to 841 of them ended by a program whose stores are not all declared, every one of the eight that end
+  most for views it picks from the heap (compute programs 13 to 22 times a frame each, as the meshlet culling passes
+  that write the records the draws after them read), 27 to 28 for a record declared written since the pass, 52 to 55
+  for a full table, 2 for a copy; 7,353 to 8,012 executions read from an open batch. A batch could stay open past such
+  a program only if what it picks could not be the records' memory, which no bind declares: left as it is.
+- **The texture queue kept by due frame: the textures' part of the list ahead 4.64 -> 3.40 ms a frame** (716fc15d7;
+  runs d214 and d215, the list ahead recorded by its one thread, `LEONIDA_AHEAD_SPLIT=0`, sampled the same way).
+  With main's indexed spans the list ahead was the slots' looks 3.6 ms, the spans 0.19 and the textures 4.6, and of the
+  textures' part the biggest function was the walk over the 25,000 queued slots for the 100 to 470 due (2.6 % of the
+  thread's samples, 0.3 % now). The whole list 8.98 -> 7.80 ms, the thread's work 13.8 -> 9.9 % of its samples, the
+  line's thread standing for it 5.19 -> 4.94 ms; the frame 71.7 and 72.1 ms (one run each: the card sets it).
+- **A steady frame's chain on 497bdd039** (timelines of run d216, indexed spans and the texture queue by due frame in):
+  at 200 s the title's thread 14.6 ms a frame, our list threads' calls 14.2 ms (long calls 7.9, recording 6.4), threads
+  woken but not running 2.7, the submitting thread 6.3, the list ahead's buffer views 0.4; at 280 s DirectStorage's
+  inflating thread 11.2 ms, the title's Sleeps 10.6, threads woken but not running 8.7, the title's threads, faults
+  looked at 4.4. ExecuteIndirect's calls of 50 us or more 51 ms a frame of the list threads' time in 292 to 309.
+  The list threads' three switches of 2026-11-28 by turns again (d217, d218, `LEONIDA_VIEW_CACHE`,
+  `LEONIDA_CONTENT_TABLES`, `LEONIDA_ALIAS_QUICK` together): the frame's median +0.11 +-0.38 and -0.46 +-0.32, +0.12
+  +-0.38 and -0.25 +-0.32, -0.17 +-0.44 and +0.30 +-0.36 ms: none moves it, as then; they stay off.
 
 ## Mesh programs on 32-lane waves, and their own output counts (2026-11-28)
 
