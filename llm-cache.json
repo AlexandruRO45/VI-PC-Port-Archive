@@ -461,20 +461,6 @@
       "test_tier": 3,
       "testing_hint": "Build a program with at least 512 distinct cases and compare XCL_COMPACT_NEST=auto against flat and unset on both NVIDIA and RADV, checking output equivalence and build time. Confirm default behaviour is unchanged."
     },
-    "2025:a86c5f4c52f8d0adfeb3515b92c86e84794683f1": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-function in compact.rs (nest_of), so the full implementation cannot be reviewed.",
-        "Stacked on unmerged PRs with multiple rebases and conflict resolutions; the included commit scope is hard to isolate.",
-        "Performance claims (faster on NVIDIA/AMD, slower on RADV for some sizes) and the table-size limit are not backed by reproducible tests in th"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify that programs at or above 20,000 instructions take the compact form and that its output matches the normal form, and that XCL_COMPACT_NEST values (0, auto, powers of two) select the expected dispatch shape. Confir"
-    },
     "2038:ba5a1207830b11a9ae2a79c58a1d84f958ab3c11": {
       "gpu_targets": [
         "nvidia",
@@ -1527,6 +1513,20 @@
       ],
       "test_tier": 2,
       "testing_hint": "Verify that ResourceBarrier calls with BEGIN_ONLY/END_ONLY on UAV and aliasing barriers reach the PC driver with Flags==0, while transition barriers keep their split flags. Run the d3d12x unit tests and a smoke run."
+    },
+    "3242:5f3fdbe49bf008823ad2c648c480705e1d63f69a": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-function in title_textures.rs, so the rewatch and texture-source logic cannot be fully reviewed",
+        "Removing watch on no-CPU-page tiles risks missed CPU writes if any commit path skips the first-page hook",
+        "New tests need a tiled-resources tier 2 GPU and skip otherwise, so coverage on typical CI may be absent"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that a sparse tile gets write-watched only after its first CPU page is committed, and that GPU-written textures are not re-uploaded from their CPU source. Then run a 60s smoke test with texture-heavy content."
     },
     "3245:ae474ad1d7b2736fcea85bce04db3369e29c8c10": {
       "gpu_targets": [],
