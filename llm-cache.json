@@ -2004,6 +2004,20 @@
       "test_tier": 3,
       "testing_hint": "Run LDS-using compute and mesh shaders with multi-wave groups in wave64 and wave32 and confirm correct output and barrier behavior. Confirm the new robustness test runs and is not skipped by the early return."
     },
+    "3470:c2393f82f8f6fa9440f85bfc0a51224a23bc1066": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff includes standin.rs test changes, but the summary says that prerequisite belongs to #3484; the scope may be wrong.",
+        "The standin.rs test calls let_go_taken() without asserting its result and clears LET_GO via a direct thread-local take, which is fragile tes",
+        "Unknown XCL_* variables now alter the cache identity by default, so existing caches may be invalidated broadly on upgrade."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that known operational XCL_* switches leave the prepared-cache key unchanged, while an unknown XCL_* variable changes it and forces a rebuild. Confirm the shader/PSO cache is not reused after such a change."
+    },
     "3474:54544682011e89267ed230e19c064b8ff589a3aa": {
       "gpu_targets": [
         "nvidia",
