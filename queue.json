@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T02:12:40Z",
+  "generated_at": "2026-11-30T02:14:11Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 398,
-    "needing_tests": 171,
+    "gate_passing_candidates": 397,
+    "needing_tests": 170,
     "ready_to_merge": 13,
-    "llm_cached": 171,
+    "llm_cached": 170,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -717,35 +717,6 @@
         "Per-draw index-range cache trusts the mirror write count; a stale range is possible if title memory changes without a mirror write",
         "Unsafe ReadProcessMemory path with a fallback that depends on copy_committed_pages behaving correctly for freed or protected pages",
         "Description is truncated mid-sentence (\"an indexed draw who\", \"Befo\"), so the full intended behavior cannot be verified from the text"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2197,
-      "title": "Tests: expand pls_quota integration tests for disk free space and file attributes hooks",
-      "url": "https://github.com/xcl-dev/xcl/pull/2197",
-      "author": "heditrigui",
-      "base": "main",
-      "head_sha": "e616da2a45613f51e1833d27fcfbb296330a300e",
-      "updated_at": "2026-11-29T00:11:47Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm the new P:\\ disk-space, file-attribute, and GetFileAttributesEx size assertions pass, including the 123 B and 456 B sizes and ERROR_FILE_NOT_FOUND on the missing file.",
-      "red_flags": [
-        "Expected sizes 123 and 456 depend on fixture files created elsewhere in the test; the diff does not show that setup.",
-        "Attribute checks only assert the result is not INVALID_FILE_ATTRIBUTES and do not verify expected attribute bits."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
