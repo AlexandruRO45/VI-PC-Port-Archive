@@ -10357,7 +10357,7 @@ mod address_hash_tests {
     }
 }
 
-/// Since the last frame-rate line, nanoseconds of the submitting thread's
+/// Running totals, never reset (`crate::watch`'s `ASKS`), of the nanoseconds of the submitting thread's
 /// preparing: the write-watch asking for a submission; the title's bytes put
 /// in under flights' writes; the lists' steps, the refreshes among them; the
 /// snapshots; what goes to copies in the card's memory; the lists sent; and
@@ -10370,6 +10370,35 @@ mod address_hash_tests {
 /// end, the wait for the heaps' records.
 #[cfg(feature = "diagnostics")]
 static SPLIT: [std::sync::atomic::AtomicU64; 16] = [const { std::sync::atomic::AtomicU64::new(0) }; 16];
+/// What of [`SPLIT`] the frame-rate line took.
+#[cfg(feature = "diagnostics")]
+static SPLIT_TAKEN: [std::sync::atomic::AtomicU64; 16] = [const { std::sync::atomic::AtomicU64::new(0) }; 16];
+/// [`SPLIT`]'s names, for the A/B counters line (`_ns`: nanoseconds; 10 is a count).
+#[cfg(feature = "diagnostics")]
+pub(crate) const SPLIT_NAMES: [&str; 16] = [
+    "ask_watch_ns",
+    "title_bytes_ns",
+    "steps_ns",
+    "snapshots_ns",
+    "card_copies_ns",
+    "send_ns",
+    "refresh_ns",
+    "copies_fills_ns",
+    "ask_find_ns",
+    "refresh_one_at_a_time_ns",
+    "refreshes_one_at_a_time",
+    "submit_lock_ns",
+    "card_steps_ns",
+    "flights_wait_ns",
+    "heap_records_ns",
+    "heap_records_end_ns",
+];
+
+/// [`SPLIT`] since the start.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn split_totals() -> [u64; 16] {
+    crate::ab::load(&SPLIT)
+}
 
 /// Since the last frame-rate line: flushes of refreshes, their refreshes,
 /// those known to copy nothing, and those done on several threads.
@@ -10401,7 +10430,7 @@ impl Split {
 /// The split of the preparing, per frame, for the frame-rate line.
 #[cfg(feature = "diagnostics")]
 fn split_line(frames: f64) {
-    let ms: Vec<f64> = SPLIT.iter().map(|n| n.swap(0, Ordering::Relaxed) as f64 / 1e6 / frames).collect();
+    let ms: Vec<f64> = crate::ab::take(&SPLIT, &SPLIT_TAKEN).iter().map(|&n| n as f64 / 1e6 / frames).collect();
     let f: Vec<f64> = FLUSHES.iter().map(|n| n.swap(0, Ordering::Relaxed) as f64 / frames).collect();
     let e: Vec<f64> = crate::watch::early_asks().iter().map(|&n| n as f64 / frames).collect();
     let a: Vec<f64> = crate::watch::asks().iter().map(|&n| n as f64 / frames).collect();
