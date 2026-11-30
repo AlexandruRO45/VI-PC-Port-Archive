@@ -359,6 +359,125 @@ fn a_16_bit_sum_rounds_to_nearest_when_asked_to() {
     }
 }
 
+/// The first dword `words` stores (a compute program as [`native`] builds it), lowered with
+/// [`lower::TEST_F16_NEAREST`] set as `nearest` says and run on the hardware device; None
+/// where that device does not run it.
+fn stored_on_hardware(words: &[u32], nearest: bool) -> Option<u32> {
+    let native = native(words);
+    let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+    let _one = super::valu_tests::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let was = lower::TEST_F16_NEAREST.replace(Some(nearest));
+    let shader = lowered(&native, &p, &HashSet::new());
+    lower::TEST_F16_NEAREST.set(was);
+    let shader = shader.expect("lower");
+    if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
+        let mut copy = shader.dxil.clone();
+        v.validate(&mut copy).expect("DXIL validation failed");
+    }
+    let host = Host::new(false).ok()?;
+    let (root, pso) = host.compute_pipeline(&shader).ok()?;
+    let ud = vec![0u32; shader.user_data_dwords().max(1) as usize];
+    let out = host
+        .dispatch(
+            &root,
+            &pso,
+            &Dispatch {
+                roots: vec![(0, Root::Constants(ud))],
+                views: &[View::RawUav(1)],
+                samplers: &[],
+                groups: [1, 1, 1],
+            },
+        )
+        .unwrap_or_else(|e| panic!("dispatch failed: {e}"));
+    Some(out[0][0])
+}
+
+/// `buffer_store_dword v0, off, s[8:11], 0`.
+const STORE_V0: [u32; 2] = [0x38 << 26 | 0x1C << 18, 0x80 << 24 | 2 << 16];
+
+/// Both halves of a `v_pk_add_f16` whose exact sums lie between two halves (as in
+/// [`a_16_bit_sum_rounds_to_nearest_when_asked_to`]): to nearest with `VICTORY_F16_NEAREST`.
+#[test]
+fn a_packed_16_bit_sum_rounds_to_nearest_when_asked_to() {
+    let mut words = vec![
+        0x7E0E_02FF,
+        0x3C03_3C03, // v_mov_b32 v7, 0x3c033c03
+        0x7E0C_02FF,
+        0x4000_4000, // v_mov_b32 v6, 0x40004000
+        0xCC0F_4000,
+        0x1A02_0D07, // v_pk_add_f16 v0, v7, v6
+    ];
+    words.extend(STORE_V0);
+    let Some(got) = stored_on_hardware(&words, true) else {
+        eprintln!("the hardware device does not run this program; not run");
+        return;
+    };
+    eprintln!("v_pk_add_f16 of 0x3c03 + 0x4000 in both halves, nearest: {got:#010x}");
+    assert_eq!(got, 0x4202_4202);
+}
+
+/// `v_fma_mixlo_f16` of three halves whose exact result lies between two halves
+/// (1 + 3/1024 times 1, plus 2, as in [`a_16_bit_sum_rounds_to_nearest_when_asked_to`]): to
+/// nearest with `VICTORY_F16_NEAREST`, into the low half, the high half kept.
+#[test]
+fn a_mixed_precision_16_bit_result_rounds_to_nearest_when_asked_to() {
+    let mut words = vec![
+        0x7E0E_02FF,
+        0x0000_3C03, // v_mov_b32 v7, 0x3c03
+        0x7E10_02FF,
+        0x0000_3C00, // v_mov_b32 v8, 0x3c00 (1.0)
+        0x7E0C_02FF,
+        0x0000_4000, // v_mov_b32 v6, 0x4000
+        0x7E00_02FF,
+        0x1234_0000, // v_mov_b32 v0, 0x12340000
+        0xCC21_4000,
+        0x1C1A_1107, // v_fma_mixlo_f16 v0, v7, v8, v6 op_sel_hi:[1,1,1]
+    ];
+    words.extend(STORE_V0);
+    let Some(got) = stored_on_hardware(&words, true) else {
+        eprintln!("the hardware device does not run this program; not run");
+        return;
+    };
+    eprintln!("v_fma_mixlo_f16 0x3c03 * 0x3c00 + 0x4000, nearest: {got:#010x}");
+    assert_eq!(got, 0x1234_4202);
+}
+/// `s_round_mode`, or an `s_setreg` of MODE, sets 16-bit results to round toward zero (MODE
+/// bits 3:2): the sum of [`a_16_bit_sum_rounds_to_nearest_when_asked_to`] is then 0x4201
+/// with `VICTORY_F16_NEAREST`. (Without it the host's conversion gives what it gives.)
+#[test]
+fn a_16_bit_sum_rounds_toward_zero_where_the_program_sets_it() {
+    let setters: [(&str, &[u32]); 2] = [
+        ("s_round_mode 0xc", &[0xBFA4_000C]),
+        // hwreg(HW_REG_MODE, 2, 2) = 3
+        ("s_setreg_imm32_b32", &[0xBA80_0881, 0x0000_0003]),
+    ];
+    for (set, prefix) in setters {
+        let mut words = prefix.to_vec();
+        words.extend([
+            0x7E0E_02FF,
+            0x0000_3C03, // v_mov_b32 v7, 0x3c03
+            0x7E0C_02FF,
+            0x0000_4000, // v_mov_b32 v6, 0x4000
+            0x6400_0D07, // v_add_f16 v0, v7, v6
+        ]);
+        words.extend(STORE_V0);
+        for nearest in [false, true] {
+            let Some(got) = stored_on_hardware(&words, nearest) else {
+                eprintln!("the hardware device does not run this program; not run");
+                return;
+            };
+            let got = got & 0xFFFF;
+            eprintln!("toward zero by {set}, v_add_f16, nearest {nearest}: {got:#x}");
+            if nearest {
+                assert_eq!(got, 0x4201, "{set}");
+            } else {
+                assert!(got == 0x4201 || got == 0x4202, "{set}: {got:#x}");
+            }
+        }
+    }
+}
 #[test]
 fn a_wave_or_inside_a_lane_branch_needs_the_branch_wave_wide() {
     for (skip, name) in [(0xBF88_0000, "s_cbranch_execz"), (0xBF84_0000, "s_cbranch_scc0")] {

@@ -329,6 +329,87 @@ struct Lower<'a> {
     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
+    /// The 16-bit round mode at each instruction, by block ([`round_modes`]), and the one at
+    /// the instruction being lowered.
+    round16: Vec<Vec<Option<u8>>>,
+    mode16: Option<u8>,
+}
+
+/// The 16-bit round mode (MODE bits 3:2: 0 nearest even, 3 toward zero) after `inst`, from
+/// `mode` before it (`None`: not known): set by `s_round_mode`, and by an `s_setreg` of MODE
+/// (hardware register 1) that covers those bits with a constant; one of a register's value,
+/// or of only one of the two bits, leaves it not known.
+fn round16_after(inst: &Inst, mode: Option<u8>) -> Option<u8> {
+    match (inst.name(), &inst.fields) {
+        ("s_round_mode", &Fields::Sopp { imm }) => Some(((imm >> 2) & 3) as u8),
+        (
+            "s_setreg_imm32_b32" | "s_setreg_b32",
+            Fields::Sop {
+                src, imm: Some(h), ..
+            },
+        ) => {
+            // hwreg(id, offset, size): bits 5:0, 10:6 and 15:11 (size - 1)
+            let (id, off, size) = (h & 0x3F, (h >> 6) & 0x1F, ((h >> 11) & 0x1F) + 1);
+            if id != 1 || off >= 4 || off + size <= 2 {
+                return mode;
+            }
+            match src.first() {
+                Some(&Operand::Literal(x)) if off <= 2 && off + size >= 4 => {
+                    Some(((x >> (2 - off)) & 3) as u8)
+                }
+                _ => None,
+            }
+        }
+        _ => mode,
+    }
+}
+
+/// The 16-bit round mode in force at each instruction of `p`, by block: nearest even where
+/// the program starts, then as `s_round_mode` and `s_setreg` set it on the way; `None` where
+/// paths that set it differently join.
+// shortcut: the console starts a program in the mode its register settings give
+// (PGM_RSRC1.FLOAT_MODE), which `NativeProgram` does not carry: taken as nearest even, the
+// default.
+fn round_modes(p: &Program) -> Vec<Vec<Option<u8>>> {
+    // None: not reached yet; Some(m): the mode a block starts with (m None: not known).
+    let mut entry: Vec<Option<Option<u8>>> = vec![None; p.blocks.len()];
+    entry[0] = Some(Some(0));
+    let order = crate::ir::reverse_postorder(&p.blocks);
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &b in &order {
+            let Some(mut m) = entry[b] else { continue };
+            for inst in &p.blocks[b].insts {
+                m = round16_after(inst, m);
+            }
+            for s in p.blocks[b].exit.successors() {
+                let new = match entry[s] {
+                    None => Some(m),
+                    Some(old) if old == m => continue,
+                    Some(_) => Some(None),
+                };
+                changed |= entry[s] != new;
+                entry[s] = new;
+            }
+        }
+    }
+    p.blocks
+        .iter()
+        .zip(entry)
+        .map(|(block, e)| {
+            let mut m = e.flatten();
+            block
+                .insts
+                .iter()
+                .map(|inst| {
+                    let here = m;
+                    m = round16_after(inst, m);
+                    here
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// Iterations after which a loop is left (per entry into it), unless
@@ -1023,11 +1104,13 @@ pub(super) fn with_local_waves<R>(f: impl FnOnce() -> R) -> R {
 }
 
 /// `VICTORY_F16_NEAREST=1`: the results of 16-bit float operations (`v_add_f16`,
-/// `v_mul_f16`, `v_cvt_f16_f32` ...) are rounded to nearest as the console rounds them
-/// ([`Lower::f16_nearest`]) instead of as the host's `f32tof16` does (toward zero on NVIDIA:
-/// the last place of a result that is not exact is then one lower than the console's).
+/// `v_cvt_f16_f32`, `v_pk_add_f16`, `v_fma_mixlo_f16` ...) are rounded as the console rounds
+/// them, to nearest even or toward zero where the program sets that ([`Lower::narrow`]),
+/// instead of as the host's `f32tof16` does (toward zero on AMD and NVIDIA: the last place of
+/// a result that is not exact is then one lower than the console's).
 /// Off by default: it is exact but untried in a game run, and adds instructions to every
-/// such operation. The wave sum of 16-bit floats ([`Lower::half_sum`]) is always exact.
+/// such operation. The wave sum of 16-bit floats ([`Lower::half_sum`]) rounds as the
+/// console's additions do either way ([`Lower::add_halves`]).
 fn f16_nearest_on() -> bool {
     #[cfg(test)]
     if let Some(on) = TEST_F16_NEAREST.get() {
@@ -1610,6 +1693,8 @@ impl<'a> Lower<'a> {
             code_table: None,
             counters: HashMap::new(),
             abort: None,
+            round16: round_modes(p),
+            mode16: Some(0),
         }
     }
 
@@ -2078,7 +2163,8 @@ impl<'a> Lower<'a> {
 
     /// The sum of two 16-bit floats (the low halves of `a` and `b`) as the console's
     /// `v_add_f16` gives it: added in f32 and rounded to 16 bits, to nearest
-    /// ([`Self::f16_nearest`]).
+    /// ([`Self::f16_nearest`]), or toward zero where the program set that ([`round_modes`];
+    /// the f32 sum's, as in [`Self::narrow`]).
     fn add_halves(&mut self, a: V, b: V) -> V {
         let c = self.cur;
         let f32t = self.s.t.f32;
@@ -2089,21 +2175,25 @@ impl<'a> Lower<'a> {
         };
         let (fa, fb) = (wide(self, a), wide(self, b));
         let f = self.s.m.bin(c, Bin::Add, fa, fb);
-        self.f16_nearest(f)
+        if self.mode16 == Some(3) {
+            self.f16_toward_zero(f)
+        } else {
+            self.f16_nearest(f)
+        }
     }
 
     /// The sum of the low halves of `x` over the lanes that run here, in
-    /// single precision, as a half.
+    /// single precision, as a half ([`Self::narrow`]).
     fn half_sum_here(&mut self, x: V) -> V {
         let c = self.cur;
-        let (i32t, f32t) = (self.s.t.i32, self.s.t.f32);
+        let f32t = self.s.t.f32;
         self.s.flags |= flags::WAVE_OPS;
         let low = self.s.m.i32(0xFFFF);
         let h = self.s.m.bin(c, Bin::And, x, low);
         let f = self.s.op(c, "legacyF16ToF32", Attr::ReadNone, f32t, 131, &[h]);
         let k = self.s.m.i8(0);
         let sum = self.s.op(c, "waveActiveOp.f32", Attr::NoUnwind, f32t, 119, &[f, k, k]);
-        self.s.op(c, "legacyF32ToF16", Attr::ReadNone, i32t, 130, &[sum])
+        self.narrow(sum)
     }
 
     /// `WaveActiveSum` of 16-bit floats (`x`: each lane's term in its low half, +0 in the
@@ -3483,6 +3573,31 @@ impl<'a> Lower<'a> {
             46,
             &[a, b, c],
         )
+    }
+
+    /// `f` (a 16-bit float operation's result, in f32) as an f16 in the low bits. With
+    /// `VICTORY_F16_NEAREST=1` ([`f16_nearest_on`]) as the console rounds it, whatever the
+    /// host's conversion does: to nearest even, exactly, or toward zero where the program set
+    /// that for 16-bit results ([`round_modes`]). The console rounds to nearest by default;
+    /// the host's conversion may round toward zero (AMD's and NVIDIA's do), one step of the
+    /// last place lower where the two differ.
+    // shortcut: the host's conversion unless `VICTORY_F16_NEAREST=1`, which costs a dozen
+    // instructions per result. Toward zero is the f32 result's: where the f32 operation
+    // rounded up onto a half (a sum of very different magnitudes, a multiply-add), one half
+    // above the console's. Toward +-infinity, or a mode not known here (paths that set it
+    // differently join), rounds to nearest even.
+    fn narrow(&mut self, f: V) -> V {
+        if !f16_nearest_on() {
+            let i32t = self.s.t.i32;
+            return self
+                .s
+                .op(self.cur, "legacyF32ToF16", Attr::ReadNone, i32t, 130, &[f]);
+        }
+        if self.mode16 == Some(3) {
+            self.f16_toward_zero(f)
+        } else {
+            self.f16_nearest(f)
+        }
     }
 
     /// `f` as an f16 in the low bits, rounded toward zero: the nearest-even
@@ -4893,6 +5008,7 @@ impl<'a> Lower<'a> {
 
     fn inst(&mut self, b: usize, i: usize) -> Result<(), Stop> {
         let inst: &'a Inst = &self.x.p.blocks[b].insts[i];
+        self.mode16 = self.round16[b][i];
         let offset = inst.machine.offset;
         let name = inst.name();
         self.local_ok = name.starts_with("s_bcnt1_i32_")
@@ -7429,9 +7545,7 @@ impl<'a> Lower<'a> {
                     Some(o) => self.i32_of(o)?,
                     None => self.s.m.i32(0),
                 };
-                let h = self
-                    .s
-                    .op(c, "legacyF32ToF16", Attr::ReadNone, self.s.t.i32, 130, &[r]);
+                let h = self.narrow(r);
                 let (keep, h) = if name == "v_fma_mixhi_f16" {
                     let k16 = self.s.m.i32(16);
                     (0xFFFF, self.s.m.bin(c, Bin::Shl, h, k16))
@@ -8180,15 +8294,7 @@ impl<'a> Lower<'a> {
             if v.clamp {
                 f = l.unary(7, f);
             }
-            // The console rounds to nearest; the host's conversion may round toward zero
-            // (NVIDIA's does), one step of the last place lower where the two differ.
-            // shortcut: the host's conversion unless `VICTORY_F16_NEAREST=1`
-            // ([`f16_nearest_on`]), which costs a dozen instructions per result.
-            let h = if f16_nearest_on() {
-                l.f16_nearest(f)
-            } else {
-                l.s.op(l.cur, "legacyF32ToF16", Attr::ReadNone, i32t, 130, &[f])
-            };
+            let h = l.narrow(f);
             l.write_half(inst, h, guard)
         };
         if name == "v_cvt_f16_f32" {
@@ -8486,7 +8592,7 @@ impl<'a> Lower<'a> {
             return Err("modifiers on a packed integer operation");
         }
         let c = self.cur;
-        let (i32t, f32t) = (self.s.t.i32, self.s.t.f32);
+        let f32t = self.s.t.f32;
         let mut halves = Vec::new();
         for high in [false, true] {
             let mut xs = Vec::new();
@@ -8518,8 +8624,7 @@ impl<'a> Lower<'a> {
                 if v.clamp {
                     f = self.unary(7, f);
                 }
-                self.s
-                    .op(c, "legacyF32ToF16", Attr::ReadNone, i32t, 130, &[f])
+                self.narrow(f)
             } else {
                 let k16 = self.s.m.i32(16);
                 let sext = |l: &mut Self, x: V| {
