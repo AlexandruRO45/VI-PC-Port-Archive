@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T03:42:08Z",
+  "generated_at": "2026-11-30T03:43:34Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 385,
-    "needing_tests": 157,
+    "gate_passing_candidates": 386,
+    "needing_tests": 158,
     "ready_to_merge": 2,
-    "llm_cached": 157,
-    "llm_calls_this_run": 2
+    "llm_cached": 158,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -806,6 +806,40 @@
       "red_flags": [
         "Process-wide statics (PC_INIT_FAILED, FORCED_INIT) change behaviour for every family, not only XAsync and XAccessibility; check other famili",
         "The new test returns early with a skip message when no system xgameruntime.dll is present, so it can pass without exercising anything on suc"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3498,
+      "title": "Shaders/D3D12.X: precompile mesh-producer CS and recorded ES+GS passes offline and decouple PS static samplers",
+      "url": "https://github.com/xcl-dev/xcl/pull/3498",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "9dacd60778134f6e9ce0c7c884dd681ad845afee",
+      "updated_at": "2026-11-30T03:40:39Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify mesh-producer and GS compute passes still load from translated/v2 and driver caches on a cold start, and that PS static samplers bind correctly at register 0 with mismatched VS sampler counts.",
+      "red_flags": [
+        "Cache key for geometry pass now includes VS bytes and GS bytes; a stale or colliding key could serve wrong compute output",
+        "Static sampler register base change to 0 independent of VS touches root signature layout across all PS pipelines",
+        "Diff is truncated; full sampler and root-signature changes cannot be fully reviewed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

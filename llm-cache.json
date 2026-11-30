@@ -1796,6 +1796,20 @@
       "test_tier": 3,
       "testing_hint": "Verify split-piece shader builds produce correct output with scratch slot reuse on by default, and that concurrent big-driver PSO compiles stay within commit memory under low and high free-commit conditions."
     },
+    "3498:9dacd60778134f6e9ce0c7c884dd681ad845afee": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Cache key for geometry pass now includes VS bytes and GS bytes; a stale or colliding key could serve wrong compute output",
+        "Static sampler register base change to 0 independent of VS touches root signature layout across all PS pipelines",
+        "Diff is truncated; full sampler and root-signature changes cannot be fully reviewed"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify mesh-producer and GS compute passes still load from translated/v2 and driver caches on a cold start, and that PS static samplers bind correctly at register 0 with mismatched VS sampler counts."
+    },
     "350:3d8246e1e756bf1d9bfedeedffc415bd7c246664": {
       "gpu_targets": [
         "nvidia",
