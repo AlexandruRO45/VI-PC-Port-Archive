@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T09:48:41Z",
+  "generated_at": "2026-11-30T09:50:13Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 447,
+    "gate_passing_candidates": 448,
     "needing_tests": 196,
-    "ready_to_merge": 3,
+    "ready_to_merge": 4,
     "llm_cached": 196,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -847,39 +847,6 @@
         "Adds windows_sys ProcessStatus/Threading imports, but Cargo.toml is not in the changed-files list; the build may fail without a feature/depe",
         "NON_LOCAL query failures are silently mapped to None via .ok(), which can hide real driver errors in the memory report.",
         "Tiling and memory tests are measurement-only in the visible portion; confirm they assert anything rather than only printing numbers."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2533,
-      "title": "D3D12.X: the per-draw mirror sync writes only mirror pages whose bytes differ",
-      "url": "https://github.com/xcl-dev/xcl/pull/2533",
-      "author": "KOLESNiii",
-      "base": "main",
-      "head_sha": "509709e747cd70d43cb77a1890ec0571c086520a",
-      "updated_at": "2026-11-30T09:36:54Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "moombathepilot"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that a title rewriting mirrored buffers with identical bytes renders unchanged, and that indexed draws after a real index change pick up the new vertex range. Check XCL_ACTIVITY sync counters.",
-      "red_flags": [
-        "Per-draw index-range cache trusts the mirror write count; a stale range is possible if title memory changes without a mirror write",
-        "Unsafe ReadProcessMemory path with a fallback that depends on copy_committed_pages behaving correctly for freed or protected pages",
-        "Description is truncated mid-sentence (\"an indexed draw who\", \"Befo\"), so the full intended behavior cannot be verified from the text"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2654,6 +2621,38 @@
       "red_flags": [
         "Fix is justified by code reading of callers, not a reproduced intermittent failure; no before/after evidence is given",
         "Inline comment is terse and does not explain why BUILD_TEST is needed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3156,
+      "title": "D3D12.X: XCL's render-target arenas and window pools get a residency priority",
+      "url": "https://github.com/xcl-dev/xcl/pull/3156",
+      "author": "Raul-Paiva",
+      "base": "main",
+      "head_sha": "2a96db1999e7cf0de7f2529f7cb21132e254ac1b",
+      "updated_at": "2026-11-30T09:48:14Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_RESIDENCY_PRIORITY=1, confirm arena, window and target-page heaps get HIGH with no SetResidencyPriority warnings, and that the default-off run makes no residency calls. Then smoke-test a 60s run under memory pre",
+      "red_flags": [
+        "Diff is truncated, so the remaining call sites and the test body are not fully reviewed.",
+        "The static GIVEN counters only increment and never decrement when heaps are released, so the logged totals overstate live heaps.",
+        "A pool slot given HIGH for target pages keeps that priority if it is reused without take_heap, which may leave sampled-only pages at HIGH."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5919,6 +5918,16 @@
       "checked_by": [
         "BBareth",
         "Elytes"
+      ]
+    },
+    {
+      "number": 2533,
+      "title": "D3D12.X: the per-draw mirror sync writes only mirror pages whose bytes differ",
+      "url": "https://github.com/xcl-dev/xcl/pull/2533",
+      "head_sha": "509709e747cd70d43cb77a1890ec0571c086520a",
+      "checked_by": [
+        "moombathepilot",
+        "tiagonleal"
       ]
     }
   ]
