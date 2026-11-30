@@ -2003,17 +2003,6 @@
       ],
       "test_tier": 1,
       "testing_hint": "Verify that clicking the title bar of an inactive XCL window leaves the cursor visible and unclamped, and that a client-area click or Alt+Tab still captures it. Check the cursor state after a title-bar drag ends."
-    },
-    "974:5b2d568992cce45124d58d0396dcecea595072d1": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "WM_EXITSIZEMOVE now maps to None, so the cursor is no longer re-held after a move loop ends. The old handler re-held it when the window was ",
-        "WA_CLICKACTIVE no longer holds the cursor. This relies on a following WM_LBUTTONDOWN, which is not verified for every activation-click path.",
-        "The title-bar and move-loop behaviour changes are only covered by unit assertions on cursor_hold, not by runtime tests of the window message"
-      ],
-      "test_tier": 1,
-      "testing_hint": "Launch with the window focused at attach and confirm mouse look works without clicking away. Also confirm that after a title-bar drag ends and the window is focused, the cursor is held again."
     }
   },
   "model": "claude-haiku-5-5",

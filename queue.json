@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T06:29:14Z",
+  "generated_at": "2026-11-30T06:41:15Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 412,
-    "needing_tests": 165,
+    "gate_passing_candidates": 411,
+    "needing_tests": 164,
     "ready_to_merge": 3,
-    "llm_cached": 165,
-    "llm_calls_this_run": 2
+    "llm_cached": 164,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -4514,41 +4514,13 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 974,
-      "title": "kbm: the window takes the cursor when it has the focus at attach",
-      "url": "https://github.com/xcl-dev/xcl/pull/974",
-      "author": "b4rightnow",
-      "base": "main",
-      "head_sha": "5b2d568992cce45124d58d0396dcecea595072d1",
-      "updated_at": "2026-11-26T03:23:30Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Launch with the window focused at attach and confirm mouse look works without clicking away. Also confirm that after a title-bar drag ends and the window is focused, the cursor is held again.",
-      "red_flags": [
-        "WM_EXITSIZEMOVE now maps to None, so the cursor is no longer re-held after a move loop ends. The old handler re-held it when the window was ",
-        "WA_CLICKACTIVE no longer holds the cursor. This relies on a following WM_LBUTTONDOWN, which is not verified for every activation-click path.",
-        "The title-bar and move-loop behaviour changes are only covered by unit assertions on cursor_hold, not by runtime tests of the window message"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 973,
       "title": "kbm: leave the cursor free after a click on the title bar",
       "url": "https://github.com/xcl-dev/xcl/pull/973",
       "author": "b4rightnow",
       "base": "main",
       "head_sha": "03d39a1b2b9799ad51530d05561810ff29c4dd58",
-      "updated_at": "2026-11-30T06:26:14Z",
+      "updated_at": "2026-11-30T06:39:51Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
