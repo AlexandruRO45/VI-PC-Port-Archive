@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-11-30T13:12:21Z",
+  "generated_at": "2026-11-30T13:17:17Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 489,
     "needing_tests": 211,
     "ready_to_merge": 11,
     "llm_cached": 211,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -725,7 +725,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "8645f312c3c868b40f25774e3f0055f74db12123",
-      "updated_at": "2026-11-30T04:39:53Z",
+      "updated_at": "2026-11-30T13:11:26Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -825,7 +825,7 @@
       "author": "b3IKK",
       "base": "main",
       "head_sha": "0003178b8c8bd642a8916b4687e8698a5afe99cc",
-      "updated_at": "2026-11-30T12:57:15Z",
+      "updated_at": "2026-11-30T13:15:33Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5048,7 +5048,7 @@
       "author": "hajduzsolt",
       "base": "main",
       "head_sha": "afaca49b5ca96c66a590b67bc8e5eeb88db941d0",
-      "updated_at": "2026-11-27T12:30:21Z",
+      "updated_at": "2026-11-30T13:11:46Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -5075,7 +5075,7 @@
       "author": "hajduzsolt",
       "base": "main",
       "head_sha": "58b4e7568ad94ff3217826846b62e72d7b705e50",
-      "updated_at": "2026-11-27T12:30:30Z",
+      "updated_at": "2026-11-30T13:11:53Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -5102,7 +5102,7 @@
       "author": "hajduzsolt",
       "base": "main",
       "head_sha": "a7f5d8be9b4d131f801ca3716d9843363f4df875",
-      "updated_at": "2026-11-27T12:30:38Z",
+      "updated_at": "2026-11-30T13:11:50Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -5243,7 +5243,7 @@
       "author": "b3IKK",
       "base": "main",
       "head_sha": "ad9c154d7734be7d78d8ea00a2cbe455f9246077",
-      "updated_at": "2026-11-28T20:19:37Z",
+      "updated_at": "2026-11-30T13:11:52Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
