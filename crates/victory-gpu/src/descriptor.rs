@@ -2261,6 +2261,95 @@ mod tests {
         unsafe { VirtualFree(memory, 0, MEM_RELEASE) };
     }
 
+    /// A placed view heap of 64 slots, one of them given a buffer view that no
+    /// draw or pass has made a host descriptor for, and `clear` run on it: what
+    /// a shader that picks the slot by index finds before and after.
+    #[cfg(windows)]
+    fn cleared_before_made(clear: impl Fn(u64, usize)) {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+        const MEM_WRITE_WATCH: u32 = 0x20_0000;
+        // Past the addresses a record holds whole: the sync makes such a record's
+        // slot at once, none set aside for a later round to come by again.
+        const ADDRESS: u64 = 0x123_4567_8900;
+        // SAFETY: a fresh allocation.
+        let memory = unsafe {
+            VirtualAlloc(
+                std::ptr::null(),
+                crate::watch::PAGE,
+                MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH,
+                PAGE_READWRITE,
+            )
+        };
+        assert!(!memory.is_null());
+        let desc = HeapDesc {
+            kind: VIEWS_KIND,
+            count: 64,
+            flags: SHADER_VISIBLE,
+            nodes: 1,
+        };
+        let step = increment(VIEWS_KIND).unwrap() as usize;
+        let placement = Placement {
+            address: memory as u64,
+            size: 64 * step as u64,
+        };
+        let mut h: This = std::ptr::null();
+        assert_eq!(create(desc, placement, &mut h), S_OK);
+        if let Some(host) = heap(h).host() {
+            let slot = heap(h).handle(5).unwrap();
+            // A structured view of 16 elements of 16 bytes of title memory.
+            let resource: [u32; 14] = [1, 0, 0, 0, 4096, 0, 1, 1 | 1 << 16, 0, 1, 0, 1, 0, 0];
+            let mut view = [0u32; 16];
+            view[..10].copy_from_slice(&[0, 1, 5768, 0, 0, 0, 16, 16, 0, 0]);
+            (view[10], view[11]) = (ADDRESS as u32, (ADDRESS >> 32) as u32);
+            // Other tests' submissions sync every heap, this one too, and a round
+            // of theirs may have taken its page and still be at it: tried again.
+            for attempt in 1.. {
+                create_placed_srv(std::ptr::null(), &resource, &view, slot);
+                assert!(!host.made(5), "a buffer view waits for a draw");
+                // The round that sees the record there.
+                sync_heaps();
+                if attempt == 1 {
+                    assert_eq!(host.view_metadata(5), (16, ADDRESS));
+                }
+                clear(slot, step);
+                if host.view_metadata(5) == (0, 0) || attempt == 100 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert_eq!(
+                host.view_metadata(5),
+                (0, 0),
+                "the cleared slot kept its view's metadata"
+            );
+            assert!(!host.buffer_slots().contains(&5));
+        }
+        slot::<extern "system" fn(This) -> u32>(h, 0x10)(h);
+        // SAFETY: this allocation belongs to the test.
+        unsafe { VirtualFree(memory, 0, MEM_RELEASE) };
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_that_clears_a_view_never_made_clears_its_address() {
+        cleared_before_made(|slot, _| {
+            let empty = [0u64; 4];
+            copy_simple(std::ptr::null(), 1, slot, empty.as_ptr() as u64, VIEWS_KIND);
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn bytes_that_clear_a_view_never_made_clear_its_address_at_the_next_sync() {
+        cleared_before_made(|slot, step| {
+            // SAFETY: a slot of the heap, `step` bytes.
+            unsafe { std::ptr::write_bytes(slot as *mut u8, 0, step) };
+            sync_heaps();
+        });
+    }
+
     #[test]
     fn views_survive_copies() {
         let null = std::ptr::null();
