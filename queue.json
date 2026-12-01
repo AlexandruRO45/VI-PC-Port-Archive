@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T13:39:02Z",
+  "generated_at": "2026-12-01T13:40:56Z",
   "counts": {
     "total_open_scanned": 951,
     "gate_passing_candidates": 502,
@@ -210,6 +210,38 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1421,
+      "title": "D3D12.X: replace busy copy scratch within budget",
+      "url": "https://github.com/xcl-dev/xcl/pull/1421",
+      "author": "hajduzsolt",
+      "base": "main",
+      "head_sha": "7124a95392e1a6b99db7b3fc5763d1269606c5f3",
+      "updated_at": "2026-12-01T13:39:18Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that a busy copy scratch buffer is retired to the released list and replaced when budget allows, that cache.bytes stays accurate after fence completion, and that over-budget requests fall back in place.",
+      "red_flags": [
+        "The static REPORTED flag limits the budget-exhaustion warning to once per process, so later fallbacks are silent in logs.",
+        "The new test depends on private CopyScratchCache fields (active, marks, released) and a live D3D12 device, so it is coupled to internals and"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2018,
       "title": "Recompiler: XCL_COMPACT_NEST=auto nests programs of 512 cases or more",
       "url": "https://github.com/xcl-dev/xcl/pull/2018",
@@ -334,36 +366,6 @@
         "Stacked on unmerged #1316 with rebased commits; the diff against main is over 800 lines and hard to review in isolation",
         "Compact table size limit (8192 words) is justified by one driver's observed E_OUTOFMEMORY, so it may not generalize across GPUs",
         "Description is truncated mid-sentence and the diff is cut off, so the full translate_as and backend changes could not be reviewed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1421,
-      "title": "D3D12.X: replace busy copy scratch within budget",
-      "url": "https://github.com/xcl-dev/xcl/pull/1421",
-      "author": "hajduzsolt",
-      "base": "main",
-      "head_sha": "7124a95392e1a6b99db7b3fc5763d1269606c5f3",
-      "updated_at": "2026-12-01T13:27:41Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that a busy copy scratch buffer is retired to the released list and replaced when budget allows, that cache.bytes stays accurate after fence completion, and that over-budget requests fall back in place.",
-      "red_flags": [
-        "The static REPORTED flag limits the budget-exhaustion warning to once per process, so later fallbacks are silent in logs.",
-        "The new test depends on private CopyScratchCache fields (active, marks, released) and a live D3D12 device, so it is coupled to internals and"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
