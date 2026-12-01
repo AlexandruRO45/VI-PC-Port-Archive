@@ -440,6 +440,20 @@
       "test_tier": 1,
       "testing_hint": "Verify compute_deps output (input dependency sets for outputs, prims, and phi/loop cases) matches the pre-change recursive results on existing graphics tests, and that the new deep-chain tests pass on a bounded stack."
     },
+    "1944:30862ad39c530455cd7c7072213b0a522d425b55": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-test (\"slot-routing t\" and the final test body are cut off), so test coverage cannot be fully assessed.",
+        "vrs() probes lazily from real::device_raw() and caches only on success, so a failed query re-runs CheckFeatureSupport on every call; a query",
+        "Unsupported or failed VRS queries silently drop the call, so titles that rely on shading rate will get no feedback beyond a one-time log."
+      ],
+      "test_tier": 2,
+      "testing_hint": "On a VRS-capable host, confirm console #124 and #126 RSSetShadingRate reach the PC command list without debug-layer errors, and that the rate persists across KickoffX and mid-list splits. Without VRS support, confirm the"
+    },
     "2010:d30e9a969c20e39a57ba03dbeab176a3ad5718c4": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
