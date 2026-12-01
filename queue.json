@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T16:45:26Z",
+  "generated_at": "2026-12-01T16:47:09Z",
   "counts": {
     "total_open_scanned": 936,
     "gate_passing_candidates": 498,
@@ -439,6 +439,43 @@
         "Installs an inline hook on std::alloc::handle_alloc_error; the hook path and the emergency writers may still allocate, which contradicts the",
         "Diff is truncated mid-test, so the Wine probe, child-process test, and report writer cannot be fully reviewed.",
         "Changes to vram.rs, real.rs, and sparse.rs touch D3D12 heap OOM paths, which needs regression checks beyond the new cap-off path."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3517,
+      "title": "Memory: the 16-window layout keeps 4 runtime sparse windows",
+      "url": "https://github.com/xcl-dev/xcl/pull/3517",
+      "author": "CharlyRien",
+      "base": "main",
+      "head_sha": "0b4283d147b7bd5f93a9cc3d83433cdcdef9762f",
+      "updated_at": "2026-12-01T16:45:48Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:memory",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": true,
+      "testing_hint": "With XCL_UMA_WINDOWS=16, confirm windows 0..3 are sparse and the coherent window is 4. Check XCL_SPARSE_WINDOWS=3 and =8 apply, and that 4- and 8-window layouts still use 3.",
+      "red_flags": [
+        "Diff is truncated mid-sentence in the runtime_sparse_windows description, so the full change cannot be verified",
+        "New test returns via skip_test when the coherent window is not 3, which can hide a regression as a skip",
+        "Comment says 3.5 GB reservation while the summary cites 3.39 GB; XCL_SPARSE_WINDOWS=8 on small layouts may leave no room for coherent or vie"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1216,43 +1253,6 @@
         "Diff is truncated, so the full sparse.rs tile ownership, yield and remap logic cannot be fully reviewed",
         "Global Mutex-protected size map and raw function-pointer calls into the builder with a null stream need thread-safety and lifetime review",
         "Scratch and update-scratch sizing heuristics (max of two sizes when unknown) could over-allocate VRAM or mis-size writes"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3517,
-      "title": "Memory: the 16-window layout keeps 4 runtime sparse windows",
-      "url": "https://github.com/xcl-dev/xcl/pull/3517",
-      "author": "CharlyRien",
-      "base": "main",
-      "head_sha": "0b4283d147b7bd5f93a9cc3d83433cdcdef9762f",
-      "updated_at": "2026-12-01T16:39:02Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:memory",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "With XCL_UMA_WINDOWS=16, confirm windows 0..3 are sparse and the coherent window is 4. Check XCL_SPARSE_WINDOWS=3 and =8 apply, and that 4- and 8-window layouts still use 3.",
-      "red_flags": [
-        "Diff is truncated mid-sentence in the runtime_sparse_windows description, so the full change cannot be verified",
-        "New test returns via skip_test when the coherent window is not 3, which can hide a regression as a skip",
-        "Comment says 3.5 GB reservation while the summary cites 3.39 GB; XCL_SPARSE_WINDOWS=8 on small layouts may leave no room for coherent or vie"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
