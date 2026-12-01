@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T05:37:57Z",
+  "generated_at": "2026-12-01T05:42:44Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 541,
-    "needing_tests": 198,
-    "ready_to_merge": 36,
-    "llm_cached": 197,
-    "llm_calls_this_run": 0
+    "gate_passing_candidates": 538,
+    "needing_tests": 196,
+    "ready_to_merge": 37,
+    "llm_cached": 196,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -242,35 +242,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2010,
-      "title": "Scripts: smoke block v2 adds draws, video memory and pipeline counters",
-      "url": "https://github.com/xcl-dev/xcl/pull/2010",
-      "author": "brandostrong",
-      "base": "main",
-      "head_sha": "d30e9a969c20e39a57ba03dbeab176a3ad5718c4",
-      "updated_at": "2026-11-26T07:05:05Z",
-      "goal": true,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test_pr_check.py and confirm pasted v1 blocks still parse. Run smoke.ps1 with and without report.json and check the new draws, video memory and pipeline lines show values or n/a.",
-      "red_flags": [
-        "refused pipelines falls back to 0 when report.json is absent, not n/a as the summary states",
-        "refused count is the length of translation_errors, not a dedicated counter; its meaning depends on report.json structure",
-        "the new test's check() assertion uses an arbitrary path and a lambda, so it does not verify the counter values"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1692,
       "title": "Recompiler: compact dispatch can switch in two levels (XCL_COMPACT_NEST)",
       "url": "https://github.com/xcl-dev/xcl/pull/1692",
@@ -333,6 +304,37 @@
         "Stacked on unmerged #1316 with rebased commits; the diff against main is over 800 lines and hard to review in isolation",
         "Compact table size limit (8192 words) is justified by one driver's observed E_OUTOFMEMORY, so it may not generalize across GPUs",
         "Description is truncated mid-sentence and the diff is cut off, so the full translate_as and backend changes could not be reviewed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1400,
+      "title": "Textures: copy readable UMA bytes into owned memory",
+      "url": "https://github.com/xcl-dev/xcl/pull/1400",
+      "author": "hajduzsolt",
+      "base": "main",
+      "head_sha": "23da9be703ba710c5a6be61e3d40f9c62e43df83",
+      "updated_at": "2026-12-01T05:38:06Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that texture reads return owned copies that stay valid after UMA changes, and that uncommitted, sparse, and cross-window spans are rejected. Run the D3D12 texture upload/readback path plus a 60s smoke test.",
+      "red_flags": [
+        "uma_bytes signature changed from borrowed slice to Vec<u8>; callers outside this diff may not compile or may gain a per-call copy",
+        "Every texture read now allocates and copies via ReadProcessMemory, which may add significant overhead on hot paths",
+        "Test relies on a fixed sparse offset (base + 1<<32) assumed to be unmapped, which may depend on reservation layout"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -529,39 +531,6 @@
       "red_flags": [
         "fclass changed from float to uint parameter; confirm all other emitted call sites were updated",
         "Test covers only four class cases; no coverage of +/-inf, zero, or qNaN with neg"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1296,
-      "title": "Recompiler: 16-bit compares read their low halves whatever op_sel says (#1293)",
-      "url": "https://github.com/xcl-dev/xcl/pull/1296",
-      "author": "tiagonogueiraa-bit",
-      "base": "main",
-      "head_sha": "8b247b0f1068fcca07b0752a46ffea160f83b46d",
-      "updated_at": "2026-12-01T05:21:46Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 2,
-      "checked_by": [
-        "saintwolf"
-      ],
-      "disagrees": true,
-      "testing_hint": "Run gpu_cmp_16_ignores_op_sel in wave32 and wave64 and confirm existing v_cmp_class_f16 op_sel tests still pass. Compare results against gfx1036 hardware for op_sel variants on f16, u16 and i16 compares.",
-      "red_flags": [
-        "Generalizes one gfx1036 measurement to all RDNA2 parts without cross-checking other SKUs.",
-        "The v_cmp_class_f16 exemption from the low-half rule is explicitly unmeasured.",
-        "Test covers only VOP3 v_cmp forms; v_cmpx_ and VOPC encodings are not exercised."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -909,37 +878,6 @@
         "Diff is truncated mid-function: mbcnt_folded and the rest of read_lane_folded are not visible for review",
         "Lane recipes are said to follow GPL-3.0-or-later VIctory-NVIDIA code; confirm the 'written anew' provenance claim and the THIRD_PARTY entry ",
         "No test coverage is described for the folded primitives, which are unreachable until a later step selects the form"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3529,
-      "title": "Recompiler: half context and second VGPR bank for folded wave64 (no behaviour change)",
-      "url": "https://github.com/xcl-dev/xcl/pull/3529",
-      "author": "throny",
-      "base": "main",
-      "head_sha": "cc606cc1254765ec08fc2a89a09ac7e7bea42cd2",
-      "updated_at": "2026-12-01T05:25:18Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the half_tests suite and confirm wave32 and wave64 containers stay byte-identical with set_half(0). Check that VAR_VGPR_HI (512..768) doesn't collide with lower_mem::VAR_TMP or other variable ranges.",
-      "red_flags": [
-        "Diff is truncated; the half_0 test body and remaining hunks could not be fully reviewed.",
-        "VAR_VGPR_HI range (512..768) is asserted to be free below VAR_TMP; the collision check is not visible in the diff."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1695,7 +1633,7 @@
       "author": "b3IKK",
       "base": "main",
       "head_sha": "1e920a01147c135577d1e6dae3b185f5d72de5c6",
-      "updated_at": "2026-11-30T23:38:21Z",
+      "updated_at": "2026-12-01T05:37:18Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -2196,6 +2134,41 @@
         "Diff is truncated mid-sentence in the runtime_sparse_windows description, so the full change cannot be verified",
         "New test returns via skip_test when the coherent window is not 3, which can hide a regression as a skip",
         "Comment says 3.5 GB reservation while the summary cites 3.39 GB; XCL_SPARSE_WINDOWS=8 on small layouts may leave no room for coherent or vie"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3516,
+      "title": "Recompiler: programs whose compact table needs more than 12,288 words take the plain form again",
+      "url": "https://github.com/xcl-dev/xcl/pull/3516",
+      "author": "KDenKC",
+      "base": "main",
+      "head_sha": "8d7d5091798e6c32c2c9d0dafc6750962043c184",
+      "updated_at": "2026-12-01T05:37:26Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:recompiler",
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "On an NVIDIA adapter, confirm the record 95cc13288a27a96e takes the plain form and the device survives the first world frame. On AMD, confirm the 32,768 limit is unchanged and that the cache tag appears only for a non-de",
+      "red_flags": [
+        "The doc comment \"The adapter's name from its description.\" was left above NVIDIA/MAIN_VENDOR items and now sits on the wrong item, detaching",
+        "table_words_tag reads main_vendor(), which is None before the device exists, so the cache identity may differ depending on when it is comput",
+        "The README line is overlong and the kernel.rs compact_nest_tag change is truncated in the diff, so its full effect on the cache identity can"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4317,35 +4290,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2668,
-      "title": "Find complete shader layout pointer pair",
-      "url": "https://github.com/xcl-dev/xcl/pull/2668",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "e9f200797c1484e03586c1dc01181a18585c2cb5",
-      "updated_at": "2026-11-26T07:02:00Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test_check_layout_pair.py and confirm the unrelated s13 mask is skipped and the s5 pair yields one on-boundary and one off-boundary load. Also confirm check_layout.py still reports 'no table pointer pattern' ",
-      "red_flags": [
-        "Low-register match (s_mov sN, s0) is searched across the whole listing, not tied to the same block as the high-register mask, so an unrelate",
-        "Test mocks subprocess.run globally and runs the script via runpy with patched sys.argv, so it depends on the script's CLI and output format.",
-        "Test asserts only the summary counts and not the specific load offsets or pair selected."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2667,
       "title": "Report empty XCL smoke logs clearly",
       "url": "https://github.com/xcl-dev/xcl/pull/2667",
@@ -5440,7 +5384,7 @@
       "author": "hajduzsolt",
       "base": "main",
       "head_sha": "cd47fe2c8e61395ab5ee13cee5bbacc207b93006",
-      "updated_at": "2026-11-27T21:26:28Z",
+      "updated_at": "2026-12-01T05:40:14Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -5468,7 +5412,7 @@
       "author": "tiagonogueiraa-bit",
       "base": "main",
       "head_sha": "b63a67b175d83cc9f9b28cf0ed59555635ec7b14",
-      "updated_at": "2026-11-28T08:00:09Z",
+      "updated_at": "2026-12-01T05:39:26Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -6376,6 +6320,16 @@
       "checked_by": [
         "saintwolf",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 3529,
+      "title": "Recompiler: half context and second VGPR bank for folded wave64 (no behaviour change)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3529",
+      "head_sha": "cc606cc1254765ec08fc2a89a09ac7e7bea42cd2",
+      "checked_by": [
+        "Foniass",
+        "brainhay5"
       ]
     },
     {

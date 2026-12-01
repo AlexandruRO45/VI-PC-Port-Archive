@@ -244,6 +244,20 @@
       "test_tier": 1,
       "testing_hint": "Run the xcl pe.rs unit tests and confirm TlsDir::total_len saturates at u64::MAX and Layout::File rva_to_offset returns None at and past data.len(), including the header and section boundaries."
     },
+    "1400:23da9be703ba710c5a6be61e3d40f9c62e43df83": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "uma_bytes signature changed from borrowed slice to Vec<u8>; callers outside this diff may not compile or may gain a per-call copy",
+        "Every texture read now allocates and copies via ReadProcessMemory, which may add significant overhead on hot paths",
+        "Test relies on a fixed sparse offset (base + 1<<32) assumed to be unmapped, which may depend on reservation layout"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that texture reads return owned copies that stay valid after UMA changes, and that uncommitted, sparse, and cross-window spans are rejected. Run the D3D12 texture upload/readback path plus a 60s smoke test."
+    },
     "1410:b63a67b175d83cc9f9b28cf0ed59555635ec7b14": {
       "gpu_targets": [
         "nvidia",
@@ -355,17 +369,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "Set XCL_DEBUG_SKIP_SHADERS to a VS or PS hash from XCL_TRACE_FRAME output. Confirm matching direct, indexed and ExecuteIndirect draws are skipped, compute is unchanged, xcl.log counts the skips, and an unset variable cha"
-    },
-    "2010:d30e9a969c20e39a57ba03dbeab176a3ad5718c4": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "refused pipelines falls back to 0 when report.json is absent, not n/a as the summary states",
-        "refused count is the length of translation_errors, not a dedicated counter; its meaning depends on report.json structure",
-        "the new test's check() assertion uses an arbitrary path and a lambda, so it does not verify the counter values"
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run scripts/test_pr_check.py and confirm pasted v1 blocks still parse. Run smoke.ps1 with and without report.json and check the new draws, video memory and pipeline lines show values or n/a."
     },
     "2018:5c14a4aa1c4d6ffc4581f29d5f73bd0bc78d669e": {
       "gpu_targets": [
@@ -909,17 +912,6 @@
       ],
       "test_tier": 0,
       "testing_hint": "Run scripts/test-smoke-empty-log.tests.ps1 on Windows and confirm it prints 'smoke-empty-log: ok'. Also confirm an empty or whitespace-only XCL log stops smoke.ps1 with the 'XCL log is empty' message before any parsing."
-    },
-    "2668:e9f200797c1484e03586c1dc01181a18585c2cb5": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Low-register match (s_mov sN, s0) is searched across the whole listing, not tied to the same block as the high-register mask, so an unrelate",
-        "Test mocks subprocess.run globally and runs the script via runpy with patched sys.argv, so it depends on the script's CLI and output format.",
-        "Test asserts only the summary counts and not the specific load offsets or pair selected."
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run scripts/test_check_layout_pair.py and confirm the unrelated s13 mask is skipped and the s5 pair yields one on-boundary and one off-boundary load. Also confirm check_layout.py still reports 'no table pointer pattern' "
     },
     "2669:06e6c86d168bcf97f8832151fa12bbad06e10a45": {
       "gpu_targets": [],
@@ -2140,6 +2132,20 @@
       "test_tier": 2,
       "testing_hint": "Verify repeated texture downloads return correct data across pooled fences and readback buffers, and that the E_OUTOFMEMORY reclaim-and-retry path works. Check for leaks at device teardown."
     },
+    "3516:8d7d5091798e6c32c2c9d0dafc6750962043c184": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The doc comment \"The adapter's name from its description.\" was left above NVIDIA/MAIN_VENDOR items and now sits on the wrong item, detaching",
+        "table_words_tag reads main_vendor(), which is None before the device exists, so the cache identity may differ depending on when it is comput",
+        "The README line is overlong and the kernel.rs compact_nest_tag change is truncated in the diff, so its full effect on the cache identity can"
+      ],
+      "test_tier": 2,
+      "testing_hint": "On an NVIDIA adapter, confirm the record 95cc13288a27a96e takes the plain form and the device survives the first world frame. On AMD, confirm the 32,768 limit is unchanged and that the cache tag appears only for a non-de"
+    },
     "3517:0b4283d147b7bd5f93a9cc3d83433cdcdef9762f": {
       "gpu_targets": [
         "nvidia",
@@ -2167,18 +2173,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "With XCL_SPARSE_LAZY=1, confirm a ray-tracing build's destination and scratch ranges get video memory and that BVH results read back non-zero. Confirm behavior is unchanged with the switch off."
-    },
-    "3529:cc606cc1254765ec08fc2a89a09ac7e7bea42cd2": {
-      "gpu_targets": [
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated; the half_0 test body and remaining hunks could not be fully reviewed.",
-        "VAR_VGPR_HI range (512..768) is asserted to be free below VAR_TMP; the collision check is not visible in the diff."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the half_tests suite and confirm wave32 and wave64 containers stay byte-identical with set_half(0). Check that VAR_VGPR_HI (512..768) doesn't collide with lower_mem::VAR_TMP or other variable ranges."
     },
     "3530:91bc77189fad61c85d09436efd0706c88b645162": {
       "gpu_targets": [
