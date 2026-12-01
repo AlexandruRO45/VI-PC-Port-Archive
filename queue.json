@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T19:14:47Z",
+  "generated_at": "2026-12-01T19:16:21Z",
   "counts": {
     "total_open_scanned": 937,
-    "gate_passing_candidates": 502,
-    "needing_tests": 173,
-    "ready_to_merge": 47,
-    "llm_cached": 173,
+    "gate_passing_candidates": 496,
+    "needing_tests": 169,
+    "ready_to_merge": 46,
+    "llm_cached": 169,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -178,41 +178,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2018,
-      "title": "Recompiler: XCL_COMPACT_NEST=auto nests programs of 512 cases or more",
-      "url": "https://github.com/xcl-dev/xcl/pull/2018",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "5c14a4aa1c4d6ffc4581f29d5f73bd0bc78d669e",
-      "updated_at": "2026-12-01T14:43:54Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler",
-        "area:shaders"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that shaders with 512 or more dispatch cases build and match flat output under XCL_COMPACT_NEST=auto, and that the warm-settings key changes with XCL_COMPACT_NEST and XCL_COMPACT_CS. Check build times on both NVID",
-      "red_flags": [
-        "Diff is truncated mid-function (resolve_nest), so the full nesting logic and its tests cannot be reviewed",
-        "Description says RADV builds of ~700-case programs were up to 28% slower nested, yet auto threshold is 512 on all GPUs",
-        "Stacked rebase history with multiple conflict resolutions across build.rs, pso.rs and shaders.rs warm-settings key"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1852,
       "title": "Direct DXIL: make compute_deps and is_const_global_ptr iterative (#1805)",
       "url": "https://github.com/xcl-dev/xcl/pull/1852",
@@ -311,41 +276,6 @@
       "red_flags": [
         "Numbers and 16-hex-digit words are both stripped from the kind, so distinct failures that differ only by a size or count may be merged.",
         "Test strings include a non-ASCII en dash, and some test lines are long, which may trip rustfmt."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1692,
-      "title": "Recompiler: compact dispatch can switch in two levels (XCL_COMPACT_NEST)",
-      "url": "https://github.com/xcl-dev/xcl/pull/1692",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "cf6d415843984e9c86eef29220fa2f188bfbcb60",
-      "updated_at": "2026-12-01T14:36:58Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler",
-        "area:shaders"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that compact-form translation of programs over 20,000 instructions matches the normal form, and that XCL_COMPACT_NEST accepts 0 or a power of two up to 65536 while warning and disabling on other values. Confirm th",
-      "red_flags": [
-        "Stacked PR that carries rebased and edited commits from another PR; the scope of the diff against main is hard to isolate",
-        "The provided diff is truncated mid-function in compact.rs, so the full translation and dispatch logic cannot be reviewed",
-        "Driver limit claim (12,288 words OK, 15,360 fails with E_OUTOFMEMORY on one GPU) is asserted in a comment without a reproducible test"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1900,41 +1830,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3282,
-      "title": "D3D12.X: XCL_PAIR_PAGES=1 puts a GPU-owned texture on pages at an address its layout allows",
-      "url": "https://github.com/xcl-dev/xcl/pull/3282",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "12a5bb2df9dab3c4ba45201fcfa0dd1ecf22d63e",
-      "updated_at": "2026-12-01T16:48:54Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:hle",
-        "area:memory"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "With XCL_PAIR_PAGES=1, confirm the 1280x720 R9G9B9E5 view at a non-64 KiB-aligned address is not superseded by the next texture and reads non-zero. With the variable unset, placement should match main.",
-      "red_flags": [
-        "Diff is truncated mid-hunk at the end of title_textures.rs (link_src call), so the change cannot be fully reviewed.",
-        "The switch-off path is asserted but not visible in this diff; gpu_owned_page_align is passed to vram::place unconditionally, so the gate mus",
-        "Test expectations in xg.rs are derived from measured proprietary DLL layout values; provenance and redistribution of those constants should "
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3252,
       "title": "Recompiler: export SV_Coverage from exp mrtz in direct DXIL pixel shaders",
       "url": "https://github.com/xcl-dev/xcl/pull/3252",
@@ -2201,40 +2096,6 @@
         "Diff is truncated mid-test ('fn t'), so the test coverage claimed in the summary cannot be verified from this text.",
         "DXIL lowering off-branch byte equality with main is explicitly not covered by a test.",
         "Ported code from a GPL-3.0-or-later source is added to the codebase; license compatibility needs review."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3032,
-      "title": "D3D12.X: forget a released resource in the console heap's resource map",
-      "url": "https://github.com/xcl-dev/xcl/pull/3032",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "1bebee092551be87a0df87d9d79e000e5934d82a",
-      "updated_at": "2026-12-01T12:12:27Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the new unit test a_released_resource_is_forgotten_by_the_resource_map, then a D3D12.X smoke run with XCL_TRACE_FRAME set to confirm resource releases don't break later map lookups. Check that forget_resource runs af",
-      "red_flags": [
-        "forget_resource takes the RES lock and scans the whole map on every resource release, even when diagnostics are off",
-        "Rebase conflict in res_release: call ordering relative to park_recyclable and late_release::hold must be confirmed on the rebased main",
-        "Test uses synthetic addresses only; no coverage of concurrent release and lookup or address reuse after release"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5753,16 +5614,6 @@
       "title": "Tests: XCL_REQUIRE_GPU lets a part of a test skip for its own hardware reason",
       "url": "https://github.com/xcl-dev/xcl/pull/3231",
       "head_sha": "a04dcd5ca6535844e49a74c9f39a104e3708efeb",
-      "checked_by": [
-        "BBareth",
-        "Foniass"
-      ]
-    },
-    {
-      "number": 3281,
-      "title": "D3D12.X: XCL_PAIR_PAGES=1 caps a texture in a live one's memory to its pages",
-      "url": "https://github.com/xcl-dev/xcl/pull/3281",
-      "head_sha": "b0192a8546b3e5e26d7372ffa296c18cca9c8fd7",
       "checked_by": [
         "BBareth",
         "Foniass"
