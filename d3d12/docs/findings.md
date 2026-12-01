@@ -1628,6 +1628,16 @@ either a rendered one (mean grey difference 0.05 to 0.3 of 255 against its own r
   memory one behind the other), and a pass whose jobs fit in one group and all fit in what is left of the budget
   adds them with one atomic it does not wait for; what it writes and charges is the same (the batched clamp's
   WARP tests: budget charging, cut dispatches, the clamp of one execution against the batch).
+- **The write-combined part of a mixed copy is left out of the copy-back too: the card and the submitting thread
+  1 ms a frame lighter each** (`LEONIDA_WC_SUBRANGE_NO_BACK`, f85d1790a by hardly-relevant, on since 2026-12-01).
+  The copy the compares behind submissions go over most (147 MB of the 32-bit graphics heap, four times a frame)
+  spans the heap's GPU read-write parts: 47 MB write-combined (`0x2404`) and 100 MB cached (`0x2004`). The rule
+  for whole write-combined copies (`LEONIDA_WC_NO_BACK`) never took it; this one subtracts the write-combined
+  part, as `LEONIDA_GPU_READ_ONLY_NO_BACK` does the read-only ones, so what shaders write there stays on the card
+  (the console's CPU reads such memory uncached, rarely). By turns of 4 s standing (run d317, 55 phases): the card
+  busy -0.99 +-0.40 ms a frame, the submitting thread -0.99 +-0.40, the frame's median -0.68 +-0.61, means -0.48
+  +-0.68. The recorded tour with it (d318, 581 frames): 49 frames with one-frame cells, 79 cells, all where the
+  camera swings (faces close by, palm fronds against the sky), as in the tours before; nothing torn.
 - **Mesh executions launched by an amplification stage, with no clamp pass** (`LEONIDA_MESH_AMPLIFY`,
   `indirect/amplify.rs`). The title's mesh draws are indirect executions of one record each, written by its culling
   passes: 8,600 a frame standing at the waterside, clamped by 955 batch passes (run d275, `LEONIDA_BATCH_WHY`: 802 of

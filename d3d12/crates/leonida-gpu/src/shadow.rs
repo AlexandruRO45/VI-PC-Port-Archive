@@ -3238,10 +3238,16 @@ fn wc_subrange_enabled(wc_explicit_off: bool, wc_ab: Option<bool>, subrange_on: 
 }
 
 /// Whether write-combined sub-ranges inside mixed card copies (such as the 47 MiB `0x2404` part of
-/// the 32-bit graphics heap) are subtracted from shader write-back (`LEONIDA_WC_SUBRANGE_NO_BACK`, off
-/// by default; `LEONIDA_AB`-switchable).
+/// the 32-bit graphics heap) are subtracted from shader write-back (`LEONIDA_WC_SUBRANGE_NO_BACK`, on
+/// unless `0`; `LEONIDA_AB`-switchable).
+///
+/// Standing at the waterside save, Series X, 1,080 to 1,440 lines, no generated frames, RTX 4060 Ti
+/// 16 GB (2026-12-01), by turns of 4 s (run d317, 55 phases): the card busy -0.99 +-0.40 ms a frame,
+/// the submitting thread -0.99 +-0.40, the frame's median -0.68 +-0.61, means -0.48 +-0.68. A
+/// recorded tour with it (d318, 581 frames): 49 frames with one-frame cells, 79 cells, all where the
+/// camera swings (faces close by, palm fronds on the sky), as in the tours before; nothing torn.
 fn wc_subrange_no_back() -> bool {
-    let subrange_on = crate::asked!("LEONIDA_WC_SUBRANGE_NO_BACK");
+    let subrange_on = crate::toggled!("LEONIDA_WC_SUBRANGE_NO_BACK");
     if !subrange_on {
         return false;
     }
