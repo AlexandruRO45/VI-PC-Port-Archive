@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T02:58:46Z",
+  "generated_at": "2026-12-01T03:05:05Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 538,
@@ -852,7 +852,7 @@
       "author": "throny",
       "base": "main",
       "head_sha": "6597afd4e076419018f4b29d5756c1d64eae00f6",
-      "updated_at": "2026-12-01T02:57:10Z",
+      "updated_at": "2026-12-01T02:57:20Z",
       "goal": false,
       "gpu_targets": [
         "nvidia"
@@ -876,6 +876,38 @@
         "Title says 'tests only', but the diff adds non-test code in lower_fold.rs, kernel.rs, lower.rs and lanes.rs.",
         "THIRD_PARTY.md attributes lane primitives to a GPL-3.0-or-later project's fold.rs at a pinned commit while stating the code was written anew",
         "Diff is truncated, so the full lower_fold.rs refusal paths and the 2N+16 register-limit check could not be fully reviewed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3535,
+      "title": "Recompiler: use wave32 register width in direct PS mask analysis",
+      "url": "https://github.com/xcl-dev/xcl/pull/3535",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "44eeb0c75acb0b1d55961fbee4c7f6f14e4cf028",
+      "updated_at": "2026-12-01T03:03:37Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the new wave32 liveness/taint unit test and the existing ps_masks tests, then confirm wave32 pixel shaders on wave32 NVIDIA hardware render correctly and wave64 output is unchanged. Re-test the reported world FPS dro",
+      "red_flags": [
+        "The diff is truncated, so the SAVEEXEC/WREXEC and run() changes cannot be fully reviewed.",
+        "The FPS regression fix is only a candidate; the PR says it may not account for the full drop, and Form::Local on EXEC branches/loops is stil",
+        "Width-dependent masks now apply to every pixel shader compile path on wave32, so regressions in non-split PS codegen are possible."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1605,36 +1637,6 @@
       "red_flags": [
         "Default behavior change: compute-list timings disappear from XCL_GPU_PROFILE and XCL_GPU_TIMES output unless the new env var is set.",
         "The fix is justified by a single NVIDIA driver version and GPU; no reproduction or regression check is included for other vendors or driver "
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3535,
-      "title": "Recompiler: use wave32 register width in direct PS mask analysis",
-      "url": "https://github.com/xcl-dev/xcl/pull/3535",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "44eeb0c75acb0b1d55961fbee4c7f6f14e4cf028",
-      "updated_at": "2026-11-30T23:02:55Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new wave32 liveness/taint unit test and the existing ps_masks tests, then confirm wave32 pixel shaders on wave32 NVIDIA hardware render correctly and wave64 output is unchanged. Re-test the reported world FPS dro",
-      "red_flags": [
-        "The diff is truncated, so the SAVEEXEC/WREXEC and run() changes cannot be fully reviewed.",
-        "The FPS regression fix is only a candidate; the PR says it may not account for the full drop, and Form::Local on EXEC branches/loops is stil",
-        "Width-dependent masks now apply to every pixel shader compile path on wave32, so regressions in non-split PS codegen are possible."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
