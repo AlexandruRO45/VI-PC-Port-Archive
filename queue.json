@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T11:11:50Z",
+  "generated_at": "2026-12-01T11:15:36Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 532,
@@ -1643,6 +1643,41 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3101,
+      "title": "Shaders: verify native two-pass recipe receipts",
+      "url": "https://github.com/xcl-dev/xcl/pull/3101",
+      "author": "thehollowedone",
+      "base": "main",
+      "head_sha": "01c2a85a834169218466f27acf3477c365f1b0f2",
+      "updated_at": "2026-12-01T11:13:57Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:shaders"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that warm-replay defers a two-pass recipe only when both mesh and compute passes are accepted and their cache files still match. Confirm v2 indexes revalidate and receipts from failed heap-window attempts are disc",
+      "red_flags": [
+        "The warm_replay.rs hunk is cut off mid-function (capture_for_test, checkpoint, discard_since), so the receipt logic cannot be fully reviewed",
+        "The switch-form test depends on thread-local capture state and fixed temp-dir file names; it may be flaky under parallel test execution.",
+        "Legacy VS+GS two-pass classification relies on is_console heuristics; misclassification would either block or wrongly defer valid recipes."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2987,
       "title": "D3D12.X: sparse tiles outside the GPU heaps can live in system memory",
       "url": "https://github.com/xcl-dev/xcl/pull/2987",
@@ -2799,39 +2834,6 @@
         "Reads a guest pointer from a hardcoded handle offset (0xB0) when no registration is tracked; the offset's validity depends on the Bink build",
         "Non-Windows range_writable only checks non-null and non-overflow, so the writable check is weaker off Windows.",
         "Diff is truncated; the hook bodies and BinkClose cleanup could not be fully reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3101,
-      "title": "Shaders: verify native two-pass recipe receipts",
-      "url": "https://github.com/xcl-dev/xcl/pull/3101",
-      "author": "thehollowedone",
-      "base": "main",
-      "head_sha": "01c2a85a834169218466f27acf3477c365f1b0f2",
-      "updated_at": "2026-12-01T09:30:21Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that warm-replay defers a two-pass recipe only when both mesh and compute passes are accepted and their cache files still match. Confirm v2 indexes revalidate and receipts from failed heap-window attempts are disc",
-      "red_flags": [
-        "The warm_replay.rs hunk is cut off mid-function (capture_for_test, checkpoint, discard_since), so the receipt logic cannot be fully reviewed",
-        "The switch-form test depends on thread-local capture state and fixed temp-dir file names; it may be flaky under parallel test execution.",
-        "Legacy VS+GS two-pass classification relies on is_console heuristics; misclassification would either block or wrongly defer valid recipes."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
