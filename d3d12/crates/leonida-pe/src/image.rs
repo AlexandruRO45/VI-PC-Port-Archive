@@ -502,7 +502,7 @@ mod tests {
         assert!(ImageInfo::parse(b"").is_err());
         assert!(ImageInfo::parse(b"MZ not really").is_err());
         let mut truncated = synthetic_pe_image();
-        truncated.truncate(0x100);
+        truncated.truncate(0x200);
         assert!(ImageInfo::parse(&truncated).is_err());
     }
 
@@ -518,7 +518,8 @@ mod tests {
         data[desc + 12..desc + 16].copy_from_slice(&0x1028u32.to_le_bytes());
         data[desc + 16..desc + 20].copy_from_slice(&0x1034u32.to_le_bytes());
         data[0x228..0x231].copy_from_slice(b"test.dll\0");
-        assert!(ImageInfo::parse(&data).is_ok());
+        let info = ImageInfo::parse(&data).unwrap();
+        assert_eq!(info.imports[0].dll, "test.dll");
 
         // First descriptor's FirstThunk, at the 4 GiB limit: used to overflow.
         data[desc + 16..desc + 20].copy_from_slice(&0xFFFF_FFF8u32.to_le_bytes());
