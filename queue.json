@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T10:26:00Z",
+  "generated_at": "2026-12-01T10:27:31Z",
   "counts": {
     "total_open_scanned": 1000,
     "gate_passing_candidates": 526,
-    "needing_tests": 160,
-    "ready_to_merge": 39,
-    "llm_cached": 160,
+    "needing_tests": 158,
+    "ready_to_merge": 41,
+    "llm_cached": 158,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1672,68 +1672,6 @@
         "Round-trip test only checks self-consistency with the crate's own sampler_d3d12 decoder, not the RDNA2 hardware S# layout.",
         "Point mip is encoded as 1 and linear as 2, a hardware-facing mapping change that needs validation against the ISA spec.",
         "The WARP test spawns a child process via env var and re-invokes the current exe, which is fragile; the diff is truncated mid-test."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3190,
-      "title": "Tests: alloc_pool checks for STATE held by the caller, not by a parallel test",
-      "url": "https://github.com/xcl-dev/xcl/pull/3190",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "353546c6bb26a05d777600fa1ce21b516379db0f",
-      "updated_at": "2026-12-01T09:42:28Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the alloc_pool test module under parallel load and confirm the three named tests pass. Confirm the helper still returns false when the calling thread holds STATE.",
-      "red_flags": [
-        "Helper busy-waits up to 10s per call; a caller-held STATE makes each check cost the full timeout before failing",
-        "Fixed 10s spin-wait in the transferred-owner test adds latency and relies on yield-based polling for correctness"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3183,
-      "title": "Tests: serialise the stale-blob pipeline test with library builds",
-      "url": "https://github.com/xcl-dev/xcl/pull/3183",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "c3d1bd7d554ade974f47981d17d1160d3c3a250d",
-      "updated_at": "2026-12-01T09:41:56Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 0,
-      "areas": [
-        "area:shaders"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the xcl lib test binary repeatedly with the library-build tests in parallel. Confirm the stale-blob test's pipeline count stays at the expected value and that the test does not deadlock on BUILD_TEST.",
-      "red_flags": [
-        "Lock-coverage claim rests on a manual audit of callers, not an automated check",
-        "Possible deadlock if the test path re-acquires BUILD_TEST through a nested make or store call"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5217,6 +5155,26 @@
       "checked_by": [
         "BBareth",
         "coolpersonnn"
+      ]
+    },
+    {
+      "number": 3183,
+      "title": "Tests: serialise the stale-blob pipeline test with library builds",
+      "url": "https://github.com/xcl-dev/xcl/pull/3183",
+      "head_sha": "c3d1bd7d554ade974f47981d17d1160d3c3a250d",
+      "checked_by": [
+        "BBareth",
+        "Foniass"
+      ]
+    },
+    {
+      "number": 3190,
+      "title": "Tests: alloc_pool checks for STATE held by the caller, not by a parallel test",
+      "url": "https://github.com/xcl-dev/xcl/pull/3190",
+      "head_sha": "353546c6bb26a05d777600fa1ce21b516379db0f",
+      "checked_by": [
+        "BBareth",
+        "Foniass"
       ]
     },
     {

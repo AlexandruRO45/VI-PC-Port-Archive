@@ -1299,29 +1299,6 @@
       "test_tier": 1,
       "testing_hint": "Run the vfs unit tests, especially classify_handles_unicode_case_folding_and_verbatim_roots. Confirm roots and inputs differing only in Unicode case (\u00df/\u1e9e, \u0130, K) classify as Game with correct rel, and that sibling prefixe"
     },
-    "3183:c3d1bd7d554ade974f47981d17d1160d3c3a250d": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Lock-coverage claim rests on a manual audit of callers, not an automated check",
-        "Possible deadlock if the test path re-acquires BUILD_TEST through a nested make or store call"
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run the xcl lib test binary repeatedly with the library-build tests in parallel. Confirm the stale-blob test's pipeline count stays at the expected value and that the test does not deadlock on BUILD_TEST."
-    },
-    "3190:353546c6bb26a05d777600fa1ce21b516379db0f": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Helper busy-waits up to 10s per call; a caller-held STATE makes each check cost the full timeout before failing",
-        "Fixed 10s spin-wait in the transferred-owner test adds latency and relies on yield-based polling for correctness"
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run the alloc_pool test module under parallel load and confirm the three named tests pass. Confirm the helper still returns false when the calling thread holds STATE."
-    },
     "3242:5f3fdbe49bf008823ad2c648c480705e1d63f69a": {
       "gpu_targets": [
         "nvidia",
