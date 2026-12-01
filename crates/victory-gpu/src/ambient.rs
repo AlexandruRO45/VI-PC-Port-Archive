@@ -262,7 +262,7 @@ fn shade() -> [f32; 2] {
 }
 
 const SOURCE: &str = r#"
-#define RS "RootConstants(num32BitConstants=12, b0), DescriptorTable(SRV(t0)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2)"
+#define RS "RootConstants(num32BitConstants=13, b0), DescriptorTable(SRV(t0)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2), UAV(u3)"
 #define CX 64
 #define CY 36
 #define CELLS (CX * CY)
@@ -272,6 +272,7 @@ cbuffer Set : register(b0) {
     float level; float constant; float strength; float radius;
     float near; float tan_y; uint width; uint height;
     float follow; float most; float air; float once;
+    uint kept;
 };
 Texture2D<float> depth : register(t0);
 // Cells: the light they send out (then, at CELLS, the slow mean), from
@@ -281,11 +282,19 @@ Texture2D<float> depth : register(t0);
 RWStructuredBuffer<float4> cells : register(u1);
 // Three a point: red, green and blue, each a mean and a direction.
 RWStructuredBuffer<float4> points : register(u2);
+// The scene's depth as the diffuse stand-in last read it, a row after a row
+// (`keep_depth`); read too where `kept` says so.
+RWStructuredBuffer<float> depths : register(u3);
 static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
 
 // The point seen at a texel, in metres from the eye (x right, y up, z away).
 float3 seen(int2 p, float2 size) {
-    float d = depth.Load(int3(clamp(p, int2(0, 0), int2(size) - 1), 0));
+    int2 q = clamp(p, int2(0, 0), int2(size) - 1);
+    float d = depth.Load(int3(q, 0));
+    // With the depth kept, the nearer of the two: what is drawn before the
+    // miss program runs is where it is now, what is drawn after it (skinned
+    // geometry) where it was a frame ago.
+    if (kept) d = max(d, depths[uint(q.y) * width + uint(q.x)]);
     float z = min(near / max(d, 1e-7), 1000.0);
     float2 ndc = (float2(p) + 0.5) / size * 2.0 - 1.0;
     return float3(ndc.x * tan_y * size.x / size.y * z, -ndc.y * tan_y * z, z);
@@ -457,6 +466,19 @@ uint pack(float3 c) {
     uint3 m = min(uint3(c * scale + 0.5), 511u);
     return m.r | (m.g << 9) | (m.b << 18) | (uint(e) << 27);
 }
+// The depth kept for the reflections' stand-in. The title's miss program runs
+// while the frame's depth is still being drawn: where geometry drawn later
+// covers a bright background, the depth read then says sky, the estimate
+// leaves those texels alone and they keep the sky's light (reflective parts
+// of it glow white in a dark interior). The diffuse stand-in's
+// program runs when the depth is whole, so the depth it reads is kept for the
+// reflections.
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void keep_depth(uint3 at : SV_DispatchThreadID) {
+    if (at.x >= width || at.y >= height) return;
+    depths[at.y * width + at.x] = depth.Load(int3(at.xy, 0));
+}
 [RootSignature(RS)]
 [numthreads(8, 8, 1)]
 void raise(uint3 at : SV_DispatchThreadID) {
@@ -554,6 +576,9 @@ void raise(uint3 at : SV_DispatchThreadID) {
 const CELLS: u64 = 64 * 36;
 const CELL_BYTES: u64 = (2 * CELLS + 1 + 25 * CELLS) * 16;
 const POINT_BYTES: u64 = 160 * 90 * 48;
+/// Bytes of the depth kept: a float a texel, up to 2560x1440 (a larger depth
+/// is not kept, and the reflections read the frame's own alone, as before).
+const DEPTH_BYTES: u64 = 2560 * 1440 * 4;
 
 struct Pass {
     root: ID3D12RootSignature,
@@ -564,8 +589,10 @@ struct Pass {
     raise: ID3D12PipelineState,
     air: ID3D12PipelineState,
     reflect: ID3D12PipelineState,
+    keep_depth: ID3D12PipelineState,
     cells: ID3D12Resource,
     points: ID3D12Resource,
+    depths: ID3D12Resource,
 }
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Pass {}
@@ -596,6 +623,7 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
     let raise = pipeline("RAISE", s!("raise"))?;
     let air = pipeline("AIR", s!("clear_air"))?;
     let reflect = pipeline("REFLECT", s!("reflect_light"))?;
+    let keep_depth = pipeline("RAISE", s!("keep_depth"))?;
     let made = |bytes| buffer(bytes).ok_or_else(windows::core::Error::empty);
     Ok(Pass {
         root: root.ok_or_else(windows::core::Error::empty)?,
@@ -606,8 +634,10 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
         raise,
         air,
         reflect,
+        keep_depth,
         cells: made(CELL_BYTES)?,
         points: made(POINT_BYTES)?,
+        depths: made(DEPTH_BYTES)?,
     })
 }
 
@@ -626,6 +656,18 @@ fn uav_barrier(list: &ID3D12GraphicsCommandList) {
     let barrier = D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() };
     // SAFETY: an open list; the barrier names no resource.
     unsafe { list.ResourceBarrier(&[barrier]) };
+}
+
+/// The depth kept (`keep_depth`): its size (width in the upper half; 0: none
+/// yet) and the frame it was kept in.
+static DEPTH_KEPT: AtomicU64 = AtomicU64::new(0);
+static DEPTH_KEPT_IN: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the reflections' stand-in reads the depth kept by the diffuse one
+/// beside the depth as it is when the miss program runs
+/// (`VICTORY_AMBIENT_SPECULAR_KEPT_DEPTH=0`: the frame's own alone, as before).
+fn kept_depth() -> bool {
+    crate::toggled!("VICTORY_AMBIENT_SPECULAR_KEPT_DEPTH")
 }
 
 /// Whether the light of a frame has been kept: the estimate has something
@@ -770,9 +812,17 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     }
     list.keep(&pass.cells);
     list.keep(&pass.points);
+    list.keep(&pass.depths);
+    let size_word = u64::from(views.depth_size[0]) << 32 | u64::from(views.depth_size[1]);
+    let frame = crate::frame::current();
+    // The depth kept, if it is of this size and of this frame or the two before.
+    let kept = role == Role::Miss
+        && kept_depth()
+        && DEPTH_KEPT.load(Ordering::Relaxed) == size_word
+        && frame.wrapping_sub(DEPTH_KEPT_IN.load(Ordering::Relaxed)) <= 2;
     let [strength, radius] = shade();
     let floats = [level, constant, strength, radius, 0.1, 0.45];
-    let mut words = [0u32; 12];
+    let mut words = [0u32; 13];
     for (to, v) in words.iter_mut().zip(floats) {
         *to = v.to_bits();
     }
@@ -782,6 +832,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     words[9] = 4.0f32.to_bits();
     words[10] = air().to_bits();
     words[11] = if once() { 1.0f32 } else { 0.0 }.to_bits();
+    words[12] = u32::from(kept);
     let l = &list.list;
     // SAFETY: an open list with the heap of the views set; the title's
     // program has just used both views, so their textures are in the states
@@ -789,11 +840,12 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     unsafe {
         uav_barrier(l);
         l.SetComputeRootSignature(&pass.root);
-        l.SetComputeRoot32BitConstants(0, 12, words.as_ptr().cast(), 0);
+        l.SetComputeRoot32BitConstants(0, 13, words.as_ptr().cast(), 0);
         l.SetComputeRootDescriptorTable(1, views.depth);
         l.SetComputeRootDescriptorTable(2, views.image);
         l.SetComputeRootUnorderedAccessView(3, pass.cells.GetGPUVirtualAddress());
         l.SetComputeRootUnorderedAccessView(4, pass.points.GetGPUVirtualAddress());
+        l.SetComputeRootUnorderedAccessView(5, pass.depths.GetGPUVirtualAddress());
         let run = |pso: &ID3D12PipelineState, x, y, z| {
             l.SetPipelineState(pso);
             l.Dispatch(x, y, z);
@@ -812,6 +864,11 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
                     run(&pass.gather, 20, 45, 1);
                 }
                 run(&pass.raise, views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
+                if u64::from(views.depth_size[0]) * u64::from(views.depth_size[1]) * 4 <= DEPTH_BYTES {
+                    run(&pass.keep_depth, views.depth_size[0].div_ceil(8), views.depth_size[1].div_ceil(8), 1);
+                    DEPTH_KEPT.store(size_word, Ordering::Relaxed);
+                    DEPTH_KEPT_IN.store(frame, Ordering::Relaxed);
+                }
             }
             Role::Miss => {
                 // The points afresh, from this frame's depth: the diffuse
