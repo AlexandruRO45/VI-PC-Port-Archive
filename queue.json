@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T16:35:57Z",
+  "generated_at": "2026-12-01T16:40:41Z",
   "counts": {
     "total_open_scanned": 936,
     "gate_passing_candidates": 499,
@@ -1226,7 +1226,7 @@
       "author": "CharlyRien",
       "base": "main",
       "head_sha": "0b4283d147b7bd5f93a9cc3d83433cdcdef9762f",
-      "updated_at": "2026-12-01T11:48:18Z",
+      "updated_at": "2026-12-01T16:39:02Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1933,7 +1933,7 @@
       "author": "KDenKC",
       "base": "main",
       "head_sha": "4a9158b8914b0f3e7cc0845c276b7f4c20b41a7d",
-      "updated_at": "2026-12-01T16:34:19Z",
+      "updated_at": "2026-12-01T16:34:40Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2023,6 +2023,39 @@
       "red_flags": [
         "The new `tail` helper and `TAIL` const are inserted between existing `use` declarations, splitting the import block.",
         "`unwrap_or_default()` makes a missing xcl.log look the same as an empty one, so the failure message does not say the file is absent."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2881,
+      "title": "Tests: select the requested adapter for heap probes",
+      "url": "https://github.com/xcl-dev/xcl/pull/2881",
+      "author": "andrewDoing",
+      "base": "main",
+      "head_sha": "2c50cc71bcaacd0e08b154b3f5ed965b329407d9",
+      "updated_at": "2026-12-01T16:34:57Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the ignored heap probes with XCL_ADAPTER set to a specific adapter and to auto. Confirm the printed adapter name and LUID match the requested device, and that an unavailable adapter skips in permissive mode and fails",
+      "red_flags": [
+        "view_heap_capacity previously panicked when device creation failed; it now skips in permissive mode, which can hide a real failure",
+        "Import line is over-long and the adapter/factory handling in probe_device is dense and unformatted",
+        "Probes are opt-in and ignored by default, so CI coverage of the new selection path is unlikely without a manual run"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3330,37 +3363,6 @@
         "Diff and summary are truncated mid-sentence (the last log line and the HRESULT note are cut off), so the final log_device_removed body canno",
         "Summary says 'wording only, no behaviour change', but VA 0 lines are now suppressed for state 7 and split by device state, which changes log",
         "Tests assert exact log strings, so any future wording change will break them"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2881,
-      "title": "Tests: select the requested adapter for heap probes",
-      "url": "https://github.com/xcl-dev/xcl/pull/2881",
-      "author": "andrewDoing",
-      "base": "main",
-      "head_sha": "2c50cc71bcaacd0e08b154b3f5ed965b329407d9",
-      "updated_at": "2026-12-01T09:07:17Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the ignored heap probes with XCL_ADAPTER set to a specific adapter and to auto. Confirm the printed adapter name and LUID match the requested device, and that an unavailable adapter skips in permissive mode and fails",
-      "red_flags": [
-        "view_heap_capacity previously panicked when device creation failed; it now skips in permissive mode, which can hide a real failure",
-        "Import line is over-long and the adapter/factory handling in probe_device is dense and unformatted",
-        "Probes are opt-in and ignored by default, so CI coverage of the new selection path is unlikely without a manual run"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
