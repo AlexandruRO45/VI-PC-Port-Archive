@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T19:24:25Z",
+  "generated_at": "2026-12-01T19:26:05Z",
   "counts": {
     "total_open_scanned": 938,
-    "gate_passing_candidates": 499,
-    "needing_tests": 170,
+    "gate_passing_candidates": 501,
+    "needing_tests": 172,
     "ready_to_merge": 48,
-    "llm_cached": 170,
-    "llm_calls_this_run": 0
+    "llm_cached": 172,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -2768,6 +2768,38 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3607,
+      "title": "Recompiler: read shader rodata on sub-dword global/flat loads in HLSL and Direct DXIL",
+      "url": "https://github.com/xcl-dev/xcl/pull/3607",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "fb986aecec94a839d72cf5bcaf2d5f26fabf6edc",
+      "updated_at": "2026-12-01T19:12:55Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that sub-dword global/flat loads (ubyte, sbyte, ushort, short_d16) read a byte/16-bit rodata table after the program in both HLSL and Direct DXIL, including unaligned boundary crossings. Confirm non-rodata address",
+      "red_flags": [
+        "Test expectation for the window-zero case was changed in a test-only commit to match observed output, so the expected values need independen",
+        "xcl_gload_u32 is emitted whenever any rodata block exists, not per load, so unrelated sub-dword loads in such shaders change codegen.",
+        "PR description is truncated mid-sentence and the test body is cut off in the diff, so the full test cannot be reviewed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3572,
       "title": "D3D12.X: a target dump says what its float targets hold (NaN, infinity, range, mean)",
       "url": "https://github.com/xcl-dev/xcl/pull/3572",
@@ -3133,6 +3165,37 @@
       "red_flags": [
         "Group layouts are derived from mode names only and were not checked against a real title, console output, or reference data.",
         "execute() slices unpacked[..n] without a length check; a short zlib or BCPack output could panic instead of returning an error."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3281,
+      "title": "D3D12.X: XCL_PAIR_PAGES=1 caps a texture in a live one's memory to its pages",
+      "url": "https://github.com/xcl-dev/xcl/pull/3281",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "c9d3abeaaaf0200ec716e4213d392434071f28ee",
+      "updated_at": "2026-12-01T19:18:07Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_PAIR_PAGES=1, confirm a sampled view placed over a live GPU-written target reads its data rather than zeros. With the variable unset, confirm behaviour matches main.",
+      "red_flags": [
+        "The recheck_gpu_view_sources hunk is cut off mid-expression, so the diff as shown may not compile.",
+        "The new cap logic in place_on_pages and title_textures is off by default and only exercised under an env var, so default-path regressions ne"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

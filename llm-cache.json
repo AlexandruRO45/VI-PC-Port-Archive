@@ -1416,6 +1416,19 @@
       "test_tier": 2,
       "testing_hint": "Run the new WARP child-process test and confirm the render target keeps its color after the u32::MAX/null sentinel clear. Also confirm a normal ClearRenderTargetView with a valid rect array still clears."
     },
+    "3281:c9d3abeaaaf0200ec716e4213d392434071f28ee": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The recheck_gpu_view_sources hunk is cut off mid-expression, so the diff as shown may not compile.",
+        "The new cap logic in place_on_pages and title_textures is off by default and only exercised under an env var, so default-path regressions ne"
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_PAIR_PAGES=1, confirm a sampled view placed over a live GPU-written target reads its data rather than zeros. With the variable unset, confirm behaviour matches main."
+    },
     "3310:cf735734a83ceef280d408d981d64afad0c1499d": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -1968,6 +1981,20 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the recompiler unit tests and confirm the new clamped-VOP3-pkrtz test passes in both HLSL and direct DXIL backends. Check that an unclamped pkrtz is still patched while a clamped one keeps its conversion."
+    },
+    "3607:fb986aecec94a839d72cf5bcaf2d5f26fabf6edc": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test expectation for the window-zero case was changed in a test-only commit to match observed output, so the expected values need independen",
+        "xcl_gload_u32 is emitted whenever any rodata block exists, not per load, so unrelated sub-dword loads in such shaders change codegen.",
+        "PR description is truncated mid-sentence and the test body is cut off in the diff, so the full test cannot be reviewed."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that sub-dword global/flat loads (ubyte, sbyte, ushort, short_d16) read a byte/16-bit rodata table after the program in both HLSL and Direct DXIL, including unaligned boundary crossings. Confirm non-rodata address"
     },
     "3608:95b00f6f54b635f86453e58e3fac7b67056c26a2": {
       "gpu_targets": [
