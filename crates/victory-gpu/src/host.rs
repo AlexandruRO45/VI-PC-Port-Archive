@@ -459,7 +459,12 @@ fn sweep() {
     crate::book::check();
     crate::residency::refresh();
     if crate::residency::pressured() {
-        trim_spare_chunks();
+        // Not to nothing: what the lists in the air use comes back next
+        // frame, and was made anew for as long as the pressure held, which on
+        // a PC of 32 GB is the whole of play (every start of 2026-12-01 said
+        // "host memory pressure" at world entry, with 2.8-3.0 GB of physical
+        // memory free). Critically short of commit, all go as before.
+        trim_spare_chunks(if crate::residency::critical_commit() { 0 } else { spare_warm() });
         crate::texback::trim_pool();
     }
     crate::pool::room(host().and_then(|h| h.video_memory()));
@@ -2717,16 +2722,38 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
     drop(freed);
 }
 
-/// Drops spare scratch chunks kept idle when host memory is pressured.
-fn trim_spare_chunks() {
+/// The bytes of spare scratch chunks kept while host memory is pressured
+/// (`VICTORY_SPARE_WARM_MB`, 128 unless set; 0: none, as before). After
+/// VIctory AMD eb7ca47 (eikkapine, GPL-3.0), which found its spares made
+/// anew some 330 buffers a second for as long as the pressure held.
+fn spare_warm() -> u64 {
+    static WARM: OnceLock<u64> = OnceLock::new();
+    *WARM.get_or_init(|| {
+        std::env::var("VICTORY_SPARE_WARM_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).map_or(128 << 20, |mb| mb.min(4096) << 20)
+    })
+}
+
+/// Spare scratch chunks let go by the pressure trim since the start, and
+/// their bytes.
+pub(crate) static SPARE_PRESSURE_TRIMMED: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// Drops spare scratch chunks kept idle when host memory is pressured, the
+/// oldest first, down to `keep` bytes.
+fn trim_spare_chunks(keep: u64) {
     let freed: Vec<(Chunk, u64)> = {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
-        if spare.kept.is_empty() {
+        let mut n = 0;
+        while n < spare.kept.len() && spare.bytes > keep {
+            spare.bytes -= spare.kept[n].1;
+            n += 1;
+        }
+        if n == 0 {
             return;
         }
-        spare.bytes = 0;
-        std::mem::take(&mut spare.kept)
+        spare.kept.drain(..n).collect()
     };
+    SPARE_PRESSURE_TRIMMED[0].fetch_add(freed.len() as u64, Ordering::Relaxed);
+    SPARE_PRESSURE_TRIMMED[1].fetch_add(freed.iter().map(|(_, s)| *s).sum::<u64>(), Ordering::Relaxed);
     let count = freed.len() as u64;
     let bytes: u64 = freed.iter().map(|(_, s)| *s).sum();
     ALIVE[1].fetch_sub(count, Ordering::Relaxed);
@@ -11749,6 +11776,13 @@ impl Meter {
                         mb(copies[1]),
                         copies[2],
                         mb(copies[3])
+                    );
+                    tracing::info!(
+                        "spare scratch chunks let go under host memory pressure since the start: {} ({} MB); up \
+                         to {} MB of spares are kept through it (VICTORY_SPARE_WARM_MB)",
+                        SPARE_PRESSURE_TRIMMED[0].load(Ordering::Relaxed),
+                        mb(SPARE_PRESSURE_TRIMMED[1].load(Ordering::Relaxed)),
+                        mb(spare_warm())
                     );
                     crate::residency::memory_map_line();
                 }
