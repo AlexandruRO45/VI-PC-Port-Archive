@@ -75,9 +75,8 @@ pub struct Asked {
     /// without the interface is copied or tagged where the title draws its
     /// interface into the frame (Series X).
     pub hudless: bool,
-    /// `VICTORY_STREAMLINE_PRESENT=1`: with DLSS and no frame generation,
-    /// our swap chain is Streamline's proxy of it, so that Streamline sees
-    /// the presents (its bookkeeping per frame).
+    /// With DLSS and no frame generation, send presents through Streamline
+    /// so its common plugin collects retired resources. On unless disabled.
     pub present_hook: bool,
     /// `VICTORY_FSR_FRAMEGEN=1`: AMD FSR 3 frame generation where DLSS Frame
     /// Generation does not run ([`fsr`]), from `fidelityfx_dir`
@@ -93,6 +92,10 @@ pub struct Asked {
 impl Asked {
     /// The switches; an unknown mode or preset name is an error.
     pub fn from_env() -> Result<Self, String> {
+        Self::from_env_with_present_default(true)
+    }
+
+    fn from_env_with_present_default(present_default: bool) -> Result<Self, String> {
         let var = |name: &str| std::env::var(name).ok();
         let on = |name: &str| var(name).is_some_and(|v| v.trim() == "1");
         let framegen = on("VICTORY_FRAMEGEN");
@@ -121,7 +124,7 @@ impl Asked {
             reactive: var("VICTORY_DLSS_REACTIVE").is_none_or(|v| v.trim() != "0"),
             log_dir: var("VICTORY_STREAMLINE_LOG").filter(|v| !v.trim().is_empty() && v.trim() != "0").map(PathBuf::from),
             hudless: var("VICTORY_FRAMEGEN_HUDLESS").is_none_or(|v| v.trim() != "0"),
-            present_hook: on("VICTORY_STREAMLINE_PRESENT"),
+            present_hook: var("VICTORY_STREAMLINE_PRESENT").map_or(present_default, |v| v.trim() == "1"),
             fsr_framegen,
             fidelityfx_dir: fsr::dir_from_env(),
             series_s: crate::console::current() == crate::console::Console::SeriesS,
@@ -896,7 +899,7 @@ pub(crate) fn swap_chain_made(proxied: bool, error: Option<&windows::core::Error
     }
 }
 
-/// `VICTORY_STREAMLINE_PRESENT=1`, DLSS without frame generation: Streamline's
+/// DLSS without frame generation: Streamline's
 /// proxy of `swap_chain`, whose Present, ResizeBuffers and GetBuffer run
 /// Streamline's hooks first (its common plugin frees what it retired and
 /// keeps its video memory budget at each present; without it, it logs
@@ -919,7 +922,7 @@ pub(crate) fn present_hooked(swap_chain: IDXGISwapChain3) -> IDXGISwapChain3 {
         );
         return swap_chain;
     }
-    tracing::info!("Streamline: our swap chain is Streamline's proxy of it (VICTORY_STREAMLINE_PRESENT=1): it sees every present");
+    tracing::info!("Streamline: our swap chain is Streamline's proxy of it: it sees every present");
     PRESENT_HOOKED.store(true, Release);
     // SAFETY: the proxy's one reference, now ours; it implements the swap
     // chain interfaces up to IDXGISwapChain4 and holds the swap chain.
@@ -1873,12 +1876,13 @@ fn shut_down() -> Option<String> {
 
 fn check_run(output: [u32; 2], device: bool, present: bool) -> Vec<String> {
     let mut lines = Vec::new();
-    let mut asked = match Asked::from_env() {
+    // The check covers frame generation unless DLSS-only presents were
+    // requested explicitly.
+    let mut asked = match Asked::from_env_with_present_default(false) {
         Ok(asked) => asked,
         Err(why) => return vec![why],
     };
     asked.dlss = true;
-    // (`VICTORY_STREAMLINE_PRESENT=1` is for DLSS without frame generation.)
     asked.framegen = !asked.present_hook;
     let available = match load_and_init(&asked, false) {
         Ok(available) => available,

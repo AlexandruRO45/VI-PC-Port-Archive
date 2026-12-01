@@ -11783,15 +11783,13 @@ impl Host {
                     }
                     swap_chain
                 }
-                Some(Err(e)) => {
-                    crate::streamline::swap_chain_made(false, Some(&e));
-                    factory.CreateSwapChainForHwnd(&self.queue, hwnd, &desc, None, None)?.cast::<IDXGISwapChain3>()?
+                fallback => {
+                    if let Some(Err(e)) = fallback {
+                        crate::streamline::swap_chain_made(false, Some(&e));
+                    }
+                    let chain = factory.CreateSwapChainForHwnd(&self.queue, hwnd, &desc, None, None)?.cast::<IDXGISwapChain3>()?;
+                    crate::streamline::present_hooked(chain)
                 }
-                // (`VICTORY_STREAMLINE_PRESENT=1`, DLSS without frame
-                // generation: Streamline's proxy of it, for its present hook.)
-                None => crate::streamline::present_hooked(
-                    factory.CreateSwapChainForHwnd(&self.queue, hwnd, &desc, None, None)?.cast::<IDXGISwapChain3>()?,
-                ),
             } };
             let copy = self.new_list()?;
             copy.close();
