@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T10:39:47Z",
+  "generated_at": "2026-12-01T10:41:26Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 526,
-    "needing_tests": 156,
+    "gate_passing_candidates": 527,
+    "needing_tests": 157,
     "ready_to_merge": 42,
-    "llm_cached": 156,
-    "llm_calls_this_run": 0
+    "llm_cached": 157,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2340,6 +2340,41 @@
         "The vram.rs diff is truncated mid-statement at the unmap_range Signal call (`let _ = `), so the final logic cannot be reviewed.",
         "FAIL_SIGNALS, used by signal_now under cfg(test), is not defined in the shown diff, and no test cases are included.",
         "Failed-Signal paths now return errors or stop the title (MappingUnmarked, stop_for_unresolved_wait), which changes runtime behavior and need"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3516,
+      "title": "Recompiler: programs whose compact table needs more than 12,288 words take the plain form again",
+      "url": "https://github.com/xcl-dev/xcl/pull/3516",
+      "author": "KDenKC",
+      "base": "main",
+      "head_sha": "868dd97145253113e0a903058df1bb3846f64890",
+      "updated_at": "2026-12-01T10:39:04Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:recompiler",
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "On an NVIDIA adapter, confirm the 16,121-word program takes the plain form and the device survives the first world frame. On AMD, confirm the compact form is still chosen, and that XCL_COMPACT_TABLE_WORDS changes the lim",
+      "red_flags": [
+        "Translated cache identity may depend on whether the main vendor is noted before translation; the vendor is read lazily and falls back to 32,",
+        "Diff is truncated, so the kernel.rs and shaders.rs changes that feed the cache tag and vendor noting were not reviewed.",
+        "The new test returns early when XCL_COMPACT_TABLE_WORDS or compact mode is set, so it can silently skip in some environments."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

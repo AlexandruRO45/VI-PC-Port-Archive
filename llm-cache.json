@@ -1698,6 +1698,20 @@
       "test_tier": 3,
       "testing_hint": "Run the new gradient comparison tests on the GPU runner and confirm each draw selects the expected mip, including infinite and NaN gradient cases. Confirm draw_on_multi and the shared-queue path still pass."
     },
+    "3516:868dd97145253113e0a903058df1bb3846f64890": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Translated cache identity may depend on whether the main vendor is noted before translation; the vendor is read lazily and falls back to 32,",
+        "Diff is truncated, so the kernel.rs and shaders.rs changes that feed the cache tag and vendor noting were not reviewed.",
+        "The new test returns early when XCL_COMPACT_TABLE_WORDS or compact mode is set, so it can silently skip in some environments."
+      ],
+      "test_tier": 3,
+      "testing_hint": "On an NVIDIA adapter, confirm the 16,121-word program takes the plain form and the device survives the first world frame. On AMD, confirm the compact form is still chosen, and that XCL_COMPACT_TABLE_WORDS changes the lim"
+    },
     "3517:0b4283d147b7bd5f93a9cc3d83433cdcdef9762f": {
       "gpu_targets": [
         "nvidia",
