@@ -6,7 +6,7 @@ It says which names exist and what the code's own comments say of them. It is **
 settings and says nothing of what a switch gains: for that read [findings.md](findings.md) first,
 and [how to measure frame rates](../../docs/measuring_fps.md) before trying one.
 
-652 names; 612 have a sentence of a comment below, the others no comment or only a bare list.
+654 names; 614 have a sentence of a comment below, the others no comment or only a bare list.
 
 - **Kind**: how the code reads it, where that can be told. "see the code" is a number, a path, a list or a
   switch read some other way; its default is not given here.
@@ -21,7 +21,7 @@ and [how to measure frame rates](../../docs/measuring_fps.md) before trying one.
 
 | Name | Kind | A/B | L | F | Named in | In the code's words |
 |---|---|---|---|---|---|---|
-| `LEONIDA_AB` | see the code |  |  | yes | `leonida/leonida.rs` +37 | `LEONIDA_AB=&lt;seconds&gt;,&lt;switch&gt;[,&lt;switch&gt;..]`: every so many seconds, at a present, the next phase begins; switch number n is on in the phases whose number has bit n, so that all combinations come one after another, again... |
+| `LEONIDA_AB` | see the code |  |  | yes | `leonida/leonida.rs` +38 | `LEONIDA_AB=&lt;seconds&gt;,&lt;switch&gt;[,&lt;switch&gt;..]`: every so many seconds, at a present, the next phase begins; switch number n is on in the phases whose number has bit n, so that all combinations come one after another, again... |
 | `LEONIDA_AUDIO_CAPTURE` | see the code |  |  |  | `leonida/main.rs` +1 | `LEONIDA_AUDIO_CAPTURE=&lt;file.wav&gt;` records what the title plays, 48 kHz stereo 16-bit, through process loopback: our own process tree only, never the rest of the host's mix. |
 | `LEONIDA_CAPTURE` | see the code |  | yes |  | `leonida/leonida.rs` +4 | Presented frames written to PNG files, to see what reaches the screen: with `LEONIDA_CAPTURE=&lt;folder&gt;`, every frame whose number is a power of two (the frames the log reports) is saved as `frame-&lt;n&gt;.png`, at half size. |
 | `LEONIDA_CARD_AWAKE` | see the code | yes | yes | yes | `leonida/replay.rs` +4 | Keeps the card's clocks up between submissions (`LEONIDA_CARD_AWAKE=1`; off by default). |
@@ -112,6 +112,7 @@ and [how to measure frame rates](../../docs/measuring_fps.md) before trying one.
 | `LEONIDA_ACTIVATE_RAYS` | see the code |  | yes |  | `leonida-gpu/pipeline/make.rs` +1 |  |
 | `LEONIDA_ADAPTER` | see the code |  | yes |  | `leonida-gpu/host.rs` +3 | LOCAL: the card `LEONIDA_ADAPTER` names, for a PC with more than one. |
 | `LEONIDA_AHEAD_INDEX` | on, `0` turns it off | yes |  |  | `leonida-gpu/watch.rs` | Whether the page ranges asked ahead ([`Journal::ahead`]) are kept in order, so that the one that holds a range is found in a few steps (`LEONIDA_AHEAD_INDEX=0`: a list looked through from its start, as before). |
+| `LEONIDA_AHEAD_KEPT_THREAD` | on, `0` turns it off | yes |  |  | `leonida-gpu/queue.rs` | `LEONIDA_AHEAD_KEPT_THREAD` (on; `0`: off, `LEONIDA_AB` can switch it): the textures' half of a split list ahead ([`crate::draw::ahead_split`]) is recorded by one thread kept for the run ([`AHEAD_BESIDE`]), instead of by... |
 | `LEONIDA_AHEAD_SPLIT` | off unless set and not `0` | yes | yes | yes | `leonida-gpu/draw.rs` +1 | `LEONIDA_AHEAD_SPLIT=1`: the list ahead of a frame is recorded as two lists by two threads at once, the buffer views' pass and the textures' pass (sent in that order), instead of one after the other into one list. |
 | `LEONIDA_ALIAS_CAST` | on, `0` turns it off | yes |  | yes | `leonida-gpu/descriptor/host.rs` +2 | ..., with no copy on the card and no host texture of its own (`LEONIDA_ALIAS_CAST=0`: copied as before; `LEONIDA_AB` can name it).... |
 | `LEONIDA_ALIAS_COPY` | see the code |  |  |  | `leonida-gpu/resource.rs` | `LEONIDA_ALIAS_COPY=0`: none is found, as before; `=1`: only textures of one level and one layer, as at first. |
@@ -511,7 +512,7 @@ and [how to measure frame rates](../../docs/measuring_fps.md) before trying one.
 | `LEONIDA_SWEEP_WRAP` | on, `0` turns it off | yes |  |  | `leonida-gpu/resource.rs` | ...s released) starts again at the first address when `wrap` (`LEONIDA_SWEEP_WRAP=0`: it stayed past the end, as before, and the sweep looked at nothing).... |
 | `LEONIDA_TABLED_TEXTURES` | see the code |  |  |  | `leonida-gpu/descriptor/host.rs` | `LEONIDA_TABLED_TEXTURES=1` keeps them in it as before. |
 | `LEONIDA_TABLES_EARLY` | on, `0` turns it off | yes |  |  | `leonida-gpu/host.rs` | `LEONIDA_TABLES_EARLY=0`: at the end of the landing, as before. |
-| `LEONIDA_TAKE_BLOCKS` | on, `0` turns it off | yes |  | yes | `leonida-gpu/shadow.rs` | ...ote, and only the 4 KiB that changed go up (on by default; `LEONIDA_TAKE_BLOCKS=0`: the page goes up whole; `LEONIDA_AB` can name it).... |
+| `LEONIDA_TAKE_BLOCKS` | on, `0` turns it off | yes |  | yes | `leonida-gpu/host.rs` +1 | ...ote, and only the 4 KiB that changed go up (on by default; `LEONIDA_TAKE_BLOCKS=0`: the page goes up whole; `LEONIDA_AB` can name it).... |
 | `LEONIDA_TAKE_PARTS` | on, `0` turns it off | yes |  |  | `leonida-gpu/watch.rs` | Of a page taken before, the parts written since, where they are known (`LEONIDA_TAKE_PARTS=0`: the page). |
 | `LEONIDA_TARGET_VARIANTS` | see the code |  |  |  | `leonida-gpu/pipeline/make.rs` | Whether a draw into views of other formats than its pipeline declares gets a host pipeline for those formats ([`for_formats`]); on unless `LEONIDA_TARGET_VARIANTS=0`. |
 | `LEONIDA_TEARING` | off unless set and not `0` |  |  |  | `leonida-gpu/host.rs` | `LEONIDA_TEARING=1`, where the system has it; off by default (unset or `0`: presents wait for the refresh, as before). |
@@ -586,8 +587,9 @@ and [how to measure frame rates](../../docs/measuring_fps.md) before trying one.
 | `LEONIDA_WAVE_OWN_BITS` | see the code |  |  |  | `leonida-gpu/shader_cache.rs` +2 | `LEONIDA_WAVE_OWN_BITS=0`: a wave OR where not every lane runs is refused as before ([`super::own_bits`]). |
 | `LEONIDA_WAVE_WIDE` | see the code |  |  | yes | `leonida-gpu/shader_cache.rs` +1 | So are the switches that pick the form of a wave64 program: without them here a run with `LEONIDA_WAVE_WIDE=0` was served the translations an earlier run of the same executable had cached with the switch unset. |
 | `LEONIDA_WAVE_WIDE_FOR` | see the code |  |  | yes | `leonida-gpu/shader_cache.rs` +1 | The programs a `LEONIDA_PAIRED_FOR` or `LEONIDA_WAVE_WIDE_FOR` list names: hashes as the log and the frame listings name shaders (the first 16 hex digits of the container's BLAKE3), or their beginnings from 8 digits on,... |
-| `LEONIDA_WC_NO_BACK` | on, `0` turns it off | yes | yes | yes | `leonida-gpu/shadow.rs` +3 | Whether its title memory is write-combined ([`Shadow::write_combined`], `LEONIDA_WC_NO_BACK`): 0 not known yet, 1 no, 2 yes. |
+| `LEONIDA_WC_NO_BACK` | on, `0` turns it off | yes | yes | yes | `leonida-gpu/shadow.rs` +3 | Whether its title memory is write-combined ([`Shadow::wc_kind`], `LEONIDA_WC_NO_BACK` / `LEONIDA_WC_SUBRANGE_NO_BACK`): 0 not known yet, 1 none, 2 whole copy, 3 partial (mixed copy with qualifying sub-ranges). |
 | `LEONIDA_WC_NO_BACK_MIN_KB` | see the code |  |  |  | `leonida-gpu/shadow.rs` | The smallest copy whose shader writes [`wc_no_back`] leaves on the card, in bytes (`LEONIDA_WC_NO_BACK_MIN_KB`, 1024 unless set; 0: all). |
+| `LEONIDA_WC_SUBRANGE_NO_BACK` | off unless set and not `0` | yes |  |  | `leonida-gpu/shadow.rs` | Whether its title memory is write-combined ([`Shadow::wc_kind`], `LEONIDA_WC_NO_BACK` / `LEONIDA_WC_SUBRANGE_NO_BACK`): 0 not known yet, 1 none, 2 whole copy, 3 partial (mixed copy with qualifying sub-ranges). |
 | `LEONIDA_WIDE_BACK` | see the code |  | yes |  | `leonida-gpu/host/menu.rs` +3 | Whether the snapshots of a submission's shader-written ranges, and the compare that finds what the shaders wrote, run on several threads across ranges (`LEONIDA_WIDE_BACK=1`; off by default). |
 | `LEONIDA_WIDE_FILLS` | see the code |  |  |  | `leonida-gpu/host.rs` | Whether the fills of a submission's upload memory are done together on several threads (`LEONIDA_WIDE_FILLS=0`: one after the other, where the lists name them). |
 | `LEONIDA_WIDE_HALF` | off unless set and not `0` | yes |  | yes | `leonida-gpu/shadow.rs` | Whether half of the logical processors help with work spread over threads, not a quarter of them (`LEONIDA_WIDE_HALF=1`; off by default; `LEONIDA_AB` can name it: the threads are all kept then, and half of them are left... |
