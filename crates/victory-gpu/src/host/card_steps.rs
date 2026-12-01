@@ -199,10 +199,10 @@ fn placed_read_on_cpu(does: &[Does], written: &[(usize, usize)]) -> bool {
             return false;
         }
         let to = (dst, dst + len);
-        does.iter().enumerate().any(|(i, r)| match *r {
+        does[p + 1..].iter().any(|r| match *r {
             Does::Read { from, to: end, .. } => meet((from, end), to),
             Does::Copy { src, len: n, .. } | Does::Fill { src, len: n, .. } => meet((src, src + n), to),
-            Does::Placed { src, len: n, .. } => i != p && meet((src, src + n), to),
+            Does::Placed { src, len: n, .. } => meet((src, src + n), to),
             _ => false,
         })
     })
@@ -1594,6 +1594,12 @@ mod tests {
         assert_eq!(plan(&does, 2, true, &mut None), Err(BEHIND_PLACED));
         does.pop();
         assert!(plan(&does, 2, true, &mut None).is_ok());
+        // A fill ahead of the copy reads what was there before it, not what it writes.
+        assert!(!placed_read_on_cpu(&does, &[(0x1000, 0x1200)]));
+        // A reader behind the copy that still reads its destination is refused.
+        let mut with_behind = does.clone();
+        with_behind.push(Does::Read { from: 0x1080, to: 0x1100, asked: false });
+        assert!(placed_read_on_cpu(&with_behind, &[(0x1000, 0x1200)]));
         // A buffer copy between them that writes what the fill reads: left alone.
         let mut does = vec![
             Does::Placed { dst: 0x1000, src: 0x9000, len: 0x200 },
