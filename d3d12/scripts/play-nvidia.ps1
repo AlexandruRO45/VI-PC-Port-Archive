@@ -617,9 +617,10 @@ if ($settings.LEONIDA_UPSCALE -eq 'dlss' -and -not $dlssCan) {
 }
 # A saved DLSS choice can replace the game upscaler implied by a fixed resolution on Series S.
 # Use the stock 720p-to-1080p path, which needs neither the explicit scale nor its FidelityFX size patch.
+# Leave an explicitly overridden scale alone, even when it equals the stock ratio.
 if ($console -eq 'series-s' -and $menu['LEONIDA_UPSCALE'] -eq 'dlss' -and $settings.LEONIDA_UPSCALE -eq 'dlss' -and
     $settings.LEONIDA_OWN_UPSCALER -eq '1' -and $settings.LEONIDA_RENDER_SCALE -eq $dlssScale.quality -and
-    -not $settings.LEONIDA_RENDER_SCALE_MIN -and
+    -not $settings.LEONIDA_RENDER_SCALE_MIN -and -not $More.ContainsKey('LEONIDA_RENDER_SCALE') -and
     (-not $settings.LEONIDA_OUTPUT -or $settings.LEONIDA_OUTPUT -eq '1920x1080') -and
     -not $menu.Contains('LEONIDA_OWN_UPSCALER') -and -not $More.ContainsKey('LEONIDA_OWN_UPSCALER')) {
     $settings.Remove('LEONIDA_OWN_UPSCALER')
