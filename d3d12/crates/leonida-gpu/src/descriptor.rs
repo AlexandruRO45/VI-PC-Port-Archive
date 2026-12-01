@@ -367,6 +367,11 @@ impl Drop for SyncedHeaps {
 #[cfg(windows)]
 static SAMPLERS_AGAIN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Serializes [`sync_heaps`] against tests that inspect a slot before
+/// the next sync without racing the background sync thread.
+#[cfg(test)]
+static TEST_SYNC_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Mirrors records copied directly into placed shader-visible heaps. Calls
 /// to `Create*View` are already mirrored by [`mirror`]; raw CPU copies leave
 /// only write-watch pages to reveal which slots changed.
@@ -376,11 +381,6 @@ static SAMPLERS_AGAIN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 /// few hundred views made by calls; without it those host slots stayed
 /// null, or went on showing what they showed before.
 /// `LEONIDA_HEAP_SYNC=0`: not done, as before. [`SYNCED`] counts.
-/// Serializes [`sync_heaps`] against tests that inspect a slot before
-/// the next sync without racing the background sync thread.
-#[cfg(test)]
-static TEST_SYNC_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[cfg(windows)]
 pub(crate) fn sync_heaps() {
     use std::sync::atomic::Ordering::Relaxed;
