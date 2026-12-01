@@ -506,6 +506,7 @@ Every `VICTORY_...` switch is described in a comment where the code reads it. Th
 | `VICTORY_VRAM_BUDGET_MB` | launcher: "VRAM limit" | the most video memory the layer plans with (not given: what Windows reports, less frame generation's share while it is on) |
 | `VICTORY_FRAMEGEN_RESERVE_MB` | a sixteenth of the budget, 256 to 512 (in the code) | video memory left free while frame generation is on and no VRAM limit is given, against DLSS answering "out of VRAM" after some 20 to 30 minutes (#106, #169, #202); `0`: none |
 | `VICTORY_DLSS_SHED` | on (in the code) | when DLSS answers "out of VRAM" for 30 upscalings in a row, the budget of video memory is taken 512 MB lower (2048 MB at most), so textures leave the card and DLSS works again; `0`: the failures are only logged |
+| `VICTORY_MEMORY_MAP` | off | `1`: once a minute the log says what the process has committed by kind (the title's own memory, memory shared with the card, the layer's and the driver's allocations), for reports of high memory use; the walk can cost one long frame each time |
 | `VICTORY_PANEL` | launcher: "Statistics on screen" | `1`: a box of numbers in the upper left corner (frame rate, longest frame, draws, memory); F3 hides and shows it (#170) |
 | `VICTORY_LDS_BOUNDS` | on (in the code) | compute programs' reads outside their shared memory give 0 and writes are dropped, as on the console (`0`: as before) |
 | `VICTORY_RAW_VIEW_CLAMP` | on (in the code) | raw buffer views stay inside their buffer (from fxceless/victory-fork) |

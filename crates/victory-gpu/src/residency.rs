@@ -204,16 +204,15 @@ pub(crate) fn system_memory() -> Option<[u64; 4]> {
 }
 
 /// With `VICTORY_MEMORY_MAP=1`: what the process has committed by kind, from a walk of its
-/// address space on a thread of its own, logged with every fifth line of the PC's memory (the
-/// first one too). The kinds tell the title's own memory from the host's: the title's heaps and
+/// address space on a thread of its own, logged with every line of the PC's memory (once a
+/// minute). The kinds tell the title's own memory from the host's: the title's heaps and
 /// page views lie at console addresses (below 1 TiB), everything the host allocates lies far
 /// above, and what the driver shares with the card is write-combined. Off unless asked for: a
 /// query of a mapping of gigabytes holds up other threads' memory calls for its length (89 ms
 /// was measured for the title's page pool), which is a long frame.
 pub(crate) fn memory_map_line() {
     static ASKED: OnceLock<bool> = OnceLock::new();
-    static LINES: AtomicU64 = AtomicU64::new(0);
-    if !*ASKED.get_or_init(|| crate::switch::on("VICTORY_MEMORY_MAP")) || !LINES.fetch_add(1, Ordering::Relaxed).is_multiple_of(5) {
+    if !*ASKED.get_or_init(|| crate::switch::on("VICTORY_MEMORY_MAP")) {
         return;
     }
     let spawned = std::thread::Builder::new().name("victory-memory-map".into()).spawn(|| {
