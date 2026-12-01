@@ -11,6 +11,7 @@ case "$mode" in
   shaders|warm|play) ;;
   *) echo "usage: run.sh shaders|warm|play [VAR=value...]"; exit 1;;
 esac
+if [ $# -gt 0 ] && [ -d "$1" ]; then GAME=$1; shift; fi
 if [ ! -d "${GAME:-}" ] && [ ! -f "$root/run.conf" ] && [ -t 0 ]; then
   # First run: ask where the game dump is and keep the answer in run.conf.
   echo "No run.conf yet. Where is your game folder (the one with game_scarlett_master.exe)?"
@@ -48,7 +49,8 @@ for dev in /sys/bus/pci/devices/*; do
     echo on | sudo -n tee "$dev/power/control" >/dev/null 2>&1
   fi
 done
-for k in $(env | grep -o '^VICTORY_[A-Z0-9_]*'); do unset "$k"; done
+declare -A inherited=()
+for k in $(env | grep -o '^VICTORY_[A-Z0-9_]*'); do inherited[$k]=${!k}; unset "$k"; done
 # The menu used to keep its settings in local/menu.conf, over run.conf: put
 # them in run.conf, once.
 if [ -f "$root/local/menu.conf" ]; then
@@ -104,8 +106,20 @@ fi
 if [ "${VERBOSE:-0}" != 1 ]; then
   export WINEDEBUG=-all VKD3D_DEBUG=none VKD3D_SHADER_DEBUG=none DXVK_LOG_LEVEL=none
 fi
+for k in "${!inherited[@]}"; do export "$k=${inherited[$k]}"; done
 unset MLFG_UPGRADE FSR_FG_WATERMARK || true
 export RADV_PERFTEST="${RADV_PERFTEST:+$RADV_PERFTEST,}nosam"
+if [ -n "${VICTORY_DLL_DIR:-}" ]; then
+  sys=$WINEPREFIX/drive_c/windows/system32
+  mkdir -p "$WINEPREFIX"
+  if [ ! -f "$WINEPREFIX/system.reg" ]; then
+    WINEDLLOVERRIDES="mscoree,mshtml=d;$WINEDLLOVERRIDES" "$WINE_BIN" wineboot -u
+  fi
+  mkdir -p "$sys"
+  install -m644 "$VICTORY_DLL_DIR"/*.dll "$sys/"
+  bridge=${PROTON_DIR:+$PROTON_DIR/files/lib/wine/x86_64-windows/amdxc64.dll}
+  if [ -n "$bridge" ] && [ -f "$bridge" ]; then install -Dm644 "$bridge" "$sys/amdxc64.dll"; fi
+fi
 # Re-apply user overrides from run.conf (so VICTORY_* settings in run.conf stick),
 # then apply explicit CLI VAR=value arguments on top.
 if [ -f "$root/run.conf" ]; then

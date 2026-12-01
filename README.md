@@ -259,6 +259,28 @@ at a random moment, minutes or hours in, is Wine's wait-on-address wake race,
 fixed in Wine by `81e52628b` (2026-10-14). `tools/wake-race.sh` tells whether
 the Wine or Proton you run on has it; if it does, use one that has that commit.
 
+
+## Nix
+
+```sh
+nix run github:lobomfz/VIctory-xmem -- /path/to/your/dump
+```
+
+Point it at the directory that holds `game_scarlett_master.exe`. The flake makes
+a Wine prefix, installs the DLLs a run needs and starts the layer; everything it
+writes lands in `./local`, as `env.sh` lays it out, and `VICTORY_STATE` puts it
+somewhere else. A fresh `./local` translates the title's shaders on that first
+run, about an hour of one core; point `VICTORY_STATE` at a warm state to skip
+it.
+
+That runs Wine 11.22 with the flake's patched `wineserver`. `--proton` runs
+GE-Proton 11-15 instead, whose server already carries the same view-tree patch;
+both stacks install FSR 4's `amdxc64.dll` bridge, so the upscaler finds it either
+way.
+
+To build rather than run: `nix build` leaves `result/bin/victory.exe` (switches
+come in through `nix/package.nix`'s `settings`), and `nix build .#runtime` the
+RADV, vkd3d-proton, DXC and DLLs `setup.sh` fetches.
 ## Patches
 
 `patches/` holds what changes in Mesa, vkd3d-proton and Wine
