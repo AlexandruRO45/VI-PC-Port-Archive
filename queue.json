@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T02:41:14Z",
+  "generated_at": "2026-12-01T02:43:06Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 537,
-    "needing_tests": 207,
+    "gate_passing_candidates": 538,
+    "needing_tests": 208,
     "ready_to_merge": 34,
-    "llm_cached": 207,
-    "llm_calls_this_run": 0
+    "llm_cached": 208,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -852,7 +852,7 @@
       "author": "KDenKC",
       "base": "main",
       "head_sha": "0dfcbd5ef3fa504c1aa5d747a3c61bae2c1bf16d",
-      "updated_at": "2026-12-01T02:26:08Z",
+      "updated_at": "2026-12-01T02:40:57Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1857,6 +1857,38 @@
         "Removes the guard that kept split wave64 programs with spin exchanges whole; these now become multi-piece chains, a correctness risk across ",
         "Combines a large rebase of multiple upstream commits with new mesh-producer splitting in one PR, making review and bisecting harder.",
         "Diff is truncated, so the full module/split.rs barrier and dispatch_chain.rs runtime changes could not be fully reviewed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3486,
+      "title": "Recompiler: flat heap reads outside the windows take the null view",
+      "url": "https://github.com/xcl-dev/xcl/pull/3486",
+      "author": "KDenKC",
+      "base": "main",
+      "head_sha": "2d3e3fe111598096165b7ec2a41e1fcc788cc91d",
+      "updated_at": "2026-12-01T02:40:41Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm the flat-heap raw load tests pass and that out-of-range or guarded-off lanes load zero from MEM_NULL_LOAD, not window 0. Run a 60s D3D12 smoke with XCL_HEAP_FLAT=1 to check for compute dispatch faults.",
+      "red_flags": [
+        "Depends on unmerged #3349: on main the null view is a Texture2D SRV, so raw-UAV loads through it may be invalid",
+        "New core_tests assertion returns early when disassemble fails (if let Ok), so it can pass without checking the null-view select",
+        "Removing the window-index clamp means out-of-range addresses are now computed unclamped and rely entirely on the null view"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
