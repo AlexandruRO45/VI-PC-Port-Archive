@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T14:32:38Z",
+  "generated_at": "2026-12-01T14:34:13Z",
   "counts": {
     "total_open_scanned": 948,
     "gate_passing_candidates": 503,
@@ -1258,7 +1258,7 @@
       "author": "KDenKC",
       "base": "main",
       "head_sha": "868dd97145253113e0a903058df1bb3846f64890",
-      "updated_at": "2026-12-01T10:39:04Z",
+      "updated_at": "2026-12-01T14:32:02Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
