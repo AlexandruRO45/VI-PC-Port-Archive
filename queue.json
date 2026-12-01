@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T04:18:34Z",
+  "generated_at": "2026-12-01T04:24:02Z",
   "counts": {
     "total_open_scanned": 1000,
-    "gate_passing_candidates": 534,
-    "needing_tests": 202,
-    "ready_to_merge": 36,
-    "llm_cached": 202,
-    "llm_calls_this_run": 0
+    "gate_passing_candidates": 537,
+    "needing_tests": 204,
+    "ready_to_merge": 35,
+    "llm_cached": 204,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -1136,6 +1136,40 @@
         "Formats >77 now fall back to R32_FLOAT, which changes behavior from the previous modulo-128 wrap and may affect existing content.",
         "A8_UNORM stride change from 4 to 1 alters element offsets for any existing A8 buffer views.",
         "GPU test depends on DXC and wave32 hardware and skips otherwise, so runtime coverage may be absent; the diff's final assertions are truncate"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3408,
+      "title": "DXIL: forward min_lod_clamp on cubemap sample, sample_bias, and sample_cmp",
+      "url": "https://github.com/xcl-dev/xcl/pull/3408",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "8868613ffb76bfeb10c6b65f08983b35f3508751",
+      "updated_at": "2026-12-01T04:17:07Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm cubemap sample_cl, sample_b_cl, and sample_c_cl keep the min_lod_clamp operand in DXIL and pass validation, and that the GPU test returns mip 1 (0.25) for clamped samples while unclamped sample returns 1.0.",
+      "red_flags": [
+        "Diff is truncated, so the GPU test's readback and assertions are not fully visible for review",
+        "GPU test silently returns when draw_ready() is false or the adapter is missing, so it may not run in CI",
+        "Expected sampleCmp results depend on GREATER comparison semantics and a 2-mip R32_FLOAT cube layout; verify against the D3D12 spec"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5943,7 +5977,7 @@
       "author": "n-romanovich",
       "base": "main",
       "head_sha": "c371d6ec529be7423c8c0c5769655bc99e3fb674",
-      "updated_at": "2026-11-29T20:41:49Z",
+      "updated_at": "2026-12-01T04:21:16Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -5960,6 +5994,38 @@
       "red_flags": [
         "Diff shows only the unit test; the claimed function implementation and KERNELX_EXPORTS registration are not visible in the hunks",
         "Test only asserts the return value of 0; it does not verify import resolution through the export table"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 842,
+      "title": "Recompiler: f16 results round to nearest even in the default mode (#111)",
+      "url": "https://github.com/xcl-dev/xcl/pull/842",
+      "author": "joeypercia",
+      "base": "main",
+      "head_sha": "86c32c314c0dfff72500893ed776357ab414e8ed",
+      "updated_at": "2026-12-01T04:17:15Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that default-mode f16 results (add, sqrt, rcp, ldexp, fract) narrow to nearest even on both the recompiler and direct DXIL paths, and that v_fract_f16 caps at 0x3BFF. Run the census test with --nocapture.",
+      "red_flags": [
+        "Default-mode narrowing change alters f16 results in every shader that uses them, including interp and mix ops, so rendering output may shift",
+        "The direct DXIL to_f16 path is changed too, so both shader backends need validation against each other.",
+        "Census test compares approximate sqrt/rcp/rsq/exp/log results against an f64 reference; tolerance and approximation assumptions need review."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6405,16 +6471,6 @@
       "checked_by": [
         "moombathepilot",
         "tiagonleal"
-      ]
-    },
-    {
-      "number": 2623,
-      "title": "XGameRuntime: forward every IID of a forwarding class through its own clone (#2399)",
-      "url": "https://github.com/xcl-dev/xcl/pull/2623",
-      "head_sha": "41e715e5d39fc51ecd0c2227efbf232b67686294",
-      "checked_by": [
-        "coolpersonnn",
-        "saintwolf"
       ]
     },
     {

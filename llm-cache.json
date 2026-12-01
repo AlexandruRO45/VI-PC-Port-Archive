@@ -1933,6 +1933,20 @@
       "test_tier": 2,
       "testing_hint": "Run the new CPU test and the capability-guarded GPU test on a compute list. Confirm skipped ExecuteIndirect dispatches keep the list's root signature and PSO, and that a later dispatch still succeeds."
     },
+    "3408:8868613ffb76bfeb10c6b65f08983b35f3508751": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated, so the GPU test's readback and assertions are not fully visible for review",
+        "GPU test silently returns when draw_ready() is false or the adapter is missing, so it may not run in CI",
+        "Expected sampleCmp results depend on GREATER comparison semantics and a 2-mip R32_FLOAT cube layout; verify against the D3D12 spec"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Confirm cubemap sample_cl, sample_b_cl, and sample_c_cl keep the min_lod_clamp operand in DXIL and pass validation, and that the GPU test returns mip 1 (0.25) for clamped samples while unclamped sample returns 1.0."
+    },
     "3419:fb594f1539b4bd4796d9801782af247bbfab0582": {
       "gpu_targets": [
         "nvidia",
@@ -2451,6 +2465,20 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run div_f64_translates and gpu_div_f64 in both wave32 and wave64 modes and confirm bit-exact results against CPU division, especially denormal, overflow, and special-case pairs."
+    },
+    "842:86c32c314c0dfff72500893ed776357ab414e8ed": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Default-mode narrowing change alters f16 results in every shader that uses them, including interp and mix ops, so rendering output may shift",
+        "The direct DXIL to_f16 path is changed too, so both shader backends need validation against each other.",
+        "Census test compares approximate sqrt/rcp/rsq/exp/log results against an f64 reference; tolerance and approximation assumptions need review."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that default-mode f16 results (add, sqrt, rcp, ldexp, fract) narrow to nearest even on both the recompiler and direct DXIL paths, and that v_fract_f16 caps at 0x3BFF. Run the census test with --nocapture."
     },
     "864:c371d6ec529be7423c8c0c5769655bc99e3fb674": {
       "gpu_targets": [],
