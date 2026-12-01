@@ -11,6 +11,16 @@ stalls at scene cuts.
 > [Releases](https://github.com/readmet3xt-lab/foxhound/releases); bundles elsewhere that include game files are
 > not ours. See [What is and is not here](#what-is-and-is-not-here) and [docs/asset-policy.md](docs/asset-policy.md).
 
+## Experimental build
+
+This branch adds optional native BC7 decoding and hybrid resource preloading. The experimental launcher defaults to the Rust BC7 decoder (FRAN) with preloading off.
+
+- [Build and launch the experimental version](docs/experimental-bc7.md)
+- [Hybrid preload options and validation status](docs/experimental-preload.md)
+- [Performance comparison with Foxhound 0.8.2.0](docs/experimental-vs-foxhound-performance.md)
+
+The logged runs had similar typical frame times. The experimental run had fewer frames over 100 ms and a 28% shorter worst hitch. Render settings and cache states differed, so the comparison cannot isolate the effect of either experiment.
+
 ## Quick start: the ready-made program
 
 No tools, no build, no AI assistant. You need your own copy of the title and about 10 minutes.
@@ -594,6 +604,8 @@ before it is in the projects named here, whose authors wrote most of this code.
 Every `.dll` in `%LOCALAPPDATA%\victory\mods` is loaded, in name order, just before the title starts (PR #37, by
 openragee). Each is named in the log, loaded or not. A mod runs inside the game's process with full access: only
 put DLLs there that you trust, and say so when you report a crash.
+
+## NB set flags = Till och från (insenitive spell)
 
 ## What is and is not here
 
