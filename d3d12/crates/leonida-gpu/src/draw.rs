@@ -861,14 +861,35 @@ fn batch_stale(mode: u8, wrote: bool, in_list: impl FnOnce() -> bool, since: imp
 /// an offset the program computes or past the first of a range; no until a thread of its own
 /// has looked). `builder`: it is the structure builder's, whose stores are not declared while it
 /// is quarantined.
+///
+/// With [`heap_reads_declared`] a stage that picks views from the heap is asked like any other:
+/// `stores_bound` already says no of every store through a view it did not find at a fixed place
+/// of a table or around a root view, a view picked from the heap among them, so what is left out
+/// of the rule is only a program that reads through such views (the 1,004 `CS_RaytracingResolve`
+/// hit programs, whose material data is bindless).
 fn stores_declared(p: &HostPipeline, builder: bool) -> bool {
+    let heap_reads = heap_reads_declared();
     !builder
         && p.stages.iter().all(|stage| {
             let t = stage.translated();
             !t.stores
-                || (!(t.stores_past_views || t.host.root_srvs.contains(&leonida_shader::emit::SLOT_STRIDES))
+                || (!(t.stores_past_views
+                    || (!heap_reads && t.host.root_srvs.contains(&leonida_shader::emit::SLOT_STRIDES)))
                     && crate::pipeline::stores_bound(&stage.shader, t))
         })
+}
+
+/// Whether a program that picks buffer views from the heap by an index it computes keeps a batch of
+/// indirect records open past it when every store it makes goes through views its bind declares
+/// ([`stores_declared`], `LEONIDA_INDIRECT_BATCH=4`): `LEONIDA_BATCH_HEAP_READS=1` (off by default;
+/// nameable in `LEONIDA_AB`). Off, any such program ends the batch, as it did before the switch.
+fn heap_reads_declared() -> bool {
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick("LEONIDA_BATCH_HEAP_READS") {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("LEONIDA_BATCH_HEAP_READS"))
 }
 
 /// Diagnostics: why [`stores_declared`] says no of `p`, for the first stage that stores.
@@ -888,11 +909,16 @@ fn undeclared_why(p: &HostPipeline, builder: bool) -> &'static str {
         if t.stores_past_views {
             return "scalar stores or code not known";
         }
-        if t.host.root_srvs.contains(&leonida_shader::emit::SLOT_STRIDES) {
+        let picks = t.host.root_srvs.contains(&leonida_shader::emit::SLOT_STRIDES);
+        if picks && !heap_reads_declared() {
             return "views picked from the heap";
         }
         if !crate::pipeline::stores_bound(&stage.shader, t) {
-            return "a view not declared at its bind, or not looked at yet";
+            return if picks {
+                "views picked from the heap, stores not all through declared views or not looked at yet"
+            } else {
+                "a view not declared at its bind, or not looked at yet"
+            };
         }
     }
     "?"
@@ -948,7 +974,7 @@ pub(crate) fn batch_why_line(frames: f64) {
         "  shaders looked at since: {} store through bound views alone, {} not; ended for undeclared stores: {}",
         said[0],
         said[1],
-        undeclared.iter().take(8).map(|(name, n)| format!("{name} {:.1}", *n as f64 / frames)).collect::<Vec<_>>().join(", ")
+        undeclared.iter().take(16).map(|(name, n)| format!("{name} {:.1}", *n as f64 / frames)).collect::<Vec<_>>().join(", ")
     );
     let pairs = BATCH_PAIRS.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
     let mut pairs: Vec<_> = pairs.into_iter().collect();
