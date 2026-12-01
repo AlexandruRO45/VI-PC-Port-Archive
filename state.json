@@ -1,6 +1,6 @@
 {
  "closed": {},
- "closed_etag": "\"b5f53f653199f2930138da615358fd7c2288c96e9613b0936acf8ecedae6020d\"",
+ "closed_etag": "\"28cee5085b14b00d56e2ce567e9cd3bfa368fdf609b46c8fb58b989fc2e70179\"",
  "posts": {
   "1013/amd-prs": {
    "hash": "5993246db95410f2",
@@ -307,6 +307,18 @@
    "id": "1577347843000238284",
    "missing_runs": 0,
    "posted_at": "2026-12-01T15:37:11Z"
+  },
+  "1692/amd-prs": {
+   "hash": "9a91fe56950c27b2",
+   "id": "1577408627768168552",
+   "missing_runs": 0,
+   "posted_at": "2026-12-01T19:38:43Z"
+  },
+  "1692/nvidia-prs": {
+   "hash": "59e76079e243b606",
+   "id": "1577408627008995461",
+   "missing_runs": 0,
+   "posted_at": "2026-12-01T19:38:43Z"
   },
   "1700/ready-to-merge": {
    "hash": "72c6ce314d479307",
