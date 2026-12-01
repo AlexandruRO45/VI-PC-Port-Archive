@@ -2178,20 +2178,6 @@
       "test_tier": 2,
       "testing_hint": "Verify repeated texture downloads return correct data across pooled fences and readback buffers, and that the E_OUTOFMEMORY reclaim-and-retry path works. Check for leaks at device teardown."
     },
-    "3516:0dfcbd5ef3fa504c1aa5d747a3c61bae2c1bf16d": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Masks rather than fixes the reported non-finishing compact dispatch; the root cause in the liveness or far-jump changes is unresolved",
-        "The new plan-size test returns early when compact mode or XCL_COMPACT_TABLE_WORDS is set, so it may pass without running",
-        "compact_nest_tag now concatenates two tags with '-'; check that the combined tag cannot collide with existing cache identities"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Confirm a program needing over 12,288 compact table words takes the plain form by default, and that XCL_COMPACT_TABLE_WORDS raises the limit and changes the cache tag. Then check the affected title reaches the world with"
-    },
     "3517:0b4283d147b7bd5f93a9cc3d83433cdcdef9762f": {
       "gpu_targets": [
         "nvidia",
