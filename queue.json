@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T15:33:51Z",
+  "generated_at": "2026-12-01T15:36:47Z",
   "counts": {
     "total_open_scanned": 948,
-    "gate_passing_candidates": 502,
-    "needing_tests": 166,
+    "gate_passing_candidates": 503,
+    "needing_tests": 167,
     "ready_to_merge": 42,
-    "llm_cached": 166,
-    "llm_calls_this_run": 0
+    "llm_cached": 167,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -4674,6 +4674,38 @@
         "Diff is truncated mid-function in set_graphics_root_signature, so the full bind logic and the list_type call sites cannot be fully reviewed.",
         "retain_root_signature probes raw pointers and vtable entries for readability and non-null slots, a heuristic that is fragile and unsafe.",
         "list_type calls orig_fn slot 8 and transmutes it without a visible check that 'this' is a valid adopted command list."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1661,
+      "title": "D3D12.X: route stream graphics PSOs through create_graphics_pso_tracked",
+      "url": "https://github.com/xcl-dev/xcl/pull/1661",
+      "author": "fixgep",
+      "base": "main",
+      "head_sha": "0d670ae7c14ad1595848f669a70c1c43a2bbe131",
+      "updated_at": "2026-12-01T15:26:51Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that graphics PSOs created via CreatePipelineState stream descs get DYNAMIC_DEPTH_BIAS on supported adapters, and that CreateDerivedPipelineState and RSSetDepthBias succeed on them. Confirm the GraphicsStream path",
+      "red_flags": [
+        "Diff is truncated; the new test body and the testtitle gpu.rs/main.rs title check cannot be fully reviewed",
+        "Closure in pipeline_state shadows the outer `d` binding, which hurts readability",
+        "Hand-built synthetic XDAT/XBCH/FSSM container in the test may be brittle against container format changes"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

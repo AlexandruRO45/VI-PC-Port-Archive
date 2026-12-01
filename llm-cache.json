@@ -343,6 +343,20 @@
       "test_tier": 2,
       "testing_hint": "Run the new stale_delete_on_destroy_does_not_evict_newer_disk_store test and confirm the shader cache entry written by s3 remains findable after stale s2 is dropped. Also confirm the owning session still clears its disk_"
     },
+    "1661:0d670ae7c14ad1595848f669a70c1c43a2bbe131": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated; the new test body and the testtitle gpu.rs/main.rs title check cannot be fully reviewed",
+        "Closure in pipeline_state shadows the outer `d` binding, which hurts readability",
+        "Hand-built synthetic XDAT/XBCH/FSSM container in the test may be brittle against container format changes"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that graphics PSOs created via CreatePipelineState stream descs get DYNAMIC_DEPTH_BIAS on supported adapters, and that CreateDerivedPipelineState and RSSetDepthBias succeed on them. Confirm the GraphicsStream path"
+    },
     "1692:cf6d415843984e9c86eef29220fa2f188bfbcb60": {
       "gpu_targets": [
         "nvidia",
