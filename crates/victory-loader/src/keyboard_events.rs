@@ -282,6 +282,19 @@ fn wheel_hold_active(now: std::time::Instant) -> bool {
     hold.is_some_and(|(_, since, delay)| now.saturating_duration_since(since) >= delay)
 }
 
+/// Whether the title is in a menu, and whether a radial wheel is open: from
+/// whether [`PLAY_ACTION`] is active, a wheel's key is held ([`WHEEL_HOLD`]),
+/// and the wheel's own actions are active. Walking alone said "menu", but
+/// scripted scenes take walking away too (the first mission's boat, run
+/// play-1201-1830: two minutes "in a menu" with the world drawn at
+/// 1,500-5,800 draws a frame), and a wheel opened there read as a menu: the
+/// mouse stepped through it as through a menu and picked nothing. A wheel
+/// held open is play.
+fn context(play: bool, held: bool, radial: bool) -> (bool, bool) {
+    let menu = !play && !held;
+    (menu, held || (!menu && radial))
+}
+
 /// Looks up an action pointer by id in the live action array (read-only).
 fn find_action(base: usize, id: u32, cached: &mut usize) -> usize {
     let read32 = |at: usize| unsafe { std::ptr::read_volatile(at as *const u32) };
@@ -340,16 +353,14 @@ fn watch_menus(base: usize) {
         if play == 0 {
             continue;
         }
-        let menu = !action_active(play);
+        let radial = action_active(find_action(base, RADIAL_SLOT_NEXT, &mut rad_next_ptr))
+            || action_active(find_action(base, RADIAL_SLOT_PREV, &mut rad_prev_ptr))
+            || action_active(find_action(base, SELECT_NEXT_WHEEL, &mut rad_tab_ptr));
+        let (menu, wheel) = context(action_active(play), wheel_hold_active(now), radial);
         let map_move = find_action(base, MAP_MOVE_ACTION, &mut map_move_ptr);
         let map_acc = find_action(base, MAP_ACCEPT_ACTION, &mut map_acc_ptr);
         let map = menu && (action_active(map_move) || action_active(map_acc));
         let veh = !menu && action_active(find_action(base, VEH_ACCEL_ACTION, &mut veh_ptr));
-        let wheel = !menu
-            && (action_active(find_action(base, RADIAL_SLOT_NEXT, &mut rad_next_ptr))
-                || action_active(find_action(base, RADIAL_SLOT_PREV, &mut rad_prev_ptr))
-                || action_active(find_action(base, SELECT_NEXT_WHEEL, &mut rad_tab_ptr))
-                || wheel_hold_active(now));
 
         let menu_changed = IN_MENU.swap(menu, Ordering::Relaxed) != menu;
         let map_changed = IN_MAP.swap(map, Ordering::Relaxed) != map;
@@ -360,9 +371,13 @@ fn watch_menus(base: usize) {
         }
         if menu_changed {
             WALKING.store(false, Ordering::Relaxed);
-            *WHEEL_HOLD.lock().unwrap_or_else(|p| p.into_inner()) = None;
             STEER_RAMP.lock().unwrap_or_else(|p| p.into_inner()).reset();
-            release_all_held();
+            // Out of a "menu" for a wheel opened in it (`context`): the key
+            // that opened it stays down, or the wheel would close at once.
+            if !wheel {
+                *WHEEL_HOLD.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                release_all_held();
+            }
         } else if veh != was_veh {
             if veh {
                 WALKING.store(false, Ordering::Relaxed);
@@ -786,6 +801,7 @@ unsafe fn translate(me: &Relay, e: &Event) {
             .map(|i| array + i * 0x160)
             .find(|&a| read32(a + 0x128) == PLAY_ACTION)
             .is_some_and(|a| read32(a + 0x158) & 2 == 0)
+            && !IN_WHEEL.load(Ordering::Relaxed)
     };
     // In play only the play actions; in a menu the menu actions first.
     let actions: Vec<u32> = if in_menu {
@@ -857,18 +873,18 @@ unsafe fn translate(me: &Relay, e: &Event) {
                 return;
             }
             if let Some((id, sources)) = resolve_active_sources(base, &actions) {
-                if !in_menu {
-                    if matches!(id, OPEN_WHEEL_ACTION | OPEN_EMOTE_WHEEL | SELECT_ITEM_WHEEL) {
-                        *WHEEL_HOLD.lock().unwrap_or_else(|p| p.into_inner()) =
-                            Some((key, std::time::Instant::now(), std::time::Duration::ZERO));
-                        IN_WHEEL.store(true, Ordering::Relaxed);
-                    } else if id == VEH_RADIO_ACTION && in_veh {
-                        *WHEEL_HOLD.lock().unwrap_or_else(|p| p.into_inner()) = Some((
-                            key,
-                            std::time::Instant::now(),
-                            std::time::Duration::from_millis(160),
-                        ));
-                    }
+                // (Also where walking is off: a wheel's key that opens it is
+                // play, `context`.)
+                if matches!(id, OPEN_WHEEL_ACTION | OPEN_EMOTE_WHEEL | SELECT_ITEM_WHEEL) {
+                    *WHEEL_HOLD.lock().unwrap_or_else(|p| p.into_inner()) =
+                        Some((key, std::time::Instant::now(), std::time::Duration::ZERO));
+                    IN_WHEEL.store(true, Ordering::Relaxed);
+                } else if id == VEH_RADIO_ACTION && in_veh {
+                    *WHEEL_HOLD.lock().unwrap_or_else(|p| p.into_inner()) = Some((
+                        key,
+                        std::time::Instant::now(),
+                        std::time::Duration::from_millis(160),
+                    ));
                 }
                 let (source, value) = (sources[0].0, sources[0].2);
                 let chord = sources.len();
@@ -1250,6 +1266,21 @@ mod tests {
         assert_eq!(joaat("INPUT_MOVE_UD"), 0xfda8_3190);
         assert_eq!(joaat("INPUT_VEH_ACCELERATE"), 0x5b9f_d4e2);
         assert_eq!(joaat("input_jump"), 0xd9d0_e1c0);
+    }
+
+    /// A wheel held open is play, also where the title took walking away (a
+    /// scripted scene); a menu stays a menu; in play the wheel's own actions
+    /// say it is open.
+    #[test]
+    fn a_wheel_held_open_is_play_even_without_walking() {
+        // (play, wheel key held, wheel's actions) -> (menu, wheel)
+        assert_eq!(context(false, true, false), (false, true));
+        assert_eq!(context(false, true, true), (false, true));
+        assert_eq!(context(false, false, false), (true, false));
+        assert_eq!(context(false, false, true), (true, false));
+        assert_eq!(context(true, false, true), (false, true));
+        assert_eq!(context(true, false, false), (false, false));
+        assert_eq!(context(true, true, false), (false, true));
     }
 
     #[test]

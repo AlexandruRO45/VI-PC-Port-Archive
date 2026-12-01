@@ -969,7 +969,15 @@ impl State {
             }
 
             let mut pad = PadState::default();
-            if in_menu {
+            // The wheel first: opened where walking is off, the menu flag
+            // goes down at the next look (`keyboard_events::context`, every
+            // 50 ms), and meanwhile the mouse would step as in a menu.
+            if in_wheel {
+                self.menu_stepper.clear();
+                let (wx, wy) = self.wheel_stick.step(nm.raw, mouse::sensitivity());
+                pad.right_x = wx;
+                pad.right_y = wy;
+            } else if in_menu {
                 self.wheel_stick.clear();
                 if in_map {
                     self.menu_stepper.clear();
@@ -980,11 +988,6 @@ impl State {
                 } else {
                     pad.buttons |= self.menu_stepper.step(now, nm.raw);
                 }
-            } else if in_wheel {
-                self.menu_stepper.clear();
-                let (wx, wy) = self.wheel_stick.step(nm.raw, mouse::sensitivity());
-                pad.right_x = wx;
-                pad.right_y = wy;
             } else {
                 self.menu_stepper.clear();
                 self.wheel_stick.clear();
