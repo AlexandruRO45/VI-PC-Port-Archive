@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-01T21:54:48Z",
+  "generated_at": "2026-12-01T22:01:05Z",
   "counts": {
     "total_open_scanned": 937,
-    "gate_passing_candidates": 505,
-    "needing_tests": 172,
+    "gate_passing_candidates": 506,
+    "needing_tests": 173,
     "ready_to_merge": 54,
-    "llm_cached": 172,
-    "llm_calls_this_run": 0
+    "llm_cached": 173,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2699,6 +2699,38 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3615,
+      "title": "D3D12.X: cap eager translate-ahead backlog and gate build-ahead on physical RAM",
+      "url": "https://github.com/xcl-dev/xcl/pull/3615",
+      "author": "saintwolf",
+      "base": "main",
+      "head_sha": "adeec387742f5786852472d5b6625d3ae3d3a8fe",
+      "updated_at": "2026-12-01T21:58:23Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Under a large pipeline registration burst, confirm eager translate-ahead pauses at XCL_PSO_WARM_AHEAD while cold builds continue, and that setting XCL_PSO_AHEAD_MIN_PHYS_MB=0 restores the prior ahead behavior.",
+      "red_flags": [
+        "WARMED is compared to warm_ahead_cap() but its increment/decrement path is not in the diff; if it never decreases, eager warming may stay di",
+        "phys_ram_room() treats available()==0 as sufficient, so an unknown or failed RAM query silently disables the gate",
+        "Default 2048 MiB physical floor changes build-ahead behavior on all hosts, including 16 GB machines, without a tuning or measurement note"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
