@@ -49,6 +49,12 @@ pub fn family_forced() -> bool {
     family::forced()
 }
 
+/// Which pad family is currently connected, if any (Sony takes precedence over XInput).
+pub fn connected_pad() -> Option<Family> {
+    LazyLock::force(&HUB);
+    family::connected_pad()
+}
+
 /// The documented errors.
 pub const DEVICE_DISCONNECTED: HRESULT = 0x838A_0001_u32 as i32;
 pub const DEVICE_NOT_FOUND: HRESULT = 0x838A_0002_u32 as i32;
@@ -1645,6 +1651,7 @@ mod host {
                     unsafe { XInputGetState(slot, &mut state) == 0 }
                 });
                 let (start, why) = family::at_start(self.view.present, xinput);
+                family::set_connected_pad(family::connected_pad_from(self.view.present, xinput));
                 let mut shared = family::SHARED.lock().unwrap_or_else(|e| e.into_inner());
                 shared.tracker().start_with(start);
                 shared.publish(why);
@@ -1653,6 +1660,8 @@ mod host {
 
         fn observe(&mut self, _keys: &[KeyState], look: (f32, f32)) {
             let now = clock();
+            let xinput = self.xin_connected.iter().any(|&c| c);
+            family::set_connected_pad(family::connected_pad_from(self.view.present, xinput));
             let mut shared = family::SHARED.lock().unwrap_or_else(|e| e.into_inner());
             match self.view.pad {
                 Some(pad) => {
