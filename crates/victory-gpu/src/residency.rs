@@ -217,13 +217,19 @@ pub(crate) fn memory_map_line() {
     }
     let spawned = std::thread::Builder::new().name("victory-memory-map".into()).spawn(|| {
         let started = std::time::Instant::now();
-        let (regions, committed) = memory_map();
+        let (regions, committed, sizes) = memory_map();
         let text: Vec<String> = MAP_KINDS.iter().zip(committed).map(|(kind, bytes)| format!("{kind} {} MB", bytes / MIB)).collect();
         tracing::info!(
             "memory map ({regions} regions, {} ms; VICTORY_MEMORY_MAP=1): committed: {}",
             started.elapsed().as_millis(),
             text.join("; ")
         );
+        // Whose the host's private memory is: allocations of one size are one maker's.
+        for (kind, tally) in sizes {
+            let text: Vec<String> =
+                tally.iter().map(|&(size, count, bytes)| format!("{count} of {} KB = {} MB", size >> 10, bytes / MIB)).collect();
+            tracing::info!("memory map, {} by allocation size, the largest sums: {}", MAP_KINDS[kind], text.join("; "));
+        }
     });
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "no thread for the memory map");
@@ -241,12 +247,18 @@ const MAP_KINDS: [&str; 7] = [
     "programs and libraries",
 ];
 
-/// Regions walked, and the committed bytes of each of [`MAP_KINDS`].
-fn memory_map() -> (usize, [u64; 7]) {
+/// A kind's allocations by size: the size, how many, the bytes committed in them.
+type Sizes = Vec<(usize, u64, u64)>;
+
+/// Regions walked, the committed bytes of each of [`MAP_KINDS`], and for the host's private
+/// kinds (write-combined, large, other) their allocations by size ([`largest_sums`]).
+fn memory_map() -> (usize, [u64; 7], Vec<(usize, Sizes)>) {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_FREE, MEM_IMAGE, MEM_MAPPED, MEMORY_BASIC_INFORMATION, PAGE_WRITECOMBINE, VirtualQuery,
     };
     let mut committed = [0u64; 7];
+    // Of the host's private kinds: each allocation's kind, whole size and committed bytes.
+    let mut allocations: std::collections::HashMap<usize, (usize, usize, u64)> = std::collections::HashMap::new();
     let mut regions = 0usize;
     let mut at = 0usize;
     loop {
@@ -258,10 +270,21 @@ fn memory_map() -> (usize, [u64; 7]) {
         }
         if m.State != MEM_FREE {
             regions += 1;
+            // (Reserved parts count to an allocation's size: it is what its maker asked for.)
+            if m.State != MEM_COMMIT
+                && let Some(a) = allocations.get_mut(&(m.AllocationBase as usize))
+            {
+                a.1 += m.RegionSize;
+            }
         }
         if m.State == MEM_COMMIT {
             let kind = map_kind(m.AllocationBase as usize, m.RegionSize, m.Type == MEM_IMAGE, m.Type == MEM_MAPPED, m.Protect & PAGE_WRITECOMBINE != 0);
             committed[kind] += m.RegionSize as u64;
+            if (2..=4).contains(&kind) {
+                let a = allocations.entry(m.AllocationBase as usize).or_insert((kind, 0, 0));
+                a.1 += m.RegionSize;
+                a.2 += m.RegionSize as u64;
+            }
         }
         let next = (m.BaseAddress as usize).saturating_add(m.RegionSize);
         if next <= at {
@@ -269,7 +292,22 @@ fn memory_map() -> (usize, [u64; 7]) {
         }
         at = next;
     }
-    (regions, committed)
+    let sizes = (2..=4).map(|kind| (kind, largest_sums(allocations.values().filter(|a| a.0 == kind).map(|a| (a.1, a.2))))).collect();
+    (regions, committed, sizes)
+}
+
+/// Allocations (whole size, committed bytes) summed by size: the eight sizes that hold the most.
+fn largest_sums(allocations: impl Iterator<Item = (usize, u64)>) -> Sizes {
+    let mut by_size: std::collections::HashMap<usize, (u64, u64)> = std::collections::HashMap::new();
+    for (size, committed) in allocations {
+        let sum = by_size.entry(size).or_default();
+        sum.0 += 1;
+        sum.1 += committed;
+    }
+    let mut all: Sizes = by_size.into_iter().map(|(size, (count, bytes))| (size, count, bytes)).collect();
+    all.sort_by_key(|&(size, _, bytes)| (std::cmp::Reverse(bytes), size));
+    all.truncate(8);
+    all
 }
 
 /// Which of [`MAP_KINDS`] a committed region of `size` bytes is, by where its allocation lies
@@ -456,6 +494,15 @@ pub(crate) fn prefetch_limit(bytes: u64, pressure: bool, critical: bool, limited
 
 #[cfg(test)]
 mod tests {
+    /// Allocations are summed by their size, the sizes that hold the most first.
+    #[test]
+    fn allocations_are_summed_by_size_largest_first() {
+        let sums = super::largest_sums([(4 << 20, 4 << 20), (64 << 10, 64 << 10), (4 << 20, 1 << 20), (64 << 10, 64 << 10)].into_iter());
+        assert_eq!(sums, vec![(4 << 20, 2, 5 << 20), (64 << 10, 2, 128 << 10)]);
+        // No more than eight sizes.
+        assert_eq!(super::largest_sums((1..=20usize).map(|n| (n << 12, 4096))).len(), 8);
+    }
+
     /// A committed region is told by where it lies and what it is.
     #[test]
     fn a_region_is_the_titles_or_the_hosts_by_its_address() {
