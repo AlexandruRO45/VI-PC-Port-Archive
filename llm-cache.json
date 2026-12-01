@@ -2342,20 +2342,6 @@
       "test_tier": 3,
       "testing_hint": "Run the new wave32 liveness/taint unit test and the existing ps_masks tests, then confirm wave32 pixel shaders on wave32 NVIDIA hardware render correctly and wave64 output is unchanged. Re-test the reported world FPS dro"
     },
-    "3539:e921d6a91e440d96ea1e3a650bde8955074f2002": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Driver-specific workaround rewrites f32 compare codegen for all targets, and the AMD driver bug is only confirmed on one driver version (32.",
-        "Unit test checks DXIL disassembly text for absent fcmp predicates, which is brittle and does not verify actual GPU results.",
-        "Removes the single-fcmp f32 path that a899ec90 introduced, increasing instruction count for every f32 compare; the performance impact is not"
-      ],
-      "test_tier": 3,
-      "testing_hint": "On an AMD RDNA2 GPU, run gpu_f32_compares_with_nan, gpu_float_compares_random and f32_programs_on_the_gpu and confirm they pass; also confirm the new float_compare_tests unit test passes on a machine without a GPU."
-    },
     "3540:3ef4593deff1d8484c763040b75416143d70cb59": {
       "gpu_targets": [
         "nvidia"
