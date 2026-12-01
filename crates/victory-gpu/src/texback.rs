@@ -176,6 +176,30 @@ unsafe impl Send for Kept {}
 
 static POOL: Mutex<Vec<(u64, Kept)>> = Mutex::new(Vec::new());
 
+/// The bytes of the buffers in [`POOL`] now (changed under its lock): memory of the PC that no list
+/// holds, for the lines that say where the PC's memory is.
+static POOL_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// The bytes of read-back buffers kept for the next copy ([`read_back_pool`]).
+pub(crate) fn pool_bytes() -> u64 {
+    POOL_BYTES.load(Ordering::Relaxed)
+}
+
+/// Lets go of every read-back buffer kept: the host's sweep calls it while the PC's memory is short,
+/// beside the spare scratch chunks. The next copies make their buffers anew, as before the pool.
+pub(crate) fn trim_pool() {
+    let gone = {
+        let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+        if pool.is_empty() {
+            return;
+        }
+        POOL_BYTES.store(0, Ordering::Relaxed);
+        std::mem::take(&mut *pool)
+    };
+    // Released outside the lock.
+    drop(gone);
+}
+
 /// The most buffers kept.
 const POOL_MOST: usize = 64;
 
@@ -184,6 +208,7 @@ fn read_back_buffer(host: &crate::host::Host, size: u64) -> Option<ID3D12Resourc
     if read_back_pool() {
         let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(i) = pool.iter().position(|(s, _)| *s == size) {
+            POOL_BYTES.fetch_sub(size, Ordering::Relaxed);
             return Some(pool.swap_remove(i).1.0);
         }
     }
@@ -192,12 +217,14 @@ fn read_back_buffer(host: &crate::host::Host, size: u64) -> Option<ID3D12Resourc
 
 impl Drop for Back {
     fn drop(&mut self) {
-        if !read_back_pool() {
+        // (Not kept while the PC's memory is short: `trim_pool` has just let the others go.)
+        if !read_back_pool() || crate::residency::pressured() {
             return;
         }
         let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
         if pool.len() < POOL_MOST {
             pool.push((self.size, Kept(self.buffer.clone())));
+            POOL_BYTES.fetch_add(self.size, Ordering::Relaxed);
         }
     }
 }
