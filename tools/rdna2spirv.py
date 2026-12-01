@@ -22603,10 +22603,13 @@ def _translate(path):
     user_limit = g.cs["user"] if g.cs else USER_SGPRS
     sys_sgprs = (3,) if stage in ("ms", "gs") else ()
     if WAVE64_EMULATE and g.wave64 and stage in ("cs", "ms"):
+        # A first-active-lane read can see different values in the two physical subgroups: the lowering takes the
+        # first active lane of the executing subgroup. Every corpus mesh shader has one on a VGPR other than v5
+        # (9,282/9,282), so the flag selects none of them until a per-use rule proves the source wave-uniform.
         if (MESH_NATIVE_WAVE32 and stage == "ms"
                 and not any(
                     i["op"].startswith("ds_")
-                    or any(b in i["op"] for b in ("v_readlane", "v_writelane", "v_permlane", "s_bcnt1",
+                    or any(b in i["op"] for b in ("v_readlane", "v_readfirstlane", "v_writelane", "v_permlane", "s_bcnt1",
                                                   "s_ff1", "s_flbit", "_dpp", "quad", "atomic", "store"))
                     or (i["op"].startswith("v_mbcnt_")
                         and not (len(i["args"]) >= 2 and i["args"][1]["k"] == "imm" and i["args"][1]["v"] == -1))
@@ -23934,7 +23937,7 @@ SPIRV_OPT_SSA_PASSES = (
     "--ccp", "--simplify-instructions", "--redundancy-elimination",
     "--eliminate-dead-const", "--merge-blocks",
 )
-SPIRV_OPT_LARGE_BYTES = 750 * 1024  # >= 750 KiB uses SSA passes to avoid NVIDIA 590 --scalar-replacement=0 crash
+SPIRV_OPT_LARGE_BYTES = 512 * 1024  # >= 512 KiB uses SSA passes to avoid NVIDIA 590 --scalar-replacement=0 crash
 
 
 def assemble_spirv(sa, sv, asm_text=None, assembler="spirv-as", validate=True, compact=False, spirv_opt=False):
